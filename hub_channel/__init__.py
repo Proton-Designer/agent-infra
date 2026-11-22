@@ -9,7 +9,7 @@ Verified against the current Claude Code docs (checked 2026-11-21):
   digits, underscore) or are silently dropped; the event arrives as
   `<channel source="<server name>" key="value">content</channel>`; `instructions` is delivered to
   Claude as context. Research preview, Claude Code v2.1.80+, claude.ai or Console API auth.
-- https://code.claude.com/docs/en/channels : custom channels aren't on the allowlist, so start Claude
+- https://code.claude.com/docs/en/channels : [I] docs-quoted, not yet exercised live: custom channels aren't on the allowlist, so start Claude
   Code interactively with `claude --dangerously-load-development-channels server:<name>` (ignored
   with -p / the Agent SDK; skips only the allowlist, not the org `channelsEnabled` policy; the flag is
   not listed in `claude --help`).

@@ -57,7 +57,9 @@ class HubLink:
             http_factory,
             sleep,
         )
+        self.base_url = url[: -len("/mcp")] if url.endswith("/mcp") else url.rstrip("/")
         self._session: ClientSession | None = None
+        self._worked = False  # a call succeeded on this connection: only then is backoff reset
         self._ready = asyncio.Event()
         self._broken = asyncio.Event()
         self._stop = asyncio.Event()
@@ -89,8 +91,10 @@ class HubLink:
             try:
                 token = self._token_source()
             except TokenError as e:  # a bad file stays bad until fixed: say so, keep trying slowly
-                self.token_error = str(e)
-                log.error("token unusable", extra={"error": "TokenError"})
+                # the detail (it can name a mode) goes to the local log only; tool results get a
+                # generic text with no paths
+                self.token_error = "token file unusable (see the hub_channel log)"
+                log.error("token unusable", extra={"error": "TokenError", "detail": str(e)})
                 await self._sleep(min(delay, BACKOFF_CAP_S))
                 delay = min(delay * 2, BACKOFF_CAP_S)
                 continue
@@ -107,9 +111,9 @@ class HubLink:
                     await session.initialize()
                     self._session = session
                     self.connects += 1
+                    self._worked = False
                     self._broken.clear()
                     self._ready.set()
-                    delay = BACKOFF_START_S
                     await self._broken.wait()
             except asyncio.CancelledError:
                 raise
@@ -120,6 +124,8 @@ class HubLink:
                 self._ready.clear()
             if self._stop.is_set():
                 return
+            if self._worked:  # the hub really answered something: start the backoff over
+                delay = BACKOFF_START_S
             await self._sleep(delay)
             delay = min(delay * 2, BACKOFF_CAP_S)
 
@@ -134,7 +140,9 @@ class HubLink:
     async def _guard(self, coro: Awaitable[Any]) -> Any:
         try:
             async with asyncio.timeout(CALL_TIMEOUT_S):
-                return await coro
+                result = await coro
+            self._worked = True
+            return result
         except (asyncio.CancelledError, KeyboardInterrupt):
             raise
         except Exception as e:
@@ -152,3 +160,34 @@ class HubLink:
         session = await self._session_or_raise(wait_s)
         result = await self._guard(session.call_tool(name, arguments or {}))
         return dump(result)
+
+    async def inbox(
+        self, since: int | None, wait_s: float, *, mentions_only: bool = True, limit: int = 20
+    ) -> dict[str, Any]:
+        """`GET /v1/inbox` (REST) with a seq cursor: a true long-poll that returns only messages
+        NEWER than `since` (no mark-read, no audit row, no presence write). Returns the hub's JSON
+        ({messages, next_since, retry})."""
+        try:
+            token = self._token_source()
+        except TokenError:
+            raise HubUnavailable("token file unusable (see the hub_channel log)") from None
+        if not token:
+            raise HubUnavailable("no session token yet")
+        params: dict[str, Any] = {
+            "wait": int(min(max(wait_s, 0), 50)),
+            "mentions_only": "true" if mentions_only else "false",
+            "limit": limit,
+        }
+        if since is not None:
+            params["since"] = since
+        try:
+            async with self._http_factory({"authorization": f"Bearer {token}"}) as http:
+                r = await http.get(self.base_url + "/v1/inbox", params=params)
+        except Exception as e:
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+        if r.status_code in (401, 403):
+            raise HubUnavailable("hub refused the session token")
+        if r.status_code != 200:
+            raise HubUnavailable(f"hub answered {r.status_code}")
+        self._worked = True
+        return r.json()

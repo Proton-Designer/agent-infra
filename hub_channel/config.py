@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
+
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+
+
+def check_hub_url(url: str) -> str:
+    """The token travels in an Authorization header: plain http is only acceptable on loopback."""
+    u = urlsplit(url)
+    host = (u.hostname or "").lower()
+    if u.scheme == "https" or (u.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")):
+        return url
+    raise ValueError(
+        "HUB_URL must be https, or http on a loopback host (the token is sent in a header)"
+    )
 
 
 def _default_session_dir() -> Path:
@@ -30,6 +45,11 @@ class Settings:
     claude_pid: int = field(default_factory=os.getppid)  # the Claude Code process that spawned us
 
     @property
+    def base_url(self) -> str:
+        base = self.hub_url.rstrip("/")
+        return base[: -len("/mcp")] if base.endswith("/mcp") else base
+
+    @property
     def mcp_url(self) -> str:
         base = self.hub_url.rstrip("/")
         return base if base.endswith("/mcp") else base + "/mcp"
@@ -40,7 +60,7 @@ class Settings:
         return self.session_dir / f"pid-{self.claude_pid}.token"
 
     def session_token_path(self) -> Path | None:
-        if not self.session_id or "/" in self.session_id or self.session_id.startswith("."):
+        if not SESSION_ID_RE.match(self.session_id or ""):
             return None
         return self.session_dir / f"{self.session_id}.token"
 
@@ -48,7 +68,7 @@ class Settings:
 def from_env(env: dict[str, str] | None = None) -> Settings:
     e = dict(os.environ if env is None else env)
     return Settings(
-        hub_url=e.get("HUB_URL", "http://127.0.0.1:8700"),
+        hub_url=check_hub_url(e.get("HUB_URL", "http://127.0.0.1:8700")),
         token=e.get("HUB_TOKEN", ""),
         token_file=e.get("HUB_TOKEN_FILE", ""),
         session_id=e.get("CLAUDE_CODE_SESSION_ID", ""),

@@ -1,5 +1,11 @@
 """Channel push: DMs and @mentions become `notifications/claude/channel` events.
 
+Only DMs and @mentions are pushed (the hub's mentions_only filter); `notify=all` rooms and task
+assignments are for read_inbox or the Stop-hook doorbell. Messages over the per-minute cap are
+marked seen and summarised by one content-free overflow notice, so they are never pushed later
+(read_inbox still has them). Peer text is escaped (`<`, `>`, `&`) so it can't close the
+<channel> element Claude sees, and meta values carry no quotes or angle brackets.
+
 Only runs when HUB_CHANNEL_PUSH=1 (the launcher that also passes
 `--dangerously-load-development-channels server:<name>`): if Claude Code isn't listening, pushing
 would be pointless, so nothing is pushed and nothing is lost. Messages are NOT marked read here
@@ -26,12 +32,24 @@ log = logging.getLogger("hub_channel.push")
 
 MAX_CONTENT_CHARS = 20_000
 SEEN_MAX = 2000
-SEEN_BACKOFF_S = 5.0  # unread-but-already-pushed messages make wait_for_message return at once
-_BAD = re.compile(r"[\x00-\x1f\x7f]")
+_BAD_META = re.compile(r"[\x00-\x1f\x7f\"'<>&`]")
 
 
 def _meta_value(value: Any, limit: int = 200) -> str:
-    return _BAD.sub(" ", str(value))[:limit]
+    """meta becomes tag ATTRIBUTES in Claude's context (docs: channels-reference): no quotes,
+    angle brackets, ampersands, backticks or control characters."""
+    return _BAD_META.sub(" ", str(value))[:limit].strip()
+
+
+def escape_markup(text: str) -> str:
+    """Neutralise `<`, `>` and `&` so peer text can never close the <channel> element or open a
+    fake one. For JSON content the \\uXXXX forms keep it valid JSON that parses to the original;
+    for plain text use the entities."""
+    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def escape_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
@@ -46,6 +64,7 @@ def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
         cut = dict(shown)
         cut["content"] = str(cut.get("content", ""))[: MAX_CONTENT_CHARS // 2] + " [truncated]"
         body = json.dumps(cut, ensure_ascii=False)
+    body = escape_markup(body)  # after size handling; still valid JSON, no raw < > &
     sender = env.get("from") or {}
     meta = {
         "kind": "message",
@@ -57,23 +76,6 @@ def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
         "hop": _meta_value(env.get("hop", 0)),
     }
     return body, meta
-
-
-def parse_wait_result(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Envelopes from a `wait_for_message` tool result (structured content, else the text)."""
-    if result.get("isError"):
-        raise HubUnavailable("wait_for_message returned an error")
-    data = result.get("structuredContent")
-    if data is None:
-        for block in result.get("content") or []:
-            if block.get("type") == "text":
-                try:
-                    data = json.loads(block["text"])
-                except ValueError:
-                    data = None
-                break
-    msgs = (data or {}).get("messages") if isinstance(data, dict) else None
-    return [m for m in msgs or [] if isinstance(m, dict) and "id" in m]
 
 
 class Pusher:
@@ -132,38 +134,50 @@ class Pusher:
             self.pushed.append(self.clock())
             n, self.suppressed = self.suppressed, 0
             await self.server.notify_channel(
-                f"{n} more hub messages are waiting; call read_inbox to see them.",
+                escape_text(f"{n} more hub messages are waiting; call read_inbox to see them."),
                 {"kind": "overflow", "type": "overflow", "count": str(n)},
             )
         return new
 
+    async def _baseline(self) -> int | None:
+        """Skip what was already unread when the session started (SessionStart reported the
+        count; pushing a backlog at once would only flood the context). Returns the cursor."""
+        cursor: int | None = None
+        while True:
+            res = await self.link.inbox(cursor, 0, limit=100)
+            msgs = [m for m in res.get("messages", []) if isinstance(m, dict) and "id" in m]
+            for m in msgs:
+                self._remember(str(m["id"]))
+            nxt = res.get("next_since")
+            if not msgs or nxt is None:
+                return cursor
+            cursor = int(nxt)
+            if len(msgs) < 100:
+                return cursor
+
     async def run(self) -> None:
+        """Long-poll the hub with a seq cursor. `GET /v1/inbox?since=<cursor>&wait=45` only
+        returns messages NEWER than the cursor, so it genuinely waits (one request per window)
+        even while old unread messages sit in the inbox: no spin, no heartbeat, no audit rows."""
         await self.server.initialized.wait()
         delay = 1.0
+        cursor: int | None = None
+        based = False
         while True:
             try:
+                if not based:
+                    cursor = await self._baseline()
+                    based = True
+                    delay = 1.0
                 if self.me is None:
                     who = await self.link.call_tool("whoami", {}, wait_s=self.settings.token_wait_s)
-                    data = who.get("structuredContent") or {}
-                    self.me = data.get("id") if isinstance(data, dict) else None
-                    if self.me is None:
-                        for block in who.get("content") or []:
-                            with_text = block.get("text") if block.get("type") == "text" else None
-                            if with_text:
-                                self.me = json.loads(with_text).get("id")
-                                break
-                result = await self.link.call_tool(
-                    "wait_for_message",
-                    {"timeout_s": self.settings.wait_s, "mentions_only": True, "mark_read": False},
-                    wait_s=self.settings.token_wait_s,
-                )
-                envs = parse_wait_result(result)
-                delay = 1.0
-                new = await self.push_batch(envs)
-                if envs and new == 0:
-                    await self.sleep(
-                        SEEN_BACKOFF_S
-                    )  # nothing new: don't spin on the unread backlog
+                    self.me = _whoami_id(who)
+                res = await self.link.inbox(cursor, self.settings.wait_s)
+                delay = 1.0  # reset only after a successful answer
+                envs = [m for m in res.get("messages", []) if isinstance(m, dict) and "id" in m]
+                await self.push_batch(envs)
+                if res.get("next_since") is not None:
+                    cursor = max(cursor or 0, int(res["next_since"]))
             except HubUnavailable:
                 await self.sleep(delay)
                 delay = min(delay * 2, 30.0)
@@ -173,3 +187,16 @@ class Pusher:
                 log.error("push loop error", extra={"error": type(e).__name__})
                 await self.sleep(delay)
                 delay = min(delay * 2, 30.0)
+
+
+def _whoami_id(result: dict[str, Any]) -> str | None:
+    data = result.get("structuredContent")
+    if isinstance(data, dict) and data.get("id"):
+        return str(data["id"])
+    for block in result.get("content") or []:
+        if block.get("type") == "text":
+            try:
+                return str(json.loads(block["text"]).get("id"))
+            except (ValueError, AttributeError):
+                return None
+    return None

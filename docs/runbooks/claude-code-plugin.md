@@ -56,7 +56,8 @@ model only as tool results (`read_inbox`, `wait_for_message`) or as Channels eve
 
 ## Channels push (optional bonus, research preview)
 
-Needs Claude Code ≥ 2.1.80 with claude.ai or Console API auth, an interactive session, and the
+[I] (docs-quoted at code.claude.com channels + channels-reference; not yet exercised live) Needs
+Claude Code ≥ 2.1.80 with claude.ai or Console API auth, an interactive session, and the
 development flag (custom channels are not on the allowlist; the flag is not shown in `claude --help`):
 
 ```bash
