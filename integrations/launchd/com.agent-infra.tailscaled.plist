@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Userspace tailscaled as a per-user LaunchAgent (ADR 0010): no root, no system extension.
+     Serve/Funnel proxy to 127.0.0.1 and work in userspace mode. Install: integrations/launchd/install-tailscaled.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.tailscaled</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/opt/tailscale/bin/tailscaled</string>
+    <string>--tun=userspace-networking</string>
+    <string>--statedir=__STATE__</string>
+    <string>--socket=__STATE__/tailscaled.sock</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/tailscaled.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/tailscaled.log</string>
+</dict>
+</plist>
