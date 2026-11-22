@@ -4,6 +4,7 @@ the RAM budget in docs/30 §5."""
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import urllib.error
@@ -51,7 +52,50 @@ def check_all(timeout: float = 2.0) -> list[Health]:
             out.append(Health("neo4j", True, "bolt 7687 accepting"))
     except OSError as e:
         out.append(Health("neo4j", False, type(e).__name__))
+    out.extend(audit_listeners())
     return out
+
+
+AUDITED_PORTS = (7474, 7687, 8700, 8710, 8711, 8720)
+LOOPBACK = ("127.0.0.1", "[::1]", "::1", "localhost")
+
+
+def parse_lsof(text: str) -> list[tuple[str, int]]:
+    """(address, port) of every LISTEN socket in `lsof -nP -iTCP -sTCP:LISTEN` output."""
+    out = []
+    for line in text.splitlines()[1:]:
+        m = re.search(r"(\S+):(\d+)\s+\(LISTEN\)\s*$", line.strip())
+        if m:
+            out.append((m.group(1), int(m.group(2))))
+    return out
+
+
+def audit_listeners(text: str | None = None) -> list[Health]:
+    """Every audited port that is listening must be listening on loopback only."""
+    if text is None:
+        try:
+            text = subprocess.run(
+                ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return [Health("listeners", False, "lsof unavailable")]
+    bad = [(a, p) for a, p in parse_lsof(text) if p in AUDITED_PORTS and a not in LOOPBACK]
+    if bad:
+        return [
+            Health(f"listen:{p}", False, f"bound to {a}: must be 127.0.0.1 only") for a, p in bad
+        ]
+    seen = sorted({p for a, p in parse_lsof(text) if p in AUDITED_PORTS})
+    return [
+        Health(
+            "listeners",
+            True,
+            f"loopback only ({', '.join(map(str, seen)) or 'none of the audited ports listening'})",
+        )
+    ]
 
 
 def rss_mb() -> dict[str, float]:

@@ -477,7 +477,11 @@ class WakeDispatcher:
         )
         if already is not None:
             return
-        if reason != INPUT_LABEL and not await self._ops_budget(OWNER_ID):
+        if (
+            reason != INPUT_LABEL
+            and row["kind"] != "system"
+            and not await self._ops_budget(OWNER_ID)
+        ):
             return  # a flooded #ops cannot spend the budget real DMs and input_required need
         await self._note(OWNER_ID, reason, wake, a["machine"])
 

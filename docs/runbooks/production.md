@@ -18,7 +18,7 @@ Google Drive credential for the indexer: the service-account key `~/.config/agen
 
 ## First install (lead + Ayman)
 1. `brew services list` shows `neo4j` started; its password is in `~/.config/agent-infra/neo4j-password` today: `install -m 600 ~/.config/agent-infra/neo4j-password "$HOME/Library/Application Support/agent-infra/secrets/neo4j_password"` (after step 2 creates the dir).
-2. `scripts/prod.sh install --dry-run` (renders into a temp dir, shows which services would start, touches nothing), then `scripts/prod.sh install`: creates the dirs 0700, `uv sync --frozen --no-dev`, renders and loads the plists. A service whose secrets/config are missing is **installed but not started** and the missing item is printed (that is the expected state for the indexer until NU-3/NU-7).
+2. `scripts/prod.sh install --dry-run` (renders into a fresh temp dir, shows which services would start; no `.venv` change, no network, no directories; needs an existing `.venv`), then `scripts/prod.sh install`: creates the dirs 0700, `uv sync --frozen --no-dev`, renders and loads the plists. A service whose secrets/config are missing is **installed but not started** and the missing item is printed (that is the expected state for the indexer until NU-3/NU-7).
 3. `scripts/prod.sh init-hub` once (creates `hub.db`, prints the `ayman` admin token ONCE: store it in the Keychain; it is not saved anywhere). Then `scripts/prod.sh restart hub`.
 4. Brain service token: `scripts/prod.sh hub agent create brain-svc --kind sdk_worker --tier local --scopes auth:introspect` → write the printed token to `secrets/brain_service_token` (`chmod 600`); `scripts/prod.sh restart` (hub, then brain-mcp).
 5. `cp integrations/launchd/prod/prod.env.example "$HOME/Library/Application Support/agent-infra/prod.env"; chmod 600 …` and fill `BRAIN_ROOT_FOLDER_ID` (NU-3), `HUB_MCP_ALLOWED_HOSTS`/`BRAIN_MCP_ALLOWED_HOSTS` (the Tailscale Serve host name). `scripts/prod.sh restart`.
@@ -29,15 +29,16 @@ Google Drive credential for the indexer: the service-account key `~/.config/agen
 - `scripts/prod.sh restart [hub|brain-mcp|brain-indexer]` (kickstart; re-checks secrets first), `scripts/prod.sh logs [service]`, `scripts/prod.sh uninstall` (removes plists; data and logs stay).
 - After changing code: `git pull && scripts/prod.sh install` (idempotent: re-renders, re-syncs, reloads).
 - Hub admin on the production DB: `scripts/prod.sh hub agent list`, `… agent create …`, `… agent revoke ID`, `… dashboard-login` (a short-lived owner cookie token for the dashboard).
-- Launchd keeps services up (`KeepAlive`, 30 s `ThrottleInterval`). A service that exits 78 is refusing to start because a secret/config is missing: read `<service>.err.log`.
+- Launchd keeps services up (`KeepAlive`, 30 s `ThrottleInterval`). A service that exits 78 is refusing to start because a secret/config is missing: it waits 60 s before exiting (no hot restart loop) and prints the reason to `<service>.err.log`. Services run with the DATA dir as working directory (never the repo), so a developer `.env` is never loaded; a `.env` inside the data dir is refused.
+- `scripts/prod.sh status` also audits listening sockets: 7474, 7687, 8700, 8710, 8711 and 8720 must be bound to 127.0.0.1/[::1] only (Homebrew's Neo4j `server.default_listen_address` is the usual offender); anything else is a DOWN line.
 
 ## Backups and restore
-Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup`: SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600, newest 14 kept (other files in the folder are never touched). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
+Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rotates the logs: copy-truncate at 10 MB, 5 kept): SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600, newest 14 kept (`--keep` must be ≥ 1 and the newest file is never deleted; other files in the folder are never touched; `.partial` files from killed runs are removed after a day). **Backups are NOT encrypted**: they hold every message and all token hashes. They live under your FileVault-encrypted home; encrypt anything you copy off the Mini (e.g. `age`). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
 **Restore drill (do it once a quarter):**
 1. `scripts/prod.sh status`; note the newest `backups/hub/hub-*.db`.
 2. `launchctl bootout gui/$(id -u)/com.agent-infra.hub` (stop the hub; `uninstall` is not needed).
 3. `mv "$DATA/hub/hub.db"{,.bad}` and delete `hub.db-wal`/`hub.db-shm`; `install -m 600 "$DATA/backups/hub/hub-<stamp>.db" "$DATA/hub/hub.db"`.
-4. `sqlite3 "$DATA/hub/hub.db" 'PRAGMA integrity_check; SELECT count(*) FROM agents;'` → `ok` and a plausible count.
+4. `scripts/prod.sh restore-check "$DATA/hub/hub.db"` → `integrity ok; rows: agents=…` plausible (it opens the file read-only; you can also run it on a backup BEFORE restoring it).
 5. `scripts/prod.sh restart hub`; `scripts/prod.sh status`. Agents keep working (tokens are in the DB); messages after the backup are gone.
 
 ## Rotating secrets

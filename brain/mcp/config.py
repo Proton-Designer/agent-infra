@@ -9,6 +9,18 @@ from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
+def _read_secret(path: str) -> str:
+    """O_NOFOLLOW + fstat reader (regular file, ours, no group/other access; Docker secrets exempt)."""
+    from pathlib import Path
+
+    from brain.auth import read_private_file
+
+    text = read_private_file(Path(path).expanduser())
+    if not text:
+        raise ValueError("a secret file is missing or empty")  # no path in the message
+    return text.strip()
+
+
 class BrainMcpSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="BRAIN_", env_file=".env", extra="ignore")
 
@@ -49,14 +61,10 @@ class BrainMcpSettings(BaseSettings):
 
     def service_secret(self) -> str:
         if self.service_token_file:
-            from pathlib import Path
-
-            return Path(self.service_token_file).expanduser().read_text().strip()
+            return _read_secret(self.service_token_file)
         return self.service_token.get_secret_value()
 
     def neo4j_secret(self) -> str:
         if self.neo4j_password_file:
-            from pathlib import Path
-
-            return Path(self.neo4j_password_file).expanduser().read_text().strip()
+            return _read_secret(self.neo4j_password_file)
         return self.neo4j_password.get_secret_value()

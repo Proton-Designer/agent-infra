@@ -213,7 +213,7 @@ def test_service_wiring_cannot_be_overridden_and_binds_loopback(tmp_path):
     )
     assert env["HUB_PUBLIC_ENABLED"] == "true"  # site settings that are not wiring pass through
     assert service_env("brain-mcp", lay, site)["BRAIN_HOST"] == "127.0.0.1"
-    assert set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "USER"} <= set(site) | {
+    assert set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "USER", "PYTHONPATH"} <= set(site) | {
         "HUB_BRAIN_MCP_URL",
         "HUB_BRAIN_SERVICE_TOKEN_FILE",
     } | {"HUB_HOST", "HUB_PORT", "HUB_DB_PATH"}
@@ -321,10 +321,15 @@ def run_prod(tmp: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_prod_sh_dry_run_renders_and_touches_nothing_else(tmp_path):
+    venv = REPO / ".venv"
+    if not (venv / "bin" / "python").exists():
+        pytest.skip("needs an existing .venv (a dry run never creates one)")
+    before = (venv.stat().st_mtime_ns, (REPO / "uv.lock").stat().st_mtime_ns)
     r = run_prod(tmp_path, "install", "--dry-run")
     assert r.returncode == 0, r.stderr
-    out = tmp_path / "agent-infra-prod-dry-run"
-    assert sorted(p.name for p in out.iterdir()) == sorted(
+    outs = [p for p in tmp_path.iterdir() if p.name.startswith("agent-infra-dry-run.")]
+    assert len(outs) == 1  # a fresh mktemp dir, not a predictable path
+    assert sorted(p.name for p in outs[0].iterdir()) == sorted(
         f"com.agent-infra.{u}.plist" for u in ALL_UNITS
     )
     assert "would NOT start yet" in r.stdout  # secrets missing: it says so
@@ -333,6 +338,10 @@ def test_prod_sh_dry_run_renders_and_touches_nothing_else(tmp_path):
         and not (tmp_path / "agents").exists()
         and not (tmp_path / "logs").exists()
     )
+    assert (
+        venv.stat().st_mtime_ns,
+        (REPO / "uv.lock").stat().st_mtime_ns,
+    ) == before  # .venv and lock untouched
 
 
 def test_prod_sh_usage_and_input_validation(tmp_path):
@@ -357,3 +366,188 @@ def test_the_shipped_prod_env_example_loads_and_hub_cli_needs_an_initialised_db(
     )  # only *_FILE style keys
     r = run_prod(tmp_path, "hub", "agent", "list")
     assert r.returncode != 0 and "run init-hub first" in r.stderr
+
+
+# ----------------------------------------------------------------------------- eng1's review fixes
+def test_backup_keep_must_be_at_least_one_and_the_newest_is_never_deleted(
+    tmp_path, monkeypatch, capsys
+):
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    make_db(lay.hub_db, 3)
+    t0 = datetime(2026, 11, 1, 3, 15, tzinfo=UTC)
+    for i in range(3):
+        bk.backup_sqlite(lay.hub_db, lay.backups, now=t0 + timedelta(days=i))
+    for bad in ("0", "-3"):
+        with pytest.raises(SystemExit) as e:
+            ops_main(["backup", "--keep", bad])
+        assert e.value.code == 2
+    assert len(list(lay.backups.iterdir())) == 3  # nothing was touched
+    assert bk.rotate(lay.backups, keep=0) and bk.rotate(lay.backups, keep=-5) == []
+    left = [p.name for p in lay.backups.iterdir() if bk.PATTERN.match(p.name)]
+    assert left == ["hub-20261103T031500Z.db"]  # the newest survives even keep=0
+
+
+def test_stale_partials_are_cleaned_and_restore_check_is_one_command(tmp_path, capsys):
+    src, dest = tmp_path / "hub.db", tmp_path / "b"
+    make_db(src, 4)
+    bk.backup_sqlite(src, dest, now=datetime(2026, 11, 1, tzinfo=UTC))
+    old, fresh = dest / ".hub-x.db.partial", dest / ".hub-y.db.partial"
+    old.write_text("x")
+    fresh.write_text("y")
+    os.utime(old, (1, 1))
+    bk.rotate(dest)
+    assert not old.exists() and fresh.exists()  # a day-old partial goes, a running one stays
+    counts = bk.restore_check(next(p for p in dest.iterdir() if bk.PATTERN.match(p.name)))
+    assert counts["agents"] == -1 and set(counts) == {
+        "agents",
+        "rooms",
+        "messages",
+        "tokens",
+        "audit_log",
+    }
+    (dest / "bad.db").write_text("not sqlite")
+    with pytest.raises((bk.BackupError, sqlite3.DatabaseError)):
+        bk.restore_check(dest / "bad.db")
+    sp = tmp_path / "with space" / "h#?.db"  # URI escaping
+    make_db(sp, 2)
+    assert bk.backup_sqlite(sp, dest, now=datetime(2026, 11, 2, tzinfo=UTC))
+
+
+def test_logs_rotate_by_copy_truncate_keeping_five(tmp_path):
+    from ops.logs import rotate_logs
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    big = logs / "hub.log"
+    for n in range(7):
+        big.write_text(f"gen{n}" * 100)
+        assert rotate_logs(logs, max_bytes=100) == ["hub.log"]
+        assert big.stat().st_size == 0
+    assert sorted(p.name for p in logs.iterdir()) == [
+        "hub.log",
+        "hub.log.1",
+        "hub.log.2",
+        "hub.log.3",
+        "hub.log.4",
+        "hub.log.5",
+    ]
+    assert (logs / "hub.log.1").read_text().startswith("gen6")
+    big.write_text("tiny")
+    assert rotate_logs(logs, max_bytes=100) == []  # small files are left alone
+
+
+def test_listening_socket_audit_flags_anything_beyond_loopback():
+    from ops.health import audit_listeners, parse_lsof
+
+    good = (
+        "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "java 1 u 9u IPv4 0x1 0t0 TCP 127.0.0.1:7687 (LISTEN)\n"
+        "python 2 u 5u IPv4 0x2 0t0 TCP 127.0.0.1:8700 (LISTEN)\n"
+        "python 3 u 5u IPv6 0x3 0t0 TCP [::1]:8710 (LISTEN)\n"
+        "node 4 u 5u IPv4 0x4 0t0 TCP *:3000 (LISTEN)\n"  # not an audited port
+    )
+    assert parse_lsof(good)[0] == ("127.0.0.1", 7687)
+    ok = audit_listeners(good)
+    assert len(ok) == 1 and ok[0].ok
+    bad = (
+        good
+        + "java 1 u 10u IPv4 0x5 0t0 TCP *:7474 (LISTEN)\npython 2 u 6u IPv4 0x6 0t0 TCP 192.168.1.5:8720 (LISTEN)\n"
+    )
+    res = audit_listeners(bad)
+    assert {h.name for h in res} == {"listen:7474", "listen:8720"} and not any(h.ok for h in res)
+
+
+def test_services_run_in_the_data_dir_without_a_dev_env_and_see_only_their_own_settings(
+    tmp_path, monkeypatch, capsys
+):
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    monkeypatch.setenv("AGENT_INFRA_UV", "/usr/bin/uv")
+    lay.hub_db.parent.mkdir(parents=True)
+    lay.hub_db.write_text("x")
+    env = service_env(
+        "hub", lay, {"HUB_WAKE_TIMEZONE": "UTC", "BRAIN_ROOT_FOLDER_ID": "abc", "NEO4J_USER": "x"}
+    )
+    assert (
+        env["PYTHONPATH"] == str(REPO)
+        and "BRAIN_ROOT_FOLDER_ID" not in env
+        and "NEO4J_USER" not in env
+    )
+    assert "--project" in argv("hub", "/usr/bin/uv")
+    assert ops_main(["run", "hub", "--dry-run"]) == 0
+    assert f"cwd={lay.data}" in capsys.readouterr().out  # the data dir, never the repo
+    (lay.data / ".env").write_text(
+        "HUB_PUBLIC_ENABLED=true\n"
+    )  # a stray .env there would be loaded: refused
+    assert ops_main(["run", "hub", "--dry-run"]) == EX_CONFIG
+    assert ".env exists" in capsys.readouterr().err
+    # control: the repo-root .env mechanism is real (pydantic reads ./.env), which is why the cwd matters
+    import subprocess as sp
+
+    probe = "from brain.mcp.config import BrainMcpSettings as S; print(S().neo4j_user)"
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / ".env").write_text("BRAIN_NEO4J_USER=from-dotenv\n")
+    env_ = {**os.environ, "PYTHONPATH": str(REPO)}
+    env_.pop("BRAIN_NEO4J_USER", None)
+    assert (
+        sp.run(
+            [sys_executable(), "-c", probe], cwd=cwd, env=env_, capture_output=True, text=True
+        ).stdout.strip()
+        == "from-dotenv"
+    )
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    assert (
+        sp.run(
+            [sys_executable(), "-c", probe], cwd=clean, env=env_, capture_output=True, text=True
+        ).stdout.strip()
+        == "neo4j"
+    )
+
+
+def sys_executable() -> str:
+    import sys
+
+    return sys.executable
+
+
+def test_prod_env_rejects_auth_pass_and_key_names_and_a_config_failure_backs_off(
+    tmp_path, monkeypatch
+):
+    for bad in ("NEO4J_AUTH=neo4j/hunter2\n", "BRAIN_DB_PASS=x\n", "HUB_SIGNING_KEY=abc\n"):
+        with pytest.raises(ConfigError, match="secret"):
+            load_prod_env(secret(tmp_path / "bad.env", bad))
+    assert load_prod_env(secret(tmp_path / "ok.env", "BRAIN_GOOGLE_SA_KEY_FILE=/x/key.json\n"))
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    monkeypatch.setenv("AGENT_INFRA_UV", "/usr/bin/uv")
+    monkeypatch.setenv("AGENT_INFRA_FAIL_SLEEP", "0.4")
+    import time
+
+    t0 = time.monotonic()
+    assert ops_main(["run", "brain-mcp"]) == EX_CONFIG  # secrets missing: refuses, after sleeping
+    assert time.monotonic() - t0 >= 0.4
+
+
+def test_install_checks_before_it_stops_anything_and_only_chmods_directories_it_created(tmp_path):
+    src = (REPO / "scripts" / "prod.sh").read_text()
+    install = src[src.index("  install)") : src.index("  uninstall)")]
+    assert install.index("ops check") < install.index("launchctl bootout")  # the check comes first
+    assert "/tmp/.prod" not in src and "mktemp -d" in src
+    # mkdir_private: an existing directory is checked, never chmod-ed
+    fn = src[src.index("mkdir_private() {") : src.index("mkdirs() {")]
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    os.chmod(loose, 0o755)
+    script = f'die() {{ echo "$*" >&2; exit 1; }}\n{fn}\nmkdir_private "{loose}"'
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 1 and "mode 755" in r.stderr and (loose.stat().st_mode & 0o777) == 0o755
+    new = tmp_path / "fresh"
+    r = subprocess.run(
+        ["bash", "-c", f'die() {{ exit 1; }}\n{fn}\nmkdir_private "{new}"'],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and (new.stat().st_mode & 0o777) == 0o700

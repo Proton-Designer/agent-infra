@@ -936,3 +936,14 @@ def test_input_needed_text_is_counts_only_and_reads_naturally():
 
     assert summary_text(1, Counter({INPUT_LABEL: 1})) == "1 task needs input"
     assert summary_text(3, Counter({INPUT_LABEL: 3})) == "3 tasks need input"
+
+
+async def test_real_system_alerts_in_ops_are_exempt_from_the_ping_budget(rig):
+    await rig.set_wake("ayman", NTFY)
+    for _ in range(10):  # a flooder spends the 6 slots...
+        rig.clock.advance(61)
+        await rig.say("sender", "room-ops")
+    assert len(rig.posts) == 6
+    rig.clock.advance(61)
+    await rig.say("system", "room-ops", kind="system")  # ...but an indexer-down alert still rings
+    assert len(rig.posts) == 7

@@ -12,9 +12,12 @@ from pathlib import Path
 from ops.paths import Layout
 
 KEY = re.compile(r"^(HUB|BRAIN|NEO4J)_[A-Z0-9_]+$")
-SECRETISH = re.compile(r"(TOKEN|PASSWORD|PASSWD|SECRET|API_?KEY|CREDENTIAL)")
+SECRETISH = re.compile(r"(TOKEN|PASSWORD|PASSWD|PASS|SECRET|KEY|AUTH|CRED)")
 EX_CONFIG = 78
+REPO = Path(__file__).resolve().parent.parent
 NOT_SECRETS = frozenset({"HUB_WAKE_SECRET_ITEMS"})  # Keychain item NAMES, not secrets
+# keys with these endings hold flags/paths/addresses, never a secret value (HUB_PUBLIC_OAUTH_ENABLED...)
+SAFE_SUFFIXES = ("_FILE", "_ENABLED", "_ITEMS", "_HOSTS", "_URL", "_ADDRESS", "_TIMEZONE", "_PORT")
 
 
 class ConfigError(Exception):
@@ -30,7 +33,10 @@ def load_prod_env(path: Path) -> dict[str, str]:
     problem = secure_file(path)
     if problem:
         raise ConfigError(f"prod.env: {problem}")
-    for n, raw in enumerate(path.read_text().splitlines(), 1):
+    text = read_private(path)
+    if text is None:
+        raise ConfigError("prod.env: cannot be read safely")
+    for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -38,10 +44,30 @@ def load_prod_env(path: Path) -> dict[str, str]:
         k, v = k.strip(), v.strip().strip("'\"")
         if not sep or not KEY.match(k):
             raise ConfigError(f"prod.env line {n}: expected HUB_*/BRAIN_*/NEO4J_* KEY=VALUE")
-        if SECRETISH.search(k) and not k.endswith("_FILE") and k not in NOT_SECRETS:
+        if SECRETISH.search(k) and not k.endswith(SAFE_SUFFIXES) and k not in NOT_SECRETS:
             raise ConfigError(f"prod.env line {n}: {k} looks like a secret; use a *_FILE path")
         out[k] = v
     return out
+
+
+def read_private(p: Path) -> str | None:
+    """Contents via O_NOFOLLOW + fstat (regular, ours, no group/other access); None if unsafe."""
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+            or st.st_uid != os.getuid()
+        ):
+            return None
+        with os.fdopen(fd, "r", closefd=False) as f:
+            return f.read(1_000_000)
+    finally:
+        os.close(fd)
 
 
 def secure_file(p: Path) -> str | None:
@@ -91,6 +117,10 @@ def check_service(
         if why:
             problems.append(f"{what}: {p} ({why}){' - ' + nu if nu else ''}")
 
+    if (lay.data / ".env").exists():
+        problems.append(
+            f"{lay.data / '.env'} exists: services would load it as settings; remove it"
+        )
     if name == "hub":
         if not lay.hub_db.exists():
             problems.append(
@@ -136,7 +166,12 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
     """The environment a service starts with: a minimal base, prod.env, then the fixed wiring
     (which prod.env cannot override: hosts, ports and secret locations)."""
     base = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "USER") if k in os.environ}
-    env = {**base, **site}
+    prefixes = (
+        ("HUB_",) if name == "hub" else ("BRAIN_", "NEO4J_")
+    )  # each service sees only its own settings
+    mine = {k: v for k, v in site.items() if k.startswith(prefixes)}
+    # the repo is on PYTHONPATH because services run with the DATA dir as cwd (no repo .env is ever loaded)
+    env = {**base, **mine, "PYTHONPATH": str(REPO)}
     sec = lay.secrets
     if name == "hub":
         env |= {
@@ -166,7 +201,7 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
 
 def argv(name: str, uv: str) -> list[str]:
     """The command line of each service. Hosts are literals: nothing can widen them."""
-    base = [uv, "run", "--frozen", "--no-dev"]
+    base = [uv, "run", "--frozen", "--no-dev", "--project", str(REPO)]
     if name == "hub":
         return [*base, "uvicorn", "hub.app:app", "--host", "127.0.0.1", "--port", "8700"]
     if name == "brain-mcp":

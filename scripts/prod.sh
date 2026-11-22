@@ -9,7 +9,8 @@
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
 #   scripts/prod.sh hub ARGS...           the hub admin CLI on the production db (agent list, token rotate ID, ...)
-# --dry-run (install): render into $out and print what would happen; touches nothing else.
+#   scripts/prod.sh restore-check FILE    open a backup read-only: integrity_check + row counts (the restore drill)
+# --dry-run (install): render into a fresh mktemp dir; no .venv change, no network, no launchctl, no dirs created.
 # Layout: docs/runbooks/production.md. Secrets are files (0600) or Keychain items, never plists.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,15 +27,28 @@ die() { echo "prod.sh: $*" >&2; exit 1; }
 command -v uv >/dev/null || die "uv not found: brew install uv"
 UV="$(command -v uv)"
 export AGENT_INFRA_UV="$UV"
-ops() { uv run --frozen --no-dev python -m ops "$@"; }
+SYNC=("--frozen" "--no-dev")   # install/real runs may sync the env; --dry-run never does (set below)
+ops() { uv run "${SYNC[@]}" python -m ops "$@"; }
 
 valid_service() { local s; for s in "${SERVICES[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
+# Create a directory 0700 only if WE create it; an existing one must already be ours and private
+# (we never chmod something that was there before).
+mkdir_private() {
+  local d="$1"
+  if [ -e "$d" ]; then
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || die "$d exists but is not a plain directory owned by you: refusing to use it"
+    local mode; mode="$(stat -f '%Lp' "$d")"
+    case "$mode" in 700|500|600) ;; *) die "$d exists with mode $mode; fix it yourself (chmod 700) or point AGENT_INFRA_DATA/AGENT_INFRA_LOGS elsewhere" ;; esac
+  else
+    mkdir -p "$d"; chmod 700 "$d"
+  fi
+}
+
 mkdirs() {
   local d
-  for d in "$DATA" "$DATA/hub" "$DATA/indexer" "$DATA/backups" "$DATA/backups/hub" "$DATA/secrets" "$LOGS"; do
-    mkdir -p "$d"; chmod 700 "$d"
-  done
+  for d in "$DATA" "$LOGS"; do mkdir_private "$d"; done
+  for d in hub indexer backups backups/hub secrets; do mkdir_private "$DATA/$d"; done
   mkdir -p "$AGENTS"
 }
 
@@ -43,8 +57,10 @@ case "$cmd" in
   install)
     dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
     if [ "$dry" = 1 ]; then
-      out="${TMPDIR:-/tmp}/agent-infra-prod-dry-run"; mkdir -p "$out"
-      echo ">> dry run: rendering plists into $out (nothing is installed, no directories created)"
+      [ -x "$REPO/.venv/bin/python" ] || die 'no .venv yet: run uv sync --frozen --no-dev first (a dry run never installs anything)'
+      SYNC=("--no-sync")   # no .venv change, no network
+      out="$(mktemp -d "${TMPDIR:-/tmp}/agent-infra-dry-run.XXXXXX")"
+      echo ">> dry run: rendering plists into $out (nothing is installed, no directories created, .venv untouched)"
       ops render --out "$out" --uv "$UV"
       for s in "${SERVICES[@]}"; do ops run "$s" --dry-run >/dev/null 2>&1 && echo "   $s: would start" || echo "   $s: would NOT start yet (see \`ops check $s\`)"; done
       exit 0
@@ -55,11 +71,14 @@ case "$cmd" in
     for u in "${UNITS[@]}"; do
       plist="$AGENTS/com.agent-infra.$u.plist"
       plutil -lint "$plist" >/dev/null
-      launchctl bootout "gui/$UID_/com.agent-infra.$u" 2>/dev/null || true
+      loaded=0; launchctl print "gui/$UID_/com.agent-infra.$u" >/dev/null 2>&1 && loaded=1
+      # check FIRST: a failing check must never stop a service that is running today
       if [ "$u" != backup ] && ! ops check "$u"; then
-        echo ">> $u: installed but NOT started (fix the problems above, then: scripts/prod.sh restart $u)"
+        if [ "$loaded" = 1 ]; then echo ">> $u: new plist written but the running instance was LEFT RUNNING (fix the problems above, then: scripts/prod.sh restart $u)"
+        else echo ">> $u: installed but NOT started (fix the problems above, then: scripts/prod.sh restart $u)"; fi
         continue
       fi
+      launchctl bootout "gui/$UID_/com.agent-infra.$u" 2>/dev/null || true
       launchctl bootstrap "gui/$UID_" "$plist"
       echo ">> $u: loaded"
     done
@@ -74,14 +93,13 @@ case "$cmd" in
     ;;
   status)
     for u in "${UNITS[@]}"; do
-      if launchctl print "gui/$UID_/com.agent-infra.$u" >/tmp/.prod-status.$$ 2>&1; then
-        st="$(grep -E '^\s*state =' /tmp/.prod-status.$$ | head -1 | sed 's/^[[:space:]]*//')"
+      if info="$(launchctl print "gui/$UID_/com.agent-infra.$u" 2>&1)"; then
+        st="$(printf '%s\n' "$info" | grep -E '^[[:space:]]*state =' | head -1 | sed 's/^[[:space:]]*//')"
         echo "launchd  $u: ${st:-loaded}"
       else
         echo "launchd  $u: not loaded"
       fi
     done
-    rm -f /tmp/.prod-status.$$
     ops health || rc=$?
     ops ram || true
     exit "${rc:-0}"
@@ -122,13 +140,17 @@ case "$cmd" in
   backup)
     ops backup
     ;;
+  restore-check)
+    [ -n "${1:-}" ] || die "usage: prod.sh restore-check <backup file>"
+    ops restore-check "$1"
+    ;;
   hub)
     # the hub admin CLI against the PRODUCTION database, e.g.: scripts/prod.sh hub agent list
     [ -f "$DATA/hub/hub.db" ] || die "no production database yet: run init-hub first"
     HUB_DB_PATH="$DATA/hub/hub.db" exec uv run --frozen --no-dev python -m hub "$@"
     ;;
   *)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n "2,19p" "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

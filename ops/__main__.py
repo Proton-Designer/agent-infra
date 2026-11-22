@@ -6,11 +6,13 @@ import argparse
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from ops import backup as bk
 from ops import health as hl
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
+from ops.logs import rotate_logs
 from ops.paths import ALL_UNITS, SERVICES, layout
 from ops.render import RenderError, render
 
@@ -57,26 +59,35 @@ def cmd_check(a: argparse.Namespace) -> int:
     return EX_CONFIG if problems else 0
 
 
+def _fail_config(a: argparse.Namespace) -> int:
+    """Config failure: wait before exiting so launchd's KeepAlive does not turn it into a hot loop
+    that fills the error log (AGENT_INFRA_FAIL_SLEEP seconds, default 60; tests use 0)."""
+    if not a.dry_run:
+        time.sleep(float(os.environ.get("AGENT_INFRA_FAIL_SLEEP", "60")))
+    return EX_CONFIG
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     lay = layout()
     try:
         site = load_prod_env(lay.prod_env)
     except ConfigError as e:
         print(f"{a.service}: refusing to start: {e}", file=sys.stderr)
-        return EX_CONFIG
+        return _fail_config(a)
     problems = check_service(a.service, lay, site)
     if problems:
         for p in problems:
             print(f"{a.service}: refusing to start: {p}", file=sys.stderr)
-        return EX_CONFIG
+        return _fail_config(a)
     env = service_env(a.service, lay, site)
     cmd = argv(a.service, _uv())
     if a.dry_run:
         print(" ".join(cmd))
+        print(f"cwd={lay.data}")
         for k in sorted(env):
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
-    os.chdir(REPO)
+    os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     os.execve(cmd[0], cmd, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
@@ -89,7 +100,18 @@ def cmd_backup(a: argparse.Namespace) -> int:
         print(f"backup failed: {e}", file=sys.stderr)
         return 1
     gone = bk.rotate(lay.backups, a.keep)
-    print(f"backup {dest.name} ok; rotated out {len(gone)}")
+    rotated = rotate_logs(lay.logs)
+    print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
+    return 0
+
+
+def cmd_restore_check(a: argparse.Namespace) -> int:
+    try:
+        counts = bk.restore_check(Path(a.file))
+    except bk.BackupError as e:
+        print(f"restore-check failed: {e}", file=sys.stderr)
+        return 1
+    print("integrity ok; rows: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     return 0
 
 
@@ -105,6 +127,15 @@ def cmd_ram(a: argparse.Namespace) -> int:
         budget = hl.RAM_BUDGET_MB[k]
         print(f"{'ok  ' if v <= budget else 'OVER'} {k:<10} {v:7.0f} MB (budget {budget} MB)")
     return 0
+
+
+def _keep(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(
+            "--keep must be at least 1 (the newest backup is never deleted)"
+        )
+    return n
 
 
 def main(args: list[str] | None = None) -> int:
@@ -123,8 +154,11 @@ def main(args: list[str] | None = None) -> int:
     x.add_argument("--dry-run", action="store_true")
     x.set_defaults(fn=cmd_run)
     b = sub.add_parser("backup")
-    b.add_argument("--keep", type=int, default=bk.KEEP)
+    b.add_argument("--keep", type=_keep, default=bk.KEEP)
     b.set_defaults(fn=cmd_backup)
+    rc = sub.add_parser("restore-check")
+    rc.add_argument("file")
+    rc.set_defaults(fn=cmd_restore_check)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     ns = p.parse_args(args)

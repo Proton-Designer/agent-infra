@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def backup_sqlite(src: Path, dest_dir: Path, *, now: datetime | None = None) -> 
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # born 0600
     os.close(fd)
     try:
-        s = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+        s = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
         d = sqlite3.connect(tmp)
         try:
             s.backup(d)
@@ -48,9 +49,15 @@ def backup_sqlite(src: Path, dest_dir: Path, *, now: datetime | None = None) -> 
 
 
 def rotate(dest_dir: Path, keep: int = KEEP) -> list[Path]:
-    """Delete all but the newest `keep` backups; only files named like ours are ever touched."""
+    """Delete all but the newest `keep` backups (never fewer than 1: the newest always survives);
+    only files named like ours are ever touched. Stale `.partial` files from killed runs go too."""
+    keep = max(1, keep)
+    now = time.time()
+    for p in dest_dir.glob(".hub-*.db.partial"):
+        if now - p.stat().st_mtime > 86400:
+            p.unlink(missing_ok=True)
     mine = sorted((p for p in dest_dir.iterdir() if PATTERN.match(p.name)), key=lambda p: p.name)
-    gone = mine[:-keep] if keep > 0 else mine
+    gone = mine[:-keep]
     for p in gone:
         p.unlink()
     return gone
@@ -59,3 +66,24 @@ def rotate(dest_dir: Path, keep: int = KEEP) -> list[Path]:
 def latest(dest_dir: Path) -> Path | None:
     mine = sorted((p for p in dest_dir.iterdir() if PATTERN.match(p.name)), key=lambda p: p.name)
     return mine[-1] if mine else None
+
+
+def restore_check(path: Path) -> dict[str, int]:
+    """The quarterly drill in one call: open the copy read-only, integrity_check, row counts of the
+    tables that matter. Raises BackupError if anything is off."""
+    if not path.is_file():
+        raise BackupError("backup file not found")
+    con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        res = con.execute("PRAGMA integrity_check").fetchone()
+        if not res or res[0] != "ok":
+            raise BackupError("integrity_check failed")
+        counts = {}
+        for t in ("agents", "rooms", "messages", "tokens", "audit_log"):
+            try:
+                counts[t] = int(con.execute(f"SELECT count(*) FROM {t}").fetchone()[0])  # noqa: S608 (fixed names)
+            except sqlite3.Error:
+                counts[t] = -1
+        return counts
+    finally:
+        con.close()
