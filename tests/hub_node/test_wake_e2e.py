@@ -25,7 +25,7 @@ async def test_a_dm_resumes_the_sleeping_session_through_hub_node(live, tmp_path
     home = tmp_path.resolve() / "home"
     (home / ".claude-b").mkdir(parents=True)
     (home / "proj").mkdir()
-    register_session(home)
+    register_session(home, agent_id="cc-sleeper")
     node_token = await h.make("node-mini", scopes=["hub:read"])  # a listener needs nothing more
     runner = FakeRunner()
     node = HubNode(

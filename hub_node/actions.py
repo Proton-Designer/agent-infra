@@ -31,12 +31,14 @@ SESSION_ID = re.compile(
 )
 PANE = re.compile(r"^(%[0-9]{1,6}|[A-Za-z0-9_-]{1,40}:[0-9]{1,3}\.[0-9]{1,3})$")
 
-RESUME_KEYS = frozenset({"session_id"})
-RESUME_HINT_KEYS = frozenset(
-    {"session_id", "cwd", "config_dir"}
-)  # hints: honoured only under roots
-TMUX_KEYS = frozenset({"pane"})
-REQUEST_KEYS = frozenset({"id", "action", "target", "count", "room"})  # count/room: informational
+# The hub names only the session (cwd/config_dir may ride along as hints; the node ignores them and
+# uses what SessionStart recorded on this machine). tmux never takes a pane from the hub.
+TARGET_KEYS = frozenset({"session_id"})
+TARGET_HINT_KEYS = frozenset({"session_id", "cwd", "config_dir"})
+AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+REQUEST_KEYS = frozenset(
+    {"id", "action", "target", "count", "room", "agent_id"}
+)  # count/room: info
 
 
 class Rejected(Exception):
@@ -81,10 +83,12 @@ class Resolved:
 
     cwd: Path
     config_dir: Path
-    mcp_config: Path  # written by the node, in its own state directory
+    agent_id: str  # the hub agent that owns the session (from the SessionStart record)
+    mcp_config: Path | None = None  # resume only: written by the node, in its own state directory
+    tmux_pane: str | None = None  # the pane SessionStart recorded ($TMUX_PANE), if any
 
 
-Resolver = Callable[[str, Mapping[str, Any]], Resolved]
+Resolver = Callable[[str, Mapping[str, Any], str], Resolved]  # (session_id, target, action)
 
 
 def _inside(path: Path, home: Path) -> bool:
@@ -116,22 +120,26 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
         raise Rejected("action_not_allowed")
     if not isinstance(target, Mapping):
         raise Rejected("bad_target")
-    if action == "resume":
-        return _plan_resume(wake_id, target, bins, resolve)
-    return _plan_tmux(wake_id, target, bins)
-
-
-def _plan_resume(
-    wake_id: str, target: Mapping[str, Any], bins: Binaries, resolve: Resolver
-) -> Plan:
-    keys = set(target)
-    if keys != RESUME_KEYS and keys != RESUME_HINT_KEYS:
+    if set(target) != TARGET_KEYS and set(target) != TARGET_HINT_KEYS:
         raise Rejected("bad_target")
     session = target["session_id"]
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         raise Rejected("bad_session_id")
     session = session.lower()
-    info = resolve(session, target)  # raises Rejected: unknown session, bad record, bad token file
+    agent = request.get("agent_id")
+    if not isinstance(agent, str) or not AGENT_ID.fullmatch(agent):
+        raise Rejected("bad_agent_id")
+    info = resolve(session, target, action)  # raises Rejected: unknown session, bad record, ...
+    if info.agent_id != agent:  # the record belongs to a different agent than the one being woken
+        raise Rejected("agent_mismatch")
+    if action == "resume":
+        return _plan_resume(wake_id, session, info, bins)
+    return _plan_tmux(wake_id, info, bins)
+
+
+def _plan_resume(wake_id: str, session: str, info: Resolved, bins: Binaries) -> Plan:
+    if info.mcp_config is None:
+        raise Rejected("node_misconfigured")
     argv = [
         bins.claude,
         "-p",
@@ -161,10 +169,10 @@ def _plan_resume(
     return Plan(wake_id, "resume", f"resume:{session}", [Command(argv, env, str(info.cwd))])
 
 
-def _plan_tmux(wake_id: str, target: Mapping[str, Any], bins: Binaries) -> Plan:
-    if set(target) != TMUX_KEYS:
-        raise Rejected("bad_target")
-    pane = target["pane"]
+def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
+    pane = info.tmux_pane  # only the pane recorded for THIS session, never one from the hub
+    if pane is None:
+        raise Rejected("no_pane")
     if not isinstance(pane, str) or not PANE.fullmatch(pane):
         raise Rejected("bad_pane")
     env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}

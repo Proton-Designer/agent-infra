@@ -80,7 +80,6 @@ _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _SESSION = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I
 )
-_PANE = re.compile(r"^(%[0-9]{1,6}|[A-Za-z0-9_-]{1,40}:[0-9]{1,3}\.[0-9]{1,3})$")
 _ITEM = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _LABEL_BAD = re.compile(r"[^A-Za-z0-9#_.:-]")
 _CODE = re.compile(r"^[a-z0-9_]{1,40}$")
@@ -168,26 +167,23 @@ def validate_wake(wake: Any) -> dict[str, Any]:
 def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     keys = {
         "resume": {"session_id"},
-        "tmux": {"pane"},
+        "tmux": {"session_id"},
         "ntfy": {"url"},
         "routine": {"url", "token_item"},
     }[wtype]
     # resume: the hub names only the session. cwd / config_dir are optional hints the node honours
     # solely under roots configured on that machine; the node looks the rest up from the record the
     # plugin's SessionStart hook wrote there (hub_node/session.py). The MCP config is node-built.
-    hints = wtype == "resume" and set(t) == {"session_id", "cwd", "config_dir"}
+    hints = wtype in NODE_TYPES and set(t) == {"session_id", "cwd", "config_dir"}
     if set(t) != keys and not hints:
         raise ValueError(f"wake.target for {wtype} needs exactly {sorted(keys)}")
-    if wtype == "resume":
+    if wtype in NODE_TYPES:
         if not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"]):
             raise ValueError("target.session_id must be a UUID")
         for k in ("config_dir", "cwd") if hints else ():
             v = t[k]
             if not isinstance(v, str) or not v.startswith("/") or "\x00" in v or len(v) > 400:
                 raise ValueError(f"target.{k} must be an absolute path")
-    elif wtype == "tmux":
-        if not isinstance(t["pane"], str) or not _PANE.fullmatch(t["pane"]):
-            raise ValueError("target.pane must look like %12 or session:0.1")
     else:
         _https_url(t["url"])
         if wtype == "routine" and (
@@ -513,6 +509,7 @@ class WakeDispatcher:
                 top = top if top in SYSTEM_ROOMS else ""
                 data = {
                     "id": wid,
+                    "agent_id": agent_id,  # hub_node refuses when the session record names another
                     "action": wtype,
                     "target": wake["target"],
                     "count": count,

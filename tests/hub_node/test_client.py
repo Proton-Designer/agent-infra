@@ -20,6 +20,7 @@ from hub_node.config import (
 from hub_node.runner import RunResult
 
 SESSION = "3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5a6b"
+AGENT = "cc-mini-proj-1a2b"
 W1, W2, W3 = ("01JABCDEFGHJKMNPQRSTVWXYZ" + c for c in "012")
 
 
@@ -54,8 +55,8 @@ def register_session(home, session=SESSION, **record):
     tok = sdir / f"{session}.token"
     tok.write_text("ahk_sessiontoken")
     os.chmod(tok, 0o600)
-    rec = {"session_id": session, "cwd": str(home / "proj"), "config_dir": str(home / ".claude-b"),
-           "token_file": str(tok), **record}  # fmt: skip
+    rec = {"session_id": session, "agent_id": AGENT, "cwd": str(home / "proj"),
+           "config_dir": str(home / ".claude-b"), "token_file": str(tok), "tmux_pane": "%12", **record}  # fmt: skip
     p = sdir / f"{session}.session.json"
     p.write_text(json.dumps(rec))
     os.chmod(p, 0o600)
@@ -73,9 +74,13 @@ def settings(home, **kw):
 
 def resume_req(home, wid=W1, session=SESSION):
     return {
-        "id": wid, "action": "resume",
+        "id": wid, "action": "resume", "agent_id": AGENT,
         "target": {"session_id": session},
     }  # fmt: skip
+
+
+def tmux_req(wid=W1, session=SESSION):
+    return {"id": wid, "action": "tmux", "agent_id": AGENT, "target": {"session_id": session}}
 
 
 # ---------------------------------------------------------------- execute(): no network
@@ -118,19 +123,30 @@ def check_node_built_config(home, argv):
 async def test_tmux_checks_the_pane_exists_then_sends_literal_text_and_enter(home):
     runner = FakeRunner()
     node = HubNode(settings(home), lambda: "tok", runner)
-    res = await node.execute({"id": W1, "action": "tmux", "target": {"pane": "%12"}})
+    res = await node.execute(tmux_req())
     assert res["ok"] is True
     argvs = [c[0] for c in runner.calls]
     assert argvs[0][1] == "list-panes" and argvs[0][2] == "-a"
     assert argvs[1][1:] == ["send-keys", "-t", "%12", "-l", "Check your hub inbox"]
     assert argvs[2][1:] == ["send-keys", "-t", "%12", "Enter"]
     # a pane that does not exist gets nothing sent to it
-    runner2 = FakeRunner(panes=b"%1 a:0.0\n")
-    res = await HubNode(settings(home), lambda: "t", runner2).execute(
-        {"id": W2, "action": "tmux", "target": {"pane": "%99"}}
-    )
+    runner2 = FakeRunner(panes=b"%1 a:0.0\n")  # the recorded pane %12 is gone
+    res = await HubNode(settings(home), lambda: "t", runner2).execute(tmux_req(W2))
     assert res == {"type": "wake_result", "id": W2, "ok": False, "error": "pane_not_found"}
     assert len(runner2.calls) == 1
+
+
+async def test_a_wake_for_another_agent_or_a_session_without_a_pane_runs_nothing(home):
+    runner = FakeRunner()
+    node = HubNode(settings(home), lambda: "t", runner)
+    res = await node.execute({**tmux_req(), "agent_id": "cc-other-0000"})
+    assert res["error"] == "agent_mismatch"
+    res = await node.execute({**resume_req(home, W2), "agent_id": "cc-other-0000"})
+    assert res["error"] == "agent_mismatch"
+    other = "3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5aee"
+    register_session(home, other, tmux_pane=None)
+    assert (await node.execute(tmux_req(W3, other)))["error"] == "no_pane"
+    assert runner.calls == []
 
 
 async def test_rejected_requests_never_reach_the_runner(home):
@@ -139,11 +155,13 @@ async def test_rejected_requests_never_reach_the_runner(home):
     for bad in (
         {"id": W1, "action": "shell", "target": {"cmd": "rm -rf /"}},
         {"id": W1, "action": "resume", "target": {"session_id": "x; id"}},
-        {"id": W1, "action": "tmux", "target": {"pane": "%1;id"}},
-        {"id": "not-a-ulid", "action": "tmux", "target": {"pane": "%1"}},
+        {**tmux_req(), "target": {"pane": "%1;id"}},
+        {**tmux_req(), "target": {"pane": "%1", "session_id": SESSION}},
+        {**tmux_req(), "id": "not-a-ulid"},
+        {**tmux_req(), "agent_id": "cc-someone-else"},
         "rm -rf /",
         None,
-        {"id": W1, "action": "tmux", "target": {"pane": "%1"}, "text": "evil"},
+        {**tmux_req(), "text": "evil"},
     ):
         res = await node.execute(bad)
         assert res["ok"] is False and res["error"]

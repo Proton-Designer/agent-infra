@@ -56,8 +56,6 @@ class Settings:
     state_dir: Path = field(default_factory=lambda: Path.home() / ".local/state/agent-hub/node")
     repo: Path = field(default_factory=Path.cwd)  # where hub_channel runs from (uv --project)
     uv: str = ""
-    project_roots: tuple[Path, ...] = ()  # fallback hints only; empty = refuse
-    config_roots: tuple[Path, ...] = ()
     heartbeat_s: float = 30.0
     max_concurrent: int = 2
     min_resume_interval_s: float = 30.0  # per session, on top of the hub's own limits
@@ -113,10 +111,6 @@ def validate(s: Settings) -> Settings:
     return s
 
 
-def _paths(raw: str) -> tuple[Path, ...]:
-    return tuple(Path(p).expanduser() for p in raw.split(":") if p.strip())
-
-
 def from_env(env: Mapping[str, str] | None = None) -> Settings:
     e = dict(os.environ if env is None else env)
     home = Path(e.get("HUB_NODE_HOME") or Path.home())
@@ -141,8 +135,6 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         ).expanduser(),
         repo=Path(e.get("HUB_NODE_REPO") or Path.cwd()).expanduser(),
         uv=e.get("HUB_NODE_UV") or shutil.which("uv") or "",
-        project_roots=_paths(e.get("HUB_NODE_PROJECT_ROOTS", "")),
-        config_roots=_paths(e.get("HUB_NODE_CONFIG_ROOTS", "")),
     )
     return validate(s)
 

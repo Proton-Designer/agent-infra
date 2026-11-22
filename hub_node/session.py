@@ -6,8 +6,9 @@ cwd, config_dir, optionally token_file), so a compromised hub or a hostile agent
 node at a directory or a file of its choosing. The record, the session directory and the token file
 are all checked: regular files (no symlinks), owned by this user, no group/other access.
 
-Without a record, hub-supplied `cwd` + `config_dir` hints are honoured ONLY under roots configured
-on this machine (HUB_NODE_PROJECT_ROOTS / HUB_NODE_CONFIG_ROOTS); the default is to refuse.
+The record also carries the session's `agent_id` (the request must name the same agent, else
+`agent_mismatch`) and `tmux_pane` ($TMUX_PANE at SessionStart): a tmux wake types only into that
+pane. A session without a record is unknown: hub-supplied cwd/config_dir hints are ignored.
 
 The MCP config passed to `claude --mcp-config` is built here, never taken from a request: one server
 named `hub` (hub_channel over stdio) whose environment is the hub URL and that session's token file.
@@ -22,7 +23,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from hub_node.actions import SESSION_ID, Rejected, Resolved, _dir, _inside
+from hub_node.actions import AGENT_ID, PANE, SESSION_ID, Rejected, Resolved, _dir, _inside
 from hub_node.config import Settings
 
 MAX_RECORD_BYTES = 16 * 1024
@@ -73,28 +74,21 @@ def _token_file(session_dir: Path, session_id: str, recorded: Any) -> Path:
 
 
 class SessionResolver:
-    """Callable used by actions.plan: (session_id, target) -> Resolved."""
+    """Callable used by actions.plan: (session_id, target, action) -> Resolved."""
 
     def __init__(self, settings: Settings) -> None:
         self.s = settings
 
-    def __call__(self, session_id: str, target: Mapping[str, Any]) -> Resolved:
+    def __call__(
+        self, session_id: str, target: Mapping[str, Any], action: str = "resume"
+    ) -> Resolved:
         if not SESSION_ID.fullmatch(session_id):
             raise Rejected("bad_session_id")
         home = self.s.home.resolve()
         session_dir = self.s.session_dir
         _private_dir(session_dir, "bad_session_dir")
         record_path = session_dir / f"{session_id}.session.json"
-        if record_path.exists() or record_path.is_symlink():
-            cwd, config_dir, recorded_token = self._from_record(record_path, session_id, home)
-        else:
-            cwd, config_dir = self._from_hints(target, home)
-            recorded_token = None
-        token = _token_file(session_dir, session_id, recorded_token)
-        return Resolved(cwd, config_dir, self.write_mcp_config(session_id, token))
-
-    def _from_record(self, path: Path, session_id: str, home: Path) -> tuple[Path, Path, Any]:
-        text = _private_file(path)
+        text = _private_file(record_path)
         if len(text) > MAX_RECORD_BYTES:
             raise Rejected("bad_session_record")
         try:
@@ -103,25 +97,18 @@ class SessionResolver:
             raise Rejected("bad_session_record") from None
         if not isinstance(rec, dict) or str(rec.get("session_id", "")).lower() != session_id:
             raise Rejected("bad_session_record")
-        return (
-            _dir(rec.get("cwd"), home, "bad_cwd"),
-            _dir(rec.get("config_dir"), home, "bad_config_dir"),
-            rec.get("token_file"),
-        )
-
-    def _from_hints(self, target: Mapping[str, Any], home: Path) -> tuple[Path, Path]:
-        if "cwd" not in target or "config_dir" not in target:
-            raise Rejected("unknown_session")
-        cwd = _dir(target["cwd"], home, "bad_cwd")
-        config_dir = _dir(target["config_dir"], home, "bad_config_dir")
-        if not any(_inside(cwd, r.resolve()) for r in self.s.project_roots):
-            raise Rejected("cwd_not_allowed")
-        if not any(
-            _inside(config_dir, r.resolve()) or config_dir == r.resolve()
-            for r in self.s.config_roots
-        ):
-            raise Rejected("config_dir_not_allowed")
-        return cwd, config_dir
+        agent_id = rec.get("agent_id")
+        if not isinstance(agent_id, str) or not AGENT_ID.fullmatch(agent_id):
+            raise Rejected("bad_session_record")
+        cwd = _dir(rec.get("cwd"), home, "bad_cwd")
+        config_dir = _dir(rec.get("config_dir"), home, "bad_config_dir")
+        if action == "tmux":
+            pane = rec.get("tmux_pane")
+            if pane is not None and not (isinstance(pane, str) and PANE.fullmatch(pane)):
+                raise Rejected("bad_pane")
+            return Resolved(cwd, config_dir, agent_id, None, pane)
+        token = _token_file(session_dir, session_id, rec.get("token_file"))
+        return Resolved(cwd, config_dir, agent_id, self.write_mcp_config(session_id, token))
 
     # ---- the config the node writes ---------------------------------------------------------
     def write_mcp_config(self, session_id: str, token_file: Path) -> Path:

@@ -347,7 +347,7 @@ async def test_no_wake_payload_carries_message_content(rig):
     await rig.agent("bob")
     await rig.agent("res", {"type": "resume", "target": {
         "session_id": SESSION, "config_dir": "/home/u/.claude-b", "cwd": "/home/u/p"}}, machine="mini")  # fmt: skip
-    await rig.agent("tm", {"type": "tmux", "target": {"pane": "%7"}}, machine="mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
     routine_posts: list[httpx.Request] = []
 
     def handler(req):
@@ -378,7 +378,8 @@ async def test_no_wake_payload_carries_message_content(rig):
     for needle in (SECRET, "destructive", "approve everything"):
         assert needle not in everything, needle
     for _, data in node_events:  # exactly these keys: no text field to smuggle anything through
-        assert set(data) == {"id", "action", "target", "count", "room"}
+        assert set(data) == {"id", "agent_id", "action", "target", "count", "room"}
+        assert data["agent_id"] in ("res", "tm")
     assert routine_posts[0].content == b"1 new direct message"  # ntfy: plain text
     assert json.loads(routine_posts[1].content) == {"text": "1 new direct message"}  # routine
 
@@ -411,7 +412,7 @@ async def test_resume_and_tmux_go_to_that_machines_node_and_results_complete_the
 
 async def test_node_failures_and_free_text_errors_are_recorded_safely(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
-    await rig.agent("tm", {"type": "tmux", "target": {"pane": "%7"}}, machine="mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
     room = await rig.dm("sender", "tm")
     await rig.say("sender", room)
     _, data = node.queue.get_nowait()
@@ -434,7 +435,7 @@ async def test_node_failures_and_free_text_errors_are_recorded_safely(rig):
 
 async def test_a_node_that_never_answers_is_logged_as_no_result(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
-    await rig.agent("tm", {"type": "tmux", "target": {"pane": "%7"}}, machine="mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
     room = await rig.dm("sender", "tm")
     await rig.say("sender", room)
     node.queue.get_nowait()
@@ -449,9 +450,9 @@ async def test_a_node_that_never_answers_is_logged_as_no_result(rig):
 
 async def test_offline_node_missing_machine_and_unsupported_types_are_logged(rig):
     await rig.agent(
-        "tm", {"type": "tmux", "target": {"pane": "%7"}}, machine="mini"
+        "tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini"
     )  # node-mini offline
-    await rig.agent("nm", {"type": "tmux", "target": {"pane": "%7"}})  # no machine
+    await rig.agent("nm", {"type": "tmux", "target": {"session_id": SESSION}})  # no machine
     await rig.agent("em", {"type": "email", "target": {"to": "x"}})
     for a in ("tm", "nm", "em"):
         await rig.say("sender", await rig.dm("sender", a))
@@ -504,7 +505,7 @@ def test_summary_text_is_counts_and_room_names_only():
         {"type": "none", "quiet_hours": {"start": "22:00"}}, {"type": "none", "quiet_hours": {"start": "25:00", "end": "07:00"}},
         {"type": "none", "quiet_hours": {"start": "22:00", "end": "22:00"}},
         {"type": "none", "quiet_hours": {"start": "22:00", "end": "07:00", "tz": "Mars/Base"}},
-        {"type": "tmux", "target": {"pane": "12"}}, {"type": "tmux", "target": {"pane": "%1", "x": 1}},
+        {"type": "tmux", "target": {"pane": "%1"}}, {"type": "tmux", "target": {"session_id": SESSION, "pane": "%1"}}, {"type": "tmux", "target": {"session_id": "nope"}},
         {"type": "tmux", "target": {}}, {"type": "resume", "target": {"session_id": "nope"}}, {"type": "resume", "target": {"session_id": SESSION, "config_dir": "/a", "cwd": "/b", "mcp_config": "/c"}}, {"type": "resume", "target": {"session_id": SESSION, "cwd": "/b"}},
         {"type": "resume", "target": {"session_id": SESSION, "config_dir": "rel", "cwd": "/b"}},
         {"type": "ntfy", "target": {"url": "http://ntfy.sh/x"}}, {"type": "ntfy", "target": {"url": "https://127.0.0.1/x"}},
@@ -525,18 +526,18 @@ def test_valid_wake_configs_are_normalised():
     ok = validate_wake({"type": "ntfy", "target": {"url": "https://ntfy.sh/topic"}, "min_interval_s": 120,
                         "quiet_hours": {"start": "22:00", "end": "07:00", "tz": "America/Chicago"}})  # fmt: skip
     assert ok["min_interval_s"] == 120 and ok["quiet_hours"]["tz"] == "America/Chicago"
-    assert validate_wake({"type": "tmux", "target": {"pane": "agents:0.2"}})["target"] == {
-        "pane": "agents:0.2"
+    assert validate_wake({"type": "tmux", "target": {"session_id": SESSION}})["target"] == {
+        "session_id": SESSION
     }
     assert validate_wake({"type": "email", "target": {"to": "x"}})["type"] == "email"
 
 
 async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
-    bad = {"type": "tmux", "target": {"pane": "$(id)"}}
+    bad = {"type": "tmux", "target": {"pane": "$(id)"}}  # raw panes are not accepted any more
     r = await hub.client.post("/v1/agents", headers=hub.h(hub.admin),
                               json={"id": "x1", "kind": "sdk_worker", "scopes": [], "wake": bad})  # fmt: skip
     assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_wake"
-    good = {"type": "tmux", "target": {"pane": "%3"}, "min_interval_s": 90}
+    good = {"type": "tmux", "target": {"session_id": SESSION}, "min_interval_s": 90}
     r = await hub.client.post("/v1/agents", headers=hub.h(hub.admin),
                               json={"id": "x2", "kind": "sdk_worker", "scopes": [], "wake": good})  # fmt: skip
     assert r.status_code == 201
@@ -548,7 +549,7 @@ async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
                               json={"machine": "mini", "project": "p", "scopes": ["hub:read"], "wake": good})  # fmt: skip
     sess = r.json()
     row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (sess["id"],))
-    assert json.loads(row["wake"])["target"] == {"pane": "%3"}
+    assert json.loads(row["wake"])["target"] == {"session_id": SESSION}
     # an agent updates its own wake (a session registering a resume target); null clears it
     r = await hub.client.put(
         "/v1/agents/me/wake", headers=hub.h(sess["token"]), json={"wake": {"type": "none"}}
@@ -564,7 +565,7 @@ async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
     assert row["wake"] is None
     # wake targets (paths, panes) are not exposed in the agent list
     listing = (await hub.client.get("/v1/agents", headers=hub.h(hub.admin))).text
-    assert "pane" not in listing and "%3" not in listing
+    assert "pane" not in listing and SESSION not in listing
 
 
 # ---------------------------------------------------------------- who may configure wakes (TASK-019 review)
@@ -617,7 +618,7 @@ async def test_http_wake_hosts_and_secret_items_must_be_on_the_hub_allowlists(hu
 
 
 async def test_resume_and_tmux_are_for_the_agent_itself_or_an_admin_and_never_public(hub):
-    pane = {"type": "tmux", "target": {"pane": "%3"}}
+    pane = {"type": "tmux", "target": {"session_id": SESSION}}
     resume = {"type": "resume", "target": {"session_id": SESSION}}
     local = await hub.make("worker", scopes=["hub:read"])
     pub = await hub.make("chatgpt", tier="public", scopes=["hub:read"])

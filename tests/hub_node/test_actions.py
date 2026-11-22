@@ -24,19 +24,23 @@ def bins(home: Path) -> Binaries:
     return Binaries("/opt/homebrew/bin/claude", "/opt/homebrew/bin/tmux", "/usr/bin:/bin", home)
 
 
+AGENT = "cc-mini-proj-1a2b"
+
+
 @pytest.fixture
 def resolver(home: Path):
-    calls: list[tuple[str, dict]] = []
+    calls: list[tuple[str, dict, str]] = []
+    state: dict = {"pane": "%12", "agent": AGENT}
 
-    def resolve(session_id, target):
-        calls.append((session_id, dict(target)))
+    def resolve(session_id, target, action):
+        calls.append((session_id, dict(target), action))
         if session_id == UNKNOWN:
             raise Rejected("unknown_session")
-        return Resolved(
-            home / "proj", home / ".claude-b", home / "state" / "mcp" / f"{session_id}.json"
-        )
+        mcp = home / "state" / "mcp" / f"{session_id}.json" if action == "resume" else None
+        return Resolved(home / "proj", home / ".claude-b", state["agent"], mcp, state["pane"])
 
     resolve.calls = calls  # type: ignore[attr-defined]
+    resolve.state = state  # type: ignore[attr-defined]
     return resolve
 
 
@@ -47,11 +51,23 @@ UNKNOWN = "00000000-0000-4000-8000-000000000000"
 def resume(**over):
     target = {"session_id": SESSION}
     target.update(over)
-    return {"id": WAKE, "action": "resume", "target": target, "count": 3, "room": "#work-queue"}
+    return {
+        "id": WAKE,
+        "action": "resume",
+        "agent_id": AGENT,
+        "target": target,
+        "count": 3,
+        "room": "#work-queue",
+    }
 
 
-def tmux(pane="%12", **over):
-    return {"id": WAKE, "action": "tmux", "target": {"pane": pane, **over}}
+def tmux(**over):
+    return {
+        "id": WAKE,
+        "action": "tmux",
+        "agent_id": AGENT,
+        "target": {"session_id": SESSION, **over},
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +158,7 @@ def test_the_budget_cap_is_configurable_and_the_extra_env_is_explicit(home):
     cmd = A.plan(
         resume(),
         custom,
-        lambda sid, t: Resolved(home / "proj", home / ".claude-b", home / "m.json"),
+        lambda sid, t, a: Resolved(home / "proj", home / ".claude-b", AGENT, home / "m.json"),
     ).commands[0]
     assert cmd.argv[cmd.argv.index("--max-budget-usd") + 1] == "1.25"
     assert (
@@ -156,7 +172,11 @@ def test_the_hub_cannot_supply_an_mcp_config_or_paths_the_node_looks_them_up(bin
     assert reject(resume(cwd="/tmp"), bins) == "bad_target"  # hints need BOTH cwd and config_dir
     assert reject(resume(session_id=UNKNOWN), bins) == "unknown_session"
     A.plan(resume(cwd="/a", config_dir="/b"), bins)  # hints pass through to the resolver...
-    assert resolver.calls[-1][1] == {"session_id": SESSION, "cwd": "/a", "config_dir": "/b"}
+    assert resolver.calls[-1][1] == {
+        "session_id": SESSION,
+        "cwd": "/a",
+        "config_dir": "/b",
+    }  # the node ignores them
     # ...which alone decides (see test_session.py); the argv never carries them
     argv = A.plan(resume(cwd="/a", config_dir="/b"), bins).commands[0].argv
     assert "/a" not in argv and "/b" not in argv
@@ -178,31 +198,61 @@ def test_session_ids_must_be_uuids(home, bins):
     assert A.plan(resume(session_id=SESSION.upper()), bins).commands[0].argv[4] == SESSION
 
 
-def test_tmux_builds_two_argv_lists_literal_text_then_enter(bins):
-    p = A.plan(tmux("%12"), bins)
+def test_tmux_types_only_into_the_pane_recorded_for_the_session(bins, resolver):
+    p = A.plan(tmux(), bins)
     assert [c.argv for c in p.commands] == [
         ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "-l", "Check your hub inbox"],
         ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "Enter"],
     ]
     assert p.precheck_pane == "%12" and p.key == "tmux:%12"
-    assert A.plan(tmux("agents:0.2"), bins).commands[0].argv[3] == "agents:0.2"
+    assert resolver.calls[-1][2] == "tmux"
+    resolver.state["pane"] = "agents:0.2"
+    assert A.plan(tmux(), bins).commands[0].argv[3] == "agents:0.2"
+
+
+def test_the_hub_cannot_name_a_pane(bins):
+    for extra in ({"pane": "%1"}, {"pane": "agents:0.1"}):
+        assert reject(tmux(**extra), bins) == "bad_target"
+    req = {"id": WAKE, "action": "tmux", "agent_id": AGENT, "target": {"pane": "%1"}}
+    assert reject(req, bins) == "bad_target"  # the old {pane} target shape is gone
 
 
 @pytest.mark.parametrize(
     "pane",
     ["", "12", "%", "%x", "%1234567", "a b", "agents", "agents:0", "agents:0.2.3", "ag;ents:0.1", "$(id):0.1",
-     "-t", "-lfoo", "%1;rm", "a" * 60 + ":0.1", ":0.1", "agents:0.1\n", None, 3],
+     "-t", "-lfoo", "%1;rm", "a" * 60 + ":0.1", ":0.1", "agents:0.1\n", 3],
 )  # fmt: skip
-def test_tmux_panes_must_match_the_known_patterns(pane, bins):
-    assert reject(tmux(pane), bins) == "bad_pane"
+def test_a_recorded_pane_must_still_match_the_known_patterns(pane, bins, resolver):
+    resolver.state["pane"] = pane
+    assert reject(tmux(), bins) == "bad_pane"
+
+
+def test_a_session_without_a_recorded_pane_cannot_be_woken_by_tmux(bins, resolver):
+    resolver.state["pane"] = None
+    assert reject(tmux(), bins) == "no_pane"
+    assert actions.plan  # resume does not need a pane
+    resolver.state["pane"] = None
+    assert A.plan(resume(), bins).action == "resume"
+
+
+def test_the_woken_agent_must_be_the_one_the_record_names(bins, resolver):
+    for builder in (resume, tmux):
+        req = builder()
+        req["agent_id"] = "cc-other-9z9z"
+        assert reject(req, bins) == "agent_mismatch"
+        del req["agent_id"]
+        assert reject(req, bins) == "bad_agent_id"
+        for bad in ("", "UPPER", "a b", None, 5, "x" * 70, "../x"):
+            req["agent_id"] = bad
+            assert reject(req, bins) == "bad_agent_id", bad
+    resolver.state["agent"] = "someone-else"  # the record belongs to another agent
+    assert reject(resume(), bins) == "agent_mismatch"
+    assert reject(tmux(), bins) == "agent_mismatch"
 
 
 def test_tmux_takes_no_text_from_the_hub(bins):
-    assert reject(tmux("%1", text="rm -rf /"), bins) == "bad_target"
-    assert (
-        reject({"id": WAKE, "action": "tmux", "target": {"pane": "%1"}, "text": "x"}, bins)
-        == "bad_request"
-    )
+    assert reject(tmux(text="rm -rf /"), bins) == "bad_target"
+    assert reject({**tmux(), "text": "x"}, bins) == "bad_request"
 
 
 @pytest.mark.parametrize(
@@ -210,7 +260,7 @@ def test_tmux_takes_no_text_from_the_hub(bins):
     ["", "abc", "01JABCDEFGHJKMNPQRSTVWXYZ", "01JABCDEFGHJKMNPQRSTVWXYZ0Z", "../../x", None, 5],
 )
 def test_wake_ids_must_be_ulids(bad, bins):
-    assert reject({"id": bad, "action": "tmux", "target": {"pane": "%1"}}, bins) == "bad_id"
+    assert reject({**tmux(), "id": bad}, bins) == "bad_id"
 
 
 @pytest.mark.parametrize("junk", [None, "resume", 5, [], [["action", "resume"]]])
