@@ -5,7 +5,7 @@
 <section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
 <section><h2>Goals</h2>
 {% for g in view.goals %}
-<div class="goal"><div>{{ g.title }}</div><div class="bar-track" title="{{ g.done }} of {{ g.total }} tasks"><span style="width:{{ (100 * g.done // g.total) if g.total else 0 }}%"></span></div><div class="muted">{{ g.done }}/{{ g.total }} tasks</div></div>
+<div class="goal"><div>{{ g.title }}</div><progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress><div class="muted">{{ g.done }}/{{ g.total }} tasks</div></div>
 {% else %}<p class="muted">No active goals.</p>{% endfor %}
 </section>
 <section><h2>#ops</h2>

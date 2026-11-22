@@ -23,7 +23,13 @@ SLOW_TTL_S = 60.0
 ONLINE = ("idle", "busy", "blocked")
 OPS_ALERT_HOURS = 24
 BACKUP_WARN_H, BACKUP_BAD_H = 30.0, 72.0
+OPS_TEXT_MAX = 280
+ACK_KINDS = ("ops_alert",)
 Probe = Callable[[], dict[str, tuple[bool, str]]]
+
+
+def trunc(text: str, n: int = OPS_TEXT_MAX) -> str:
+    return text if len(text) <= n else text[: n - 1] + "\u2026"
 
 
 def default_probe() -> dict[str, tuple[bool, str]]:
@@ -167,14 +173,21 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         .replace("+00:00", "Z")
     )
     for r in await db.fetchall(
-        "SELECT id, body, created_at FROM messages WHERE room_id='room-ops' AND kind='system' AND created_at > ?"
-        " ORDER BY seq DESC LIMIT 20",
+        "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages"
+        " WHERE room_id='room-ops' AND kind='system' AND created_at > ? ORDER BY seq DESC LIMIT 20",
         (since,),
     ):
-        if r["id"] not in acked:
-            items.append(
-                {"kind": "ops", "text": r["body"], "ref": r["id"], "href": "", "ack": "ops_alert"}
-            )
+        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+            continue  # already seen, or an all-clear notice that needs no action
+        items.append(
+            {
+                "kind": "ops",
+                "text": trunc(r["body"]),
+                "ref": r["id"],
+                "href": "",
+                "ack": "ops_alert",
+            }
+        )
     ring = await _status_of(getattr(getattr(app_state, "slack_bridge", None), "ringer", None))
     if ring and ring.get("session") == "expired":
         items.append(
@@ -188,7 +201,9 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
     return items
 
 
-async def status_bar(db: Database, app_state: Any, owner_id: str) -> dict[str, Any]:
+async def status_bar(
+    db: Database, app_state: Any, owner_id: str, needs: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     s = app_state.settings
     cache = _cache(app_state)
     probe: Probe = getattr(app_state, "console_probe", None) or default_probe
@@ -212,9 +227,14 @@ async def status_bar(db: Database, app_state: Any, owner_id: str) -> dict[str, A
             " AND json_extract(data,'$.alert') IN ('public_exposure_failed','public_exposure_recovered') ORDER BY seq DESC LIMIT 1"
         )
         failing = bool(last and last["a"] == "public_exposure_failed")
-        items.append(
-            _item("exposure", "exposure", BAD if failing else OK, "FAILING" if failing else "✓")
-        )
+        watch = getattr(app_state, "exposure_watch", None)
+        last_ok = getattr(watch, "last_ok", "n/a")
+        if failing or last_ok is False:
+            items.append(_item("exposure", "exposure", BAD, "FAILING"))
+        elif last_ok is None:
+            items.append(_item("exposure", "exposure", WARN, "not checked yet"))
+        else:
+            items.append(_item("exposure", "exposure", OK, "\u2713"))
     slack = await _status_of(getattr(app_state, "slack_bridge", None))
     if slack is None:
         items.append(_item("slack", "slack", OFF, "off"))
@@ -257,8 +277,8 @@ async def status_bar(db: Database, app_state: Any, owner_id: str) -> dict[str, A
         ),
     )
     items.append(_item("online", "online", OK, str(online["n"] if online else 0)))
-    needs = len(await needs_you(db, app_state, owner_id))
-    return {"items": items, "needs": needs, "paused": paused}
+    n_needs = len(needs if needs is not None else await needs_you(db, app_state, owner_id))
+    return {"items": items, "needs": n_needs, "paused": paused}
 
 
 async def online_agents(db: Database) -> list[dict[str, Any]]:
@@ -299,7 +319,9 @@ async def ops_alerts(db: Database, limit: int = 10) -> list[dict[str, Any]]:
         "SELECT body, created_at FROM messages WHERE room_id='room-ops' AND kind='system' ORDER BY seq DESC LIMIT ?",
         (limit,),
     )
-    return [{"text": r["body"], "ago": ago(r["created_at"]), "at": r["created_at"]} for r in rows]
+    return [
+        {"text": trunc(r["body"]), "ago": ago(r["created_at"]), "at": r["created_at"]} for r in rows
+    ]
 
 
 async def overview(db: Database, app_state: Any, ctx: AuthContext) -> dict[str, Any]:
@@ -315,4 +337,11 @@ async def overview(db: Database, app_state: Any, ctx: AuthContext) -> dict[str, 
 
 
 async def ack(db: Database, ctx: AuthContext, kind: str, ref: str) -> None:
+    """Only the one contract kind, and only for a real #ops system message (no junk rows)."""
+    from hub.rooms.errors import HubError
+
+    if kind not in ACK_KINDS:
+        raise HubError(422, f"kind must be one of {', '.join(ACK_KINDS)}")
+    if not await db.fetchone("SELECT 1 FROM messages WHERE id=? AND room_id='room-ops'", (ref,)):
+        raise HubError(404, "no such #ops message")
     await goals.ack(db, ctx, kind, ref)

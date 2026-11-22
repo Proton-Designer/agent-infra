@@ -29,3 +29,4 @@
 .rooms td, .rooms th { padding:5px 8px; } .bridge h3 { margin:0 0 6px; } .bridge.bad { border-color:var(--blocked); } .bridge.warn { border-color:var(--warn); }
 #bridges { display:grid; gap:10px; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); }
 .post textarea { width:100%; font:inherit; padding:6px; margin-top:8px; } .ok { color:var(--ok); }
+.goal-bar { width:100%; height:8px; accent-color:var(--ok); }

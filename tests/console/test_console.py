@@ -96,13 +96,11 @@ async def test_needs_you_lists_ops_alerts_tasks_and_dms_and_ack_clears_an_alert(
     assert 'class="needs has"' in bar
     # ack needs CSRF + the owner; then the alert is gone but the task stays
     assert (
-        await cl.post(
-            "/dashboard/ack", data={"kind": "ops_alert", "ref": "01OPSALERT0000000000000001"}
-        )
+        await cl.post("/dashboard/ack", data={"kind": "ops_alert", "ref": OPS})
     ).status_code == 403
     r = await cl.post(
         "/dashboard/ack",
-        data={"kind": "ops_alert", "ref": "01OPSALERT0000000000000001"},
+        data={"kind": "ops_alert", "ref": OPS},
         headers=HX,
     )
     assert (
@@ -182,7 +180,12 @@ async def test_online_strip_shows_presence_and_goals_progress(hub):
     assert (
         "w1" in html and "mini" in html and "busy" in html and "TASK-9 &lt;i&gt;x&lt;/i&gt;" in html
     )
-    assert "Ship v1" in html and "1/2 tasks" in html and "width:50%" in html
+    assert (
+        "Ship v1" in html
+        and "1/2 tasks" in html
+        and '<progress class="goal-bar" value="1" max="2"' in html
+    )
+    assert 'style="' not in html  # the CSP (default-src \'self\') blocks inline styles
 
 
 async def _owner_ctx(hub):
@@ -233,7 +236,7 @@ async def test_no_console_route_exists_on_the_public_app(tmp_path):
         ):
             for method in ("GET", "POST"):
                 r = await c.request(method, p, headers={"HX-Request": "true"})
-                assert r.status_code in (401, 403, 404, 405), (p, method, r.status_code)
+                assert r.status_code == 404, (p, method, r.status_code)
                 assert "AGENT HUB" not in r.text
 
 
@@ -249,3 +252,81 @@ async def test_the_cache_serves_health_for_15_seconds_and_ago_formats():
     await cache.get("h", 15, lambda: calls.append(1) or 1)
     assert len(calls) == 2
     assert service.ago(None) == "never" and service.ago("garbage") == "?"
+
+
+OPS = "01OPSALERT0000000000000001"
+
+
+async def _ops(hub, body, alert=None, mid=OPS):
+    import json
+
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) VALUES"
+            " (?,'room-ops','system','system',?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            (mid, body, json.dumps({"alert": alert}) if alert else None),
+        )
+
+
+async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
+    hub.app.state.console_probe = fake_probe()
+    await _ops(hub, "A" * 15000, "x_alert")
+    c = await login(hub)
+    top = (await c.get("/dashboard")).text.split("Recent messages")[
+        0
+    ]  # needs + #ops (the feed has its own 400 cap)
+    assert "A" * 281 not in top and "A" * 270 in top and len(top) < 12000
+    assert "A" * 281 not in (await c.get("/dashboard/fragments/needs")).text
+
+
+async def test_recovered_notices_are_not_needs_you_items(hub):
+    hub.app.state.console_probe = fake_probe()
+    await _ops(hub, "Public exposure check recovered: fine", "public_exposure_recovered")
+    await _ops(
+        hub, "Token rotation due: agent x", "token-rotation:x", mid="01OPSALERT0000000000000002"
+    )
+    needs = (await (await login(hub)).get("/dashboard/fragments/needs")).text
+    assert "recovered" not in needs and "Token rotation due" in needs
+
+
+async def test_ack_is_csrf_protected_whitelisted_and_needs_a_real_ops_message(hub):
+    hub.app.state.console_probe = fake_probe()
+    await _ops(hub, "alert")
+    c = await login(hub)
+    data = {"kind": "ops_alert", "ref": OPS}
+    assert (await c.post("/dashboard/ack", data=data)).status_code == 403
+    assert (
+        await c.post("/dashboard/ack", data=data, headers={**HX, "Origin": "http://evil.example"})
+    ).status_code == 403
+    assert (
+        await c.post("/dashboard/ack", data={"kind": "anything", "ref": OPS}, headers=HX)
+    ).status_code == 422
+    assert (
+        await c.post(
+            "/dashboard/ack", data={"kind": "ops_alert", "ref": "01NOSUCHMESSAGE"}, headers=HX
+        )
+    ).status_code == 404
+    assert (await c.post("/dashboard/ack", data=data, headers=HX)).status_code == 200
+    n = await hub.db.fetchone("SELECT COUNT(*) AS n FROM ui_acks")
+    assert n is not None and n["n"] == 1  # only the one valid ack was stored
+    # pause from the status bar is the existing CSRF-protected route
+    assert (await c.post("/dashboard/pause")).status_code == 403
+
+
+async def test_exposure_chip_uses_the_watch_state(hub):
+    from types import SimpleNamespace
+
+    hub.app.state.console_probe = fake_probe()
+    hub.app.state.settings = hub.app.state.settings.model_copy(update={"public_enabled": True})
+    c = await login(hub)
+    hub.app.state.exposure_watch = SimpleNamespace(last_ok=None)
+    assert "not checked yet" in (await c.get("/dashboard/fragments/statusbar")).text
+    hub.app.state.exposure_watch = SimpleNamespace(last_ok=False)
+    assert (
+        'chip bad" title="exposure: FAILING"'
+        in (await c.get("/dashboard/fragments/statusbar")).text
+    )
+    hub.app.state.exposure_watch = SimpleNamespace(last_ok=True)
+    assert (
+        'chip ok" title="exposure: \u2713"' in (await c.get("/dashboard/fragments/statusbar")).text
+    )

@@ -79,6 +79,10 @@ class ExposureWatch:
             notifier  # publish after the insert: the ntfy ping and live stream hang off it
         )
         self._failing = False
+        self.last_ok: bool | None = (
+            None  # None until the first check ran (the Control Center shows it)
+        )
+        self.last_at: str | None = None
         self._last_alert: float | None = None
 
     async def tick(self) -> bool:
@@ -86,6 +90,7 @@ class ExposureWatch:
             ok = await self.runner()
         except Exception:  # a broken check is a failed check
             ok = False
+        self.last_ok, self.last_at = ok, now()
         if not ok:
             t = self.clock()
             if self._last_alert is None or t - self._last_alert >= self.repeat_s:

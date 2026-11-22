@@ -19,8 +19,10 @@ from hub.rooms.errors import HubError
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 
 
-async def _chrome(request: Request, ctx: AuthContext, active: str = "overview") -> dict:
-    bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
+async def _chrome(
+    request: Request, ctx: AuthContext, active: str = "overview", needs: list | None = None
+) -> dict:
+    bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id, needs)
     return {"bar": bar, "paused": bar["paused"], "active": active}
 
 
@@ -33,7 +35,12 @@ async def overview_page(request: Request) -> Response:
     async with db.write() as c:
         await audit(c, got.agent_id, "dashboard.view", "overview", {"ip": client_ip(request)})
     view = await service.overview(db, request.app.state, got)
-    return render(request, "console/overview.html", view=view, **await _chrome(request, got))
+    return render(
+        request,
+        "console/overview.html",
+        view=view,
+        **await _chrome(request, got, "overview", view["needs"]),
+    )
 
 
 @router.get("/fragments/statusbar", response_class=HTMLResponse)
