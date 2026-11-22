@@ -110,7 +110,7 @@ def check_service(
         sa = (
             service_account_file
             or Path(
-                site.get("BRAIN_SERVICE_ACCOUNT_FILE")
+                site.get("BRAIN_GOOGLE_SA_KEY_FILE")
                 or "~/.config/agent-infra/google-service-account.json"
             ).expanduser()
         )
