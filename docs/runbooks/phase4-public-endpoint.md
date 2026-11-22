@@ -23,7 +23,7 @@ Beyond the spec: only `public`/`external` identities are accepted (an `owner`/`l
 an `auth.deny tier_not_public` audit row); tokens carry an optional `audience` (`tokens.audience`): an
 audience-bound token works ONLY on the resource it names, and is refused on the private endpoints. Static
 per-agent tokens (no audience) work on both for public/external identities (the "static header keys" first step).
-Per-agent rate limit (`HUB_PUBLIC_RATE_PER_MIN`, default 60), 64 KB body cap, Host must be the public host or loopback.
+Per-agent rate limit (`HUB_PUBLIC_RATE_PER_MIN`, default 60), 64 KB body cap, Host must be the public host (loopback Host names only with `HUB_PUBLIC_ALLOW_LOOPBACK=true`: set it temporarily for a local `curl http://127.0.0.1:8720` smoke test, then unset it).
 
 ## Settings (`.env.example`)
 `HUB_PUBLIC_ENABLED` · `HUB_PUBLIC_PORT` (8720) · `HUB_PUBLIC_BASE_URL` (https origin, e.g. `https://agents.example.com`) ·
@@ -50,7 +50,7 @@ with a loose-mode file) the proxy adds no assertion, so **audience-bound brain t
 connectors) cannot connect: only clients that let you set a static `Authorization: Bearer <per-agent token>` header
 work (hub: `hub agent create <id> --kind <kind> --tier public`). Bare `/.well-known/oauth-protected-resource`
 describes the origin (RFC 9728); `/mcp` and `/brain/mcp` have their own documents. Loopback Host names are accepted
-only from loopback peers that did not come through Funnel or any proxy (none of `hub.auth.limiter.PROXY_HEADERS`: X-Forwarded-For/-Host/-Proto, Forwarded, Tailscale-Funnel-Request, CF-Connecting-IP, ...).
+only when `HUB_PUBLIC_ALLOW_LOOPBACK=true` (off in production) and only from loopback peers that did not come through Funnel or any proxy (none of `hub.auth.limiter.PROXY_HEADERS`: X-Forwarded-For/-Host/-Proto, Forwarded, Tailscale-Funnel-Request, CF-Connecting-IP, ...).
 
 ## The authorization server (TASK-023, `HUB_PUBLIC_OAUTH_ENABLED=true`)
 Spec: MCP authorization 2026-07-28 (authorization, authorization-server-discovery and client-registration pages).
@@ -95,7 +95,7 @@ node in the tailnet policy (`nodeAttrs` with `funnel`; the CLI prints the admin 
 0. On the Mini tailscaled runs in USERSPACE mode as a LaunchAgent (`integrations/launchd/install-tailscaled.sh`, custom socket, no TUN interface, no sudo); its CLI is `~/.local/bin/ts`. `scripts/tailscale-expose.sh` (and `prod.sh status`, and the hub's periodic check) use `$TAILSCALE_BIN`, else `~/.local/bin/ts`, else `tailscale` on PATH. The script only needs `status --json`, `serve status --json` and funnel/serve to `http://127.0.0.1:<port>`, which userspace tailscaled serves itself.
 1. `scripts/tailscale-expose.sh apply` installs exactly: `tailscale funnel --bg --https=443 http://127.0.0.1:8720` and
    `tailscale serve --bg --https=8443 http://127.0.0.1:8700` (root) and `... --set-path=/brain http://127.0.0.1:8710` (it also removes an old `/hub` mount), then runs `check`, and prints the public base URL.
-   It is idempotent and CHECKS FIRST: if the current exposure already violates the rules (a foreign funnel, an extra path, a wrong target) it refuses and changes nothing, telling you to run `off` / remove it. `scripts/tailscale-expose.sh off` removes what it installed.
+   It is idempotent and CHECKS FIRST: if the current exposure already violates the rules (a foreign funnel, an extra path, a wrong target) it refuses and changes nothing, telling you to run `off` / remove it. `scripts/tailscale-expose.sh off` removes what it installed, which includes EVERY serve handler on 8443 (`tailscale serve --https=8443 off`), foreign tailnet-only ones too.
 2. `scripts/tailscale-expose.sh check` (also run by `scripts/prod.sh status`) exits 1 with `FAIL ...` if anything other than
    `<node>:443 -> http://127.0.0.1:8720` is funnelled: another port (8443, 10000), another path, another target (:8700, :8710, a
    directory), a TCP forward, or a funnel in a foreground session. `check --require` also fails (exit 3) when nothing is published.
@@ -114,7 +114,7 @@ for Funnel it also sets `Tailscale-Funnel-Request: ?1` and deletes client-suppli
 request as proxied if ANY proxy header is present, never as a trusted loopback caller (auth-failure limiter, Host rules), and uses the rightmost
 X-Forwarded-For entry only when it is a real non-loopback address (otherwise the source is `proxied-unknown`, rate limited like anyone).
 
-The public app has no legitimate direct local caller: with `HUB_PUBLIC_ALLOW_LOOPBACK=false` (default; true only in tests/dev) it refuses loopback Host names and does not exempt a direct loopback peer from the failed-auth limiter, so a Funnel relay that ever lost its proxy headers gains nothing. Every `HUB_EXPOSURE_CHECK_INTERVAL_S` (default 6 h, only when the public endpoint is on) the hub runs `scripts/tailscale-expose.sh check` and posts ONE generic system message to #ops on failure (repeated at most daily, plus a "recovered" message). brain-mcp's `/internal/cache/clear` answers 404 to any proxied request (only the hub calls it, directly). Live checks still owed (NU-1): with a real funnel and a curl that sends its own `X-Forwarded-For`, confirm the value, its position, `Tailscale-Funnel-Request`, and that client-supplied copies are replaced.
+The public app has no legitimate direct local caller: with `HUB_PUBLIC_ALLOW_LOOPBACK=false` (default; true only in tests/dev) it refuses loopback Host names and does not exempt a direct loopback peer from the failed-auth limiter, so a Funnel relay that ever lost its proxy headers gains nothing. Every `HUB_EXPOSURE_CHECK_INTERVAL_S` (default 6 h, only when the public endpoint is on) the hub runs `scripts/tailscale-expose.sh check` and posts ONE generic system message to #ops on failure (repeated at most daily, plus a "recovered" message). brain-mcp's `/internal/cache/clear` answers 404 to any proxied request (only the hub calls it, directly: keep `HUB_BRAIN_MCP_URL` on `http://127.0.0.1:8710`, never the Serve URL, or revocation cache clears silently 404). Live checks still owed (NU-1): with a real funnel and a curl that sends its own `X-Forwarded-For`, confirm the value, its position, `Tailscale-Funnel-Request`, and that client-supplied copies are replaced.
 
 Cloudflare Tunnel bits (`CF-Connecting-IP` handling) are kept as harmless extra proxy markers; nothing here needs cloudflared.
 Not verified live (Tailscale is not installed yet): the exact CLI output and the header set on a real Funnel request: re-check on first run.

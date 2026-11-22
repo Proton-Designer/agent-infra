@@ -72,8 +72,12 @@ class ExposureWatch:
         runner: Runner = run_script,
         clock: Callable[[], float] = time.monotonic,
         repeat_s: float = REPEAT_S,
+        notifier: Any = None,
     ) -> None:
         self.db, self.runner, self.clock, self.repeat_s = db, runner, clock, repeat_s
+        self.notifier = (
+            notifier  # publish after the insert: the ntfy ping and live stream hang off it
+        )
         self._failing = False
         self._last_alert: float | None = None
 
@@ -94,6 +98,7 @@ class ExposureWatch:
         return ok
 
     async def _post(self, text: str, alert: str) -> None:
+        seq = None
         try:
             async with self.db.write() as c:
                 async with c.execute("SELECT retention_days FROM rooms WHERE id='room-ops'") as cur:
@@ -103,13 +108,18 @@ class ExposureWatch:
                     .isoformat(timespec="milliseconds")
                     .replace("+00:00", "Z")
                 )
-                await c.execute(
+                cur = await c.execute(
                     "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, "
                     "expires_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?, ?)",
                     (new_id(), text, json.dumps({"alert": alert}), now(), expires),
                 )
+                seq = cur.lastrowid
         except Exception:  # an alert must never take the hub down
             log.warning("exposure alert not posted", exc_info=False)
+            return
+        if self.notifier is not None and seq is not None:
+            with contextlib.suppress(Exception):  # after the commit: the row is already there
+                await self.notifier.publish("room-ops", seq, [])
 
     async def run(self, interval_s: float, first_delay_s: float = FIRST_DELAY_S) -> None:
         await asyncio.sleep(first_delay_s)
@@ -124,6 +134,6 @@ def start_exposure_watch(app: Any) -> asyncio.Task[None] | None:
     s = app.state.settings
     if not s.public_enabled or s.exposure_check_interval_s <= 0 or not SCRIPT.exists():
         return None
-    watch = ExposureWatch(app.state.db)
+    watch = ExposureWatch(app.state.db, notifier=app.state.notifier)
     app.state.exposure_watch = watch
     return asyncio.create_task(watch.run(float(s.exposure_check_interval_s)))

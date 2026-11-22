@@ -84,7 +84,9 @@ async def test_the_watch_starts_only_for_an_enabled_public_endpoint_with_an_inte
     from hub.public.exposure import start_exposure_watch
 
     def app(**kw):
-        return SimpleNamespace(state=SimpleNamespace(settings=Settings(**kw), db=hub.db))
+        return SimpleNamespace(
+            state=SimpleNamespace(settings=Settings(**kw), db=hub.db, notifier=None)
+        )
 
     assert start_exposure_watch(app(public_enabled=False)) is None
     assert start_exposure_watch(app(public_enabled=True, exposure_check_interval_s=0)) is None
@@ -93,3 +95,44 @@ async def test_the_watch_starts_only_for_an_enabled_public_endpoint_with_an_inte
     task.cancel()
     with contextlib.suppress(BaseException):
         await task
+
+
+async def test_the_alert_is_published_to_the_notifier_after_the_insert(hub):
+    """Review F1: the wake dispatcher's ntfy ping for #ops and the dashboard stream hang off
+    notifier.publish; a bare INSERT would sit in the table until someone reads #ops."""
+
+    class Spy:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, int, list[str]]] = []
+
+        async def publish(self, room_id, seq, recipient_ids):
+            row = await hub.db.fetchone("SELECT body FROM messages WHERE seq=?", (seq,))
+            assert row is not None  # published AFTER the commit: the row is already readable
+            self.events.append((room_id, seq, recipient_ids))
+
+    spy, results = Spy(), [False, True]
+
+    async def runner() -> bool:
+        return results.pop(0)
+
+    w = ExposureWatch(hub.db, runner, notifier=spy)
+    await w.tick()  # failed
+    await w.tick()  # recovered
+    rows = await hub.db.fetchall("SELECT seq FROM messages WHERE room_id='room-ops' ORDER BY seq")
+    assert [e[1] for e in spy.events] == [r["seq"] for r in rows] and len(rows) == 2
+    assert all(e[0] == "room-ops" and e[2] == [] for e in spy.events)
+
+    class Broken:
+        async def publish(self, *a):
+            raise RuntimeError("push failed")
+
+    w2 = ExposureWatch(hub.db, runner_false(), notifier=Broken())
+    assert await w2.tick() is False  # a failing push never breaks the check; the row is there
+    assert len(await hub.db.fetchall(OPS)) == 3
+
+
+def runner_false():
+    async def r() -> bool:
+        return False
+
+    return r

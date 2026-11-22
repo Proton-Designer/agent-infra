@@ -164,7 +164,7 @@ async def set_wake_for(
         async with db.write() as c:
             await audit(
                 c, actor, "agent.wake_denied", target_id,
-                {"type": wtype if isinstance(wtype, str) else None, "code": e.code, "ok": False},
+                {"type": wtype[:32] if isinstance(wtype, str) else None, "code": e.code, "ok": False},
             )  # fmt: skip
         raise
     async with db.write() as c:
