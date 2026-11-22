@@ -317,3 +317,17 @@ def test_prod_sh_usage_and_input_validation(tmp_path):
     assert run_prod(tmp_path, "logs", "nonsense").returncode != 0
     src = (REPO / "scripts" / "prod.sh").read_text()
     assert "0.0.0.0" not in src
+
+
+def test_the_shipped_prod_env_example_loads_and_hub_cli_needs_an_initialised_db(tmp_path):
+    ex = REPO / "integrations" / "launchd" / "prod" / "prod.env.example"
+    f = tmp_path / "prod.env"
+    f.write_text(ex.read_text())
+    os.chmod(f, 0o600)
+    env = load_prod_env(f)
+    assert env["HUB_PUBLIC_ENABLED"] == "false" and env["HUB_EMAIL_BRIDGE"] == "false"
+    assert not any(
+        k.endswith(("TOKEN", "PASSWORD", "SECRET")) for k in env
+    )  # only *_FILE style keys
+    r = run_prod(tmp_path, "hub", "agent", "list")
+    assert r.returncode != 0 and "run init-hub first" in r.stderr

@@ -14,6 +14,7 @@ from ops.paths import Layout
 KEY = re.compile(r"^(HUB|BRAIN|NEO4J)_[A-Z0-9_]+$")
 SECRETISH = re.compile(r"(TOKEN|PASSWORD|PASSWD|SECRET|API_?KEY|CREDENTIAL)")
 EX_CONFIG = 78
+NOT_SECRETS = frozenset({"HUB_WAKE_SECRET_ITEMS"})  # Keychain item NAMES, not secrets
 
 
 class ConfigError(Exception):
@@ -37,7 +38,7 @@ def load_prod_env(path: Path) -> dict[str, str]:
         k, v = k.strip(), v.strip().strip("'\"")
         if not sep or not KEY.match(k):
             raise ConfigError(f"prod.env line {n}: expected HUB_*/BRAIN_*/NEO4J_* KEY=VALUE")
-        if SECRETISH.search(k) and not k.endswith("_FILE"):
+        if SECRETISH.search(k) and not k.endswith("_FILE") and k not in NOT_SECRETS:
             raise ConfigError(f"prod.env line {n}: {k} looks like a secret; use a *_FILE path")
         out[k] = v
     return out

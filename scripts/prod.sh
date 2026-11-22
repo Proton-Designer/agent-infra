@@ -8,6 +8,7 @@
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
+#   scripts/prod.sh hub ARGS...           the hub admin CLI on the production db (agent list, token rotate ID, ...)
 # --dry-run (install): render into $out and print what would happen; touches nothing else.
 # Layout: docs/runbooks/production.md. Secrets are files (0600) or Keychain items, never plists.
 set -euo pipefail
@@ -121,8 +122,13 @@ case "$cmd" in
   backup)
     ops backup
     ;;
+  hub)
+    # the hub admin CLI against the PRODUCTION database, e.g.: scripts/prod.sh hub agent list
+    [ -f "$DATA/hub/hub.db" ] || die "no production database yet: run init-hub first"
+    HUB_DB_PATH="$DATA/hub/hub.db" exec uv run --frozen --no-dev python -m hub "$@"
+    ;;
   *)
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
