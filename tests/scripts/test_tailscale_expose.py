@@ -276,3 +276,102 @@ def test_unreadable_json_fails_closed(rig, tmp_path):
     bad.chmod(0o755)
     r = rig.run("check", TAILSCALE_BIN=str(bad))
     assert r.returncode == 1 and "FAIL" in r.stderr
+
+
+# ------------------------------------------------------------------ TASK-039: tailnet-only Neo4j remote access
+NEO4J_OK = {
+    "TCP": {"7687": {"TCPForward": "127.0.0.1:7687", "TerminateTLS": DNS}},
+    "Web": {f"{DNS}:7473": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7474"}}}},
+}
+
+
+def with_neo4j(cfg: dict | None = None) -> dict:
+    out = json.loads(json.dumps(cfg or GOOD))
+    out["TCP"].update(NEO4J_OK["TCP"])
+    out["TCP"]["7473"] = {"HTTPS": True}
+    out["Web"].update(NEO4J_OK["Web"])
+    return out
+
+
+def test_apply_publishes_neo4j_browser_and_bolt_tailnet_only(rig):
+    r = rig.run("apply")
+    assert r.returncode == 0, r.stderr
+    cfg = rig.config()
+    assert cfg["AllowFunnel"] == {f"{DNS}:443": True}  # still ONLY the public app
+    assert cfg["Web"][f"{DNS}:7473"]["Handlers"] == {"/": {"Proxy": "http://127.0.0.1:7474"}}
+    assert cfg["TCP"]["7687"] == {"TCPForward": "127.0.0.1:7687", "TerminateTLS": DNS}
+    calls = rig.calls()
+    assert "serve --bg --yes --tls-terminated-tcp=7687 tcp://127.0.0.1:7687" in calls
+    assert "serve --bg --yes --https=7473 http://127.0.0.1:7474" in calls
+    assert [c for c in calls if c.startswith("funnel") and "off" not in c] == [
+        "funnel --bg --https=443 http://127.0.0.1:8720"
+    ]  # never a funnel call for the Neo4j ports
+    c = rig.run("check", "--require", "--require-neo4j")
+    assert c.returncode == 0 and "WARN" not in c.stdout and "bolt+s://" + DNS in c.stdout
+    assert f"https://{DNS}:7473" in r.stdout and f"bolt+s://{DNS}:7687" in r.stdout
+
+
+def test_apply_no_neo4j_skips_them_and_require_neo4j_then_fails(rig):
+    assert rig.run("apply", "--no-neo4j").returncode == 0
+    cfg = rig.config()
+    assert f"{DNS}:7473" not in cfg["Web"] and "7687" not in cfg["TCP"]
+    c = rig.run("check", "--require-neo4j")
+    assert c.returncode == 4 and "off" in c.stdout
+    assert rig.run("check").returncode == 0  # absent is fine unless required
+    assert rig.run("apply", "--bogus").returncode != 0
+
+
+def test_apply_with_neo4j_is_idempotent_and_off_removes_both(rig):
+    assert rig.run("apply").returncode == 0
+    first = rig.config()
+    assert rig.run("apply").returncode == 0 and rig.config() == first
+    r = rig.run("off")
+    assert r.returncode == 0, r.stderr
+    cfg = rig.config()
+    assert f"{DNS}:7473" not in (cfg.get("Web") or {}) and "7687" not in (cfg.get("TCP") or {})
+    assert rig.run("check", "--require-neo4j").returncode == 4
+
+
+@pytest.mark.parametrize("port", ["7473", "7687"])
+def test_a_funnelled_neo4j_port_is_a_violation(rig, port):
+    cfg = with_neo4j()
+    cfg["AllowFunnel"][f"{DNS}:{port}"] = True
+    rig.put(cfg)
+    c = rig.run("check")
+    assert c.returncode == 1 and "Neo4j remote access" in c.stderr and "FUNNELLED" in c.stderr
+    rig.put(cfg)  # apply refuses to add anything on top of a live violation
+    before = rig.config()
+    assert rig.run("apply").returncode != 0 and rig.config() == before
+
+
+def test_a_funnelled_neo4j_port_inside_a_foreground_session_is_a_violation(rig):
+    cfg = with_neo4j()
+    cfg["Foreground"] = {
+        "sess1": {
+            "AllowFunnel": {f"{DNS}:7687": True},
+            "TCP": {"7687": {"TCPForward": "127.0.0.1:7687"}},
+        }
+    }
+    rig.put(cfg)
+    assert rig.run("check").returncode == 1
+
+
+def test_foreign_private_neo4j_handlers_are_warned_and_do_not_count_as_published(rig):
+    cfg = with_neo4j()
+    cfg["TCP"]["7687"] = {"TCPForward": "10.1.2.3:7687", "TerminateTLS": DNS}  # not loopback
+    cfg["Web"][f"{DNS}:7473"]["Handlers"]["/admin"] = {"Proxy": "http://127.0.0.1:9999"}
+    cfg["TCP"]["9999"] = {"TCPForward": "127.0.0.1:22"}
+    rig.put(cfg)
+    c = rig.run("check")
+    assert (
+        c.returncode == 0 and c.stdout.count("WARN") == 3
+    )  # tailnet-only: warnings, not violations
+    assert "10.1.2.3" in c.stdout and "/admin" in c.stdout and ":9999" in c.stdout
+    assert rig.run("check", "--require-neo4j").returncode == 4  # and the exact layout is required
+
+
+def test_neo4j_ports_never_loosen_the_existing_funnel_rules(rig):
+    cfg = with_neo4j()
+    cfg["Web"][f"{DNS}:443"]["Handlers"]["/brain"] = {"Proxy": "http://127.0.0.1:8710"}
+    rig.put(cfg)
+    assert rig.run("check").returncode == 1

@@ -6,7 +6,12 @@
 #   scripts/tailscale-expose.sh check     FAILS (exit 1, loud) if anything but 127.0.0.1:8720 is funnelled,
 #                                         if 8443 is funnelled, or if the funnel has any other path/target
 #                                         (--require: exit 3 when nothing is funnelled)
-#   scripts/tailscale-expose.sh off       remove what apply installed (funnel 443 and the 8443 paths)
+#   scripts/tailscale-expose.sh off       remove what apply installed (funnel 443, the 8443 paths, the Neo4j ports)
+# TASK-039, TAILNET-ONLY remote access to Neo4j (never funnelled; `check` FAILS if either is): apply also publishes
+#   Neo4j Browser  https://<dns>:7473 -> http://127.0.0.1:7474   and   bolt+s  <dns>:7687 (TLS terminated by
+#   tailscaled) -> tcp://127.0.0.1:7687. Skip with `apply --no-neo4j`. `check --require-neo4j` exits 4 if they are absent.
+#   Syntax: tailscale serve --bg --https=7473 http://127.0.0.1:7474 ; tailscale serve --bg --tls-terminated-tcp=7687
+#   tcp://127.0.0.1:7687 (tailscale.com/docs/reference/tailscale-cli/serve; any port is allowed for Serve).
 # Idempotent. Prints the public base URL (HUB_PUBLIC_BASE_URL) from `tailscale status --json` DNSName.
 # CLI syntax checked 2026-11-22 against tailscale.com/docs/reference/tailscale-cli/{funnel,serve} and
 # cmd/tailscale/cli/serve_v2.go: `tailscale funnel --bg --https=443 <target>`, `tailscale serve --bg
@@ -18,6 +23,8 @@ CHECK="$HERE/tailscale_expose_check.py"
 PUBLIC_URL_TARGET="http://127.0.0.1:8720"
 HUB_URL_TARGET="http://127.0.0.1:8700"
 BRAIN_URL_TARGET="http://127.0.0.1:8710"
+NEO4J_WEB_TARGET="http://127.0.0.1:7474"
+NEO4J_BOLT_TARGET="tcp://127.0.0.1:7687"
 cmd="${1:-}"; [ $# -gt 0 ] && shift || true
 
 die() { echo "tailscale-expose: $*" >&2; exit 1; }
@@ -61,6 +68,13 @@ case "$cmd" in
     run_check "$@"
     ;;
   apply)
+    NEO4J=1
+    for a in "$@"; do
+      case "$a" in
+        --no-neo4j) NEO4J=0 ;;
+        *) die "apply: unknown option $a (only --no-neo4j)" ;;
+      esac
+    done
     snapshot
     python3 "$CHECK" dns "$TMP/status.json" >"$TMP/dns" || exit 1
     DNS="$(cat "$TMP/dns")"
@@ -77,11 +91,19 @@ case "$cmd" in
     "$TS" serve --https=8443 --set-path=/hub off </dev/null >/dev/null 2>&1 || true   # the old /hub mount, if any
     "$TS" serve --bg --yes --https=8443 "$HUB_URL_TARGET" </dev/null
     "$TS" serve --bg --yes --https=8443 --set-path=/brain "$BRAIN_URL_TARGET" </dev/null
+    REQ=(--require)
+    if [ "$NEO4J" = 1 ]; then
+      echo ">> Serve (tailnet only) 7473: Neo4j Browser -> $NEO4J_WEB_TARGET ; 7687: bolt+s (TLS terminated) -> $NEO4J_BOLT_TARGET"
+      "$TS" serve --bg --yes --https=7473 "$NEO4J_WEB_TARGET" </dev/null
+      "$TS" serve --bg --yes --tls-terminated-tcp=7687 "$NEO4J_BOLT_TARGET" </dev/null
+      REQ+=(--require-neo4j)
+    fi
     snapshot
-    run_check --require || { echo "tailscale-expose: apply finished but the check FAILED: see above" >&2; exit 1; }
+    run_check "${REQ[@]}" || { echo "tailscale-expose: apply finished but the check FAILED: see above" >&2; exit 1; }
     echo
     echo "public base URL (set HUB_PUBLIC_BASE_URL to this):  https://$DNS"
     echo "private, tailnet only:  https://$DNS:8443/ (hub, dashboard at /dashboard)   https://$DNS:8443/brain"
+    if [ "$NEO4J" = 1 ]; then echo "private, tailnet only:  Neo4j Browser https://$DNS:7473  (connect URL: bolt+s://$DNS:7687; see docs/runbooks/remote-access.md)"; fi
     ;;
   off)
     snapshot
@@ -90,6 +112,8 @@ case "$cmd" in
     "$TS" serve --https=8443 off </dev/null || echo "   (no hub root on 8443)"
     "$TS" serve --https=8443 --set-path=/hub off </dev/null >/dev/null 2>&1 || true   # the old /hub mount, if any
     "$TS" serve --https=8443 --set-path=/brain off </dev/null || echo "   (no /brain on 8443)"
+    "$TS" serve --https=7473 off </dev/null >/dev/null 2>&1 || echo "   (no Neo4j Browser on 7473)"
+    "$TS" serve --tls-terminated-tcp=7687 off </dev/null >/dev/null 2>&1 || echo "   (no bolt on 7687)"
     snapshot
     run_check || { echo "tailscale-expose: something else is still funnelled (not ours): remove it with 'tailscale funnel --https=<port> off'" >&2; exit 1; }
     ;;

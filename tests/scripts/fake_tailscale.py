@@ -27,10 +27,16 @@ def save(c):
     json.dump(c, open(STATE, "w"))
 
 
+TCPMODE: dict[str, str | None] = {"mode": None}
+
+
 def opts(a):
     port, path, target, off = "443", "/", None, False
     for x in a:
-        if x.startswith("--https="):
+        if x.startswith(("--tcp=", "--tls-terminated-tcp=")):
+            TCPMODE["mode"] = "tls" if x.startswith("--tls") else "raw"
+            port = x.split("=", 1)[1]
+        elif x.startswith("--https="):
             port = x.split("=", 1)[1]
         elif x.startswith("--set-path="):
             path = x.split("=", 1)[1]
@@ -51,6 +57,19 @@ elif args and args[0] in ("serve", "funnel"):
     c = load()
     hp = f"{DNS}:{port}"
     web = c.setdefault("Web", {})
+    if TCPMODE["mode"]:  # serve --tcp / --tls-terminated-tcp=PORT tcp://host:port [off]
+        if off:
+            (c.get("TCP") or {}).pop(port, None)
+        else:
+            if hp in web:
+                print("cannot serve TCP; already serving web", file=sys.stderr)
+                sys.exit(1)
+            t = {"TCPForward": (target or "").removeprefix("tcp://")}
+            if TCPMODE["mode"] == "tls":
+                t["TerminateTLS"] = DNS
+            c.setdefault("TCP", {})[port] = t
+        save(c)
+        sys.exit(0)
     if off:
         h = web.get(hp, {}).get("Handlers", {})
         h.pop(path, None)
