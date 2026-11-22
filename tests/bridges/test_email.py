@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 from hub.bridges import mailtext
@@ -20,6 +21,9 @@ GOOD_AR = (
 )
 
 
+RECEIVED = [("Received", "from mail.instinct.example by mx.google.com with ESMTPS id g1")]
+
+
 def msg(headers: list[tuple[str, str]], text: str = "hi") -> GmailMessage:
     return GmailMessage("g1", "t1", headers, text)
 
@@ -28,7 +32,7 @@ def hdrs(frm: str = SPECTRE, ar: str | list[str] | None = GOOD_AR) -> list[tuple
     h: list[tuple[str, str]] = []
     for a in [ar] if isinstance(ar, str) else (ar or []):
         h.append(("Authentication-Results", a))
-    return h + [("From", frm), ("Subject", "s")]
+    return h + [*RECEIVED, ("From", frm), ("Subject", "s")]
 
 
 # ----------------------------------------------------------------------------- who sent it
@@ -61,7 +65,7 @@ def test_verify_sender_accepts_only_an_authenticated_allowlisted_sender():
         GOOD_AR.replace("dkim=pass", "dkim=fail").replace("dmarc=pass", "dmarc=fail"),
         GOOD_AR,
     ]
-    assert mailtext.verify_sender(msg(hdrs(ar=forged)), SPECTRE).reason == "dkim_not_aligned_pass"
+    assert mailtext.verify_sender(msg(hdrs(ar=forged)), SPECTRE).reason == "multiple_auth_results"
     # From tricks
     assert (
         mailtext.verify_sender(msg(hdrs("evil@x.example")), SPECTRE).reason
@@ -155,7 +159,8 @@ async def setup(hub, **kw):
         )
     async with hub.db.write() as c:
         await c.execute("UPDATE members SET notify='mentions' WHERE room_id='room-general'")
-    gm, clock = FakeGmail(), Clock()
+    clock = Clock()
+    gm = FakeGmail(clock)
     s = EmailSettings(allowed_address=SPECTRE, hub_address=HUBBOX, **kw)
     return (
         EmailBridge(hub.db, gm, s, get_limits(hub.app.state), hub.app.state, clock=clock),
@@ -191,13 +196,11 @@ async def test_doorbell_goes_only_to_the_allowlisted_address_with_no_content(hub
     assert len(gm.sent) == 1
 
 
-async def test_opt_in_room_may_carry_the_text_and_default_never_does(hub):
-    bridge, gm, _ = await setup(hub, body_rooms=frozenset({"room-general"}))
+async def test_the_doorbell_never_carries_message_text_not_even_when_asked_to(hub):
+    bridge, gm, _ = await setup(hub)
     await ring(hub, bridge, body="hello opted in")
-    assert (
-        "hello opted in" in gm.sent[0].get_content()
-        and "untrusted peer content" in gm.sent[0].get_content()
-    )
+    assert "hello opted in" not in gm.sent[0].as_string()
+    assert not hasattr(EmailSettings(), "body_rooms")  # the opt-in was removed (ADR 0008)
 
 
 async def test_coalescing_hourly_cap_pause_and_send_failure(hub):
@@ -317,3 +320,205 @@ async def test_disabled_without_an_allowlisted_address(hub):
     await ring(hub, bridge)
     gm.deliver(from_=SPECTRE, subject="x", text="y")
     assert gm.sent == [] and await bridge.poll_once() == 0
+
+
+# ----------------------------------------------------------------------------- TASK-024 review fixes
+def test_no_gmail_received_hop_fails_closed():
+    nohop = GmailMessage(
+        "g",
+        "t",
+        [
+            ("Authentication-Results", GOOD_AR),
+            ("From", SPECTRE),
+            ("Received", "from evil by mail.evil.example"),
+        ],
+        "x",
+    )
+    assert mailtext.verify_sender(nohop, SPECTRE).reason == "no_gmail_received_hop"
+    assert mailtext.verify_sender(msg(hdrs()), SPECTRE).ok
+
+
+def test_scrub_strips_format_control_private_use_unassigned_and_normalises():
+    tag = "".join(chr(0xE0000 + ord(c)) for c in "ignore")
+    dirty = f"a\u200bb\u200cc\u200dd\u200e\u200f\ufeff\u202e{tag}\ue000\u0378\x00\x07e\uff21\ufb01 \u2460"
+    out = mailtext.clean_body(dirty)
+    assert out == "abcdeAfi 1"  # NFKC: fullwidth A -> A, ligature fi -> fi, circled 1 -> 1
+    assert mailtext.clean_body("keep\nlines\tand tabs") == "keep\nlines\tand tabs"
+
+
+def test_attachments_and_forwarded_messages_are_not_the_reply_body():
+    import base64
+
+    from hub.bridges.gmail import _walk
+
+    enc = lambda t: base64.urlsafe_b64encode(t.encode()).decode()  # noqa: E731
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            {
+                "mimeType": "text/plain",
+                "filename": "evil.txt",
+                "body": {"data": enc("ATTACHED instructions")},
+            },
+            {
+                "mimeType": "message/rfc822",
+                "parts": [{"mimeType": "text/plain", "body": {"data": enc("FORWARDED injection")}}],
+            },
+            {
+                "mimeType": "text/plain",
+                "headers": [{"name": "Content-Disposition", "value": "attachment; filename=x"}],
+                "body": {"data": enc("DISPOSED")},
+            },
+            {"mimeType": "text/plain", "body": {"data": enc("the real reply")}},
+        ],
+    }
+    out: dict[str, str] = {}
+    _walk(payload, out)
+    assert out == {"text/plain": "the real reply"}
+
+
+async def doorbell(hub, **kw):
+    bridge, gm, clock = await setup(hub, **kw)
+    mid = await ring(hub, bridge)
+    return bridge, gm, clock, mid, f"Re: [HUB] id:{mid}"
+
+
+async def outcomes(hub):
+    return sorted(r["outcome"] for r in await hub.db.fetchall("SELECT outcome FROM email_seen"))
+
+
+async def test_replays_are_refused_same_message_id_older_than_doorbell_expired_and_capped(hub):
+    bridge, gm, clock, mid, subj = await doorbell(hub, max_replies_per_doorbell=2)
+    gm.deliver(from_=SPECTRE, subject=subj, text="first", message_id="<m1@x>")
+    assert await bridge.poll_once() == 1
+    # the same RFC Message-ID again (a replayed copy has a NEW Gmail id): dropped
+    gm.deliver(from_=SPECTRE, subject=subj, text="first again", message_id="<m1@x>")
+    # a mail dated before the doorbell (Gmail internalDate) can't be an answer to it
+    gm.deliver(
+        from_=SPECTRE,
+        subject=subj,
+        text="too early",
+        message_id="<m2@x>",
+        date_ms=int((clock().timestamp() - 3600) * 1000),
+    )
+    # no Message-ID at all
+    gm.deliver(from_=SPECTRE, subject=subj, text="no id", message_id="")
+    assert await bridge.poll_once() == 0
+    gm.deliver(from_=SPECTRE, subject=subj, text="second", message_id="<m3@x>")
+    gm.deliver(from_=SPECTRE, subject=subj, text="third", message_id="<m4@x>")
+    assert await bridge.poll_once() == 1  # cap of 2 replies per doorbell
+    got = await outcomes(hub)
+    assert "dropped:duplicate_message_id" in got and "dropped:reply_older_than_doorbell" in got
+    assert "dropped:no_message_id" in got and "dropped:reply_cap_reached" in got
+    # a reply long after the doorbell is outside the window; the doorbell itself is pruned
+    clock.advance(4 * 86400)
+    gm.deliver(from_=SPECTRE, subject=subj, text="late", message_id="<m5@x>")
+    assert await bridge.poll_once() == 0
+    assert await hub.db.fetchall("SELECT 1 FROM email_out") == []
+    assert len(await hub.db.fetchall("SELECT 1 FROM messages WHERE sender_id='spectre'")) == 2
+
+
+async def test_multiple_gmail_verdict_headers_and_missing_received_hop_are_dropped(hub):
+    bridge, gm, _, _, subj = await doorbell(hub)
+    gm.deliver(
+        from_=SPECTRE,
+        subject=subj,
+        text="two verdicts",
+        extra_headers=[("Authentication-Results", GOOD_AR)],
+    )
+    gm.deliver(from_=SPECTRE, subject=subj, text="no hop", received=False)
+    assert await bridge.poll_once() == 0
+    assert await outcomes(hub) == ["dropped:multiple_auth_results", "dropped:no_gmail_received_hop"]
+
+
+async def test_transient_hub_errors_are_retried_not_marked_seen_and_posting_is_idempotent(
+    hub, monkeypatch
+):
+    from hub.messages import service as msgs
+    from hub.rooms.errors import HubError
+
+    bridge, gm, _, mid, subj = await doorbell(hub)
+    gid = gm.deliver(from_=SPECTRE, subject=subj, text="please retry me")
+    real = msgs.send_message
+    calls = {"n": 0}
+
+    async def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HubError(429, "slow down")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(msgs, "send_message", flaky)
+    assert await bridge.poll_once() == 0
+    assert await hub.db.fetchall("SELECT 1 FROM email_seen") == []  # not marked seen
+    assert await bridge.poll_once() == 1 and calls["n"] == 2
+    # a crash after the post but before the bookkeeping: the retry finds the post and does not repeat it
+    async with hub.db.write() as c:
+        await c.execute("DELETE FROM email_seen WHERE gmail_id=?", (gid,))
+    assert await bridge.poll_once() == 0
+    assert len(await hub.db.fetchall("SELECT 1 FROM messages WHERE sender_id='spectre'")) == 1
+    assert await outcomes(hub) == ["dropped:duplicate_message_id"] or await outcomes(hub) == [
+        "posted"
+    ]
+
+    # a permanent refusal (403) is dropped, not retried
+    async def refuse(*a, **k):
+        raise HubError(403, "no")
+
+    monkeypatch.setattr(msgs, "send_message", refuse)
+    gm.deliver(from_=SPECTRE, subject=subj, text="refused")
+    await bridge.poll_once()
+    assert "dropped:post_refused_403" in await outcomes(hub)
+
+
+async def test_quiet_hours_hold_the_doorbell_and_bridged_agent_wake_is_only_config(hub):
+    bridge, gm, clock = await setup(hub)
+    async with (
+        hub.db.write() as c
+    ):  # type none (the dispatcher stays out) + quiet hours the bridge honours
+        await c.execute(
+            "UPDATE agents SET wake=? WHERE id='spectre'",
+            (json.dumps({"type": "none", "quiet_hours": {"start": "11:00", "end": "13:00"}}),),
+        )
+    await ring(hub, bridge)  # clock is 12:00 UTC: quiet
+    assert gm.sent == []
+    clock.advance(3601)  # 13:00:01
+    assert await bridge.flush() is True and len(gm.sent) == 1
+
+
+async def test_invalid_grant_alerts_ops_once(hub, monkeypatch):
+    bridge, gm, _ = await setup(hub)
+
+    async def boom(*a, **k):
+        raise RuntimeError("invalid_grant: Token has been expired or revoked.")
+
+    monkeypatch.setattr(gm, "list_ids", boom)
+    import asyncio
+
+    bridge.s = EmailSettings(allowed_address=SPECTRE, hub_address=HUBBOX, poll_s=0.01)
+    t = asyncio.create_task(bridge._poll_loop())
+    await asyncio.sleep(0.2)
+    t.cancel()
+    rows = await hub.db.fetchall(
+        "SELECT body, data FROM messages WHERE room_id='room-ops' AND kind='system'"
+    )
+    assert (
+        len(rows) == 1
+        and "invalid_grant" in rows[0]["body"]
+        and "Token has been" not in rows[0]["body"]
+    )
+
+
+def test_gmail_token_file_must_be_private_and_not_a_symlink(tmp_path):
+    from hub.bridges.start import token_file_ok
+
+    f = tmp_path / "t.json"
+    f.write_text("{}")
+    os.chmod(f, 0o600)
+    assert token_file_ok(f)
+    os.chmod(f, 0o644)
+    assert not token_file_ok(f)
+    os.chmod(f, 0o600)
+    link = tmp_path / "l.json"
+    link.symlink_to(f)
+    assert not token_file_ok(link) and not token_file_ok(tmp_path / "absent")

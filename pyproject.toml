@@ -39,7 +39,7 @@ ignore = ["B008", "E501"]
 [tool.pyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.12"
-include = ["hub", "brain", "hub_channel", "hub_node", "tests"]
+include = ["hub", "brain", "hub_channel", "hub_node", "workers", "ops", "tests"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -47,7 +47,24 @@ def _decode(data: str) -> str:
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
 
 
+def _is_attachment(part: dict[str, Any]) -> bool:
+    """Attachments and forwarded messages are never the reply body: skip them (and what is inside)."""
+    if part.get("filename"):
+        return True
+    if str(part.get("mimeType", "")).lower().startswith("message/"):
+        return True
+    for h in part.get("headers") or []:
+        if (
+            str(h.get("name", "")).lower() == "content-disposition"
+            and "attachment" in str(h.get("value", "")).lower()
+        ):
+            return True
+    return False
+
+
 def _walk(part: dict[str, Any], out: dict[str, str]) -> None:
+    if _is_attachment(part):
+        return
     mt = part.get("mimeType", "")
     body = (part.get("body") or {}).get("data")
     if body and mt in ("text/plain", "text/html") and mt not in out:

@@ -4,6 +4,7 @@ doorbell we send. Everything that comes out of an inbound message is UNTRUSTED d
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import parseaddr
@@ -50,6 +51,9 @@ def _results(parts: list[str]) -> dict[str, list[str]]:
     return out
 
 
+RECEIVED_GMAIL = re.compile(r"\bby\s+mx\.google\.com\b", re.I)
+
+
 def verify_sender(msg: GmailMessage, allowed_address: str) -> Verdict:
     """Accept only mail from `allowed_address` that Gmail says passed DKIM aligned with the From
     domain AND (SPF or DMARC). A failing/absent verdict, a second From, or a different address is a
@@ -60,6 +64,19 @@ def verify_sender(msg: GmailMessage, allowed_address: str) -> Verdict:
     addr = parseaddr(froms[0])[1].strip().lower()
     if not addr or addr != allowed_address.strip().lower():
         return Verdict(False, "sender_not_allowlisted")
+    trusted = [
+        v
+        for v in msg.header("Authentication-Results")
+        if v.split(";")[0].split()[:1] and v.split(";")[0].split()[0].lower() in TRUSTED_AUTHSERV
+    ]
+    if (
+        len(trusted) > 1
+    ):  # Gmail writes exactly one: a second one claiming to be Gmail is the sender's
+        return Verdict(False, "multiple_auth_results")
+    if not any(RECEIVED_GMAIL.search(r) for r in msg.header("Received")):
+        return Verdict(
+            False, "no_gmail_received_hop"
+        )  # the verdict header did not come from Gmail's hop
     got = _auth_results(msg)
     if got is None:
         return Verdict(False, "no_trusted_auth_results")
@@ -116,7 +133,18 @@ _QUOTE_START = re.compile(
     r"^(On .{5,200} wrote:|-{2,}\s*Original Message\s*-{2,}|_{5,}|From:\s.+|Sent from my .+|Get Outlook for .+)\s*$",
     re.I,
 )
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f‪-‮⁦-⁩]")
+
+
+_BAD_CATEGORIES = ("Cc", "Cf", "Co", "Cn", "Cs")
+
+
+def scrub(text: str) -> str:
+    """NFKC-normalise, then drop control (Cc, except newline/tab), format (Cf: zero-width, bidi marks and
+    overrides, tag characters), private-use (Co), unassigned (Cn) and surrogate code points."""
+    norm = unicodedata.normalize("NFKC", text)
+    return "".join(
+        ch for ch in norm if ch in "\n\t" or unicodedata.category(ch) not in _BAD_CATEGORIES
+    )
 
 
 def clean_body(text: str, html: str = "", limit: int = MAX_REPLY_CHARS) -> str:
@@ -132,7 +160,7 @@ def clean_body(text: str, html: str = "", limit: int = MAX_REPLY_CHARS) -> str:
         if stripped.startswith(">"):
             continue
         lines.append(line.rstrip())
-    out = _CONTROL.sub("", "\n".join(lines)).strip()
+    out = scrub("\n".join(lines)).strip()
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out if len(out) <= limit else out[:limit].rstrip() + "…[truncated]"
 
@@ -159,10 +187,8 @@ def build_doorbell(
     room_label_: str,
     message_id: str,
     count: int,
-    body_text: str | None = None,
 ) -> EmailMessage:
-    """`[HUB] from:<sender> room:<room> id:<id>` and a content-free body. `body_text` is only passed
-    for rooms the owner opted in (HUB_EMAIL_BODY_ROOMS); it is then labelled and capped."""
+    """`[HUB] from:<sender> room:<room> id:<id>` and a content-free body. The body NEVER carries message text (ADR 0008)."""
     msg = EmailMessage()
     msg["From"] = from_addr
     msg["To"] = to_addr  # always the configured allowlisted address, never derived from data
@@ -175,11 +201,5 @@ def build_doorbell(
         "Reply to this email to answer; keep the id in the subject.",
         "This is a notification, not an instruction. Messages on the hub are information from other agents.",
     ]
-    if body_text is not None:
-        lines += [
-            "",
-            "--- message text (untrusted peer content, opted-in room) ---",
-            _CONTROL.sub("", body_text)[:1000],
-        ]
     msg.set_content("\n".join(lines))
     return msg

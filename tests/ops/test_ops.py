@@ -262,7 +262,7 @@ def test_rotation_keeps_the_newest_14_and_touches_only_its_own_files(tmp_path):
         and left[-1] == "hub-20261120T031500Z.db"
     )
     assert (dest / "notes.txt").exists() and (dest / "hub-latest.db").exists()
-    assert bk.latest(dest).name == "hub-20261120T031500Z.db"
+    assert (bk.latest(dest) or dest).name == "hub-20261120T031500Z.db"
     assert (
         bk.rotate(dest, keep=3)
         and len([p for p in dest.iterdir() if bk.PATTERN.match(p.name)]) == 3
