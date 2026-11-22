@@ -69,6 +69,7 @@ SECRET_SHAPES = re.compile(
     r"(ahk_[A-Za-z0-9_\-]{8,}|xox[abeprs]-[A-Za-z0-9\-]{8,}|xapp-[A-Za-z0-9\-]{8,}|sk-[A-Za-z0-9_\-]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
 )
+ADDRESS = re.compile(r"^(?:@|to:)\s*([a-z0-9][a-z0-9._-]{0,63})(?=[\s:,]|$)[:,]?\s*(.*)$", re.S)
 LINK = re.compile(r"<(https?://[^|>\s]+)(?:\|([^>]*))?>")
 
 
@@ -705,6 +706,10 @@ class SlackBridge(DoorbellCore):
                         self.db, ctx, row["room_id"], text, thread_root=row["thread_root"] or row["id"],
                         data=data, limits=self.limits,
                     )  # fmt: skip
+                elif (addr := ADDRESS.match(text)) is not None:
+                    sent = await self._send_addressed(
+                        ctx, addr.group(1), addr.group(2).strip(), text, data
+                    )
                 elif self.s.default_room:
                     sent = await messages.send_message(
                         self.db, ctx, self.s.default_room, text, data=data, limits=self.limits
@@ -734,6 +739,44 @@ class SlackBridge(DoorbellCore):
             if self.app_state is not None:
                 await messages.notify_committed(self.app_state, self.db, sent, self.agent_id)
         return "posted" if sent is not None else "dropped"
+
+    async def _send_addressed(
+        self, ctx: AuthContext, target: str, rest: str, text: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A top-level `@<agent>` / `to:<agent>` message: a hub DM to that agent (its doorbell wakes it), or,
+        when the external tier may not DM it, a mention in the default room. An unknown, revoked or
+        non-addressable id posts the whole text to the default room (or Ayman's DM) with a one-line note.
+        The normal external-tier rules still apply to every send."""
+        live = await self.db.fetchone(
+            "SELECT id FROM agents WHERE id=? AND revoked_at IS NULL", (target,)
+        )
+        if not rest or live is None or target in (self.agent_id, "system"):
+            note = f"[bridge: '{target}' is not a hub agent you can address]\n{text}"
+            return await self._send_plain(ctx, note, data)
+        data = {"bridge": {**data["bridge"], "to": target}}
+        try:
+            return await messages.send_dm(self.db, ctx, target, rest, data=data, limits=self.limits)
+        except HubError as e:
+            if e.status_code not in (403, 404, 422) or not self.s.default_room:
+                raise
+        return await messages.send_message(  # DMs not allowed for this tier: a mention wakes it instead
+            self.db,
+            ctx,
+            self.s.default_room,
+            text,
+            data=data,
+            mentions=[target],
+            limits=self.limits,
+        )
+
+    async def _send_plain(
+        self, ctx: AuthContext, text: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.s.default_room:
+            return await messages.send_message(
+                self.db, ctx, self.s.default_room, text, data=data, limits=self.limits
+            )
+        return await messages.send_dm(self.db, ctx, "ayman", text, data=data, limits=self.limits)
 
     # ------------------------------------------------------------------ loops
     async def _identify(self) -> bool:

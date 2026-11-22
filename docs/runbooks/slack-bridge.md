@@ -24,6 +24,16 @@ Spectre (Instinct) cannot add custom MCP servers, so it cannot read the hub. It 
 - Dedupe by Slack `ts` in the db (`slack_seen`, 14 days) and by `data.bridge.slack_ts` on the hub message, so a restart never double-posts; messages older than the bridge's first-run watermark (`slack_state.start_ts`) are ignored. Poll errors back off (429 waits `Retry-After`).
 - Audit (reason codes, ids and counts only): `bridge.slack.out`, `bridge.slack.out_suppressed` (hourly_cap, paused, quiet, rate_limited, token_file, slack_<code>), `bridge.slack.out_dropped`, `bridge.slack.post`, `bridge.slack.drop` (files_only, empty, thread_not_bridged, parent_gone, post_refused_N), `bridge.slack.drop_summary`, `bridge.slack.poll_failed`.
 
+## Addressing a hub agent from Slack (TASK-049)
+A TOP-LEVEL message from the peer that starts with `@<agent-id>` or `to:<agent-id>` (lowercase hub id, optional `:` or `,`
+after it) becomes a hub DM from `spectre` to that agent with the prefix removed, so that agent's doorbell wakes it. If the
+external tier may not DM it (an external agent can only answer a DM the other side started), the whole text is posted in
+`HUB_SLACK_BRIDGE_DEFAULT_ROOM` with a mention of the agent instead. An unknown, revoked, self or `system` id, or an
+address with no text after it, is posted to the default room (or Ayman's DM) with a first line
+`[bridge: '<id>' is not a hub agent you can address]`. Only a leading address counts; thread replies always stay in their
+thread. Every normal rule still applies: the sender is the token's agent, limits, size cap, contact policy and the untrusted
+envelope. The audit row `bridge.slack.post` is unchanged; the message `data.bridge.to` carries the target id.
+
 ## Setup (Ayman / the lead)
 1. The Slack app needs bot scopes `chat:write` and `groups:history` (private channel); `channels:history` is not needed. Bot invited to the channel. Token in a 0600 file (same as the doorbell: `$DATA/secrets/slack_bot_token`, or `HUB_SLACK_BOT_TOKEN_FILE`).
 2. Hub agent `spectre` (kind `spectre`, tier `external`) exists; give it its room memberships; its wake type must be `none`. The bridge REFUSES (at start and on every message, audited `bridge.slack.refused`) unless the bridged agent is public/external tier and not `ayman`/`system`: Slack text must never become an owner's or a local agent's voice. At start it also calls `auth.test` once and refuses if the configured peer is the bridge bot itself.
