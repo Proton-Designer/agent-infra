@@ -147,7 +147,14 @@ def test_services_refuse_to_start_without_their_secrets(tmp_path):
 
     assert secure_file(link) == "not a regular file"
     # the indexer also needs the Drive folder id and Google credentials (NU-3 / NU-7)
-    p = check_service("brain-indexer", lay, {}, keychain=kc, google_token_file=nogoogle)
+    p = check_service(
+        "brain-indexer",
+        lay,
+        {},
+        keychain=kc,
+        google_token_file=nogoogle,
+        service_account_file=tmp_path / "nosa.json",
+    )
     assert any("BRAIN_ROOT_FOLDER_ID" in x for x in p) and any("NU-7" in x for x in p)
     ok = check_service(
         "brain-indexer",
@@ -157,6 +164,25 @@ def test_services_refuse_to_start_without_their_secrets(tmp_path):
         google_token_file=nogoogle,
     )
     assert ok == []
+    sa = secret(
+        tmp_path / "sa.json", "{}"
+    )  # the service-account key alone is a valid Drive credential
+    rid = {"BRAIN_ROOT_FOLDER_ID": "abc"}
+    assert (
+        check_service(
+            "brain-indexer",
+            lay,
+            rid,
+            keychain=kc,
+            google_token_file=nogoogle,
+            service_account_file=sa,
+        )
+        == []
+    )
+    os.chmod(sa, 0o644)  # ...but only as a private regular file
+    assert check_service(
+        "brain-indexer", lay, rid, keychain=kc, google_token_file=nogoogle, service_account_file=sa
+    )
     tokfile = secret(tmp_path / "tok.json", "{}")
     assert (
         check_service(

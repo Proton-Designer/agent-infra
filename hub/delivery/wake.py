@@ -29,7 +29,7 @@ import logging
 import re
 import socket
 import subprocess
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
@@ -90,6 +90,11 @@ ROUTINE_HEADERS = {
     "anthropic-beta": "experimental-cc-routine-2026-04-01",  # in the Claude Code docs' example; harmless if optional
 }
 OWNER_ID = "ayman"
+OPS_ROOM_ID = "room-ops"  # deterministic seed id of #ops (hub/db/migrate.py: "room-" + name)
+INPUT_LABEL = "input needed"  # hub-controlled label for tasks that moved to input_required
+OPS_PINGS_PER_HOUR = (
+    6  # #ops posts that may ring the owner per hour; DMs and input_required are exempt
+)
 
 
 # --------------------------------------------------------------------------------------------
@@ -287,6 +292,8 @@ def summary_text(count: int, rooms: Counter[str]) -> str:
     if not named:
         return f"{count} new direct {noun}"
     top = max(named, key=lambda r: named[r])
+    if len(rooms) == 1 and top == INPUT_LABEL:
+        return f"{count} task needs input" if count == 1 else f"{count} tasks need input"
     if len(rooms) == 1:
         return f"{count} new {noun} in {top}"
     return (
@@ -381,6 +388,8 @@ class WakeDispatcher:
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
         self._last_seq = 0
+        self._ops_pings: deque[float] = deque()
+        self._ops_logged_until = 0.0
 
     def _now(self) -> float:
         return self._clock().timestamp()
@@ -440,7 +449,7 @@ class WakeDispatcher:
         if row["sender_id"] == OWNER_ID:
             return
         reason = None
-        if row["rid"] == "room-ops":
+        if row["rid"] == OPS_ROOM_ID:
             reason = label
         elif row["kind"] == "task_update":
             try:
@@ -448,7 +457,7 @@ class WakeDispatcher:
             except ValueError:
                 state = None
             if state == "input_required":
-                reason = "input needed"
+                reason = INPUT_LABEL
         if reason is None:
             return
         a = await self.db.fetchone(
@@ -466,8 +475,27 @@ class WakeDispatcher:
             "SELECT 1 FROM members WHERE room_id = ? AND agent_id = ? AND (notify = 'all' OR ? = 'dm')",
             (row["rid"], OWNER_ID, row["rkind"]),
         )
-        if already is None:
-            await self._note(OWNER_ID, reason, wake, a["machine"])
+        if already is not None:
+            return
+        if reason != INPUT_LABEL and not await self._ops_budget(OWNER_ID):
+            return  # a flooded #ops cannot spend the budget real DMs and input_required need
+        await self._note(OWNER_ID, reason, wake, a["machine"])
+
+    async def _ops_budget(self, agent_id: str) -> bool:
+        """At most OPS_PINGS_PER_HOUR #ops-triggered rings per hour; the first refusal in a window
+        leaves one `suppressed` wake_log row (not counted by the cap)."""
+        now = self._now()
+        while self._ops_pings and self._ops_pings[0] <= now - 3600:
+            self._ops_pings.popleft()
+        if len(self._ops_pings) >= OPS_PINGS_PER_HOUR:
+            if self._ops_logged_until <= now:
+                self._ops_logged_until = self._ops_pings[0] + 3600
+                await self._log(
+                    agent_id, SUPPRESSED, "#ops ping budget reached", ok=False, error="ops_budget"
+                )
+            return False
+        self._ops_pings.append(now)
+        return True
 
     async def _note(
         self, agent_id: str, label: str, wake: dict[str, Any], machine: str | None

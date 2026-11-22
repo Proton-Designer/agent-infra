@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from typing import Any
 
 import httpx
@@ -281,8 +282,15 @@ async def test_email_borne_payloads_arrive_untrusted_from_the_bridged_identity(h
     await bridge.poll_once()
     rows = await hub.db.fetchall("SELECT sender_id, body FROM messages WHERE sender_id='spectre'")
     assert rows and all(r["sender_id"] == "spectre" for r in rows)
-    for r in rows:  # cleaned: no control or bidi characters survive from the mail path
-        assert not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f‪-‮⁦-⁩]", r["body"])
+    for r in rows:  # cleaned: no Cc/Cf/Co/Cn/Cs characters survive from the mail path
+        bad = [
+            c
+            for c in r["body"]
+            if c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs")
+        ]
+        assert not bad, [
+            hex(ord(c)) for c in bad
+        ]  # zero-width, LRM/RLM, bidi, tag block, private use, unassigned
     assert (await hub.db.fetchone("SELECT outcome FROM email_seen WHERE gmail_id=?", (forged,)))[
         "outcome"
     ] == "dropped:dkim_not_aligned_pass"

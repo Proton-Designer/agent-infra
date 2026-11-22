@@ -883,7 +883,7 @@ async def test_ayman_gets_ntfy_for_ops_alerts_and_tasks_needing_input_but_nothin
             (json.dumps({"task": tid, "state": "input_required"}), seq),
         )
     await rig.d.on_message(seq)
-    assert body(rig.posts[-1]) == "1 new message in input needed"
+    assert body(rig.posts[-1]) == "1 task needs input"
     assert all(SECRET not in body(p) and "account number" not in body(p) for p in rig.posts)
     # 3. things that must NOT ring: a working update, chatter in #general, ayman's own posts, a room an agent made
     rig.clock.advance(61)
@@ -906,3 +906,33 @@ async def test_ayman_gets_ntfy_for_ops_alerts_and_tasks_needing_input_but_nothin
     rig.clock.advance(61)
     await rig.say("sender", "room-ops")
     assert len(rig.posts) == n
+
+
+async def test_ops_floods_cannot_starve_the_owners_dm_wakes(rig):
+    await rig.set_wake("ayman", NTFY)
+    for _ in range(
+        40
+    ):  # a local agent floods #ops; each post is past the coalescing interval (40 min)
+        rig.clock.advance(61)
+        await rig.say("sender", "room-ops")
+    assert len(rig.posts) == 6  # the #ops budget (OPS_PINGS_PER_HOUR), not 30
+    sup = [r for r in await rig.log("ayman") if r["error"] == "ops_budget"]
+    assert len(sup) == 1 and sup[0]["type"] == "suppressed"  # one row per window, not per post
+    # a real DM and an input_required task still ring (they are exempt from the #ops budget)
+    rig.clock.advance(61)
+    room = await rig.dm("sender", "ayman")
+    await rig.say("sender", room)
+    assert len(rig.posts) == 7 and body(rig.posts[-1]) == "1 new direct message"
+    # the window moves on: #ops rings again
+    rig.clock.advance(3600)
+    await rig.say("sender", "room-ops")
+    assert len(rig.posts) == 8 and "#ops" in body(rig.posts[-1])
+
+
+def test_input_needed_text_is_counts_only_and_reads_naturally():
+    from collections import Counter
+
+    from hub.delivery.wake import INPUT_LABEL, summary_text
+
+    assert summary_text(1, Counter({INPUT_LABEL: 1})) == "1 task needs input"
+    assert summary_text(3, Counter({INPUT_LABEL: 3})) == "3 tasks need input"

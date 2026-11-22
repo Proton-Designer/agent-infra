@@ -14,7 +14,7 @@ Built by TASK-026. **Install is a human step** (it changes login items): the lea
 | `…/prod.env` (0600) | non-secret site settings (`integrations/launchd/prod/prod.env.example`); keys that look like secrets are rejected unless `*_FILE` |
 | `~/Library/LaunchAgents/com.agent-infra.{hub,brain-mcp,brain-indexer,backup}.plist` | rendered by `scripts/prod.sh install`; no secrets inside |
 | `~/Library/Logs/agent-infra/<service>.log` / `.err.log` | logs (JSON to stdout; ids only, never message text) |
-Google Drive credentials live in the Keychain (item `agent-infra-brain`/`google-drive`, set by `scripts/brain-dev.sh auth`, NU-7). Hub tokens for agents are shown once and kept by their owners (Keychain / 0600 files), hashed at rest in `hub.db`.
+Google Drive credential for the indexer: the service-account key `~/.config/agent-infra/google-service-account.json` (0600; the Atlas folder is shared with that account), or the OAuth refresh token in the Keychain (item `agent-infra-brain`/`google-drive`, `scripts/brain-dev.sh auth`, NU-7): any one satisfies the start check. Hub tokens for agents are shown once and kept by their owners (Keychain / 0600 files), hashed at rest in `hub.db`.
 
 ## First install (lead + Ayman)
 1. `brew services list` shows `neo4j` started; its password is in `~/.config/agent-infra/neo4j-password` today: `install -m 600 ~/.config/agent-infra/neo4j-password "$HOME/Library/Application Support/agent-infra/secrets/neo4j_password"` (after step 2 creates the dir).

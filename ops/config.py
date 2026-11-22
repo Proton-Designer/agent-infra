@@ -81,6 +81,7 @@ def check_service(
     *,
     keychain: Callable[[str, str], bool] = keychain_has,
     google_token_file: Path | None = None,
+    service_account_file: Path | None = None,
 ) -> list[str]:
     """Human-readable problems that must be fixed before `name` may start (empty = ok)."""
     problems: list[str] = []
@@ -106,8 +107,24 @@ def check_service(
         if not site.get("BRAIN_ROOT_FOLDER_ID"):
             problems.append("BRAIN_ROOT_FOLDER_ID is not set in prod.env (NU-3)")
         tok = google_token_file or Path("~/.config/agent-infra/brain-token.json").expanduser()
-        if not (keychain("agent-infra-brain", "google-drive") or secure_file(tok) is None):
-            problems.append("Google Drive credentials: run `scripts/brain-dev.sh auth` (NU-7)")
+        sa = (
+            service_account_file
+            or Path(
+                site.get("BRAIN_SERVICE_ACCOUNT_FILE")
+                or "~/.config/agent-infra/google-service-account.json"
+            ).expanduser()
+        )
+        # Drive credential: the service-account key (the Atlas folder is shared with it), or the OAuth
+        # refresh token in the Keychain / a 0600 file (NU-7). Any one is enough.
+        if not (
+            secure_file(sa) is None
+            or keychain("agent-infra-brain", "google-drive")
+            or secure_file(tok) is None
+        ):
+            problems.append(
+                "Google Drive credentials: put the service-account key at "
+                "~/.config/agent-infra/google-service-account.json (0600) or run `scripts/brain-dev.sh auth` (NU-7)"
+            )
     elif name == "backup":
         pass
     else:
