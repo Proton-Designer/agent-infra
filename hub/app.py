@@ -13,7 +13,10 @@ from hub.auth.router import router as auth_router
 from hub.config import Settings, get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
+from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
+from hub.messages.api import router as messages_router
+from hub.rooms.api import router as rooms_router
 
 log = logging.getLogger("hub")
 
@@ -44,6 +47,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
     app.include_router(agents_router)
+    app.include_router(rooms_router, prefix="/v1")
+    app.include_router(messages_router, prefix="/v1")
+    app.include_router(limits_router, prefix="/v1")
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")
