@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 import aiosqlite
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hub.auth.audit import audit
@@ -220,3 +220,22 @@ async def update(
     return await update_task(
         db, ctx, message_id, body.state, body.note, body.result_ref, get_limits(st), st.notifier
     )
+
+
+@router.get("")
+async def my_open_tasks(
+    claimed_by: str = Query(..., description="only `me` is supported"),
+    ctx: AuthContext = Depends(require_scope("hub:tasks")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """The caller's OWN claimed tasks still `working` / `input_required` (ids and states only, no
+    task text), so a restarted worker can release what a crash left behind."""
+    if claimed_by != "me":
+        raise _err(422, "invalid_filter", "claimed_by must be `me`")
+    rows = await db.fetchall(
+        "SELECT message_id, state, claimed_at, updated_at FROM tasks"
+        " WHERE assignee_id=? AND state IN ('working','input_required')"
+        " ORDER BY claimed_at LIMIT 100",
+        (ctx.agent_id,),
+    )
+    return {"tasks": [dict(r) for r in rows]}

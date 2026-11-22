@@ -127,3 +127,27 @@ async def test_task_service_functions_are_what_routes_call(hub):
     with pytest.raises(HTTPException) as e:
         await update_task(hub.db, ctx, mid, "bogus", None, None, limits, notifier)
     assert e.value.status_code == 422
+
+
+async def test_claimed_by_me_lists_only_my_working_and_input_required_tasks(hub):
+    (t0, t1), m1 = await _setup(hub)
+    m2, _ = await add_message(hub, "poster", kind="task", task=True)
+    m3, _ = await add_message(hub, "poster", kind="task", task=True)
+    m4, _ = await add_message(hub, "poster", kind="task", task=True)
+    h0, h1 = hub.h(t0), hub.h(t1)
+    for m in (m1, m2, m3):
+        assert (await hub.client.post(f"/v1/tasks/{m}/claim", headers=h0)).status_code == 200
+    await hub.client.post(f"/v1/tasks/{m4}/claim", headers=h1)  # someone else's
+    await hub.client.put(f"/v1/tasks/{m2}", headers=h0, json={"state": "input_required"})
+    await hub.client.put(f"/v1/tasks/{m3}", headers=h0, json={"state": "completed"})
+    r = await hub.client.get("/v1/tasks?claimed_by=me", headers=h0)
+    assert r.status_code == 200
+    got = {t["message_id"]: t["state"] for t in r.json()["tasks"]}
+    assert got == {m1: "working", m2: "input_required"}  # not the completed one, not w1's
+    assert set(r.json()["tasks"][0]) == {"message_id", "state", "claimed_at", "updated_at"}
+    assert (await hub.client.get("/v1/tasks?claimed_by=w1", headers=h0)).status_code == 422
+    assert (await hub.client.get("/v1/tasks", headers=h0)).status_code == 422
+    no_scope = await hub.make("noscope", scopes=["hub:read"])
+    assert (
+        await hub.client.get("/v1/tasks?claimed_by=me", headers=hub.h(no_scope))
+    ).status_code == 403
