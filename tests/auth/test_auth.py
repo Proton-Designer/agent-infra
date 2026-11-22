@@ -204,9 +204,13 @@ async def test_spawn_session_and_child_scopes(hub):
     # parent revoke cascades to child
     cid = ok.json()["id"]
     parent = cid.split(".sub-")[0]
+    child_token = ok.json()["token"]
     assert (
-        await hub.client.delete(f"/v1/agents/{parent}", headers=hub.h(stok))
-    ).status_code == 403  # not own parent
+        (  # a child may not revoke its parent (only the parent revokes the child, or self-revoke)
+            await hub.client.delete(f"/v1/agents/{parent}", headers=hub.h(child_token))
+        ).status_code
+        == 403
+    )
     assert (await hub.client.delete(f"/v1/agents/{cid}", headers=hub.h(stok))).status_code == 200
     assert (
         await hub.client.get("/v1/agents", headers=hub.h(ok.json()["token"]))
@@ -569,3 +573,43 @@ async def test_mint_external_token_with_domain_scopes_and_introspect(hub):
         json={"machine": "m", "project": "p", "scopes": ["brain:read:school"]},
     )
     assert wide.status_code == 403
+
+
+# ---------------------------------------------------------------- an agent may revoke itself
+async def test_an_agent_can_revoke_itself_by_id_or_as_me(hub):
+    t1 = await hub.make("s1", scopes=["hub:read"])
+    t2 = await hub.make("s2", scopes=["hub:read"])
+    r = await hub.client.delete("/v1/agents/s1", headers=hub.h(t1))
+    assert r.status_code == 200 and r.json()["revoked"] == ["s1"]
+    assert (await hub.client.get("/v1/agents", headers=hub.h(t1))).status_code == 401  # token dead
+    r = await hub.client.delete("/v1/agents/me", headers=hub.h(t2))
+    assert r.status_code == 200 and r.json()["revoked"] == ["s2"]
+    assert (await hub.client.get("/v1/agents", headers=hub.h(t2))).status_code == 401
+    actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
+    assert actions.count("agent.revoke") == 2
+
+
+async def test_self_revoke_takes_the_sessions_children_with_it_but_never_others(hub):
+    sess = await service.spawn_session(
+        hub.db, "ayman", frozenset(sc.ALL_SCOPES), machine="m", project="p"
+    )
+    child = await service.create_child(hub.db, sess.id, "kid", None)
+    other = await hub.make("other", scopes=["hub:read"])
+    r = await hub.client.delete("/v1/agents/me", headers=hub.h(sess.token))
+    assert sorted(r.json()["revoked"]) == sorted([sess.id, child.id])
+    assert (await hub.client.get("/v1/agents", headers=hub.h(child.token))).status_code == 401
+    assert (await hub.client.get("/v1/agents", headers=hub.h(other))).status_code == 200
+    # an agent still cannot revoke a peer (or its parent), only itself
+    t = await hub.make("peer", scopes=["hub:read"])
+    assert (await hub.client.delete("/v1/agents/other", headers=hub.h(t))).status_code == 403
+    assert (
+        await hub.client.delete("/v1/agents/peer-nonexistent", headers=hub.h(t))
+    ).status_code == 403
+
+
+async def test_the_owner_and_system_cannot_be_revoked_even_by_themselves(hub):
+    assert (await hub.client.delete("/v1/agents/me", headers=hub.h(hub.admin))).status_code == 403
+    assert (
+        await hub.client.delete("/v1/agents/ayman", headers=hub.h(hub.admin))
+    ).status_code == 403
+    assert (await hub.client.get("/v1/agents", headers=hub.h(hub.admin))).status_code == 200

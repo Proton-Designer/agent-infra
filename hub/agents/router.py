@@ -160,14 +160,12 @@ async def get_agent(
     return _visible(row, ctx)
 
 
-@router.delete("/{agent_id}")
-async def revoke_agent(
-    agent_id: str,
-    request: Request,
-    ctx: AuthContext = Depends(current_agent),
-    db: Database = Depends(get_db),
+async def _revoke(
+    agent_id: str, request: Request, ctx: AuthContext, db: Database
 ) -> dict[str, Any]:
-    if "admin" not in ctx.scopes:
+    """Allowed for: an admin, the agent's parent, or the agent ITSELF (a session's SessionEnd hook
+    revokes its own token). Revoking a session also revokes its children."""
+    if "admin" not in ctx.scopes and agent_id != ctx.agent_id:
         target = await service.get_agent(db, agent_id)
         if target is None or target["parent_id"] != ctx.agent_id:
             async with db.write() as c:
@@ -176,10 +174,10 @@ async def revoke_agent(
                     ctx.agent_id,
                     "auth.deny",
                     f"DELETE {agent_id}",
-                    {"reason": "not_admin_or_parent"},
+                    {"reason": "not_admin_parent_or_self"},
                 )
             raise HTTPException(
-                403, detail={"code": "forbidden", "message": "admin or parent required"}
+                403, detail={"code": "forbidden", "message": "admin, parent or the agent itself"}
             )
     try:
         ids = await service.revoke(db, ctx.agent_id, agent_id)
@@ -187,6 +185,26 @@ async def revoke_agent(
         raise _http(e) from e
     await request.app.state.brain_cache.clear()  # best effort: brain-mcp forgets cached tokens
     return {"revoked": ids}
+
+
+@router.delete("/me")
+async def revoke_me(
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Revoke the caller's own identity and tokens (SessionEnd)."""
+    return await _revoke(ctx.agent_id, request, ctx, db)
+
+
+@router.delete("/{agent_id}")
+async def revoke_agent(
+    agent_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await _revoke(agent_id, request, ctx, db)
 
 
 def _visible(row: dict[str, Any], ctx: AuthContext) -> dict[str, Any]:
