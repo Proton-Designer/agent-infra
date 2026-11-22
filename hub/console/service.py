@@ -5,6 +5,7 @@ escaped snippets the dashboard already shows. Nothing here is mounted on the pub
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -24,6 +25,7 @@ SLOW_TTL_S = 60.0
 ONLINE = ("idle", "busy", "blocked")
 OPS_ALERT_HOURS = 24
 BACKUP_WARN_H, BACKUP_BAD_H = 30.0, 72.0
+BACKUP_NAME = re.compile(r"^hub-\d{8}T\d{6}Z\.db$")
 OPS_TEXT_MAX = 280
 ACK_KINDS = ("ops_alert",)
 Probe = Callable[[], dict[str, tuple[bool, str]]]
@@ -106,7 +108,10 @@ def newest_backup(db_path: str) -> float | None:
         times = [
             f.stat().st_mtime
             for f in d.iterdir()
-            if f.is_file() and not f.name.endswith(".partial")
+            if f.is_file()
+            and BACKUP_NAME.match(
+                f.name
+            )  # ops/backup.py's `hub-<UTC>.db`; not .partial, not strays
         ]
     except OSError:
         return None

@@ -670,6 +670,16 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
             o.evidence_dir, "drill-neo4j", "graph rebuild drill", now, o.max_age_days, required=True
         )
     )
+    checks.append(  # TASK-060: nobody had proven a backup restores; scripts/drill-backup.sh writes the evidence
+        check_drill(
+            o.evidence_dir,
+            "drill-backup",
+            "backup restore drill",
+            now,
+            o.max_age_days,
+            required=True,
+        )
+    )
     if o.live:
         rc, out = run([str(HERE / "drill-neo4j.sh"), "--dry-run"], 60)
         checks.append(

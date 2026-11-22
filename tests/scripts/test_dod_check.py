@@ -408,6 +408,7 @@ def green_rig(tmp_path: Path):
     ev = tmp_path / "drills"
     evidence(ev, "drill-neo4j", NOW - timedelta(days=1))
     evidence(ev, "drill-restart", NOW - timedelta(days=1))
+    evidence(ev, "drill-backup", NOW - timedelta(days=1))
     return dod.Options(
         db=path,
         agents_dir=good_agents_dir(tmp_path),
@@ -635,3 +636,35 @@ def test_neo4j_bind_is_not_a_pass_when_nothing_can_be_seen_and_is_part_of_the_wh
         )
         == 0
     )
+
+
+def test_backup_restore_drill_row_needs_fresh_passing_evidence(tmp_path):
+    ev = tmp_path / "drills"
+    missing = dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True)
+    assert missing.status == "FAIL" and "drill-backup.sh" in missing.detail
+    evidence(ev, "drill-backup", NOW - timedelta(days=1))
+    assert (
+        dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).status == "PASS"
+    )
+    evidence(ev, "drill-backup", NOW - timedelta(days=9))  # only an old one
+    for p in ev.glob("drill-backup-*.txt"):
+        p.unlink()
+    evidence(ev, "drill-backup", NOW - timedelta(days=9))
+    assert (
+        dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).status == "FAIL"
+    )
+    evidence(ev, "drill-backup", NOW - timedelta(hours=1), result="FAIL")
+    assert (
+        "RESULT: FAIL"
+        in dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).detail
+    )
+
+
+def test_the_backup_row_is_in_the_full_run_and_flips_it_red_when_missing(tmp_path):
+    o = green_rig(tmp_path)
+    ok = lambda argv, t: (0, PS)  # noqa: E731
+    checks = dod.run_all(o, run=ok, now=NOW)
+    assert by_name(checks)["backup restore drill"].status == "PASS" and dod.exit_code(checks) == 0
+    for p in o.evidence_dir.glob("drill-backup-*.txt"):
+        p.unlink()
+    assert dod.exit_code(dod.run_all(o, run=ok, now=NOW)) == 1
