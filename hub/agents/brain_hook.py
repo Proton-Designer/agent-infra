@@ -9,10 +9,11 @@ token) and never fails the revoke; the cache TTL is the backstop.
 from __future__ import annotations
 
 import logging
-import stat
 from pathlib import Path
 
 import httpx
+
+from hub.auth.secretfile import SecretFileError, read_secret_file
 
 log = logging.getLogger("hub.brain_hook")
 TIMEOUT_S = 3.0
@@ -34,13 +35,9 @@ class BrainCacheClearer:
             return False
         try:
             assert self.token_file is not None
-            st = self.token_file.stat()
-            if not str(self.token_file).startswith("/run/secrets/") and st.st_mode & (
-                stat.S_IRWXG | stat.S_IRWXO
-            ):  # Docker secrets are mounted 0444 inside the container: exempt
-                log.warning("brain service token file is readable by others; chmod 600: refusing")
-                return False
-            token = self.token_file.read_text().strip()
+            token = read_secret_file(
+                self.token_file
+            )  # O_NOFOLLOW + fstat: loose/foreign/symlink refused
             client = self._client or httpx.AsyncClient(timeout=TIMEOUT_S)
             try:
                 r = await client.post(
@@ -50,7 +47,10 @@ class BrainCacheClearer:
             finally:
                 if self._client is None:
                     await client.aclose()
-        except Exception as e:  # unreachable brain-mcp, missing token file, ...
+        except SecretFileError as e:  # the message never carries the path or the secret
+            log.warning("brain service token file refused: %s", e)
+            return False
+        except Exception as e:  # unreachable brain-mcp, ...
             log.warning("brain cache clear failed: %s", type(e).__name__)
             return False
         if r.status_code != 200:

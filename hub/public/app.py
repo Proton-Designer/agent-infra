@@ -22,9 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import stat
 from collections.abc import MutableMapping
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,6 +34,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from hub.auth.deps import AuthContext, _deny, authenticate_token
+from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.config import Settings
 from hub.limits.ratelimit import RateLimiter
 from hub.mcp.hub import McpHub
@@ -147,14 +146,11 @@ class PublicGate:
         """The brain service token (the same secret the hub uses to clear brain-mcp's cache)."""
         if self._brain_key is None and self.s.brain_service_token_file:
             try:
-                p = Path(self.s.brain_service_token_file).expanduser()
-                st = p.stat()
-                if str(p).startswith("/run/secrets/") or not st.st_mode & (
-                    stat.S_IRWXG | stat.S_IRWXO
-                ):
-                    self._brain_key = p.read_text().strip() or None
-            except OSError:
-                self._brain_key = None
+                self._brain_key = read_secret_file(self.s.brain_service_token_file)
+            except SecretFileError:
+                self._brain_key = (
+                    None  # loose/foreign/symlinked/missing: the proxy then vouches for nothing
+                )
         return self._brain_key
 
     def declared_too_large(self, scope: MutableMapping[str, Any]) -> bool:

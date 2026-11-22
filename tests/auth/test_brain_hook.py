@@ -123,3 +123,51 @@ async def test_clear_refuses_a_world_readable_token_file(tmp_path):
     c = clearer(tmp_path, lambda r: called.append(r) or httpx.Response(200, json={}))
     (tmp_path / "brain-token").chmod(0o644)
     assert await c.clear() is False and called == []
+
+
+async def test_clear_refuses_a_symlinked_foreign_empty_or_non_regular_token_file(tmp_path, caplog):
+    import os
+
+    called = []
+    real = tmp_path / "brain-token"
+    c = clearer(tmp_path, lambda r: called.append(r) or httpx.Response(200, json={}))
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    c.token_file = link  # O_NOFOLLOW: a symlink is refused even to a good 0600 file
+    assert await c.clear() is False and called == []
+    c.token_file = tmp_path  # a directory
+    assert await c.clear() is False and called == []
+    empty = tmp_path / "empty"
+    empty.write_text("")
+    os.chmod(empty, 0o600)
+    c.token_file = empty
+    assert await c.clear() is False and called == []
+    c.token_file = real  # and the good file still works
+    assert await c.clear() is True and len(called) == 1
+    assert str(tmp_path) not in caplog.text  # refusals never log the path
+
+
+def test_read_secret_file_rules(tmp_path):
+    import os
+
+    import pytest
+
+    from hub.auth.secretfile import SecretFileError, read_secret_file
+
+    f = tmp_path / "s"
+    f.write_text("  tok  \n")
+    os.chmod(f, 0o600)
+    assert read_secret_file(f) == "tok"
+    for mode in (0o644, 0o640, 0o604):
+        os.chmod(f, mode)
+        with pytest.raises(SecretFileError, match="readable by others"):
+            read_secret_file(f)
+    os.chmod(f, 0o600)
+    for bad in (tmp_path / "nope", tmp_path):
+        with pytest.raises(SecretFileError):
+            read_secret_file(bad)
+    big = tmp_path / "big"
+    big.write_text("x" * 20000)
+    os.chmod(big, 0o600)
+    with pytest.raises(SecretFileError, match="too large"):
+        read_secret_file(big)
