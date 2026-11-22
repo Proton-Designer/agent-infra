@@ -1,0 +1,74 @@
+"""Entry point: `python -m hub_channel` (Claude Code launches this over stdio)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import sys
+from typing import Any
+
+from hub_channel.config import from_env
+from hub_channel.link import HubLink
+from hub_channel.push import Pusher
+from hub_channel.server import MAX_LINE, ChannelServer
+from hub_channel.token import resolve_token
+
+
+class _JsonFormatter(logging.Formatter):
+    """Structured JSON on stderr: level, logger, message and `extra` ids/counters only."""
+
+    _SKIP = set(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {"message", "asctime"}
+
+    def format(self, record: logging.LogRecord) -> str:
+        out: dict[str, Any] = {
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        out.update({k: v for k, v in record.__dict__.items() if k not in self._SKIP})
+        return json.dumps(out, default=str)
+
+
+async def amain() -> None:
+    settings = from_env()
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_JsonFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=MAX_LINE)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    write_lock = asyncio.Lock()
+
+    async def write(msg: dict[str, Any]) -> None:
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
+        async with write_lock:
+            await loop.run_in_executor(None, os.write, 1, data)
+
+    link = HubLink(settings.mcp_url, lambda: resolve_token(settings))
+    server = ChannelServer(link, settings, write)
+    await link.start()
+    pusher_task = (
+        asyncio.create_task(Pusher(link, server, settings).run()) if settings.push else None
+    )
+    try:
+        await server.serve(reader)
+    finally:
+        if pusher_task:
+            pusher_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await pusher_task
+        await link.close()
+
+
+def main() -> None:
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(amain())
+
+
+if __name__ == "__main__":
+    main()

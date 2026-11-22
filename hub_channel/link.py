@@ -1,0 +1,154 @@
+"""The connection to the hub's /mcp, with the session's own token and reconnect with backoff.
+
+One background task owns the SDK client session (anyio task groups must be entered and exited by
+the same task); callers use `list_tools` / `call_tool`, which fail fast with HubUnavailable while
+the hub is unreachable instead of hanging a Claude tool call. Message content is never logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx2
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from hub_channel.token import TokenError
+
+log = logging.getLogger("hub_channel.link")
+
+BACKOFF_START_S = 1.0
+BACKOFF_CAP_S = 30.0
+CALL_TIMEOUT_S = 75.0  # above the hub's 50 s long-poll cap
+
+
+class HubUnavailable(Exception):
+    """The hub can't be reached right now (or no token yet): retry shortly."""
+
+
+TokenSource = Callable[[], str | None]
+HttpFactory = Callable[[dict[str, str]], httpx2.AsyncClient]
+
+
+def _default_http(headers: dict[str, str]) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(CALL_TIMEOUT_S, connect=10.0))
+
+
+def dump(model: Any) -> dict[str, Any]:
+    return model.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+class HubLink:
+    def __init__(
+        self,
+        url: str,
+        token_source: TokenSource,
+        *,
+        http_factory: HttpFactory = _default_http,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.url, self._token_source, self._http_factory, self._sleep = (
+            url,
+            token_source,
+            http_factory,
+            sleep,
+        )
+        self._session: ClientSession | None = None
+        self._ready = asyncio.Event()
+        self._broken = asyncio.Event()
+        self._stop = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self.token_error: str | None = None
+        self.connects = 0
+
+    # --- lifecycle -------------------------------------------------------------------------
+    async def start(self) -> None:
+        self._task = asyncio.create_task(self._run(), name="hub-link")
+
+    async def close(self) -> None:
+        self._stop.set()
+        self._broken.set()
+        if self._task:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._task
+
+    async def wait_ready(self, max_wait_s: float) -> bool:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(max_wait_s):
+                await self._ready.wait()
+        return self._ready.is_set()
+
+    async def _run(self) -> None:
+        delay = BACKOFF_START_S
+        while not self._stop.is_set():
+            try:
+                token = self._token_source()
+            except TokenError as e:  # a bad file stays bad until fixed: say so, keep trying slowly
+                self.token_error = str(e)
+                log.error("token unusable", extra={"error": "TokenError"})
+                await self._sleep(min(delay, BACKOFF_CAP_S))
+                delay = min(delay * 2, BACKOFF_CAP_S)
+                continue
+            self.token_error = None
+            if not token:  # the SessionStart hook hasn't written it yet
+                await self._sleep(1.0)
+                continue
+            try:
+                async with (
+                    self._http_factory({"authorization": f"Bearer {token}"}) as http,
+                    streamable_http_client(self.url, http_client=http) as (r, w),
+                    ClientSession(r, w) as session,
+                ):
+                    await session.initialize()
+                    self._session = session
+                    self.connects += 1
+                    self._broken.clear()
+                    self._ready.set()
+                    delay = BACKOFF_START_S
+                    await self._broken.wait()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # hub down, token rejected, protocol hiccup
+                log.warning("hub connection failed", extra={"error": type(e).__name__})
+            finally:
+                self._session = None
+                self._ready.clear()
+            if self._stop.is_set():
+                return
+            await self._sleep(delay)
+            delay = min(delay * 2, BACKOFF_CAP_S)
+
+    # --- calls -----------------------------------------------------------------------------
+    async def _session_or_raise(self, wait_s: float) -> ClientSession:
+        if self._session is None and not await self.wait_ready(wait_s):
+            raise HubUnavailable(self.token_error or "hub unreachable or no session token yet")
+        if self._session is None:
+            raise HubUnavailable("hub connection dropped")
+        return self._session
+
+    async def _guard(self, coro: Awaitable[Any]) -> Any:
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_S):
+                return await coro
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except Exception as e:
+            self._broken.set()  # reconnect before the next call
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+
+    async def list_tools(self, wait_s: float = 5.0) -> list[dict[str, Any]]:
+        session = await self._session_or_raise(wait_s)
+        result = await self._guard(session.list_tools())
+        return [dump(t) for t in result.tools]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any] | None, wait_s: float = 5.0
+    ) -> dict[str, Any]:
+        session = await self._session_or_raise(wait_s)
+        result = await self._guard(session.call_tool(name, arguments or {}))
+        return dump(result)
