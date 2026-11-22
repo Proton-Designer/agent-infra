@@ -232,3 +232,50 @@ async def test_read_note_on_a_doc_with_a_private_flag_in_any_shape_is_refused(st
             res = await s.call_tool("read_note", {"drive_id": f"p{i}"})
             assert res.is_error, keys[i]
         assert not (await s.call_tool("read_note", {"drive_id": "ok"})).is_error
+
+
+async def test_docs_are_embedded_from_pointer_fields_only_and_a_private_doc_never_is():
+    from brain.drive import FakeDrive
+    from brain.embed import EmbedStage, FakeEmbedder
+    from brain.indexer import Indexer, IndexerState
+    from tests.brain.test_embed import MemStore
+    from tests.brain.test_indexer import FakeGraph
+
+    drive = FakeDrive()
+    root = drive.add_folder("Brain")
+    marker = "ZZDOCBODY-secret-roadmap"
+    drive.add_doc(
+        "Roadmap",
+        f"type: project\n\ntags: [plan]\n\nsummary: Explicit doc summary\n\n---\n\n{marker} more body",
+        root,
+    )
+    drive.add_doc("Auto", f"{marker} auto summary comes from the body", root)
+    drive.add_doc("Hidden", "**visibility:** private\n\nhidden-title-body", root)
+    store, emb = MemStore(), FakeEmbedder(dims=8)
+
+    class Sink(FakeGraph):
+        async def upsert_note(self, file, note):
+            await super().upsert_note(file, note)
+            store.add(
+                file.drive_id,
+                note.title,
+                note.tags,
+                note.summary,
+                note.summary_source,
+                note.aliases,
+            )
+
+    sink = Sink()
+    idx = Indexer(
+        drive, sink, await IndexerState.open(":memory:"), root, embed=EmbedStage(store, emb)
+    )
+    await idx.bootstrap()
+    sent = " || ".join(emb.inputs)
+    assert (
+        "Roadmap" in sent and "plan" in sent and "Explicit doc summary" in sent and "Auto" in sent
+    )
+    assert marker not in sent and "auto summary comes" not in sent  # no body, even from a Doc
+    assert (
+        "Hidden" not in sent and "hidden-title-body" not in sent
+    )  # a private Doc is never embedded
+    assert {n["title"] for n in store.notes.values() if n["embedding"]} == {"Roadmap", "Auto"}
