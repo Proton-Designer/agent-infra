@@ -58,7 +58,7 @@ restore_indexer() {
 trap 'restore_indexer; rm -rf "$TMP"' EXIT
 fail() { echo "drill-neo4j: FAIL: $*" >&2; exit 1; }
 
-counts() { "$PROD_SH" brain counts 2>/dev/null | tail -n 1; }
+counts() { local out; out="$("$PROD_SH" brain counts 2>/dev/null)" || return 1; printf '%s\n' "$out" | tail -n 1; }  # fails when brain/Neo4j do
 
 echo ">> 1. counts before"
 counts >"$TMP/before.json"
@@ -113,5 +113,5 @@ done
 echo ">> 8. compare"
 python3 "$LIB" compare --tolerance-pct "$tol" "$TMP/before.json" "$TMP/after.json"
 rc=$?
-[ "$rc" = 0 ] && echo "drill-neo4j: PASS (the graph was rebuilt from Drive)" || echo "drill-neo4j: FAIL (see the table; the graph is whatever the rebuild produced: re-run scripts/prod.sh brain rebuild if needed)" >&2
+[ "$rc" = 0 ] && echo "drill-neo4j: PASS (the graph was rebuilt from Drive)" || echo "drill-neo4j: FAIL (see the table; the graph is whatever the rebuild produced: to retry: bootout the indexer first (launchctl bootout gui/$UID_/$INDEXER), then scripts/prod.sh brain rebuild, then start it)" >&2
 exit "$rc"

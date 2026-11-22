@@ -245,6 +245,15 @@ def test_restart_interrupted_run_puts_services_back(rig):
     p.terminate()
     p.wait(timeout=30)
     assert rig.loaded() == set(ALL)
+    boots = [
+        ln.split("/")[-1].removesuffix(".plist")
+        for ln in rig.log()
+        if ln.startswith("launchctl bootstrap")
+    ]
+    # cut short at ollama; the EXIT trap restores the rest in INSTALL order (eng3 S1). The orphaned slow
+    # wrapper may log one extra (refused) bootstrap of ollama, so compare the first occurrences.
+    first = list(dict.fromkeys(boots))
+    assert first == ALL
 
 
 # ------------------------------------------------------------------ drill-neo4j.sh
@@ -311,6 +320,13 @@ def test_neo4j_never_wipes_if_the_indexer_could_not_be_stopped(rig):
     r = rig.run("drill-neo4j.sh", "--yes", LAUNCHCTL=bad)
     assert r.returncode == 1 and not any("wipe" in ln for ln in rig.log())
     assert json.loads((rig.d / "counts.json").read_text()) == NOTES
+
+
+def test_neo4j_unreachable_graph_is_reported_as_such_not_as_a_wipe_problem(rig):
+    dead = rig.wrapper("deadprod", f'[ "$2" = counts ] && exit 1\nexec "{rig.bin / "prod"}" "$@"\n')
+    r = rig.run("drill-neo4j.sh", "--yes", PROD_SH=dead)
+    assert r.returncode == 1 and "cannot read the graph counts" in r.stderr
+    assert not any("wipe" in ln or "bootout" in ln for ln in rig.log())
 
 
 def test_neo4j_a_failed_wipe_restarts_the_indexer(rig):

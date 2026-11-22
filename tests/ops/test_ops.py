@@ -586,5 +586,17 @@ def test_ops_brain_runs_the_brain_cli_with_the_production_env(tmp_path, monkeypa
     monkeypatch.setattr(om, "_indexer_running", lambda: True)
     assert ops_main(["brain", "rebuild"]) == 1 and not seen
     assert "indexer is running" in capsys.readouterr().err
+    assert (
+        ops_main(["brain", "wipe", "--yes"]) == 1 and not seen
+    )  # a wipe is just as destructive (eng3 S2)
+    assert "would NOT refill" in capsys.readouterr().err
+    ops_main(["brain", "counts"])  # read-only: allowed while the indexer runs
+    assert seen["a"][-1] == "counts"
+    seen.clear()
+    monkeypatch.setattr(om, "_indexer_running", lambda: False)
+    ops_main(["brain", "wipe", "--yes"])
+    assert seen["a"][-3:] == ["brain", "wipe", "--yes"]
+    seen.clear()
+    monkeypatch.setattr(om, "_indexer_running", lambda: True)
     ops_main(["brain", "status"])
     assert seen["a"][-1] == "status"

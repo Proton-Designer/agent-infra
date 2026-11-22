@@ -20,35 +20,40 @@ scripts/tailscale-expose.sh off              # removes them with the rest
 Underlying commands (syntax checked 2026-11-22 against [tailscale serve](https://tailscale.com/docs/reference/tailscale-cli/serve): Serve accepts any port; only Funnel is limited to 443/8443/10000):
 `ts serve --bg --yes --https=7473 http://127.0.0.1:7474` and `ts serve --bg --yes --tls-terminated-tcp=7687 tcp://127.0.0.1:7687`.
 
-Using it: open the Browser URL, and in "Connect URL" type **`bolt+s://mini.tail497910.ts.net:7687`** (the Browser is an https page: it needs an encrypted websocket, which is why bolt is TLS-terminated with the tailnet certificate rather than raw TCP). User `neo4j`, password = `~/.config/agent-infra/neo4j-password` on the Mini. Neo4j authentication must stay ON (`cypher-shell` without a password must be refused): the tailnet is the only network barrier.
+Using it: open the Browser URL, and in "Connect URL" type **`bolt+s://mini.tail497910.ts.net:7687`** (the Browser is an https page: it needs an encrypted websocket, which is why bolt is TLS-terminated with the tailnet certificate rather than raw TCP). User `neo4j`, password = `~/.config/agent-infra/neo4j-password` on the Mini. Neo4j authentication must stay ON: `apply` refuses to publish otherwise (see below). The tailnet is the only network barrier, so every tailnet member (including shared-in nodes) could reach 7473/7687: limit them to the MacBook with a tailnet ACL/grant (Ayman's step).
 
 Nothing in `neo4j.conf` is changed: tailscaled connects to 127.0.0.1 and Neo4j stays bound to loopback (`prod.sh status` audits 7474/7687 as loopback-only). If the Browser pre-fills a `localhost` connect URL (Neo4j advertises its address through discovery), just overwrite it; making it automatic would need `server.bolt.advertised_address=mini.tail497910.ts.net:7687` in `neo4j.conf` (+ a Neo4j restart), which we deliberately did not do. **Not verified live** (NU-1): that the Browser connects through the forward; the check and tests use a fake tailscale.
 
-## 2. SSH into the Mini
+## 2. SSH into the Mini (Remote Login is on)
 
-Two ways; pick one.
+Userspace tailscaled has no TUN, so `ssh mini…` to port 22 only works through a Serve TCP forward (or Tailscale SSH). The script installs the forward:
 
-**A. Tailscale SSH (recommended).** tailscaled itself serves SSH, so userspace mode works, and access is governed by tailnet identity, not keys.
 ```
-ts set --ssh          # on the Mini; needs the open-source tailscaled (we run it)
-ts status --json | grep -i ssh   # SSH host keys appear when it is on
-ssh ayman@mini.tail497910.ts.net            # from the MacBook (tailnet name; user = the Mini's macOS user)
+scripts/tailscale-expose.sh apply --ssh --vnc     # production: Neo4j + ssh + screen sharing
+ssh aymanmohammed@mini.tail497910.ts.net          # from the MacBook
 ```
-Needs a tailnet policy `ssh` rule (e.g. `{"action":"accept","src":["autogroup:member"],"dst":["autogroup:self"],"users":["autogroup:nonroot","root"]}` or narrower): **an ACL change, so Ayman's step** (NEEDS-USER). Caveats from [Tailscale SSH](https://tailscale.com/kb/1193/ssh): macOS is supported with the open-source tailscaled only; `ts set --ssh` hangs existing SSH sessions to the Tailscale IP; one community report says VNC/SMB clients then prompt for the macOS password. Turn off: `ts set --ssh=false`.
+`--ssh` = `ts serve --bg --yes --tcp=22 tcp://127.0.0.1:22` (raw TCP, tailnet only, never funnelled; `check` FAILS if :22 is). **sshd's configuration is not touched** by anything here: make sure `PasswordAuthentication no` (key only) is set yourself before relying on it; the forward exposes the login surface to every tailnet node, so **narrow it with a tailnet ACL/grant to the MacBook** (an ACL change, Ayman's step, NU-17). Remove it: `apply` without `--ssh` (declarative) or `off`.
 
-**B. macOS Remote Login (sshd) behind a Serve TCP forward.** System Settings > General > Sharing > Remote Login (Ayman). Then on the Mini: `ts serve --bg --yes --tcp=22 tcp://127.0.0.1:22` and `ssh ayman@mini.tail497910.ts.net` (key auth; disable passwords in `sshd_config`). Remove: `ts serve --tcp=22 off`. `check` will print a `WARN private tcp forward :22` (not one of ours; tailnet only), by design.
+Alternative: Tailscale SSH (`ts set --ssh`, open-source tailscaled only; needs a tailnet `ssh` policy rule, hangs existing SSH sessions to the Tailscale IP, one community report of VNC/SMB then prompting for the macOS password: [docs](https://tailscale.com/kb/1193/ssh)). Not used by default.
 
-## 3. Screen Sharing / VNC
+## 3. Screen Sharing / VNC and curtain mode (Screen Sharing is on)
 
-Enable in System Settings > General > Sharing > Screen Sharing (Ayman's step), then forward it: `ts serve --bg --yes --tcp=5900 tcp://127.0.0.1:5900`, and from the MacBook `open vnc://mini.tail497910.ts.net` (Finder > Go > Connect to Server). Remove with `ts serve --tcp=5900 off`. macOS asks for the Mini user's login; use a strong password and keep the tailnet ACL tight. A `WARN private tcp forward :5900` in `check` is expected.
+`apply --vnc` = `ts serve --bg --yes --tcp=5900 tcp://127.0.0.1:5900` (same rules). From the MacBook: Finder > Go > Connect to Server > `vnc://mini.tail497910.ts.net`, log in with the Mini user's macOS account (strong password; ACL-limit to the MacBook).
 
-**Curtain mode** (blank the Mini's own display while you control it) is an Apple Remote Desktop / Remote Management feature, a client-side toggle in a client such as Screens (it does not work with plain Screen Sharing, and Apple's UI does not allow both on at once). I found **no documented command-line switch** for it, so "curtain off/on over SSH" is **not verified**. What is documented: Remote Management can be switched on/off from the shell with Apple's `kickstart` (needs sudo):
-```
-K=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
-sudo $K -activate -configure -access -on -users ayman -privs -all -restart -agent -menu    # on
-sudo $K -deactivate -stop                                                                     # off
-```
-Treat these two lines as unverified until Ayman runs them once (NEEDS-USER); the curtain itself is then a toggle in the viewer's connection options. If the Mini's screen must not be visible and curtain is unavailable, fall back to locking it (Ctrl-Cmd-Q) from the VNC session.
+**Curtain** (black cover on the Mini's display while you work remotely) is `mac-control/curtain` (Hammerspoon): lift it over SSH with `~/.local/bin/curtain off`, restore it with `curtain on`, `curtain status` shows it (see `mac-control/curtain/README.md` and the MacBook runbook, check 2). It is not Apple Remote Desktop's curtain mode.
+
+## What `apply` / `check` guarantee
+
+| Port | Forward | Flag (default) | `check --require-…` |
+|---|---|---|---|
+| 7473 / 7687 | Neo4j Browser (https) / bolt+s | on, `--no-neo4j` skips | `--require-neo4j` (exit 4) |
+| 22 | tcp -> 127.0.0.1:22 | off, `--ssh` | `--require-ssh` (exit 5) |
+| 5900 | tcp -> 127.0.0.1:5900 | off, `--vnc` | `--require-vnc` (exit 5) |
+
+- `apply` is **declarative**: forwards you did not ask for are removed (so dropping a flag closes it). `off` removes everything and exits 1 if a forward is still there (it prints the tailscale error instead of "not present").
+- `apply` **refuses to publish Neo4j** unless Neo4j rejects an unauthenticated request (an empty transaction POSTed to `127.0.0.1:7474` must get 401/403; if it answers or cannot be reached, nothing is changed). `check --require-neo4j` repeats the probe (a violation of the funnel rules still wins, exit 1).
+- Only 22, 5900, 7473 and 7687 (to 127.0.0.1) are "ours"; any other Serve forward or path is a `WARN`. Funnel stays 443 -> 127.0.0.1:8720 only; a funnelled 22/5900/7473/7687 is a violation.
+- The `serve status --json` shape of a TLS-terminated forward was assumed (`TCPForward: "127.0.0.1:7687"` + `TerminateTLS`); a `tcp://` prefix is accepted too. After the first live apply, paste `ts serve status --json` into the fake as the fixture (NU-1).
 
 ## Security summary
-All of 7473, 7687, 22, 5900 are Serve (tailnet) forwards; none is funnelled. `scripts/tailscale-expose.sh check` (also run by `prod.sh status` and the exposure watch) fails loudly if any is. Tailnet members can reach them: keep the tailnet to your own devices and use ACLs.
+All of 7473, 7687, 22, 5900 are Serve (tailnet) forwards; none is funnelled. `scripts/tailscale-expose.sh check` (also run by `prod.sh status` and the exposure watch) fails loudly if any is. Tailnet members can reach them: keep the tailnet to your own devices and narrow with ACLs; key-only sshd is your setting.

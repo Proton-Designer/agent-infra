@@ -12,6 +12,13 @@
 #   tailscaled) -> tcp://127.0.0.1:7687. Skip with `apply --no-neo4j`. `check --require-neo4j` exits 4 if they are absent.
 #   Syntax: tailscale serve --bg --https=7473 http://127.0.0.1:7474 ; tailscale serve --bg --tls-terminated-tcp=7687
 #   tcp://127.0.0.1:7687 (tailscale.com/docs/reference/tailscale-cli/serve; any port is allowed for Serve).
+#   apply REFUSES to publish Neo4j unless it rejects an unauthenticated request (checked first, nothing changed if not).
+# Remote login (userspace tailscaled has no TUN: plain ssh/vnc to the node reach nothing without a Serve forward):
+#   apply --ssh   tcp 22   -> 127.0.0.1:22   (Remote Login must be on; sshd config is NOT touched: key-only is yours)
+#   apply --vnc   tcp 5900 -> 127.0.0.1:5900 (Screen Sharing must be on)
+#   Raw `serve --tcp` forwards, tailnet only, NEVER funnelled (`check` FAILS if 22/5900 are). apply is DECLARATIVE: what
+#   it was not asked for (--no-neo4j, no --ssh/--vnc) is removed if an earlier apply published it.
+#   check --require-ssh / --require-vnc exit 5 if absent. Production: scripts/tailscale-expose.sh apply --ssh --vnc
 # Idempotent. Prints the public base URL (HUB_PUBLIC_BASE_URL) from `tailscale status --json` DNSName.
 # CLI syntax checked 2026-11-22 against tailscale.com/docs/reference/tailscale-cli/{funnel,serve} and
 # cmd/tailscale/cli/serve_v2.go: `tailscale funnel --bg --https=443 <target>`, `tailscale serve --bg
@@ -62,19 +69,32 @@ if ! TS="$(find_ts)"; then
   die "tailscale is not installed (Ayman installs it: NU-1). Set TAILSCALE_BIN if it is elsewhere."
 fi
 
+remove_neo4j() { "$TS" serve --https=7473 off </dev/null || echo "   (7473: not removed, see above)"; "$TS" serve --tls-terminated-tcp=7687 off </dev/null || echo "   (7687: not removed, see above)"; }
+remove_tcp() { "$TS" serve --tcp="$1" off </dev/null || echo "   (tcp $1: not removed, see above)"; }
+
 case "$cmd" in
   check)
     snapshot
-    run_check "$@"
+    rc=0; run_check "$@" || rc=$?
+    # a violation (1) always wins; only a clean check goes on to confirm Neo4j rejects unauthenticated requests
+    if [ "$rc" = 0 ] && [[ " $* " == *" --require-neo4j "* ]] && ! python3 "$CHECK" neo4j-auth; then
+      echo "tailscale-expose: --require-neo4j: Neo4j is published but its authentication cannot be confirmed ON" >&2; rc=4
+    fi
+    exit "$rc"
     ;;
   apply)
-    NEO4J=1
+    NEO4J=1; SSH=0; VNC=0
     for a in "$@"; do
       case "$a" in
         --no-neo4j) NEO4J=0 ;;
-        *) die "apply: unknown option $a (only --no-neo4j)" ;;
+        --ssh) SSH=1 ;;
+        --vnc) VNC=1 ;;
+        *) die "apply: unknown option $a (--no-neo4j, --ssh, --vnc)" ;;
       esac
     done
+    if [ "$NEO4J" = 1 ] && ! python3 "$CHECK" neo4j-auth; then
+      die "refusing to publish Neo4j on the tailnet: it must reject unauthenticated requests first (see above). Nothing was changed. Use --no-neo4j to skip Neo4j."
+    fi
     snapshot
     python3 "$CHECK" dns "$TMP/status.json" >"$TMP/dns" || exit 1
     DNS="$(cat "$TMP/dns")"
@@ -92,6 +112,22 @@ case "$cmd" in
     "$TS" serve --bg --yes --https=8443 "$HUB_URL_TARGET" </dev/null
     "$TS" serve --bg --yes --https=8443 --set-path=/brain "$BRAIN_URL_TARGET" </dev/null
     REQ=(--require)
+    snapshot; PORTS="$(python3 "$CHECK" ports "$TMP/serve.json")"   # what a previous apply left behind
+    if [ "$NEO4J" = 0 ] && [[ "$PORTS" == *neo4j=on* ]]; then
+      echo ">> removing the Neo4j ports (--no-neo4j)"; remove_neo4j
+    fi
+    if [ "$SSH" = 0 ] && [[ "$PORTS" == *ssh=on* ]]; then echo ">> removing the ssh forward (no --ssh)"; remove_tcp 22; fi
+    if [ "$VNC" = 0 ] && [[ "$PORTS" == *vnc=on* ]]; then echo ">> removing the screen sharing forward (no --vnc)"; remove_tcp 5900; fi
+    if [ "$SSH" = 1 ]; then
+      echo ">> Serve (tailnet only) tcp 22 -> 127.0.0.1:22 (Remote Login; sshd config untouched)"
+      "$TS" serve --bg --yes --tcp=22 tcp://127.0.0.1:22 </dev/null
+      REQ+=(--require-ssh)
+    fi
+    if [ "$VNC" = 1 ]; then
+      echo ">> Serve (tailnet only) tcp 5900 -> 127.0.0.1:5900 (Screen Sharing)"
+      "$TS" serve --bg --yes --tcp=5900 tcp://127.0.0.1:5900 </dev/null
+      REQ+=(--require-vnc)
+    fi
     if [ "$NEO4J" = 1 ]; then
       echo ">> Serve (tailnet only) 7473: Neo4j Browser -> $NEO4J_WEB_TARGET ; 7687: bolt+s (TLS terminated) -> $NEO4J_BOLT_TARGET"
       "$TS" serve --bg --yes --https=7473 "$NEO4J_WEB_TARGET" </dev/null
@@ -103,18 +139,26 @@ case "$cmd" in
     echo
     echo "public base URL (set HUB_PUBLIC_BASE_URL to this):  https://$DNS"
     echo "private, tailnet only:  https://$DNS:8443/ (hub, dashboard at /dashboard)   https://$DNS:8443/brain"
+    [ "$SSH" = 1 ] && echo "private, tailnet only:  ssh aymanmohammed@$DNS   (tcp 22 forward)"
+    [ "$VNC" = 1 ] && echo "private, tailnet only:  vnc://$DNS   (tcp 5900 forward)"
     if [ "$NEO4J" = 1 ]; then echo "private, tailnet only:  Neo4j Browser https://$DNS:7473  (connect URL: bolt+s://$DNS:7687; see docs/runbooks/remote-access.md)"; fi
     ;;
   off)
     snapshot
-    echo ">> removing the Funnel on 443 and the Serve paths on 8443"
+    echo ">> removing the Funnel on 443, the Serve paths on 8443 and the private forwards (Neo4j, ssh, screen sharing)"
     "$TS" funnel --https=443 off </dev/null || echo "   (no funnel on 443)"
     "$TS" serve --https=8443 off </dev/null || echo "   (no hub root on 8443)"
     "$TS" serve --https=8443 --set-path=/hub off </dev/null >/dev/null 2>&1 || true   # the old /hub mount, if any
     "$TS" serve --https=8443 --set-path=/brain off </dev/null || echo "   (no /brain on 8443)"
-    "$TS" serve --https=7473 off </dev/null >/dev/null 2>&1 || echo "   (no Neo4j Browser on 7473)"
-    "$TS" serve --tls-terminated-tcp=7687 off </dev/null >/dev/null 2>&1 || echo "   (no bolt on 7687)"
+    PORTS="$(python3 "$CHECK" ports "$TMP/serve.json")"
+    [[ "$PORTS" == *neo4j=on* ]] && remove_neo4j
+    [[ "$PORTS" == *ssh=on* ]] && remove_tcp 22
+    [[ "$PORTS" == *vnc=on* ]] && remove_tcp 5900
     snapshot
+    PORTS="$(python3 "$CHECK" ports "$TMP/serve.json")"
+    if [[ "$PORTS" == *=on* ]]; then
+      echo "tailscale-expose: a private forward is STILL published ($PORTS): remove it with '$TS serve --tcp=<port> off' / '--https=7473 off'" >&2; exit 1
+    fi
     run_check || { echo "tailscale-expose: something else is still funnelled (not ours): remove it with 'tailscale funnel --https=<port> off'" >&2; exit 1; }
     ;;
   *)

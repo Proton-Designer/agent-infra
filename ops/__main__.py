@@ -104,7 +104,7 @@ def _indexer_running() -> bool:
 def cmd_brain(a: argparse.Namespace) -> int:
     """`python -m brain ARGS` with the production environment, built exactly like `ops run brain-indexer`
     (same checks, same minimal env, data dir as cwd) minus the healthz port, so it can never clash with
-    the running indexer's. `rebuild` rewrites the graph and the indexer's state db: refused while the
+    the running indexer's. `rebuild` rewrites the graph and the indexer's state db, `wipe` empties the graph: both refused while the
     indexer is running."""
     args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
     lay = layout()
@@ -118,9 +118,11 @@ def cmd_brain(a: argparse.Namespace) -> int:
         for p in problems:
             print(f"brain: refusing to run: {p}", file=sys.stderr)
         return EX_CONFIG
-    if args[:1] == ["rebuild"] and not a.dry_run and _indexer_running():
+    if args[:1] in (["rebuild"], ["wipe"]) and not a.dry_run and _indexer_running():
         print(
-            "brain: the indexer is running (127.0.0.1:8711); a rebuild rewrites its graph and state.\n"
+            f"brain: the indexer is running (127.0.0.1:8711); a {args[0]} rewrites its graph"
+            + (" and state" if args[0] == "rebuild" else " (it would NOT refill it)")
+            + ".\n"
             "  stop it:  launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer\n"
             "  then rerun this, then start it: launchctl bootstrap gui/$(id -u) "
             "~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist",

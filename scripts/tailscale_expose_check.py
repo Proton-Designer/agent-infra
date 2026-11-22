@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Decide whether what Tailscale publishes is exactly what ADR 0010 allows. Standard library only.
 
-    tailscale_expose_check.py check SERVE_STATUS.json STATUS.json [--require] [--require-neo4j]
+    tailscale_expose_check.py check SERVE_STATUS.json STATUS.json [--require] [--require-neo4j] [--require-ssh] [--require-vnc]
     tailscale_expose_check.py dns STATUS.json
+    tailscale_expose_check.py ports SERVE_STATUS.json      prints `neo4j=on|off ssh=on|off vnc=on|off`
+    tailscale_expose_check.py neo4j-auth                   exit 0 only if Neo4j REFUSES an unauthenticated request
 
 `SERVE_STATUS.json` is `tailscale serve status --json` (the ipn.ServeConfig: TCP, Web, AllowFunnel,
 Foreground; Serve and Funnel share one config), `STATUS.json` is `tailscale status --json`.
@@ -12,6 +14,7 @@ http://127.0.0.1:8720 (the public app). Anything else funnelled (another port, 8
 another target, a TCP forward, a funnel inside a foreground config) is a violation: exit 1, loudly.
 That includes the private remote-access ports (TASK-039): Neo4j Browser https:7473 -> http://127.0.0.1:7474 and bolt
 tcp:7687 -> 127.0.0.1:7687 are TAILNET-ONLY; if either is funnelled it is a violation.
+Likewise tcp:22 (Remote Login) and tcp:5900 (Screen Sharing) -> 127.0.0.1 are tailnet-only Serve forwards.
 Exit 3: `--require` and nothing is funnelled. Exit 4: `--require-neo4j` and the private Neo4j ports are not both
 published. Exit 0 otherwise."""
 
@@ -36,13 +39,20 @@ PRIVATE_WEB = {
     PRIVATE_PORT: PRIVATE_PATHS,
     NEO4J_WEB_PORT: {"/": NEO4J_WEB_TARGET},
 }
-PRIVATE_TCP = {NEO4J_BOLT_PORT: NEO4J_BOLT_TARGET}
+SSH_PORT, VNC_PORT = "22", "5900"  # Remote Login / Screen Sharing, raw TCP forwards, tailnet-only
+SSH_TARGET, VNC_TARGET = "127.0.0.1:22", "127.0.0.1:5900"
+PRIVATE_TCP = {
+    NEO4J_BOLT_PORT: NEO4J_BOLT_TARGET,
+    SSH_PORT: SSH_TARGET,
+    VNC_PORT: VNC_TARGET,
+}  # the ONLY private forwards we install; any other forward is a WARN
 NEO4J_PORTS = (NEO4J_WEB_PORT, NEO4J_BOLT_PORT)
+SHELL_PORTS = (SSH_PORT, VNC_PORT)
 
 
 def norm_target(proxy: str) -> str:
     p = proxy.strip()
-    for scheme in ("http://", "https://", "https+insecure://"):
+    for scheme in ("http://", "https://", "https+insecure://", "tcp://"):
         if p.startswith(scheme):
             p = p[len(scheme) :]
     return p.rstrip("/")
@@ -73,6 +83,8 @@ def evaluate(cfg: dict[str, Any], status: dict[str, Any]) -> tuple[list[str], li
                     why = "the private port 8443 must never be funnelled"
                 elif port in NEO4J_PORTS:
                     why = f"Neo4j remote access (port {port}) is tailnet-only and must never be funnelled"
+                elif port in SHELL_PORTS:
+                    why = f"remote login (port {port}: ssh/screen sharing) is tailnet-only and must never be funnelled"
                 else:
                     why = f"only {allowed_hp or '<this node>:443'} may be funnelled"
                 violations.append(f"{label}: {hp} is FUNNELLED (public internet): {why}")
@@ -133,6 +145,47 @@ def neo4j_published(cfg: dict[str, Any]) -> bool:
     return web_ok and bolt_ok
 
 
+def tcp_forward_ok(cfg: dict[str, Any], port: str, target: str) -> bool:
+    t = (cfg.get("TCP") or {}).get(port) or {}
+    return norm_target(str(t.get("TCPForward") or "")) == target
+
+
+def published(cfg: dict[str, Any]) -> dict[str, bool]:
+    return {
+        "neo4j": neo4j_published(cfg),
+        "ssh": tcp_forward_ok(cfg, SSH_PORT, SSH_TARGET),
+        "vnc": tcp_forward_ok(cfg, VNC_PORT, VNC_TARGET),
+    }
+
+
+def neo4j_auth_probe() -> tuple[int, str]:
+    """(0, ..) only if Neo4j answers an UNauthenticated request with 401/403. 1 = auth is OFF (it answered), 2 = could
+    not tell. Nothing is sent but an empty transaction; no credentials are ever read or printed."""
+    import os
+    import urllib.error
+    import urllib.request
+
+    base = os.environ.get("NEO4J_HTTP_URL", "http://127.0.0.1:7474").rstrip("/")
+    req = urllib.request.Request(  # noqa: S310 (loopback http)
+        f"{base}/db/neo4j/tx/commit",
+        data=b'{"statements":[]}',
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:  # noqa: S310
+            return (
+                1,
+                f"Neo4j answered an UNauthenticated request (HTTP {r.status}): authentication is OFF",
+            )
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return 0, "Neo4j refuses unauthenticated requests"
+        return 2, f"cannot tell whether Neo4j authentication is on (HTTP {e.code})"
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 2, f"cannot reach Neo4j to check its authentication ({type(e).__name__})"
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "dns":
         dns = node_dns(json.load(open(argv[2])))
@@ -143,6 +196,18 @@ def main(argv: list[str]) -> int:
             return 1
         print(dns)
         return 0
+    if len(argv) >= 3 and argv[1] == "ports":
+        try:
+            cfg = json.load(open(argv[2])) or {}
+        except (OSError, ValueError):
+            print("unreadable", file=sys.stderr)
+            return 1
+        print(" ".join(f"{k}={'on' if v else 'off'}" for k, v in published(cfg).items()))
+        return 0
+    if len(argv) >= 2 and argv[1] == "neo4j-auth":
+        rc, msg = neo4j_auth_probe()
+        print(msg, file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
     if len(argv) >= 4 and argv[1] == "check":
         try:
             cfg = json.load(open(argv[2])) or {}
@@ -175,6 +240,15 @@ def main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 4
+        pub = published(cfg)
+        print(
+            f"INFO remote login (tailnet only): ssh :22 {'ON' if pub['ssh'] else 'off'}, "
+            f"screen sharing :5900 {'ON' if pub['vnc'] else 'off'}"
+        )
+        for flag, key in (("--require-ssh", "ssh"), ("--require-vnc", "vnc")):
+            if flag in argv and not pub[key]:
+                print(f"FAIL {flag}: the tcp forward is not published", file=sys.stderr)
+                return 5
         if ok:
             print(f"OK   funnel https://{dns} -> http://{PUBLIC_TARGET} (public app only)")
             print(f"HUB_PUBLIC_BASE_URL=https://{dns}")

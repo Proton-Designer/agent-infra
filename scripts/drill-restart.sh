@@ -70,14 +70,17 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/drill-restart.XXXXXX")"
 ROWS="$TMP/rows"; : >"$ROWS"
 DOWN=()   # labels we booted out and have not yet bootstrapped again
+ACTIVE=() # the loaded services found at the start, in install order (restore_all walks this)
 row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$ROWS"; }
 boot_up() {  # bootstrap one label if it is down; records nothing, returns the launchctl status
   "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$1.plist" >/dev/null 2>&1
 }
-restore_all() {
-  local l
-  for l in "${DOWN[@]:-}"; do
+restore_all() {  # install order (ACTIVE), only the labels still in DOWN: the same order as the normal path
+  local l d still
+  for l in "${ACTIVE[@]:-}"; do
     [ -n "$l" ] || continue
+    still=0; for d in "${DOWN[@]:-}"; do [ "$d" = "$l" ] && still=1; done
+    [ "$still" = 1 ] || continue
     loaded "$l" || boot_up "$l" || echo "drill-restart: WARNING could not bootstrap $l again: $LAUNCHCTL bootstrap gui/$UID_ $AGENTS_DIR/$l.plist" >&2
   done
   DOWN=()
@@ -85,7 +88,6 @@ restore_all() {
 trap 'restore_all; rm -rf "$TMP"' EXIT
 
 # ---- Phase A: simulated reboot
-ACTIVE=()
 for l in "${LABELS[@]}"; do
   if loaded "$l"; then ACTIVE+=("$l"); else row "A:$l" SKIP "not loaded before the drill"; fi
 done
