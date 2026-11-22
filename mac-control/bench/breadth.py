@@ -53,7 +53,7 @@ def is_running(app: str) -> bool:
     return subprocess.run(["pgrep", "-x", app], capture_output=True).returncode == 0
 
 
-def windows_titled(me: "Meter", app: str, needle: str) -> bool:
+def windows_titled(me: Meter, app: str, needle: str) -> bool:
     return needle in me.m("windows", app, "--title", needle, check=False)
 
 
@@ -112,7 +112,7 @@ def t_finder(me: Meter) -> str:
     try:
         me.osa(f'tell application "Finder" to open (POSIX file "{d}" as alias)')
         wait_for(lambda: windows_titled(me, "Finder", title))
-        me.m("find", "Finder", "alpha.txt|beta.txt", "--title", title)
+        out = me.m("find", "Finder", "alpha.txt|beta.txt", "--title", title)
         assert "alpha.txt" in out and "beta.txt" in out, out
         Path(d, "gamma.txt").write_text("g")
         out = wait_for(
@@ -206,7 +206,7 @@ def t_edge(me: Meter) -> str:
         "Notes=bench",
     )
     me.m("web", "click", "Send form")
-    out = me.m("web", "expect", "submitted:name=Ada&email=ada@example.com&colour=green&agree=on")
+    me.m("web", "expect", "submitted:name=Ada&email=ada@example.com&colour=green&agree=on")
     me.m("web", "scroll", "bottom")
     me.m("web", "click", "Bottom button")
     me.m("web", "expect", "clicked bottom")
@@ -225,7 +225,7 @@ def t_safari(me: Meter) -> str:
     try:
         ok = wait_for(lambda: windows_titled(me, "Safari", "macctl test page"), 8)
         assert ok, "Safari window did not load the page"
-        me.m(
+        out = me.m(
             "do",
             "Safari",
             "set:textfield:Name:Ada",

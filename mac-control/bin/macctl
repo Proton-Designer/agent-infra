@@ -296,7 +296,7 @@ def _pop_selectors(argv: list[str]) -> list[str]:
     return out
 
 
-def pick_window(ws: list[dict], app: str) -> dict:
+def pick_window(ws: list[dict], app: str, strict: bool = False) -> dict:
     """Choose ONE window: exact --window id, else --title substring (never falls back to another
     window), else the biggest. With several candidates and no selector, say so."""
     if WANT["window"] is not None:
@@ -322,18 +322,24 @@ def pick_window(ws: list[dict], app: str) -> dict:
             w["window_id"],
         ),
     )
-    if len([w for w in ws if (w.get("bounds") or {}).get("width", 0) > 100]) > 1:
+    several = [w for w in ws if (w.get("bounds") or {}).get("width", 0) > 100]
+    if len(several) > 1 and strict:  # acting (do/px): never guess which window is yours
+        raise SystemExit(
+            f"{app} has {len(several)} windows and none was pinned: add --title SUBSTR or --window ID. Candidates:\n"
+            + "\n".join(f"{w['window_id']} {w.get('title')!r}" for w in several[:6])
+        )
+    if len(several) > 1:
         print(
             f"NOTE: {app} has several windows; acting on {big.get('title')!r}. Pin yours with --title/--window."
         )
     return big
 
 
-def _window(app: str) -> dict:
+def _window(app: str, strict: bool = False) -> dict:
     ws = _titled(app)
     if not ws:
         raise SystemExit(f"no window for {app} on this Space (is it running, and not minimised?)")
-    w = pick_window(ws, app)
+    w = pick_window(ws, app, strict)
     return {"pid": w["pid"], "window_id": w["window_id"]}
 
 
@@ -351,7 +357,7 @@ def cmd_do(argv: list[str]) -> None:
     look = "--look" in rest
     fg = "--fg" in rest  # brief foreground delivery: for typing/keys into a window that is not key
     steps = [x for s in rest if not s.startswith("--") for x in expand_step(s)]
-    win = _window(app)  # pinned ONCE: every step and the observation act on this exact window
+    win = _window(app, strict=True)  # pinned ONCE: every step and the observation act on this exact window
     # invoke_menu cannot run inside a driver batch: split into batches around menu steps
     groups: list[list[dict]] = []
     for st in steps:
@@ -406,7 +412,7 @@ def cmd_px(argv: list[str]) -> None:
             "usage: macctl px APP click|dblclick|right X Y | drag X1 Y1 X2 Y2 | scroll up|down|left|right N X Y [--fg]"
         )
     app, verb, nums = argv[0], argv[1], [a for a in argv[2:] if not a.startswith("--")]
-    w = _window(app)
+    w = _window(app, strict=True)
     shot = f"/tmp/macctl-px-{os.getpid()}.jpg"
     call("get_window_state", {**w, "include_accessibility_tree": False, "screenshot_out_file": shot,
                               "screenshot_format": "jpeg", "max_dimension": 4000})  # fmt: skip

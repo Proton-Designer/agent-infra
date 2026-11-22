@@ -56,7 +56,7 @@ def test_do_prints_a_compact_result_and_caps_the_diff(monkeypatch, capsys):
         raise AssertionError(tool)
 
     monkeypatch.setattr(m, "call", fake_call)
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
     m.cmd_do(["Calculator", "click:button:7", "--fg"])
     out = capsys.readouterr().out
     assert len(out) < m.CAP + 200 and "x" * 50 not in out  # step messages only shown on failure
@@ -424,7 +424,7 @@ def test_menu_scroll_pick_steps_and_diff_noise_trim():
 
 def test_px_refusal_and_bad_input_fail_without_claiming_success(monkeypatch, capsys):
     m = load()
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
 
     def fake(tool, args=None, timeout=90):
         if tool == "click":
@@ -444,7 +444,7 @@ def test_px_refusal_and_bad_input_fail_without_claiming_success(monkeypatch, cap
 def test_px_takes_a_screenshot_first_then_acts_in_the_same_session(monkeypatch):
     m = load()
     seen = []
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
     monkeypatch.setattr(m, "cmd_look", lambda argv: None)
     monkeypatch.setattr(
         m, "call", lambda tool, args=None, timeout=90: seen.append(tool) or {"status": "ok"}
@@ -512,11 +512,30 @@ def _with_windows(m, monkeypatch, ws=WS):
     monkeypatch.setitem(m.WANT, "window", None)
 
 
-def test_without_a_selector_the_biggest_window_wins_and_a_note_warns(monkeypatch, capsys):
+def test_reads_without_a_selector_note_the_ambiguity_but_acting_refuses(monkeypatch, capsys):
     m = load()
     _with_windows(m, monkeypatch)
-    assert m._window("TextEdit")["window_id"] == 10  # the old behaviour: could be Ayman's
+    assert m._window("TextEdit")["window_id"] == 10  # read-only: biggest window, with a warning
     assert "Pin yours with --title" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="2 windows and none was pinned"):
+        m._window("TextEdit", strict=True)
+    monkeypatch.setitem(m.WANT, "title", "scratch")
+    assert m._window("TextEdit", strict=True)["window_id"] == 11  # pinned: allowed
+
+
+def test_do_and_px_refuse_to_act_on_an_unpinned_multi_window_app(monkeypatch):
+    m = load()
+    _with_windows(m, monkeypatch)
+    acted = []
+    real = m.call
+    monkeypatch.setattr(
+        m, "call", lambda t, a=None, timeout=90: acted.append(t) or real(t, a, timeout)
+    )
+    with pytest.raises(SystemExit, match="none was pinned"):
+        m.cmd_do(["TextEdit", "click:button:OK"])
+    with pytest.raises(SystemExit, match="none was pinned"):
+        m.cmd_px(["TextEdit", "click", "5", "5"])
+    assert acted == ["list_windows", "list_windows"]  # nothing was clicked
 
 
 def test_title_selector_pins_the_window_you_created_and_never_falls_back(monkeypatch):
@@ -556,7 +575,7 @@ def test_selectors_are_stripped_from_argv_before_dispatch():
 def test_do_acts_on_the_pinned_window_not_the_app_name(monkeypatch):
     m = load()
     seen = {}
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 7, "window_id": 11})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 7, "window_id": 11})
 
     def fake(tool, args=None, timeout=90):
         seen[tool] = args
@@ -605,7 +624,7 @@ def test_tree_markdown_is_never_trimmed_and_named_removals_survive():
 
 def test_do_prints_full_tree_untouched(monkeypatch, capsys):
     m = load()
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
     tree = '- [1] AXButton "OK"\n- [2] AXTextField "Name"'
     monkeypatch.setattr(
         m,
@@ -622,7 +641,7 @@ def test_do_prints_full_tree_untouched(monkeypatch, capsys):
 
 def test_menu_failure_uses_refusal_text_not_raw_json(monkeypatch, capsys):
     m = load()
-    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
     monkeypatch.setattr(
         m,
         "call",
@@ -658,3 +677,47 @@ def test_persist_request_rebinds_a_cached_throwaway_session(monkeypatch, tmp_pat
     assert m.web_state(persist=False)["persist"] is False  # plain request reuses the cache
     with pytest.raises(SystemExit, match="rebinding"):
         m.web_state(persist=True)
+
+
+def test_look_prints_a_full_tree_untouched(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "_window", lambda app, strict=False: {"pid": 1, "window_id": 2})
+    tree = '- [1] AXButton "OK"\n- [2] AXTextField "Name"'
+    monkeypatch.setattr(m, "call", lambda *a, **k: {"tree_markdown": tree})
+    m.cmd_look(["App"])
+    assert tree in capsys.readouterr().out
+
+
+def _close_setup(m, monkeypatch, tmp_path, alive_for):
+    monkeypatch.setattr(m, "LOCK_DIR", tmp_path)
+    monkeypatch.setattr(m, "WEB_STATE", tmp_path / "s.json")
+    (tmp_path / "s.json").write_text('{"pid": 4242}')
+    monkeypatch.setattr(m, "PROFILES", tmp_path / "profiles")
+    (tmp_path / "profiles" / m.profile_name()).mkdir(parents=True)
+    monkeypatch.setattr(m, "call", lambda *a, **k: {})
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    left = {"n": alive_for}
+
+    def kill(pid, sig):
+        assert pid == 4242 and sig == 0
+        if left["n"] <= 0:
+            raise ProcessLookupError
+        left["n"] -= 1
+
+    monkeypatch.setattr(m.os, "kill", kill)
+
+
+def test_close_wipe_waits_for_the_browser_to_exit_then_wipes(monkeypatch, tmp_path, capsys):
+    m = load()
+    _close_setup(m, monkeypatch, tmp_path, alive_for=3)
+    m.cmd_web(["close", "--wipe"])
+    assert not (tmp_path / "profiles" / m.profile_name()).exists()
+    assert "profile wiped" in capsys.readouterr().out
+
+
+def test_close_wipe_refuses_to_delete_a_profile_in_use(monkeypatch, tmp_path):
+    m = load()
+    _close_setup(m, monkeypatch, tmp_path, alive_for=10**6)
+    with pytest.raises(SystemExit, match="NOT wiped"):
+        m.cmd_web(["close", "--wipe"])
+    assert (tmp_path / "profiles" / m.profile_name()).exists()

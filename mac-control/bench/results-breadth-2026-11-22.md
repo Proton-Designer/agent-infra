@@ -35,3 +35,6 @@ MCP session start (initialize): 21 ms (once per Claude Code session)
 | get_window_state query, tree only | 32 | 18 | 74 | 20 |
 
 Reading: a long-lived MCP stdio session saves ~25 ms per call (process start) but the model round trip per step dominates either way; batch steps. Not measured: MCP with a model in the loop, write actions over MCP.
+
+## Re-run after the pinning fixes (round 4)
+Only Calculator was re-run (the other apps were already open on the Mini and are not ours to drive in a bench): `calc 3/3, 4.11 s p50, 263 B`. TextEdit/Finder/Preview/Safari/Notes/Edge rows above are from before pinning (they ran against windows they created); they will be re-run when those apps are closed.
