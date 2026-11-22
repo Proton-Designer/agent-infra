@@ -83,7 +83,7 @@ def good_agents_dir(tmp_path: Path) -> Path:
     d = tmp_path / "agents"
     d.mkdir()
     for label in (
-        "com.agent-infra.tailscaled", "sh.brew.neo4j", "com.agent-infra.hub", "com.agent-infra.brain-mcp",
+        "com.agent-infra.tailscaled", "com.agent-infra.neo4j", "com.agent-infra.hub", "com.agent-infra.brain-mcp",
         "com.agent-infra.brain-indexer",
     ):  # fmt: skip
         write_plist(d, label, RunAtLoad=True, KeepAlive=True)
@@ -122,9 +122,26 @@ def test_plists_all_good_then_each_defect_is_red(tmp_path):
 
 def test_homebrew_label_variant_is_accepted(tmp_path):
     d = good_agents_dir(tmp_path)
-    (d / "sh.brew.neo4j.plist").unlink()
+    (d / "com.agent-infra.neo4j.plist").unlink()
     write_plist(d, "homebrew.mxcl.neo4j", RunAtLoad=True, KeepAlive=True)
-    assert by_name(dod.check_plists(d))["plist sh.brew.neo4j"].status == "PASS"
+    assert by_name(dod.check_plists(d))["plist neo4j"].status == "PASS"
+
+
+def test_neo4j_brew_plist_without_keepalive_is_red_and_points_at_the_installer(tmp_path):
+    d = good_agents_dir(tmp_path)
+    (d / "com.agent-infra.neo4j.plist").unlink()
+    write_plist(d, "sh.brew.neo4j", RunAtLoad=True)  # what brew installs: no KeepAlive
+    c = by_name(dod.check_plists(d))["plist neo4j"]
+    assert c.status == "FAIL" and "install-neo4j-agent.sh" in c.detail
+
+
+def test_our_neo4j_agent_passes_and_a_leftover_brew_plist_next_to_it_is_red(tmp_path):
+    d = good_agents_dir(tmp_path)
+    got = by_name(dod.check_plists(d))
+    assert got["plist neo4j"].status == "PASS" and "plist neo4j (brew)" not in got
+    write_plist(d, "sh.brew.neo4j", RunAtLoad=True)  # two Neo4js on one store
+    got = by_name(dod.check_plists(d))
+    assert got["plist neo4j (brew)"].status == "FAIL" and got["plist neo4j"].status == "PASS"
 
 
 # ------------------------------------------------------------------ drill evidence

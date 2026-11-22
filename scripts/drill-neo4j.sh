@@ -11,13 +11,12 @@
 #        · 6 start the indexer · 7 wait for embeddings · 8 compare. The indexer is ALWAYS started again on exit.
 # Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-neo4j-<UTC time>.txt (first line `RESULT: PASS|FAIL`;
 # default dir <AGENT_INFRA_DATA>/drills); scripts/dod-check.sh reads the newest one.
-# Env overrides (tests): PROD_SH, LAUNCHCTL, BREW, AGENTS_DIR, POLL_S, NEO4J_WAIT_S, DRILL_EVIDENCE_DIR.
+# Env overrides (tests): PROD_SH, LAUNCHCTL, AGENTS_DIR, POLL_S, NEO4J_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 LIB="$HERE/drill_lib.py"
 PROD_SH="${PROD_SH:-$HERE/prod.sh}"
 LAUNCHCTL="${LAUNCHCTL:-launchctl}"
-BREW="${BREW:-brew}"
 AGENTS_DIR="${AGENTS_DIR:-${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}}"
 EVIDENCE_DIR="${DRILL_EVIDENCE_DIR:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/drills}"
 POLL_S="${POLL_S:-10}"
@@ -40,7 +39,7 @@ if [ "$dry" = 1 ]; then
 drill-neo4j PLAN (nothing is changed by --dry-run):
   1. $PROD_SH brain counts                       -> BEFORE {notes, links, embedded, suggested}
   1b. $PROD_SH brain auth --check                -> the Drive credentials must work BEFORE anything is wiped (nothing changed if not)
-  2. $BREW services restart neo4j                -> wait up to ${NEO4J_WAIT_S}s for bolt; counts must still equal BEFORE$( [ "$skip_restart" = 1 ] && echo " (SKIPPED by --skip-neo4j-restart)")
+  2. launchctl kickstart -k gui/\$UID/com.agent-infra.neo4j -> wait up to ${NEO4J_WAIT_S}s for bolt AND the same counts (one more kickstart before FAIL)$( [ "$skip_restart" = 1 ] && echo " (SKIPPED by --skip-neo4j-restart)")
   3. $LAUNCHCTL bootout gui/$UID_/$INDEXER       -> prod.sh refuses a rebuild while the indexer runs
   4. $PROD_SH brain wipe --yes                   -> brain's clear_all (brain-owned labels only; no files are deleted); counts must be 0
   5. $PROD_SH brain rebuild                      -> re-crawl Drive, recreate the graph
@@ -78,14 +77,23 @@ PY
 echo ">> 1b. preflight: Drive credentials"
 "$PROD_SH" brain auth --check >"$TMP/auth.out" 2>&1 || fail "the Drive credentials do not work (brain auth --check: $(tail -n 1 "$TMP/auth.out" | cut -c1-160)). Nothing was changed: fix them first (NU), a wipe could not be rebuilt."
 
+NEO4J_LABEL=com.agent-infra.neo4j
 if [ "$skip_restart" = 0 ]; then
-  echo ">> 2. restart Neo4j"
-  "$BREW" services restart neo4j || fail "brew services restart neo4j"
-  waited=0
-  until counts >"$TMP/mid.json" && python3 "$LIB" compare --quiet "$TMP/before.json" "$TMP/mid.json"; do
-    waited=$((waited + POLL_S)); [ "$waited" -le "$NEO4J_WAIT_S" ] || fail "Neo4j did not come back with the same data within ${NEO4J_WAIT_S}s"
-    sleep "$POLL_S"
+  echo ">> 2. restart Neo4j (launchctl kickstart -k: atomic, our KeepAlive agent; never brew services restart)"
+  "$LAUNCHCTL" print "gui/$UID_/$NEO4J_LABEL" >/dev/null 2>&1 || fail "Neo4j is not under $NEO4J_LABEL (run integrations/launchd/install-neo4j-agent.sh first). Nothing was changed."
+  back=0
+  for attempt in 1 2; do  # one more kickstart before FAIL: a restart that does not come back is the failure this drill exists to catch
+    "$LAUNCHCTL" kickstart -k "gui/$UID_/$NEO4J_LABEL" || echo "   kickstart attempt $attempt returned non-zero" >&2
+    deadline=$((SECONDS + NEO4J_WAIT_S)); ok=0  # wall-clock, so a fractional POLL_S (tests) is fine
+    while true; do
+      if counts >"$TMP/mid.json" && python3 "$LIB" compare --quiet "$TMP/before.json" "$TMP/mid.json"; then ok=1; break; fi
+      [ "$SECONDS" -lt "$deadline" ] || break
+      sleep "$POLL_S"
+    done
+    if [ "$ok" = 1 ]; then back=1; break; fi
+    echo "   Neo4j did not come back with the same data within ${NEO4J_WAIT_S}s (attempt $attempt of 2)" >&2
   done
+  [ "$back" = 1 ] || fail "Neo4j did not come back with the same data after two kickstarts (see ~/Library/Logs/agent-infra/neo4j.log)"
   echo "   Neo4j is back with the same data"
 fi
 

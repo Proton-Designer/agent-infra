@@ -71,7 +71,7 @@ MATRIX: tuple[tuple[str, str], ...] = (
 # LaunchAgents: (label, required). RunAtLoad + KeepAlive (the backup job: a StartCalendarInterval) is checked statically.
 UNITS: tuple[tuple[str, bool], ...] = (
     ("com.agent-infra.tailscaled", True),
-    ("sh.brew.neo4j|homebrew.mxcl.neo4j", True),
+    ("com.agent-infra.neo4j|sh.brew.neo4j|homebrew.mxcl.neo4j", True),
     ("com.agent-infra.hub", True),
     ("com.agent-infra.brain-mcp", True),
     ("com.agent-infra.brain-indexer", True),
@@ -173,14 +173,23 @@ def check_plists(agents_dir: Path) -> list[Check]:
         run_at_load, keep = bool(d.get("RunAtLoad")), d.get("KeepAlive")
         ok = run_at_load and bool(keep)
         missing = [k for k, v in (("RunAtLoad", run_at_load), ("KeepAlive", bool(keep))) if not v]
-        out.append(
-            Check(
-                "services",
-                f"plist {name}",
-                "PASS" if ok else "FAIL",
-                "RunAtLoad+KeepAlive" if ok else "missing " + ", ".join(missing),
-            )
-        )
+        detail = "RunAtLoad+KeepAlive" if ok else "missing " + ", ".join(missing)
+        if name == "neo4j" and not label.startswith("com.agent-infra."):
+            detail += " (brew's own service: run integrations/launchd/install-neo4j-agent.sh)"
+        out.append(Check("services", f"plist {name}", "PASS" if ok else "FAIL", detail))
+        if name == "neo4j" and label.startswith("com.agent-infra."):
+            legacy = [lb for lb in labels.split("|")[1:] if (agents_dir / f"{lb}.plist").exists()]
+            if (
+                legacy
+            ):  # two Neo4js on one store: the second one fails to start or fights for the lock
+                out.append(
+                    Check(
+                        "services",
+                        "plist neo4j (brew)",
+                        "FAIL",
+                        f"brew's {legacy[0]}.plist is still installed next to ours: run install-neo4j-agent.sh",
+                    )
+                )
     return out
 
 

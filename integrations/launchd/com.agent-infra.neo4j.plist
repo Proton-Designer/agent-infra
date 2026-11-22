@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Neo4j under OUR LaunchAgent (TASK-052): foreground `neo4j console`, RunAtLoad + KeepAlive, same binary, conf and store
+     as Homebrew's service (data stays in __NEO4J_VAR__). Brew's own plist has no KeepAlive and its restart races the stop
+     (the 2026-11-22 outage), so this replaces it. Install: integrations/launchd/install-neo4j-agent.sh
+     Restart ATOMICALLY with: launchctl kickstart -k gui/$UID/com.agent-infra.neo4j (never `brew services restart`). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.neo4j</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NEO4J_BIN__</string>
+    <string>console</string>
+  </array>
+  <key>WorkingDirectory</key><string>__NEO4J_VAR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/neo4j.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/neo4j.log</string>
+</dict>
+</plist>

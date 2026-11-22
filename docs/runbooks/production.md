@@ -1,6 +1,6 @@
 # Runbook: production on the Mini (native, launchd)
 
-Docker is not installed (NU-2), so everything runs natively as **LaunchAgents of your user**: `hub` (127.0.0.1:8700; the public endpoint on 8720 only if `HUB_PUBLIC_ENABLED`), `brain-mcp` (127.0.0.1:8710), `brain-indexer` (healthz 127.0.0.1:8711) and a nightly `backup`. Neo4j runs via `brew services` (not managed here). Nothing listens beyond loopback: Tailscale Serve (and later Cloudflare Tunnel) are the only ways in.
+Docker is not installed (NU-2), so everything runs natively as **LaunchAgents of your user**: `hub` (127.0.0.1:8700; the public endpoint on 8720 only if `HUB_PUBLIC_ENABLED`), `brain-mcp` (127.0.0.1:8710), `brain-indexer` (healthz 127.0.0.1:8711) and a nightly `backup`. Neo4j runs as its own KeepAlive LaunchAgent `com.agent-infra.neo4j` (`integrations/launchd/install-neo4j-agent.sh`, below), not under `brew services`. Nothing listens beyond loopback: Tailscale Serve (and later Cloudflare Tunnel) are the only ways in.
 Built by TASK-026. **Install is a human step** (it changes login items): the lead installs with Ayman's OK.
 
 ## Layout
@@ -17,7 +17,7 @@ Built by TASK-026. **Install is a human step** (it changes login items): the lea
 Google Drive credential for the indexer: the service-account key `~/.config/agent-infra/google-service-account.json` (0600; the Atlas folder is shared with that account), or the OAuth refresh token in the Keychain (item `agent-infra-brain`/`google-drive`, `scripts/brain-dev.sh auth`, NU-7): any one satisfies the start check. Hub tokens for agents are shown once and kept by their owners (Keychain / 0600 files), hashed at rest in `hub.db`.
 
 ## First install (lead + Ayman)
-1. `brew services list` shows `neo4j` started; its password is in `~/.config/agent-infra/neo4j-password` today: `install -m 600 ~/.config/agent-infra/neo4j-password "$HOME/Library/Application Support/agent-infra/secrets/neo4j_password"` (after step 2 creates the dir).
+1. Neo4j is running (`scripts/prod.sh status`; one-time, run `integrations/launchd/install-neo4j-agent.sh` to move it from `brew services` to our KeepAlive agent: it stops brew's service, removes brew's plist, installs and starts `com.agent-infra.neo4j` on the same store, waits for bolt; idempotent; `--uninstall` hands it back to brew); its password is in `~/.config/agent-infra/neo4j-password` today: `install -m 600 ~/.config/agent-infra/neo4j-password "$HOME/Library/Application Support/agent-infra/secrets/neo4j_password"` (after step 2 creates the dir).
 2. `scripts/prod.sh install --dry-run` (renders into a fresh temp dir, shows which services would start; no `.venv` change, no network, no directories; needs an existing `.venv`), then `scripts/prod.sh install`: creates the dirs 0700, `uv sync --frozen --no-dev`, renders and loads the plists. A service whose secrets/config are missing is **installed but not started** and the missing item is printed (that is the expected state for the indexer until NU-3/NU-7).
 3. `scripts/prod.sh init-hub` once (creates `hub.db`, prints the `ayman` admin token ONCE: store it in the Keychain; it is not saved anywhere). Then `scripts/prod.sh restart hub`.
 4. Brain service token: `scripts/prod.sh hub agent create brain-svc --kind sdk_worker --tier local --scopes auth:introspect` → write the printed token to `secrets/brain_service_token` (`chmod 600`); `scripts/prod.sh restart` (hub, then brain-mcp).
@@ -51,10 +51,13 @@ Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rota
 - **Owner/admin token lost:** `scripts/prod.sh hub token rotate ayman` (needs shell access to the Mini, which is the point).
 
 ## Reboot behaviour
-LaunchAgents start at **login**, not at boot. With FileVault on, the Mac stops at the disk-unlock screen after a power cut or update, so nothing runs until someone unlocks and logs in (or, if you accept the tradeoff, enable automatic login: it is incompatible with FileVault on most Macs). Neo4j (`brew services`) is also a user LaunchAgent and starts at the same moment; hub-node, mini-worker and cloudflared are separate plists. After a reboot: log in, wait ~60 s, `scripts/prod.sh status`. Services that start before Neo4j accepts connections fail and are restarted by launchd (30 s throttle), so no manual step is needed.
+LaunchAgents start at **login**, not at boot. With FileVault on, the Mac stops at the disk-unlock screen after a power cut or update, so nothing runs until someone unlocks and logs in (or, if you accept the tradeoff, enable automatic login: it is incompatible with FileVault on most Macs). Neo4j (`com.agent-infra.neo4j`) is also a user LaunchAgent and starts at the same moment; hub-node, mini-worker and cloudflared are separate plists. After a reboot: log in, wait ~60 s, `scripts/prod.sh status`. Services that start before Neo4j accepts connections fail and are restarted by launchd (30 s throttle), so no manual step is needed.
 
 ## Enabling the public endpoint / email bridge
 Set the flags in `prod.env` (see the example) and `scripts/prod.sh restart hub`; steps and human actions are in `docs/runbooks/phase4-public-endpoint.md` (NU-9) and `docs/runbooks/email-bridge.md` (NU-10). The public endpoint listens on 127.0.0.1:8720 only when `HUB_PUBLIC_ENABLED=true`.
 
 ## What the install will NOT do
 No sudo, no changes to Tailscale ACLs, no accounts, no downloads other than `uv sync`. Plists contain paths only; `python -m ops run <service>` is the only thing that reads secrets, and only from the files above.
+
+## Neo4j restarts (TASK-052)
+Restart Neo4j only with `scripts/prod.sh restart neo4j` (= `launchctl kickstart -k gui/$UID/com.agent-infra.neo4j`, atomic) and give bolt 20-40 s. Never `brew services restart neo4j`: it races stop and start ("already running") and brew's plist has no KeepAlive, so the 2026-11-22 drill left Neo4j down. Logs: `~/Library/Logs/agent-infra/neo4j.log`. `scripts/dod-check.sh` fails if only brew's plist exists or if both exist.

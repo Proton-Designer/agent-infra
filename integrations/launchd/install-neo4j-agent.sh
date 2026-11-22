@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Run Neo4j under our own KeepAlive LaunchAgent instead of `brew services` (TASK-052).
+#   integrations/launchd/install-neo4j-agent.sh               stop brew's service, install + start ours, wait for bolt
+#   integrations/launchd/install-neo4j-agent.sh --uninstall   remove ours, hand Neo4j back to `brew services`
+# Idempotent: when ours is already installed (same plist), loaded, and bolt answers, it changes nothing.
+# Same binary/conf/store as brew (the data dir is /opt/homebrew/var/neo4j either way): no data is moved.
+# Env overrides (tests): BREW, LAUNCHCTL, NC, AGENTS_DIR, NEO4J_BIN, NEO4J_VAR, BOLT_PORT, WAIT_S, POLL_S.
+set -euo pipefail
+LABEL=com.agent-infra.neo4j
+BREW_LABELS=(sh.brew.neo4j homebrew.mxcl.neo4j)
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+BREW="${BREW:-brew}"; LAUNCHCTL="${LAUNCHCTL:-launchctl}"; NC="${NC:-nc}"
+AGENTS_DIR="${AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+BOLT_PORT="${BOLT_PORT:-7687}"; WAIT_S="${WAIT_S:-120}"; POLL_S="${POLL_S:-2}"
+UID_="$(id -u)"; DEST="$AGENTS_DIR/$LABEL.plist"
+bolt_up() { "$NC" -z 127.0.0.1 "$BOLT_PORT" >/dev/null 2>&1; }
+wait_for() {  # wait_for up|down  (integer WAIT_S, fractional POLL_S allowed)
+  local end=$((SECONDS + WAIT_S))
+  while true; do
+    if [ "$1" = up ]; then bolt_up && return 0; else bolt_up || return 0; fi
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep "$POLL_S"
+  done
+}
+loaded() { "$LAUNCHCTL" print "gui/$UID_/$1" >/dev/null 2>&1; }
+
+if [ "${1:-}" = "--uninstall" ]; then
+  "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
+  rm -f "$DEST"
+  wait_for down || { echo "install-neo4j-agent: Neo4j still answers on $BOLT_PORT after bootout" >&2; exit 1; }
+  "$BREW" services start neo4j
+  wait_for up || { echo "install-neo4j-agent: brew's Neo4j did not come up within ${WAIT_S}s" >&2; exit 1; }
+  echo "removed $LABEL; Neo4j is back under brew services (no KeepAlive: dod-check will say so)"; exit 0
+fi
+
+BIN="${NEO4J_BIN:-$("$BREW" --prefix neo4j 2>/dev/null || true)/bin/neo4j}"
+VAR="${NEO4J_VAR:-$("$BREW" --prefix 2>/dev/null || true)/var/neo4j}"
+[ -x "$BIN" ] || { echo "install-neo4j-agent: neo4j binary not found at $BIN (brew install neo4j)" >&2; exit 1; }
+[ -d "$VAR" ] || { echo "install-neo4j-agent: data dir $VAR not found (has brew's Neo4j ever run?)" >&2; exit 1; }
+mkdir -p "$AGENTS_DIR" "$HOME/Library/Logs/agent-infra"
+NEW="$(mktemp "${TMPDIR:-/tmp}/neo4j-agent.XXXXXX")"; trap 'rm -f "$NEW"' EXIT
+sed -e "s|__NEO4J_BIN__|$BIN|g" -e "s|__NEO4J_VAR__|$VAR|g" -e "s|__HOME__|$HOME|g" "$REPO/integrations/launchd/$LABEL.plist" > "$NEW"
+plutil -lint "$NEW" >/dev/null 2>&1 || [ "${SKIP_LINT:-0}" = 1 ] || { echo "install-neo4j-agent: rendered plist is invalid" >&2; exit 1; }
+brew_left=0; for l in "${BREW_LABELS[@]}"; do { loaded "$l" || [ -f "$AGENTS_DIR/$l.plist" ]; } && brew_left=1; done
+if [ "$brew_left" = 0 ] && loaded "$LABEL" && [ -f "$DEST" ] && cmp -s "$NEW" "$DEST" && bolt_up; then
+  echo "$LABEL already installed and Neo4j answers on $BOLT_PORT: nothing to do"; exit 0
+fi
+
+echo ">> stopping brew's Neo4j service (two Neo4js must never run)"
+"$BREW" services stop neo4j >/dev/null 2>&1 || true
+for l in "${BREW_LABELS[@]}"; do
+  "$LAUNCHCTL" bootout "gui/$UID_/$l" 2>/dev/null || true
+  rm -f "$AGENTS_DIR/$l.plist"
+done
+wait_for down || { echo "install-neo4j-agent: Neo4j still answers on $BOLT_PORT after stopping brew's service: stop it by hand, then rerun" >&2; exit 1; }
+echo ">> installing $LABEL"
+install -m 644 "$NEW" "$DEST"
+"$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
+"$LAUNCHCTL" bootstrap "gui/$UID_" "$DEST"
+if ! wait_for up; then
+  echo "install-neo4j-agent: bolt did not answer within ${WAIT_S}s: see ~/Library/Logs/agent-infra/neo4j.log. Roll back with --uninstall." >&2; exit 1
+fi
+echo "installed $LABEL (KeepAlive); Neo4j answers on $BOLT_PORT. Restart it with: launchctl kickstart -k gui/$UID_/$LABEL"

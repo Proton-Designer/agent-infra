@@ -44,6 +44,24 @@ def launchctl(a: list[str]) -> int:
             return 3
         f.unlink()
         return 0
+    if (
+        cmd == "kickstart"
+    ):  # kickstart -k gui/UID/label: new pid; `kfail_first` N = the first N kickstarts leave Neo4j DOWN
+        label = a[-1].rsplit("/", 1)[1]
+        f = D / "loaded" / label
+        if not f.exists():
+            return 113
+        f.write_text(next_pid())
+        k = D / "kcount"
+        n = int(k.read_text()) + 1 if k.exists() else 1
+        k.write_text(str(n))
+        first = int((D / "kfail_first").read_text()) if (D / "kfail_first").exists() else 0
+        down = D / "neo4j_down"
+        if n > first:
+            down.unlink(missing_ok=True)
+        else:
+            down.touch()
+        return 0
     if cmd == "bootstrap":
         label = Path(a[2]).name.removesuffix(".plist")
         if not Path(a[2]).exists():
@@ -87,6 +105,8 @@ def prod(a: list[str]) -> int:
             print("error: credentials expired", file=sys.stderr)
         return rc
     if a[:2] == ["brain", "counts"]:
+        if (D / "neo4j_down").exists():
+            return 1
         print(counts_file().read_text().strip())
         return 0
     if a[:2] == ["brain", "wipe"]:

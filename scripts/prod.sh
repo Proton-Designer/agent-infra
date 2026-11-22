@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Production on the Mini, native (no Docker): launchd LaunchAgents for hub, brain-mcp, brain-indexer
-# and the nightly backup. Neo4j runs via `brew services` (not managed here).
+# and the nightly backup. Neo4j runs as its own KeepAlive agent com.agent-infra.neo4j
+# (integrations/launchd/install-neo4j-agent.sh; never `brew services restart`, TASK-052).
 #   scripts/prod.sh install [--dry-run]   dirs 0700, render plists, load services whose secrets exist
 #   scripts/prod.sh uninstall             unload and remove the plists (data and logs are kept)
 #   scripts/prod.sh status                launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
-#   scripts/prod.sh restart [service]     kickstart one service (hub|brain-mcp|brain-indexer) or all
+#   scripts/prod.sh restart [service]     kickstart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
@@ -101,6 +102,7 @@ case "$cmd" in
         echo "launchd  $u: not loaded"
       fi
     done
+    if launchctl print "gui/$UID_/com.agent-infra.neo4j" >/dev/null 2>&1; then echo "launchd  neo4j: loaded (com.agent-infra.neo4j)"; else echo "launchd  neo4j: not under com.agent-infra.neo4j (run integrations/launchd/install-neo4j-agent.sh)"; fi
     ops health || rc=$?
     ops ram || true
     # public exposure (ADR 0010): fails the status if anything but 127.0.0.1:8720 is funnelled
@@ -109,6 +111,12 @@ case "$cmd" in
     ;;
   restart)
     t="${1:-}"
+    if [ "$t" = neo4j ]; then  # TASK-052: atomic restart of our KeepAlive Neo4j agent (never `brew services restart`)
+      launchctl print "gui/$UID_/com.agent-infra.neo4j" >/dev/null 2>&1 || die "Neo4j is not under com.agent-infra.neo4j: run integrations/launchd/install-neo4j-agent.sh"
+      launchctl kickstart -k "gui/$UID_/com.agent-infra.neo4j"
+      echo ">> neo4j: restarted (bolt takes ~20-40 s to answer)"
+      exit 0
+    fi
     if [ -n "$t" ]; then
       valid_service "$t" || die "service must be one of: ${SERVICES[*]}"
       list=("$t")

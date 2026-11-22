@@ -35,8 +35,8 @@ for a in "$@"; do
   esac
 done
 
-# Install order. Brew's service labels differ by version (sh.brew.* or homebrew.mxcl.*): both are looked up.
-ORDER=(com.agent-infra.tailscaled sh.brew.neo4j homebrew.mxcl.neo4j sh.brew.ollama homebrew.mxcl.ollama
+# Install order. Neo4j runs as com.agent-infra.neo4j (KeepAlive, TASK-052); brew's legacy labels differ by version (sh.brew.* or homebrew.mxcl.*) and are still looked up.
+ORDER=(com.agent-infra.tailscaled com.agent-infra.neo4j sh.brew.neo4j homebrew.mxcl.neo4j sh.brew.ollama homebrew.mxcl.ollama
        com.agent-infra.hub com.agent-infra.brain-mcp com.agent-infra.brain-indexer com.agent-infra.hub-node com.agent-infra.mini-worker)
 LAST=com.agent-infra.backup
 LABELS=()

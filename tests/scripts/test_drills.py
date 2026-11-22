@@ -20,7 +20,7 @@ LIB = SCRIPTS / "drill_lib.py"
 NOTES = {"notes": 120, "links": 340, "embedded": 120, "suggested": 7}
 EMPTY = {"notes": 0, "links": 0, "embedded": 0, "suggested": 0}
 ALL = [
-    "com.agent-infra.tailscaled", "sh.brew.neo4j", "sh.brew.ollama", "com.agent-infra.hub",
+    "com.agent-infra.tailscaled", "com.agent-infra.neo4j", "sh.brew.ollama", "com.agent-infra.hub",
     "com.agent-infra.brain-mcp", "com.agent-infra.brain-indexer", "com.agent-infra.hub-node",
     "com.agent-infra.backup",
 ]  # fmt: skip
@@ -177,7 +177,7 @@ def test_restart_passes_and_bootstraps_in_install_order(rig):
     ]
     assert boots[:4] == [
         "com.agent-infra.tailscaled",
-        "sh.brew.neo4j",
+        "com.agent-infra.neo4j",
         "sh.brew.ollama",
         "com.agent-infra.hub",
     ]
@@ -274,11 +274,19 @@ def test_neo4j_full_pass_in_the_right_order(rig):
     seq = [
         ln.split()[0] + ":" + ln.split()[1]
         for ln in rig.log()
-        if ln.startswith(("brew", "launchctl boot", "prod brain wipe", "prod brain rebuild"))
+        if ln.startswith(
+            (
+                "brew",
+                "launchctl kickstart",
+                "launchctl boot",
+                "prod brain wipe",
+                "prod brain rebuild",
+            )
+        )
     ]
     assert seq == [
-        "brew:services", "launchctl:bootout", "prod:brain", "prod:brain", "launchctl:bootstrap"
-    ]  # restart neo4j, stop indexer, wipe, rebuild, start indexer  # fmt: skip
+        "launchctl:kickstart", "launchctl:bootout", "prod:brain", "prod:brain", "launchctl:bootstrap"
+    ]  # kickstart neo4j, stop indexer, wipe, rebuild, start indexer; never brew  # fmt: skip
     assert INDEXER in rig.loaded()
     assert json.loads((rig.d / "counts.json").read_text()) == NOTES
 
@@ -440,3 +448,36 @@ def test_drill_lib_evidence_validates_its_arguments(tmp_path):
         ).returncode
         == 1
     )
+
+
+# ------------------------------------------------------------------ TASK-052: Neo4j restarts are launchctl kickstart -k
+def test_neo4j_restart_is_one_kickstart_of_our_agent_and_never_brew(rig):
+    assert rig.run("drill-neo4j.sh", "--yes").returncode == 0
+    ks = [ln for ln in rig.log() if ln.startswith("launchctl kickstart")]
+    assert len(ks) == 1 and ks[0].endswith("/com.agent-infra.neo4j") and " -k " in ks[0]
+    assert not any(ln.startswith("brew") for ln in rig.log())
+
+
+def test_neo4j_a_failed_comeback_gets_one_more_kickstart_then_passes(rig):
+    (rig.d / "kfail_first").write_text("1")  # the first kickstart leaves Neo4j down
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sum(1 for ln in rig.log() if ln.startswith("launchctl kickstart")) == 2
+    assert "attempt 1 of 2" in r.stderr
+
+
+def test_neo4j_two_failed_kickstarts_is_a_fail_before_anything_is_wiped(rig):
+    (rig.d / "kfail_first").write_text("2")
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert r.returncode == 1 and "after two kickstarts" in r.stderr
+    assert sum(1 for ln in rig.log() if ln.startswith("launchctl kickstart")) == 2
+    assert not any(
+        ln.startswith("prod brain wipe") for ln in rig.log()
+    )  # never wiped on a sick Neo4j
+
+
+def test_neo4j_not_under_our_agent_is_refused_with_nothing_changed(rig):
+    (rig.d / "loaded" / "com.agent-infra.neo4j").unlink()
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert r.returncode == 1 and "install-neo4j-agent.sh" in r.stderr
+    assert not any(ln.startswith(("launchctl kickstart", "prod brain wipe")) for ln in rig.log())
