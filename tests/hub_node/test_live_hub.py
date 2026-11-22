@@ -17,7 +17,7 @@ async def wait_for(cond, wait_s=5.0):
 
 async def test_the_node_authenticates_and_shows_up_as_the_machines_presence(live, tmp_path):  # noqa: F811
     h = live.hub
-    token = await h.make("node-mini", scopes=["hub:read", "agents:spawn"])
+    token = await h.make("node-mini", scopes=["hub:read"])
     node = HubNode(
         settings(tmp_path, hub_url=live.base, heartbeat_s=0.1), lambda: token, FakeRunner()
     )

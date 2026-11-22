@@ -3,7 +3,8 @@
 #   integrations/launchd/install-hub-node.sh <machine> [hub-url]     e.g. mini  or  macbook https://mini.tailnet.ts.net/hub
 #   integrations/launchd/install-hub-node.sh --uninstall
 # Before the first start put the machine launcher token in the Keychain (shown once by `hub agent create`):
-#   security add-generic-password -a <machine> -s agent-hub-node -w '<token>'
+#   security add-generic-password -a <machine> -s agent-hub-node -w '<token>'   (hub:read only; the plugin's
+#   spawn token is a different item, agent-hub-launcher)
 set -euo pipefail
 LABEL=com.agent-infra.hub-node
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -19,6 +20,7 @@ fi
 MACHINE="${1:?usage: $0 <machine> [hub-url]}"
 HUB_URL="${2:-http://127.0.0.1:8700}"
 [[ "$MACHINE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { echo "machine must be like 'mini'" >&2; exit 1; }
+[[ "$HUB_URL" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || { echo "hub-url has characters that are not allowed" >&2; exit 1; }
 UV="$(command -v uv)" || { echo "uv not found: brew install uv" >&2; exit 1; }
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/agent-infra"

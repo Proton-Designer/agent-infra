@@ -11,7 +11,11 @@ Types (agents.wake = {type, target, min_interval_s, quiet_hours}):
   resume | tmux    a `wake_request` event to that machine's hub_node (`node-<machine>`), which
                    answers with a `wake_result` frame over its WebSocket
   routine | ntfy   an HTTPS POST (ntfy topic URL; routine trigger URL with a Keychain token) [I: the
-                   routine API shape is unverified, phase 4]
+                   routine API shape is unverified, phase 4]. ADMIN-configured only, to hosts on
+                   HUB_WAKE_HTTP_HOSTS, with Keychain items on HUB_WAKE_SECRET_ITEMS (both default
+                   empty = no HTTP wakes); checked when configured AND again when sent, and hosts
+                   that resolve to private/loopback/link-local addresses are refused.
+Who may configure what: see `WakePolicy.authorize`.
   email | sms | slack   accepted in configuration, not implemented yet: logged as unsupported
 """
 
@@ -23,9 +27,10 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 import subprocess
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -35,6 +40,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from hub.db.conn import Database
+from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.delivery.notify import Notifier
 
@@ -161,17 +167,21 @@ def validate_wake(wake: Any) -> dict[str, Any]:
 
 def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     keys = {
-        "resume": {"session_id", "config_dir", "cwd", "mcp_config"},
+        "resume": {"session_id"},
         "tmux": {"pane"},
         "ntfy": {"url"},
         "routine": {"url", "token_item"},
     }[wtype]
-    if set(t) != keys:
+    # resume: the hub names only the session. cwd / config_dir are optional hints the node honours
+    # solely under roots configured on that machine; the node looks the rest up from the record the
+    # plugin's SessionStart hook wrote there (hub_node/session.py). The MCP config is node-built.
+    hints = wtype == "resume" and set(t) == {"session_id", "cwd", "config_dir"}
+    if set(t) != keys and not hints:
         raise ValueError(f"wake.target for {wtype} needs exactly {sorted(keys)}")
     if wtype == "resume":
         if not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"]):
             raise ValueError("target.session_id must be a UUID")
-        for k in ("config_dir", "cwd", "mcp_config"):
+        for k in ("config_dir", "cwd") if hints else ():
             v = t[k]
             if not isinstance(v, str) or not v.startswith("/") or "\x00" in v or len(v) > 400:
                 raise ValueError(f"target.{k} must be an absolute path")
@@ -185,6 +195,53 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
         ):
             raise ValueError("target.token_item must be a Keychain item name")
     return dict(t)
+
+
+@dataclass(frozen=True)
+class WakePolicy:
+    """Who may configure which wakes, and where HTTP wakes may go (hub-side allowlists)."""
+
+    http_hosts: frozenset[str] = frozenset()
+    secret_items: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_lists(cls, hosts: list[str] | None, items: list[str] | None) -> WakePolicy:
+        return cls(
+            frozenset(h.strip().lower() for h in hosts or [] if h.strip()),
+            frozenset(i.strip() for i in items or [] if i.strip()),
+        )
+
+    def check_http_target(self, wtype: str, target: dict[str, Any]) -> None:
+        """Host and Keychain item must be on the allowlists (called at configure and send time)."""
+        host = (urlparse(target["url"]).hostname or "").lower()
+        if host not in self.http_hosts:
+            raise ValueError("target.url host is not on this hub's HUB_WAKE_HTTP_HOSTS allowlist")
+        if wtype == "routine" and target["token_item"] not in self.secret_items:
+            raise ValueError("target.token_item is not on this hub's HUB_WAKE_SECRET_ITEMS list")
+
+    def authorize(
+        self, wake: dict[str, Any], *, tier: str, admin: bool, self_set: bool = False
+    ) -> None:
+        """Raise PermissionError (403) or ValueError (422) if this setter may not install `wake`.
+
+        - public / external identities: only `none` (bridges are admin-configured, phase 4)
+        - routine / ntfy / email / sms / slack: admin only; HTTP ones also need the allowlists
+        - resume / tmux: the owner/local agent itself (a session registering its own target at
+          SessionStart) or an admin; hub_node re-validates against what it recorded for the session
+        - connected / channel / stop_hook / none: any local-or-better agent
+        """
+        wtype = wake["type"]
+        if wtype == "none":
+            return
+        if tier in ("public", "external"):
+            raise PermissionError("public and external identities cannot have a wake type")
+        if wtype in HTTP_TYPES | UNSUPPORTED_TYPES:
+            if not admin:
+                raise PermissionError(f"{wtype} wakes can only be configured by an admin")
+            if wtype in HTTP_TYPES:
+                self.check_http_target(wtype, wake["target"])
+        elif wtype in NODE_TYPES and not (admin or self_set):
+            raise PermissionError(f"{wtype} wakes can only be set by the agent itself or an admin")
 
 
 def quiet_state(
@@ -225,18 +282,48 @@ def summary_text(count: int, rooms: Counter[str]) -> str:
     )
 
 
+SYSTEM_ROOMS = frozenset(n for n, _, _ in SEED_ROOMS)
+OTHER_ROOM = "a room"
+
+
 def room_label(name: str | None, kind: str) -> str:
-    """'' for a DM, else a sanitised room name (no content, no markup)."""
+    """'' for a DM; the name of a hub-seeded system room; "a room" for anything an agent made
+    (a peer-chosen room name must not reach a phone or an LLM through a wake)."""
     if kind == "dm" or not name:
         return ""
-    return _LABEL_BAD.sub("", name)[:40]
+    return name if name in SYSTEM_ROOMS else OTHER_ROOM
+
+
+KEYCHAIN_TIMEOUT_S = 5.0
 
 
 def keychain_secret(item: str, run: Callable[..., Any] = subprocess.run) -> str | None:
-    res = run(
-        ["security", "find-generic-password", "-s", item, "-w"], capture_output=True, text=True
-    )
+    """Blocking; the dispatcher calls it through a thread. A hang or a GUI prompt becomes None."""
+    try:
+        res = run(
+            ["security", "find-generic-password", "-s", item, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=KEYCHAIN_TIMEOUT_S,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
     return res.stdout.strip() or None if res.returncode == 0 else None
+
+
+async def resolve_host(host: str) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return [str(i[4][0]) for i in infos]
+
+
+def _public(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 
 # --------------------------------------------------------------------------------------------
@@ -268,7 +355,11 @@ class WakeDispatcher:
         secret_reader: Callable[[str], str | None] = keychain_secret,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_per_hour: int = MAX_PER_HOUR,
+        policy: WakePolicy | None = None,
+        resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
     ) -> None:
+        self.policy = policy or WakePolicy()
+        self._resolve = resolver
         self.db, self.notifier, self.default_tz = db, notifier, default_tz
         self._http, self._secret, self._clock = http, secret_reader, clock
         self.max_per_hour = max_per_hour
@@ -419,6 +510,7 @@ class WakeDispatcher:
                 await self._log(agent_id, wtype, text, ok=False, error="node_offline", wid=wid)
             else:
                 top = max((r for r in rooms if r), key=lambda r: rooms[r], default="")
+                top = top if top in SYSTEM_ROOMS else ""
                 data = {
                     "id": wid,
                     "action": wtype,
@@ -436,25 +528,34 @@ class WakeDispatcher:
     async def _http_wake(
         self, wtype: str, target: dict[str, Any], text: str
     ) -> tuple[bool, str | None]:
-        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S)
+        # Re-checked at send time: the allowlists may have changed since the wake was configured,
+        # and DNS may now point somewhere private. Redirects are never followed.
+        try:
+            url = _https_url(target["url"])
+            self.policy.check_http_target(wtype, target)
+            host = urlparse(url).hostname or ""
+            addrs = await self._resolve(host)
+        except ValueError:
+            return False, "bad_target"
+        except OSError:
+            return False, "dns_error"
+        if not addrs or not all(_public(a) for a in addrs):
+            return False, "blocked_address"
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
             if wtype == "ntfy":
                 r = await client.post(
-                    _https_url(target["url"]),
+                    url,
                     content=text.encode(),
                     headers={"Title": "Agent Hub", "Priority": "default"},
                 )
             else:
-                token = self._secret(target["token_item"])
+                token = await asyncio.to_thread(self._secret, target["token_item"])
                 if not token:
                     return False, "no_token"
                 r = await client.post(
-                    _https_url(target["url"]),
-                    json={"text": text},
-                    headers={"Authorization": f"Bearer {token}"},
+                    url, json={"text": text}, headers={"Authorization": f"Bearer {token}"}
                 )
-        except ValueError:
-            return False, "bad_target"
         except httpx.HTTPError:
             return False, "http_error"
         finally:

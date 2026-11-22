@@ -7,7 +7,7 @@ import json
 from hub.agents import service
 from hub_node.client import HubNode
 from tests.delivery.conftest import live  # noqa: F401
-from tests.hub_node.test_client import FakeRunner, settings
+from tests.hub_node.test_client import FakeRunner, register_session, settings
 
 SESSION = "3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5a6b"
 
@@ -25,8 +25,8 @@ async def test_a_dm_resumes_the_sleeping_session_through_hub_node(live, tmp_path
     home = tmp_path.resolve() / "home"
     (home / ".claude-b").mkdir(parents=True)
     (home / "proj").mkdir()
-    (home / "hub.json").write_text("{}")
-    node_token = await h.make("node-mini", scopes=["hub:read", "agents:spawn"])
+    register_session(home)
+    node_token = await h.make("node-mini", scopes=["hub:read"])  # a listener needs nothing more
     runner = FakeRunner()
     node = HubNode(
         settings(home, hub_url=live.base, heartbeat_s=3600.0), lambda: node_token, runner
@@ -40,10 +40,7 @@ async def test_a_dm_resumes_the_sleeping_session_through_hub_node(live, tmp_path
 
     await wait_for(node_up)
 
-    target = {
-        "session_id": SESSION, "config_dir": str(home / ".claude-b"),
-        "cwd": str(home / "proj"), "mcp_config": str(home / "hub.json"),
-    }  # fmt: skip
+    target = {"session_id": SESSION}
     await service.create_permanent(
         h.db, "test", id="cc-sleeper", kind="claude_code", tier="local",
         scopes=["hub:read", "hub:send"], machine="mini", wake={"type": "resume", "target": target},
@@ -68,7 +65,8 @@ async def test_a_dm_resumes_the_sleeping_session_through_hub_node(live, tmp_path
         "--resume",
         SESSION,
     ]
-    assert cwd == target["cwd"] and env["CLAUDE_CONFIG_DIR"] == target["config_dir"]
+    assert cwd == str(home / "proj") and env["CLAUDE_CONFIG_DIR"] == str(home / ".claude-b")
+    assert "--strict-mcp-config" in argv and argv[argv.index("--tools") + 1] == ""
     assert "ZZSecretBody" not in json.dumps(runner.calls)  # the wake carried no content
 
     async def logged_ok():

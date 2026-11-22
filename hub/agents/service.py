@@ -14,7 +14,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery.wake import validate_wake
+from hub.delivery.wake import WakePolicy, validate_wake
 
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
@@ -100,20 +100,38 @@ async def _insert_agent(
     return Created(id=id, token=token, expires_at=expires_at)
 
 
-def checked_wake(wake: dict[str, Any] | None) -> dict[str, Any] | None:
+def checked_wake(
+    wake: dict[str, Any] | None,
+    *,
+    tier: str,
+    admin: bool,
+    self_set: bool = False,
+    policy: WakePolicy | None = None,
+) -> dict[str, Any] | None:
+    """Shape-validate `wake` and check that this setter may install it (WakePolicy.authorize)."""
     if wake is None:
         return None
     try:
-        return validate_wake(wake)
+        clean = validate_wake(wake)
+        (policy or WakePolicy()).authorize(clean, tier=tier, admin=admin, self_set=self_set)
+    except PermissionError as e:
+        raise AgentError(403, "wake_forbidden", str(e)) from e
     except ValueError as e:
         raise AgentError(422, "invalid_wake", str(e)) from e
+    return clean
 
 
 async def set_wake(
-    db: Database, agent_id: str, wake: dict[str, Any] | None
+    db: Database,
+    agent_id: str,
+    wake: dict[str, Any] | None,
+    *,
+    tier: str,
+    admin: bool = False,
+    policy: WakePolicy | None = None,
 ) -> dict[str, Any] | None:
     """Replace an agent's own wake configuration (None clears it)."""
-    clean = checked_wake(wake)
+    clean = checked_wake(wake, tier=tier, admin=admin, self_set=True, policy=policy)
     async with db.write() as c:
         await c.execute(
             "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",
@@ -146,10 +164,11 @@ async def create_permanent(
     wake: dict[str, Any] | None = None,
     contact_policy: str | None = None,
     allow_owner: bool = False,
+    wake_policy: WakePolicy | None = None,
 ) -> Created:
     if tier == "owner" and not allow_owner:
         raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
-    wake = checked_wake(wake)
+    wake = checked_wake(wake, tier=tier, admin=True, policy=wake_policy)  # route needs `admin`
     out = _checked_scopes(tier, scopes)
     async with db.write() as c:
         created = await _insert_agent(
@@ -181,11 +200,16 @@ async def spawn_session(
     scopes: list[str] | None = None,
     display_name: str | None = None,
     wake: dict[str, Any] | None = None,
+    wake_policy: WakePolicy | None = None,
 ) -> Created:
     """Session agent `cc-<machine>-<project>-<4hex>`; tier local; scopes ⊆ spawner's."""
     if kind not in SPAWN_KINDS:
         raise AgentError(422, "invalid_kind", f"spawn kind must be one of {sorted(SPAWN_KINDS)}")
-    wake = checked_wake(wake)
+    # the launcher registers the new session's own target: self-set for a local-tier session,
+    # never an HTTP wake (the launcher is not an admin)
+    wake = checked_wake(
+        wake, tier="local", admin="admin" in actor_scopes, self_set=True, policy=wake_policy
+    )
     want = _checked_scopes("local", list(scopes or sc.SESSION_DEFAULT_SCOPES))
     try:
         sc.check_subset(want, actor_scopes - sc.NEVER_DELEGATED)

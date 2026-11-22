@@ -46,7 +46,18 @@ class Settings:
     tmux: str = ""
     home: Path = field(default_factory=Path.home)
     child_path: str = DEFAULT_CHILD_PATH
-    action_timeout_s: float = 600.0
+    action_timeout_s: float = 600.0  # a resumed claude run
+    tmux_timeout_s: float = 10.0
+    max_budget_usd: float = 0.50  # claude --max-budget-usd per resumed run
+    max_pending: int = 20  # queued + running wakes; more are answered `busy` at once
+    session_dir: Path = field(
+        default_factory=lambda: Path.home() / ".local/state/agent-hub/sessions"
+    )
+    state_dir: Path = field(default_factory=lambda: Path.home() / ".local/state/agent-hub/node")
+    repo: Path = field(default_factory=Path.cwd)  # where hub_channel runs from (uv --project)
+    uv: str = ""
+    project_roots: tuple[Path, ...] = ()  # fallback hints only; empty = refuse
+    config_roots: tuple[Path, ...] = ()
     heartbeat_s: float = 30.0
     max_concurrent: int = 2
     min_resume_interval_s: float = 30.0  # per session, on top of the hub's own limits
@@ -64,7 +75,15 @@ class Settings:
 
     @property
     def binaries(self) -> Binaries:
-        return Binaries(self.claude, self.tmux, self.child_path, self.home.resolve())
+        env = {k: os.environ[k] for k in ("USER", "LANG", "TMPDIR") if k in os.environ}
+        return Binaries(
+            self.claude,
+            self.tmux,
+            self.child_path,
+            self.home.resolve(),
+            self.max_budget_usd,
+            tuple(sorted(env.items())),
+        )
 
 
 def _loopback(host: str | None) -> bool:
@@ -84,14 +103,23 @@ def validate(s: Settings) -> Settings:
         raise ConfigError("HUB_NODE_URL must be an http(s) URL")
     if u.scheme == "http" and not _loopback(u.hostname):
         raise ConfigError("HUB_NODE_URL must be https unless the hub is on this machine")
+    if not 0.01 <= s.max_budget_usd <= 20.0:
+        raise ConfigError("HUB_NODE_MAX_BUDGET_USD must be between 0.01 and 20")
+    if s.max_pending < 1 or s.tmux_timeout_s <= 0 or s.action_timeout_s <= 0:
+        raise ConfigError("pending cap and timeouts must be positive")
     for name, path in (("claude", s.claude), ("tmux", s.tmux)):
         if path and (not os.path.isabs(path) or not os.access(path, os.X_OK)):
             raise ConfigError(f"HUB_NODE_{name.upper()} must be an absolute path to an executable")
     return s
 
 
+def _paths(raw: str) -> tuple[Path, ...]:
+    return tuple(Path(p).expanduser() for p in raw.split(":") if p.strip())
+
+
 def from_env(env: Mapping[str, str] | None = None) -> Settings:
     e = dict(os.environ if env is None else env)
+    home = Path(e.get("HUB_NODE_HOME") or Path.home())
     s = Settings(
         hub_url=e.get("HUB_NODE_URL", "http://127.0.0.1:8700"),
         machine=e.get("HUB_NODE_MACHINE", ""),
@@ -99,9 +127,22 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         token_file=e.get("HUB_NODE_TOKEN_FILE", ""),
         claude=e.get("HUB_NODE_CLAUDE") or shutil.which("claude") or "",
         tmux=e.get("HUB_NODE_TMUX") or shutil.which("tmux") or "",
-        home=Path(e.get("HUB_NODE_HOME") or Path.home()),
+        home=home,
         child_path=e.get("HUB_NODE_CHILD_PATH", DEFAULT_CHILD_PATH),
         action_timeout_s=float(e.get("HUB_NODE_ACTION_TIMEOUT_S", "600")),
+        tmux_timeout_s=float(e.get("HUB_NODE_TMUX_TIMEOUT_S", "10")),
+        max_budget_usd=float(e.get("HUB_NODE_MAX_BUDGET_USD", "0.50")),
+        max_pending=int(e.get("HUB_NODE_MAX_PENDING", "20")),
+        session_dir=Path(
+            e.get("HUB_NODE_SESSION_DIR") or home / ".local/state/agent-hub/sessions"
+        ).expanduser(),
+        state_dir=Path(
+            e.get("HUB_NODE_STATE_DIR") or home / ".local/state/agent-hub/node"
+        ).expanduser(),
+        repo=Path(e.get("HUB_NODE_REPO") or Path.cwd()).expanduser(),
+        uv=e.get("HUB_NODE_UV") or shutil.which("uv") or "",
+        project_roots=_paths(e.get("HUB_NODE_PROJECT_ROOTS", "")),
+        config_roots=_paths(e.get("HUB_NODE_CONFIG_ROOTS", "")),
     )
     return validate(s)
 

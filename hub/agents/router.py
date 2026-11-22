@@ -58,6 +58,7 @@ def _http(e: AgentError) -> HTTPException:
 @router.post("", status_code=201)
 async def create_agent(
     body: CreateAgent,
+    request: Request,
     ctx: AuthContext = Depends(require_scope("admin")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -74,6 +75,7 @@ async def create_agent(
             agent_card=body.agent_card,
             wake=body.wake,
             contact_policy=body.contact_policy,
+            wake_policy=request.app.state.wake_policy,
         )
     except AgentError as e:
         raise _http(e) from e
@@ -83,6 +85,7 @@ async def create_agent(
 @router.post("/spawn", status_code=201)
 async def spawn(
     body: SpawnSession,
+    request: Request,
     ctx: AuthContext = Depends(require_scope("agents:spawn")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -97,6 +100,7 @@ async def spawn(
             scopes=body.scopes,
             display_name=body.display_name,
             wake=body.wake,
+            wake_policy=request.app.state.wake_policy,
         )
     except AgentError as e:
         raise _http(e) from e
@@ -145,12 +149,22 @@ class SetWake(BaseModel):
 @router.put("/me/wake")
 async def set_my_wake(
     body: SetWake,
+    request: Request,
     ctx: AuthContext = Depends(require_scope("hub:read")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     """Register or change how I am woken (resume target after SessionStart, a tmux pane, ...)."""
     try:
-        return {"wake": await service.set_wake(db, ctx.agent_id, body.wake)}
+        return {
+            "wake": await service.set_wake(
+                db,
+                ctx.agent_id,
+                body.wake,
+                tier=ctx.tier,
+                admin="admin" in ctx.scopes,
+                policy=request.app.state.wake_policy,
+            )
+        }
     except AgentError as e:
         raise _http(e) from e
 

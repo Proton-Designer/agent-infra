@@ -24,8 +24,12 @@ class Settings(BaseSettings):
     brain_mcp_url: str = ""
     brain_service_token_file: str = ""
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+    # HTTP wakes (ntfy / routine) are admin-configured and limited to these: host names allowed as
+    # targets and Keychain item names a routine wake may read. Empty (default) = no HTTP wakes.
+    wake_http_hosts: Annotated[list[str], NoDecode] = []
+    wake_secret_items: Annotated[list[str], NoDecode] = []
 
-    @field_validator("mcp_allowed_hosts", mode="before")
+    @field_validator("mcp_allowed_hosts", "wake_http_hosts", "wake_secret_items", mode="before")
     @classmethod
     def _split_hosts(cls, v: object) -> object:
         if isinstance(v, str):

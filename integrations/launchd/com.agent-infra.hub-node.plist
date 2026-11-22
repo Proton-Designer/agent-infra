@@ -25,6 +25,10 @@
     <string>__MACHINE__</string>
     <key>HUB_NODE_URL</key>
     <string>__HUB_URL__</string>
+    <key>HUB_NODE_REPO</key>
+    <string>__REPO__</string>
+    <key>HUB_NODE_UV</key>
+    <string>__UV__</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>

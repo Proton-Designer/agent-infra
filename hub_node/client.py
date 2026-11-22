@@ -26,6 +26,7 @@ from hub_node import actions
 from hub_node.actions import Binaries, Plan, Rejected
 from hub_node.config import Settings, TokenError
 from hub_node.runner import Runner
+from hub_node.session import SessionResolver
 
 log = logging.getLogger("hub_node")
 
@@ -47,10 +48,13 @@ class HubNode:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         connect_fn: Callable[..., Any] = connect,
+        resolver: Any = None,
     ) -> None:
         self.s, self._token_source, self.runner = settings, token_source, runner
         self._sleep, self._clock, self._connect = sleep, clock, connect_fn
         self.bins: Binaries = settings.binaries
+        self.resolver = resolver or SessionResolver(settings)
+        self._inflight = 0
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._last_run: dict[str, float] = {}
         self._slots = asyncio.Semaphore(settings.max_concurrent)
@@ -63,23 +67,30 @@ class HubNode:
         wake_id = request.get("id") if isinstance(request, dict) else None
         wid = wake_id if isinstance(wake_id, str) else ""
         try:
-            plan = actions.plan(request, self.bins)
+            plan = actions.plan(request, self.bins, self.resolver)
         except Rejected as r:
             log.warning("wake rejected", extra={"wake_id": wid[:26], "error": r.code})
             return {"type": "wake_result", "id": wid, "ok": False, "error": r.code}
         if plan.wake_id in self._seen:
             return {"type": "wake_result", "id": plan.wake_id, "ok": True, "error": "duplicate"}
-        self._remember(plan.wake_id)
+        if self._inflight >= self.s.max_pending:
+            return {"type": "wake_result", "id": plan.wake_id, "ok": False, "error": "busy"}
         interval = (
             self.s.min_resume_interval_s if plan.action == "resume" else self.s.min_tmux_interval_s
         )
         now = self._clock()
         last = self._last_run.get(plan.key)
-        if last is not None and now - last < interval:
+        if last is not None and now - last < interval:  # not remembered: the hub may retry the id
             return {"type": "wake_result", "id": plan.wake_id, "ok": False, "error": "too_soon"}
+        self._remember(plan.wake_id)  # only now that the wake is accepted
         self._last_run[plan.key] = now
-        async with self._slots:
-            ok, code = await self._run(plan)
+        self._prune(now)
+        self._inflight += 1
+        try:
+            async with self._slots:
+                ok, code = await self._run(plan)
+        finally:
+            self._inflight -= 1
         log.info(
             "wake done",
             extra={"wake_id": plan.wake_id, "action": plan.action, "ok": ok, "error": code},
@@ -89,12 +100,18 @@ class HubNode:
             out["error"] = code
         return out
 
+    def _prune(self, now: float) -> None:
+        if len(self._last_run) > 1000:
+            horizon = now - 3600
+            self._last_run = {k: t for k, t in self._last_run.items() if t > horizon}
+
     async def _run(self, plan: Plan) -> tuple[bool, str | None]:
         try:
             if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
                 return False, "pane_not_found"
+            limit = self.s.action_timeout_s if plan.action == "resume" else self.s.tmux_timeout_s
             for cmd in plan.commands:
-                res = await self.runner.run(cmd, timeout_s=self.s.action_timeout_s)
+                res = await self.runner.run(cmd, timeout_s=limit)
                 if res.timed_out:
                     return False, "timeout"
                 if res.returncode != 0:

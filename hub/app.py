@@ -25,7 +25,7 @@ from hub.delivery.presence import Presence
 from hub.delivery.reaper import run_forever as reaper_loop
 from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
-from hub.delivery.wake import WakeDispatcher
+from hub.delivery.wake import WakeDispatcher, WakePolicy
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.mcp import McpHub
@@ -50,7 +50,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
         await presence.reset()
-        wake = WakeDispatcher(db, app.state.notifier, default_tz=settings.wake_timezone)
+        policy = WakePolicy.from_lists(settings.wake_http_hosts, settings.wake_secret_items)
+        app.state.wake_policy = policy
+        wake = WakeDispatcher(
+            db, app.state.notifier, default_tz=settings.wake_timezone, policy=policy
+        )
         app.state.wake = wake
         wake_task: asyncio.Task[None] | None = (
             asyncio.create_task(wake.run()) if settings.wake_enabled else None

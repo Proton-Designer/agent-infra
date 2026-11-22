@@ -41,4 +41,8 @@ class SubprocessRunner:
                 os.killpg(proc.pid, signal.SIGKILL)
             await proc.wait()
             return RunResult(None, timed_out=True)
+        except asyncio.CancelledError:  # shutting down: do not leave the child tree running
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
         return RunResult(proc.returncode, stdout=out or b"")

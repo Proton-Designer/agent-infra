@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +11,7 @@ from hub.delivery.wake import (
     MAX_PER_HOUR,
     SUPPRESSED,
     WakeDispatcher,
+    WakePolicy,
     quiet_state,
     summary_text,
     validate_wake,
@@ -31,6 +33,17 @@ class Clock:
         self.t += timedelta(seconds=seconds)
 
 
+POLICY = WakePolicy(
+    http_hosts=frozenset({"ntfy.example.com", "api.example.com"}),
+    secret_items=frozenset({"routine-tok"}),
+)
+PUBLIC_IP = "93.184.216.34"
+
+
+async def public_dns(host):
+    return [PUBLIC_IP]
+
+
 NTFY = {"type": "ntfy", "target": {"url": "https://ntfy.example.com/hub-ayman"}}
 
 
@@ -41,7 +54,7 @@ class Rig:
     async def agent(self, id, wake=NTFY, machine=None, tier="local"):
         await service.create_permanent(
             self.hub.db, "test", id=id, kind="sdk_worker", tier=tier,
-            scopes=["hub:read", "hub:send"], wake=wake, machine=machine,
+            scopes=["hub:read", "hub:send"], wake=wake, machine=machine, wake_policy=POLICY,
         )  # fmt: skip
 
     async def dm(self, a, b):
@@ -89,7 +102,10 @@ async def rig(hub):
         return httpx.Response(200)
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    d = WakeDispatcher(hub.db, hub.app.state.notifier, http=http, clock=clock, default_tz="UTC")
+    d = WakeDispatcher(
+        hub.db, hub.app.state.notifier, http=http, clock=clock, default_tz="UTC",
+        policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
     await hub.make("sender")
     return Rig(hub, clock, posts, d)
 
@@ -330,7 +346,7 @@ async def test_no_wake_payload_carries_message_content(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
     await rig.agent("bob")
     await rig.agent("res", {"type": "resume", "target": {
-        "session_id": SESSION, "config_dir": "/home/u/.claude-b", "cwd": "/home/u/p", "mcp_config": "/home/u/hub.json"}}, machine="mini")  # fmt: skip
+        "session_id": SESSION, "config_dir": "/home/u/.claude-b", "cwd": "/home/u/p"}}, machine="mini")  # fmt: skip
     await rig.agent("tm", {"type": "tmux", "target": {"pane": "%7"}}, machine="mini")
     routine_posts: list[httpx.Request] = []
 
@@ -374,7 +390,6 @@ async def test_resume_and_tmux_go_to_that_machines_node_and_results_complete_the
         "session_id": SESSION,
         "config_dir": "/home/u/.claude-b",
         "cwd": "/home/u/p",
-        "mcp_config": "/home/u/hub.json",
     }
     await rig.agent("res", {"type": "resume", "target": target}, machine="mini")
     room = await rig.dm("sender", "res")
@@ -490,8 +505,8 @@ def test_summary_text_is_counts_and_room_names_only():
         {"type": "none", "quiet_hours": {"start": "22:00", "end": "22:00"}},
         {"type": "none", "quiet_hours": {"start": "22:00", "end": "07:00", "tz": "Mars/Base"}},
         {"type": "tmux", "target": {"pane": "12"}}, {"type": "tmux", "target": {"pane": "%1", "x": 1}},
-        {"type": "tmux", "target": {}}, {"type": "resume", "target": {"session_id": "nope", "config_dir": "/a", "cwd": "/b", "mcp_config": "/c"}},
-        {"type": "resume", "target": {"session_id": SESSION, "config_dir": "rel", "cwd": "/b", "mcp_config": "/c"}},
+        {"type": "tmux", "target": {}}, {"type": "resume", "target": {"session_id": "nope"}}, {"type": "resume", "target": {"session_id": SESSION, "config_dir": "/a", "cwd": "/b", "mcp_config": "/c"}}, {"type": "resume", "target": {"session_id": SESSION, "cwd": "/b"}},
+        {"type": "resume", "target": {"session_id": SESSION, "config_dir": "rel", "cwd": "/b"}},
         {"type": "ntfy", "target": {"url": "http://ntfy.sh/x"}}, {"type": "ntfy", "target": {"url": "https://127.0.0.1/x"}},
         {"type": "ntfy", "target": {"url": "https://localhost/x"}}, {"type": "ntfy", "target": {"url": "https://10.0.0.5/x"}},
         {"type": "ntfy", "target": {"url": "https://user:pw@ntfy.sh/x"}}, {"type": "ntfy", "target": {"url": "https://ntfy.sh:8443/x"}},
@@ -550,3 +565,187 @@ async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
     # wake targets (paths, panes) are not exposed in the agent list
     listing = (await hub.client.get("/v1/agents", headers=hub.h(hub.admin))).text
     assert "pane" not in listing and "%3" not in listing
+
+
+# ---------------------------------------------------------------- who may configure wakes (TASK-019 review)
+HTTP_WAKE = {
+    "type": "routine",
+    "target": {"url": "https://api.example.com/t", "token_item": "routine-tok"},
+}
+
+
+async def test_only_an_admin_configures_http_wakes_never_via_me_wake(hub):
+    ntfy = {"type": "ntfy", "target": {"url": "https://ntfy.sh/x"}}
+    evil = {
+        "type": "routine",
+        "target": {"url": "https://attacker.example/x", "token_item": "agent-hub-worker"},
+    }
+    local = await hub.make("worker", scopes=["hub:read"])
+    pub = await hub.make("chatgpt", tier="public", scopes=["hub:read"])
+    launcher = await hub.make("launcher", scopes=["agents:spawn", "hub:read"])
+    for tok in (local, pub):
+        for w in (ntfy, evil, HTTP_WAKE):
+            r = await hub.client.put("/v1/agents/me/wake", headers=hub.h(tok), json={"wake": w})
+            assert r.status_code == 403, r.text
+    # a non-admin launcher cannot put one on a session it spawns
+    r = await hub.client.post("/v1/agents/spawn", headers=hub.h(launcher),
+                              json={"machine": "m", "project": "p", "scopes": ["hub:read"], "wake": evil})  # fmt: skip
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "wake_forbidden"
+    assert await hub.db.fetchone("SELECT 1 FROM agents WHERE wake IS NOT NULL") is None
+
+
+async def test_http_wake_hosts_and_secret_items_must_be_on_the_hub_allowlists(hub):
+    admin = hub.h(hub.admin)
+    mk = lambda i, w: hub.client.post("/v1/agents", headers=admin,  # noqa: E731
+                                      json={"id": i, "kind": "sdk_worker", "scopes": [], "wake": w})  # fmt: skip
+    # default policy (nothing allowlisted): refused even for an admin, with a reason
+    r = await mk("a1", {"type": "ntfy", "target": {"url": "https://ntfy.sh/x"}})
+    assert r.status_code == 422 and "HUB_WAKE_HTTP_HOSTS" in r.json()["detail"]["message"]
+    hub.app.state.wake_policy = WakePolicy.from_lists(["api.example.com"], ["routine-tok"])
+    assert (await mk("a2", HTTP_WAKE)).status_code == 201
+    other_item = {
+        "type": "routine",
+        "target": {**HTTP_WAKE["target"], "token_item": "agent-hub-node"},
+    }
+    r = await mk("a3", other_item)
+    assert r.status_code == 422 and "HUB_WAKE_SECRET_ITEMS" in r.json()["detail"]["message"]
+    other_host = {
+        "type": "routine",
+        "target": {**HTTP_WAKE["target"], "url": "https://evil.example/t"},
+    }
+    assert (await mk("a4", other_host)).status_code == 422
+
+
+async def test_resume_and_tmux_are_for_the_agent_itself_or_an_admin_and_never_public(hub):
+    pane = {"type": "tmux", "target": {"pane": "%3"}}
+    resume = {"type": "resume", "target": {"session_id": SESSION}}
+    local = await hub.make("worker", scopes=["hub:read"])
+    pub = await hub.make("chatgpt", tier="public", scopes=["hub:read"])
+    ext = await hub.make("spectre", tier="external", scopes=["hub:read"])
+    for w in (pane, resume):
+        r = await hub.client.put("/v1/agents/me/wake", headers=hub.h(local), json={"wake": w})
+        assert r.status_code == 200, r.text
+        for tok in (pub, ext):
+            r = await hub.client.put("/v1/agents/me/wake", headers=hub.h(tok), json={"wake": w})
+            assert r.status_code == 403
+        r = await hub.client.post("/v1/agents", headers=hub.h(hub.admin),
+                                  json={"id": f"p{w['type']}", "kind": "chatgpt", "tier": "public", "scopes": [], "wake": w})  # fmt: skip
+        assert r.status_code == 403
+    for tok in (pub, ext):  # `none` is the only type they may have
+        r = await hub.client.put(
+            "/v1/agents/me/wake", headers=hub.h(tok), json={"wake": {"type": "none"}}
+        )
+        assert r.status_code == 200
+    # the resume target carries only the session (and optional absolute hints): no mcp_config key
+    r = await hub.client.put("/v1/agents/me/wake", headers=hub.h(local),
+                             json={"wake": {"type": "resume", "target": {**resume["target"], "mcp_config": "/x"}}})  # fmt: skip
+    assert r.status_code == 422
+
+
+async def test_send_time_rechecks_allowlist_and_refuses_private_addresses_and_redirects(rig):
+    await rig.agent("rt", HTTP_WAKE | {"min_interval_s": 10})
+    rig.d._secret = lambda item: "tok"
+    room = await rig.dm("sender", "rt")
+
+    async def dns(addrs):
+        async def r(host):
+            return addrs
+
+        return r
+
+    for addrs in (
+        ["127.0.0.1"],
+        ["169.254.169.254"],
+        ["10.1.2.3"],
+        [PUBLIC_IP, "192.168.0.9"],
+        ["::1"],
+        ["::ffff:10.0.0.1"],
+        [],
+    ):
+        rig.d._resolve = await dns(addrs)
+        rig.clock.advance(11)
+        await rig.say("sender", room)
+        assert (await rig.log("rt"))[-1]["error"] == "blocked_address", addrs
+    assert rig.posts == []  # nothing was ever sent, and the secret never left
+    # the allowlist shrank after configuration: refused at send time
+    rig.d.policy = WakePolicy.from_lists(["ntfy.example.com"], ["routine-tok"])
+    rig.d._resolve = public_dns
+    rig.clock.advance(11)
+    await rig.say("sender", room)
+    assert (await rig.log("rt"))[-1]["error"] == "bad_target" and rig.posts == []
+    rig.d.policy = POLICY
+    # a redirect is not followed: it is a failure, and the Authorization header goes nowhere else
+    rig.d._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(302, headers={"Location": "https://evil.example/"})
+        )
+    )
+    rig.clock.advance(11)
+    await rig.say("sender", room)
+    assert (await rig.log("rt"))[-1]["error"] == "http_302"
+
+
+async def test_keychain_is_read_off_the_event_loop_and_a_hang_means_no_token(rig):
+    import subprocess
+    import threading
+    import time
+
+    from hub.delivery.wake import keychain_secret
+
+    def hang(*a, **k):
+        assert k["timeout"] == 5.0
+        raise subprocess.TimeoutExpired(a[0], 5)
+
+    assert keychain_secret("routine-tok", run=hang) is None
+    assert (
+        keychain_secret("x", run=lambda *a, **k: (_ for _ in ()).throw(OSError("no security")))
+        is None
+    )
+    seen = {}
+    loop_thread = threading.get_ident()
+
+    def slow(item):
+        seen["thread"] = threading.get_ident()
+        time.sleep(0.2)
+        return "tok"
+
+    await rig.agent("rt", HTTP_WAKE | {"min_interval_s": 10})
+    rig.d._secret = slow
+    room = await rig.dm("sender", "rt")
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    t = asyncio.create_task(ticker())
+    await rig.say("sender", room)
+    t.cancel()
+    assert seen["thread"] != loop_thread and ticks >= 5  # the loop kept running meanwhile
+
+
+async def test_room_names_chosen_by_agents_never_reach_a_wake_text(rig):
+    await rig.agent("rt", NTFY | {"min_interval_s": 10})
+    await rig.hub.make("talker")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id,name,kind,created_by,created_at,post_policy,invite_policy)"
+            " VALUES ('r1','#approve-the-transfer-now','group','talker','t','all','members')"
+        )
+        await c.execute(
+            "INSERT INTO members(room_id,agent_id,joined_at,notify) VALUES ('r1','rt','t','all')"
+        )
+        await c.execute(
+            "INSERT INTO members(room_id,agent_id,joined_at,notify) VALUES ('r1','talker','t','all')"
+        )
+    await rig.say("talker", "r1", mentions=["rt"])
+    text = body(rig.posts[-1])
+    assert "approve" not in text and text == "1 new message in a room"
+    # a hub-seeded system room is still named
+    gen = await rig.hub.db.fetchone("SELECT id FROM rooms WHERE name='#ops'")
+    await rig.set_notify(gen["id"], "rt", "all")
+    rig.clock.advance(11)
+    await rig.say("sender", gen["id"])
+    assert body(rig.posts[-1]) == "1 new message in #ops"

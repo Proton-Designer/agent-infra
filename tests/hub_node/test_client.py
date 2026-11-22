@@ -41,14 +41,32 @@ def home(tmp_path):
     h = tmp_path.resolve() / "home"
     (h / ".claude-b").mkdir(parents=True)
     (h / "proj").mkdir()
-    (h / "hub.json").write_text("{}")
+    register_session(h)
     return h
+
+
+def register_session(home, session=SESSION, **record):
+    """What the plugin's SessionStart hook leaves on this machine for a session."""
+    sdir = home / "sessions"
+    sdir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(sdir, 0o700)
+    (home / "repo").mkdir(exist_ok=True)
+    tok = sdir / f"{session}.token"
+    tok.write_text("ahk_sessiontoken")
+    os.chmod(tok, 0o600)
+    rec = {"session_id": session, "cwd": str(home / "proj"), "config_dir": str(home / ".claude-b"),
+           "token_file": str(tok), **record}  # fmt: skip
+    p = sdir / f"{session}.session.json"
+    p.write_text(json.dumps(rec))
+    os.chmod(p, 0o600)
+    return p
 
 
 def settings(home, **kw):
     base = dict(
         hub_url="http://127.0.0.1:1", machine="mini", claude="/opt/homebrew/bin/claude",
         tmux="/opt/homebrew/bin/tmux", home=home, heartbeat_s=3600.0,
+        session_dir=home / "sessions", state_dir=home / "state", repo=home / "repo", uv="/opt/homebrew/bin/uv",
     )  # fmt: skip
     return Settings(**{**base, **kw})
 
@@ -56,8 +74,7 @@ def settings(home, **kw):
 def resume_req(home, wid=W1, session=SESSION):
     return {
         "id": wid, "action": "resume",
-        "target": {"session_id": session, "config_dir": str(home / ".claude-b"),
-                   "cwd": str(home / "proj"), "mcp_config": str(home / "hub.json")},
+        "target": {"session_id": session},
     }  # fmt: skip
 
 
@@ -76,7 +93,26 @@ async def test_resume_runs_one_argv_with_the_session_environment(home):
         SESSION,
     ]
     assert env["CLAUDE_CONFIG_DIR"] == str(home / ".claude-b") and cwd == str(home / "proj")
-    assert "tok" not in json.dumps(env) and set(env) == {"PATH", "HOME", "CLAUDE_CONFIG_DIR"}
+    assert "tok" not in json.dumps(env)
+    assert (
+        {"PATH", "HOME", "CLAUDE_CONFIG_DIR"}
+        <= set(env)
+        <= {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "USER", "LANG", "TMPDIR"}
+    )
+    # the MCP config is the node's own: one server `hub`, in its 0700 state dir, 0600
+    check_node_built_config(home, argv)
+
+
+def check_node_built_config(home, argv):
+    """The MCP config is the node's own: one server `hub`, in its 0700 state dir, 0600."""
+    cfg = Path(argv[argv.index("--mcp-config") + 1])
+    assert cfg.parent == home / "state" / "mcp" and (cfg.parent.stat().st_mode & 0o777) == 0o700
+    assert (cfg.stat().st_mode & 0o777) == 0o600
+    text = cfg.read_text()
+    servers = json.loads(text)["mcpServers"]
+    assert list(servers) == ["hub"]
+    assert servers["hub"]["env"]["HUB_TOKEN_FILE"] == str(home / "sessions" / f"{SESSION}.token")
+    assert servers["hub"]["args"][-2:] == ["-m", "hub_channel"] and "ahk_sessiontoken" not in text
 
 
 async def test_tmux_checks_the_pane_exists_then_sends_literal_text_and_enter(home):
@@ -127,6 +163,54 @@ async def test_duplicate_ids_run_once_and_a_session_is_rate_limited_locally(home
     assert (await node.execute(resume_req(home, W3)))["ok"] is True and len(runner.calls) == 2
 
 
+async def test_a_failed_too_soon_does_not_burn_the_wake_id_so_the_hubs_retry_still_runs(home):
+    t = {"now": 0.0}
+    runner = FakeRunner()
+    node = HubNode(settings(home), lambda: "t", runner, clock=lambda: t["now"])
+    assert (await node.execute(resume_req(home, W1)))["ok"] is True
+    assert (await node.execute(resume_req(home, W2)))["error"] == "too_soon"
+    t["now"] += 31
+    retry = await node.execute(
+        resume_req(home, W2)
+    )  # same id, now allowed: it runs, not "duplicate"
+    assert retry == {"type": "wake_result", "id": W2, "ok": True} and len(runner.calls) == 2
+
+
+async def test_a_global_pending_cap_answers_busy_at_once(home):
+    gate = asyncio.Event()
+
+    class Held:
+        async def run(self, cmd, *, timeout_s, capture=False):
+            await gate.wait()
+            return RunResult(0)
+
+    sessions = [f"3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5a6{c}" for c in "012345"]
+    for sid in sessions:
+        register_session(home, sid)
+    ids = [f"01JABCDEFGHJKMNPQRSTVWXYZ{c}" for c in "012345"]
+    node = HubNode(settings(home, max_concurrent=1, max_pending=3), lambda: "t", Held())
+    tasks = [
+        asyncio.create_task(node.execute(resume_req(home, i, s)))
+        for i, s in zip(ids[:3], sessions[:3], strict=True)
+    ]
+    await asyncio.sleep(0.05)
+    res = await node.execute(resume_req(home, ids[3], sessions[3]))
+    assert res == {"type": "wake_result", "id": ids[3], "ok": False, "error": "busy"}
+    gate.set()
+    assert all(r["ok"] for r in await asyncio.gather(*tasks))
+    assert (await node.execute(resume_req(home, ids[4], sessions[4])))["ok"] is True  # room again
+
+
+async def test_an_unknown_session_or_a_loose_record_is_refused_before_anything_runs(home):
+    runner = FakeRunner()
+    node = HubNode(settings(home), lambda: "t", runner)
+    other = "3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5aff"
+    assert (await node.execute(resume_req(home, W1, other)))["error"] == "unknown_session"
+    os.chmod(home / "sessions" / f"{SESSION}.session.json", 0o644)
+    assert (await node.execute(resume_req(home, W2)))["error"] == "bad_session_record"
+    assert runner.calls == []
+
+
 async def test_failures_are_reported_as_short_codes_never_output(home):
     for result, code in ((RunResult(7), "exit_7"), (RunResult(None, timed_out=True), "timeout")):
         node = HubNode(settings(home), lambda: "t", FakeRunner([result]))
@@ -154,6 +238,8 @@ async def test_concurrency_is_bounded(home):
 
     node = HubNode(settings(home, max_concurrent=2), lambda: "t", Slow())
     sessions = [f"3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5a6{c}" for c in "0123456"]
+    for sid in sessions:
+        register_session(home, sid)
     ids = [f"01JABCDEFGHJKMNPQRSTVWXYZ{c}" for c in "0123456"]
     await asyncio.gather(
         *[node.execute(resume_req(home, i, s)) for i, s in zip(ids, sessions, strict=True)]
@@ -394,7 +480,13 @@ def test_the_launchd_plist_keeps_it_running_and_holds_no_secret():
     assert plist["RunAtLoad"] is True and plist["KeepAlive"] is True
     assert plist["ProgramArguments"][-3:] == ["python", "-m", "hub_node"]
     env = plist["EnvironmentVariables"]
-    assert set(env) == {"HUB_NODE_MACHINE", "HUB_NODE_URL", "PATH"}  # no token variable
+    assert set(env) == {
+        "HUB_NODE_MACHINE",
+        "HUB_NODE_URL",
+        "HUB_NODE_REPO",
+        "HUB_NODE_UV",
+        "PATH",
+    }  # no token variable
     assert b"ahk_" not in raw and b"token" not in raw.lower().replace(b"launcher token", b"")
     script = (root / "install-hub-node.sh").read_text()
     assert "agent-hub-node" in script and "set -euo pipefail" in script
