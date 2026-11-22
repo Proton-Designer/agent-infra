@@ -187,19 +187,48 @@ async def test_unthreaded_dm_ping_pong_trips_breaker_and_alerts_once(tmp_path):
         assert all(s == 409 for s, _ in results[6:])
         alerts = await db.fetchall("SELECT body FROM messages WHERE room_id='room-ops'")
         assert len(alerts) == 1 and "hop 6" in alerts[0]["body"]
-        # a human/owner message in the chain resets it (owner can post in any non-DM room, so use
-        # a group): re-tripping later is a new chain and alerts again
+
+
+async def test_unthreaded_channel_posts_are_not_a_chain_but_dm_ping_pong_is(tmp_path):
+    """Lead rule: only a thread, or an unthreaded DM, forms a hop chain. 10 agents-in-a-row posts
+    in #general all pass (hop 0); 10 alternating DM messages trip at the 7th."""
+    async with hub(tmp_path) as (c, db):
+        posters = ["alice", "bob", "carol", "dave"]
+        for i in range(10):
+            r = await c.post(
+                "/v1/rooms/%23general/messages",
+                json={"body": f"p{i}"},
+                headers=as_(posters[i % 4]),
+            )
+            assert r.status_code == 201 and r.json()["hop"] == 0, (i, r.text)
+        assert await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'") == []
+        codes = []
+        for i in range(10):
+            who, other = ("alice", "bob") if i % 2 == 0 else ("bob", "alice")
+            r = await c.post(f"/v1/dm/{other}/messages", json={"body": f"d{i}"}, headers=as_(who))
+            codes.append(r.status_code)
+        assert codes == [201] * 6 + [409] * 4
+
+
+async def test_thread_chain_resets_on_human_reply_and_retrips_with_new_alert(tmp_path):
+    async with hub(tmp_path) as (c, db):
         rid = (
             await c.post(
                 "/v1/rooms", json={"name": "g", "members": ["bob", "ayman"]}, headers=as_("alice")
             )
         ).json()["id"]
         u = f"/v1/rooms/{rid}/messages"
-        for i in range(8):
-            await c.post(u, json={"body": f"x{i}"}, headers=as_(("alice", "bob")[i % 2]))
+        top = (await c.post(u, json={"body": "start"}, headers=as_("ayman"))).json()["id"]
+
+        async def ping_pong(first):
+            for i in range(8):
+                who = ("alice", "bob") if first == "alice" else ("bob", "alice")
+                await c.post(u, json={"body": f"x{i}", "thread_root": top}, headers=as_(who[i % 2]))
+
+        await ping_pong("alice")
+        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 1
+        await c.post(u, json={"body": "human", "thread_root": top}, headers=as_("ayman"))
+        ok = await c.post(u, json={"body": "ok", "thread_root": top}, headers=as_("alice"))
+        assert ok.json()["hop"] == 0
+        await ping_pong("bob")  # trips again: a new chain, so a second alert
         assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 2
-        await c.post(u, json={"body": "human"}, headers=as_("ayman"))
-        assert (await c.post(u, json={"body": "ok"}, headers=as_("alice"))).json()["hop"] == 0
-        for i in range(8):
-            await c.post(u, json={"body": f"y{i}"}, headers=as_(("bob", "alice")[i % 2]))
-        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 3

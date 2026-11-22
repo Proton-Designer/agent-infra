@@ -150,10 +150,9 @@ async def test_thread_root_and_hop(tmp_path):
         # thread_root must exist in this room
         r = await c.post(u, json={"body": "z", "thread_root": "nope"}, headers=as_("alice"))
         assert r.status_code == 422
-        # not a thread: the chain is the room, previous message was alice's (an agent) -> 1
-        assert (await say("bob", "plain"))["hop"] == 1
-        assert (await say("ayman", "human"))["hop"] == 0  # human resets the room chain
-        assert (await say("bob", "after human"))["hop"] == 0
+        # unthreaded post in a group is not a reply: hop 0 whatever came before
+        assert (await say("bob", "plain"))["hop"] == 0
+        assert (await say("alice", "plain2"))["hop"] == 0
         h = (await c.get(u, headers=as_("alice"))).json()["messages"]
         assert {m["thread_root"] for m in h if m["content"] in ("a1", "b1")} == {top["id"]}
 

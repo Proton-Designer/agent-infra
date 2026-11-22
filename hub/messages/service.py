@@ -54,14 +54,24 @@ async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
 
 
 async def _compute_hop(
-    conn: Any, room_id: str, root: str | None, sender_id: str, sender_kind: str, tier: str
+    conn: Any,
+    room: Any,
+    root: str | None,
+    sender_id: str,
+    sender_kind: str,
+    tier: str,
 ) -> int:
     """Reply depth in agent-only chains (lead decision): the chain is the thread when
-    thread_root is set, else the room. hop = previous hop + 1 when the previous message came from
-    a non-human agent other than the sender; 0 when the sender is human/owner tier or the previous
-    message was human/system. One agent posting twice in a row doesn't deepen the chain."""
+    thread_root is set; unthreaded, only a DM room forms a chain (group/channel posts that aren't
+    replies always get hop 0; agent replies there use reply_to -> thread_root). hop = previous hop
+    + 1 when the previous message came from a non-human agent other than the sender; 0 when the
+    sender is human/owner tier or the previous message was human/system. One agent posting twice
+    in a row doesn't deepen the chain."""
     if not _is_agent(sender_kind, tier):
         return 0
+    if root is None and room["kind"] != "dm":
+        return 0
+    room_id = room["id"]
     last = await _chain_prev(conn, room_id, root)
     if last is None or not _is_agent(last["kind"], last["trust_tier"]):
         return 0
@@ -222,7 +232,7 @@ async def _insert(
             if parent is None or parent["room_id"] != room["id"]:
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
-        hop = await _compute_hop(c, room["id"], root, ctx.agent_id, sender_kind, ctx.tier)
+        hop = await _compute_hop(c, room, root, ctx.agent_id, sender_kind, ctx.tier)
         if hop >= HOP_LIMIT:
             raise _HopLimit(root)
         cur = await c.execute(
