@@ -1,0 +1,422 @@
+"""The indexer (docs/10 §5, ADR 0004): keeps the graph in sync with the Drive brain folder.
+
+Bootstrap: take the Changes start token FIRST (so nothing is missed), crawl the tree, upsert
+every note. Poll: `changes.list` from the saved token; decide "inside the brain?" by walking
+`parents` through a folder cache; skip unchanged files by md5; download + parse + upsert one note
+per graph transaction; trashed / removed / moved-out -> delete. The page token is persisted ONLY
+after the whole batch has committed, so a crash replays the batch (all steps are idempotent).
+
+Pointers only: file bytes are parsed in memory and dropped; nothing but metadata, the 300-char
+summary and link structure leaves this module (ADR 0001).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from brain.drive import Change, DriveClient, DriveError, InvalidPageToken
+from brain.model import DriveFile
+from brain.parser import MAX_PARSE_BYTES, normalize_name, parse_note
+from brain.ports import GraphSink, IndexerRun
+from brain.state import FileRow, FolderRow, IndexerState
+
+log = logging.getLogger("brain.indexer")
+
+MAX_ATTEMPTS = 6
+BACKOFF_BASE_S = 1.0
+BACKOFF_CAP_S = 60.0
+HEALTH_MAX_AGE_S = 300.0
+MAX_TREE_DEPTH = 64
+
+
+class IndexerError(Exception):
+    """Configuration or Drive problem the indexer cannot fix by retrying."""
+
+
+class EventSink(Protocol):
+    async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
+        """Optional `#brain-updates` post ("note X updated by <user>"). Must never raise."""
+        ...
+
+
+class NullEvents:
+    async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
+        return None
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+@dataclass
+class Health:
+    """What GET /healthz reports: red if the last successful poll is older than 5 minutes."""
+
+    clock: Callable[[], float] = time.monotonic
+    started: float = 0.0
+    last_success: float | None = None
+    last_success_at: str | None = None
+    last_error: str | None = None
+    notes: int = 0
+
+    def __post_init__(self) -> None:
+        self.started = self.clock()
+
+    def ok_now(self) -> None:
+        self.last_success, self.last_success_at, self.last_error = self.clock(), _now(), None
+
+    def failed(self, err: str) -> None:
+        self.last_error = err
+
+    def healthy(self, max_age: float = HEALTH_MAX_AGE_S) -> bool:
+        ref = self.last_success if self.last_success is not None else self.started
+        return self.last_success is not None and self.clock() - ref < max_age
+
+    def report(self) -> dict[str, Any]:
+        age = None if self.last_success is None else round(self.clock() - self.last_success, 1)
+        return {
+            "healthy": self.healthy(),
+            "last_success_at": self.last_success_at,
+            "seconds_since_success": age,
+            "last_error": self.last_error,
+            "notes": self.notes,
+        }
+
+
+class Indexer:
+    def __init__(
+        self,
+        drive: DriveClient,
+        graph: GraphSink,
+        state: IndexerState,
+        root_id: str,
+        *,
+        poll_interval_s: float = 45.0,
+        events: EventSink | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        health: Health | None = None,
+    ) -> None:
+        self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
+        self.poll_interval_s = poll_interval_s
+        self.events = events or NullEvents()
+        self.sleep = sleep
+        self.health = health or Health()
+        self.folders: dict[str, FolderRow] = {}  # folders inside the brain (incl. the root)
+        self._outside: set[str] = set()  # folders known to be outside the brain
+        self._run: IndexerRun | None = None
+        self._pending_events: list[tuple[str, str, str, str | None]] = []
+
+    # ------------------------------------------------------------------------------------
+    # Drive calls with backoff
+    # ------------------------------------------------------------------------------------
+    async def _call(self, fn: Callable[..., Awaitable[Any]], *args: Any) -> Any:
+        """Exponential backoff on 429 / 5xx / rate-limit 403; other errors propagate at once."""
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                return await fn(*args)
+            except InvalidPageToken:
+                raise
+            except DriveError as e:
+                if not e.retryable or attempt == MAX_ATTEMPTS - 1:
+                    raise
+                delay = min(BACKOFF_CAP_S, max(e.retry_after or 0.0, BACKOFF_BASE_S * 2**attempt))
+                log.warning("drive %s, retry in %.1fs", e, delay)
+                await self.sleep(delay)
+        raise AssertionError("unreachable")
+
+    # ------------------------------------------------------------------------------------
+    # paths and the inside-the-brain test
+    # ------------------------------------------------------------------------------------
+    def folder_path(self, folder_id: str | None) -> str:
+        """Path of a cached folder under the brain root ('' for the root itself)."""
+        names: list[str] = []
+        cur = folder_id
+        for _ in range(MAX_TREE_DEPTH):
+            f = self.folders.get(cur) if cur else None
+            if f is None or f.id == self.root_id:
+                break
+            names.append(f.name)
+            cur = f.parent_id
+        return "/".join(reversed(names))
+
+    def _children_of(self, folder_id: str) -> list[str]:
+        return [f.id for f in self.folders.values() if f.parent_id == folder_id]
+
+    def _subtree(self, folder_id: str) -> list[str]:
+        out, stack = [], [folder_id]
+        while stack:
+            cur = stack.pop()
+            out.append(cur)
+            stack.extend(self._children_of(cur))
+        return out
+
+    async def _is_inside(self, folder_id: str, depth: int = 0) -> bool:
+        """True if `folder_id` is the brain root or a descendant. Unknown ancestors are looked
+        up once via files.get; results are cached (inside folders enter the folder cache)."""
+        if folder_id == self.root_id or folder_id in self.folders:
+            return True
+        if folder_id in self._outside or depth > MAX_TREE_DEPTH:
+            return False
+        f = await self._call(self.drive.get_file, folder_id)
+        if f is None or f.trashed or not f.is_folder or not f.parents:
+            self._outside.add(folder_id)
+            return False
+        for parent in f.parents:
+            if await self._is_inside(parent, depth + 1):
+                await self._add_folder(f, parent)
+                return True
+        self._outside.add(folder_id)
+        return False
+
+    async def _inside_parent(self, f: DriveFile) -> str | None:
+        for p in f.parents:
+            if await self._is_inside(p):
+                return p
+        return None
+
+    async def _add_folder(self, f: DriveFile, parent_id: str | None) -> None:
+        row = FolderRow(f.drive_id, f.name, parent_id)
+        self.folders[f.drive_id] = row
+        self._outside.discard(f.drive_id)
+        await self.state.put_folder(row)
+        await self.graph.upsert_folder(f.drive_id, f.name, self.folder_path(f.drive_id), parent_id)
+
+    # ------------------------------------------------------------------------------------
+    # one file
+    # ------------------------------------------------------------------------------------
+    async def _index_file(self, f: DriveFile, folder_id: str) -> bool:
+        """Parse and upsert one note unless nothing relevant changed. Returns True if upserted."""
+        path = (self.folder_path(folder_id) + "/" + f.name).lstrip("/")
+        prev = await self.state.get_file(f.drive_id)
+        version = f.md5 if f.md5 is not None else f.modified_time
+        prev_version = prev and (prev.md5 if f.md5 is not None else prev.modified_time)
+        if prev and prev_version == version and prev.name == f.name and prev.path == path:
+            return False  # md5 unchanged (or, for Google-native files, modifiedTime)
+        f.path, f.folder_id = path, folder_id
+        assert self._run is not None
+        text: str | None = None
+        error: str | None = None
+        if not f.is_google_native and (f.size or 0) <= MAX_PARSE_BYTES:
+            try:
+                text = (await self._call(self.drive.download, f.drive_id)).decode(
+                    "utf-8", errors="replace"
+                )
+            except InvalidPageToken:
+                raise
+            except DriveError as e:
+                if e.retryable:
+                    raise  # exhausted retries: fail the batch, the token stays put
+                error = f"download failed: {e.status} {e.reason}"
+        note = parse_note(text, filename=f.name, path=path, size=f.size)
+        if error:
+            note.parse_error = error
+        if note.parse_error:
+            self._run.errors += 1
+            log.warning("note %s indexed with error: %s", f.name, note.parse_error)
+        if note.metadata_only and f.size and f.size > MAX_PARSE_BYTES:
+            log.warning("note %s over 1 MB: metadata only", f.name)
+        await self.graph.upsert_note(f, note)  # one transaction; raises -> batch fails
+        key = normalize_name(note.title)
+        await self.state.put_file(
+            FileRow(f.drive_id, f.name, f.md5, f.modified_time, folder_id, path, key)
+        )
+        self._run.changes += 1
+        self._pending_events.append(
+            ("updated" if prev else "created", note.title, path, f.last_modifying_user)
+        )
+        twins = await self.state.files_titled(key)
+        if len(twins) > 1:
+            warning = f"duplicate_title: {note.title}"
+            if warning not in self._run.warnings:
+                self._run.warnings.append(warning)
+        return True
+
+    async def _forget_file(self, file_id: str) -> None:
+        prev = await self.state.get_file(file_id)
+        if prev is None:
+            return
+        assert self._run is not None
+        await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
+        await self.state.delete_file(file_id)
+        self._run.changes += 1
+        self._pending_events.append(("deleted", prev.name, prev.path, None))
+
+    # ------------------------------------------------------------------------------------
+    # subtrees
+    # ------------------------------------------------------------------------------------
+    async def _crawl(self, folder_id: str, seen: set[str] | None = None, depth: int = 0) -> None:
+        """Index everything under a folder already in the cache (folders first, then notes)."""
+        if depth > MAX_TREE_DEPTH:
+            raise IndexerError("brain folder tree is deeper than 64 levels")
+        children = await self._call(self.drive.list_children, folder_id)
+        subfolders = [c for c in children if c.is_folder]
+        for sub in subfolders:
+            await self._add_folder(sub, folder_id)
+        for f in children:
+            if f.is_folder or f.trashed or not (f.is_markdown or f.is_google_native):
+                continue
+            if seen is not None:
+                seen.add(f.drive_id)
+            await self._index_file(f, folder_id)
+        for sub in subfolders:
+            await self._crawl(sub.drive_id, seen, depth + 1)
+
+    async def _remove_subtree(self, folder_id: str) -> None:
+        ids = set(self._subtree(folder_id))
+        for row in await self.state.all_files():
+            if row.folder_id in ids:
+                await self._forget_file(row.id)
+        for fid in sorted(ids, key=lambda i: self.folder_path(i).count("/"), reverse=True):
+            await self.graph.delete_folder(fid)
+            await self.state.delete_folder(fid)
+            self.folders.pop(fid, None)
+            if self._run:
+                self._run.changes += 1
+
+    # ------------------------------------------------------------------------------------
+    # bootstrap
+    # ------------------------------------------------------------------------------------
+    async def load(self) -> None:
+        """Restore the folder cache from indexer.db (drop it if the brain root changed)."""
+        if await self.state.get("root_id") not in (None, self.root_id):
+            log.warning("brain root changed: resetting indexer state")
+            await self.state.reset()
+        self.folders = {f.id: f for f in await self.state.folders()}
+
+    async def bootstrap(self, *, rebuild: bool = False) -> IndexerRun:
+        self._run = run = IndexerRun(uuid.uuid4().hex, "bootstrap", _now())
+        self._pending_events = []
+        await self.graph.ensure_schema()
+        if rebuild:
+            await self.graph.clear_all()
+            await self.state.reset()
+            self.folders, self._outside = {}, set()
+        token = await self._call(self.drive.get_start_page_token)  # BEFORE the crawl
+        root = await self._call(self.drive.get_file, self.root_id)
+        if root is None or not root.is_folder or root.trashed:
+            raise IndexerError(f"brain root {self.root_id} not found or not a folder")
+        self.folders = {self.root_id: FolderRow(self.root_id, root.name, None)}
+        await self.state.put_folder(self.folders[self.root_id])
+        await self.graph.upsert_folder(self.root_id, root.name, "", None)
+        seen: set[str] = set()
+        await self._crawl(self.root_id, seen)
+        for row in await self.state.all_files():  # known before, gone now (e.g. lost token)
+            if row.id not in seen:
+                await self._forget_file(row.id)
+        await self._finish(run)
+        await self.state.set("root_id", self.root_id)
+        await self.state.set("page_token", token)  # last: only after everything committed
+        return run
+
+    async def _finish(self, run: IndexerRun) -> None:
+        await self.graph.resolve_stubs()
+        run.finished_at = _now()
+        await self.graph.record_run(run)
+        self.health.notes = len(await self.state.all_files())
+        self.health.ok_now()
+        events, self._pending_events = self._pending_events, []
+        for kind, title, path, by in events:
+            await self.events.note_event(kind, title, path, by)
+
+    # ------------------------------------------------------------------------------------
+    # polling
+    # ------------------------------------------------------------------------------------
+    async def poll_once(self) -> IndexerRun | None:
+        token = await self.state.get("page_token")
+        if token is None:
+            return await self.bootstrap()
+        self._run = run = IndexerRun(uuid.uuid4().hex, "poll", _now())
+        self._pending_events = []
+        changes: list[Change] = []
+        cursor: str | None = token
+        new_token: str | None = None
+        try:
+            while cursor:
+                page = await self._call(self.drive.list_changes, cursor)
+                changes.extend(page.changes)
+                cursor = page.next_page_token
+                if not cursor:
+                    new_token = page.new_start_page_token
+        except InvalidPageToken:
+            log.warning("page token rejected: full rebuild")
+            return await self.bootstrap(rebuild=True)
+        if new_token is None:
+            raise IndexerError("changes.list returned no newStartPageToken")
+        await self._apply(changes)
+        await self._finish(run)
+        await self.state.set("page_token", new_token)  # only after the batch has committed
+        return run
+
+    async def _apply(self, changes: list[Change]) -> None:
+        """Folders first (moves can bring whole subtrees in or out), then files."""
+        folder_changes = [
+            c for c in changes if c.file_id in self.folders or (c.file and c.file.is_folder)
+        ]
+        file_changes = [c for c in changes if c not in folder_changes]
+        for c in folder_changes:
+            await self._on_folder(c)
+        for c in file_changes:
+            await self._on_file(c)
+
+    async def _on_folder(self, c: Change) -> None:
+        if c.file_id == self.root_id:
+            return
+        f = c.file
+        if c.removed or f is None or f.trashed:
+            if c.file_id in self.folders:
+                await self._remove_subtree(c.file_id)
+            return
+        parent = await self._inside_parent(f)
+        known = self.folders.get(f.drive_id)
+        if parent is None:
+            if known:
+                await self._remove_subtree(f.drive_id)  # moved out of the brain
+            else:
+                self._outside.add(f.drive_id)
+            return
+        if known and known.name == f.name and known.parent_id == parent:
+            return  # metadata-only change
+        # new, moved in, renamed, or moved within: paths (and so domains) of the subtree change
+        await self._add_folder(f, parent)
+        for sub in self._subtree(f.drive_id):
+            if sub != f.drive_id:
+                row = self.folders[sub]
+                await self.graph.upsert_folder(sub, row.name, self.folder_path(sub), row.parent_id)
+        await self._crawl(f.drive_id)  # re-indexes notes whose path changed, skips the rest
+
+    async def _on_file(self, c: Change) -> None:
+        f = c.file
+        if c.removed or f is None or f.trashed:
+            await self._forget_file(c.file_id)
+            return
+        folder = await self._inside_parent(f)
+        if folder is None or not (f.is_markdown or f.is_google_native):
+            await self._forget_file(f.drive_id)  # moved out, or no longer a note
+            return
+        await self._index_file(f, folder)
+
+    # ------------------------------------------------------------------------------------
+    # loop
+    # ------------------------------------------------------------------------------------
+    async def run_forever(self, stop: asyncio.Event | None = None) -> None:
+        await self.load()
+        failures = 0
+        while stop is None or not stop.is_set():
+            try:
+                await self.poll_once()
+                failures = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # never let one bad batch end the service
+                failures += 1
+                self.health.failed(f"{type(e).__name__}: {e}")
+                log.exception("poll failed (%d in a row)", failures)
+            delay = self.poll_interval_s * (2 ** min(failures, 4) if failures else 1)
+            await self.sleep(min(delay, 300.0))
