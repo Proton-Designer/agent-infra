@@ -29,6 +29,7 @@ from hub.delivery.reaper import run_forever as reaper_loop
 from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.delivery.wake import WakeDispatcher, WakePolicy
+from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.mcp import McpHub
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(tasks_router)
+    app.include_router(goals_router)
     app.include_router(stream_router)
     app.include_router(dashboard_router)
     app.mount(

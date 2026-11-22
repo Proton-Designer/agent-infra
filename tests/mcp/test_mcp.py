@@ -6,9 +6,12 @@ from tests.mcp.conftest import Env, open_env, parse, with_env
 ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",
     "leave", "send", "read_inbox", "wait_for_message", "get_history", "ack", "post_task",
-    "claim_task", "update_task", "spawn_child",
+    "claim_task", "update_task", "spawn_child", "list_goals", "get_goal", "link_task_to_goal",
 }  # fmt: skip
-REDUCED_OUT = {"create_room", "invite", "remove", "spawn_child", "post_task"}
+REDUCED_OUT = {
+    "create_room", "invite", "remove", "spawn_child", "post_task",
+    "list_goals", "get_goal", "link_task_to_goal",
+}  # fmt: skip
 
 
 @with_env

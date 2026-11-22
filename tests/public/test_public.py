@@ -103,7 +103,7 @@ def names(res):
 # ---------------------------------------------------------------- routes
 async def test_only_the_documented_paths_exist(rig):
     tok = await rig.agent("pub", "public")
-    for path in ["/", "/healthz", "/docs", "/openapi.json", "/dashboard", "/dashboard/static/x.css", "/v1/agents",
+    for path in ["/", "/healthz", "/docs", "/openapi.json", "/dashboard", "/dashboard/static/x.css", "/v1/agents", "/v1/goals", "/v1/goals/x",
                  "/v1/inbox", "/v1/auth/introspect", "/internal/cache/clear", "/admin", "/mcp/", "/mcp/x", "/brain",
                  "/brain/", "/brain/mcp/x", PRM_PATH + "/x", "/.well-known/oauth-authorization-server", "//mcp"]:  # fmt: skip
         for headers in ({}, rig.h(tok)):
