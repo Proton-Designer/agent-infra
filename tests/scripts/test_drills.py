@@ -339,3 +339,58 @@ def test_neo4j_a_wipe_that_does_not_empty_the_graph_is_a_failure(rig):
     noop = rig.wrapper("noopwipe", f'[ "$2" = wipe ] && exit 0\nexec "{rig.bin / "prod"}" "$@"\n')
     r = rig.run("drill-neo4j.sh", "--yes", PROD_SH=noop)
     assert r.returncode == 1 and "not empty" in r.stderr
+
+
+# ------------------------------------------------------------------ TASK-039c: S3 (private forwards), S4 (preflight)
+def checks_of(rig):
+    return [ln for ln in rig.log() if ln.startswith("tsx check")]
+
+
+def test_s3_the_drill_requires_the_private_forwards_that_were_up_before(rig):
+    (rig.d / "ports_out").write_text("neo4j=on ssh=on vnc=off")
+    r = rig.run("drill-restart.sh", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    cs = checks_of(rig)
+    assert cs and all(
+        "--require-neo4j" in c and "--require-ssh" in c and "--require-vnc" not in c for c in cs
+    )
+    assert len(cs) >= 2  # after Phase A and after Phase B
+    assert "private forwards before the drill: neo4j=on ssh=on vnc=off" in r.stdout
+
+
+def test_s3_a_forward_lost_in_the_restart_is_a_fail(rig):
+    (rig.d / "ports_out").write_text("neo4j=on ssh=on vnc=on")
+    (rig.d / "ports_now").write_text("neo4j=on ssh=off vnc=on")  # ssh did not come back
+    r = rig.run("drill-restart.sh", "--yes")
+    assert r.returncode == 1 and "OVERALL: FAIL" in r.stdout
+    assert "A:tailscale-expose check" in r.stdout and "--require-ssh" in r.stdout
+
+
+def test_s3_without_private_forwards_only_the_funnel_is_required(rig):
+    r = rig.run("drill-restart.sh", "--yes")
+    assert r.returncode == 0
+    assert all("--require-ssh" not in c and "--require-neo4j" not in c for c in checks_of(rig))
+
+
+def test_s4_bad_drive_credentials_stop_the_drill_before_anything_is_changed(rig):
+    (rig.d / "auth_rc").write_text("1")
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert (
+        r.returncode == 1
+        and "Drive credentials do not work" in r.stderr
+        and "Nothing was changed" in r.stderr
+    )
+    assert not any(
+        ln.startswith(("brew", "launchctl boot", "prod brain wipe", "prod brain rebuild"))
+        for ln in rig.log()
+    )
+    assert json.loads((rig.d / "counts.json").read_text()) == NOTES
+    (rig.d / "auth_rc").write_text(
+        "0"
+    )  # positive control: with working credentials the same drill passes
+    assert rig.run("drill-neo4j.sh", "--yes").returncode == 0
+
+
+def test_s4_the_plan_lists_the_preflight(rig):
+    r = rig.run("drill-neo4j.sh", "--dry-run")
+    assert "brain auth --check" in r.stdout and rig.log() == []

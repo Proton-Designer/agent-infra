@@ -51,6 +51,9 @@ Alternative: Tailscale SSH (`ts set --ssh`, open-source tailscaled only; needs a
 | 5900 | tcp -> 127.0.0.1:5900 | off, `--vnc` | `--require-vnc` (exit 5) |
 
 - `apply` is **declarative**: forwards you did not ask for are removed (so dropping a flag closes it). `off` removes everything and exits 1 if a forward is still there (it prints the tailscale error instead of "not present").
+- A bare `apply` (no `--ssh`/`--vnc`) would close those forwards, so it **refuses to do that from inside an ssh session that came in through the forward** (`SSH_CONNECTION` is loopback) unless you pass `--force`. `scripts/tailscale-expose.sh ports` prints what is published (`neo4j=on ssh=on vnc=off`).
+- `apply --ssh` prints a NOTE (reachable from every tailnet node: ACL it to the MacBook) and reads the effective sshd config with `sshd -G`: **it WARNS if password or keyboard-interactive login is on** (this Mini: `PasswordAuthentication yes` when I looked) and never edits sshd config; fixing it is Ayman's (NU-17).
+- If Neo4j is down when you apply, its ports are **skipped with a warning** (never published unverified) and the public endpoint is still applied; an earlier Neo4j publish is left alone.
 - `apply` **refuses to publish Neo4j** unless Neo4j rejects an unauthenticated request (an empty transaction POSTed to `127.0.0.1:7474` must get 401/403; if it answers or cannot be reached, nothing is changed). `check --require-neo4j` repeats the probe (a violation of the funnel rules still wins, exit 1).
 - Only 22, 5900, 7473 and 7687 (to 127.0.0.1) are "ours"; any other Serve forward or path is a `WARN`. Funnel stays 443 -> 127.0.0.1:8720 only; a funnelled 22/5900/7473/7687 is a violation.
 - The `serve status --json` shape of a TLS-terminated forward was assumed (`TCPForward: "127.0.0.1:7687"` + `TerminateTLS`); a `tcp://` prefix is accepted too. After the first live apply, paste `ts serve status --json` into the fake as the fixture (NU-1).

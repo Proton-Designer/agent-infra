@@ -4,6 +4,7 @@
     tailscale_expose_check.py check SERVE_STATUS.json STATUS.json [--require] [--require-neo4j] [--require-ssh] [--require-vnc]
     tailscale_expose_check.py dns STATUS.json
     tailscale_expose_check.py ports SERVE_STATUS.json      prints `neo4j=on|off ssh=on|off vnc=on|off`
+    tailscale_expose_check.py sshd-auth                    exit 0 only if sshd is key-only (reads `sshd -G`)
     tailscale_expose_check.py neo4j-auth                   exit 0 only if Neo4j REFUSES an unauthenticated request
 
 `SERVE_STATUS.json` is `tailscale serve status --json` (the ipn.ServeConfig: TCP, Web, AllowFunnel,
@@ -50,9 +51,16 @@ NEO4J_PORTS = (NEO4J_WEB_PORT, NEO4J_BOLT_PORT)
 SHELL_PORTS = (SSH_PORT, VNC_PORT)
 
 
+def norm_tcp(fwd: str) -> str:
+    """A TCPForward target: `127.0.0.1:7687` (a `tcp://` prefix is tolerated: the live shape is not verified yet).
+    Only for TCPForward values: the web-handler rule (norm_target) stays strict about its own spellings."""
+    f = fwd.strip()
+    return f.removeprefix("tcp://").rstrip("/")
+
+
 def norm_target(proxy: str) -> str:
     p = proxy.strip()
-    for scheme in ("http://", "https://", "https+insecure://", "tcp://"):
+    for scheme in ("http://", "https://", "https+insecure://"):
         if p.startswith(scheme):
             p = p[len(scheme) :]
     return p.rstrip("/")
@@ -123,7 +131,7 @@ def evaluate(cfg: dict[str, Any], status: dict[str, Any]) -> tuple[list[str], li
                     f"private serve {hp}{path} -> {got or h}: not one of ours (tailnet only)"
                 )
     for port, t in (cfg.get("TCP") or {}).items():
-        fwd = norm_target(str((t or {}).get("TCPForward") or ""))
+        fwd = norm_tcp(str((t or {}).get("TCPForward") or ""))
         if fwd and PRIVATE_TCP.get(port) != fwd and port != FUNNEL_PORT:
             warnings.append(f"private tcp forward :{port} -> {fwd}: not one of ours (tailnet only)")
     return violations, warnings, funnel_ok
@@ -141,13 +149,13 @@ def neo4j_published(cfg: dict[str, Any]) -> bool:
         and norm_target(str((handlers["/"] or {}).get("Proxy") or "")) == NEO4J_WEB_TARGET
     )
     tcp = (cfg.get("TCP") or {}).get(NEO4J_BOLT_PORT) or {}
-    bolt_ok = norm_target(str(tcp.get("TCPForward") or "")) == NEO4J_BOLT_TARGET
+    bolt_ok = norm_tcp(str(tcp.get("TCPForward") or "")) == NEO4J_BOLT_TARGET
     return web_ok and bolt_ok
 
 
 def tcp_forward_ok(cfg: dict[str, Any], port: str, target: str) -> bool:
     t = (cfg.get("TCP") or {}).get(port) or {}
-    return norm_target(str(t.get("TCPForward") or "")) == target
+    return norm_tcp(str(t.get("TCPForward") or "")) == target
 
 
 def published(cfg: dict[str, Any]) -> dict[str, bool]:
@@ -186,6 +194,42 @@ def neo4j_auth_probe() -> tuple[int, str]:
         return 2, f"cannot reach Neo4j to check its authentication ({type(e).__name__})"
 
 
+def sshd_password_auth() -> tuple[int, str]:
+    """(0, ..) key-only; (1, ..) password/keyboard-interactive login is ON; (2, ..) cannot tell. Reads the effective
+    config with `sshd -G` (no root needed); nothing is changed. SSHD_BIN overrides the binary (tests)."""
+    import os
+    import subprocess
+
+    exe = os.environ.get("SSHD_BIN") or "sshd"
+    try:
+        p = subprocess.run(
+            [exe, "-G"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 2, "cannot run `sshd -G` to read the effective sshd config"
+    conf = {}
+    for line in p.stdout.splitlines():
+        k, _, v = line.partition(" ")
+        conf[k.lower()] = v.strip().lower()
+    if p.returncode != 0 or "passwordauthentication" not in conf:
+        return 2, "cannot read the effective sshd config (`sshd -G` failed)"
+    on = [
+        k
+        for k in ("passwordauthentication", "kbdinteractiveauthentication")
+        if conf.get(k) == "yes"
+    ]
+    if on:
+        return 1, "sshd allows password login (" + ", ".join(
+            on
+        ) + "): any tailnet node that can reach :22 may guess it"
+    return 0, "sshd is key-only"
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "dns":
         dns = node_dns(json.load(open(argv[2])))
@@ -204,6 +248,10 @@ def main(argv: list[str]) -> int:
             return 1
         print(" ".join(f"{k}={'on' if v else 'off'}" for k, v in published(cfg).items()))
         return 0
+    if len(argv) >= 2 and argv[1] == "sshd-auth":
+        rc, msg = sshd_password_auth()
+        print(msg, file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
     if len(argv) >= 2 and argv[1] == "neo4j-auth":
         rc, msg = neo4j_auth_probe()
         print(msg, file=sys.stdout if rc == 0 else sys.stderr)

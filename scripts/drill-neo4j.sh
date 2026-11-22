@@ -5,7 +5,8 @@
 #   scripts/drill-neo4j.sh --yes [options]    run it (the brain is read-degraded for the length of a rebuild)
 # Options: --tolerance-pct P  allowed shrink of notes/links/embedded (default 0 = exact; use ~2 if Drive is being edited)
 #          --skip-neo4j-restart  do not restart Neo4j first   --embed-wait-s N  how long to wait for re-embedding (default 900)
-# Steps: 1 record counts · 2 restart Neo4j (the store survives a restart) · 3 stop the indexer (prod.sh requires it)
+# Steps: 1 record counts, 1b Drive credentials preflight (`brain auth --check`: loads the key / refreshes the token; it does
+#        NOT read the folder) · 2 restart Neo4j (the store survives a restart) · 3 stop the indexer (prod.sh requires it)
 #        · 4 `brain wipe --yes` (brain's own clear_all: only brain-owned labels, NEVER files) · 5 `brain rebuild`
 #        · 6 start the indexer · 7 wait for embeddings · 8 compare. The indexer is ALWAYS started again on exit.
 # Env overrides (tests): PROD_SH, LAUNCHCTL, BREW, AGENTS_DIR, POLL_S, NEO4J_WAIT_S.
@@ -35,6 +36,7 @@ if [ "$dry" = 1 ]; then
   cat <<PLAN
 drill-neo4j PLAN (nothing is changed by --dry-run):
   1. $PROD_SH brain counts                       -> BEFORE {notes, links, embedded, suggested}
+  1b. $PROD_SH brain auth --check                -> the Drive credentials must work BEFORE anything is wiped (nothing changed if not)
   2. $BREW services restart neo4j                -> wait up to ${NEO4J_WAIT_S}s for bolt; counts must still equal BEFORE$( [ "$skip_restart" = 1 ] && echo " (SKIPPED by --skip-neo4j-restart)")
   3. $LAUNCHCTL bootout gui/$UID_/$INDEXER       -> prod.sh refuses a rebuild while the indexer runs
   4. $PROD_SH brain wipe --yes                   -> brain's clear_all (brain-owned labels only; no files are deleted); counts must be 0
@@ -66,6 +68,12 @@ python3 - "$TMP/before.json" <<'PY' || fail "cannot read the graph counts (is Ne
 import json, sys
 c = json.load(open(sys.argv[1])); assert c["notes"] > 0, "the graph is empty: nothing to restore from"; print(c)
 PY
+
+# Preflight (eng2 S4): the wipe is only safe if the rebuild can work. `brain auth --check` loads the Drive credentials
+# (service account key or refreshed OAuth token); if they are missing/expired the graph could not be refilled
+# unattended (`brain auth` is a human step). Nothing has been changed yet.
+echo ">> 1b. preflight: Drive credentials"
+"$PROD_SH" brain auth --check >"$TMP/auth.out" 2>&1 || fail "the Drive credentials do not work (brain auth --check: $(tail -n 1 "$TMP/auth.out" | cut -c1-160)). Nothing was changed: fix them first (NU), a wipe could not be rebuilt."
 
 if [ "$skip_restart" = 0 ]; then
   echo ">> 2. restart Neo4j"

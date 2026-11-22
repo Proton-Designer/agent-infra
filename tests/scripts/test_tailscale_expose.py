@@ -419,9 +419,22 @@ def test_apply_refuses_to_publish_neo4j_when_it_accepts_unauthenticated_requests
     )  # the escape hatch skips Neo4j (and the probe)
 
 
-def test_apply_refuses_when_neo4j_cannot_be_reached_to_check_its_auth(rig, monkeypatch):
-    r = rig.run("apply", NEO4J_HTTP_URL="http://127.0.0.1:1")
-    assert r.returncode != 0 and "cannot reach Neo4j" in r.stderr and rig.config() == {}
+def test_neo4j_down_skips_publishing_it_with_a_warning_but_does_not_block_the_public_endpoint(rig):
+    r = rig.run(
+        "apply", NEO4J_HTTP_URL="http://127.0.0.1:1"
+    )  # Neo4j unreachable: auth cannot be verified
+    assert r.returncode == 0, r.stderr
+    assert "could not be checked" in r.stderr
+    cfg = rig.config()
+    assert cfg["AllowFunnel"] == {f"{DNS}:443": True}  # the public app is up
+    assert (
+        f"{DNS}:7473" not in cfg["Web"] and "7687" not in cfg["TCP"]
+    )  # Neo4j is NOT published unverified
+    assert rig.run("check", "--require-neo4j").returncode == 4
+    # and an earlier Neo4j publish is left alone (a Neo4j outage must not silently close it)
+    assert rig.run("apply").returncode == 0
+    assert rig.run("apply", NEO4J_HTTP_URL="http://127.0.0.1:1").returncode == 0
+    assert "7687" in rig.config()["TCP"]
 
 
 def test_check_require_neo4j_also_confirms_auth_but_a_violation_still_wins(rig, neo4j_http):
@@ -516,3 +529,90 @@ def test_off_removes_ssh_and_vnc_and_reports_a_forward_that_would_not_go(rig):
     stuck.chmod(0o755)
     r = rig.run("off", TAILSCALE_BIN=str(stuck))
     assert r.returncode == 1 and "STILL published" in r.stderr and "refused" in r.stderr
+
+
+# ------------------------------------------------------------------ TASK-039c (eng2 S1-S4)
+def test_f1_tcp_scheme_is_only_tolerated_for_tcp_forwards_not_for_the_public_handler(rig):
+    cfg = json.loads(json.dumps(GOOD))
+    cfg["Web"][f"{DNS}:443"]["Handlers"]["/"]["Proxy"] = (
+        "tcp://127.0.0.1:8720"  # a spelling the rule does not know
+    )
+    rig.put(cfg)
+    c = rig.run("check")
+    assert c.returncode == 1 and "only a proxy to http://127.0.0.1:8720" in c.stderr
+
+
+SSH_VIA_FORWARD = {"SSH_CONNECTION": "127.0.0.1 51234 127.0.0.1 22"}
+
+
+def test_s2_a_bare_apply_does_not_cut_the_ssh_session_it_runs_in(rig):
+    assert rig.run("apply", "--ssh").returncode == 0
+    before = rig.config()
+    n = len(rig.calls())
+    r = rig.run("apply", **SSH_VIA_FORWARD)
+    assert r.returncode != 0 and "came IN through it" in r.stderr and rig.config() == before
+    assert (
+        len(rig.calls()) == n + 2
+    )  # only the two read-only snapshots (status, serve status): nothing changed
+    assert (
+        rig.run("apply", "--ssh", **SSH_VIA_FORWARD).returncode == 0
+    )  # the production form is fine
+    r = rig.run("apply", "--force", **SSH_VIA_FORWARD)
+    assert r.returncode == 0 and "22" not in rig.config()["TCP"]  # --force overrides
+    assert rig.run("apply", "--ssh").returncode == 0
+    r = rig.run(
+        "apply", SSH_CONNECTION="100.64.0.7 51234 100.64.0.1 22"
+    )  # a real tailnet peer: it is not via loopback
+    assert r.returncode == 0 and "22" not in rig.config()["TCP"]
+
+
+def test_n2_unreadable_serve_status_never_removes_private_forwards_blindly(rig):
+    assert rig.run("apply", "--ssh", "--vnc").returncode == 0
+    junk = rig.state.parent / "junk-ts"
+    junk.write_text(
+        f'#!/bin/sh\ncase "$*" in *"serve status"*) echo "not json";; *) exec "{rig.bin}" "$@";; esac\n'
+    )
+    junk.chmod(0o755)
+    n = len(rig.calls())
+    for cmd in ("apply", "off"):
+        r = rig.run(cmd, TAILSCALE_BIN=str(junk))
+        assert r.returncode != 0, cmd
+    private = ("--tcp=", "--tls-terminated-tcp", "--https=7473")
+    assert not any(
+        " off" in c and any(x in c for x in private) for c in rig.calls()[n:]
+    )  # no blind removal
+    assert {"22", "5900"} <= set(rig.config()["TCP"])
+
+
+def test_n3_ssh_warns_loudly_about_acls_and_password_login(rig):
+    pw = rig.state.parent / "sshd-pw"
+    pw.write_text(
+        "#!/bin/sh\necho 'passwordauthentication yes'\necho 'kbdinteractiveauthentication yes'\necho 'pubkeyauthentication yes'\n"
+    )
+    pw.chmod(0o755)
+    r = rig.run("apply", "--ssh", "--vnc", SSHD_BIN=str(pw))
+    assert r.returncode == 0  # the script never edits sshd config and does not block on it
+    assert (
+        "EVERY tailnet node" in r.stderr
+        and "ssh :22" in r.stderr
+        and "screen sharing :5900" in r.stderr
+    )
+    assert "sshd is not key-only" in r.stderr and "password login" in r.stderr
+    key = rig.state.parent / "sshd-key"
+    key.write_text(
+        "#!/bin/sh\necho 'passwordauthentication no'\necho 'kbdinteractiveauthentication no'\n"
+    )
+    key.chmod(0o755)
+    r = rig.run("apply", "--ssh", SSHD_BIN=str(key))
+    assert "sshd is not key-only" not in r.stderr and "sshd is key-only" in r.stdout + r.stderr
+    gone = rig.run("apply", "--ssh", SSHD_BIN=str(rig.state.parent / "no-such-sshd"))
+    assert (
+        gone.returncode == 0 and "could not be read" in gone.stderr + gone.stdout
+    )  # unknown is warned, not assumed safe
+    assert "EVERY tailnet node" not in rig.run("apply").stderr  # no ssh/vnc, no warning
+
+
+def test_ports_subcommand_reports_what_is_published(rig):
+    assert rig.run("ports").stdout.strip() == "neo4j=off ssh=off vnc=off"
+    assert rig.run("apply", "--ssh").returncode == 0
+    assert rig.run("ports").stdout.strip() == "neo4j=on ssh=on vnc=off"

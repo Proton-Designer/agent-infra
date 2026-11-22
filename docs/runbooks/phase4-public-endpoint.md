@@ -93,7 +93,7 @@ Prerequisites (Ayman, NU-1): Tailscale installed and logged in on the Mini, Magi
 node in the tailnet policy (`nodeAttrs` with `funnel`; the CLI prints the admin link if it is not).
 
 0. On the Mini tailscaled runs in USERSPACE mode as a LaunchAgent (`integrations/launchd/install-tailscaled.sh`, custom socket, no TUN interface, no sudo); its CLI is `~/.local/bin/ts`. `scripts/tailscale-expose.sh` (and `prod.sh status`, and the hub's periodic check) use `$TAILSCALE_BIN`, else `~/.local/bin/ts`, else `tailscale` on PATH. The script only needs `status --json`, `serve status --json` and funnel/serve to `http://127.0.0.1:<port>`, which userspace tailscaled serves itself.
-1. `scripts/tailscale-expose.sh apply` installs exactly: `tailscale funnel --bg --https=443 http://127.0.0.1:8720` and
+1. `scripts/tailscale-expose.sh apply --ssh --vnc` (the production flags: a bare `apply` closes the ssh/screen-sharing forwards) installs exactly: `tailscale funnel --bg --https=443 http://127.0.0.1:8720` and
    `tailscale serve --bg --https=8443 http://127.0.0.1:8700` (root) and `... --set-path=/brain http://127.0.0.1:8710` (it also removes an old `/hub` mount), then runs `check`, and prints the public base URL.
    It is idempotent and CHECKS FIRST: if the current exposure already violates the rules (a foreign funnel, an extra path, a wrong target) it refuses and changes nothing, telling you to run `off` / remove it. `scripts/tailscale-expose.sh off` removes what it installed, which includes EVERY serve handler on 8443 (`tailscale serve --https=8443 off`), foreign tailnet-only ones too.
 2. `scripts/tailscale-expose.sh check` (also run by `scripts/prod.sh status`) exits 1 with `FAIL ...` if anything other than

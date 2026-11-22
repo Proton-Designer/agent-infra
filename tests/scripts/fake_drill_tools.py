@@ -81,6 +81,11 @@ def prod(a: list[str]) -> int:
         first = int((D / "prod_fail_first").read_text()) if (D / "prod_fail_first").exists() else 0
         rc = int((D / "prod_rc").read_text()) if (D / "prod_rc").exists() else 0
         return rc if calls > first else 1
+    if a[:2] == ["brain", "auth"]:
+        rc = int((D / "auth_rc").read_text()) if (D / "auth_rc").exists() else 0
+        if rc:
+            print("error: credentials expired", file=sys.stderr)
+        return rc
     if a[:2] == ["brain", "counts"]:
         print(counts_file().read_text().strip())
         return 0
@@ -107,6 +112,30 @@ def brew(a: list[str]) -> int:
 
 def tsx(a: list[str]) -> int:
     log("tsx " + " ".join(a))
+    if a[:1] == ["ports"]:
+        print(
+            (D / "ports_out").read_text().strip()
+            if (D / "ports_out").exists()
+            else "neo4j=off ssh=off vnc=off"
+        )
+        return 0
+    if (
+        a[:1] == ["check"]
+    ):  # every REQUIRED private forward must be present in ports_now (default: whatever ports_out says)
+        now = (
+            (D / "ports_now").read_text()
+            if (D / "ports_now").exists()
+            else (D / "ports_out").read_text()
+            if (D / "ports_out").exists()
+            else ""
+        )
+        for flag, key in (
+            ("--require-neo4j", "neo4j"),
+            ("--require-ssh", "ssh"),
+            ("--require-vnc", "vnc"),
+        ):
+            if flag in a and f"{key}=on" not in now:
+                return 4
     return int((D / "ts_rc").read_text()) if (D / "ts_rc").exists() else 0
 
 

@@ -7,7 +7,8 @@
 #                                         or a session that can survive that (not from an agent riding the hub).
 # Phase A  bootout every loaded service (reverse install order), then bootstrap in install order
 #          (tailscaled, neo4j, ollama, hub, brain-mcp, brain-indexer, hub-node, mini-worker, others, backup),
-#          then wait for `prod.sh status` = ok and `tailscale-expose.sh check --require` = ok.
+#          then wait for `prod.sh status` = ok and `tailscale-expose.sh check --require` (+ --require-neo4j/-ssh/-vnc for the
+#          private forwards that were up BEFORE the drill) = ok.
 # Phase B  kill -9 each KeepAlive service once and confirm launchd brings it back with a new pid.
 # Output   a PASS/FAIL/SKIP table; exit 0 only if nothing FAILed. Anything booted out is ALWAYS bootstrapped again on exit.
 # Env overrides (tests): LAUNCHCTL, KILL_BIN, PROD_SH, TS_EXPOSE, AGENTS_DIR, POLL_S, STATUS_WAIT_S, KILL_WAIT_S.
@@ -93,6 +94,15 @@ for l in "${LABELS[@]}"; do
 done
 [ "${#ACTIVE[@]}" -gt 0 ] || { row "A:services" FAIL "nothing is loaded: nothing to drill"; python3 "$LIB" table <"$ROWS"; exit 1; }
 
+# The PRIVATE forwards (Neo4j 7473/7687, ssh 22, vnc 5900) live in tailscaled's serve config: record which ones are up
+# now, and require exactly those again after the restart (eng2 S3), not only the funnel.
+TS_CHECK=("$TS_EXPOSE" check --require)
+PORTS_BEFORE="$("$TS_EXPOSE" ports 2>/dev/null)" || PORTS_BEFORE=""
+for kv in neo4j:--require-neo4j ssh:--require-ssh vnc:--require-vnc; do
+  [[ "$PORTS_BEFORE" == *"${kv%%:*}=on"* ]] && TS_CHECK+=("${kv#*:}")
+done
+echo ">> private forwards before the drill: ${PORTS_BEFORE:-unknown (tailscale-expose.sh ports failed: only the funnel is required)}"
+
 echo ">> A. bootout (reverse order)"
 for ((i=${#ACTIVE[@]}-1; i>=0; i--)); do
   l="${ACTIVE[$i]}"
@@ -128,7 +138,7 @@ wait_ok() {  # wait_ok NAME CMD...: poll CMD until it succeeds or STATUS_WAIT_S 
 }
 echo ">> A. waiting for prod.sh status and the exposure check"
 wait_ok "A:prod.sh status" "$PROD_SH" status
-wait_ok "A:tailscale-expose check" "$TS_EXPOSE" check --require
+wait_ok "A:tailscale-expose check (${TS_CHECK[*]:2})" "${TS_CHECK[@]}"
 
 # ---- Phase B: kill -9 each KeepAlive service once
 echo ">> B. kill -9 every KeepAlive service once"
@@ -150,7 +160,7 @@ for l in "${ACTIVE[@]}"; do
 done
 echo ">> B. final status"
 wait_ok "B:prod.sh status" "$PROD_SH" status
-wait_ok "B:tailscale-expose check" "$TS_EXPOSE" check --require
+wait_ok "B:tailscale-expose check (${TS_CHECK[*]:2})" "${TS_CHECK[@]}"
 
 restore_all
 python3 "$LIB" table <"$ROWS"
