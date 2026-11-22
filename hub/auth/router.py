@@ -19,6 +19,10 @@ router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 class Introspect(BaseModel):
     token: str
+    # The resource the caller is serving (RFC 8707). None = a private listener: only audience-less
+    # tokens are active. A token bound to an audience is active only for that very resource;
+    # audience-less (static) tokens are active everywhere their tier allows.
+    resource: str | None = None
 
 
 @router.post("/introspect")
@@ -28,7 +32,7 @@ async def introspect(
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     row = await db.fetchone(
-        "SELECT a.id, a.trust_tier, a.scopes, a.kind, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
+        "SELECT a.id, a.trust_tier, a.scopes, a.kind, t.audience, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
         " a.expires_at AS a_exp, a.revoked_at AS a_rev FROM tokens t"
         " JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
         (hash_token(body.token),),
@@ -40,6 +44,7 @@ async def introspect(
         and not row["a_rev"]
         and not (row["t_exp"] and row["t_exp"] <= ts)
         and not (row["a_exp"] and row["a_exp"] <= ts)
+        and (row["audience"] is None or row["audience"] == body.resource)
     )
     async with db.write() as c:
         await audit(
@@ -57,4 +62,5 @@ async def introspect(
         "kind": row["kind"],
         "tier": row["trust_tier"],
         "scopes": json.loads(row["scopes"]),
+        "audience": row["audience"],
     }

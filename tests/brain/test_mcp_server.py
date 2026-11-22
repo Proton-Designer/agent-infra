@@ -506,3 +506,29 @@ async def test_logs_carry_drive_ids_never_titles_or_note_text(st: Stack):
     blob = " ".join(f"{r.getMessage()} {r.__dict__}" for r in records)
     assert "Secret Plan" not in blob and "Acme body" not in blob
     assert any(getattr(r, "target", None) == "b1" for r in records)
+
+
+@stacked()
+async def test_audience_bound_tokens_work_only_through_the_hubs_public_proxy(st: Stack):
+    tok = await st.agent(
+        "conn", "public", ["hub:read", "brain:read"], extra=["brain:read:projects"]
+    )
+    res = "https://hub.example.com/brain/mcp"
+    async with st.hub.state.db.write() as c:
+        await c.execute("UPDATE tokens SET audience=? WHERE agent_id='conn'", (res,))
+    bearer = {"authorization": f"Bearer {tok}"}
+    key = {"x-hub-resource": res, "x-hub-proxy-key": st.service_token}
+    async with raw(st) as http:
+        # the private listener (no vouching headers): an audience-bound token is not valid here
+        assert (await http.post("/mcp", json={}, headers=bearer)).status_code == 401
+        # a client cannot vouch for itself: the resource header without the service key is ignored
+        forged = {"x-hub-resource": res, "x-hub-proxy-key": "ahk_guess"}
+        assert (await http.post("/mcp", json={}, headers={**bearer, **forged})).status_code == 401
+        assert (
+            await http.post("/mcp", json={}, headers={**bearer, "x-hub-resource": res})
+        ).status_code == 401
+        # the proxy (service key) names the public brain resource the token was issued for
+        assert (await http.post("/mcp", json={}, headers={**bearer, **key})).status_code != 401
+        # ...but a token for another resource stays refused even through the proxy
+        other = {**key, "x-hub-resource": "https://hub.example.com/mcp"}
+        assert (await http.post("/mcp", json={}, headers={**bearer, **other})).status_code == 401

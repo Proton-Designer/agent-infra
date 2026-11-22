@@ -100,7 +100,7 @@ class BrainMcp:
                 )(scope, receive, send)
                 return
         try:
-            access = await self.state.auth.verify(token)
+            access = await self.state.auth.verify(token, self._resource(scope))
         except AuthUnavailable:
             await self._deny(scope, receive, send, 503, "authentication service unavailable")
             return
@@ -112,6 +112,16 @@ class BrainMcp:
         scope["brain_access"] = access
         scope["brain_state"] = self.state
         await self._apps[(access.has_content, access.admin)](scope, receive, send)
+
+    def _resource(self, scope: Any) -> str | None:
+        """The public resource the hub's proxy says it is serving, trusted ONLY when the request
+        also carries the brain service token (tailscaled and cloudflared both connect from loopback,
+        so the peer address proves nothing). Anything else is a private-listener request: None."""
+        h = Request(scope).headers
+        resource, key = h.get("x-hub-resource"), h.get("x-hub-proxy-key", "")
+        if resource and self.state.auth.is_service_token(key.strip()):
+            return resource
+        return None
 
     @staticmethod
     async def _deny(scope: Any, receive: Any, send: Any, status: int, msg: str) -> None:

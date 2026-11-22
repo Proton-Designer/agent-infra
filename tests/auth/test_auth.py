@@ -246,6 +246,7 @@ async def test_introspect(hub):
         "kind": "sdk_worker",
         "tier": "local",
         "scopes": ["hub:read"],
+        "audience": None,
     }
     r = await hub.client.post(
         "/v1/auth/introspect", headers=hub.h(hub.admin), json={"token": "ahk_unknown"}
@@ -645,3 +646,29 @@ async def test_audience_bound_tokens_are_refused_on_the_private_endpoints(hub):
             "UPDATE tokens SET audience='https://hub-public.example.com/mcp' WHERE agent_id='worker'"
         )
     assert (await hub.client.get("/v1/agents", headers=hub.h(tok))).status_code == 401
+
+
+async def test_introspection_applies_the_audience_binding(hub):
+    svc = await hub.make("brain-svc", scopes=["auth:introspect", "hub:read"])
+    tok = await hub.make("conn", tier="public", scopes=["hub:read", "brain:read"])
+    mcp_aud, brain_aud = "https://h.example.com/mcp", "https://h.example.com/brain/mcp"
+
+    async def ask(token, resource=None):
+        body = {"token": token, **({"resource": resource} if resource else {})}
+        r = await hub.client.post("/v1/auth/introspect", headers=hub.h(svc), json=body)
+        return r.json()
+
+    # a static token (no audience): active for the private listener and for any resource
+    assert (await ask(tok))["active"] and (await ask(tok, brain_aud))["active"]
+    assert (await ask(tok))["audience"] is None
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tokens SET audience=? WHERE agent_id='conn'", (mcp_aud,))
+    assert (await ask(tok))[
+        "active"
+    ] is False  # private listener: audience-bound tokens are refused
+    assert (await ask(tok, brain_aud))["active"] is False  # another resource
+    got = await ask(tok, mcp_aud)
+    assert got["active"] and got["audience"] == mcp_aud
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tokens SET audience=? WHERE agent_id='conn'", (brain_aud,))
+    assert (await ask(tok, mcp_aud))["active"] is False and (await ask(tok, brain_aud))["active"]

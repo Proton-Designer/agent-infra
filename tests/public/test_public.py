@@ -123,7 +123,7 @@ async def test_the_private_app_never_serves_the_public_host_paths_it_does_not_ha
 # ---------------------------------------------------------------- protected resource metadata (RFC 9728)
 async def test_protected_resource_metadata_documents(rig):
     for path, resource in (
-        (PRM_PATH, RESOURCE),
+        (PRM_PATH, ORIGIN),  # RFC 9728: the bare document describes the origin itself
         (PRM_PATH + "/mcp", RESOURCE),
         (PRM_PATH + "/brain/mcp", BRAIN),
     ):
@@ -132,7 +132,7 @@ async def test_protected_resource_metadata_documents(rig):
         doc = r.json()
         assert doc == {
             "resource": resource,
-            "authorization_servers": [ORIGIN],
+            "authorization_servers": [],  # no authorization server until TASK-023 is switched on
             "scopes_supported": SCOPES_SUPPORTED,
             "bearer_methods_supported": ["header"],
             "resource_name": "Agent Hub (public)",
@@ -140,6 +140,18 @@ async def test_protected_resource_metadata_documents(rig):
         assert (await rig.client.head(path)).status_code == 200
         assert (await rig.client.post(path)).status_code == 405
     assert "brain:read_content" not in SCOPES_SUPPORTED and "admin" not in SCOPES_SUPPORTED
+
+
+async def test_the_hubs_own_authorization_server_is_advertised_only_when_enabled(tmp_path):
+    settings = Settings(db_path=str(tmp_path / "a.db"), reaper_interval_s=0, public_enabled=True,
+                        public_base_url=ORIGIN, public_oauth_enabled=True)  # fmt: skip
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        public = create_public_app(app, settings, app.state.public_mcp)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=public), base_url=ORIGIN
+        ) as c:
+            assert (await c.get(PRM_PATH + "/mcp")).json()["authorization_servers"] == [ORIGIN]
 
 
 async def test_authorization_servers_come_from_settings(tmp_path):
@@ -294,12 +306,36 @@ async def test_oversized_bodies_are_refused(rig):
     assert r.status_code == 413
 
 
-async def test_only_the_public_host_and_loopback_are_served(rig):
+async def test_the_public_host_is_required_for_tunnel_traffic_loopback_names_only_for_local_peers(
+    rig,
+):
     tok = await rig.agent("pub", "public")
     for path in ("/mcp", "/brain/mcp", PRM_PATH):
         r = await rig.client.get(path, headers={**rig.h(tok), "Host": "evil.example.com"})
         assert r.status_code == 404, path
-    assert (await rig.client.get(PRM_PATH, headers={"Host": "127.0.0.1:8720"})).status_code == 200
+    # a local peer (tests, tailnet) may use a loopback name...
+    for host in ("127.0.0.1:8720", "localhost:8720", "[::1]:8720"):
+        assert (await rig.client.get(PRM_PATH, headers={"Host": host})).status_code == 200, host
+    # ...but not when the request came through the tunnel (forwarded headers present)
+    for hdr in ({"X-Forwarded-For": "203.0.113.9"}, {"CF-Connecting-IP": "203.0.113.9"}):
+        r = await rig.client.get(PRM_PATH, headers={"Host": "127.0.0.1:8720", **hdr})
+        assert r.status_code == 404, hdr
+        r = await rig.client.get(PRM_PATH, headers={"Host": "hub-public.example.com", **hdr})
+        assert r.status_code == 200  # the public host is always fine
+    # and not from a non-loopback peer
+    remote = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rig.app, client=("198.51.100.7", 1234)),
+        base_url="http://127.0.0.1:8720",
+    )
+    async with remote:
+        assert (await remote.get(PRM_PATH)).status_code == 404
+
+
+async def test_each_resource_challenges_with_its_own_scope(rig):
+    r = await rig.client.post("/mcp", json={})
+    assert 'scope="hub:read"' in r.headers["www-authenticate"]
+    r = await rig.client.post("/brain/mcp", json={})
+    assert 'scope="brain:read"' in r.headers["www-authenticate"]
 
 
 # ---------------------------------------------------------------- brain proxy
@@ -315,6 +351,8 @@ async def test_brain_proxy_forwards_validated_requests_only_and_filters_headers(
     assert str(up.url) == "http://127.0.0.1:8710/mcp" and json.loads(up.content) == body
     assert up.headers["authorization"] == f"Bearer {tok}"
     assert "x-evil" not in up.headers and "cookie" not in up.headers
+    # client-supplied resource assertions never pass; with no service token configured the hub adds none
+    assert "x-hub-resource" not in up.headers and "x-hub-proxy-key" not in up.headers
     assert (await rig.client.get("/brain/mcp", headers=rig.h(tok))).status_code == 405
     assert (await rig.client.delete("/brain/mcp", headers=rig.h(tok))).status_code == 405
     rig.state["status"] = 401
@@ -375,10 +413,27 @@ async def test_the_hub_starts_the_public_app_on_its_own_loopback_port(tmp_path):
                     import asyncio
 
                     await asyncio.sleep(0.1)
-            assert r.status_code == 200 and r.json()["resource"] == RESOURCE
+            assert r.status_code == 200 and r.json()["resource"] == ORIGIN  # bare = the origin
             assert (await c.get("/v1/agents")).status_code == 404
             assert (await c.get("/dashboard")).status_code == 404
             assert (await c.post("/mcp", json={})).status_code == 401
     async with httpx.AsyncClient() as c2:  # stopped with the hub
         with pytest.raises(httpx.ConnectError):
             await c2.get(f"http://127.0.0.1:{port}{PRM_PATH}")
+
+
+async def test_the_proxy_vouches_for_the_public_brain_resource_with_the_service_key(rig, tmp_path):
+    key = tmp_path / "svc.token"
+    key.write_text("ahk_servicetokenvalue")
+    key.chmod(0o600)
+    gate = rig.app.state.public_gate
+    gate.s = gate.s.model_copy(update={"brain_service_token_file": str(key)})
+    tok = await rig.agent("pub", "public")
+    await rig.client.post("/brain/mcp", json={}, headers=rig.h(tok, **{"X-Hub-Resource": "forged"}))
+    up = rig.brain_calls[-1]
+    assert up.headers["x-hub-resource"] == BRAIN  # overwritten, not the client's value
+    assert up.headers["x-hub-proxy-key"] == "ahk_servicetokenvalue"
+    key.chmod(0o644)  # a loose key file is not used
+    gate._brain_key = None
+    await rig.client.post("/brain/mcp", json={}, headers=rig.h(tok))
+    assert "x-hub-proxy-key" not in rig.brain_calls[-1].headers

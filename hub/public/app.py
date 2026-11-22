@@ -22,7 +22,9 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import stat
 from collections.abc import MutableMapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -71,6 +73,7 @@ class PublicGate:
         self.host = urlsplit(self.origin).netloc.lower()
         self.hosts = {self.host, self.host.split(":")[0]}
         self.limiter = RateLimiter(settings.public_rate_per_min, 60.0)
+        self._brain_key: str | None = None
 
     # ---- helpers ---------------------------------------------------------------------------
     def resource(self, path: str) -> str:
@@ -80,17 +83,28 @@ class PublicGate:
         return f"{self.origin}{PRM_PATH}{path}"
 
     def challenge(self, path: str, error: str | None = None) -> str:
-        parts = [
-            f'resource_metadata="{self.metadata_url(path)}"',
-            f'scope="{" ".join(SCOPES_SUPPORTED[:1])}"',
-        ]
+        scope = "brain:read" if path == "/brain/mcp" else "hub:read"  # least privilege per resource
+        parts = [f'resource_metadata="{self.metadata_url(path)}"', f'scope="{scope}"']
         if error:
             parts.insert(0, f'error="{error}"')
         return "Bearer " + ", ".join(parts)
 
     def host_ok(self, scope: MutableMapping[str, Any]) -> bool:
-        raw = dict(scope.get("headers") or []).get(b"host", b"").decode("latin-1").lower()
-        return raw in self.hosts or raw.split(":")[0] in ("127.0.0.1", "localhost", "[::1]")
+        """The public host always; loopback host names only for a loopback peer that is NOT behind
+        the tunnel (no X-Forwarded-For / CF-Connecting-IP): local tests and the tailnet. Traffic
+        that came through cloudflared must carry the public host."""
+        headers = dict(scope.get("headers") or [])
+        raw = headers.get(b"host", b"").decode("latin-1").lower()
+        host = raw[: raw.index("]") + 1] if raw.startswith("[") else raw.split(":")[0]
+        if raw in self.hosts or host in self.hosts:
+            return True
+        peer = (scope.get("client") or ("", 0))[0]
+        proxied = b"x-forwarded-for" in headers or b"cf-connecting-ip" in headers
+        return (
+            host in ("127.0.0.1", "localhost", "[::1]")
+            and peer in ("127.0.0.1", "::1")
+            and not proxied
+        )
 
     async def authenticate(self, scope: dict[str, Any], path: str) -> AuthContext | Response:
         """AuthContext, or the 401/403/429 response to send."""
@@ -128,6 +142,20 @@ class PublicGate:
                 {"error": "rate_limited"}, 429, headers={"Retry-After": str(int(wait) + 1)}
             )
         return ctx
+
+    def brain_proxy_key(self) -> str | None:
+        """The brain service token (the same secret the hub uses to clear brain-mcp's cache)."""
+        if self._brain_key is None and self.s.brain_service_token_file:
+            try:
+                p = Path(self.s.brain_service_token_file).expanduser()
+                st = p.stat()
+                if str(p).startswith("/run/secrets/") or not st.st_mode & (
+                    stat.S_IRWXG | stat.S_IRWXO
+                ):
+                    self._brain_key = p.read_text().strip() or None
+            except OSError:
+                self._brain_key = None
+        return self._brain_key
 
     def declared_too_large(self, scope: MutableMapping[str, Any]) -> bool:
         raw = dict(scope.get("headers") or []).get(b"content-length", b"")
@@ -220,6 +248,12 @@ class BrainProxyEndpoint:
             return
         headers = {k: v for k, v in request.headers.items() if k.lower() in PROXY_REQUEST_HEADERS}
         headers["authorization"] = request.headers["authorization"]
+        # Tell brain-mcp which public resource this request is for (audience check at introspection);
+        # the key proves the assertion comes from the hub, not from a client of the private listener.
+        key = g.brain_proxy_key()
+        if key:
+            headers["x-hub-resource"] = g.resource(self.path)
+            headers["x-hub-proxy-key"] = key
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0))
         try:
             upstream_req = client.build_request(
@@ -258,14 +292,16 @@ def create_public_app(
     brain_client: httpx.AsyncClient | None = None,
 ) -> Starlette:
     gate = PublicGate(hub_app, settings)
-    servers = settings.public_authorization_servers or [gate.origin]
+    servers = settings.public_authorization_servers or (
+        [gate.origin] if settings.public_oauth_enabled else []
+    )  # the hub's own AS only once it is switched on (TASK-023); until then static tokens
 
-    def prm(path: str) -> Any:
+    def prm(path: str, resource: str | None = None) -> Any:
         async def handler(request: Request) -> Response:
             if not gate.host_ok(request.scope):
                 return JSONResponse({"error": "not_found"}, 404)
             doc = {
-                "resource": gate.resource(path),
+                "resource": resource or gate.resource(path),
                 "authorization_servers": servers,
                 "scopes_supported": SCOPES_SUPPORTED,
                 "bearer_methods_supported": ["header"],
@@ -281,7 +317,9 @@ def create_public_app(
 
     routes = [
         Route("/mcp", endpoint=PublicMcpEndpoint(gate, mcp)),
-        Route(PRM_PATH, endpoint=prm("/mcp"), methods=["GET", "HEAD"]),
+        Route(
+            PRM_PATH, endpoint=prm("", gate.origin), methods=["GET", "HEAD"]
+        ),  # the origin itself
         Route(f"{PRM_PATH}/mcp", endpoint=prm("/mcp"), methods=["GET", "HEAD"]),
     ]
     if settings.public_brain_url:

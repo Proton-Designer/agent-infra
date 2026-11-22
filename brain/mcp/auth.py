@@ -45,9 +45,13 @@ class HubAuth:
         self._cache.clear()
         return n
 
-    async def verify(self, token: str) -> Access | None:
-        """Access for an active token with a brain read scope; None for everything else."""
-        key = hashlib.sha256(token.encode()).hexdigest()[:32]
+    async def verify(self, token: str, resource: str | None = None) -> Access | None:
+        """Access for an active token with a brain read scope; None for everything else.
+
+        `resource` is the audience this request is served for (RFC 8707): None on the private
+        listener (only audience-less tokens are active), the public brain resource URL when the
+        hub's public proxy vouches for it."""
+        key = hashlib.sha256(f"{resource}|{token}".encode()).hexdigest()[:32]
         now = self._clock()
         hit = self._cache.get(key)
         if hit and hit[0] > now:
@@ -55,7 +59,7 @@ class HubAuth:
         try:
             r = await self._client.post(
                 "/v1/auth/introspect",
-                json={"token": token},
+                json={"token": token, "resource": resource},
                 headers={"authorization": f"Bearer {self._service_token}"},
             )
         except httpx.HTTPError as e:

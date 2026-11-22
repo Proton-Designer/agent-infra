@@ -35,3 +35,19 @@ Per-agent rate limit (`HUB_PUBLIC_RATE_PER_MIN`, default 60), 64 KB body cap, Ho
 uvicorn start). Live (after NU-9): `curl -si https://<host>/mcp` shows the 401 + resource_metadata;
 `curl -s https://<host>/.well-known/oauth-protected-resource/mcp`; `curl -si https://<host>/v1/agents` is 404.
 Known limits: the root PRM document describes the `/mcp` resource; the brain proxy is a second connector URL.
+
+## Audience binding reaches every resource (review of 5c39173)
+`POST /v1/auth/introspect` takes the `resource` the caller serves and returns the token's `audience`: a token bound
+to an audience is active ONLY for that resource; audience-less (static) tokens stay active for their tier. brain-mcp's
+private listener asks with no resource (audience-bound tokens are refused there); the hub's public proxy adds
+`X-Hub-Resource: <origin>/brain/mcp` plus `X-Hub-Proxy-Key` (the brain service token, from
+`HUB_BRAIN_SERVICE_TOKEN_FILE`), and brain-mcp believes the resource header only with that key (tailscaled and
+cloudflared both connect from loopback, so the peer address proves nothing). Without the key file the proxy adds no
+assertion and audience-bound tokens fail closed at brain-mcp.
+
+## Until the authorization server is on (TASK-023, `HUB_PUBLIC_OAUTH_ENABLED`)
+`authorization_servers` is `[]` and connectors that need the OAuth discovery flow (claude.ai/ChatGPT custom
+connectors) cannot connect: only clients that let you set a static `Authorization: Bearer <per-agent token>` header
+work (hub: `hub agent create <id> --kind <kind> --tier public`). Bare `/.well-known/oauth-protected-resource`
+describes the origin (RFC 9728); `/mcp` and `/brain/mcp` have their own documents. Loopback Host names are accepted
+only from loopback peers that did not come through the tunnel (no X-Forwarded-For / CF-Connecting-IP).

@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself
+    public_oauth_enabled: bool = False  # TASK-023: the hub's own authorization server
     public_rate_per_min: int = 60  # per agent, requests to the public endpoint
     public_max_body_bytes: int = 65_536
     public_brain_url: str = (
