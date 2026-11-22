@@ -38,7 +38,7 @@ class Notifier:
         self._latest: dict[str, int] = {}
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
         self._subs: dict[str, set[Subscription]] = defaultdict(set)
-        self._taps: set[asyncio.Queue[tuple[str, int]]] = set()
+        self._taps: set[Subscription] = set()
 
     def latest(self, agent_id: str) -> int:
         """Highest seq published to this agent since process start (0 if none)."""
@@ -51,8 +51,7 @@ class Notifier:
             for ev in self._waiters.get(agent_id, ()):
                 ev.set()
         for tap in self._taps:
-            with contextlib.suppress(asyncio.QueueFull):
-                tap.put_nowait((room_id, seq))
+            tap.offer(("message", {"room_id": room_id, "seq": seq}))
         await self.emit("message", {"room_id": room_id, "seq": seq}, recipient_ids)
 
     async def emit(
@@ -75,14 +74,15 @@ class Notifier:
                 if tiers is None or sub.tier in tiers:
                     sub.offer((type_, data))
 
-    def tap(self, maxsize: int = 1000) -> asyncio.Queue[tuple[str, int]]:
-        """Every committed message (room, seq), regardless of recipients. Owner dashboard only."""
-        q: asyncio.Queue[tuple[str, int]] = asyncio.Queue(maxsize)
-        self._taps.add(q)
-        return q
+    def tap(self, maxsize: int = 1000) -> Subscription:
+        """Every committed message, regardless of recipients. Owner dashboard only. Overflow is
+        flagged on the subscription (the feed then tells the viewer to reload)."""
+        sub = Subscription("*", "owner", maxsize)
+        self._taps.add(sub)
+        return sub
 
-    def untap(self, q: asyncio.Queue[tuple[str, int]]) -> None:
-        self._taps.discard(q)
+    def untap(self, sub: Subscription) -> None:
+        self._taps.discard(sub)
 
     async def wait(self, agent_id: str, after_seq: int, timeout: float) -> bool:  # noqa: ASYNC109
         """True as soon as something newer than `after_seq` was published to the agent."""

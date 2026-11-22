@@ -14,9 +14,6 @@ class Settings(BaseSettings):
     port: int = 8700
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
-    # Tailscale login (e.g. ayman@example.com) trusted as the owner on the dashboard when
-    # Tailscale Serve forwards it. Empty = header auth off (cookie login only).
-    owner_tailscale_login: str = ""
     reaper_interval_s: float = 60  # 0 disables the reaper loop
     # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
     # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.

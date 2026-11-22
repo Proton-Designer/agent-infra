@@ -19,6 +19,7 @@
   var es = new EventSource("/dashboard/stream");
   es.addEventListener("hello", function () { state.textContent = "live"; });
   es.addEventListener("message", function (e) { add(JSON.parse(e.data)); });
+  es.addEventListener("lagging", function () { state.textContent = "lagging: reload the page"; es.close(); });
   es.onerror = function () { state.textContent = "reconnecting…"; };
   feed.scrollTop = feed.scrollHeight;
 })();

@@ -253,3 +253,28 @@ async def test_ws_heartbeat_throttled_and_garbage_tolerated(live):
         ]
         assert mid > before  # the first beat is applied
         assert after == mid  # later beats inside 30 s do not touch the db
+
+
+async def test_resync_without_since_points_at_connect_time_not_zero(hub, monkeypatch):
+    from hub.auth.deps import AuthContext
+    from hub.delivery import stream as stream_mod
+
+    monkeypatch.setattr(stream_mod, "QUEUE_MAX", 1)
+    await hub.make("a")
+    await hub.make("b")
+    for i in range(3):
+        await add_message(hub, "b", body=f"old{i}")
+    top = (await hub.db.fetchone("SELECT MAX(seq) AS s FROM messages"))["s"]
+    row = await hub.db.fetchone("SELECT id FROM tokens WHERE agent_id='a'")
+    ctx = AuthContext(
+        "a", "sdk_worker", "local", "permanent", None, frozenset({"hub:read"}), row["id"]
+    )
+    gen = stream_mod.frames(
+        hub.db, hub.app.state.notifier, hub.app.state.presence, ctx, "sse", None
+    )
+    hello = await gen.__anext__()
+    assert hello[2]["last_seq"] == top  # never 0: history is not replayed
+    for i in range(3):  # queue (1 slot, taken by own presence) overflows before anything is read
+        await add_message(hub, "b", body=f"new{i}", publish_to=["a"])
+    got = [(e, d) async for _id, e, d in gen]
+    assert got[-1][0] == "resync" and got[-1][1]["last_seq"] == top

@@ -1,16 +1,10 @@
 import asyncio
 import json
-import sys
-import types
-from typing import Any
 
 import httpx
-import pytest
 
 from hub.agents import service
-from hub.app import create_app
 from hub.auth import scopes as sc
-from hub.config import Settings
 from tests.delivery.conftest import add_message
 from tests.delivery.test_stream import next_of, read_events
 
@@ -88,96 +82,47 @@ async def test_non_owner_gets_403_everywhere(hub):
     assert r.status_code == 401
 
 
-async def test_tailscale_header_trust_rules(tmp_path):
-    app = create_app(
-        Settings(
-            db_path=str(tmp_path / "h.db"),
-            reaper_interval_s=0,
-            owner_tailscale_login="Ayman@Example.com",
-        )
-    )
-    async with app.router.lifespan_context(app):
-        hdr = {"Tailscale-User-Login": "ayman@example.com"}
-        ok = await _client(app).get("/dashboard", headers=hdr)
-        assert ok.status_code == 200  # loopback peer + matching login (case-insensitive)
-        assert (
-            await _client(app).get("/dashboard", headers={"Tailscale-User-Login": "eve@x.io"})
-        ).status_code == 303
-        # not from loopback: header ignored
-        assert (
-            await _client(app, peer="203.0.113.9").get("/dashboard", headers=hdr)
-        ).status_code == 303
-        # came through Cloudflare / Funnel: header ignored even from 127.0.0.1
-        for proxy in (
-            {"CF-Ray": "abc"},
-            {"CF-Connecting-IP": "1.2.3.4"},
-            {"Tailscale-Funnel-Request": "?1"},
-        ):
-            r = await _client(app).get("/dashboard", headers={**hdr, **proxy})
-            assert r.status_code == 303, proxy
+async def test_identity_headers_are_never_trusted(hub):
+    """Any local process can send any header from 127.0.0.1: no header makes someone the owner."""
+    hdrs = [
+        {"Tailscale-User-Login": "ayman@example.com"},
+        {"Tailscale-User-Login": "ayman@example.com", "X-Forwarded-For": "100.64.0.1"},
+        {"Remote-User": "ayman", "X-Forwarded-User": "ayman", "X-Forwarded-Email": "a@b.c"},
+    ]
+    for h in hdrs:
+        c = _client(hub.app)
+        r = await c.get("/dashboard", headers=h)
+        assert r.status_code == 303 and r.headers["location"] == "/dashboard/login", h
+        assert (await c.get("/dashboard/fragments/agents", headers=h)).status_code == 401
+        r = await c.post("/dashboard/pause", headers={**h, "HX-Request": "true"})
+        assert r.status_code == 401
+        assert (await c.get("/dashboard/stream", headers=h)).status_code == 401
 
 
-async def test_tailscale_header_off_by_default(hub):
-    r = await _client(hub.app).get(
-        "/dashboard", headers={"Tailscale-User-Login": "ayman@example.com"}
-    )
-    assert r.status_code == 303
-
-
-def fake_limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Stand-in for eng2's hub.limits (TASK-006) so the wiring is tested here."""
-    state: dict[str, Any] = {"paused": False, "calls": []}
-
-    class Limits:
-        @staticmethod
-        async def is_paused(db):
-            return state["paused"]
-
-        @staticmethod
-        async def set_paused(db, actor, paused):
-            state["calls"].append((actor, paused))
-            state["paused"] = paused
-
-    mod = types.ModuleType("hub.limits")
-    mod.Limits = Limits  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "hub.limits", mod)
-    return state
-
-
-async def test_pause_button_wiring_and_csrf(hub, monkeypatch):
-    state = fake_limits(monkeypatch)
+async def test_pause_csrf_and_owner_only(hub):
     c = await login(hub)
-    page = (await c.get("/dashboard")).text
-    assert "Pause all sends" in page
-    # no htmx header -> refused (cross-site form post)
+    assert "Pause all sends" in (await c.get("/dashboard")).text
+    # no htmx header -> refused (cross-site form post); cross-origin -> refused; nothing paused
     assert (await c.post("/dashboard/pause")).status_code == 403
-    # cross-origin -> refused
     r = await c.post(
         "/dashboard/pause", headers={"HX-Request": "true", "Origin": "http://evil.example"}
     )
-    assert r.status_code == 403 and not state["calls"]
+    assert r.status_code == 403
+    row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='paused'")
+    assert row["value"] == "0"
     r = await c.post("/dashboard/pause", headers={"HX-Request": "true", "Origin": "http://test"})
-    assert r.status_code == 200 and "PAUSED" in r.text and state["calls"] == [("ayman", True)]
-    r = await c.post("/dashboard/resume", headers={"HX-Request": "true"})
-    assert "running" in r.text and state["calls"][-1] == ("ayman", False)
-
-
-async def test_pause_requires_owner(hub, monkeypatch):
-    state = fake_limits(monkeypatch)
+    assert r.status_code == 200 and "PAUSED" in r.text
+    # a non-owner (cookie with a local-tier token) and an anonymous visitor cannot flip it
+    await c.post("/dashboard/resume", headers={"HX-Request": "true"})
     tok = await hub.make("w1")
-    c = _client(hub.app, cookies={"hub_session": tok})
-    r = await c.post("/dashboard/pause", headers={"HX-Request": "true"})
-    assert r.status_code == 403 and not state["calls"]
+    r = await _client(hub.app, cookies={"hub_session": tok}).post(
+        "/dashboard/pause", headers={"HX-Request": "true"}
+    )
+    assert r.status_code == 403
     r = await _client(hub.app).post("/dashboard/pause", headers={"HX-Request": "true"})
-    assert r.status_code == 401 and not state["calls"]
-
-
-async def test_pause_unavailable_without_limits_module(hub, monkeypatch):
-    monkeypatch.setitem(sys.modules, "hub.limits", None)  # import raises ImportError
-    c = await login(hub)
-    assert "pause unavailable" in (await c.get("/dashboard")).text
-    r = await c.post("/dashboard/pause", headers={"HX-Request": "true"})
-    assert r.status_code == 501
+    assert r.status_code == 401
+    row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='paused'")
+    assert row["value"] == "0"
 
 
 async def test_logout_clears_cookie(hub):
@@ -241,3 +186,61 @@ async def test_pause_button_with_the_real_limits_module(hub):
     assert sent.status_code == 201
     actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
     assert "admin.pause" in actions and "admin.resume" in actions
+
+
+async def test_dashboard_denials_go_through_the_limiter(hub):
+    class Spy:
+        keys: list[str] = []
+
+        def check(self, key):
+            return 0
+
+        def fail(self, key):
+            self.keys.append(key)
+            return "skip"  # skip: nothing audited
+
+    spy = Spy()
+    hub.app.state.auth_limiter = spy
+    tok = await hub.make("w1")
+    await _client(hub.app, cookies={"hub_session": tok}).get("/dashboard")  # valid non-owner
+    await _client(hub.app, cookies={"hub_session": "ahk_junk"}).get("/dashboard")  # bad token
+    assert len([k for k in spy.keys if "|" in k]) == 2  # <ip>|<token fingerprint>
+    assert not await hub.db.fetchall("SELECT 1 FROM audit_log WHERE action LIKE 'dashboard.deny%'")
+    # a visitor with no cookie is not a failed attempt: not counted, not audited
+    n = len(spy.keys)
+    assert (await _client(hub.app).get("/dashboard")).status_code == 303
+    assert len(spy.keys) == n
+    assert not await hub.db.fetchall("SELECT 1 FROM audit_log WHERE detail LIKE '%no_credentials%'")
+
+
+async def test_dashboard_sse_ends_when_cookie_token_is_revoked(live):
+    h = live.hub
+    extra = await service.issue_extra_token(h.db, "t", "ayman", 3600)
+    async with httpx.AsyncClient(base_url=live.base, cookies={"hub_session": extra.token}) as c:
+        async with c.stream("GET", "/dashboard/stream") as resp:
+            it = read_events(resp)
+            await next_of(it, "hello")
+            async with h.db.write() as w:
+                await w.execute(
+                    "UPDATE tokens SET revoked_at='2001-01-01T00:00:00.000Z' WHERE hash IS NOT NULL AND agent_id='ayman' AND id IN (SELECT id FROM tokens ORDER BY created_at DESC LIMIT 1)"
+                )
+            await h.make("w1")
+            await add_message(h, "w1", body="after revoke", publish_to=[])
+            seen = []
+
+            async def drain():
+                async for ev, _ in it:
+                    seen.append(ev)
+
+            await asyncio.wait_for(drain(), 5)
+    assert "message" not in seen
+
+
+async def test_dashboard_tap_overflow_says_lagging(live):
+    from hub.delivery.notify import Notifier
+
+    n = Notifier()
+    tap = n.tap(maxsize=2)
+    for seq in range(1, 6):
+        await n.publish("r", seq, [])
+    assert tap.overflowed and tap.queue.qsize() == 2

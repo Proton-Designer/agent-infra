@@ -6,6 +6,7 @@ the feed script writes it with textContent. Never mount this on the public endpo
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator
@@ -24,6 +25,8 @@ from hub.auth.limiter import client_ip
 from hub.dashboard import auth
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery.stream import RECHECK_S, _still_valid
+from hub.limits import Limits
 from hub.messages.envelope import ENVELOPE_SELECT
 
 HERE = Path(__file__).parent
@@ -47,12 +50,8 @@ def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     return resp
 
 
-async def _paused(request: Request) -> bool | None:
-    try:
-        from hub.limits import Limits  # type: ignore[import-not-found]
-    except ImportError:
-        return None
-    return bool(await Limits.is_paused(request.app.state.db))
+async def _paused(request: Request) -> bool:
+    return await Limits.is_paused(request.app.state.db)
 
 
 def _short(env_row: Any) -> dict[str, Any]:
@@ -120,7 +119,7 @@ async def login(request: Request, token: str = Form(max_length=200)) -> Response
     db = get_db(request)
     try:
         ctx = await authenticate_token(request, db, token.strip())
-        await auth.require_owner(request, ctx)
+        await auth.require_owner(request, ctx, token.strip())
     except HTTPException as e:
         resp = render(request, "login.html", error="Not accepted: owner token required.")
         resp.status_code = e.status_code if e.status_code in (403, 429) else 401
@@ -175,12 +174,6 @@ async def rooms_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
 
 async def _set_pause(request: Request, ctx: AuthContext, paused: bool) -> HTMLResponse:
     auth.check_csrf(request)
-    try:
-        from hub.limits import Limits  # type: ignore[import-not-found]
-    except ImportError as e:
-        raise HTTPException(
-            501, detail={"code": "unavailable", "message": "limits module not installed"}
-        ) from e
     await Limits.set_paused(get_db(request), ctx.agent_id, paused)  # audits admin.pause/resume
     return render(request, "_pause.html", paused=await _paused(request))
 
@@ -208,8 +201,19 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
         try:
             yield {"event": "hello", "data": json.dumps({"server_time": now()})}
             while True:
-                _room, seq = await tap.get()
-                row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (seq,))
+                if tap.overflowed and tap.queue.empty():
+                    yield {"event": "lagging", "data": "{}"}  # events were dropped: reload
+                    return
+                try:
+                    _type, data = await asyncio.wait_for(tap.queue.get(), RECHECK_S)
+                except TimeoutError:
+                    data = None
+                # The cookie token may have been revoked since the stream opened.
+                if not await _still_valid(db, ctx.token_id, ctx.agent_id):
+                    return
+                if data is None:
+                    continue
+                row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (data["seq"],))
                 if row is not None:
                     yield {"event": "message", "data": json.dumps(_short(row))}
         finally:

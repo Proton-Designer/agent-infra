@@ -79,10 +79,14 @@ async def frames(
     was revoked/expired (checked on every event and every 30 s while idle).
     """
     sub = notifier.subscribe(ctx.agent_id, ctx.tier, QUEUE_MAX)
-    last = since or 0
+    if since is not None:
+        last = since
+    else:  # live only: "now" is the current max seq, so resync never points at 0 (full replay)
+        top = await db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
+        last = top["s"] if top else 0
     try:
         await presence.connect(ctx.agent_id, kind)
-        yield None, "hello", {"agent_id": ctx.agent_id, "server_time": now()}
+        yield None, "hello", {"agent_id": ctx.agent_id, "server_time": now(), "last_seq": last}
         if since is not None:
             while True:
                 backlog = await fetch_inbox(
