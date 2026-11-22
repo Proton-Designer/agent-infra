@@ -84,11 +84,13 @@ services:
       BRAIN_NEO4J_URI: bolt://neo4j:7687
       BRAIN_NEO4J_USER: neo4j
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
-      BRAIN_TOKEN_FILE: /run/secrets/brain_google_token  # written by `brain auth` (see the runbook)
+      BRAIN_TOKEN_FILE: /run/secrets/brain_google_token  # OAuth option: written by `brain auth` (see the runbook)
+      BRAIN_GOOGLE_SA_KEY_FILE: /run/secrets/brain_google_sa  # service account key (preferred; wins when non-empty)
       BRAIN_HUB_URL: http://hub:8700  # #brain-updates (counts only) and #ops alerts; optional
       BRAIN_HUB_TOKEN_FILE: /run/secrets/brain_indexer_hub_token
     secrets:
       - brain_google_token
+      - brain_google_sa
       - brain_indexer_hub_token
     volumes:
       - indexer-state:/state
@@ -132,6 +134,8 @@ services:
     environment:
       BRAIN_HUB_URL: http://hub:8700  # token introspection (POST /v1/auth/introspect)
       BRAIN_SERVICE_TOKEN_FILE: /run/secrets/brain_service_token
+      BRAIN_GOOGLE_SA_KEY_FILE: /run/secrets/brain_google_sa  # read_note reads Drive live with the same key
+      BRAIN_TOKEN_FILE: /run/secrets/brain_google_token
       BRAIN_NEO4J_URI: bolt://neo4j:7687
       BRAIN_NEO4J_USER: neo4j
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
@@ -139,6 +143,8 @@ services:
       BRAIN_MCP_ALLOWED_HOSTS: ${BRAIN_MCP_ALLOWED_HOSTS:-}
     secrets:
       - brain_service_token
+      - brain_google_sa
+      - brain_google_token
     mem_limit: 256m
     healthcheck:
       test:
@@ -158,6 +164,8 @@ secrets:
     file: ./secrets/brain-service-token
   brain_google_token:  # Google refresh token JSON from `brain auth` with BRAIN_TOKEN_FILE set
     file: ./secrets/brain-google-token.json
+  brain_google_sa:  # Google SERVICE ACCOUNT key JSON (preferred; share the brain folder with its email)
+    file: ./secrets/brain-google-sa.json  # an empty file means "not used" (then the OAuth token above is)
   brain_indexer_hub_token:  # a hub token for the indexer agent (posts to #brain-updates, #ops)
     file: ./secrets/brain-indexer-hub-token
 

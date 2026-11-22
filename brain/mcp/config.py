@@ -22,6 +22,9 @@ class BrainMcpSettings(BaseSettings):
     neo4j_password: SecretStr = SecretStr("")
     neo4j_database: str | None = None
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+    # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
+    # as the indexer's) or, failing that, the OAuth token from `brain auth`. Neither = read_note says so.
+    google_sa_key_file: str = "~/.config/agent-infra/google-service-account.json"
 
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod

@@ -41,3 +41,5 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(key)
     for cls in _settings_classes():
         monkeypatch.setitem(cls.model_config, "env_file", None)
+    # never pick up a developer's real Google service account key from the default path
+    monkeypatch.setenv("BRAIN_GOOGLE_SA_KEY_FILE", "/nonexistent/google-service-account.json")

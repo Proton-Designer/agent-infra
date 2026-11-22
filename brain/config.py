@@ -30,13 +30,19 @@ class BrainSettings(BaseSettings):
     # Keychain (or a 0600 file), never into the repo.
     oauth_client_json: Annotated[str, NoDecode] = "~/.config/agent-infra/google-oauth-client.json"
     token_file: Annotated[str, NoDecode] = "~/.config/agent-infra/brain-token.json"
+    # Google service account key (preferred; no consent screen, no expiring refresh token). Used when the
+    # file exists and is non-empty: must be a 0600 regular file owned by us. The brain folder must be
+    # SHARED with the service account's email (Viewer): it sees only what is shared with it.
+    google_sa_key_file: Annotated[str, NoDecode] = (
+        "~/.config/agent-infra/google-service-account.json"
+    )
     keychain_service: str = "agent-infra-brain"
     keychain_account: str = "google-drive"
     # Optional hub event poster (#brain-updates). Empty = off.
     hub_url: str = ""
     hub_token_file: str = ""
 
-    @field_validator("oauth_client_json", "token_file")
+    @field_validator("oauth_client_json", "token_file", "google_sa_key_file")
     @classmethod
     def _expand(cls, v: str) -> str:
         return _home(v)

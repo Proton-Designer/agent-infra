@@ -81,9 +81,19 @@ BRAIN_SERVICE_TOKEN_FILE=~/.config/agent-infra/brain-service-token \
 Health: `curl -s 127.0.0.1:8711/healthz` (200 only if a poll succeeded in the last 5 minutes),
 `curl -s 127.0.0.1:8710/healthz`.
 
-`read_note` answers "Drive is not configured" until brain-mcp is given the Drive client
-(`brain/mcp/__main__.py` has a TODO(NU-3): pass `GoogleDrive.from_credentials(...)`); search,
-neighbors and the other pointer tools work without it.
+`read_note` reads Drive live with the same credentials as the indexer (service account key first,
+then the OAuth token); without either it says "Drive is not configured". Search, neighbors and the
+other pointer tools never need Drive.
+
+### Google credentials: a service account (preferred, no consent screen, nothing expires)
+1. In the Google Cloud project: enable the Drive API; create a service account; create a JSON key.
+2. Save it as `~/.config/agent-infra/google-service-account.json` with `chmod 600` (or
+   `BRAIN_GOOGLE_SA_KEY_FILE=<path>`). It must be a regular file owned by you (symlinks and loose
+   modes are refused). Scope is `drive.readonly` only.
+3. **Share the brain folder with the service account's email** (`...@<project>.iam.gserviceaccount.com`,
+   Viewer): a service account sees ONLY items shared with it, so without this the indexer finds nothing.
+4. `scripts/brain-dev.sh auth --check` prints which credentials are in use and the service account email.
+The OAuth path (`brain auth`) stays as an option and is used only when no non-empty service account key file exists.
 
 ## 2. Path B: compose (after NU-2)
 
@@ -91,9 +101,12 @@ neighbors and the other pointer tools work without it.
 mkdir -p secrets && chmod 700 secrets
 install -m 600 ~/.config/agent-infra/brain-service-token        secrets/brain-service-token
 install -m 600 ~/.config/agent-infra/brain-indexer-hub-token    secrets/brain-indexer-hub-token
-# Google refresh token as a FILE (containers cannot reach the Keychain):
-BRAIN_TOKEN_FILE=$PWD/secrets/brain-google-token.json scripts/brain-dev.sh auth
-chmod 600 secrets/brain-google-token.json
+# Google credentials as FILES (containers cannot reach the Keychain). Preferred: the service account key
+install -m 600 ~/.config/agent-infra/google-service-account.json secrets/brain-google-sa.json
+: > secrets/brain-google-token.json        # unused placeholder (compose needs the file to exist)
+# OAuth option instead: BRAIN_TOKEN_FILE=$PWD/secrets/brain-google-token.json scripts/brain-dev.sh auth
+#   (then leave secrets/brain-google-sa.json EMPTY: an empty key file means "not used")
+chmod 600 secrets/brain-google-*.json
 echo "NEO4J_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')" >> .env     # then edit BRAIN_ROOT_FOLDER_ID
 docker compose config -q && docker compose up -d --build
 docker compose ps        # neo4j, brain-indexer, brain-mcp, hub: all "healthy"

@@ -9,7 +9,13 @@ import sys
 
 import typer
 
-from brain.auth import AuthError, check_credentials, load_credentials, run_auth_flow
+from brain.auth import (
+    AuthError,
+    check_credentials,
+    load_service_account,
+    resolve_credentials,
+    run_auth_flow,
+)
 from brain.config import get_settings
 from brain.indexer import IndexerError
 from brain.service import build, serve, token_store
@@ -55,9 +61,15 @@ def auth(
             typer.echo("saved credentials deleted")
             return
         if check:
-            check_credentials(load_credentials(store))
-            typer.echo("credentials OK (drive.readonly)")
+            resolved = resolve_credentials(settings.google_sa_key_file, store)
+            check_credentials(resolved.creds)
+            typer.echo(f"credentials OK: {resolved.describe()}")
             return
+        if load_service_account(settings.google_sa_key_file) is not None:
+            typer.echo(
+                "a service account key is configured and takes precedence: no browser step is needed "
+                "(run `brain auth --check`). Continuing with the OAuth flow anyway as asked."
+            )
         run_auth_flow(client_json or settings.oauth_client_json, store, open_browser=not no_browser)
     except AuthError as e:
         raise _fail(str(e)) from e
@@ -104,7 +116,11 @@ def status() -> None:
     async def go() -> dict[str, object]:
         out: dict[str, object] = {"root_folder_id_set": bool(settings.root_folder_id)}
         try:
-            out["credentials"] = "present" if token_store(settings).load() else "missing"
+            sa = load_service_account(settings.google_sa_key_file)  # local parse, no network
+            if sa is not None:
+                out["credentials"] = f"service account {sa[1]}"
+            else:
+                out["credentials"] = "oauth present" if token_store(settings).load() else "missing"
         except AuthError as e:
             out["credentials"] = f"error: {e}"
         st = await IndexerState.open(settings.state_path)

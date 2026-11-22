@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from brain.alerts import Alerts
-from brain.auth import AuthError, default_store, load_credentials
+from brain.auth import AuthError, default_store, resolve_credentials
 from brain.config import BrainSettings
 from brain.drive import GoogleDrive
 from brain.events import HubEvents
@@ -59,10 +59,11 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
     if not settings.root_folder_id:
         raise IndexerError("BRAIN_ROOT_FOLDER_ID is not set (the Drive ID of the brain folder)")
     try:
-        creds = load_credentials(token_store(settings))
+        resolved = resolve_credentials(settings.google_sa_key_file, token_store(settings))
     except AuthError as e:
         raise IndexerError(str(e)) from e
-    drive = GoogleDrive.from_credentials(creds)
+    log.info("drive credentials", extra={"kind": resolved.kind})  # never the key or the email
+    drive = GoogleDrive.from_credentials(resolved.creds)
     graph = load_graph(settings)
     state = await IndexerState.open(settings.state_path)
     events: EventSink = NullEvents()

@@ -23,9 +23,10 @@ def test_prefixed_variables_are_cleared_but_live_test_variables_survive():
     assert not [
         k
         for k in os.environ
-        if k.startswith(("HUB_", "BRAIN_"))
+        if (k.startswith(("HUB_", "BRAIN_")) and k != "BRAIN_GOOGLE_SA_KEY_FILE")
         or (k.startswith("NEO4J_") and not k.startswith("NEO4J_TEST_"))
-    ]
+    ]  # the SA key path is pointed at a missing file so a real key is never picked up
+    assert os.environ["BRAIN_GOOGLE_SA_KEY_FILE"].startswith("/nonexistent/")
 
 
 def test_a_test_can_still_set_what_it_needs(monkeypatch):

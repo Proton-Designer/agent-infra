@@ -281,3 +281,95 @@ def check_credentials(creds: Any) -> None:
         raise AuthError(
             f"Google refused the saved credentials ({str(e)[:120]}): run `brain auth`"
         ) from e
+
+
+# --------------------------------------------------------------------------------------------
+# service account (preferred: no refresh token that expires, no OAuth consent screen)
+# --------------------------------------------------------------------------------------------
+SA_TOKEN_HOSTS = ("oauth2.googleapis.com", "accounts.google.com")
+SA_FIELDS = ("client_email", "private_key", "token_uri")
+MAX_KEY_BYTES = 16 * 1024
+
+
+def read_private_file(path: Path) -> str | None:
+    """Text of a regular file we own with no group/other access, opened O_NOFOLLOW. None when the
+    file is absent or empty (an empty placeholder counts as "not set"). Docker secrets
+    (/run/secrets/*) are exempt from the owner/mode checks: Docker mounts them 0444 as root."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as e:  # a symlink (ELOOP) or an unreadable path
+        raise AuthError(f"{path} cannot be opened safely (not a plain file?)") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AuthError(f"{path} is not a regular file")
+        if not str(path).startswith(DOCKER_SECRETS):
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                raise AuthError(
+                    f"{path} is readable by others (mode {stat.S_IMODE(st.st_mode):o}); chmod 600"
+                )
+            if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                raise AuthError(f"{path} is not owned by the current user")
+        if st.st_size == 0:
+            return None
+        if st.st_size > MAX_KEY_BYTES:
+            raise AuthError(f"{path} is too large to be a service account key")
+        with os.fdopen(fd, "r", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def load_service_account(path: str | Path) -> tuple[Any, str] | None:
+    """(Credentials, service account email) from a key file, or None if the file is absent/empty.
+
+    Scope is exactly drive.readonly. The key is parsed locally (no network); a malformed or
+    surprising file is an error, never a silent fallback to something else."""
+    text = read_private_file(Path(path).expanduser())
+    if text is None:
+        return None
+    try:
+        info = json.loads(text)
+    except ValueError as e:
+        raise AuthError("service account key is not valid JSON") from e
+    if not isinstance(info, dict) or info.get("type") != "service_account":
+        raise AuthError("service account key must be a JSON key file with type=service_account")
+    if any(not isinstance(info.get(k), str) or not info[k] for k in SA_FIELDS):
+        raise AuthError("service account key is missing client_email, private_key or token_uri")
+    host = re.sub(r"^https://([^/]+)/.*$", r"\1", info["token_uri"])
+    if not info["token_uri"].startswith("https://") or host not in SA_TOKEN_HOSTS:
+        raise AuthError("service account key has an unexpected token_uri")
+    from google.oauth2 import service_account
+
+    try:
+        creds = service_account.Credentials.from_service_account_info(info, scopes=list(SCOPES))
+    except (ValueError, KeyError) as e:
+        raise AuthError("service account key could not be parsed (bad private_key?)") from e
+    if set(creds.scopes or []) != set(SCOPES):
+        raise AuthError("service account credentials do not have exactly the drive.readonly scope")
+    return creds, info["client_email"]
+
+
+class Resolved:
+    """Which Google credentials are in use. kind: "service_account" | "oauth_user"."""
+
+    def __init__(self, creds: Any, kind: str, identity: str = "") -> None:
+        self.creds, self.kind, self.identity = creds, kind, identity
+
+    def describe(self) -> str:
+        if self.kind == "service_account":
+            return (
+                f"service account {self.identity} (drive.readonly; sees only items shared with it)"
+            )
+        return "OAuth user (drive.readonly)"
+
+
+def resolve_credentials(sa_key_file: str, store: TokenStore) -> Resolved:
+    """The service account wins when its key file exists (and is non-empty); otherwise the OAuth
+    refresh token from `brain auth`."""
+    sa = load_service_account(sa_key_file)
+    if sa is not None:
+        return Resolved(sa[0], "service_account", sa[1])
+    return Resolved(load_credentials(store), "oauth_user")

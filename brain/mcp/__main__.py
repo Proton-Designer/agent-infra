@@ -12,7 +12,27 @@ from brain.mcp.app import create_app
 from brain.mcp.auth import HubAuth
 from brain.mcp.config import BrainMcpSettings
 from brain.mcp.reader import Neo4jReader
-from brain.mcp.source import NotConfiguredSource
+from brain.mcp.source import NotConfiguredSource, NoteSource
+
+log = logging.getLogger("brain.mcp")
+
+
+def note_source(s: BrainMcpSettings) -> NoteSource:
+    """read_note reads Drive LIVE (nothing is cached or stored). The service account key wins, then the
+    OAuth token from `brain auth`; if neither is usable read_note says Drive is not configured."""
+    from brain.auth import AuthError, resolve_credentials
+    from brain.config import BrainSettings
+    from brain.drive import GoogleDrive
+    from brain.service import token_store
+
+    try:
+        base = BrainSettings(google_sa_key_file=s.google_sa_key_file)
+        resolved = resolve_credentials(base.google_sa_key_file, token_store(base))
+    except AuthError as e:
+        log.warning("read_note Drive access not configured: %s", e)  # no secrets in AuthError text
+        return NotConfiguredSource()
+    log.info("read_note drive credentials", extra={"kind": resolved.kind})
+    return GoogleDrive.from_credentials(resolved.creds)
 
 
 def build() -> object:
@@ -24,11 +44,9 @@ def build() -> object:
         notifications_min_severity="OFF",
     )
     auth = HubAuth(httpx.AsyncClient(base_url=s.hub_url, timeout=5), s.service_secret())
-    # TODO(NU-3): pass brain.drive.GoogleDrive here once `brain auth` has run; until then
-    # read_note answers "Drive is not configured".
     return create_app(
         Neo4jReader(driver, s.neo4j_database),
-        NotConfiguredSource(),
+        note_source(s),
         auth,
         allowed_hosts=s.mcp_allowed_hosts,
     )
