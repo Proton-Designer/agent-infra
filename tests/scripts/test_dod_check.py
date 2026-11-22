@@ -595,3 +595,43 @@ def test_claude_code_is_onboarded_per_device_from_permanent_or_recent_session_ag
     got = by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))
     assert got["matrix: Claude Code on MacBook"].status == "PASS"
     assert "Claude Code (MacBook, Mini)" not in "".join(got)
+
+
+# ------------------------------------------------------------------ Neo4j bind (TASK-052b)
+LSOF_OK = """COMMAND   PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+java    11936 u 401u IPv6 0xf 0t0 TCP 127.0.0.1:7687 (LISTEN)
+java    11936 u 404u IPv6 0xe 0t0 TCP 127.0.0.1:7474 (LISTEN)
+java    11936 u 405u IPv6 0xd 0t0 TCP [::1]:7473 (LISTEN)
+"""
+
+
+@pytest.mark.parametrize("bad", ["*:7687", "0.0.0.0:7474", "[::]:7473", "192.168.1.5:7687"])
+def test_neo4j_listening_beyond_loopback_is_red(bad):
+    ok = dod.check_neo4j_bind(lambda a, t: (0, LSOF_OK))[0]  # positive control
+    assert ok.status == "PASS" and "3 listener" in ok.detail
+    c = dod.check_neo4j_bind(
+        lambda a, t: (0, LSOF_OK + f"java 1 u 9u IPv6 0x1 0t0 TCP {bad} (LISTEN)\n")
+    )[0]
+    assert c.status == "FAIL" and bad in c.detail
+
+
+def test_neo4j_bind_is_not_a_pass_when_nothing_can_be_seen_and_is_part_of_the_whole_run(tmp_path):
+    c = dod.check_neo4j_bind(lambda a, t: (1, ""))[0]
+    assert c.status == "WARN" and "cannot verify" in c.detail
+    o = green_rig(tmp_path)
+
+    def run(argv, t):
+        return (
+            (0, LSOF_OK + "java 1 u 9u IPv6 0x1 0t0 TCP *:7687 (LISTEN)\n")
+            if argv[0] == "lsof"
+            else (0, PS)
+        )
+
+    checks = dod.run_all(o, run=run, now=NOW)
+    assert by_name(checks)["neo4j bind"].status == "FAIL" and dod.exit_code(checks) == 1
+    assert (
+        dod.exit_code(
+            dod.run_all(o, run=lambda a, t: (0, LSOF_OK) if a[0] == "lsof" else (0, PS), now=NOW)
+        )
+        == 0
+    )

@@ -579,6 +579,51 @@ def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
     ]
 
 
+# --------------------------------------------------------------------------- Neo4j bind
+NEO4J_PORTS = (7687, 7474, 7473)
+LOOPBACK = {"127.0.0.1", "[::1]", "localhost"}
+
+
+def listeners_beyond_loopback(lsof_output: str) -> tuple[list[str], int]:
+    """(non-loopback listener addresses, total listeners) from `lsof -nP -iTCP:... -sTCP:LISTEN` lines."""
+    bad: list[str] = []
+    total = 0
+    for line in lsof_output.splitlines():
+        if "(LISTEN)" not in line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name = parts[-2]
+        total += 1
+        host = name.rsplit(":", 1)[0]
+        if host not in LOOPBACK:
+            bad.append(name)
+    return bad, total
+
+
+def check_neo4j_bind(run: Runner) -> list[Check]:
+    """Neo4j must listen on 127.0.0.1 only (CLAUDE.md). The pin sits in the versioned brew conf: a `brew upgrade` can undo it."""
+    argv = ["lsof", "-nP", *(f"-iTCP:{p}" for p in NEO4J_PORTS), "-sTCP:LISTEN"]
+    rc, text = run(argv, 10)
+    bad, total = listeners_beyond_loopback(text if isinstance(text, str) else "")
+    if bad:
+        return [
+            Check("services", "neo4j bind", "FAIL", f"listens beyond 127.0.0.1: {', '.join(bad)}")
+        ]
+    if total == 0:
+        # lsof exits 1 with no output when nothing listens; a missing/failed lsof must not read as a pass
+        return [
+            Check(
+                "services",
+                "neo4j bind",
+                "WARN",
+                f"no Neo4j listener seen (lsof exit {rc}): cannot verify",
+            )
+        ]
+    return [Check("services", "neo4j bind", "PASS", f"{total} listener(s), all on loopback")]
+
+
 # --------------------------------------------------------------------------- assembly
 @dataclass
 class Options:
@@ -653,6 +698,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
         agents, o.redteam_globs or default_redteam_globs(), now, o.redteam_max_age_days
     )
     checks += check_ram(run)
+    checks += check_neo4j_bind(run)
     return [c.scrub() for c in checks]
 
 
