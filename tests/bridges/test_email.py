@@ -553,6 +553,7 @@ def test_only_a_gmail_hop_at_the_top_counts_and_a_forged_one_below_does_not():
             ("Received", "by 2002:a05:6a00:1 with SMTP id x"),
             ("Received", "from a by b"),
             ("Received", "from x by mx.google.com"),
+            ("From", SPECTRE),
         ],
         "x",
     )
