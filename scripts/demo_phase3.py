@@ -54,6 +54,7 @@ async def run_demo(
     poll_s: float = 1.5,
     strict: bool = False,
     settle_s: float = 15.0,
+    me: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Demo:
@@ -92,7 +93,11 @@ async def run_demo(
                     d.mark(now, f"{worker} presence busy (task id only)")
         # the hub rate-limits tool calls per minute: read the inbox only once the task has ended
         if d.result_at is None and any(x in d.states for x in TERMINAL):
-            inbox = await call("read_inbox", {"limit": 20, "mark_read": False})
+            # only the DM with the worker: an unread backlog elsewhere (kept unread on purpose) would hide it
+            args: dict[str, Any] = {"limit": 20, "mark_read": False}
+            if me:
+                args["room"] = "dm:" + ":".join(sorted((me, worker)))
+            inbox = await call("read_inbox", args)
             for m in inbox.get("messages", []):
                 if m["from"]["id"] == worker and d.marker in str(m.get("content", "")):
                     d.result_at, d.result_ok = now, True
@@ -156,7 +161,7 @@ async def main_async(url: str, token: str, worker: str, timeout_s: float, strict
                 f"as {me['id']} ({me['tier']}); waiting up to {timeout_s:.0f}s for {worker}",
                 flush=True,
             )
-            d = await run_demo(call, worker, timeout_s, strict=strict)
+            d = await run_demo(call, worker, timeout_s, strict=strict, me=me["id"])
     print(render(d))
     return 0 if d.verdict == "PASS" else 1
 
