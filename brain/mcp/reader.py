@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from neo4j import AsyncDriver, unit_of_work
 
 from brain import cypher as c
-from brain.embed import QUERY_TIMEOUT_S, Embedder, EmbedError
+from brain.embed import QUERY_TIMEOUT_S, Embedder, EmbedError, ModelMismatch
 from brain.mcp.access import Access, domain_clause
 from brain.parser import normalize_name
 
@@ -22,6 +22,7 @@ log = logging.getLogger("brain.mcp.reader")
 RRF_K = 60  # reciprocal rank fusion constant (docs/10 §7)
 TEXT_POOL = 100  # candidates taken from each ranker AFTER the scope filters
 VECTOR_CANDIDATES = 500  # nearest neighbours asked of the vector index before filtering
+VECTOR_WIDEN = 2000  # asked once more when a narrow scope left fewer than k of the first 500
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
 CYPHER_ROWS = 500
@@ -133,6 +134,7 @@ class Neo4jReader:
     ) -> None:
         self._driver, self._database = driver, database
         self._embedder = embedder  # None = text search only (BRAIN_EMBEDDINGS=off)
+        self._mismatch_logged = False
 
     @property
     def vector_enabled(self) -> bool:
@@ -187,6 +189,7 @@ class Neo4jReader:
         assert self._embedder is not None
         import asyncio
 
+        await self._check_model()  # before spending an Ollama call on an incomparable vector
         async with asyncio.timeout(QUERY_TIMEOUT_S):
             (vec,) = await self._embedder.embed([query])
         dom, p = domain_clause(a, "n")
@@ -195,10 +198,24 @@ class Neo4jReader:
             "AND all(t IN $tags WHERE t IN n.tags) "
             f"RETURN {POINTER}, score ORDER BY score DESC LIMIT $k"
         )
-        return await self._rows(
-            cypher,
-            {**p, "kk": VECTOR_CANDIDATES, "vec": vec, "type": type_, "tags": tags, "k": limit},
-        )
+        params = {**p, "vec": vec, "type": type_, "tags": tags, "k": limit}
+        rows = await self._rows(cypher, {**params, "kk": VECTOR_CANDIDATES})
+        if len(rows) < limit:  # a narrow scope can filter away most of the nearest 500: widen once
+            rows = await self._rows(cypher, {**params, "kk": VECTOR_WIDEN})
+        return rows
+
+    async def _check_model(self) -> None:
+        """The model recorded in :BrainMeta (written by the indexer) must be this reader's model."""
+        assert self._embedder is not None
+        rows = await self._rows(c.EMBED_META_GET, {})
+        recorded = rows[0].get("model") if rows else None
+        if recorded != self._embedder.model:
+            raise ModelMismatch(
+                f"BRAIN_EMBED_MODEL is {self._embedder.model!r} but the index holds "
+                f"{recorded!r} vectors"
+                if recorded
+                else "no embeddings are recorded in the index yet"
+            )
 
     async def search(self, a, query, k, type_, tags, mode="hybrid"):
         k = clamp(k, 10)
@@ -206,6 +223,13 @@ class Neo4jReader:
             return await self._text(a, query, type_, tags, k, True)
         try:
             vec_rows = await self._vector(a, query, type_, tags, TEXT_POOL)
+        except ModelMismatch as e:  # config problem, not an outage: say so, once
+            if mode == "vector":
+                raise
+            if not self._mismatch_logged:
+                self._mismatch_logged = True
+                log.error("hybrid search falls back to text: %s", e)
+            return await self._text(a, query, type_, tags, k, True)
         except Exception as e:  # Ollama down/slow, index missing, ...
             if mode == "vector":
                 raise EmbedError(f"vector search unavailable: {type(e).__name__}") from None

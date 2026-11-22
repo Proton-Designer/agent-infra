@@ -39,6 +39,11 @@ class EmbedError(Exception):
     """The embedder could not produce vectors (Ollama down, bad answer). Safe to log."""
 
 
+class ModelMismatch(EmbedError):
+    """brain-mcp's BRAIN_EMBED_MODEL is not the model the stored vectors were made with (or none are
+    recorded): query vectors would not be comparable. Safe to show to a caller."""
+
+
 class Embedder(Protocol):
     model: str
 

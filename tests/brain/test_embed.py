@@ -458,6 +458,76 @@ async def test_hybrid_falls_back_to_text_and_vector_mode_reports_unavailable():
         await d.search(a, "q", 5, None, [], "vector")
 
 
+class _Stub:
+    """Neo4jReader with the database stubbed: `meta` is the :BrainMeta row, `vec` returns rows by kk."""
+
+    @staticmethod
+    def make(model_in_index, embedder, vec_rows=None):
+        from brain.mcp.reader import Neo4jReader
+
+        class R(Neo4jReader):
+            def __init__(self):
+                super().__init__(None, None, embedder)  # type: ignore[arg-type]
+                self.kks: list[int] = []
+                self.text_calls = 0
+
+            async def _rows(self, query, params):
+                if "BrainMeta" in query:
+                    return [{"model": model_in_index, "dims": 32}] if model_in_index else []
+                self.kks.append(params["kk"])
+                return vec_rows(params["kk"]) if vec_rows else []
+
+            async def _text(self, a, query, type_, tags, limit, superseded_last):
+                self.text_calls += 1
+                return [row("t1", score=1.0)]
+
+        return R()
+
+
+async def test_a_model_mismatch_refuses_vector_and_hybrid_falls_back_logging_once(caplog):
+    import logging
+
+    from brain.embed import ModelMismatch
+    from brain.mcp.access import Access
+
+    a = Access("x", "local", True, (), False, False)
+    r = _Stub.make("old-model", FakeEmbedder(model="new-model"))
+    with pytest.raises(ModelMismatch, match="old-model"):
+        await r.search(a, "q", 5, None, [], "vector")
+    with caplog.at_level(logging.ERROR, logger="brain.mcp.reader"):
+        for _ in range(3):
+            got = await r.search(a, "q", 5, None, [], "hybrid")
+            assert [x["drive_id"] for x in got] == ["t1"]  # text results
+    assert r.text_calls == 3 and r.kks == []  # never queried the vector index
+    assert len([m for m in caplog.records if "falls back to text" in m.message]) == 1  # once
+    empty = _Stub.make(None, FakeEmbedder())  # nothing recorded yet is also a mismatch
+    with pytest.raises(ModelMismatch, match="no embeddings"):
+        await empty.search(a, "q", 5, None, [], "vector")
+    same = _Stub.make("fake-embed", FakeEmbedder(), lambda kk: [row("v1")])
+    assert [x["drive_id"] for x in await same.search(a, "q", 5, None, [], "vector")] == ["v1"]
+
+
+async def test_a_narrow_scope_widens_the_candidate_pool_once():
+    from brain.mcp.access import Access
+    from brain.mcp.reader import VECTOR_CANDIDATES, VECTOR_WIDEN
+
+    a = Access("x", "local", True, (), False, False)
+    # only the wider pool contains enough visible notes
+    r = _Stub.make(
+        "fake-embed",
+        FakeEmbedder(),
+        lambda kk: [row(f"n{i}") for i in range(5 if kk == VECTOR_WIDEN else 1)],
+    )
+    got = await r.search(a, "q", 5, None, [], "vector")
+    assert r.kks == [VECTOR_CANDIDATES, VECTOR_WIDEN] and len(got) == 5
+    full = _Stub.make("fake-embed", FakeEmbedder(), lambda kk: [row(f"n{i}") for i in range(100)])
+    await full.search(a, "q", 5, None, [], "vector")
+    assert full.kks == [VECTOR_CANDIDATES]  # enough results: no second query
+    none = _Stub.make("fake-embed", FakeEmbedder(), lambda kk: [])
+    await none.search(a, "q", 5, None, [], "vector")
+    assert none.kks == [VECTOR_CANDIDATES, VECTOR_WIDEN]  # widened ONCE, not looped
+
+
 def text_of(res):
     return res.content[0].text  # type: ignore[union-attr]
 
@@ -484,6 +554,15 @@ async def test_search_notes_modes_and_errors(tmp_path):
             st.reader.search = boom
             res = await s.call_tool("search_notes", {"query": "a", "mode": "vector"})
             assert res.is_error and "503" in text_of(res) and "mode=text" in text_of(res)
+
+            from brain.embed import ModelMismatch
+
+            async def mism(*a, **k):
+                raise ModelMismatch("BRAIN_EMBED_MODEL is 'a' but the index holds 'b' vectors")
+
+            st.reader.search = mism
+            res = await s.call_tool("search_notes", {"query": "a", "mode": "vector"})
+            assert res.is_error and "409" in text_of(res) and "holds 'b'" in text_of(res)
     assert parse
 
 

@@ -16,7 +16,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain.embed import EmbedError
+from brain.embed import EmbedError, ModelMismatch
 from brain.mcp.access import Access, content_allowed, domain_visible
 from brain.mcp.reader import MAX_LIMIT, clamp, ensure_read_only
 from brain.parser import parse_note
@@ -153,6 +153,8 @@ async def search_notes(
             access, query, k, type.casefold() if type else None,
             [t.casefold() for t in tags or []], mode,
         )  # fmt: skip
+    except ModelMismatch as e:
+        raise BrainError(409, f"vector search refused: {e}; use mode=text") from None
     except EmbedError:
         raise BrainError(503, "vector search is temporarily unavailable; use mode=text") from None
     return wrap(results=rows)
