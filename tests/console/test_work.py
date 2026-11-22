@@ -308,3 +308,14 @@ async def test_create_task_checks_the_link_scope_before_posting_and_audits_parti
     assert "console.task" in [
         x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")
     ]
+
+
+async def test_system_and_human_agents_are_not_assign_targets(hub):
+    await seed(hub)
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO presence(agent_id, status, heartbeat_at, connected) VALUES ('system','idle', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1)"
+            " ON CONFLICT(agent_id) DO UPDATE SET status='idle', connected=1, heartbeat_at=excluded.heartbeat_at"
+        )
+    html = (await (await login(hub)).get("/dashboard/work")).text
+    assert 'data-agent="system"' not in html

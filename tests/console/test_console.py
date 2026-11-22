@@ -362,3 +362,22 @@ async def test_templates_use_nothing_htmx_would_eval_and_the_login_post_carries_
         "/dashboard/login", data={"token": hub.admin}, headers={"Origin": "http://test"}
     )
     assert r.status_code == 303
+
+
+async def test_agents_page_and_drawer_reveal_hidden_characters(hub):
+    """Seen in the browser (TASK-056): bidi text in a presence task / message rendered REVERSED in the agent card
+    and drawer because that view model did not reveal it."""
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("w1")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO presence(agent_id, status, task, heartbeat_at, connected) VALUES ('w1','busy',?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1)"
+            " ON CONFLICT(agent_id) DO UPDATE SET status='busy', task=excluded.task, connected=1",
+            ("idle‮ hidden",),
+        )
+    await add_message(hub, "w1", body="drawer‮text​")
+    c = await login(hub)
+    for path in ("/dashboard/agents", "/dashboard/agents/w1/drawer"):
+        html = (await c.get(path)).text
+        assert "‮" not in html and "​" not in html, path
+        assert "[hidden U+202E]" in html, path

@@ -118,7 +118,9 @@ async def work_view(db: Database, f: Filters) -> dict[str, Any]:
     idle = [
         {"id": a["id"], "machine": a["machine"]}
         for a in await agents.list_agents(db)
-        if a["presence"]["status"] == "idle" and a["id"] != "ayman"
+        if a["presence"]["status"] == "idle"
+        and a["id"] != "ayman"
+        and a["kind"] not in ("system", "human")
     ]
     people = await db.fetchall(
         "SELECT DISTINCT assignee_id FROM tasks WHERE assignee_id IS NOT NULL ORDER BY 1"

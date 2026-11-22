@@ -14,6 +14,7 @@ from typing import Any
 
 from hub.agents import service as agents
 from hub.console.service import ago
+from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 
@@ -51,7 +52,9 @@ def until(ts: str | None, now: datetime) -> str:
 
 def trunc(s: Any, n: int) -> str:
     t = " ".join(str(s or "").split())
-    return t if len(t) <= n else t[: n - 1] + "…"
+    return reveal(
+        t if len(t) <= n else t[: n - 1] + "…"
+    )  # hidden/bidi characters shown, never rendered
 
 
 def device_of(a: dict[str, Any]) -> str:
