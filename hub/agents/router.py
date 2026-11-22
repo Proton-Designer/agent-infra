@@ -163,6 +163,7 @@ async def get_agent(
 @router.delete("/{agent_id}")
 async def revoke_agent(
     agent_id: str,
+    request: Request,
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -184,6 +185,7 @@ async def revoke_agent(
         ids = await service.revoke(db, ctx.agent_id, agent_id)
     except AgentError as e:
         raise _http(e) from e
+    await request.app.state.brain_cache.clear()  # best effort: brain-mcp forgets cached tokens
     return {"revoked": ids}
 
 

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiosqlite
@@ -204,7 +205,11 @@ async def reap_once(
 
 
 async def run_forever(
-    db: Database, notifier: Notifier, presence: Presence, interval_s: float
+    db: Database,
+    notifier: Notifier,
+    presence: Presence,
+    interval_s: float,
+    on_revoked: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
     while True:
         await asyncio.sleep(interval_s)
@@ -213,5 +218,7 @@ async def run_forever(
                 reaped = await reap_once(db, notifier, presence)
                 if reaped:
                     log.info("reaped agents", extra={"agents": reaped})
+                    if on_revoked is not None:  # their tokens were revoked: brain-mcp must forget
+                        await on_revoked()
             except Exception:
                 log.exception("reaper pass failed")

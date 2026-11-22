@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.router import router as auth_router
@@ -51,7 +52,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         reaper: asyncio.Task[None] | None = None
         if settings.reaper_interval_s > 0:
             reaper = asyncio.create_task(
-                reaper_loop(db, app.state.notifier, presence, settings.reaper_interval_s)
+                reaper_loop(
+                    db,
+                    app.state.notifier,
+                    presence,
+                    settings.reaper_interval_s,
+                    app.state.brain_cache.clear,
+                )
             )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         try:
@@ -68,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Agent Hub", lifespan=lifespan)
     app.state.settings = settings
     app.state.notifier = Notifier()
+    app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
     app.include_router(agents_router)

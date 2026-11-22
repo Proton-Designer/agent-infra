@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     reaper_interval_s: float = 60  # 0 disables the reaper loop
     # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
     # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.
+    # brain-mcp base URL and the file holding the brain SERVICE token: after a token/agent revoke the
+    # hub tells brain-mcp to drop its introspection cache. Empty = off (cache TTL is 60 s).
+    brain_mcp_url: str = ""
+    brain_service_token_file: str = ""
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
 
     @field_validator("mcp_allowed_hosts", mode="before")

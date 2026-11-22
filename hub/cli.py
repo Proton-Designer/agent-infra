@@ -58,6 +58,13 @@ def _show_token(agent_id: str, token: str, expires_at: str | None) -> None:
     typer.echo("This token is shown once and is not stored; copy it now.")
 
 
+def _clear_brain_cache() -> None:
+    """Best effort: brain-mcp caches introspection for 60 s; tell it a token was revoked."""
+    from hub.agents.brain_hook import from_settings
+
+    from_settings(get_settings()).clear_sync()
+
+
 @app.command()
 def init(db: str | None = DbOption) -> None:
     """Create the db and the `ayman` owner with an admin token (printed once)."""
@@ -134,6 +141,7 @@ def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
         return await service.revoke(d, "cli", agent_id)
 
     typer.echo("revoked: " + ", ".join(_run(db, fn)))
+    _clear_brain_cache()
 
 
 @app.command("dashboard-login")
@@ -157,6 +165,7 @@ def token_rotate(agent_id: str, db: str | None = DbOption) -> None:
         _show_token(c.id, c.token, c.expires_at)
 
     _run(db, fn)
+    _clear_brain_cache()
 
 
 if __name__ == "__main__":
