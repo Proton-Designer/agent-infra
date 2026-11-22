@@ -12,6 +12,7 @@ import datetime as dt
 import re
 from typing import Any
 
+import yaml
 from frontmatter.default_handlers import YAMLHandler
 
 from brain.model import (
@@ -27,6 +28,18 @@ __all__ = ["RELATION_WHITELIST", "GenericRelation", "Link", "ParsedNote", "parse
 
 MAX_PARSE_BYTES = 1_000_000  # larger files: metadata only
 DOMAIN_LEVELS = 2  # domain = first two folder levels (area/project); scopes are prefix-based
+MAX_FRONTMATTER_BYTES = 16 * 1024  # a larger frontmatter block is not parsed at all
+MAX_STRINGS = 1000  # items flattened out of one frontmatter value
+MAX_NESTING = 4
+MAX_TITLE = 200
+MAX_TYPE = 40
+MAX_SHORT = 200  # status, created, alias, link target
+MAX_TAGS = 50
+MAX_TAG_LEN = 64
+MAX_ALIASES = 50
+MAX_RELATION_TARGETS = 100  # per relation type / in total for generic relations
+MAX_LINKS = 500
+MAX_SEGMENT = 64
 SUMMARY_AUTO_MAX = 280
 SUMMARY_EXPLICIT_MAX = 300
 
@@ -41,6 +54,19 @@ _INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _FRONTMATTER_BLOCK = re.compile(r"\A---[ \t]*\n.*?\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses anchors and aliases: shared objects make tiny documents expand
+    exponentially (a few hundred bytes can mean 10^9 strings), and notes are written by agents."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        ev = self.peek_event()
+        if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None) is not None:
+            raise yaml.constructor.ConstructorError(
+                None, None, "anchors and aliases are not allowed in frontmatter", ev.start_mark
+            )
+        return super().compose_node(parent, index)
 
 
 # --------------------------------------------------------------------------------------------
@@ -67,13 +93,14 @@ def _segment(name: str) -> str:
     return re.sub(r"\s+", "-", name.strip().casefold())
 
 
-def domain_for(path: str | None, declared: str | None = None) -> str:
-    """Frontmatter `domain:` wins; else the note's first TWO folder levels under the brain root,
-    lowercased (`Business/MyHomeBase/Clients/Acme/x.md` -> `business/myhomebase`); folders
-    starting with `_` at the top level map to `system:<name>`; notes at the root are `inbox`.
-    Scope checks are prefix-based on this value. No folder names are hardcoded."""
-    if declared and declared.strip():
-        return declared.strip().casefold()
+_DECLARED_OK = re.compile(r"^[a-z0-9][a-z0-9\-]*(/[a-z0-9][a-z0-9\-]*)?$")
+
+
+def folder_domain(path: str | None) -> str:
+    """The note's first TWO folder levels under the brain root, lowercased
+    (`Business/MyHomeBase/Clients/Acme/x.md` -> `business/myhomebase`); folders starting with `_`
+    at the top level map to `system:<name>`; notes at the root are `inbox`. No folder names are
+    hardcoded."""
     parts = [p for p in (path or "").replace("\\", "/").split("/") if p]
     folders = parts[:-1]  # drop the file name
     if not folders:
@@ -84,6 +111,35 @@ def domain_for(path: str | None, declared: str | None = None) -> str:
     return "/".join(_segment(f) for f in folders[:DOMAIN_LEVELS])
 
 
+def _normalize_declared(declared: str) -> str | None:
+    d = re.sub(r"\s+", "-", declared.strip().casefold()).strip("/")
+    if not d or ":" in d or not _DECLARED_OK.match(d):
+        return None
+    if any(len(seg) > MAX_SEGMENT for seg in d.split("/")):
+        return None
+    return d
+
+
+def resolve_domain(path: str | None, declared: str | None = None) -> tuple[str, str | None]:
+    """(domain, warning). A frontmatter `domain:` may only NARROW the folder-derived domain:
+    after normalisation (`[a-z0-9-/]`, at most two levels, no ':') it is accepted only if it equals
+    the folder domain or sits under it. Anything else (a forged `system:*`, `public`, another
+    area) is ignored with a warning, so a note can never widen or move its own scope."""
+    folder = folder_domain(path)
+    if declared is None or not declared.strip():
+        return folder, None
+    d = _normalize_declared(declared)
+    if d is None:
+        return folder, f"domain: {declared.strip()[:60]!r} is not a valid domain; using {folder!r}"
+    if d == folder or d.startswith(folder + "/"):
+        return d, None
+    return folder, f"domain: {d!r} is outside {folder!r}; using the folder domain"
+
+
+def domain_for(path: str | None, declared: str | None = None) -> str:
+    return resolve_domain(path, declared)[0]
+
+
 # --------------------------------------------------------------------------------------------
 # wikilinks and markdown structure
 # --------------------------------------------------------------------------------------------
@@ -92,7 +148,7 @@ def _target_of(inner: str) -> str | None:
     target = inner.replace("\\|", "|").split("|", 1)[0]
     target = re.split(r"[#^]", target, maxsplit=1)[0]
     target = " ".join(target.split())
-    if not target or _ATTACHMENT_EXT.search(target):
+    if not target or len(target) > MAX_SHORT or _ATTACHMENT_EXT.search(target):
         return None
     return target
 
@@ -123,11 +179,33 @@ def _strip_fences(text: str) -> str:
     return "\n".join(out)
 
 
+_LIST_ITEM = re.compile(r"^\s{0,3}([-*+]|\d{1,9}[.)])\s")
+
+
+def _strip_indented_code(text: str) -> str:
+    """Drop 4-space/tab indented code blocks: they start after a blank line (or the start of the
+    document) and are not list continuations."""
+    out: list[str] = []
+    prev_blank, in_list = True, False
+    for line in text.split("\n"):
+        indented = line.startswith(("    ", "\t")) and line.strip() != ""
+        if indented and prev_blank and not in_list:
+            continue
+        if line.strip():
+            if not line.startswith((" ", "\t")) or _LIST_ITEM.match(line):
+                in_list = bool(_LIST_ITEM.match(line))
+        prev_blank = not line.strip()
+        out.append(line)
+    return "\n".join(out)
+
+
 def _prose(text: str) -> str:
-    """Body with code (fenced and inline) and HTML comments removed: what counts for links."""
+    """Body with code (fenced, indented and inline) and HTML comments removed: what counts for
+    links. Inline code cannot span a blank line, so it is matched per paragraph."""
     text = _strip_fences(text)
     text = _HTML_COMMENT.sub(" ", text)
-    return _INLINE_CODE.sub(" ", text)
+    text = _strip_indented_code(text)
+    return "\n\n".join(_INLINE_CODE.sub(" ", para) for para in re.split(r"\n[ \t]*\n", text))
 
 
 def extract_links(body: str, own_names: frozenset[str] = frozenset()) -> list[Link]:
@@ -173,20 +251,31 @@ def auto_summary(body: str) -> str:
 # --------------------------------------------------------------------------------------------
 def _strings(value: Any) -> list[str]:
     """Flatten scalars / lists / nested lists to non-empty strings (`[[X]]` unquoted in YAML is
-    a nested list `[["X"]]`, so nesting is flattened and read as a wikilink target)."""
-    if value is None:
-        return []
-    if isinstance(value, (list, tuple, set)):
-        out: list[str] = []
-        for v in value:
-            out.extend(_strings(v))
-        return out
-    if isinstance(value, (dt.date, dt.datetime)):
-        return [value.isoformat()]
-    if isinstance(value, dict):
-        return []
-    s = str(value).strip()
-    return [s] if s else []
+    a nested list `[["X"]]`, so nesting is flattened and read as a wikilink target).
+
+    Bounded: at most MAX_STRINGS items, MAX_NESTING levels, each container visited once, so no
+    frontmatter value can make this expand without limit."""
+    out: list[str] = []
+    seen: set[int] = set()
+
+    def walk(v: Any, depth: int) -> None:
+        if len(out) >= MAX_STRINGS or v is None:
+            return
+        if isinstance(v, (list, tuple, set)):
+            if depth >= MAX_NESTING or id(v) in seen:
+                return
+            seen.add(id(v))
+            for item in v:
+                walk(item, depth + 1)
+        elif isinstance(v, (dt.date, dt.datetime)):
+            out.append(v.isoformat())
+        elif not isinstance(v, dict):
+            text = str(v).strip()
+            if text:
+                out.append(text)
+
+    walk(value, 0)
+    return out
 
 
 def _scalar(value: Any) -> str | None:
@@ -226,6 +315,13 @@ def _list_field(value: Any) -> list[str]:
     return [i for i in items if i]
 
 
+def _capped(items: list[Any], limit: int, what: str, note: ParsedNote) -> list[Any]:
+    if len(items) > limit:
+        note.warnings.append(f"{what}: more than {limit} entries; extra ignored")
+        return items[:limit]
+    return items
+
+
 def _relation_type(key: str) -> str:
     return re.sub(r"[\s\-]+", "_", key.strip()).upper()
 
@@ -252,7 +348,9 @@ def _split_relations(meta: dict[str, Any], note: ParsedNote) -> None:
     elif raw is not None:
         note.warnings.append("relations: expected a mapping; ignored")
     for rel, targets in list(note.relations.items()):
-        note.relations[rel] = _dedupe(targets)
+        note.relations[rel] = _capped(
+            _dedupe(targets), MAX_RELATION_TARGETS, f"relation {rel}", note
+        )
     seen: set[tuple[str, str]] = set()
     unique: list[GenericRelation] = []
     for g in note.generic_relations:
@@ -260,7 +358,7 @@ def _split_relations(meta: dict[str, Any], note: ParsedNote) -> None:
         if k not in seen:
             seen.add(k)
             unique.append(g)
-    note.generic_relations = unique
+    note.generic_relations = _capped(unique, MAX_RELATION_TARGETS, "generic relations", note)
 
 
 # --------------------------------------------------------------------------------------------
@@ -294,7 +392,9 @@ def parse_note(
         try:
             handler = YAMLHandler()
             block, body = handler.split(text)
-            loaded = handler.load(block)
+            if len(block.encode("utf-8")) > MAX_FRONTMATTER_BYTES:
+                raise ValueError("frontmatter block is larger than 16 KB")
+            loaded = handler.load(block, Loader=_NoAliasLoader)
             if loaded is None:
                 loaded = {}
             if not isinstance(loaded, dict):
@@ -307,15 +407,20 @@ def parse_note(
 
     declared_title = _scalar(meta.get("title"))
     if declared_title:
-        note.title = declared_title
-        note.slug = slugify(declared_title)
-    note.type = (_scalar(meta.get("type")) or DEFAULT_TYPE).casefold()
-    note.aliases = _dedupe(_list_field(meta.get("aliases")))
-    note.tags = _dedupe([t.lstrip("#").strip().casefold() for t in _list_field(meta.get("tags"))])
-    note.tags = [t for t in note.tags if t]
-    note.status = _scalar(meta.get("status"))
-    note.created = _scalar(meta.get("created"))
-    note.domain = domain_for(path, _scalar(meta.get("domain")))
+        note.title = declared_title[:MAX_TITLE]
+    note.title = note.title[:MAX_TITLE]
+    note.slug = slugify(note.title)
+    note.type = (_scalar(meta.get("type")) or DEFAULT_TYPE).casefold()[:MAX_TYPE]
+    aliases = [a[:MAX_SHORT] for a in _list_field(meta.get("aliases"))]
+    note.aliases = _capped(_dedupe(aliases), MAX_ALIASES, "aliases", note)
+    tags = [t.lstrip("#").strip().casefold() for t in _list_field(meta.get("tags"))]
+    tags = [t for t in tags if t and len(t) <= MAX_TAG_LEN]
+    note.tags = _capped(_dedupe(tags), MAX_TAGS, "tags", note)
+    note.status = (_scalar(meta.get("status")) or "")[:MAX_SHORT] or None
+    note.created = (_scalar(meta.get("created")) or "")[:MAX_SHORT] or None
+    note.domain, domain_warning = resolve_domain(path, _scalar(meta.get("domain")))
+    if domain_warning:
+        note.warnings.append(domain_warning)
     _split_relations(meta, note)
 
     explicit = _scalar(meta.get("summary"))
@@ -327,5 +432,5 @@ def parse_note(
         note.summary_source = "auto" if note.summary else ""
 
     own = frozenset(normalize_name(n) for n in [note.title, *note.aliases])
-    note.links = extract_links(body, own)
+    note.links = _capped(extract_links(body, own), MAX_LINKS, "links", note)
     return note
