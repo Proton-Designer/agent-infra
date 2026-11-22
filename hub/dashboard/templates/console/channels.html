@@ -1,0 +1,12 @@
+{% extends "console/base_console.html" %}
+{% block title %}Channels · Agent Hub{% endblock %}
+{% block content %}
+<section class="wide"><h2>Rooms and DMs</h2>
+<table class="rooms">
+<tr><th>Room</th><th>Kind</th><th>Members</th><th>Last</th><th>Unread</th><th>Msgs/h</th></tr>
+{% for r in rooms %}
+<tr><td><a href="/dashboard/channels/{{ r.id }}">{{ r.label }}</a></td><td>{{ r.kind }}</td><td>{{ r.members }}</td><td class="muted">{{ r.last }}</td><td>{{ r.unread if r.unread is not none else "—" }}</td><td>{{ r.rate }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No rooms.</td></tr>{% endfor %}
+</table></section>
+<section class="wide"><h2>Bridges</h2>{% include "console/_bridges.html" %}</section>
+{% endblock %}

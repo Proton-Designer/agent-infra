@@ -1,0 +1,4 @@
+<form id="post-form" class="post" hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
+<textarea name="body" rows="3" maxlength="16000" placeholder="Post as ayman (goes through the normal send path: limits, hop and audit apply)" required></textarea>
+<div><button>Send</button>{% if result %} <span class="{{ 'ok' if result.ok else 'err' }}">{{ result.text }}</span>{% endif %}</div>
+</form>

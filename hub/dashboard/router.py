@@ -70,6 +70,7 @@ def _short(env_row: Any) -> dict[str, Any]:
         "seq": env_row["seq"],
         "id": env_row["id"],
         "room": env_row["room_name"] or env_row["room_id"],
+        "room_id": env_row["room_id"],
         "from": env_row["sender_id"],
         "kind": env_row["kind"],
         "sent_at": env_row["created_at"],

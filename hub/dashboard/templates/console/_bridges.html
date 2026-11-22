@@ -1,0 +1,6 @@
+<div id="bridges" hx-get="/dashboard/fragments/bridges" hx-trigger="every 15s" hx-swap="outerHTML">
+{% for p in panels %}
+<div class="card bridge {{ p.state }}"><h3><span class="chip {{ p.state }}">{{ p.state }}</span> {{ p.name }}</h3>
+<table>{% for k, v in p.rows %}<tr><td class="muted">{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table></div>
+{% endfor %}
+</div>

@@ -1,0 +1,14 @@
+{% extends "console/base_console.html" %}
+{% block title %}{{ room.name }} · Agent Hub{% endblock %}
+{% block content %}
+<section class="wide"><h2><a href="/dashboard/channels">Channels</a> / {{ room.name }} <span class="muted">{{ room.kind }}{% if room.topic %} · {{ room.topic }}{% endif %}</span></h2>
+<div>{% for m in room.members %}<span class="chip off" title="{{ m.kind }} · {{ m.trust_tier }}">{{ m.agent_id }}{% if m.role != "member" %} ({{ m.role }}){% endif %}</span> {% endfor %}</div>
+</section>
+<section class="wide"><h2>Live feed <span id="feed-state" class="muted">connecting…</span> <span class="muted">untrusted peer content, plain text</span></h2>
+<ul id="feed" data-room="{{ room.id }}">
+{% for m in room.messages %}<li><div class="meta" title="{{ m.sent_at }}">#{{ m.seq }} · {{ m.from }} · {{ m.kind }}</div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
+</ul>
+{% include "console/_post.html" %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="/dashboard/static/channels.js"></script>{% endblock %}

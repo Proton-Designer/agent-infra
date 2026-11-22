@@ -1,0 +1,138 @@
+"""Channels page (docs/70-control-center.md §3): rooms + DMs, the bridges panel, one room with a live feed and
+post-as-Ayman. Read models only; posting goes through the normal message service, so every limit, the hop
+breaker and the audit apply exactly as for any sender."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.console.service import ago
+from hub.db.conn import Database
+from hub.messages.envelope import ENVELOPE_SELECT
+
+FEED_LIMIT = 50
+
+
+def _hour_ago() -> str:
+    return (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+async def rooms_list(db: Database, owner_id: str) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT r.id, r.name, r.kind,"
+        " (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS members,"
+        " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
+        " (SELECT COUNT(*) FROM messages x WHERE x.room_id = r.id AND x.created_at > ?) AS last_hour,"
+        " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = ?) AS my_read"
+        " FROM rooms r WHERE r.archived_at IS NULL ORDER BY last_activity DESC, r.name",
+        (_hour_ago(), owner_id),
+    )
+    out = []
+    for r in rows:
+        unread = None
+        if r["my_read"] is not None:
+            u = await db.fetchone(
+                "SELECT COUNT(*) AS n FROM messages WHERE room_id=? AND seq > ? AND sender_id != ?",
+                (r["id"], r["my_read"], owner_id),
+            )
+            unread = u["n"] if u else 0
+        label = r["name"]
+        if not label:  # a DM: show who is in it
+            ms = await db.fetchall(
+                "SELECT agent_id FROM members WHERE room_id=? ORDER BY agent_id", (r["id"],)
+            )
+            label = " ↔ ".join(m["agent_id"] for m in ms) or r["id"]
+        out.append({
+            "id": r["id"], "label": label, "kind": r["kind"], "members": r["members"],
+            "last": ago(r["last_activity"]) if r["last_activity"] else "never",
+            "unread": unread, "rate": r["last_hour"],
+        })  # fmt: skip
+    return out
+
+
+def _flag(v: Any) -> str:
+    return "yes" if v else "no"
+
+
+def _row(label: str, value: Any) -> tuple[str, str]:
+    return label, "never" if value is None else str(value)
+
+
+def bridge_panels(
+    app_state: Any, statuses: dict[str, dict[str, Any] | None]
+) -> list[dict[str, Any]]:
+    """Display rows from the bridges' status() dicts (already secret-free); absent = 'off'."""
+    panels: list[dict[str, Any]] = []
+    s = statuses.get("slack")
+    if s is None:
+        panels.append({"name": "Slack bridge", "state": "off", "rows": [("state", "off")]})
+    else:
+        bad = bool(s.get("error") or s.get("refused") or s.get("failures_24h"))
+        panels.append({
+            "name": "Slack bridge", "state": "warn" if bad else "ok",
+            "rows": [
+                _row("channel", s.get("channel")), _row("peer configured", _flag(s.get("peer_configured"))),
+                _row("last in", ago(s["last_in"]) if s.get("last_in") else None),
+                _row("last out", ago(s["last_out"]) if s.get("last_out") else None),
+                _row("queue depth", s.get("queue_depth")),
+                _row("errors (24 h)", s.get("failures_24h")),
+                _row("send / poll failures", f"{s.get('send_failures', 0)} / {s.get('poll_failures', 0)}"),
+            ],
+        })  # fmt: skip
+        ring = s.get("ring")
+        if ring is None:
+            panels.append({"name": "Spectre ring", "state": "off", "rows": [("enabled", "no")]})
+        else:
+            dead = ring.get("session") == "expired"
+            panels.append({
+                "name": "Spectre ring", "state": "bad" if dead else "ok",
+                "rows": [
+                    ("enabled", "yes"), ("session", ring.get("session", "?")),
+                    _row("last ring", ago(ring["last_ring"]) if ring.get("last_ring") else None),
+                    ("rings today", f"{ring.get('rings_today', 0)} / {ring.get('daily_cap', '?')}"),
+                    ("held", _flag(ring.get("held"))),
+                ],
+            })  # fmt: skip
+    m = statuses.get("email")
+    if m is None:
+        panels.append({"name": "Email bridge", "state": "off", "rows": [("state", "off")]})
+    else:
+        panels.append({
+            "name": "Email bridge", "state": "warn" if m.get("error") or m.get("failures_24h") else "ok",
+            "rows": [
+                _row("last in", ago(m["last_in"]) if m.get("last_in") else None),
+                _row("last out", ago(m["last_out"]) if m.get("last_out") else None),
+                _row("queue depth", m.get("queue_depth")), _row("awaiting reply", m.get("awaiting_reply")),
+                _row("errors (24 h)", m.get("failures_24h")),
+            ],
+        })  # fmt: skip
+    panels.append(
+        {"name": "ntfy", "state": "off", "rows": [("state", "not configured in this hub")]}
+    )
+    return panels
+
+
+async def room_detail(db: Database, room_id: str) -> dict[str, Any] | None:
+    from hub.dashboard.router import _short
+
+    room = await db.fetchone("SELECT id, name, kind, topic FROM rooms WHERE id=?", (room_id,))
+    if room is None:
+        return None
+    members = await db.fetchall(
+        "SELECT m.agent_id, m.role, a.trust_tier, a.kind FROM members m JOIN agents a ON a.id=m.agent_id"
+        " WHERE m.room_id=? ORDER BY m.agent_id",
+        (room_id,),
+    )
+    msgs = await db.fetchall(
+        ENVELOPE_SELECT + " WHERE m.room_id=? ORDER BY m.seq DESC LIMIT ?", (room_id, FEED_LIMIT)
+    )
+    return {
+        "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
+        "members": [dict(m) for m in members],
+        "messages": [_short(r) for r in reversed(msgs)],
+    }  # fmt: skip
