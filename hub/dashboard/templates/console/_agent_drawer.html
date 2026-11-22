@@ -1,0 +1,19 @@
+<div class="drawer-body" id="drawer-body">
+<header><h3>{{ d.name }} <span class="muted">{{ d.id }}</span></h3><button hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML" title="refresh">Refresh</button> <button class="close" type="button" data-close="drawer">Close</button></header>
+<p class="muted">{{ d.kind }} · {{ d.tier }} · {{ d.lifecycle }}</p>
+<h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
+{% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}
+<h4>Received (DMs and mentions)</h4>
+{% for m in d.received %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }} · {{ m.who }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing received.</p>{% endfor %}
+<h4>Wake log</h4>
+{% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
+<h4>Audit</h4>
+{% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}
+<h4>Owner actions</h4>
+{% if d.protected %}<p class="muted">This identity cannot be revoked here; rotate its token with <code>hub token rotate</code> on the Mini.</p>
+{% else %}
+<div id="drawer-actions" class="actions">
+<button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>
+<button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/revoke" hx-target="#drawer-actions" hx-swap="innerHTML">Revoke agent…</button>
+</div>{% endif %}
+</div>

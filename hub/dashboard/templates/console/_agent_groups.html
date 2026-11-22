@@ -1,0 +1,14 @@
+<div id="agent-groups" hx-get="/dashboard/fragments/agent-cards" hx-trigger="every 5s" hx-swap="outerHTML">
+<p class="muted">{{ cards.online }} online of {{ cards.total }}</p>
+{% for d in cards.devices %}
+<section class="device">
+<h3>{{ d.name }} <span class="muted">{{ d.agents|length }} agent{{ "s" if d.agents|length != 1 }}{% if d.sessions %} · {{ d.online_sessions }}/{{ d.sessions|length }} sessions online{% endif %}</span>
+{% if d.node %}<span class="node {{ d.node.status }}" title="hub-node daemon"><span class="dot {{ d.node.status }}"></span>hub-node {{ d.node.status }} · seen {{ d.node.seen }} ago</span>{% elif d.name in ("Mac Mini", "MacBook") %}<span class="node off" title="no node-&lt;machine&gt; agent found"><span class="dot"></span>no hub-node</span>{% endif %}</h3>
+<div class="grid">
+{% for c in d.agents %}{% include "console/_agent_card.html" %}{% endfor %}
+</div>
+{% if d.sessions %}<details class="sessions"><summary>{{ d.sessions|length }} session{{ "s" if d.sessions|length != 1 }}</summary>
+<div class="grid">{% for c in d.sessions %}{% include "console/_agent_card.html" %}{% endfor %}</div></details>{% endif %}
+</section>
+{% else %}<p class="muted">No agents.</p>{% endfor %}
+</div>

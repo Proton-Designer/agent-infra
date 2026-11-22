@@ -1,0 +1,212 @@
+"""Agents page read models (docs/70 §3 "Agents", CC-3): agents grouped by DEVICE, one card each, a detail drawer.
+
+Read-only SQL with an explicit column allow-list: token hashes, the full wake configuration (it can name URLs or
+Keychain items: only its `type` is shown), scopes of other agents' tokens and agent cards never reach a template.
+Untrusted text (presence task, display name, message snippets, wake errors) is passed through but truncated here and
+autoescaped by Jinja. The owner actions (revoke, rotate) live in hub/console/agents_router.py.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.agents import service as agents
+from hub.console.service import ago
+from hub.dashboard.router import _task_title
+from hub.db.conn import Database
+
+SNIPPET = 160
+TASK_TEXT = 80
+CHANNELS_MAX = 8
+DRAWER_ROWS = 10
+DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "External", "Other")
+STATES = ("idle", "busy", "blocked", "away", "offline")
+KIND_ICON = {  # name of the inline SVG symbol (console/_icons.html)
+    "claude_code": "terminal", "subagent": "terminal", "sdk_worker": "gear", "claude_routine": "cloud",
+    "claude_app": "chat", "chatgpt": "chat", "gemini": "chat", "perplexity": "chat", "spectre": "chat",
+    "voice": "mic", "human": "person", "system": "gear",
+}  # fmt: skip
+PLUMBING = ("brain-svc", "launcher-", "node-")
+
+
+def until(ts: str | None, now: datetime) -> str:
+    """'in 80 d' / 'never' (a token without an expiry): never a raw ISO timestamp on a card."""
+    if not ts:
+        return "never"
+    try:
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return "?"
+    s = max(0, int((t - now).total_seconds()))
+    return (
+        f"in {s // 86400} d"
+        if s >= 172800
+        else f"in {round(s / 3600)} h"
+        if s >= 5400
+        else f"in {round(s / 60)} m"
+    )
+
+
+def trunc(s: Any, n: int) -> str:
+    t = " ".join(str(s or "").split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def device_of(a: dict[str, Any]) -> str:
+    """docs/70 §5: the machine for local agents; derived from tier/kind for public and external ones."""
+    if a["trust_tier"] == "external" or a["id"] == "spectre":
+        return "External"
+    if a["trust_tier"] == "public":
+        return "Cloud"
+    m = (a.get("machine") or "").lower()
+    if m.startswith("mini") or "mac-mini" in m or "macmini" in m:
+        return "Mac Mini"
+    if "macbook" in m:
+        return "MacBook"
+    return "Other"
+
+
+def is_plumbing(agent_id: str) -> bool:
+    return any(agent_id == p or (p.endswith("-") and agent_id.startswith(p)) for p in PLUMBING)
+
+
+def _wake_type(raw: str | None) -> str | None:
+    try:
+        d = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    t = d.get("type") if isinstance(d, dict) else None
+    return t if isinstance(t, str) and t.isidentifier() and len(t) <= 32 else None
+
+
+async def _by_agent(db: Database, sql: str, params: tuple = ()) -> dict[str, list[Any]]:
+    out: dict[str, list[Any]] = {}
+    for r in await db.fetchall(sql, params):
+        out.setdefault(r["agent_id"], []).append(r)
+    return out
+
+
+async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    rows = await agents.list_agents(db)
+    wake_raw = {
+        r["id"]: r["wake"]
+        for r in await db.fetchall("SELECT id, wake FROM agents WHERE revoked_at IS NULL")
+    }
+    tokens = await _by_agent(
+        db,
+        "SELECT agent_id, MIN(created_at) AS first, MAX(created_at) AS newest, MAX(last_used_at) AS used,"
+        " MIN(expires_at) AS expires, COUNT(*) AS n FROM tokens WHERE revoked_at IS NULL"
+        " AND (expires_at IS NULL OR expires_at > ?) GROUP BY agent_id",
+        (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
+    )
+    wakes = await _by_agent(
+        db,
+        "SELECT w.agent_id, w.type, w.ok, w.at, w.error FROM wake_log w WHERE w.at = ("
+        " SELECT MAX(at) FROM wake_log x WHERE x.agent_id = w.agent_id)",
+    )
+    chans = await _by_agent(
+        db,
+        "SELECT m.agent_id, COALESCE(r.name, r.id) AS name, r.kind FROM members m JOIN rooms r ON r.id = m.room_id"
+        " WHERE r.archived_at IS NULL AND r.kind <> 'dm' ORDER BY r.name",
+    )
+    tasks = await _by_agent(
+        db,
+        "SELECT t.assignee_id AS agent_id, t.state, m.body, m.data FROM tasks t JOIN messages m ON m.id = t.message_id"
+        " WHERE t.assignee_id IS NOT NULL AND t.state IN ('working','input_required')"
+        " ORDER BY t.updated_at DESC",
+    )
+    devices: dict[str, dict[str, Any]] = {
+        d: {"name": d, "agents": [], "sessions": [], "node": None} for d in DEVICE_ORDER
+    }
+    for a in rows:
+        aid = a["id"]
+        tk = (tokens.get(aid) or [None])[0]
+        w = (wakes.get(aid) or [None])[0]
+        task = (tasks.get(aid) or [None])[0]
+        card = {
+            "id": aid,
+            "name": trunc(a.get("display_name") or aid, 40),
+            "kind": a["kind"],
+            "icon": KIND_ICON.get(a["kind"], "gear"),
+            "tier": a["trust_tier"],
+            "lifecycle": a["lifecycle"],
+            "status": a["presence"]["status"] if a["presence"]["status"] in STATES else "offline",
+            "task": trunc(a["presence"]["task"], TASK_TEXT),
+            "linked_task": (
+                {"state": task["state"], "title": trunc(_task_title(task["body"], task["data"]), TASK_TEXT)}
+                if task
+                else None
+            ),
+            "seen": ago(a["presence"]["heartbeat_at"], now),
+            "seen_at": a["presence"]["heartbeat_at"],
+            "wake": _wake_type(wake_raw.get(aid)) or "none",
+            "wake_last": (
+                {"ok": bool(w["ok"]), "type": trunc(w["type"], 20), "ago": ago(w["at"], now), "error": trunc(w["error"], 60)}
+                if w
+                else None
+            ),
+            "channels": [trunc(c["name"], 30) for c in (chans.get(aid) or [])][:CHANNELS_MAX],
+            "channels_more": max(0, len(chans.get(aid) or []) - CHANNELS_MAX),
+            "token": (
+                {"age": ago(tk["first"], now), "used": ago(tk["used"], now), "expires": until(tk["expires"], now), "n": tk["n"]}
+                if tk
+                else None
+            ),
+            "plumbing": is_plumbing(aid),
+            "protected": aid in agents.PROTECTED_IDS,
+            "machine": a.get("machine") or "",
+        }  # fmt: skip
+        dev = devices[device_of(a)]
+        (dev["sessions"] if a["lifecycle"] != "permanent" else dev["agents"]).append(card)
+    # device card: the hub-node daemon (agent node-<machine>) and the live session count
+    for d in devices.values():
+        for c in d["agents"]:
+            if c["id"].startswith("node-"):
+                d["node"] = {"id": c["id"], "status": c["status"], "seen": c["seen"]}
+        d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
+    shown = [d for d in devices.values() if d["agents"] or d["sessions"]]
+    total = sum(len(d["agents"]) + len(d["sessions"]) for d in shown)
+    online = sum(1 for d in shown for c in d["agents"] + d["sessions"] if c["status"] != "offline")
+    return {"devices": shown, "total": total, "online": online}
+
+
+async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any] | None:
+    """Recent traffic, wake log and audit of one agent (owner-only; every page view of it is audited by the router)."""
+    now = now or datetime.now(UTC)
+    a = await agents.get_agent(db, agent_id)
+    if a is None:
+        return None
+    sent = await db.fetchall(
+        "SELECT m.seq, m.created_at, COALESCE(r.name, r.id) AS room, m.body FROM messages m JOIN rooms r ON r.id = m.room_id"
+        " WHERE m.sender_id = ? ORDER BY m.seq DESC LIMIT ?",
+        (agent_id, DRAWER_ROWS),
+    )
+    got = await db.fetchall(
+        "SELECT m.seq, m.created_at, COALESCE(r.name, r.id) AS room, m.sender_id AS who, m.body FROM messages m"
+        " JOIN rooms r ON r.id = m.room_id JOIN members mem ON mem.room_id = m.room_id AND mem.agent_id = ?"
+        " WHERE m.sender_id <> ? AND (r.kind = 'dm' OR m.mentions LIKE ?) ORDER BY m.seq DESC LIMIT ?",
+        (agent_id, agent_id, f'%"{agent_id}"%', DRAWER_ROWS),
+    )
+    wake = await db.fetchall(
+        "SELECT type, ok, at, error FROM wake_log WHERE agent_id = ? ORDER BY at DESC LIMIT ?",
+        (agent_id, DRAWER_ROWS),
+    )
+    aud = await db.fetchall(
+        "SELECT action, target, at FROM audit_log WHERE agent_id = ? OR target = ? ORDER BY at DESC LIMIT ?",
+        (agent_id, agent_id, DRAWER_ROWS),
+    )
+    return {
+        "id": agent_id,
+        "name": trunc(a.get("display_name") or agent_id, 40),
+        "kind": a["kind"],
+        "tier": a["trust_tier"],
+        "lifecycle": a["lifecycle"],
+        "protected": agent_id in agents.PROTECTED_IDS,
+        "sent": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "text": trunc(r["body"], SNIPPET)} for r in sent],
+        "received": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "who": r["who"], "text": trunc(r["body"], SNIPPET)} for r in got],
+        "wake_log": [{"ago": ago(r["at"], now), "type": trunc(r["type"], 20), "ok": bool(r["ok"]), "error": trunc(r["error"], 60)} for r in wake],
+        "audit": [{"ago": ago(r["at"], now), "action": trunc(r["action"], 40), "target": trunc(r["target"], 40)} for r in aud],
+    }  # fmt: skip

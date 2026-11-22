@@ -18,6 +18,7 @@ from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
+from hub.console.agents_router import router as console_agents_router
 from hub.console.router import router as console_router
 from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
@@ -144,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(goals_router)
     app.include_router(stream_router)
     app.include_router(console_router)
+    app.include_router(console_agents_router)
     app.include_router(dashboard_router)
     app.mount(
         "/dashboard/static",

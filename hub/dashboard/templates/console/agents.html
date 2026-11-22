@@ -1,0 +1,11 @@
+{% extends "console/base_console.html" %}
+{% block title %}Agents · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/agents.css">
+{% include "console/_icons.html" %}
+<section class="wide" id="agents-top"><h2>Agents <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
+{% include "console/_agent_groups.html" %}
+</section>
+<aside id="drawer" class="drawer" aria-live="polite"></aside>
+<script src="/dashboard/static/agents.js"></script>
+{% endblock %}
