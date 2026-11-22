@@ -87,6 +87,12 @@ class DriveClient(Protocol):
         cached by the caller."""
         ...
 
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes:
+        """A Google-native file exported as `mime_type` (files.export). Raises DriveError(413) if the
+        export is larger than `max_bytes`, DriveError(400/403) if the format is not offered. Never
+        cached by the caller."""
+        ...
+
 
 # --------------------------------------------------------------------------------------------
 # real client
@@ -244,6 +250,26 @@ class GoogleDrive:
             raise DriveError(413, "fileTooLarge", f"file is larger than {DOWNLOAD_CAP} bytes")
         return data
 
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes:
+        import io
+
+        from googleapiclient.http import MediaIoBaseDownload
+
+        def fetch() -> bytes:
+            req = self._svc.files().export_media(fileId=file_id, mimeType=mime_type)
+            buf = io.BytesIO()
+            dl = MediaIoBaseDownload(buf, req, chunksize=256 * 1024)
+            done = False
+            while not done:
+                _status, done = dl.next_chunk()
+                if buf.tell() > max_bytes:  # stop reading: never hold an unbounded export
+                    raise DriveError(
+                        413, "exportTooLarge", f"export is larger than {max_bytes} bytes"
+                    )
+            return buf.getvalue()
+
+        return bytes(await self._run(fetch))
+
 
 # --------------------------------------------------------------------------------------------
 # in-memory fake
@@ -254,6 +280,8 @@ class _Node:
     content: bytes = b""
     seq: int = 0  # sequence of the last change to this file
     removed: bool = False
+    plain: bytes | None = None  # Docs: the text/plain export
+    markdown_export: bool = True  # Docs: whether text/markdown is offered
 
 
 @dataclass
@@ -280,6 +308,7 @@ class FakeDrive:
         self._faults: list[_Fault] = []
         self.calls: dict[str, int] = {}
         self.download_ranges: list[int | None] = []
+        self.exports: list[tuple[str, str]] = []  # (file_id, mime) of every export call
         self.on_list_children: Callable[[str], None] | None = None
         self._nodes[self.MY_DRIVE] = _Node(
             DriveFile(self.MY_DRIVE, "My Drive", FOLDER_MIME, parents=[])
@@ -335,9 +364,33 @@ class FakeDrive:
             )
         )
 
+    def add_doc(
+        self,
+        name: str,
+        markdown: str,
+        parent: str | None = None,
+        *,
+        plain: str | None = None,
+        markdown_export: bool = True,
+    ) -> str:
+        """A Google Doc: no md5, no size, no downloadable bytes; exportable as text/markdown (when
+        `markdown_export`) and text/plain (`plain`, defaulting to the markdown)."""
+        fid = self.add_native(name, parent)
+        node = self._nodes[fid]
+        node.content = markdown.encode()
+        node.plain = (plain if plain is not None else markdown).encode()
+        node.markdown_export = markdown_export
+        return fid
+
     def edit(self, file_id: str, content: str | bytes) -> None:
         node = self._nodes[file_id]
         data = content.encode() if isinstance(content, str) else content
+        if node.file.is_google_native:  # a Doc: no md5/size, only modifiedTime moves
+            node.content = data
+            if node.plain is not None:
+                node.plain = data
+            node.file.modified_time, node.seq = self._ts(), self._tick()
+            return
         node.content, node.file.md5, node.file.size = data, hashlib.md5(data).hexdigest(), len(data)
         node.file.modified_time, node.seq = self._ts(), self._tick()
 
@@ -431,6 +484,26 @@ class FakeDrive:
         if offset + self.page_size < len(pending):
             return ChangesPage(changes, next_page_token=f"{after}:{offset + self.page_size}")
         return ChangesPage(changes, new_start_page_token=str(self._seq))
+
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes:
+        self._enter("export")
+        self.exports.append((file_id, mime_type))
+        node = self._nodes.get(file_id)
+        if node is None or node.removed:
+            raise DriveError(404, "notFound", "no such file")
+        if node.file.mime_type != "application/vnd.google-apps.document":
+            raise DriveError(403, "exportNotSupported", "only Docs are exported here")
+        if mime_type == "text/markdown":
+            if not node.markdown_export:
+                raise DriveError(400, "invalid", "export format not supported")
+            data = node.content
+        elif mime_type == "text/plain":
+            data = node.plain if node.plain is not None else node.content
+        else:
+            raise DriveError(400, "invalid", "export format not supported")
+        if len(data) > max_bytes:
+            raise DriveError(413, "exportTooLarge", "export is too large")
+        return data
 
     async def download(self, file_id: str, max_bytes: int | None = None) -> bytes:
         self._enter("download")

@@ -12,6 +12,7 @@ class NoteSource(Protocol):
 
     async def get_file(self, file_id: str) -> DriveFile | None: ...
     async def download(self, file_id: str) -> bytes: ...
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes: ...
 
 
 class NotConfiguredSource:
@@ -21,6 +22,9 @@ class NotConfiguredSource:
         raise RuntimeError("Drive is not configured on this brain-mcp (run `brain auth`)")
 
     async def download(self, file_id: str) -> bytes:
+        raise RuntimeError("Drive is not configured on this brain-mcp (run `brain auth`)")
+
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes:
         raise RuntimeError("Drive is not configured on this brain-mcp (run `brain auth`)")
 
 

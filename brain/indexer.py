@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from brain.alerts import Alerts
+from brain.docs import EXPORT_CAP, EXPORT_MARKDOWN, EXPORT_PLAIN, GOOGLE_DOC_MIME, normalize_export
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
 from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
@@ -54,6 +55,11 @@ class EventSink(Protocol):
 class NullEvents:
     async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
         return None
+
+
+def _same_version(prev: FileRow, f: DriveFile) -> bool:
+    """md5 for files; Google-native files (Docs) have none, so modifiedTime is their version."""
+    return prev.md5 == f.md5 if f.md5 is not None else prev.modified_time == f.modified_time
 
 
 def safe_error(e: BaseException) -> str:
@@ -227,7 +233,7 @@ class Indexer:
         graph if it was there, and only its drive_id + md5 are kept to skip it next time."""
         assert self._run is not None
         prev = await self.state.get_file(f.drive_id)
-        if prev and prev.private and prev.md5 == f.md5:
+        if prev and prev.private and _same_version(prev, f):
             return False  # known private and unchanged: not even a download
         path = (self.folder_path(folder_id) + "/" + f.name).lstrip("/")
         version = f.md5 if f.md5 is not None else f.modified_time
@@ -243,7 +249,14 @@ class Indexer:
         f.path, f.folder_id = path, folder_id
         text: str | None = None
         error: str | None = None
-        if not f.is_google_native:
+        size = f.size
+        if f.mime_type == GOOGLE_DOC_MIME:
+            text, error = await self._export_doc(f)
+            if text is not None:
+                if is_private_head(text):  # `visibility: private` in the Doc's header
+                    return await self._make_private(f, prev)
+                size = len(text.encode("utf-8"))  # Docs report no size: the export's own
+        elif not f.is_google_native:
             oversize = (f.size or 0) > MAX_PARSE_BYTES
             try:
                 data = await self._call(
@@ -261,7 +274,7 @@ class Indexer:
                 if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
                     return await self._make_private(f, prev)
                 text = None if oversize else head
-        note = parse_note(text, filename=f.name, path=path, size=f.size)
+        note = parse_note(text, filename=f.name, path=path, size=size)
         if note.private:
             return await self._make_private(f, prev)
         if error:
@@ -284,6 +297,31 @@ class Indexer:
             if warning not in self._run.warnings:
                 self._run.warnings.append(warning)
         return True
+
+    async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
+        """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to
+        look like an .md note. The export lives only in this call's locals (pointers only, ADR 0001).
+        Too large -> (None, None): metadata only. A format Drive refuses falls back; any other
+        permanent failure becomes a parse_error; retryable failures propagate (the batch retries)."""
+        last: DriveError | None = None
+        for mime in (EXPORT_MARKDOWN, EXPORT_PLAIN):
+            try:
+                data = await self._call(self.drive.export, f.drive_id, mime, EXPORT_CAP)
+            except InvalidPageToken:
+                raise
+            except DriveError as e:
+                if e.retryable:
+                    raise
+                if e.status == 413:
+                    log.warning("drive_id=%s export over 1 MB: metadata only", f.drive_id)
+                    return None, None
+                last = e
+                if e.status in (400, 403) and mime == EXPORT_MARKDOWN:
+                    continue  # markdown not offered for this Doc: try plain text
+                break
+            return normalize_export(data.decode("utf-8", errors="replace")), None
+        assert last is not None
+        return None, f"export failed: {last.status} {last.reason}"
 
     async def _make_private(self, f: DriveFile, prev: FileRow | None) -> bool:
         """Remove the note from the graph (idempotent) and remember only id + md5."""

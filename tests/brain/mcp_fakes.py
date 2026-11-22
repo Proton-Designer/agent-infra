@@ -167,17 +167,36 @@ class FakeReader:
 class FakeSource:
     def __init__(self, texts: dict[str, str]) -> None:
         self.texts, self.downloads = texts, 0
+        self.docs, self.exports = {}, []
         self.parents: dict[str, list[str]] = {}  # override to simulate a move in Drive
         self.sizes: dict[str, int] = {}
 
     async def get_file(self, file_id: str) -> DriveFile | None:
         if file_id not in self.texts:
             return None
-        return DriveFile(drive_id=file_id, name=file_id + ".md", mime_type="text/markdown",
-                         md5="m", modified_time="2026-11-02T00:00:00Z",
+        is_doc = file_id in self.docs
+        return DriveFile(drive_id=file_id, name=file_id + ".md",
+                         mime_type="application/vnd.google-apps.document" if is_doc else "text/markdown",
+                         md5=None if is_doc else "m", modified_time="2026-11-02T00:00:00Z",
                          parents=self.parents.get(file_id, ["fold-" + file_id]),
                          size=self.sizes.get(file_id))  # fmt: skip
 
     async def download(self, file_id: str) -> bytes:
         self.downloads += 1
         return self.texts[file_id].encode()
+
+    # Google Docs: ids in `docs` are Docs (no md5/size); value = (markdown export, text/plain export)
+    docs: dict[str, tuple[str | None, str]] = {}
+    exports: list[tuple[str, str]] = []
+
+    async def export(self, file_id: str, mime_type: str, max_bytes: int) -> bytes:
+        from brain.drive import DriveError
+
+        self.exports.append((file_id, mime_type))
+        md, plain = self.docs[file_id]
+        data = md if mime_type == "text/markdown" else plain
+        if data is None:
+            raise DriveError(400, "invalid", "export format not supported")
+        if len(data.encode()) > max_bytes:
+            raise DriveError(413, "exportTooLarge", "too large")
+        return data.encode()
