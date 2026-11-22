@@ -13,6 +13,9 @@ from hub.auth.router import router as auth_router
 from hub.config import Settings, get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
+from hub.delivery.inbox import router as inbox_router
+from hub.delivery.notify import Notifier
+from hub.delivery.tasks import router as tasks_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.messages.api import router as messages_router
@@ -44,12 +47,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Agent Hub", lifespan=lifespan)
     app.state.settings = settings
+    app.state.notifier = Notifier()
     app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
     app.include_router(agents_router)
     app.include_router(rooms_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
+    app.include_router(inbox_router)
+    app.include_router(tasks_router)
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")

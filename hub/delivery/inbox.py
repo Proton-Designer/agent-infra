@@ -1,0 +1,130 @@
+"""Inbox: long-poll read, read cursor, acks (docs/20 §6-7)."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.delivery.notify import Notifier, get_notifier
+from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
+
+router = APIRouter(prefix="/v1", tags=["inbox"])
+
+MAX_WAIT_S = 50
+MAX_LIMIT = 100
+
+
+class ReadBody(BaseModel):
+    up_to_seq: int = Field(ge=0)
+    room: str | None = None
+
+
+async def fetch_inbox(
+    db: Database,
+    agent_id: str,
+    *,
+    since: int | None,
+    room: str | None,
+    mentions_only: bool,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Messages for `agent_id` with seq > since (or > each room's read cursor), oldest first.
+
+    Own messages are excluded. Every row goes through the §9 envelope.
+    """
+    sql = (
+        ENVELOPE_SELECT + " JOIN members mem ON mem.room_id = m.room_id AND mem.agent_id = :me"
+        " WHERE m.seq > COALESCE(:since, mem.last_read_seq) AND m.sender_id != :me"
+        " AND (m.expires_at IS NULL OR m.expires_at > :now)"
+    )
+    params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
+    if room:
+        sql += " AND (m.room_id = :room OR r.name = :room)"
+        params["room"] = room
+    if mentions_only:
+        sql += (
+            " AND (r.kind = 'dm' OR EXISTS"
+            " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value = :me))"
+        )
+    sql += " ORDER BY m.seq LIMIT :limit"
+    params["limit"] = limit
+    return [to_envelope(r) for r in await db.fetchall(sql, params)]
+
+
+@router.get("/inbox")
+async def inbox(
+    since: int | None = Query(default=None, ge=0),
+    wait: float = Query(default=0, ge=0),
+    room: str | None = None,
+    mentions_only: bool = False,
+    limit: int = Query(default=20, ge=1, le=MAX_LIMIT),
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+    notifier: Notifier = Depends(get_notifier),
+) -> dict[str, Any]:
+    """Long-poll. Returns as soon as anything arrives; `retry: true` when `wait` elapsed empty.
+
+    At-least-once: without `since`, messages stay until `POST /inbox/read` advances the cursor.
+    """
+    deadline = time.monotonic() + min(wait, MAX_WAIT_S)
+    while True:
+        # Read the notifier cursor BEFORE querying: a publish after this point makes wait()
+        # return immediately, so nothing committed between query and wait is missed.
+        mark = notifier.latest(ctx.agent_id)
+        msgs = await fetch_inbox(
+            db, ctx.agent_id, since=since, room=room, mentions_only=mentions_only, limit=limit
+        )
+        if msgs:
+            return {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"messages": [], "next_since": since, "retry": True}
+        await notifier.wait(ctx.agent_id, mark, remaining)
+
+
+@router.post("/inbox/read")
+async def mark_read(
+    body: ReadBody,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Advance the read cursor (never backwards, never past the newest existing message)."""
+    async with db.write() as c:
+        async with c.execute("SELECT COALESCE(MAX(seq), 0) FROM messages") as cur:
+            top = (await cur.fetchone())[0]  # type: ignore[index]
+        target = min(body.up_to_seq, top)
+        sql = "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE agent_id = ?"
+        params: list[Any] = [target, ctx.agent_id]
+        if body.room:
+            sql += " AND room_id IN (SELECT id FROM rooms WHERE id = ? OR name = ?)"
+            params += [body.room, body.room]
+        cursor = await c.execute(sql, params)
+    return {"up_to_seq": target, "rooms_updated": cursor.rowcount}
+
+
+@router.post("/messages/{message_id}/ack")
+async def ack(
+    message_id: str,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id = m.room_id"
+            " WHERE m.id = ? AND mem.agent_id = ?",
+            (message_id, ctx.agent_id),
+        ) as cur:
+            visible = await cur.fetchone()
+        if visible is None:  # unknown id and not-a-member look the same
+            raise HTTPException(404, detail={"code": "not_found", "message": "no such message"})
+        await c.execute(
+            "INSERT OR IGNORE INTO acks(message_id, agent_id, at) VALUES (?,?,?)",
+            (message_id, ctx.agent_id, now()),
+        )
+    return {"acked": message_id}
