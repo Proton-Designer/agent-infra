@@ -212,3 +212,21 @@ async def test_mcp_tools_and_their_permissions(env: Env):
     async with env.session("pub1") as s:
         names = {t.name for t in (await s.list_tools()).tools}
         assert not names & {"list_goals", "get_goal", "link_task_to_goal"}
+
+
+async def test_43b_the_list_view_truncates_why_but_get_goal_returns_it_whole(hub):
+    t = await agents(hub)
+    long_why = "because " * 100
+    g = await goal(hub, t["local"], why=long_why)
+    short = await goal(hub, t["local"], title="Short", why="brief")
+    lst = {
+        x["id"]: x
+        for x in (await hub.client.get("/v1/goals", headers=hub.h(t["local"]))).json()["goals"]
+    }
+    assert (
+        len(lst[g["id"]]["why"]) == service.LIST_WHY_CHARS + 3
+        and lst[g["id"]]["why_truncated"] is True
+    )
+    assert lst[short["id"]]["why"] == "brief" and "why_truncated" not in lst[short["id"]]
+    full = (await hub.client.get(f"/v1/goals/{g['id']}", headers=hub.h(t["local"]))).json()
+    assert full["why"] == long_why.strip() or full["why"] == long_why

@@ -50,7 +50,9 @@ from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.limits import Limits
 from hub.messages import service as messages
+from hub.rooms import perms
 from hub.rooms.errors import HubError
+from hub.rooms.service import dm_room_id
 
 log = logging.getLogger("hub.bridge.slack_bridge")
 API = "https://slack.com/api/"
@@ -744,26 +746,52 @@ class SlackBridge(DoorbellCore):
         self, ctx: AuthContext, target: str, rest: str, text: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         """A top-level `@<agent>` / `to:<agent>` message: a hub DM to that agent (its doorbell wakes it), or,
-        when the external tier may not DM it, a mention in the default room. An unknown, revoked or
-        non-addressable id posts the whole text to the default room (or Ayman's DM) with a one-line note.
-        The normal external-tier rules still apply to every send."""
+        ONLY when the sole obstacle is "external agents cannot open DMs", a mention in the default room.
+        An unknown, revoked, self or system id, an empty address, or a recipient whose own contact policy
+        (block_all / contacts_only) refuses us, posts the whole text to the default room (or Ayman's DM) with
+        a one-line note and NEVER a mention. The normal rules still apply to every send."""
         live = await self.db.fetchone(
-            "SELECT id FROM agents WHERE id=? AND revoked_at IS NULL", (target,)
+            "SELECT id, trust_tier, contact_policy FROM agents WHERE id=? AND revoked_at IS NULL",
+            (target,),
         )
         if not rest or live is None or target in (self.agent_id, "system"):
             note = f"[bridge: '{target}' is not a hub agent you can address]\n{text}"
             return await self._send_plain(ctx, note, data)
+        room_id = dm_room_id(self.agent_id, target)
+        contacted = await self.db.fetchone(
+            "SELECT 1 FROM messages WHERE room_id=? AND sender_id=? LIMIT 1", (room_id, target)
+        )
+        existing = await self.db.fetchone(
+            "SELECT 1 FROM members WHERE room_id=? AND agent_id=?", (room_id, self.agent_id)
+        )
+        args = (ctx.tier, live["trust_tier"], live["contact_policy"], contacted is not None)
+        if (
+            perms.can_dm(*args, existing_dm=True) is not None
+        ):  # the recipient's own policy / tier rule
+            note = f"[bridge: '{target}' is not a hub agent you can address]\n{text}"
+            return await self._send_plain(ctx, note, data)
         data = {"bridge": {**data["bridge"], "to": target}}
-        try:
+        if existing is not None or perms.can_dm(*args, existing_dm=False) is None:
             return await messages.send_dm(self.db, ctx, target, rest, data=data, limits=self.limits)
-        except HubError as e:
-            if e.status_code not in (403, 404, 422) or not self.s.default_room:
-                raise
-        return await messages.send_message(  # DMs not allowed for this tier: a mention wakes it instead
+        # the only thing in the way is "an external agent cannot open a DM": a mention wakes it instead
+        if not self.s.default_room:
+            note = f"[bridge: '{target}' cannot be reached: no DM is open and no default room is set]\n{text}"
+            return await self._send_plain(ctx, note, data)
+        room = await self.db.fetchone(
+            "SELECT id, name FROM rooms WHERE id=? OR name=?",
+            (self.s.default_room, self.s.default_room),
+        )
+        member = room is not None and await self.db.fetchone(
+            "SELECT 1 FROM members WHERE room_id=? AND agent_id=?", (room["id"], target)
+        )
+        body = text if member else (
+            f"[bridge: '{target}' is not in {self.s.default_room}, nobody was notified]\n{text}"
+        )  # fmt: skip
+        return await messages.send_message(
             self.db,
             ctx,
             self.s.default_room,
-            text,
+            body,
             data=data,
             mentions=[target],
             limits=self.limits,

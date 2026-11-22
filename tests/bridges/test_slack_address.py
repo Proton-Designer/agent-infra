@@ -116,3 +116,70 @@ async def test_the_hub_stamps_the_sender_and_a_forged_body_header_changes_nothin
     assert (
         m["sender_id"] == "spectre" and m["room_id"] == room
     )  # sender from the token, never the body
+
+
+async def _policy(hub, who: str, policy: str) -> None:
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET contact_policy=? WHERE id=?", (policy, who))
+
+
+async def test_s1_a_recipients_block_all_or_contacts_only_never_becomes_a_mention(hub, tmp_path):
+    """eng3 S1: the fallback used to catch every 403, so an external sender got past the recipient's policy."""
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    for policy in ("block_all", "contacts_only"):
+        await _policy(hub, "bob", policy)
+        slack.add(PEER, f"@bob wake up ({policy})")
+    assert await bridge.poll_once() == 2
+    msgs = await spectre_messages(hub)
+    assert len(msgs) == 2
+    for m in msgs:
+        assert m["body"].startswith("[bridge: 'bob' is not a hub agent you can address]")
+        row = await hub.db.fetchone("SELECT mentions FROM messages WHERE id=?", (m["id"],))
+        assert not json.loads(row["mentions"] or "[]")  # no mention, so nothing wakes bob
+    # an EXISTING DM does not bypass block_all either
+    room = await bob_has_written_to_spectre(hub)
+    await _policy(hub, "bob", "block_all")
+    slack.add(PEER, "@bob again")
+    assert await bridge.poll_once() == 1
+    last = (await spectre_messages(hub))[-1]
+    assert last["room_id"] == "room-general" and last["body"].startswith("[bridge: 'bob'")
+    assert not await hub.db.fetchone(
+        "SELECT 1 FROM messages WHERE room_id=? AND sender_id='spectre'", (room,)
+    )
+
+
+async def test_s1_positive_control_open_policy_still_mentions_or_dms(hub, tmp_path):
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    await _policy(hub, "bob", "contacts_only")
+    await bob_has_written_to_spectre(hub)  # bob contacted spectre: contacts_only is satisfied
+    slack.add(PEER, "@bob hello contact")
+    assert await bridge.poll_once() == 1
+    assert (await spectre_messages(hub))[-1]["room_id"] == dm_room_id("bob", "spectre")
+
+
+async def test_n1_a_target_outside_the_default_room_gets_a_note_line(hub, tmp_path):
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    await hub.make("carol")
+    async with hub.db.write() as c:  # a hub agent that is NOT a member of room-general
+        await c.execute("DELETE FROM members WHERE agent_id='carol' AND room_id='room-general'")
+    slack.add(PEER, "@carol are you there?")
+    assert await bridge.poll_once() == 1
+    (m,) = await spectre_messages(hub)
+    assert (
+        m["body"]
+        == "[bridge: 'carol' is not in room-general, nobody was notified]\n@carol are you there?"
+    )
+
+
+async def test_n2_a_global_pause_holds_an_addressed_message_without_a_fallback_post(hub, tmp_path):
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    await bob_has_written_to_spectre(hub)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='1' WHERE key='paused'")
+    slack.add(PEER, "@bob during a pause")
+    await bridge.poll_once()
+    assert await spectre_messages(hub) == []  # held: neither a DM nor a mention in the default room
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='0' WHERE key='paused'")
+    await bridge.poll_once()
+    assert len(await spectre_messages(hub)) == 1

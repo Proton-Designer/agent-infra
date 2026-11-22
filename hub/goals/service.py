@@ -24,6 +24,7 @@ STATUSES = ("active", "paused", "done", "dropped")
 PRIVILEGED = ("owner", "local")
 DRIVE_ID = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
 MAX_TITLE, MAX_WHY, MAX_REFS = 200, 4000, 20
+LIST_WHY_CHARS = 280
 _UNSET: Any = object()
 
 
@@ -167,7 +168,16 @@ async def list_goals(
     rows = await db.fetchall(
         q + " ORDER BY created_at DESC LIMIT ?", (*args, max(1, min(limit, 200)))
     )
-    return [{**_row(r), "progress": await _progress(db, r["id"])} for r in rows]
+    out = []
+    for r in rows:
+        g = _row(r)
+        if (
+            g["why"] and len(g["why"]) > LIST_WHY_CHARS
+        ):  # the list view carries a short why; get_goal has it all
+            g["why"] = g["why"][:LIST_WHY_CHARS] + "..."
+            g["why_truncated"] = True
+        out.append({**g, "progress": await _progress(db, r["id"])})
+    return out
 
 
 async def get_goal(db: Database, ctx: AuthContext, goal_id: str) -> dict[str, Any]:
