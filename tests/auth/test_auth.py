@@ -143,7 +143,13 @@ async def test_admin_create_validations(hub):
     row = await hub.db.fetchone("SELECT contact_policy FROM agents WHERE id='duet'")
     assert row["contact_policy"] == "contacts_only"
     joined = await hub.db.fetchall("SELECT room_id FROM members WHERE agent_id='duet'")
-    assert {r["room_id"] for r in joined} == {"room-general", "room-announcements"}
+    assert {r["room_id"] for r in joined} == {
+        "room-general",
+        "room-announcements",
+        "room-ops",
+        "room-brain-updates",
+        "room-work-queue",
+    }
 
 
 async def test_spawn_session_and_child_scopes(hub):

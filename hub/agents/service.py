@@ -18,7 +18,6 @@ from hub.db.util import now
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
 PERMANENT_TOKEN_TTL_S = 365 * 24 * 3600
-AUTO_JOIN_ROOMS = ("room-general", "room-announcements")
 PROTECTED_IDS = frozenset({"ayman", "system"})
 # `human`/`system` kinds carry meaning (hop-breaker reset, "from a person"): never self-served.
 SPAWN_KINDS = frozenset({"claude_code", "sdk_worker", "subagent"})
@@ -89,12 +88,13 @@ async def _insert_agent(
     except aiosqlite.IntegrityError as e:  # CHECK constraints (bad kind / lifecycle / policy)
         raise AgentError(422, "invalid", str(e)) from e
     await conn.execute("INSERT INTO presence(agent_id, status) VALUES (?, 'offline')", (id,))
-    for room_id in AUTO_JOIN_ROOMS:
-        await conn.execute(
-            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify)"
-            " SELECT ?, ?, 'member', ?, 'mentions' WHERE EXISTS (SELECT 1 FROM rooms WHERE id=?)",
-            (room_id, id, ts, room_id),
-        )
+    # Same rule as eng2's join_system_rooms: every seeded system channel; only #general wakes.
+    await conn.execute(
+        "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) "
+        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END "
+        "FROM rooms WHERE created_by='system' AND kind='channel'",
+        (id, ts),
+    )
     _, token = await issue_token(conn, id, token_expires_at)
     return Created(id=id, token=token, expires_at=expires_at)
 
