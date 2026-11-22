@@ -26,6 +26,7 @@ from brain.model import (
 __all__ = ["RELATION_WHITELIST", "GenericRelation", "Link", "ParsedNote", "parse_note"]
 
 MAX_PARSE_BYTES = 1_000_000  # larger files: metadata only
+DOMAIN_LEVELS = 2  # domain = first two folder levels (area/project); scopes are prefix-based
 SUMMARY_AUTO_MAX = 280
 SUMMARY_EXPLICIT_MAX = 300
 
@@ -67,9 +68,10 @@ def _segment(name: str) -> str:
 
 
 def domain_for(path: str | None, declared: str | None = None) -> str:
-    """Frontmatter `domain:` wins; else the note's folder chain under the brain root, lowercased
-    (`Business/MyHomeBase/x.md` -> `business/myhomebase`); folders starting with `_` at the top
-    level map to `system:<name>`; notes at the root are `inbox`. No folder names are hardcoded."""
+    """Frontmatter `domain:` wins; else the note's first TWO folder levels under the brain root,
+    lowercased (`Business/MyHomeBase/Clients/Acme/x.md` -> `business/myhomebase`); folders
+    starting with `_` at the top level map to `system:<name>`; notes at the root are `inbox`.
+    Scope checks are prefix-based on this value. No folder names are hardcoded."""
     if declared and declared.strip():
         return declared.strip().casefold()
     parts = [p for p in (path or "").replace("\\", "/").split("/") if p]
@@ -79,7 +81,7 @@ def domain_for(path: str | None, declared: str | None = None) -> str:
     top = folders[0]
     if top.startswith("_"):
         return "system:" + (_segment(top.lstrip("_")) or "system")
-    return "/".join(_segment(f) for f in folders)
+    return "/".join(_segment(f) for f in folders[:DOMAIN_LEVELS])
 
 
 # --------------------------------------------------------------------------------------------

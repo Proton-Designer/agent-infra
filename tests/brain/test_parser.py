@@ -244,6 +244,11 @@ def test_domain_rules():
     assert domain_for("_Inbox/x.md") == "system:inbox"
     assert domain_for("_Agents/Spectre/x.md") == "system:agents"
     assert domain_for("_System/a/b/c.md") == "system:system"
+    # at most the first two folder levels; deeper folders don't change the domain
+    assert domain_for("Business/MyHomeBase/Clients/Acme/x.md") == "business/myhomebase"
+    assert domain_for("Business/MyHomeBase/Clients/x.md") == "business/myhomebase"
+    assert domain_for("Business/MyHomeBase/x.md") == "business/myhomebase"
+    assert domain_for("Business/x.md") == "business"
     assert domain_for("My Area/Sub Folder/x.md") == "my-area/sub-folder"
     assert domain_for("Business\\Win\\x.md") == "business/win"
     # frontmatter wins, normalised
