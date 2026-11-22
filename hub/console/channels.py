@@ -117,6 +117,16 @@ def bridge_panels(
     return panels
 
 
+async def mark_room_read(db: Database, room_id: str, viewer: str, up_to_seq: int) -> None:
+    """Advance the viewer's read cursor for this room (never backwards): the same rule as the MCP read path
+    (hub.mcp.tools._mark_read): per room, up to the newest message actually shown."""
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE agent_id=? AND room_id=?",
+            (up_to_seq, viewer, room_id),
+        )
+
+
 async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict[str, Any] | None:
     from hub.dashboard.router import _short
 
@@ -131,9 +141,10 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
     msgs = await db.fetchall(
         ENVELOPE_SELECT + " WHERE m.room_id=? ORDER BY m.seq DESC LIMIT ?", (room_id, FEED_LIMIT)
     )
+    shown = [_short(r) for r in reversed(msgs)]
     return {
         "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
         "members": [dict(m) for m in members],
         "i_am_member": any(m["agent_id"] == viewer for m in members),
-        "messages": [_short(r) for r in reversed(msgs)],
+        "messages": shown,
     }  # fmt: skip

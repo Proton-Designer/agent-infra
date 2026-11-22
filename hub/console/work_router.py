@@ -74,7 +74,12 @@ async def _act(request: Request, what, ok: str) -> HTMLResponse:  # noqa: ANN001
     auth.check_csrf(request)
     try:
         partial = await what()
-        flash = {"ok": True, "text": partial if isinstance(partial, str) else ok}
+        if isinstance(
+            partial, str
+        ):  # a partial success (e.g. task created but not linked): amber, not green
+            flash = {"ok": True, "level": "warn", "text": partial}
+        else:
+            flash = {"ok": True, "level": "ok", "text": ok}
     except HTTPException as e:  # HubError is an HTTPException
         flash = {"ok": False, "text": f"not done: {_msg(e)} ({e.status_code})"}
     return await _board(request, flash)

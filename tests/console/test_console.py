@@ -332,17 +332,17 @@ async def test_exposure_chip_uses_the_watch_state(hub):
     )
 
 
-def _htmx_eval_uses() -> list[tuple[str, str]]:
+def _htmx_eval_uses(root=None) -> list[tuple[str, str]]:
     import pathlib
     import re
 
-    root = pathlib.Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates"
+    root = root or pathlib.Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates"
     bad = []
     for f in root.rglob("*.html"):
         t = f.read_text()
-        for m in re.finditer(r'hx-trigger="[^"]*\[', t):
+        for m in re.finditer(r'hx-trigger=["\'][^"\']*\[', t):
             bad.append((f.name, m.group(0)))
-        for m in re.finditer(r"hx-on[:\w-]*=|hx-vals=\"js:|hx-vars=|hx-headers=\"js:", t):
+        for m in re.finditer(r"hx-on[:\w-]*=|hx-vals=[\"']js:|hx-vars=|hx-headers=[\"']js:", t):
             bad.append((f.name, m.group(0)))
     return bad
 
@@ -381,3 +381,10 @@ async def test_agents_page_and_drawer_reveal_hidden_characters(hub):
         html = (await c.get(path)).text
         assert "‮" not in html and "​" not in html, path
         assert "[hidden U+202E]" in html, path
+
+
+async def test_the_template_scan_catches_single_quoted_attributes(tmp_path):
+    (tmp_path / "a.html").write_text("<div hx-trigger='every 2s [x==1]' hx-vals='js:{a:1}'>")
+    (tmp_path / "b.html").write_text("<div hx-trigger='every 8s' hx-vals='{\"a\":1}'>")
+    got = _htmx_eval_uses(tmp_path)
+    assert {f for f, _ in got} == {"a.html"} and len(got) == 2

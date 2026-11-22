@@ -211,3 +211,63 @@ async def test_hidden_characters_are_shown_visibly_everywhere_messages_appear(hu
         html = (await c.get(path)).text
         assert "‮" not in html and "​" not in html and chr(0xE0044) not in html, path
         assert "[hidden U+202E]" in html, path
+
+
+async def test_viewing_a_room_advances_the_owner_read_cursor_only_for_that_room(hub):
+    await hub.make("w1")
+    await add_message(hub, "w1", body="one")
+    await add_message(hub, "w1", body="two")
+    dm = dm_room_id("ayman", "w1")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, NULL, 'dm', 'ayman', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
+            (dm,),
+        )
+        for a in ("ayman", "w1"):
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,'member','2026-01-01T00:00:00.000Z','all')",
+                (dm, a),
+            )
+    await add_message(hub, "w1", body="dm for you", room=dm)
+
+    async def cur(room):
+        r = await hub.db.fetchone(
+            "SELECT last_read_seq AS s FROM members WHERE room_id=? AND agent_id='ayman'", (room,)
+        )
+        return r["s"]
+
+    top_general = (
+        await hub.db.fetchone("SELECT MAX(seq) AS s FROM messages WHERE room_id='room-general'")
+    )["s"]
+    assert await cur("room-general") < top_general and await cur(dm) == 0
+    c = await login(hub)
+    assert (await c.get("/dashboard/channels/room-general")).status_code == 200
+    assert await cur("room-general") == top_general  # read
+    assert await cur(dm) == 0  # the DM is untouched
+    assert (await c.get(f"/dashboard/channels/{dm}")).status_code == 200
+    assert await cur(dm) > 0
+
+
+async def test_viewing_a_room_ayman_is_not_in_changes_no_cursor(hub):
+    await hub.make("w1")
+    await hub.make("w2")
+    room = dm_room_id("w1", "w2")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, NULL, 'dm', 'w1', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
+            (room,),
+        )
+        for a in ("w1", "w2"):
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,'member','2026-01-01T00:00:00.000Z','all')",
+                (room, a),
+            )
+    await add_message(hub, "w1", body="secret between agents", room=room)
+    before = await hub.db.fetchall(
+        "SELECT agent_id, last_read_seq FROM members WHERE room_id=?", (room,)
+    )
+    assert (await (await login(hub)).get(f"/dashboard/channels/{room}")).status_code == 200
+    after = await hub.db.fetchall(
+        "SELECT agent_id, last_read_seq FROM members WHERE room_id=?", (room,)
+    )
+    assert [tuple(r) for r in before] == [tuple(r) for r in after]

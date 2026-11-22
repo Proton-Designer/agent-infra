@@ -35,7 +35,8 @@
 .stack input, .stack textarea, .stack select { font:inherit; padding:5px; width:100%; }
 .goalbox .why { margin:4px 0; } .move { font-size:12px; margin-top:4px; max-width:100%; }
 .cols { display:grid; gap:8px; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); margin-top:8px; }
-@media (max-width:700px) { .cols { grid-template-columns:1fr; } }
+@media (max-width:700px) { .cols { grid-template-columns:1fr; } .col.empty p { display:none; } .col.empty { min-height:0; } .col.empty h3 { margin:2px 0; } }
+p.warn { color:var(--warn); }
 .goal-bar { appearance:none; -webkit-appearance:none; border:1px solid var(--line); border-radius:5px; background:var(--bg); overflow:hidden; }
 .goal-bar::-webkit-progress-bar { background:var(--bg); } .goal-bar::-webkit-progress-value { background:var(--ok); }
 .goal-bar::-moz-progress-bar { background:var(--ok); } .confirm { border-color:var(--blocked); }

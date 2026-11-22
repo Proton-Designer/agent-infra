@@ -2,7 +2,7 @@
 {% if confirm %}<div class="card confirm" role="alertdialog"><p>Mark goal <b>{{ confirm.title }}</b> as <b>{{ confirm.status }}</b>?</p>
 <form class="inline" hx-post="/dashboard/work/goals/{{ confirm.goal }}/status?{{ view.query }}" hx-target="#work" hx-swap="outerHTML"><input type="hidden" name="status" value="{{ confirm.status }}"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, mark {{ confirm.status }}</button></form>
 <button hx-get="/dashboard/fragments/work?{{ view.query }}" hx-target="#work" hx-swap="outerHTML">Cancel</button></div>{% endif %}
-{% if flash %}<p class="{{ 'ok' if flash.ok else 'err' }}" role="status">{{ flash.text }}</p>{% endif %}
+{% if flash %}<p class="{{ flash.level or ('ok' if flash.ok else 'err') }}" role="status">{{ flash.text }}</p>{% endif %}
 {% for g in view.goals %}
 <section class="goalbox wide" data-goal="{{ g.id }}">
 <h2>{{ g.title }} <span class="chip {{ 'ok' if g.status == 'active' else 'off' }}">{{ g.status }}</span></h2>

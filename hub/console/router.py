@@ -130,6 +130,12 @@ async def room_page(room_id: str, request: Request) -> Response:
         await audit(
             c, got.agent_id, "dashboard.view", f"room:{room_id}", {"ip": client_ip(request)}
         )
+    if (
+        room["i_am_member"] and room["messages"]
+    ):  # looking at the room is reading it: unread counts clear
+        await channels.mark_room_read(
+            db, room_id, got.agent_id, max(m["seq"] for m in room["messages"])
+        )
     return render(
         request,
         "console/room.html",

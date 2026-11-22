@@ -7,6 +7,8 @@
   document.addEventListener("htmx:beforeRequest", function (e) {
     if (e.detail.elt !== root()) return;
     if (dragged) { e.preventDefault(); return; }
+    // an open confirm panel (done/dropped) must not be dismissed by the poll
+    if (root().querySelector(".confirm")) { e.preventDefault(); return; }
     // do not replace the board under an open select / half-typed field (the poll would reset it)
     var a = document.activeElement;
     if (a && root().contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName)) e.preventDefault();

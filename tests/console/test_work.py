@@ -319,3 +319,38 @@ async def test_system_and_human_agents_are_not_assign_targets(hub):
         )
     html = (await (await login(hub)).get("/dashboard/work")).text
     assert 'data-agent="system"' not in html
+
+
+async def test_partial_success_flash_is_amber_not_green_and_the_poll_leaves_a_confirm_open(
+    hub, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from hub.goals import service as goals_service
+
+    owner, g1, g2, _ = await seed(hub)
+    c = await login(hub)
+
+    async def boom(*a, **k):
+        raise HTTPException(409, detail="nope")
+
+    monkeypatch.setattr(goals_service, "link_task", boom)
+    r = await c.post(
+        "/dashboard/work/tasks",
+        data={"room": "room-general", "title": "t", "spec": "s", "goal_id": g1["id"]},
+        headers=HX,
+    )
+    assert "NOT filed" in r.text and '<p class="warn" role="status">' in r.text
+    r = await c.post(
+        "/dashboard/work/tasks",
+        data={"room": "room-general", "title": "plain2", "spec": "s"},
+        headers=HX,
+    )
+    assert '<p class="ok" role="status">task created' in r.text
+    # the board's poll script skips while a confirm panel is open, and phones collapse empty columns
+    js = (await c.get("/dashboard/static/work.js")).text
+    assert 'querySelector(".confirm")' in js
+    css = (await c.get("/dashboard/static/console.css")).text
+    assert ".col.empty p" in css and "p.warn" in css
+    page = (await c.get("/dashboard/work")).text
+    assert 'class="col empty"' in page  # the class the phone CSS collapses
