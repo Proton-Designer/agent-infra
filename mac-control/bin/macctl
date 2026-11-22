@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""macctl: a thin, compact front end to the Cua Driver daemon for agents (TASK-030).
+
+Why: raw `cua-driver call` / MCP calls cost tokens and time in ways the defaults hide:
+  * list_apps returns every INSTALLED app (~21 KB); `macctl apps` returns running apps (~1 KB).
+  * get_window_state embeds a screenshot and up to 250 rows; `macctl find` returns only matches.
+  * every click waits up to 300 ms for a window/dialog change (post_action_wait); `macctl do`
+    sets post_action_wait=none on each step and batches the steps in ONE run_steps call.
+  * element tokens die with the session; macctl uses one fixed session label so tokens work
+    across invocations (raw CLI calls are one session each).
+Output is always small: status lines, matched rows, a capped diff. Never a whole tree unless
+`macctl tree`. Safety is the driver's (its approvals/refusals apply unchanged); macctl adds nothing
+that bypasses them. Kill switch: `cua-driver stop`.
+
+  macctl apps [FILTER]                       running apps: name pid
+  macctl windows APP                         titled windows: id title on-screen
+  macctl find APP QUERY [--max N]            rows matching QUERY (a|b ok): role label value token
+  macctl do APP STEP [STEP...] [--fg] [--look]  one batch; STEP grammar below; prints ok/failed + diff
+                                             --fg: brief foreground delivery (keys/typing into a non-key window:
+                                             background is refused after ~1.7 s with window_not_key)
+  macctl look APP [--png PATH]               compact tree diff since last look; screenshot to PATH
+  macctl tree APP [--max N]                  the (capped) tree, markdown
+  macctl shot APP PATH [--width N]           JPEG screenshot to a FILE (not into context)
+
+STEP grammar (fields split on ':', the last field may contain ':'):
+  click:ROLE:NAME        press an element by role (button, textfield, textarea, checkbox, menuitem, any) and name
+  dblclick:ROLE:NAME     right:ROLE:NAME      set:ROLE:NAME:VALUE      (set_value)
+  type:ROLE:TEXT         type text into the first element of that role (ROLE '-' = focused element)
+  key:NAME[:mod+mod]     press_key, e.g. key:return  key:a:cmd
+  hotkey:cmd+n           hotkey combo        wait:ROLE:NAME  (wait up to 3 s for it)    expect:TEXT
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+CLI = "cua-driver"
+SESSION = "macctl"
+CAP = 1800  # characters of diff / tree text returned
+
+ROLES = {
+    "button": "AXButton", "textfield": "AXTextField", "textarea": "AXTextArea", "checkbox": "AXCheckBox",
+    "menuitem": "AXMenuItem", "link": "AXLink", "popup": "AXPopUpButton", "radio": "AXRadioButton",
+    "tab": "AXTabGroup", "text": "AXStaticText", "any": "", "-": "",
+}  # fmt: skip
+
+
+def call(tool: str, args: dict | None = None, timeout: float = 90) -> dict:
+    p = subprocess.run(
+        [CLI, "call", tool, json.dumps({"session": SESSION, **(args or {})})],
+        capture_output=True, text=True, timeout=timeout,
+    )  # fmt: skip
+    try:
+        d = json.loads(p.stdout)
+    except ValueError:
+        raise SystemExit(f"cua-driver: {(p.stdout or p.stderr).strip()[:300]}") from None
+    return d if isinstance(d, dict) else {"result": d}
+
+
+def role(r: str) -> dict:
+    full = ROLES.get(r.lower(), r)
+    return {"role": full} if full else {}
+
+
+def parse_step(s: str) -> dict:
+    kind, _, rest = s.partition(":")
+    kind = kind.lower()
+    if kind in ("click", "dblclick", "right"):
+        r, _, name = rest.partition(":")
+        tool = {"click": "click", "dblclick": "double_click", "right": "right_click"}[kind]
+        return {tool: {**role(r), **({"name": name} if name else {}), "post_action_wait": "none"}}
+    if kind == "set":
+        r, _, rest2 = rest.partition(":")
+        name, _, value = rest2.partition(":")
+        return {"set_value": {**role(r), **({"name": name} if name else {}), "value": value}}
+    if kind == "type":
+        r, _, text = rest.partition(":")
+        return {"type_text": {**role(r), "text": text}}
+    if kind == "key":
+        key, _, mods = rest.partition(":")
+        return {"press_key": {"key": key, **({"modifiers": mods.split("+")} if mods else {})}}
+    if kind == "hotkey":
+        return {"hotkey": {"keys": rest.split("+")}}
+    if kind == "wait":
+        r, _, name = rest.partition(":")
+        return {"wait_for": {**role(r), **({"name": name} if name else {})}}
+    if kind == "expect":
+        return {"expect": {"text": rest}}
+    raise SystemExit(f"unknown step: {s!r} (see macctl --help)")
+
+
+def window_args(app: str) -> dict:
+    return {"app": app}
+
+
+def cmd_apps(argv: list[str]) -> None:
+    flt = (argv[0] if argv else "").lower()
+    for a in call("list_apps").get("apps", []):
+        if a.get("running") and flt in a["name"].lower():
+            print(f'{a["name"]} {a["pid"]}')
+
+
+def cmd_windows(argv: list[str]) -> None:
+    for w in call("list_windows", {"app": argv[0]}).get("windows", []):
+        if w.get("title") and w.get("is_on_screen"):
+            print(f'{w["window_id"]} pid={w["pid"]} {w["title"]!r}')
+
+
+def cmd_find(argv: list[str]) -> None:
+    app, query = argv[0], argv[1]
+    mx = int(argv[argv.index("--max") + 1]) if "--max" in argv else 25
+    w = _window(app)
+    d = call("get_window_state", {**w, "include_screenshot": False, "query": query,
+                                  "tree_format": "elements", "max_elements": 400})  # fmt: skip
+    rows = [e for e in d.get("elements", []) if e.get("role") != "AXWindow"][:mx]
+    for e in rows:
+        v = f' ={e["value"]}' if e.get("value") not in (None, "") else ""
+        print(f'{e["element_token"]} {e["role"]} {e.get("label") or ""}{v}')
+    if not rows:
+        print(f"no match for {query!r} ({d.get('total_element_count', '?')} rows in window)")
+
+
+def _window(app: str) -> dict:
+    ws = [w for w in call("list_windows", {"app": app}).get("windows", []) if w.get("title") and w.get("is_on_screen")]
+    if not ws:
+        raise SystemExit(f"no on-screen window for {app}")
+    w = max(ws, key=lambda w: w["window_id"])
+    return {"pid": w["pid"], "window_id": w["window_id"]}
+
+
+def cmd_do(argv: list[str]) -> None:
+    app, rest = argv[0], argv[1:]
+    look = "--look" in rest
+    fg = "--fg" in rest  # brief foreground delivery: for typing/keys into a window that is not key
+    steps = [parse_step(s) for s in rest if not s.startswith("--")]
+    d = call("run_steps", {"app": app, "steps": steps,
+                           "observe": {"include_screenshot": look, "max_elements": 60},
+                           **({"delivery_mode": "foreground"} if fg else {})})  # fmt: skip
+    for st in d.get("steps", []):
+        mark = "ok " if st.get("ok") else "FAIL"
+        msg = str(st.get("message", ""))[:140]
+        print(f'{mark} {st.get("index")} {st.get("tool")} {msg if not st.get("ok") else ""}'.rstrip())
+    if not d.get("ok"):
+        print(f'failed_step={d.get("failed_step")}')
+    state = (d.get("observation") or {}).get("state") or {}
+    text = state.get("tree_diff") or state.get("tree_markdown") or ""
+    if text:
+        print(text[:CAP])
+
+
+def cmd_look(argv: list[str]) -> None:
+    app = argv[0]
+    png = argv[argv.index("--png") + 1] if "--png" in argv else None
+    args = {**_window(app), "since": "latest", "max_elements": 80, "include_screenshot": bool(png)}
+    if png:
+        args.update(screenshot_out_file=png, screenshot_format="jpeg", max_dimension=900)
+    d = call("get_window_state", args)
+    print((d.get("tree_diff") or d.get("tree_markdown") or json.dumps(d)[:300])[:CAP])
+
+
+def cmd_tree(argv: list[str]) -> None:
+    mx = int(argv[argv.index("--max") + 1]) if "--max" in argv else 120
+    d = call("get_window_state", {**_window(argv[0]), "include_screenshot": False, "max_elements": mx})
+    print(d.get("tree_markdown", "")[:6000])
+
+
+def cmd_shot(argv: list[str]) -> None:
+    width = int(argv[argv.index("--width") + 1]) if "--width" in argv else 900
+    call("get_window_state", {**_window(argv[0]), "include_accessibility_tree": False,
+                              "screenshot_out_file": argv[1], "screenshot_format": "jpeg",
+                              "max_dimension": width})  # fmt: skip
+    print(argv[1])
+
+
+COMMANDS = {"apps": cmd_apps, "windows": cmd_windows, "find": cmd_find, "do": cmd_do,
+            "look": cmd_look, "tree": cmd_tree, "shot": cmd_shot}  # fmt: skip
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] not in COMMANDS:
+        print(__doc__)
+        return 0 if len(argv) < 2 or argv[1] in ("-h", "--help") else 2
+    COMMANDS[argv[1]](argv[2:])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

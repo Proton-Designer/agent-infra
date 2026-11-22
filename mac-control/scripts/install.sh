@@ -81,6 +81,9 @@ else
   ln -sfn "$SKILL_SRC" "$SKILL_DST"
 fi
 
+log "Applying the speed tuning (LaunchAgent throttle, macctl)"
+bash "$REPO_DIR/mac-control/scripts/apply-tuning.sh"
+
 cat <<EOF
 
 Installed Cua Driver $VERSION.

@@ -57,7 +57,7 @@ assuming the convenience command supports every raw-tool argument.
   `wf-recorder`, and compositors without wlr-screencopy (KDE/KWin) use the
   xdg-desktop-portal ScreenCast, which needs a `portal-capture` build, the
   PipeWire client library (`libpipewire-0.3-0`), and a one-time monitor grant
-  in the portal dialog; see [LINUX.md](LINUX.md).
+  in the portal dialog.
   A successful desktop PNG does not establish video availability.
 
 ## What each turn folder contains

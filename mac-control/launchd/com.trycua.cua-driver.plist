@@ -30,6 +30,10 @@
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <!-- launchd waits 10 s before restarting a job that exited: that was the 9.7 s cold start after a
+       crash or `cua-driver stop`. 1 s is the minimum launchd honours without a crash loop guard. -->
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>

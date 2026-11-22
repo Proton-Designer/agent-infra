@@ -33,6 +33,33 @@ metadata:
 
 Operate one exact target, observe it narrowly, act by element, and verify the user's postcondition at checkpoints.
 
+<!-- agent-infra:fast-ladder (local; re-apply after a skill-pack upgrade, see mac-control/README.md) -->
+## FAST LADDER (this Mac; measured, mac-control/bench/results-2026-11-22.md)
+
+Use the FIRST rung that can do the job. Each step down costs more time and context.
+
+1. **Shell / `defaults` / `open` / `osascript`**: files, settings, launching, clipboard (`pbcopy`), `open -a App file`. No GUI at all.
+2. **AppleScript / JXA** (`osascript -e 'tell application "TextEdit" to make new document'`): scriptable apps (Finder, Safari, Mail-style apps, TextEdit, Notes, Music). One call, exact result.
+3. **`macctl`** (Cua Driver through one compact, batched call; `~/.local/bin/macctl`, run `macctl --help`):
+   - `macctl apps [filter]` running apps (145 B; raw `list_apps` is 21 KB)
+   - `macctl find APP 'Seven|Equals'` only the matching rows with tokens (50 B; a full read is 3-60 KB)
+   - `macctl do APP click:button:7 click:button:9 click:button:Equals` ONE batch, then only what changed (250 B; the same 5 steps as separate call + full read were 316 KB / 15 calls)
+   - `macctl do APP set:textfield:Email:ada@x.com type:textarea:hello key:return --fg`
+   - `macctl look APP` diff since your last look; `macctl shot APP /tmp/a.jpg` screenshot to a FILE (never into context)
+4. **Raw MCP tools** only when macctl cannot: always `run_steps` with `observe:{}` (never action + separate read), `get_window_state` always with `query` / `since:"latest"` / `include_screenshot:false`.
+5. **Screenshot / pixel clicks** last (canvas, video, custom-drawn surfaces missing from the tree). Use `screenshot_format:"jpeg", max_dimension:800` (21 KB vs 60 KB PNG) or `screenshot_out_file`.
+
+Budgets: a step should cost < 300 tokens of context; never request a whole tree (`full_output:true` was 157 KB ≈ 39k tokens), never `list_apps` raw, never embed a screenshot "to check".
+
+Traps that cost seconds (measured):
+- **Tokens die with the session.** Every `cua-driver call` is its own session, so `element_token`s from one CLI call are stale in the next (instant `That element_token comes from an older read`). `macctl` uses one session label; raw CLI users pass `"session":"x"` on every call. Over MCP this is automatic.
+- **`post_action_wait`**: each action waits up to 300 ms for a new window/dialog. `"none"` takes a click from ~520 ms to ~200 ms. `macctl do` sets it; use it for any step that cannot open a window.
+- **Background keys/typing into a window that is not key are REFUSED after ~1.7 s** (`window_not_key`). Retry with `--fg` / `delivery_mode:"foreground"` (brief, ~0.8 s) or use `set:` (AX set_value) which needs no focus.
+- **Launching TextEdit with no window opens an Open panel**, not a document. Do not drive Open/Save panels blindly; `invoke_menu` File > New or use rung 1-2 instead.
+- A batch costs ~0.4 s per step (driver side), so prefer ONE batch of 10 steps over 10 calls (the model round trip per call is the real cost).
+- Cold daemon: `cua-driver stop` is the kill switch; launchd restarts it in ~1 s (was 9.7 s before ThrottleInterval 1).
+<!-- /agent-infra:fast-ladder -->
+
 ## Efficient loop
 
 The MCP server instructions carry the same rules, so they apply even when this file is not opened.
@@ -57,7 +84,7 @@ The MCP server instructions carry the same rules, so they apply even when this f
 | Loop, branch or retry in one call         | `run_script({script})`: JavaScript over the `cua` API, sandboxed, time and call limits                | [Workflow](WORKFLOW.md#script-a-flow)                 |
 | Use pixels when semantics cannot reach it | Fresh target screenshot, then `x,y` on the same target                                                | [Workflow](WORKFLOW.md)                               |
 | Verify the outcome                        | `verify_state({pid, window_id, expect})` or a fresh snapshot read by the agent                        | [Workflow](WORKFLOW.md)                               |
-| Operate the authorized desktop            | `get_desktop_state` → input with `target:{kind:"desktop",display_id:"primary"}` → `get_desktop_state` | [Workflow](WORKFLOW.md), [Linux](LINUX.md) on Wayland |
+| Operate the authorized desktop            | `get_desktop_state` → input with `target:{kind:"desktop",display_id:"primary"}` → `get_desktop_state` | [Workflow](WORKFLOW.md) |
 | Drive supported browser page content      | `get_browser_state` → `browser_prepare` from `detail.next_call` if refused → typed browser action      | [Browser](BROWSER.md)                                 |
 | Browser tools refuse in the background   | Not blocked: fill the page through `get_window_state` + `set_value`/click; if the first read shows only browser chrome, read again. BLOCKED only after that fails | [Browser](BROWSER.md) |
 | Record an explicitly requested run        | `start_recording` → actions → `stop_recording`; verify artifacts                                      | [Recording](RECORDING.md)                             |
@@ -86,9 +113,9 @@ Check the installed version and advertised schema before using unfamiliar parame
 | Missing binary, mismatched daemon, unknown tool/field     | [Runtime preflight](RUNTIME.md#preflight-and-transport)                                                                                                             |
 | Stale token or ambiguous window                           | Refresh `list_windows` / `get_window_state`; choose the intended live target                                                                                        |
 | Large, truncated, or sparse tree; repeated reads          | [Bounded observation and `since` diffs](WORKFLOW.md#observe)                                                                                                        |
-| `surface_identity_unproven` or screenshot permission wait | [Wayland capture recovery](LINUX.md#capture-recovery)                                                                                                               |
+| `surface_identity_unproven` or screenshot permission wait | Linux-only (Wayland capture recovery; not installed here)                                                                                                               |
 | `background_unavailable`                                  | Not a stop: that input route is closed, the task is not. Read `get_window_state` and act by element (`element_token`, `invoke_menu`); foreground only if authorized |
-| `window_scope_unproven`                                   | The driver could not prove the element belongs to that window, and sent nothing. Read that exact window again; on GNOME, see [GNOME notes](LINUX.md#gnomemutter)    |
+| `window_scope_unproven`                                   | The driver could not prove the element belongs to that window, and sent nothing. Read that exact window again    |
 | Web page in a browser                                     | Refs from `get_browser_state` with `browser_click` / `browser_type`; pixel clicks only when no ref exists                                                           |
 | LibreOffice, Preview and other macOS editors              | [macOS recipes](MACOS.md#libreoffice-numbers-and-other-editors-in-the-background)                                                                                   |
 | Text did not visibly change                               | Reobserve before retrying; [text and value semantics](WORKFLOW.md#act-once)                                                                                         |
@@ -101,8 +128,7 @@ Load on demand; do not reabsorb these into this file:
 
 - [WORKFLOW.md](WORKFLOW.md): route selection, exact targets, observation, coordinates, verification, filesystem and clipboard proof.
 - [RUNTIME.md](RUNTIME.md): installation checks, CLI/MCP ownership, sessions, authorization, cursor controls, cleanup.
-- Current host only: [MACOS.md](MACOS.md), [WINDOWS.md](WINDOWS.md), or [LINUX.md](LINUX.md). Other platform files may be absent from a host-filtered installation.
+- This host is macOS: [MACOS.md](MACOS.md) only (the Windows, Linux and embedding guides were removed from this install to keep context small).
 - [BROWSER.md](BROWSER.md): exact page binding and typed browser actions; only when the requested method permits them.
 - [RECORDING.md](RECORDING.md): capture lifecycle, artifact checks, replay limits.
-- [EMBEDDING.md](EMBEDDING.md): trusted application-host integration, not routine GUI operation.
 - `get_guide({topic})`: an MCP tool that returns the drag, browser, permissions, batching and menus sections of these files on demand, with no skill install or resource read. `overview` returns this file.

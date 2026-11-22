@@ -119,3 +119,12 @@ This agent now holds the "lethal trifecta" on Ayman's main account, with unrestr
 - Cua Driver: cua.ai/docs/cua-driver (quickstart, connect-your-agent, permissions, reference/cli/mcp); github.com/trycua/cua/tree/main/libs/cua-driver; release `cua-driver-rs-v0.56.8` assets and `SHA256SUMS`
 - Community skill: github.com/fffxln/openclaw-desktop-control
 - Local checks: `codesign -dv`, `spctl -a -vv` on the downloaded CuaDriver.app; read `install.sh` and the release `_install-rust.sh`
+
+## Speed tuning (TASK-030, 2026-11-22)
+
+Measured before/after: `bench/results-2026-11-22.md` (`python3 mac-control/bench/bench.py [--after]`; drives only Calculator it opens itself).
+
+- `scripts/apply-tuning.sh` (called by `install.sh`, idempotent): installs the LaunchAgent with `ThrottleInterval 1` (daemon restart 9.7 s -> ~1 s) and links `~/.local/bin/macctl`. Re-run it after merging this branch so the symlink points at the main checkout.
+- `bin/macctl`: compact, batched front end (`apps`, `find`, `do`, `look`, `tree`, `shot`). It adds no capability: the driver's approvals and refusals apply unchanged.
+- `skills/cua-driver/SKILL.md` starts with a FAST LADDER (shell -> AppleScript -> macctl -> raw tools -> pixels) with token budgets and the measured traps. The Windows, Linux and embedding guides were removed from the install to cut context (~120 KB); a skill-pack upgrade will bring them back: delete them again and keep the block between the `agent-infra:fast-ladder` markers.
+- Settings that were measured and do NOT help (left alone): cursor motion/halo/float, agent cursor on/off, `fast_path` guard/on.
