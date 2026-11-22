@@ -1,0 +1,151 @@
+"""`hub` CLI: init, agent create/list/revoke, token rotate. Run: `uv run python -m hub ...`.
+
+Plaintext tokens are printed once, to stdout, and never stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from hub.agents import service
+from hub.agents.service import AgentError
+from hub.auth import scopes as sc
+from hub.config import get_settings
+from hub.db.conn import Database
+from hub.db.migrate import migrate, seed
+
+app = typer.Typer(help="Agent Hub admin CLI", no_args_is_help=True)
+agent_app = typer.Typer(help="Manage agents", no_args_is_help=True)
+token_app = typer.Typer(help="Manage tokens", no_args_is_help=True)
+app.add_typer(agent_app, name="agent")
+app.add_typer(token_app, name="token")
+
+DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
+
+
+def _run[T](
+    db_path: str | None, fn: Callable[[Database], Awaitable[T]], *, init: bool = False
+) -> T:
+    path = db_path or get_settings().db_path
+
+    async def go() -> T:
+        if init and path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        db = await Database.open(path)
+        try:
+            await migrate(db)
+            await seed(db)
+            return await fn(db)
+        finally:
+            await db.close()
+
+    try:
+        return asyncio.run(go())
+    except AgentError as e:
+        typer.echo(f"error: {e.message}", err=True)
+        raise typer.Exit(1) from e
+
+
+def _show_token(agent_id: str, token: str, expires_at: str | None) -> None:
+    typer.echo(f"agent:   {agent_id}")
+    typer.echo(f"token:   {token}")
+    typer.echo(f"expires: {expires_at or 'never'}")
+    typer.echo("This token is shown once and is not stored; copy it now.")
+
+
+@app.command()
+def init(db: str | None = DbOption) -> None:
+    """Create the db and the `ayman` owner with an admin token (printed once)."""
+
+    async def fn(d: Database) -> None:
+        if await d.fetchone("SELECT 1 FROM agents WHERE id='ayman'"):
+            typer.echo("already initialised: `ayman` exists. Use `hub token rotate ayman`.")
+            raise typer.Exit(1)
+        c = await service.create_permanent(
+            d,
+            None,
+            id="ayman",
+            kind="human",
+            tier="owner",
+            scopes=sorted(sc.ALL_SCOPES),
+            display_name="Ayman",
+            allow_owner=True,
+        )
+        _show_token(c.id, c.token, None)
+
+    _run(db, fn, init=True)
+
+
+@agent_app.command("create")
+def agent_create(
+    agent_id: str,
+    kind: str = typer.Option(..., help="claude_code | spectre | chatgpt | sdk_worker | ..."),
+    tier: str = typer.Option("local", help="local | public | external"),
+    scopes: str = typer.Option("", help="comma-separated; default = tier maximum minus spawn"),
+    machine: str | None = None,
+    display_name: str | None = None,
+    db: str | None = DbOption,
+) -> None:
+    """Create a permanent agent and print its token once."""
+    if scopes:
+        want = [s.strip() for s in scopes.split(",") if s.strip()]
+    else:
+        want = sorted(sc.TIER_MAX_SCOPES.get(tier, frozenset()) - {"agents:spawn"})
+
+    async def fn(d: Database) -> None:
+        c = await service.create_permanent(
+            d,
+            "cli",
+            id=agent_id,
+            kind=kind,
+            tier=tier,
+            scopes=want,
+            machine=machine,
+            display_name=display_name,
+        )
+        _show_token(c.id, c.token, None)
+
+    _run(db, fn)
+
+
+@agent_app.command("list")
+def agent_list(db: str | None = DbOption) -> None:
+    """List active agents."""
+
+    async def fn(d: Database) -> list[dict[str, Any]]:
+        return await service.list_agents(d)
+
+    for r in _run(db, fn):
+        typer.echo(
+            f"{r['id']:32} {r['kind']:12} {r['trust_tier']:9} {r['lifecycle']:10} {r['presence']['status']}"
+        )
+
+
+@agent_app.command("revoke")
+def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
+    """Revoke an agent, its tokens and its descendants."""
+
+    async def fn(d: Database) -> list[str]:
+        return await service.revoke(d, "cli", agent_id)
+
+    typer.echo("revoked: " + ", ".join(_run(db, fn)))
+
+
+@token_app.command("rotate")
+def token_rotate(agent_id: str, db: str | None = DbOption) -> None:
+    """Revoke the agent's live tokens and print a fresh one once."""
+
+    async def fn(d: Database) -> None:
+        c = await service.rotate_token(d, "cli", agent_id)
+        _show_token(c.id, c.token, c.expires_at)
+
+    _run(db, fn)
+
+
+if __name__ == "__main__":
+    app()

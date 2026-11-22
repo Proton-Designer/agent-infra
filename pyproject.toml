@@ -29,6 +29,8 @@ extend-exclude = ["mac-control", "research", "docs", "templates"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+# B008: FastAPI Depends() in defaults is the framework idiom. E501: formatter owns wrapping.
+ignore = ["B008", "E501"]
 
 [tool.pyright]
 typeCheckingMode = "basic"

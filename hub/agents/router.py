@@ -1,0 +1,165 @@
+"""/v1/agents endpoints (docs/20 §7)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from hub.agents import service
+from hub.agents.service import AgentError
+from hub.auth.audit import audit
+from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
+from hub.db.conn import Database
+
+router = APIRouter(prefix="/v1/agents", tags=["agents"])
+
+_ID = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+
+
+class CreateAgent(BaseModel):
+    id: str = Field(pattern=_ID)
+    kind: str
+    tier: str = "local"
+    scopes: list[str]
+    display_name: str | None = None
+    machine: str | None = None
+    agent_card: dict[str, Any] | None = None
+    wake: dict[str, Any] | None = None
+    contact_policy: str | None = None
+
+
+class SpawnSession(BaseModel):
+    machine: str = Field(min_length=1, max_length=64)
+    project: str = Field(min_length=1, max_length=64)
+    kind: str = "claude_code"
+    scopes: list[str] | None = None
+    display_name: str | None = None
+
+
+class CreateChild(BaseModel):
+    name: str | None = Field(default=None, max_length=64)
+    scopes: list[str] | None = None
+
+
+def _http(e: AgentError) -> HTTPException:
+    return HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message})
+
+
+@router.post("", status_code=201)
+async def create_agent(
+    body: CreateAgent,
+    ctx: AuthContext = Depends(require_scope("admin")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        c = await service.create_permanent(
+            db,
+            ctx.agent_id,
+            id=body.id,
+            kind=body.kind,
+            tier=body.tier,
+            scopes=body.scopes,
+            display_name=body.display_name,
+            machine=body.machine,
+            agent_card=body.agent_card,
+            wake=body.wake,
+            contact_policy=body.contact_policy,
+        )
+    except AgentError as e:
+        raise _http(e) from e
+    return {"id": c.id, "token": c.token}
+
+
+@router.post("/spawn", status_code=201)
+async def spawn(
+    body: SpawnSession,
+    ctx: AuthContext = Depends(require_scope("agents:spawn")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        c = await service.spawn_session(
+            db,
+            ctx.agent_id,
+            ctx.scopes,
+            machine=body.machine,
+            project=body.project,
+            kind=body.kind,
+            scopes=body.scopes,
+            display_name=body.display_name,
+        )
+    except AgentError as e:
+        raise _http(e) from e
+    return {"id": c.id, "token": c.token, "expires_at": c.expires_at}
+
+
+@router.post("/me/children", status_code=201)
+async def create_child(
+    body: CreateChild,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        c = await service.create_child(db, ctx.agent_id, body.name, body.scopes)
+    except AgentError as e:
+        raise _http(e) from e
+    return {"id": c.id, "token": c.token, "expires_at": c.expires_at}
+
+
+@router.get("")
+async def list_agents(
+    kind: str | None = None,
+    status: str | None = None,
+    machine: str | None = None,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> list[dict[str, Any]]:
+    rows = await service.list_agents(db, kind, status, machine)
+    return [_visible(r, ctx) for r in rows]
+
+
+@router.get("/{agent_id}")
+async def get_agent(
+    agent_id: str,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    row = await service.get_agent(db, agent_id)
+    if row is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    return _visible(row, ctx)
+
+
+@router.delete("/{agent_id}")
+async def revoke_agent(
+    agent_id: str,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    if "admin" not in ctx.scopes:
+        target = await service.get_agent(db, agent_id)
+        if target is None or target["parent_id"] != ctx.agent_id:
+            async with db.write() as c:
+                await audit(
+                    c,
+                    ctx.agent_id,
+                    "auth.deny",
+                    f"DELETE {agent_id}",
+                    {"reason": "not_admin_or_parent"},
+                )
+            raise HTTPException(
+                403, detail={"code": "forbidden", "message": "admin or parent required"}
+            )
+    try:
+        ids = await service.revoke(db, ctx.agent_id, agent_id)
+    except AgentError as e:
+        raise _http(e) from e
+    return {"revoked": ids}
+
+
+def _visible(row: dict[str, Any], ctx: AuthContext) -> dict[str, Any]:
+    """Scopes are only shown to admins and to the agent itself."""
+    if "admin" in ctx.scopes or row["id"] == ctx.agent_id:
+        return row
+    return {k: v for k, v in row.items() if k != "scopes"}

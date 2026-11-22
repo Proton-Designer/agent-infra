@@ -1,0 +1,332 @@
+"""Agent lifecycle: create, spawn, children, revoke, rotate. All writes audited."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from dataclasses import dataclass
+from typing import Any
+
+import aiosqlite
+
+from hub.auth import scopes as sc
+from hub.auth.audit import audit
+from hub.auth.tokens import in_seconds, issue_token
+from hub.db.conn import Database
+from hub.db.util import now
+
+SESSION_TTL_S = 12 * 3600
+CHILD_TTL_S = 2 * 3600
+PERMANENT_TOKEN_TTL_S = 365 * 24 * 3600
+AUTO_JOIN_ROOMS = ("room-general", "room-announcements")
+PROTECTED_IDS = frozenset({"ayman", "system"})
+
+
+class AgentError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+@dataclass(frozen=True)
+class Created:
+    id: str
+    token: str
+    expires_at: str | None
+
+
+async def _exists(conn: aiosqlite.Connection, agent_id: str) -> bool:
+    async with conn.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)) as cur:
+        return await cur.fetchone() is not None
+
+
+async def _insert_agent(
+    conn: aiosqlite.Connection,
+    *,
+    id: str,
+    kind: str,
+    lifecycle: str,
+    tier: str,
+    scopes: list[str],
+    display_name: str | None = None,
+    parent_id: str | None = None,
+    machine: str | None = None,
+    agent_card: dict[str, Any] | None = None,
+    wake: dict[str, Any] | None = None,
+    contact_policy: str | None = None,
+    expires_at: str | None = None,
+    token_expires_at: str | None = None,
+) -> Created:
+    if await _exists(conn, id):
+        raise AgentError(409, "conflict", f"agent {id} already exists")
+    if contact_policy is None:
+        contact_policy = "contacts_only" if tier in ("public", "external") else "open"
+    ts = now()
+    try:
+        await conn.execute(
+            "INSERT INTO agents(id, display_name, kind, lifecycle, parent_id, machine, trust_tier,"
+            " scopes, agent_card, wake, contact_policy, created_at, expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                id,
+                display_name or id,
+                kind,
+                lifecycle,
+                parent_id,
+                machine,
+                tier,
+                json.dumps(scopes),
+                json.dumps(agent_card) if agent_card else None,
+                json.dumps(wake) if wake else None,
+                contact_policy,
+                ts,
+                expires_at,
+            ),
+        )
+    except aiosqlite.IntegrityError as e:  # CHECK constraints (bad kind / lifecycle / policy)
+        raise AgentError(422, "invalid", str(e)) from e
+    await conn.execute("INSERT INTO presence(agent_id, status) VALUES (?, 'offline')", (id,))
+    for room_id in AUTO_JOIN_ROOMS:
+        await conn.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify)"
+            " SELECT ?, ?, 'member', ?, 'mentions' WHERE EXISTS (SELECT 1 FROM rooms WHERE id=?)",
+            (room_id, id, ts, room_id),
+        )
+    _, token = await issue_token(conn, id, token_expires_at)
+    return Created(id=id, token=token, expires_at=expires_at)
+
+
+def _checked_scopes(tier: str, scopes: list[str]) -> list[str]:
+    try:
+        out = sc.normalize(scopes)
+        sc.check_tier(tier, out)
+    except sc.ScopeError as e:
+        raise AgentError(422, "invalid_scopes", str(e)) from e
+    return out
+
+
+async def create_permanent(
+    db: Database,
+    actor: str | None,
+    *,
+    id: str,
+    kind: str,
+    tier: str,
+    scopes: list[str],
+    display_name: str | None = None,
+    machine: str | None = None,
+    agent_card: dict[str, Any] | None = None,
+    wake: dict[str, Any] | None = None,
+    contact_policy: str | None = None,
+    allow_owner: bool = False,
+) -> Created:
+    if tier == "owner" and not allow_owner:
+        raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
+    out = _checked_scopes(tier, scopes)
+    async with db.write() as c:
+        created = await _insert_agent(
+            c,
+            id=id,
+            kind=kind,
+            lifecycle="permanent",
+            tier=tier,
+            scopes=out,
+            display_name=display_name,
+            machine=machine,
+            agent_card=agent_card,
+            wake=wake,
+            contact_policy=contact_policy,
+            token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
+        )
+        await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
+    return created
+
+
+async def spawn_session(
+    db: Database,
+    actor: str,
+    actor_scopes: frozenset[str],
+    *,
+    machine: str,
+    project: str,
+    kind: str = "claude_code",
+    scopes: list[str] | None = None,
+    display_name: str | None = None,
+) -> Created:
+    """Session agent `cc-<machine>-<project>-<4hex>`; tier local; scopes ⊆ spawner's."""
+    want = _checked_scopes("local", list(scopes or sc.SESSION_DEFAULT_SCOPES))
+    try:
+        sc.check_subset(want, actor_scopes - {"agents:spawn"})
+    except sc.ScopeError as e:
+        raise AgentError(403, "scope_escalation", str(e)) from e
+    slug = _slug(machine) + "-" + _slug(project)
+    expires = in_seconds(SESSION_TTL_S)
+    for _ in range(5):
+        agent_id = f"cc-{slug}-{secrets.token_hex(2)}"
+        async with db.write() as c:
+            if await _exists(c, agent_id):
+                continue
+            created = await _insert_agent(
+                c,
+                id=agent_id,
+                kind=kind,
+                lifecycle="session",
+                tier="local",
+                scopes=want,
+                display_name=display_name,
+                machine=machine,
+                expires_at=expires,
+                token_expires_at=expires,
+            )
+            await audit(c, actor, "agent.spawn", agent_id, {"scopes": want})
+        return created
+    raise AgentError(500, "id_collision", "could not allocate a session id")
+
+
+async def create_child(
+    db: Database, parent_id: str, name: str | None, scopes: list[str] | None
+) -> Created:
+    """Ephemeral subagent `<parent>.sub-<n>`; scopes ⊆ parent's; dies with the parent."""
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT trust_tier, scopes, lifecycle, machine, expires_at FROM agents WHERE id=?",
+            (parent_id,),
+        ) as cur:
+            parent = await cur.fetchone()
+        if parent is None:
+            raise AgentError(404, "not_found", "parent not found")
+        if parent["lifecycle"] == "ephemeral":
+            raise AgentError(403, "forbidden", "ephemeral agents cannot spawn children")
+        parent_scopes = set(json.loads(parent["scopes"]))
+        want = sc.normalize(scopes) if scopes is not None else sorted(parent_scopes - {"admin"})
+        try:
+            sc.check_subset(want, parent_scopes)
+            if "admin" in want:
+                raise sc.ScopeError("children never receive admin")
+        except sc.ScopeError as e:
+            raise AgentError(403, "scope_escalation", str(e)) from e
+        async with c.execute(
+            "SELECT COUNT(*) FROM agents WHERE parent_id=? AND lifecycle='ephemeral'",
+            (parent_id,),
+        ) as cur:
+            n = (await cur.fetchone())[0] + 1  # type: ignore[index]
+        child_id = f"{parent_id}.sub-{n}"
+        while await _exists(c, child_id):
+            n += 1
+            child_id = f"{parent_id}.sub-{n}"
+        expires = in_seconds(CHILD_TTL_S)
+        if parent["expires_at"] and parent["expires_at"] < expires:
+            expires = parent["expires_at"]  # never outlive the parent
+        created = await _insert_agent(
+            c,
+            id=child_id,
+            kind="subagent",
+            lifecycle="ephemeral",
+            tier=parent["trust_tier"],
+            scopes=want,
+            display_name=name,
+            parent_id=parent_id,
+            machine=parent["machine"],
+            expires_at=expires,
+            token_expires_at=expires,
+        )
+        await audit(c, parent_id, "agent.child", child_id, {"scopes": want})
+    return created
+
+
+async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
+    """Revoke the agent, its tokens and all descendants. Returns revoked ids."""
+    if agent_id in PROTECTED_IDS:
+        raise AgentError(403, "forbidden", f"{agent_id} cannot be revoked")
+    ts = now()
+    async with db.write() as c:
+        if not await _exists(c, agent_id):
+            raise AgentError(404, "not_found", "no such agent")
+        ids = [agent_id]
+        i = 0
+        while i < len(ids):
+            async with c.execute(
+                "SELECT id FROM agents WHERE parent_id=? AND revoked_at IS NULL", (ids[i],)
+            ) as cur:
+                ids += [r["id"] for r in await cur.fetchall()]
+            i += 1
+        for a in ids:
+            await c.execute(
+                "UPDATE agents SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (ts, a)
+            )
+            await c.execute(
+                "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, a)
+            )
+        await audit(c, actor, "agent.revoke", agent_id, {"cascade": ids})
+    return ids
+
+
+async def rotate_token(db: Database, actor: str | None, agent_id: str) -> Created:
+    """Revoke all live tokens of the agent and issue a fresh one (shown once)."""
+    ts = now()
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT lifecycle, expires_at, revoked_at FROM agents WHERE id=?", (agent_id,)
+        ) as cur:
+            a = await cur.fetchone()
+        if a is None or a["revoked_at"]:
+            raise AgentError(404, "not_found", "no such active agent")
+        await c.execute(
+            "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, agent_id)
+        )
+        exp = a["expires_at"] or in_seconds(PERMANENT_TOKEN_TTL_S)
+        _, token = await issue_token(c, agent_id, exp)
+        await audit(c, actor, "token.rotate", agent_id)
+    return Created(id=agent_id, token=token, expires_at=exp)
+
+
+def _slug(s: str) -> str:
+    out = "".join(ch if ch.isalnum() else "-" for ch in s.lower()).strip("-")
+    return out[:24] or "x"
+
+
+async def list_agents(
+    db: Database,
+    kind: str | None = None,
+    status: str | None = None,
+    machine: str | None = None,
+    agent_id: str | None = None,
+) -> list[dict[str, Any]]:
+    sql = (
+        "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
+        " a.scopes, a.agent_card, a.created_at, a.expires_at, a.revoked_at,"
+        " p.status, p.task, p.eta, p.heartbeat_at, p.connected"
+        " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.revoked_at IS NULL"
+    )
+    params: list[str] = []
+    for col, val in (
+        ("a.kind", kind),
+        ("p.status", status),
+        ("a.machine", machine),
+        ("a.id", agent_id),
+    ):
+        if val:
+            sql += f" AND {col} = ?"
+            params.append(val)
+    rows = await db.fetchall(sql + " ORDER BY a.id", tuple(params))
+    return [_row(r) for r in rows]
+
+
+async def get_agent(db: Database, agent_id: str) -> dict[str, Any] | None:
+    rows = await list_agents(db, agent_id=agent_id)
+    return rows[0] if rows else None
+
+
+def _row(r: aiosqlite.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["scopes"] = json.loads(d["scopes"])
+    d["agent_card"] = json.loads(d["agent_card"]) if d["agent_card"] else None
+    d["presence"] = {
+        "status": d.pop("status") or "offline",
+        "task": d.pop("task"),
+        "eta": d.pop("eta"),
+        "heartbeat_at": d.pop("heartbeat_at"),
+        "connected": bool(d.pop("connected") or 0),
+    }
+    d.pop("revoked_at", None)
+    return d

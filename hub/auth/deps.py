@@ -1,0 +1,101 @@
+"""FastAPI auth dependencies: Bearer token -> AuthContext, scope checks.
+
+Every auth decision (ok / deny) is written to audit_log. Contract: wip/contract-auth.md.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Request
+
+from hub.auth.audit import audit
+from hub.auth.tokens import hash_token
+from hub.db.conn import Database
+from hub.db.util import now
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    agent_id: str
+    kind: str
+    tier: str
+    lifecycle: str
+    parent_id: str | None
+    scopes: frozenset[str]
+    token_id: str
+
+
+def _unauthorized(message: str = "invalid or expired token") -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={"code": "unauthorized", "message": message},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def get_db(request: Request) -> Database:
+    return request.app.state.db
+
+
+async def _deny(db: Database, request: Request, reason: str, agent_id: str | None = None) -> None:
+    async with db.write() as c:
+        await audit(c, agent_id, "auth.deny", request.url.path, {"reason": reason})
+
+
+async def current_agent(request: Request, db: Database = Depends(get_db)) -> AuthContext:
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        await _deny(db, request, "missing_or_malformed_header")
+        raise _unauthorized("missing bearer token")
+    row = await db.fetchone(
+        "SELECT t.id AS token_id, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
+        " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
+        " a.expires_at AS a_exp, a.revoked_at AS a_rev"
+        " FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
+        (hash_token(token.strip()),),
+    )
+    if row is None:
+        await _deny(db, request, "unknown_token")
+        raise _unauthorized()
+    ts = now()
+    reason = None
+    if row["t_rev"] or row["a_rev"]:
+        reason = "revoked"
+    elif (row["t_exp"] and row["t_exp"] <= ts) or (row["a_exp"] and row["a_exp"] <= ts):
+        reason = "expired"
+    if reason:
+        await _deny(db, request, reason, row["agent_id"])
+        raise _unauthorized()
+    async with db.write() as c:
+        await c.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (ts, row["token_id"]))
+        await audit(c, row["agent_id"], "auth.ok", request.url.path)
+    return AuthContext(
+        agent_id=row["agent_id"],
+        kind=row["kind"],
+        tier=row["trust_tier"],
+        lifecycle=row["lifecycle"],
+        parent_id=row["parent_id"],
+        scopes=frozenset(json.loads(row["scopes"])),
+        token_id=row["token_id"],
+    )
+
+
+def require_scope(scope: str) -> Callable[..., Awaitable[AuthContext]]:
+    async def dep(
+        request: Request,
+        principal: AuthContext = Depends(current_agent),
+        db: Database = Depends(get_db),
+    ) -> AuthContext:
+        if scope not in principal.scopes:
+            await _deny(db, request, f"missing_scope:{scope}", principal.agent_id)
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "forbidden", "message": f"requires scope {scope}"},
+            )
+        return principal
+
+    return dep

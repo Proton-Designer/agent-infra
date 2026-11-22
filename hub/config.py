@@ -1,5 +1,8 @@
 """Hub settings, read from HUB_* environment variables (see .env.example)."""
 
+import ipaddress
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +13,19 @@ class Settings(BaseSettings):
     port: int = 8700
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
+
+    @field_validator("host")
+    @classmethod
+    def _loopback_only(cls, v: str) -> str:
+        """CLAUDE.md: bind 127.0.0.1 only; Tailscale Serve / tunnel expose it."""
+        if v == "localhost":
+            return v
+        try:
+            if ipaddress.ip_address(v).is_loopback:
+                return v
+        except ValueError:
+            pass
+        raise ValueError(f"HUB_HOST must be a loopback address, got {v!r}")
 
 
 def get_settings() -> Settings:
