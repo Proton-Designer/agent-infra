@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 import pytest
@@ -58,7 +59,14 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
     ):
         assert want in html, want
     assert 'class="chip ok"' in html  # graph/indexer ok
-    assert "Nothing needs you" in html
+    assert (
+        "Setup: " in html and "/dashboard/setup" in html
+    )  # TASK-057: nothing is set up in an empty hub
+    hub.app.state.setup_left_cache = (
+        time.monotonic(),
+        0,
+    )  # nothing left to set up: the empty state returns
+    assert "Nothing needs you" in (await c.get("/dashboard")).text
     assert "Pause all sends" in html  # pause control lives in the bar
     assert (await c.get("/dashboard/classic")).status_code == 200  # the old page keeps working
 

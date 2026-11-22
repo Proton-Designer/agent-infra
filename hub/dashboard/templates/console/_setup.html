@@ -1,0 +1,17 @@
+<div id="setup" hx-get="/dashboard/fragments/setup" hx-trigger="every 15s" hx-swap="outerHTML">
+<p class="{{ 'ok' if view.left == 0 else 'muted' }}" role="status">{% if view.left == 0 %}Nothing left to set up.{% else %}{{ view.left }} step{{ "s" if view.left != 1 }} left.{% endif %}</p>
+{% for s in view.sections %}
+<section class="wide"><h2>{{ s.title }}{% if s.blurb %} <span class="muted">{{ s.blurb }}</span>{% endif %}</h2>
+{% for i in s['items'] %}
+<div class="card setup {{ i.state }}">
+<div><b>{{ i.label }}</b> <span class="chip {{ 'ok' if i.state == 'done' else ('warn' if i.state == 'todo' else 'off') }}">{{ {'done': 'done', 'todo': 'to do', 'optional': 'optional', 'unknown': 'unknown'}[i.state] }}</span></div>
+<div class="muted">{{ i.summary }}</div>
+{% if i.state != 'done' and i.steps %}<ol>{% for st in i.steps %}<li>{{ st }}</li>{% endfor %}</ol>{% endif %}
+{% for c in i.commands %}<div><code>{{ c }}</code></div>{% endfor %}
+{% if i.runbook %}<div class="muted">Details: <code>{{ i.runbook }}</code></div>{% endif %}
+{% if i.href and i.state != 'done' %}<a href="{{ i.href }}">Open</a>{% endif %}
+</div>
+{% endfor %}
+</section>
+{% endfor %}
+</div>
