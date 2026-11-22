@@ -1,0 +1,71 @@
+"""Brain settings from BRAIN_* environment variables (documented in .env.example)."""
+
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _home(p: str) -> str:
+    return str(Path(p).expanduser())
+
+
+class BrainSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="BRAIN_", env_file=".env", extra="ignore")
+
+    root_folder_id: str = ""  # Drive ID of the brain folder (from its URL)
+    poll_interval_s: float = 45.0  # 30-60 per docs/10 §5
+    healthz_host: str = "127.0.0.1"
+    healthz_port: int = 8711
+    state_path: str = "data/indexer.db"
+    neo4j_uri: str = "bolt://127.0.0.1:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = ""  # or neo4j_password_file (Docker secret)
+    neo4j_password_file: str = ""
+    # Google OAuth: client JSON is created by Ayman (NU-3); the refresh token goes to the macOS
+    # Keychain (or a 0600 file), never into the repo.
+    oauth_client_json: Annotated[str, NoDecode] = "~/.config/agent-infra/google-oauth-client.json"
+    token_file: Annotated[str, NoDecode] = "~/.config/agent-infra/brain-token.json"
+    keychain_service: str = "agent-infra-brain"
+    keychain_account: str = "google-drive"
+    # Optional hub event poster (#brain-updates). Empty = off.
+    hub_url: str = ""
+    hub_token_file: str = ""
+
+    @field_validator("oauth_client_json", "token_file")
+    @classmethod
+    def _expand(cls, v: str) -> str:
+        return _home(v)
+
+    @field_validator("healthz_host")
+    @classmethod
+    def _loopback_only(cls, v: str) -> str:
+        """CLAUDE.md: bind 127.0.0.1 only."""
+        if v == "localhost":
+            return v
+        try:
+            if ipaddress.ip_address(v).is_loopback:
+                return v
+        except ValueError:
+            pass
+        raise ValueError(f"BRAIN_HEALTHZ_HOST must be a loopback address, got {v!r}")
+
+    @field_validator("poll_interval_s")
+    @classmethod
+    def _interval(cls, v: float) -> float:
+        if not 5 <= v <= 600:
+            raise ValueError("BRAIN_POLL_INTERVAL_S must be between 5 and 600 seconds")
+        return v
+
+    def neo4j_secret(self) -> str:
+        if self.neo4j_password_file:
+            return Path(self.neo4j_password_file).read_text().strip()
+        return self.neo4j_password
+
+
+def get_settings() -> BrainSettings:
+    return BrainSettings()

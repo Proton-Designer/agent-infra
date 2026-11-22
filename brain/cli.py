@@ -1,0 +1,111 @@
+"""`brain` CLI: auth, run, rebuild, status. Run with `uv run python -m brain ...`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+
+import typer
+
+from brain.auth import AuthError, check_credentials, load_credentials, run_auth_flow
+from brain.config import get_settings
+from brain.indexer import IndexerError
+from brain.service import build, serve, token_store
+from brain.state import IndexerState
+
+app = typer.Typer(help="Brain indexer: Google Drive -> Neo4j pointer graph", no_args_is_help=True)
+
+
+def _fail(msg: str) -> typer.Exit:
+    typer.echo(f"error: {msg}", err=True)
+    return typer.Exit(1)
+
+
+@app.command()
+def auth(
+    client_json: str = typer.Option(
+        "", help="OAuth Desktop client JSON (default: BRAIN_OAUTH_CLIENT_JSON)"
+    ),
+    no_browser: bool = typer.Option(False, help="Print the URL instead of opening a browser"),
+    check: bool = typer.Option(
+        False, help="Only verify the saved credentials (refreshes the token)"
+    ),
+    forget: bool = typer.Option(False, help="Delete the saved credentials"),
+) -> None:
+    """Authorize read-only Drive access (interactive: needs a human at a browser)."""
+    settings = get_settings()
+    store = token_store(settings)
+    try:
+        if forget:
+            store.delete()
+            typer.echo("saved credentials deleted")
+            return
+        if check:
+            check_credentials(load_credentials(store))
+            typer.echo("credentials OK (drive.readonly)")
+            return
+        run_auth_flow(client_json or settings.oauth_client_json, store, open_browser=not no_browser)
+    except AuthError as e:
+        raise _fail(str(e)) from e
+    typer.echo("saved: refresh token stored (Keychain or 0600 file); scope drive.readonly only")
+
+
+@app.command()
+def run() -> None:
+    """Run the indexer loop and GET /healthz until stopped."""
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    try:
+        asyncio.run(serve(get_settings()))
+    except IndexerError as e:
+        raise _fail(str(e)) from e
+
+
+@app.command()
+def rebuild() -> None:
+    """Drop the graph and indexer state, then re-crawl Drive (the graph is derived data)."""
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+
+    async def go() -> None:
+        indexer, graph, state, _events, _drive = await build(get_settings())
+        try:
+            run_ = await indexer.bootstrap(rebuild=True)
+            typer.echo(
+                f"rebuilt: {run_.changes} changes, {run_.errors} errors, {len(run_.warnings)} warnings"
+            )
+        finally:
+            await state.close()
+            await graph.close()
+
+    try:
+        asyncio.run(go())
+    except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+
+
+@app.command()
+def status() -> None:
+    """Local view: configuration, saved credentials, indexer state (no network)."""
+    settings = get_settings()
+
+    async def go() -> dict[str, object]:
+        out: dict[str, object] = {"root_folder_id_set": bool(settings.root_folder_id)}
+        try:
+            out["credentials"] = "present" if token_store(settings).load() else "missing"
+        except AuthError as e:
+            out["credentials"] = f"error: {e}"
+        st = await IndexerState.open(settings.state_path)
+        try:
+            out["page_token"] = await st.get("page_token")
+            out["notes_indexed"] = len(await st.all_files())
+            out["folders"] = len(await st.folders())
+        finally:
+            await st.close()
+        return out
+
+    typer.echo(json.dumps(asyncio.run(go()), indent=2))
+
+
+if __name__ == "__main__":
+    app()

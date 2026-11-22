@@ -43,6 +43,13 @@ class DriveError(Exception):
         )
 
 
+class AuthExpired(DriveError):
+    """The refresh token is invalid, revoked or expired: re-run `brain auth` (never retried)."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(401, "authExpired", message or "Google refused the saved credentials")
+
+
 class InvalidPageToken(DriveError):
     """changes.list rejected the saved token: the indexer falls back to a full rebuild."""
 
@@ -135,6 +142,7 @@ class GoogleDrive:
         return cls(build("drive", "v3", credentials=credentials, cache_discovery=False))
 
     async def _run(self, fn: Callable[[], Any], *, token_call: bool = False) -> Any:
+        from google.auth.exceptions import RefreshError
         from googleapiclient.errors import HttpError
 
         async with self._lock:
@@ -142,6 +150,8 @@ class GoogleDrive:
                 return await asyncio.to_thread(fn)
             except HttpError as e:
                 raise convert_http_error(e, token_call=token_call) from e
+            except RefreshError as e:
+                raise AuthExpired(str(e)[:200]) from e
 
     async def get_start_page_token(self) -> str:
         res = await self._run(
