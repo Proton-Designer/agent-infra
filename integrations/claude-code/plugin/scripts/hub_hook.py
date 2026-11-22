@@ -318,7 +318,15 @@ def since_path() -> Path:
     return state_dir() / f"pid-{claude_pid()}.since"
 
 
-def write_session_record(session_id: str, cwd: str) -> bool:
+PANE_RE = re.compile(r"^%[0-9]{1,6}$")
+
+
+def tmux_pane() -> str | None:
+    pane = env("TMUX_PANE")
+    return pane if PANE_RE.match(pane) else None
+
+
+def write_session_record(session_id: str, cwd: str, agent_id: str = "") -> bool:
     """`<session dir>/<session_id>.session.json` for hub_node (contract-resume.md): the node learns
     cwd, config_dir and the token file from THIS record, never from the hub. Atomic, 0600, in the
     0700 session dir (HUB_SESSION_DIR / HUB_NODE_SESSION_DIR, default ~/.local/state/agent-hub/sessions)."""
@@ -329,6 +337,8 @@ def write_session_record(session_id: str, cwd: str) -> bool:
         "cwd": cwd,
         "config_dir": env("CLAUDE_CONFIG_DIR") or str(Path("~/.claude").expanduser()),
         "token_file": str(token_path(session_id)),
+        "agent_id": agent_id,  # hub_node refuses a wake for a different agent (agent_mismatch)
+        "tmux_pane": tmux_pane(),  # the node types only into THIS pane, never one the hub names
     }
     write_private(session_record_path(session_id), json.dumps(rec))
     return True
@@ -338,18 +348,22 @@ def session_record_path(session_id: str) -> Path:
     return state_dir() / f"{session_id}.session.json"
 
 
-def register_wake(token: str, session_id: str, cwd: str) -> None:
+def register_wake(token: str, session_id: str, cwd: str, agent_id: str = "") -> None:
     """Record the session for the node, then `PUT /v1/agents/me/wake` {type: resume, target:
     {session_id}} (self-set, local/owner tier). The hub target names only the session; while the
     doorbell is long-polling the hub skips the wake (that is the stop_hook mechanism)."""
-    if not write_session_record(session_id, cwd):
+    if not write_session_record(session_id, cwd, agent_id):
         return
+    # an interactive session in tmux is woken by typing into its own pane; otherwise resumed
+    wtype = env("HUB_WAKE_TYPE") or ("tmux" if tmux_pane() else "resume")
+    if wtype not in ("tmux", "resume"):
+        wtype = "resume"
     try:
         call(
             "PUT",
             "/v1/agents/me/wake",
             token,
-            {"wake": {"type": "resume", "target": {"session_id": session_id}}},
+            {"wake": {"type": wtype, "target": {"session_id": session_id}}},
             3.0,
         )
     except HubError as e:
@@ -408,7 +422,7 @@ def cmd_session_start(data: dict[str, Any]) -> int:
         count, senders, nxt = unread_summary(token)
         if nxt is not None:
             write_private(since_path(), str(nxt))  # the doorbell rings only for what comes after
-        register_wake(token, sid, str(data.get("cwd") or ""))
+        register_wake(token, sid, str(data.get("cwd") or ""), str(agent_id or ""))
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
         count, senders = 0, []

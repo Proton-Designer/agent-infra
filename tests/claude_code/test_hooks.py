@@ -34,7 +34,11 @@ class Env:
         self.hub, self.dir, self.launcher, self.pid = hub, tmp / "state", launcher, pid
 
     def env(self, **kw: str) -> dict[str, str]:
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("HUB_", "CLAUDE_"))}
+        e = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("HUB_", "CLAUDE_")) and k != "TMUX_PANE"
+        }
         e.update(HUB_URL=self.hub.url, HUB_SESSION_DIR=str(self.dir), HUB_MACHINE="testbox",
                  HUB_TEST_MODE="1", HUB_TEST_LAUNCHER_TOKEN=self.launcher, HUB_CLAUDE_PID=str(self.pid))  # fmt: skip
         e.update(kw)
@@ -411,9 +415,20 @@ def test_log_rotates_and_resume_target_is_well_formed(tmp_path, monkeypatch):
         tmp_path / "s" / "hook.log"
     ).read_text().count("after") == 1
     sid = "0b6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0c"
-    assert m.write_session_record(sid, "/work/p") is True
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
+    assert json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())["tmux_pane"] == "%7"
+    monkeypatch.setenv("TMUX_PANE", "%7; rm -rf /")  # junk is never recorded
+    assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
+    monkeypatch.delenv("TMUX_PANE")
+    assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
     rec = json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())
-    assert set(rec) == {"session_id", "cwd", "config_dir", "token_file"} and rec["cwd"] == "/work/p"
+    assert set(rec) == {"session_id", "cwd", "config_dir", "token_file", "agent_id", "tmux_pane"}
+    assert (
+        rec["cwd"] == "/work/p"
+        and rec["agent_id"] == "cc-box-proj-1a2b"
+        and rec["tmux_pane"] is None
+    )
     assert rec["token_file"] == str(tmp_path / "s" / f"{sid}.token")
     assert os.stat(tmp_path / "s" / f"{sid}.session.json").st_mode & 0o077 == 0
     assert (
@@ -451,3 +466,21 @@ async def test_session_start_registers_a_resume_wake_and_session_end_removes_the
             assert wake["type"] == "resume" and wake["target"] == {"session_id": sid}
         await e.run("session-end", {"session_id": sid, "reason": "prompt_input_exit"})
         assert not rec.exists() and not (e.dir / f"{sid}.token").exists()
+        # in tmux: record carries agent_id + the pane, and the wake is type tmux with target {session_id}
+        sid2 = "1c6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0d"
+        code, out, _ = await e.run(
+            "session-start",
+            {"session_id": sid2, "source": "startup", "cwd": "/work/p"},
+            env=e.env(TMUX_PANE="%12"),
+        )
+        agent2 = json.loads(out)["hookSpecificOutput"]["additionalContext"].split("`")[1]
+        rec2 = json.loads((e.dir / f"{sid2}.session.json").read_text())
+        assert rec2["agent_id"] == agent2 and rec2["tmux_pane"] == "%12"
+        row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent2,))
+        if (
+            row["wake"] is None
+        ):  # the hub validator still wants {pane} for tmux (amendment 6 is eng1's)
+            assert "wake registration refused (422)" in (e.dir / "hook.log").read_text()
+        else:
+            wake = json.loads(row["wake"])
+            assert wake["type"] == "tmux" and wake["target"] == {"session_id": sid2}
