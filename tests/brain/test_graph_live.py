@@ -170,3 +170,68 @@ async def test_folders_runs_and_clear_all(g):
     assert await rows(g, "MATCH (x:Folder {drive_id:'fold'}) RETURN x") == []
     await g.clear_all()
     assert await rows(g, "MATCH (x) RETURN count(x) AS c") == [{"c": 0}]
+
+
+async def test_title_beats_alias_and_newest_duplicate_wins_with_ambiguity_flag(g):
+    old = f("d1", modified_time="2026-01-01T00:00:00Z")
+    new = f("d2", modified_time="2026-06-01T00:00:00Z")
+    await g.upsert_note(old, n("Dup"))
+    await g.upsert_note(new, n("Dup"))  # same title: the more recently modified note wins
+    await g.upsert_note(f("src"), n("Src", links=[Link("Dup", 1)]))
+    got = await rows(
+        g,
+        "MATCH (:Note {drive_id:'src'})-[r:LINKS_TO]->(t:Note) RETURN t.drive_id AS id, r.ambiguous AS amb",
+    )
+    assert got == [{"id": "d2", "amb": True}]
+    warn = await rows(g, "MATCH (x:Note {drive_id:'src'}) RETURN x.link_warnings AS w")
+    assert warn == [{"w": ["ambiguous_link: dup"]}]
+    # a note whose ALIAS equals another note's title never beats the real title
+    await g.upsert_note(f("al", modified_time="2027-01-01T00:00:00Z"), n("Other", aliases=["Dup"]))
+    await g.upsert_note(f("src"), n("Src", links=[Link("Dup", 1)]))
+    got = await rows(
+        g, "MATCH (:Note {drive_id:'src'})-[:LINKS_TO]->(t:Note) RETURN t.drive_id AS id"
+    )
+    assert got == [{"id": "d2"}]
+
+
+async def test_later_duplicate_repoints_existing_links_and_rename_makes_stubs(g):
+    await g.upsert_note(f("a", modified_time="2026-01-01T00:00:00Z"), n("Topic"))
+    await g.upsert_note(f("src"), n("Src", links=[Link("Topic", 1)]))
+    await g.upsert_note(f("b", modified_time="2026-09-01T00:00:00Z"), n("Topic"))  # newer duplicate
+    got = await rows(
+        g,
+        "MATCH (:Note {drive_id:'src'})-[r:LINKS_TO]->(t:Note) RETURN t.drive_id AS id, r.ambiguous AS amb",
+    )
+    assert got == [{"id": "b", "amb": True}]
+    await g.upsert_note(f("b", modified_time="2026-09-02T00:00:00Z"), n("Renamed"))  # lost the name
+    got = await rows(
+        g, "MATCH (:Note {drive_id:'src'})-[:LINKS_TO]->(t) RETURN labels(t) AS l, t.drive_id AS id"
+    )
+    assert got == [{"l": ["Note"], "id": "a"}] or got == [{"l": ["Stub"], "id": None}]
+
+
+async def test_stub_privacy_domain_on_edges_and_sums_and_orphan_tags(g):
+    await g.upsert_note(
+        f("p1"),
+        ParsedNote(
+            title="Private", domain="personal/health", links=[Link("Secret", 2)], tags=["x"]
+        ),
+    )
+    r = await rows(
+        g, "MATCH (:Note {drive_id:'p1'})-[r:LINKS_TO]->(s:Stub) RETURN s.name AS n, r.domain AS d"
+    )
+    assert r == [{"n": "secret", "d": "personal/health"}]
+    await g.upsert_note(
+        f("p1"),
+        ParsedNote(
+            title="Private", domain="personal/health", links=[Link("Secret", 2), Link("S", 3)]
+        ),
+    )
+    await g.upsert_note(
+        f("s1"), n("Secret", aliases=["S"])
+    )  # title and alias both adopt: counts add up
+    c = await rows(
+        g, "MATCH (:Note {drive_id:'p1'})-[r:LINKS_TO]->(:Note {drive_id:'s1'}) RETURN r.count AS c"
+    )
+    assert c == [{"c": 5}]
+    assert await rows(g, "MATCH (t:Tag {name:'x'}) RETURN t") == []  # dropped tag is gone

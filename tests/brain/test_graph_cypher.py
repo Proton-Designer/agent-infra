@@ -20,6 +20,9 @@ class FakeResult:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self._rows = rows
 
+    async def consume(self):
+        return None
+
     def __aiter__(self):
         async def gen():
             for r in self._rows:
@@ -32,16 +35,25 @@ class FakeResult:
 
 
 class FakeTx:
-    def __init__(self, log: list[tuple[str, dict[str, Any]]], resolve: dict[str, str]) -> None:
-        self.log, self.resolve = log, resolve
+    def __init__(self, driver: FakeDriver) -> None:
+        self.d = driver
+        self.log, self.resolve = driver.log, driver.resolve
 
     async def run(self, query: str, **params: Any) -> FakeResult:
         self.log.append((query, params))
         if query == q.RESOLVE_KEYS:
-            rows = [
-                {"key": k, "drive_id": v} for k, v in self.resolve.items() if k in params["keys"]
-            ]
+            rows = []
+            for k, v in self.resolve.items():
+                if k in params["keys"]:
+                    drive_id, amb = v if isinstance(v, tuple) else (v, False)
+                    rows.append({"key": k, "drive_id": drive_id, "ambiguous": amb})
             return FakeResult(rows)
+        if query == q.OLD_STATE:
+            return FakeResult([{"keys": list(self.d.old_keys), "tags": list(self.d.old_tags)}])
+        if query == q.WAITING_STUBS:
+            return FakeResult([{"c": self.d.waiting}])
+        if query == q.SHARED_KEYS:
+            return FakeResult([{"c": self.d.shared}])
         if query == q.DELETE_RESOLVED_STUBS:
             return FakeResult([{"c": 2}])
         return FakeResult([])
@@ -59,17 +71,31 @@ class FakeSession:
 
     async def execute_write(self, work):
         self.d.transactions += 1
-        return await work(FakeTx(self.d.log, self.d.resolve))
+        return await work(FakeTx(self.d))
 
     async def execute_read(self, work):
-        return await work(FakeTx(self.d.log, self.d.resolve))
+        return await work(FakeTx(self.d))
 
     async def run(self, query: str, **params: Any):
         self.d.auto.append(query)
+        return FakeResult([])
 
 
 class FakeDriver:
-    def __init__(self, resolve: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        resolve: dict[str, Any] | None = None,
+        old_keys: tuple[str, ...] = (),
+        old_tags: tuple[str, ...] = (),
+        waiting: int = 0,
+        shared: int = 0,
+    ) -> None:
+        self.old_keys, self.old_tags, self.waiting, self.shared = (
+            old_keys,
+            old_tags,
+            waiting,
+            shared,
+        )
         self.log: list[tuple[str, dict[str, Any]]] = []
         self.auto: list[str] = []
         self.transactions = 0
@@ -124,8 +150,10 @@ def test_every_builder_emits_only_allowed_relationship_types():
                q.LINK_FOLDER_PARENT, q.DELETE_FOLDER_PARENT, q.RESOLVE_KEYS]  # fmt: skip
     for t in q.NOTE_EDGE_TYPES:
         queries += [q.relation_to_notes(t) if t in RELATION_WHITELIST else q.LINK_TO_NOTES,
+                    q.relation_to_stubs(t) if t in RELATION_WHITELIST else q.LINK_TO_STUBS,
                     q.move_stub_edges(t, only_keys=True), q.move_stub_edges(t, only_keys=False),
-                    q.edges_to_stub(t)]  # fmt: skip
+                    q.edges_to_stub(t), q.edges_to_stub(t, stale_only=True),
+                    q.reresolve_incoming(t), q.flag_ambiguity(t)]  # fmt: skip
     for query in queries:
         assert _rel_types(query) <= q.ALLOWED_REL_TYPES, query
 
@@ -158,10 +186,12 @@ async def test_upsert_is_one_transaction_with_expected_statements():
     await Neo4jGraph(drv).upsert_note(_file(), _note())  # type: ignore[arg-type]
     assert drv.transactions == 1  # MERGE, edge rebuild and stub adoption commit together
     queries = [qq for qq, _ in drv.log]
-    assert queries[0] == q.MERGE_NOTE and queries[1] == q.DELETE_OUTGOING
+    assert queries[0] == q.OLD_STATE and queries[1] == q.MERGE_NOTE
+    assert queries[2] == q.DELETE_OUTGOING
     assert q.LINK_FOLDER in queries and q.LINK_DOMAIN in queries and q.LINK_TAGS in queries
-    assert queries[-1] == q.DELETE_STUBS_BY_KEYS  # adopt stubs last, after the note owns its keys
-    props = drv.log[0][1]["props"]
+    # nothing waiting and no shared names: the hot path skips adoption/re-resolution entirely
+    assert q.DELETE_STUBS_BY_KEYS not in queries and q.reresolve_incoming("LINKS_TO") not in queries
+    props = drv.log[1][1]["props"]
     assert props["domain"] == "business/mhb" and props["title_key"] == "note"
     keys = next(p["keys"] for qq, p in drv.log if qq == q.LINK_KEYS)
     assert keys == ["note", "n"]
@@ -190,7 +220,7 @@ async def test_unresolved_links_become_stubs_and_self_is_never_a_target():
     by_query = {qq: p for qq, p in drv.log}
     assert {i["key"] for i in by_query[q.LINK_TO_STUBS]["items"]} == {"neo4j", "ventures"}
     assert q.LINK_TO_NOTES not in by_query
-    assert "t.drive_id <> $id" in q.RESOLVE_KEYS  # never resolve a link onto the note itself
+    assert "c.drive_id <> $id" in q.RESOLVE_KEYS  # never resolve a link onto the note itself
 
 
 async def test_non_whitelisted_relation_type_is_refused_even_if_the_parser_is_bypassed():
@@ -201,14 +231,18 @@ async def test_non_whitelisted_relation_type_is_refused_even_if_the_parser_is_by
 
 
 async def test_delete_note_turns_incoming_edges_into_stubs_before_deleting():
-    drv = FakeDriver()
+    drv = FakeDriver(old_keys=("note", "n"), old_tags=("a",))
     await Neo4jGraph(drv).delete_note("f1")  # type: ignore[arg-type]
     assert drv.transactions == 1
     queries = [qq for qq, _ in drv.log]
     delete_at = queries.index(q.DELETE_NOTE)
     stub_edges = [i for i, qq in enumerate(queries) if "MERGE (s:Stub" in qq]
     assert len(stub_edges) == len(q.NOTE_EDGE_TYPES) and max(stub_edges) < delete_at
-    assert queries[-1] == q.DELETE_ORPHAN_KEYS
+    # cleanup is scoped to THIS note's keys/tags, never a scan of every NoteKey/Tag
+    params = dict((qq, p) for qq, p in drv.log)
+    assert params[q.DELETE_ORPHAN_KEYS]["keys"] == ["note", "n"]
+    assert params[q.DELETE_ORPHAN_TAGS]["tags"] == ["a"]
+    assert "k.key IN $keys" in q.DELETE_ORPHAN_KEYS and "t.name IN $tags" in q.DELETE_ORPHAN_TAGS
 
 
 async def test_resolve_stubs_returns_the_number_merged():
@@ -234,3 +268,74 @@ def test_pointers_only_no_body_in_node_properties():
     assert not any(k in ("body", "text", "content", "markdown") for k in props)
     assert max(len(str(v)) for k, v in props.items() if k == "summary") <= 300
     assert name_keys(_note(title="  Note  X ", aliases=["note x", "Other"])) == ["note x", "other"]
+
+
+def test_resolution_prefers_title_over_alias_then_newest_and_flags_ambiguity():
+    r = q.RESOLVE_KEYS
+    # ORDER: title match first, then most recently modified, then id; >1 candidate = ambiguous
+    assert "ORDER BY (c.title_key = key) DESC, coalesce(c.modified_time, '') DESC, c.drive_id" in r
+    assert "size(cs) > 1 AS amb" in r and "ambiguous" in r
+    assert "min(" not in r
+    for t in q.NOTE_EDGE_TYPES:
+        for text in (q.move_stub_edges(t, only_keys=False), q.reresolve_incoming(t)):
+            assert text.index("c.title_key = key) DESC") < text.index("modified_time")
+
+
+async def test_ambiguous_links_are_flagged_on_edges_and_warned_on_the_note():
+    drv = FakeDriver(resolve={"neo4j": ("n-new", True), "ventures": ("v1", False)})
+    note = _note(relations={"PART_OF": ["Ventures"]}, generic_relations=[])
+    await Neo4jGraph(drv).upsert_note(_file(), note)  # type: ignore[arg-type]
+    by = {qq: p for qq, p in drv.log}
+    items = {i["key"]: i for i in by[q.LINK_TO_NOTES]["items"]}
+    assert items["neo4j"]["target"] == "n-new" and items["neo4j"]["ambiguous"] is True
+    assert items["ventures"]["ambiguous"] is False
+    assert "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END" in q.LINK_TO_NOTES
+    assert by[q.SET_WARNINGS]["warnings"] == ["ambiguous_link: neo4j"]
+
+
+async def test_shared_names_trigger_reresolution_and_waiting_stubs_trigger_adoption():
+    drv = FakeDriver(waiting=2, shared=1)
+    await Neo4jGraph(drv).upsert_note(_file(), _note())  # type: ignore[arg-type]
+    queries = [qq for qq, _ in drv.log]
+    for t in q.NOTE_EDGE_TYPES:
+        assert q.move_stub_edges(t, only_keys=True) in queries
+        assert q.reresolve_incoming(t) in queries and q.flag_ambiguity(t) in queries
+    assert queries.index(q.DELETE_STUBS_BY_KEYS) > queries.index(q.LINK_KEYS)
+
+
+async def test_rename_or_dropped_alias_turns_stale_incoming_edges_into_stubs():
+    drv = FakeDriver(old_keys=("note", "oldtitle", "oldalias"))
+    await Neo4jGraph(drv).upsert_note(_file(), _note())  # type: ignore[arg-type]
+    by = {qq: p for qq, p in drv.log}
+    for t in q.NOTE_EDGE_TYPES:
+        text = q.edges_to_stub(t, stale_only=True)
+        assert text in by and by[text]["keys"] == ["note", "n"]  # keep only the CURRENT names
+    assert "NOT r.key IN $keys" in q.edges_to_stub("LINKS_TO", stale_only=True)
+    assert by[q.DELETE_ORPHAN_KEYS]["keys"] == ["oldtitle", "oldalias"]  # only the dropped ones
+
+
+async def test_dropped_tags_are_cleaned_up_scoped():
+    drv = FakeDriver(old_tags=("a", "gone"))
+    await Neo4jGraph(drv).upsert_note(_file(), _note(tags=["a"]))  # type: ignore[arg-type]
+    by = {qq: p for qq, p in drv.log}
+    assert by[q.DELETE_ORPHAN_TAGS]["tags"] == ["gone"]
+
+
+async def test_stub_edges_carry_the_linking_notes_domain_for_privacy():
+    drv = FakeDriver()
+    await Neo4jGraph(drv).upsert_note(_file(), _note(domain="personal/health"))  # type: ignore[arg-type]
+    by = {qq: p for qq, p in drv.log}
+    assert by[q.LINK_TO_STUBS]["domain"] == "personal/health"
+    assert "r.domain = $domain" in q.LINK_TO_STUBS and "r.domain = $domain" in q.relation_to_stubs(
+        "PART_OF"
+    )
+    assert "r.domain = $domain" in q.GENERIC_TO_STUBS
+    assert "r2.domain = src.domain" in q.edges_to_stub("LINKS_TO")  # delete/rename keep it
+    assert "r2.domain = null" in q.move_stub_edges("LINKS_TO", only_keys=True)  # adopted: gone
+
+
+def test_link_counts_are_summed_when_edges_merge():
+    for text in (q.move_stub_edges("LINKS_TO", only_keys=True), q.reresolve_incoming("LINKS_TO"),
+                 q.edges_to_stub("LINKS_TO")):  # fmt: skip
+        assert "coalesce(r2.count, 0) + coalesce(r.count, 0)" in text
+    assert "properties(r)" not in q.move_stub_edges("LINKS_TO", only_keys=True)

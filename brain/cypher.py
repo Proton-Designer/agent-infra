@@ -77,22 +77,49 @@ LINK_KEYS = (
     "MERGE (k:NoteKey {key: key}) MERGE (n)-[:HAS_KEY]->(k)"
 )
 
-# Which of these name keys already belong to OTHER notes? One note per key wins (lowest id).
+# --- resolution --------------------------------------------------------------------------------
+# docs/10 §3/§9: a title match beats an alias match; among several notes the most recently
+# modified wins (then the lowest id, for determinism); more than one candidate = ambiguous.
+_BEST = (
+    "WITH k.key AS key, c ORDER BY (c.title_key = key) DESC, "
+    "coalesce(c.modified_time, '') DESC, c.drive_id "
+    "WITH key, collect(c) AS cs WITH key, cs[0] AS best, size(cs) > 1 AS amb "
+)
+_AMBIGUOUS = "CASE WHEN amb THEN true ELSE null END"
+
+OLD_STATE = (
+    "OPTIONAL MATCH (n:Note {drive_id: $id}) OPTIONAL MATCH (n)-[:HAS_KEY]->(k) "
+    "WITH n, collect(DISTINCT k.key) AS keys OPTIONAL MATCH (n)-[:HAS_TAG]->(t) "
+    "RETURN keys, collect(DISTINCT t.name) AS tags"
+)
+# Which of the note's names are also held by OTHER notes? (decides whether re-resolution is needed)
+SHARED_KEYS = (
+    "MATCH (k:NoteKey) WHERE k.key IN $keys MATCH (k)<-[:HAS_KEY]-(c:Note) "
+    "WHERE c.drive_id <> $id RETURN count(c) AS c"
+)
+WAITING_STUBS = "MATCH (s:Stub) WHERE s.name IN $keys RETURN count(s) AS c"
+
 RESOLVE_KEYS = (
     "MATCH (k:NoteKey) WHERE k.key IN $keys "
-    "MATCH (k)<-[:HAS_KEY]-(t:Note) WHERE t.drive_id <> $id "
-    "RETURN k.key AS key, min(t.drive_id) AS drive_id"
+    "MATCH (k)<-[:HAS_KEY]-(c:Note) WHERE c.drive_id <> $id "
+    + _BEST
+    + "RETURN key, best.drive_id AS drive_id, amb AS ambiguous"
 )
+SET_WARNINGS = "MATCH (n:Note {drive_id: $id}) SET n.link_warnings = $warnings"
 
 LINK_TO_NOTES = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MATCH (t:Note {drive_id: i.target}) "
-    "MERGE (n)-[r:LINKS_TO]->(t) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key"
+    "MERGE (n)-[r:LINKS_TO]->(t) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
+    "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
 )
+# Edges to a stub carry the LINKING note's domain (r.domain): readers filter by it, so a stub
+# never reveals a name that is linked only from a domain the caller cannot read.
 LINK_TO_STUBS = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-    "MERGE (n)-[r:LINKS_TO]->(s) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key"
+    "MERGE (n)-[r:LINKS_TO]->(s) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
+    "r.domain = $domain"
 )
 
 
@@ -100,7 +127,8 @@ def relation_to_notes(rel_type: str) -> str:
     return (
         "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
         "MATCH (t:Note {drive_id: i.target}) "
-        f"MERGE (n)-[r:{rel(rel_type)}]->(t) SET r.key = i.key"
+        f"MERGE (n)-[r:{rel(rel_type)}]->(t) SET r.key = i.key, "
+        "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
     )
 
 
@@ -108,38 +136,71 @@ def relation_to_stubs(rel_type: str) -> str:
     return (
         "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
         "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-        f"MERGE (n)-[r:{rel(rel_type)}]->(s) SET r.key = i.key"
+        f"MERGE (n)-[r:{rel(rel_type)}]->(s) SET r.key = i.key, r.domain = $domain"
     )
 
 
 GENERIC_TO_NOTES = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MATCH (t:Note {drive_id: i.target}) "
-    "MERGE (n)-[r:RELATES {kind: i.kind}]->(t) SET r.key = i.key"
+    "MERGE (n)-[r:RELATES {kind: i.kind}]->(t) SET r.key = i.key, "
+    "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
 )
 GENERIC_TO_STUBS = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-    "MERGE (n)-[r:RELATES {kind: i.kind}]->(s) SET r.key = i.key"
+    "MERGE (n)-[r:RELATES {kind: i.kind}]->(s) SET r.key = i.key, r.domain = $domain"
 )
 
 
+def _merge_onto(rel_type: str, target: str, extra: str = "") -> str:
+    """MERGE a copy of edge `r` from `src` onto `target`; LINKS_TO counts are SUMMED (a source
+    that linked both the old stub name and an alias must not lose a count)."""
+    if rel_type == "LINKS_TO":
+        return (
+            f"MERGE (src)-[r2:LINKS_TO]->({target}) "
+            f"SET r2.count = coalesce(r2.count, 0) + coalesce(r.count, 0), r2.key = r.key{extra}"
+        )
+    if rel_type == "RELATES":
+        return f"MERGE (src)-[r2:RELATES {{kind: r.kind}}]->({target}) SET r2.key = r.key{extra}"
+    return f"MERGE (src)-[r2:{rel(rel_type)}]->({target}) SET r2.key = r.key{extra}"
+
+
 def move_stub_edges(rel_type: str, *, only_keys: bool) -> str:
-    """Re-point edges that target a stub onto the note that now owns the stub's name, then the
-    caller deletes the stub. `only_keys` limits it to stubs named in $keys (one note's upsert);
-    otherwise every resolvable stub is merged (resolve_stubs)."""
-    pick = (
-        "MATCH (s:Stub) WHERE s.name IN $keys MATCH (n:Note {drive_id: $id}) "
-        if only_keys
-        else "MATCH (s:Stub) MATCH (:NoteKey {key: s.name})<-[:HAS_KEY]-(c:Note) "
-        "WITH s, min(c.drive_id) AS nid MATCH (n:Note {drive_id: nid}) "
+    """Re-point edges that target a stub onto the best note owning the stub's name, then the
+    caller deletes the stub. `only_keys`: stubs named in $keys (one note's upsert); otherwise
+    every resolvable stub (resolve_stubs)."""
+    flt = "k.key IN $keys" if only_keys else "EXISTS { MATCH (:Stub {name: k.key}) }"
+    return (
+        f"MATCH (k:NoteKey) WHERE {flt} MATCH (k)<-[:HAS_KEY]-(c:Note) "
+        + _BEST
+        + "MATCH (s:Stub {name: key}) "
+        + f"MATCH (src)-[r:{rel(rel_type)}]->(s) WHERE src <> best "
+        + _merge_onto(rel_type, "best", f", r2.ambiguous = {_AMBIGUOUS}, r2.domain = null")
+        + " DELETE r"
     )
-    merge = (
-        "MERGE (src)-[r2:RELATES {kind: r.kind}]->(n) SET r2.key = r.key"
-        if rel_type == "RELATES"
-        else f"MERGE (src)-[r2:{rel(rel_type)}]->(n) SET r2 += properties(r)"
+
+
+def reresolve_incoming(rel_type: str) -> str:
+    """After a note takes names that other notes also hold: edges keyed by those names that point
+    at a less-preferred note move to the best one."""
+    return (
+        "MATCH (k:NoteKey) WHERE k.key IN $keys MATCH (k)<-[:HAS_KEY]-(c:Note) "
+        + _BEST
+        + f"MATCH (src:Note)-[r:{rel(rel_type)}]->(old:Note) "
+        "WHERE r.key = key AND old <> best AND src <> best "
+        + _merge_onto(rel_type, "best", f", r2.ambiguous = {_AMBIGUOUS}, r2.domain = null")
+        + " DELETE r"
     )
-    return pick + f"MATCH (src)-[r:{rel(rel_type)}]->(s) WHERE src <> n " + merge + " DELETE r"
+
+
+def flag_ambiguity(rel_type: str) -> str:
+    return (
+        "MATCH (k:NoteKey) WHERE k.key IN $keys MATCH (k)<-[:HAS_KEY]-(c:Note) "
+        + _BEST
+        + f"MATCH (src:Note)-[r:{rel(rel_type)}]->(best) WHERE r.key = key "
+        f"SET r.ambiguous = {_AMBIGUOUS}"
+    )
 
 
 DELETE_STUBS_BY_KEYS = "MATCH (s:Stub) WHERE s.name IN $keys DETACH DELETE s"
@@ -149,24 +210,26 @@ DELETE_RESOLVED_STUBS = (
     "FOREACH (x IN dead | DETACH DELETE x) RETURN c"
 )
 
-# --- delete a note: incoming edges survive as stubs ---------------------------------------------
+# --- incoming edges that must become stubs ---------------------------------------------------------
 
 
-def edges_to_stub(rel_type: str) -> str:
-    merge = (
-        "MERGE (src)-[r2:RELATES {kind: r.kind}]->(s) SET r2.key = r.key"
-        if rel_type == "RELATES"
-        else f"MERGE (src)-[r2:{rel(rel_type)}]->(s) SET r2 += properties(r)"
-    )
+def edges_to_stub(rel_type: str, *, stale_only: bool = False) -> str:
+    """Incoming edges of note $id become edges to a stub named by the edge's own key (so alias
+    links survive), carrying the linking note's domain. `stale_only`: only edges whose key is no
+    longer one of the note's names ($keys): after a rename or a dropped alias."""
+    cond = " AND r.key IS NOT NULL AND NOT r.key IN $keys" if stale_only else ""
     return (
-        "MATCH (n:Note {drive_id: $id})<-[r:" + rel(rel_type) + "]-(src) WHERE src <> n "
+        f"MATCH (n:Note {{drive_id: $id}})<-[r:{rel(rel_type)}]-(src) WHERE src <> n{cond} "
         "MERGE (s:Stub {name: coalesce(r.key, n.title_key)}) "
-        "ON CREATE SET s.first_seen = $now, s.display = n.title " + merge
+        "ON CREATE SET s.first_seen = $now, s.display = n.title "
+        + _merge_onto(rel_type, "s", ", r2.domain = src.domain")
+        + (" DELETE r" if stale_only else "")
     )
 
 
 DELETE_NOTE = "MATCH (n:Note {drive_id: $id}) DETACH DELETE n"
-DELETE_ORPHAN_KEYS = "MATCH (k:NoteKey) WHERE NOT (k)<-[:HAS_KEY]-() DELETE k"
+DELETE_ORPHAN_KEYS = "MATCH (k:NoteKey) WHERE k.key IN $keys AND NOT (k)<-[:HAS_KEY]-() DELETE k"
+DELETE_ORPHAN_TAGS = "MATCH (t:Tag) WHERE t.name IN $tags AND NOT (t)<-[:HAS_TAG]-() DELETE t"
 
 # --- folders, runs, reset ------------------------------------------------------------------------
 MERGE_FOLDER = "MERGE (f:Folder {drive_id: $id}) SET f.name = $name, f.path = $path"

@@ -131,7 +131,7 @@ class Neo4jGraph:
             statements.append(q.VECTOR_INDEX)
         async with self._driver.session(database=self._database) as session:
             for stmt in statements:  # schema commands can't share a write transaction
-                await session.run(stmt)
+                await (await session.run(stmt)).consume()  # a failed constraint surfaces here
 
     async def upsert_folder(
         self, drive_id: str, name: str, path: str, parent_id: str | None
@@ -158,6 +158,9 @@ class Neo4jGraph:
         drive_id = file.drive_id
 
         async def work(tx: Any) -> None:
+            old = await (await tx.run(q.OLD_STATE, id=drive_id)).single()
+            old_keys: list[str] = list(old["keys"]) if old else []
+            old_tags: list[str] = list(old["tags"]) if old else []
             await tx.run(q.MERGE_NOTE, id=drive_id, props=props)
             await tx.run(q.DELETE_OUTGOING, id=drive_id)
             if file.folder_id:
@@ -167,15 +170,31 @@ class Neo4jGraph:
                 await tx.run(q.LINK_TAGS, id=drive_id, tags=list(note.tags))
             if keys:
                 await tx.run(q.LINK_KEYS, id=drive_id, keys=keys)
+            dropped_tags = [t for t in old_tags if t not in note.tags]
+            if dropped_tags:
+                await tx.run(q.DELETE_ORPHAN_TAGS, tags=dropped_tags)
+            dropped_keys = [k for k in old_keys if k not in keys]
+            if dropped_keys:
+                # Other notes' edges that resolved to this note under a name it no longer has
+                # become stubs again; then the unused lookup keys go.
+                for rel_type in q.NOTE_EDGE_TYPES:
+                    await tx.run(
+                        q.edges_to_stub(rel_type, stale_only=True), id=drive_id, keys=keys, now=now
+                    )
+                await tx.run(q.DELETE_ORPHAN_KEYS, keys=dropped_keys)
 
-            # Which targets are notes (and which one), which are stubs?
-            resolved: dict[str, str] = {}
+            # Which targets are notes (and which one), which are stubs? Ambiguity per key.
+            resolved: dict[str, tuple[str, bool]] = {}
             if names:
                 result = await tx.run(q.RESOLVE_KEYS, id=drive_id, keys=list(names))
-                resolved = {r["key"]: r["drive_id"] async for r in result}
+                resolved = {r["key"]: (r["drive_id"], bool(r["ambiguous"])) async for r in result}
 
             def split(items: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
-                notes = [{**i, "target": resolved[i["key"]]} for i in items if i["key"] in resolved]
+                notes = [
+                    {**i, "target": resolved[i["key"]][0], "ambiguous": resolved[i["key"]][1]}
+                    for i in items
+                    if i["key"] in resolved
+                ]
                 stubs = [i for i in items if i["key"] not in resolved]
                 return notes, stubs
 
@@ -188,7 +207,9 @@ class Neo4jGraph:
             if to_notes:
                 await tx.run(q.LINK_TO_NOTES, id=drive_id, items=to_notes)
             if to_stubs:
-                await tx.run(q.LINK_TO_STUBS, id=drive_id, items=to_stubs, now=now)
+                await tx.run(
+                    q.LINK_TO_STUBS, id=drive_id, items=to_stubs, now=now, domain=note.domain
+                )
 
             for rel_type, targets in note.relations.items():
                 if rel_type not in RELATION_WHITELIST:  # parser guarantees it; enforce anyway
@@ -198,7 +219,11 @@ class Neo4jGraph:
                     await tx.run(q.relation_to_notes(rel_type), id=drive_id, items=to_notes)
                 if to_stubs:
                     await tx.run(
-                        q.relation_to_stubs(rel_type), id=drive_id, items=to_stubs, now=now
+                        q.relation_to_stubs(rel_type),
+                        id=drive_id,
+                        items=to_stubs,
+                        now=now,
+                        domain=note.domain,
                     )
 
             generic = [item(g.target, kind=g.kind) for g in note.generic_relations]
@@ -206,15 +231,26 @@ class Neo4jGraph:
             if to_notes:
                 await tx.run(q.GENERIC_TO_NOTES, id=drive_id, items=to_notes)
             if to_stubs:
-                await tx.run(q.GENERIC_TO_STUBS, id=drive_id, items=to_stubs, now=now)
+                await tx.run(
+                    q.GENERIC_TO_STUBS, id=drive_id, items=to_stubs, now=now, domain=note.domain
+                )
 
-            # This note now owns its title/alias names: adopt stubs that were waiting for them.
+            warnings = sorted(f"ambiguous_link: {k}" for k, (_, amb) in resolved.items() if amb)
+            await tx.run(q.SET_WARNINGS, id=drive_id, warnings=warnings or None)
+
             if keys:
-                for rel_type in q.NOTE_EDGE_TYPES:
-                    await tx.run(
-                        q.move_stub_edges(rel_type, only_keys=True), id=drive_id, keys=keys
-                    )
-                await tx.run(q.DELETE_STUBS_BY_KEYS, keys=keys)
+                # This note now owns its names: adopt stubs waiting for them, and re-point edges
+                # keyed by those names if another note holds them too (the best one wins).
+                waiting = await (await tx.run(q.WAITING_STUBS, keys=keys)).single()
+                if waiting and waiting["c"]:
+                    for rel_type in q.NOTE_EDGE_TYPES:
+                        await tx.run(q.move_stub_edges(rel_type, only_keys=True), keys=keys)
+                    await tx.run(q.DELETE_STUBS_BY_KEYS, keys=keys)
+                shared = await (await tx.run(q.SHARED_KEYS, id=drive_id, keys=keys)).single()
+                if shared and shared["c"]:
+                    for rel_type in q.NOTE_EDGE_TYPES:
+                        await tx.run(q.reresolve_incoming(rel_type), keys=keys)
+                        await tx.run(q.flag_ambiguity(rel_type), keys=keys)
 
         await self._write(work)
 
@@ -222,10 +258,16 @@ class Neo4jGraph:
         now = _now()
 
         async def work(tx: Any) -> None:
+            old = await (await tx.run(q.OLD_STATE, id=drive_id)).single()
+            keys: list[str] = list(old["keys"]) if old else []
+            tags: list[str] = list(old["tags"]) if old else []
             for rel_type in q.NOTE_EDGE_TYPES:  # incoming edges survive as edges to stubs
                 await tx.run(q.edges_to_stub(rel_type), id=drive_id, now=now)
             await tx.run(q.DELETE_NOTE, id=drive_id)
-            await tx.run(q.DELETE_ORPHAN_KEYS)
+            if keys:
+                await tx.run(q.DELETE_ORPHAN_KEYS, keys=keys)
+            if tags:
+                await tx.run(q.DELETE_ORPHAN_TAGS, tags=tags)
 
         await self._write(work)
 
@@ -256,4 +298,7 @@ class Neo4jGraph:
 
     async def clear_all(self) -> None:
         async with self._driver.session(database=self._database) as session:
-            await session.run(q.CLEAR_ALL)  # auto-commit: IN TRANSACTIONS can't run inside one
+            result = await session.run(
+                q.CLEAR_ALL
+            )  # auto-commit: IN TRANSACTIONS can't run inside one
+            await result.consume()
