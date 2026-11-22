@@ -110,7 +110,7 @@ SET_WARNINGS = "MATCH (n:Note {drive_id: $id}) SET n.link_warnings = $warnings"
 LINK_TO_NOTES = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MATCH (t:Note {drive_id: i.target}) "
-    "MERGE (n)-[r:LINKS_TO]->(t) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
+    "MERGE (n)-[r:LINKS_TO {key: i.key}]->(t) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
     "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
 )
 # Edges to a stub carry the LINKING note's domain (r.domain): readers filter by it, so a stub
@@ -118,7 +118,7 @@ LINK_TO_NOTES = (
 LINK_TO_STUBS = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-    "MERGE (n)-[r:LINKS_TO]->(s) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
+    "MERGE (n)-[r:LINKS_TO {key: i.key}]->(s) SET r.count = coalesce(r.count, 0) + i.count, r.key = i.key, "
     "r.domain = $domain"
 )
 
@@ -127,7 +127,7 @@ def relation_to_notes(rel_type: str) -> str:
     return (
         "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
         "MATCH (t:Note {drive_id: i.target}) "
-        f"MERGE (n)-[r:{rel(rel_type)}]->(t) SET r.key = i.key, "
+        f"MERGE (n)-[r:{rel(rel_type)} {{key: i.key}}]->(t) SET r.key = i.key, "
         "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
     )
 
@@ -136,20 +136,20 @@ def relation_to_stubs(rel_type: str) -> str:
     return (
         "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
         "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-        f"MERGE (n)-[r:{rel(rel_type)}]->(s) SET r.key = i.key, r.domain = $domain"
+        f"MERGE (n)-[r:{rel(rel_type)} {{key: i.key}}]->(s) SET r.key = i.key, r.domain = $domain"
     )
 
 
 GENERIC_TO_NOTES = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MATCH (t:Note {drive_id: i.target}) "
-    "MERGE (n)-[r:RELATES {kind: i.kind}]->(t) SET r.key = i.key, "
+    "MERGE (n)-[r:RELATES {kind: i.kind, key: i.key}]->(t) SET r.key = i.key, "
     "r.ambiguous = CASE WHEN i.ambiguous THEN true ELSE null END, r.domain = null"
 )
 GENERIC_TO_STUBS = (
     "MATCH (n:Note {drive_id: $id}) UNWIND $items AS i "
     "MERGE (s:Stub {name: i.key}) ON CREATE SET s.first_seen = $now, s.display = i.name "
-    "MERGE (n)-[r:RELATES {kind: i.kind}]->(s) SET r.key = i.key, r.domain = $domain"
+    "MERGE (n)-[r:RELATES {kind: i.kind, key: i.key}]->(s) SET r.key = i.key, r.domain = $domain"
 )
 
 
@@ -158,12 +158,12 @@ def _merge_onto(rel_type: str, target: str, extra: str = "") -> str:
     that linked both the old stub name and an alias must not lose a count)."""
     if rel_type == "LINKS_TO":
         return (
-            f"MERGE (src)-[r2:LINKS_TO]->({target}) "
+            f"MERGE (src)-[r2:LINKS_TO {{key: r.key}}]->({target}) "
             f"SET r2.count = coalesce(r2.count, 0) + coalesce(r.count, 0), r2.key = r.key{extra}"
         )
     if rel_type == "RELATES":
-        return f"MERGE (src)-[r2:RELATES {{kind: r.kind}}]->({target}) SET r2.key = r.key{extra}"
-    return f"MERGE (src)-[r2:{rel(rel_type)}]->({target}) SET r2.key = r.key{extra}"
+        return f"MERGE (src)-[r2:RELATES {{kind: r.kind, key: r.key}}]->({target}) SET r2.key = r.key{extra}"
+    return f"MERGE (src)-[r2:{rel(rel_type)} {{key: r.key}}]->({target}) SET r2.key = r.key{extra}"
 
 
 def move_stub_edges(rel_type: str, *, only_keys: bool) -> str:
@@ -242,5 +242,5 @@ DELETE_FOLDER = "MATCH (f:Folder {drive_id: $id}) DETACH DELETE f"
 MERGE_RUN = "MERGE (r:IndexerRun {id: $id}) SET r += $props"
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
-    "OR n:IndexerRun CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
+    "OR n:IndexerRun CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
 )

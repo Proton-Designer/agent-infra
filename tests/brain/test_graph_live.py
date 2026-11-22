@@ -105,14 +105,15 @@ async def test_stub_is_adopted_by_title_and_alias_then_restored_on_delete(g):
     inc = await rows(
         g, "MATCH (:Note {drive_id:'a1'})-[r:LINKS_TO]->(t:Note) RETURN t.drive_id AS id"
     )
-    assert [i["id"] for i in inc] == ["b1", "b1"] or [i["id"] for i in inc] == ["b1"]
+    assert [i["id"] for i in inc] == ["b1", "b1"]  # one edge per name used: title and alias
     await g.delete_note("b1")
     assert await rows(g, "MATCH (x:Note {drive_id:'b1'}) RETURN x") == []
     assert {r["name"] for r in await rows(g, "MATCH (s:Stub) RETURN s.name AS name")} == {
         "beta",
         "bee",
     }
-    assert await rows(g, "MATCH (k:NoteKey) RETURN k") == []  # orphan lookup keys are cleaned up
+    keys = await rows(g, "MATCH (k:NoteKey) RETURN k.key AS key")
+    assert [k["key"] for k in keys] == ["alpha"]  # b1's lookup keys are gone, a1's remains
 
 
 async def test_link_resolution_is_case_insensitive_and_never_self(g):
@@ -229,9 +230,11 @@ async def test_stub_privacy_domain_on_edges_and_sums_and_orphan_tags(g):
     )
     await g.upsert_note(
         f("s1"), n("Secret", aliases=["S"])
-    )  # title and alias both adopt: counts add up
+    )  # title and alias both adopt the waiting stubs
     c = await rows(
-        g, "MATCH (:Note {drive_id:'p1'})-[r:LINKS_TO]->(:Note {drive_id:'s1'}) RETURN r.count AS c"
+        g,
+        "MATCH (:Note {drive_id:'p1'})-[r:LINKS_TO]->(:Note {drive_id:'s1'}) "
+        "RETURN r.key AS k, r.count AS c ORDER BY k",
     )
-    assert c == [{"c": 5}]
+    assert c == [{"k": "s", "c": 3}, {"k": "secret", "c": 2}]  # one edge per name; counts kept
     assert await rows(g, "MATCH (t:Tag {name:'x'}) RETURN t") == []  # dropped tag is gone

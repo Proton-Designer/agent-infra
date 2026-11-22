@@ -37,7 +37,8 @@ def pointer_cols(alias: str = "n") -> str:
         f"{alias}.summary AS summary, {alias}.tags AS tags, {alias}.path AS path, "
         f"{alias}.web_url AS web_url, {alias}.modified_time AS modified_time, "
         f"{alias}.domain AS domain, {alias}.status AS status, "
-        f"({alias}.status = 'superseded' OR EXISTS {{ ({alias})-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
+        f"(coalesce({alias}.status = 'superseded', false) "
+        f"OR EXISTS {{ ({alias})-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
         "AS superseded"
     )
 
@@ -192,7 +193,13 @@ class Neo4jReader:
         start = await self.pointer(a, drive_id)
         if start is None:
             return {"nodes": [], "edges": []}
-        nodes: dict[str, dict[str, Any]] = {drive_id: start}
+        nodes: dict[str, dict[str, Any]] = {
+            drive_id: {
+                "id": drive_id, "title": start.get("title"), "kind": "Note", "type": start.get("type"),
+                "summary": start.get("summary"), "domain": start.get("domain"),
+                "superseded": start.get("superseded"),
+            }
+        }  # fmt: skip
         edges: list[dict[str, Any]] = []
         frontier = [drive_id]
         for _ in range(max(1, min(depth, 3))):
