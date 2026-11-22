@@ -635,3 +635,13 @@ async def test_public_and_external_do_not_see_free_text_presence(hub):
         got = (await hub.client.get("/v1/agents/worker", headers=hub.h(tok))).json()
         assert got["presence"]["task"] is None
         assert "ZZ prompt" not in (await hub.client.get("/v1/agents", headers=hub.h(tok))).text
+
+
+async def test_audience_bound_tokens_are_refused_on_the_private_endpoints(hub):
+    tok = await hub.make("worker", scopes=["hub:read"])
+    assert (await hub.client.get("/v1/agents", headers=hub.h(tok))).status_code == 200
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tokens SET audience='https://hub-public.example.com/mcp' WHERE agent_id='worker'"
+        )
+    assert (await hub.client.get("/v1/agents", headers=hub.h(tok))).status_code == 401

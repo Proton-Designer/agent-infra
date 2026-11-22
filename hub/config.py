@@ -24,12 +24,32 @@ class Settings(BaseSettings):
     brain_mcp_url: str = ""
     brain_service_token_file: str = ""
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+    # The PUBLIC endpoint (TASK-022): a separate ASGI app on its own loopback port, the only thing the
+    # Cloudflare tunnel forwards. Off by default. `public_base_url` is the https origin clients see
+    # (no trailing slash); the MCP resource is `<base>/mcp`.
+    public_enabled: bool = False
+    public_port: int = 8720
+    public_base_url: str = ""
+    public_authorization_servers: Annotated[
+        list[str], NoDecode
+    ] = []  # default: the base URL itself
+    public_rate_per_min: int = 60  # per agent, requests to the public endpoint
+    public_max_body_bytes: int = 65_536
+    public_brain_url: str = (
+        "http://127.0.0.1:8710/mcp"  # brain-mcp, proxied at /brain/mcp ("" = off)
+    )
     # HTTP wakes (ntfy / routine) are admin-configured and limited to these: host names allowed as
     # targets and Keychain item names a routine wake may read. Empty (default) = no HTTP wakes.
     wake_http_hosts: Annotated[list[str], NoDecode] = []
     wake_secret_items: Annotated[list[str], NoDecode] = []
 
-    @field_validator("mcp_allowed_hosts", "wake_http_hosts", "wake_secret_items", mode="before")
+    @field_validator(
+        "mcp_allowed_hosts",
+        "wake_http_hosts",
+        "wake_secret_items",
+        "public_authorization_servers",
+        mode="before",
+    )
     @classmethod
     def _split_hosts(cls, v: object) -> object:
         if isinstance(v, str):

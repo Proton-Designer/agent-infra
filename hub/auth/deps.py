@@ -31,6 +31,7 @@ class AuthContext:
     parent_id: str | None
     scopes: frozenset[str]
     token_id: str
+    audience: str | None = None  # RFC 8707 resource this token was issued for (None = static)
 
 
 def _unauthorized(message: str = "invalid or expired token") -> HTTPException:
@@ -97,11 +98,20 @@ async def current_agent(request: HTTPConnection, db: Database = Depends(get_db))
     return await authenticate_token(request, db, token)
 
 
-async def authenticate_token(request: HTTPConnection, db: Database, token: str) -> AuthContext:
-    """Validate a presented token (header bearer, dashboard cookie, ...): audited, limited."""
+async def authenticate_token(
+    request: HTTPConnection,
+    db: Database,
+    token: str,
+    audiences: tuple[str | None, ...] = (None,),
+) -> AuthContext:
+    """Validate a presented token (header bearer, dashboard cookie, ...): audited, limited.
+
+    `audiences` is what THIS endpoint accepts: the private endpoints take only audience-less
+    (static) tokens; the public endpoint takes static ones and those issued for its resource URL.
+    An audience-bound token presented anywhere else is refused (RFC 8707, MCP authorization spec)."""
     _check_limit(request, limiter_key(request, token))
     row = await db.fetchone(
-        "SELECT t.id AS token_id, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
+        "SELECT t.id AS token_id, t.audience AS t_aud, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
         " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
         " a.expires_at AS a_exp, a.revoked_at AS a_rev"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
@@ -116,6 +126,8 @@ async def authenticate_token(request: HTTPConnection, db: Database, token: str) 
         reason = "revoked"
     elif (row["t_exp"] and row["t_exp"] <= ts) or (row["a_exp"] and row["a_exp"] <= ts):
         reason = "expired"
+    elif row["t_aud"] not in audiences:
+        reason = "audience_mismatch"
     if reason:
         await _deny(db, request, reason, row["agent_id"], token=token)
         raise _unauthorized()
@@ -131,6 +143,7 @@ async def authenticate_token(request: HTTPConnection, db: Database, token: str) 
         parent_id=row["parent_id"],
         scopes=frozenset(json.loads(row["scopes"])),
         token_id=row["token_id"],
+        audience=row["t_aud"],
     )
 
 

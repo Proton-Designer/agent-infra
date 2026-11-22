@@ -6,6 +6,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +31,9 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
+from hub.public.app import create_public_app, public_origin
+from hub.public.server import start as public_start
+from hub.public.server import stop as public_stop
 from hub.rooms.api import router as rooms_router
 
 log = logging.getLogger("hub")
@@ -71,9 +75,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
+        public_server = None
         try:
-            async with app.state.mcp.run():
-                yield
+            async with contextlib.AsyncExitStack() as stack:
+                await stack.enter_async_context(app.state.mcp.run())
+                if settings.public_enabled:
+                    await stack.enter_async_context(app.state.public_mcp.run())
+                    public_server = await public_start(app.state.public_app, settings.public_port)
+                    log.info("public endpoint", extra={"port": settings.public_port})
+                try:
+                    yield
+                finally:
+                    if public_server is not None:
+                        await public_stop(*public_server)
         finally:
             if wake_task is not None:
                 wake_task.cancel()
@@ -107,6 +121,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
+    if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only
+        host = urlsplit(public_origin(settings)).hostname or ""
+        app.state.public_mcp = McpHub([*settings.mcp_allowed_hosts, host])
+        app.state.public_app = create_public_app(app, settings, app.state.public_mcp)
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")

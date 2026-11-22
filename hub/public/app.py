@@ -1,0 +1,300 @@
+"""The PUBLIC ASGI app: the only thing the Cloudflare tunnel forwards (docs/30 §3-4, docs/50 §7).
+
+It serves exactly four paths and 404s everything else (no dashboard, no admin, no REST /v1, no
+/internal, no /healthz):
+  POST /mcp                   hub tools, the REDUCED set (public/external tiers), same implementations
+  POST /brain/mcp             brain-mcp reached through a narrow proxy (its own per-token access rules
+                              still apply: public tokens hold no `read_content`)
+  GET  /.well-known/oauth-protected-resource[/mcp|/brain/mcp]   RFC 9728 metadata
+
+Authorization follows the MCP authorization specification 2026-07-28
+(https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): the server is an
+OAuth 2.1 resource server; it publishes Protected Resource Metadata (RFC 9728) and answers a missing
+or bad token with 401 and `WWW-Authenticate: Bearer resource_metadata="...", scope="..."`; tokens come
+ONLY in the Authorization header (never the query string) and must be issued for THIS resource
+(audience check, RFC 8707). Beyond the spec: only public/external tier identities are accepted here
+(owner/local tokens belong on the tailnet endpoint), requests are rate limited per agent, bodies are
+size capped, and the Host header must be the public host or loopback.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+from collections.abc import MutableMapping
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+from hub.auth.deps import AuthContext, _deny, authenticate_token
+from hub.config import Settings
+from hub.limits.ratelimit import RateLimiter
+from hub.mcp.hub import McpHub
+
+log = logging.getLogger("hub.public")
+
+PUBLIC_TIERS = ("public", "external")
+SCOPES_SUPPORTED = ["hub:read", "hub:send", "hub:tasks", "brain:read"]
+PRM_PATH = "/.well-known/oauth-protected-resource"
+PROXY_REQUEST_HEADERS = ("content-type", "accept", "mcp-protocol-version", "mcp-session-id")
+PROXY_RESPONSE_HEADERS = ("content-type", "mcp-session-id", "cache-control")
+
+
+class PublicConfigError(ValueError):
+    pass
+
+
+def public_origin(settings: Settings) -> str:
+    u = urlsplit(settings.public_base_url)
+    if u.scheme != "https" or not u.hostname or u.path not in ("", "/") or u.query or u.fragment:
+        raise PublicConfigError("HUB_PUBLIC_BASE_URL must be a plain https origin")
+    return f"https://{u.netloc}"
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class PublicGate:
+    """Shared request checks: host, size, rate limit, bearer auth, tier, audience."""
+
+    def __init__(self, hub_app: FastAPI, settings: Settings) -> None:
+        self.hub_app, self.s = hub_app, settings
+        self.origin = public_origin(settings)
+        self.host = urlsplit(self.origin).netloc.lower()
+        self.hosts = {self.host, self.host.split(":")[0]}
+        self.limiter = RateLimiter(settings.public_rate_per_min, 60.0)
+
+    # ---- helpers ---------------------------------------------------------------------------
+    def resource(self, path: str) -> str:
+        return self.origin + path
+
+    def metadata_url(self, path: str) -> str:
+        return f"{self.origin}{PRM_PATH}{path}"
+
+    def challenge(self, path: str, error: str | None = None) -> str:
+        parts = [
+            f'resource_metadata="{self.metadata_url(path)}"',
+            f'scope="{" ".join(SCOPES_SUPPORTED[:1])}"',
+        ]
+        if error:
+            parts.insert(0, f'error="{error}"')
+        return "Bearer " + ", ".join(parts)
+
+    def host_ok(self, scope: MutableMapping[str, Any]) -> bool:
+        raw = dict(scope.get("headers") or []).get(b"host", b"").decode("latin-1").lower()
+        return raw in self.hosts or raw.split(":")[0] in ("127.0.0.1", "localhost", "[::1]")
+
+    async def authenticate(self, scope: dict[str, Any], path: str) -> AuthContext | Response:
+        """AuthContext, or the 401/403/429 response to send."""
+        request = Request(scope)
+        db = self.hub_app.state.db
+        header = request.headers.get("authorization", "")
+        scheme, _, token = header.partition(" ")
+        token = token.strip()
+        if scheme.lower() != "bearer" or not token:
+            return JSONResponse(
+                {"error": "unauthorized"}, 401, headers={"WWW-Authenticate": self.challenge(path)}
+            )
+        resource = self.resource(path)
+        try:
+            ctx = await authenticate_token(request, db, token, audiences=(None, resource))
+        except HTTPException as e:
+            if e.status_code == 429:
+                return JSONResponse({"error": "rate_limited"}, 429, headers=e.headers)
+            return JSONResponse(
+                {"error": "invalid_token"},
+                401,
+                headers={"WWW-Authenticate": self.challenge(path, "invalid_token")},
+            )
+        if ctx.tier not in PUBLIC_TIERS:
+            # owner/local tokens belong on the tailnet endpoint; treated exactly like a bad token
+            await _deny(db, request, "tier_not_public", ctx.agent_id, token=token)
+            return JSONResponse(
+                {"error": "invalid_token"},
+                401,
+                headers={"WWW-Authenticate": self.challenge(path, "invalid_token")},
+            )
+        wait = self.limiter.try_acquire(ctx.agent_id)
+        if wait > 0:
+            return JSONResponse(
+                {"error": "rate_limited"}, 429, headers={"Retry-After": str(int(wait) + 1)}
+            )
+        return ctx
+
+    def declared_too_large(self, scope: MutableMapping[str, Any]) -> bool:
+        raw = dict(scope.get("headers") or []).get(b"content-length", b"")
+        return raw.isdigit() and int(raw) > self.s.public_max_body_bytes
+
+    def limited_receive(self, receive: Any) -> Any:
+        total = 0
+        cap = self.s.public_max_body_bytes
+
+        async def wrapped() -> Any:
+            nonlocal total
+            msg = await receive()
+            if msg["type"] == "http.request":
+                total += len(msg.get("body", b""))
+                if total > cap:
+                    raise _TooLarge
+            return msg
+
+        return wrapped
+
+
+class PublicMcpEndpoint:
+    """/mcp: the hub's reduced tool set, mounted from the same tool implementations."""
+
+    path = "/mcp"
+
+    def __init__(self, gate: PublicGate, mcp: McpHub) -> None:
+        self.gate, self.mcp = gate, mcp
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        g = self.gate
+        if not g.host_ok(scope):
+            await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
+            return
+        ctx = await g.authenticate(scope, self.path)
+        if isinstance(ctx, Response):
+            await ctx(scope, receive, send)
+            return
+        scope["hub_auth"] = ctx  # identity comes from the token only
+        scope["hub_app"] = g.hub_app
+        started = False
+
+        async def tracked_send(msg: Any) -> None:
+            nonlocal started
+            started = started or msg["type"] == "http.response.start"
+            await send(msg)
+
+        if g.declared_too_large(scope):
+            await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
+            return
+        try:
+            await self.mcp._apps[True](scope, g.limited_receive(receive), tracked_send)  # reduced
+        except* _TooLarge:  # chunked bodies without a Content-Length (the SDK wraps in a group)
+            if not started:
+                await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
+
+
+class BrainProxyEndpoint:
+    """/brain/mcp: forwards the (already validated) request to brain-mcp on loopback."""
+
+    path = "/brain/mcp"
+
+    def __init__(self, gate: PublicGate, upstream: str, client: httpx.AsyncClient | None = None):
+        self.gate, self.upstream, self._client = gate, upstream, client
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        g = self.gate
+        if not self.upstream or not g.host_ok(scope):
+            await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
+            return
+        ctx = await g.authenticate(scope, self.path)
+        if isinstance(ctx, Response):
+            await ctx(scope, receive, send)
+            return
+        if g.declared_too_large(scope):
+            await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
+            return
+        request = Request(scope, g.limited_receive(receive))
+        if request.method != "POST":
+            await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+            return
+        try:
+            body = await request.body()
+        except _TooLarge:
+            await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
+            return
+        headers = {k: v for k, v in request.headers.items() if k.lower() in PROXY_REQUEST_HEADERS}
+        headers["authorization"] = request.headers["authorization"]
+        client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0))
+        try:
+            upstream_req = client.build_request(
+                "POST", self.upstream, content=body, headers=headers
+            )
+            resp = await client.send(upstream_req, stream=True)
+        except httpx.HTTPError:
+            if self._client is None:
+                await client.aclose()
+            await JSONResponse({"error": "brain_unavailable"}, 502)(scope, receive, send)
+            return
+        try:
+            out = {k: v for k, v in resp.headers.items() if k.lower() in PROXY_RESPONSE_HEADERS}
+            if resp.status_code == 401:
+                out["WWW-Authenticate"] = g.challenge(self.path, "invalid_token")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": resp.status_code,
+                    "headers": [(k.lower().encode(), v.encode()) for k, v in out.items()],
+                }
+            )
+            async for chunk in resp.aiter_raw():
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            await send({"type": "http.response.body", "body": b""})
+        finally:
+            await resp.aclose()
+            if self._client is None:
+                await client.aclose()
+
+
+def create_public_app(
+    hub_app: FastAPI,
+    settings: Settings,
+    mcp: McpHub,
+    brain_client: httpx.AsyncClient | None = None,
+) -> Starlette:
+    gate = PublicGate(hub_app, settings)
+    servers = settings.public_authorization_servers or [gate.origin]
+
+    def prm(path: str) -> Any:
+        async def handler(request: Request) -> Response:
+            if not gate.host_ok(request.scope):
+                return JSONResponse({"error": "not_found"}, 404)
+            doc = {
+                "resource": gate.resource(path),
+                "authorization_servers": servers,
+                "scopes_supported": SCOPES_SUPPORTED,
+                "bearer_methods_supported": ["header"],
+                "resource_name": "Agent Hub (public)",
+            }
+            return Response(
+                json.dumps(doc),
+                media_type="application/json",
+                headers={"Cache-Control": "public, max-age=300"},
+            )
+
+        return handler
+
+    routes = [
+        Route("/mcp", endpoint=PublicMcpEndpoint(gate, mcp)),
+        Route(PRM_PATH, endpoint=prm("/mcp"), methods=["GET", "HEAD"]),
+        Route(f"{PRM_PATH}/mcp", endpoint=prm("/mcp"), methods=["GET", "HEAD"]),
+    ]
+    if settings.public_brain_url:
+        routes += [
+            Route(
+                "/brain/mcp",
+                endpoint=BrainProxyEndpoint(gate, settings.public_brain_url, brain_client),
+            ),
+            Route(f"{PRM_PATH}/brain/mcp", endpoint=prm("/brain/mcp"), methods=["GET", "HEAD"]),
+        ]
+    app = Starlette(routes=routes)
+    app.state = hub_app.state  # the same db, limits and notifier as the private app
+    app.state.public_gate = gate
+    with contextlib.suppress(AttributeError):
+        app.router.redirect_slashes = False  # no /mcp/ -> /mcp redirects
+    return app
