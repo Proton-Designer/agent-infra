@@ -12,3 +12,8 @@ add() { # name url
 # Cloudflare API (Code Mode: whole Cloudflare API + docs). Checked 2026-11-21:
 # developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare
 add cloudflare-api https://mcp.cloudflare.com/mcp
+
+# Agent Hub plugin for Claude Code (identity, presence, doorbell, hub tools). Needs HUB_REPO (and HUB_MACHINE when
+# `hostname -s` is not the machine name) in the shell env, e.g. ~/.zshenv. Launcher token: Keychain item agent-hub-launcher.
+claude plugin marketplace list 2>/dev/null | grep -q agent-infra || claude plugin marketplace add ./integrations/claude-code
+claude plugin list 2>/dev/null | grep -q 'agent-hub@agent-infra' || claude plugin install agent-hub@agent-infra

@@ -1,0 +1,7 @@
+{
+  "name": "agent-infra",
+  "owner": { "name": "agent-infra" },
+  "plugins": [
+    { "name": "agent-hub", "source": "./plugin", "description": "Agent Hub identity, presence, doorbell and tools for Claude Code" }
+  ]
+}
