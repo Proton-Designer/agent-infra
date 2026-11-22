@@ -237,9 +237,10 @@ async def test_ws_heartbeat_throttled_and_garbage_tolerated(live):
     async with websockets.connect(url, additional_headers=h.h(a)) as ws:
         await asyncio.wait_for(ws.recv(), 5)  # hello
         await ws.send("not json")
-        before = (await h.db.fetchone("SELECT heartbeat_at FROM presence WHERE agent_id='a'"))[
-            "heartbeat_at"
-        ]
+        old = "2000-01-01T00:00:00.000Z"  # a known past value: no same-millisecond ties
+        async with h.db.write() as c:
+            await c.execute("UPDATE presence SET heartbeat_at=? WHERE agent_id='a'", (old,))
+        before = old
         for _ in range(5):
             await ws.send(json.dumps({"type": "heartbeat"}))
         await asyncio.sleep(0.4)
