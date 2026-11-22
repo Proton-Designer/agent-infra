@@ -1,8 +1,11 @@
 """Setup checklist (TASK-057): statuses from fixtures, the needs-you line, no secrets, owner-only, never on the public app."""
 
+# ruff: noqa: F811  (the `hub` fixture is imported, then used as a test argument)
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -50,7 +53,7 @@ def probe(ssh="off", vnc="off", sshd=0):
 async def view(hub, **kw):  # noqa: F811
     hub.app.state.setup_probe = kw.get("probe") or probe()
     hub.app.state._state.pop("setup_left_cache", None)
-    hub.app.state._state.pop("console_cache", None)
+    hub.app.state._state.pop("setup_remote_state", None)
     return await setup.setup_view(hub.db, hub.app.state)
 
 
@@ -151,6 +154,9 @@ async def test_ntfy_status_never_exposes_the_topic_or_the_token_item(hub):  # no
     assert (
         r.status_code == 200 and "Phone alerts" in r.text and "wake configured" in r.text
     )  # it was read
+    assert (
+        "agent-infra-ntfy-topic" in r.text and "account ayman" in r.text
+    )  # where to find it, by name
     for forbidden in (secret, item, "ntfy.sh/", hub.admin):
         assert (
             forbidden not in r.text
@@ -186,7 +192,7 @@ async def test_remote_login_from_the_cached_probe(hub):  # noqa: F811
     )  # a broken probe never breaks the page
 
 
-async def test_the_probe_is_cached(hub):  # noqa: F811
+async def test_the_probe_is_cached(hub):
     calls = []
 
     def counting():
@@ -194,10 +200,101 @@ async def test_the_probe_is_cached(hub):  # noqa: F811
         return {"ssh": "on", "vnc": "on", "sshd": 0}
 
     hub.app.state.setup_probe = counting
-    hub.app.state._state.pop("console_cache", None)
+    hub.app.state._state.pop("setup_remote_state", None)
     await setup.setup_view(hub.db, hub.app.state)
     await setup.setup_view(hub.db, hub.app.state)
     assert len(calls) == 1
+
+
+async def test_concurrent_page_loads_share_one_probe_run(hub):
+    """Single-flight: five simultaneous loads while the probe is in flight start it once."""
+    calls, gate = [], asyncio.Event()
+
+    async def slow():
+        calls.append(1)
+        await gate.wait()
+        return {"ssh": "on", "vnc": "off", "sshd": 0}
+
+    hub.app.state.setup_probe = slow
+    hub.app.state._state.pop("setup_remote_state", None)
+    loads = [asyncio.ensure_future(setup.setup_view(hub.db, hub.app.state)) for _ in range(5)]
+    await asyncio.sleep(0.1)
+    assert len(calls) == 1  # positive control for the mutation below: five waiters, one probe
+    gate.set()
+    views = await asyncio.gather(*loads)
+    assert len(calls) == 1 and all(by(v)["ssh"]["state"] == "done" for v in views)
+
+
+async def test_a_hung_probe_costs_a_page_at_most_the_overall_timeout(hub, monkeypatch):
+    monkeypatch.setattr(setup, "OVERALL_TIMEOUT_S", 0.3)
+
+    async def hung():
+        await asyncio.sleep(60)
+
+    hub.app.state.setup_probe = hung
+    hub.app.state._state.pop("setup_remote_state", None)
+    t0 = time.monotonic()
+    v = by(await setup.setup_view(hub.db, hub.app.state))
+    assert time.monotonic() - t0 < 2 and v["ssh"]["state"] == "unknown"
+
+
+async def test_the_real_probes_run_in_parallel_with_a_short_timeout_and_are_killed(
+    hub, monkeypatch, tmp_path
+):
+    """Two fake scripts that hang: with a 0.4 s per-probe timeout, parallel = ~0.4 s (serial would be ~0.8 s), and the
+    hung processes are gone afterwards."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    pids = tmp_path / "pids"
+    for name, body in (
+        ("tailscale-expose.sh", f'#!/bin/sh\necho $$ >> "{pids}"\nsleep 30\n'),
+        (
+            "tailscale_expose_check.py",
+            f'import os, time\nopen("{pids}", "a").write(str(os.getpid()) + "\\n")\ntime.sleep(30)\n',
+        ),
+    ):
+        (scripts / name).write_text(body)
+        (scripts / name).chmod(0o755)
+    monkeypatch.setattr(setup, "SCRIPTS", scripts)
+    monkeypatch.setattr(setup, "PROBE_TIMEOUT_S", 0.4)
+    hub.app.state._state.pop("setup_remote_state", None)
+    hub.app.state._state.pop("setup_probe", None)
+    t0 = time.monotonic()
+    v = by(await setup.setup_view(hub.db, hub.app.state))
+    took = time.monotonic() - t0
+    assert took < 0.75, took  # serial would be >= 0.8 s
+    assert v["ssh"]["state"] == "unknown" and v["vnc"]["state"] == "unknown"
+    started = [int(x) for x in pids.read_text().split()]
+    assert len(started) == 2  # both probes did start
+    await asyncio.sleep(0.3)
+    for pid in started:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        raise AssertionError(f"probe {pid} was left running")
+
+
+async def test_the_needs_you_path_never_runs_a_probe(hub):
+    """The status bar and the needs-you list are polled every few seconds: they must be database-only."""
+    calls = []
+
+    def spy():
+        calls.append(1)
+        return {"ssh": "on", "vnc": "on", "sshd": 1}
+
+    hub.app.state.setup_probe = spy
+    hub.app.state._state.pop("setup_remote_state", None)
+    hub.app.state._state.pop("setup_left_cache", None)
+    c = await login(hub)
+    assert "Setup: 4 steps left" in (await c.get("/dashboard/fragments/needs", headers=HX)).text
+    await c.get("/dashboard")
+    await c.get("/dashboard/fragments/statusbar", headers=HX)
+    await setup.steps_left(hub.db, hub.app.state)
+    assert calls == []
+    # positive control: the page itself does run the probe
+    await setup.setup_view(hub.db, hub.app.state)
+    assert calls == [1]
 
 
 async def test_needs_you_gets_one_setup_line_and_drops_it_when_done(hub):  # noqa: F811

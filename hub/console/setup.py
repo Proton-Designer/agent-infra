@@ -5,24 +5,29 @@ only its `type`). Statuses: done | todo | optional (not counted) | unknown (a pr
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
-import subprocess
+import signal
 import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hub.console.service import _cache, ago
+from hub.console.service import ago
 from hub.db.conn import Database
 
 SEEN_DAYS = 7
 REMOTE_TTL_S = 120.0
+PROBE_TIMEOUT_S = 5.0  # each probe command
+OVERALL_TIMEOUT_S = 8.0  # the whole probe, for an injected or misbehaving one
 COUNT_TTL_S = 30.0
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts"
 RB = "docs/runbooks/"
+KEYCHAIN_NOTE = "The topic is in Keychain Access: item agent-infra-ntfy-topic, account ayman (this page never shows it)."
 
 # (key, label, agent kind, where to paste the URL, counted in "steps left")
 APPS: tuple[tuple[str, str, str, str, bool], ...] = (
@@ -155,41 +160,85 @@ async def ntfy_section(db: Database) -> dict[str, Any]:
         pass
     if kind == "ntfy":
         return _item("ntfy", "Phone alerts (ntfy)", "done",
-                     "wake configured for ayman; open the ntfy app and subscribe to your topic (the hub cannot see whether you did)",
-                     steps=["The topic is the one you chose when you set the wake; this page never shows it. "
-                            "Keep it in your password manager or the Keychain (suggested item: agent-hub-ntfy-topic)."],
-                     runbook=RB + "wake-http.md")  # fmt: skip
+                     "wake configured for ayman. Subscribe to your topic in the ntfy app (the hub cannot see whether you did). "
+                     + KEYCHAIN_NOTE, runbook=RB + "wake-http.md")  # fmt: skip
     return _item("ntfy", "Phone alerts (ntfy)", "todo", "no ntfy wake is configured for ayman",
                  steps=["Install the ntfy app, pick a long random topic, set HUB_WAKE_HTTP_HOSTS, set ayman's wake (admin).",
-                        "Subscribe to the topic in the app. Keep the topic secret: it is effectively a password."],
+                        "Subscribe to the topic in the app. The topic is effectively a password. " + KEYCHAIN_NOTE],
                  runbook=RB + "wake-http.md")  # fmt: skip
 
 
-def default_remote_probe() -> dict[str, Any]:  # pragma: no cover - runs tailscale/sshd
+async def _run_argv(argv: list[str]) -> tuple[int, str]:
+    """Run one probe command with a hard timeout; a hung one is killed with its whole process group (the expose script
+    spawns `tailscale`), never waited for."""
     env = {
         k: os.environ[k] for k in ("PATH", "HOME", "TAILSCALE_BIN", "SSHD_BIN") if k in os.environ
     }
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True,
+        )  # fmt: skip
+    except OSError:
+        return 2, ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), PROBE_TIMEOUT_S)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 2)
+        return 2, ""
+    return proc.returncode or 0, out.decode(errors="replace").strip()
 
-    def run(argv: list[str]) -> tuple[int, str]:
-        try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False,
-                               stdin=subprocess.DEVNULL, env=env)  # fmt: skip
-        except (OSError, subprocess.SubprocessError):
-            return 2, ""
-        return p.returncode, p.stdout.strip()
 
-    rc, text = run([str(SCRIPTS / "tailscale-expose.sh"), "ports"])
+async def default_remote_probe() -> dict[str, Any]:
+    """The two probes run IN PARALLEL, each with its own short timeout (PROBE_TIMEOUT_S)."""
+    (rc, text), (rc2, _) = await asyncio.gather(
+        _run_argv([str(SCRIPTS / "tailscale-expose.sh"), "ports"]),
+        _run_argv([sys.executable, str(SCRIPTS / "tailscale_expose_check.py"), "sshd-auth"]),
+    )
     ports = dict(x.split("=", 1) for x in text.split() if "=" in x) if rc == 0 else {}
-    rc2, _ = run([sys.executable, str(SCRIPTS / "tailscale_expose_check.py"), "sshd-auth"])
     return {"ssh": ports.get("ssh"), "vnc": ports.get("vnc"), "sshd": rc2}
 
 
-async def remote_section(app_state: Any) -> list[dict[str, Any]]:
-    probe = getattr(app_state, "setup_probe", None) or default_remote_probe
+async def _call_probe(fn: Any) -> dict[str, Any]:
+    if asyncio.iscoroutinefunction(fn):
+        return await asyncio.wait_for(fn(), OVERALL_TIMEOUT_S)
+    return await asyncio.wait_for(
+        asyncio.to_thread(fn), OVERALL_TIMEOUT_S
+    )  # an injected sync probe
+
+
+async def remote_state(app_state: Any) -> dict[str, Any]:
+    """Cached for REMOTE_TTL_S and SINGLE-FLIGHT: concurrent page loads share one probe run, and a hung tailscale
+    costs a page at most OVERALL_TIMEOUT_S (then it shows "unknown"), never a stuck request."""
+    st = getattr(app_state, "setup_remote_state", None)
+    if st is None:
+        st = app_state.setup_remote_state = {"at": None, "val": {}, "task": None}
+    now_ = time.monotonic()
+    if st["at"] is not None and now_ - st["at"] < REMOTE_TTL_S:
+        return st["val"]
+    if st["task"] is None or st["task"].done():
+        fn = getattr(app_state, "setup_probe", None) or default_remote_probe
+
+        async def refresh() -> dict[str, Any]:
+            try:
+                val = await _call_probe(fn)
+            except Exception:  # a broken or hung probe shows "unknown", never an error page
+                val = {}
+            st["val"], st["at"] = val, time.monotonic()
+            return val
+
+        st["task"] = asyncio.ensure_future(refresh())
     try:
-        r = await _cache(app_state).get("setup_remote", REMOTE_TTL_S, probe)
-    except Exception:  # a broken probe shows "unknown", never an error page
-        r = {}
+        return await asyncio.wait_for(asyncio.shield(st["task"]), OVERALL_TIMEOUT_S + 1)
+    except Exception:
+        return {}
+
+
+async def remote_section(app_state: Any) -> list[dict[str, Any]]:
+    r = await remote_state(app_state)
     out = []
     for key, label, port in (
         ("ssh", "Remote login (ssh)", "ssh"),

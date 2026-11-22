@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -168,7 +169,10 @@ async def test_s1_the_worker_exits_2_at_startup_when_the_ledger_cannot_be_writte
     }.items():  # fmt: skip
         monkeypatch.setenv(k, v)
     try:
-        assert await m.amain() == 2  # before any hub call: nothing was claimed
+        # hard timeout: without the startup check amain() would run the real worker loop forever (it hung a mutation run)
+        assert (
+            await asyncio.wait_for(m.amain(), timeout=20) == 2
+        )  # before any hub call: nothing was claimed
     finally:
         ro.chmod(0o700)
     assert not (tmp_path / "cwd").exists()  # it stopped before even creating the scratch dir
