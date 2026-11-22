@@ -213,3 +213,31 @@ async def test_sse_live_feed_receives_messages_from_all_rooms(live):
         assert (await c.get("/dashboard/stream")).status_code == 403
     await asyncio.sleep(0.1)
     assert json.dumps(sorted(sc.ALL_SCOPES))
+
+
+async def test_pause_button_with_the_real_limits_module(hub):
+    """No fake: the button flips hub_state and a non-owner send is then refused (503)."""
+    c = await login(hub)
+    w = await hub.make("w1")
+    r = await c.post("/dashboard/pause", headers={"HX-Request": "true"})
+    assert r.status_code == 200 and "PAUSED" in r.text
+    row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='paused'")
+    assert row["value"] == "1"
+    sent = await hub.client.post(
+        "/v1/rooms/%23general/messages", headers=hub.h(w), json={"body": "hi"}
+    )
+    assert sent.status_code == 503
+    assert "Resume sends" in (await c.get("/dashboard")).text
+    # the owner can still send while paused
+    ok = await hub.client.post(
+        "/v1/rooms/%23general/messages", headers=hub.h(hub.admin), json={"body": "still here"}
+    )
+    assert ok.status_code == 201
+    r = await c.post("/dashboard/resume", headers={"HX-Request": "true"})
+    assert "running" in r.text
+    sent = await hub.client.post(
+        "/v1/rooms/%23general/messages", headers=hub.h(w), json={"body": "hi"}
+    )
+    assert sent.status_code == 201
+    actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
+    assert "admin.pause" in actions and "admin.resume" in actions
