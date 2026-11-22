@@ -1,5 +1,3 @@
-# pyright: reportInvalidTypeForm=false
-# TODO(TASK-003): drop the line above once hub.auth.deps exists
 """REST: rooms and membership (docs/20 section 7). Include with prefix /v1."""
 
 from __future__ import annotations
@@ -9,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from hub.auth.deps import AuthContext, current_agent  # pyright: ignore[reportMissingImports]
+from hub.auth.deps import AuthContext, current_agent
 from hub.rooms import service
 
 router = APIRouter(tags=["rooms"])

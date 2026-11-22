@@ -1,5 +1,5 @@
-"""Shared test harness: in-process hub app with a migrated temp DB and a header-driven auth
-override (X-Test-Agent: <agent id>). Replace the override with real tokens once TASK-003 lands."""
+"""Shared test harness: in-process hub app with a migrated temp DB and a header-driven override
+of the real `current_agent` dependency (X-Test-Agent: <agent id>). Token paths: tests/auth."""
 
 from __future__ import annotations
 
@@ -10,17 +10,13 @@ from dataclasses import dataclass
 import httpx
 from fastapi import FastAPI, Request
 
-# isort: off
-from tests import conftest_stub  # noqa: F401  (must come first: installs hub.auth.deps stub)
-from hub.auth.deps import AuthContext, current_agent  # pyright: ignore[reportMissingImports]
+from hub.auth.deps import AuthContext, current_agent
 from hub.db import migrate
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.messages.api import router as messages_router
 from hub.limits.api import router as limits_router
+from hub.messages.api import router as messages_router
 from hub.rooms.api import router as rooms_router
-
-# isort: on
 
 ALL = frozenset({"hub:read", "hub:send", "hub:rooms", "hub:tasks"})
 
@@ -71,7 +67,15 @@ async def hub(tmp_path) -> AsyncIterator[tuple[httpx.AsyncClient, Database]]:
 
     async def fake_auth(request: Request) -> AuthContext:
         a = by_id[request.headers["x-test-agent"]]
-        return AuthContext(a.id, a.kind, a.tier, a.scopes, None)
+        return AuthContext(
+            agent_id=a.id,
+            kind=a.kind,
+            tier=a.tier,
+            lifecycle=a.lifecycle,
+            parent_id=None,
+            scopes=a.scopes,
+            token_id="t-" + a.id,
+        )
 
     app.dependency_overrides[current_agent] = fake_auth
     app.include_router(rooms_router, prefix="/v1")

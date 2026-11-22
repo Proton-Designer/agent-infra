@@ -1,5 +1,3 @@
-# pyright: reportInvalidTypeForm=false
-# TODO(TASK-003): drop the line above once hub.auth.deps exists on main
 """Kill switch: POST /v1/admin/pause, /v1/admin/resume, GET /v1/admin/state. Owner only."""
 
 from __future__ import annotations
@@ -8,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
-from hub.auth.deps import AuthContext, current_agent  # pyright: ignore[reportMissingImports]
+from hub.auth.deps import AuthContext, current_agent
 from hub.db.audit import audit
 from hub.limits import Limits, get_limits
 from hub.rooms.errors import HubError

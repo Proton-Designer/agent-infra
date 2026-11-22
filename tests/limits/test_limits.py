@@ -131,9 +131,8 @@ def test_auth_failure_limiter_per_ip_and_audit_modes():
     for _ in range(3):
         assert lim.check("1.2.3.4") == 0
         modes.append(lim.fail("1.2.3.4"))
-    assert modes == ["audit"] * 3
+    assert modes == ["audit", "audit", "summary"]  # the tripping failure carries the summary
     assert lim.check("1.2.3.4") >= 1  # now 429
-    assert lim.fail("1.2.3.4") == "summary"  # exactly one summary row per window
     assert [lim.fail("1.2.3.4") for _ in range(5)] == ["skip"] * 5
     assert lim.check("5.6.7.8") == 0 and lim.fail("5.6.7.8") == "audit"  # other IPs unaffected
     clk.t += 61
@@ -147,3 +146,30 @@ async def test_send_requires_explicit_limits(tmp_path):
     async with hub(tmp_path) as (_, db):
         with pytest.raises(TypeError):
             await send_message(db, None, "room-general", "x")  # type: ignore[call-arg,arg-type]
+
+
+async def test_real_app_failed_auth_limiter_end_to_end(tmp_path):
+    """hub/auth/limiter.make_limiter picks up AuthFailureLimiter: bad tokens -> 401 x10, then 429,
+    and the audit log stops growing (one summary row)."""
+    import httpx
+
+    from hub.app import create_app
+    from hub.config import Settings
+    from hub.limits.auth_failures import AuthFailureLimiter
+
+    app = create_app(Settings(db_path=str(tmp_path / "hub.db")))
+    async with app.router.lifespan_context(app):
+        assert isinstance(app.state.auth_limiter, AuthFailureLimiter)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            codes = []
+            for _ in range(15):
+                r = await c.get("/v1/agents", headers={"authorization": "Bearer ahk_bogus"})
+                codes.append(r.status_code)
+            assert codes[:10] == [401] * 10 and set(codes[10:]) == {429}
+            assert "retry-after" in r.headers
+        rows = await app.state.db.fetchall(
+            "SELECT action FROM audit_log WHERE action LIKE 'auth.%'"
+        )
+        actions = [x["action"] for x in rows]
+        assert actions.count("auth.deny") == 9 and actions.count("auth.deny_suppressed") == 1

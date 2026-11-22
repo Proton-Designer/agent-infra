@@ -1,8 +1,8 @@
 """Per-IP failed-auth limiter, plugged into hub/auth/limiter.py (`make_limiter`).
 
 check(ip) -> seconds to wait (0 = allowed); fail(ip) -> how the caller should audit the denial:
-'audit' (normal row) while under the limit, one 'summary' row when the limit is first crossed in
-a window, then 'skip' so garbage tokens cannot grow audit_log without bound."""
+'audit' (normal row) while under the limit, one 'summary' row for the failure that trips the
+limit in a window, then 'skip' so garbage tokens cannot grow audit_log without bound."""
 
 from __future__ import annotations
 
@@ -33,11 +33,12 @@ class AuthFailureLimiter:
         return 0 if wait <= 0 else max(1, int(wait + 0.999))
 
     def fail(self, key: str) -> AuditMode:
-        if self._rl.retry_after(key) > 0:  # already blocking: record nothing more
-            self._rl.hit(key)
-            if self._summarized.get(key, -1e18) <= self._clock() - self._window:
-                self._summarized[key] = self._clock()
-                return "summary"
-            return "skip"
         self._rl.hit(key)
-        return "audit"
+        if self._rl.retry_after(key) <= 0:
+            return "audit"
+        # Blocked now. Callers stop calling fail() once check() returns 429, so the failure that
+        # trips the limit carries the one summary row for the window; later ones are skipped.
+        if self._summarized.get(key, -1e18) <= self._clock() - self._window:
+            self._summarized[key] = self._clock()
+            return "summary"
+        return "skip"
