@@ -1,0 +1,264 @@
+"""The Spectre "ring": one fixed sentence posted with Ayman's Slack web session so Instinct wakes (TASK-036).
+
+Why: Instinct ignores API/app-attributed posts (bot or OAuth tokens) but wakes for a message that carries no
+app_id/bot_id, which is what a web-session post is. The bridge already puts the real content in #hub-spectre;
+the ring only says "look there". Properties:
+
+  * The text is ONE module-level constant. No hub content, sender, room or count is ever added to it.
+  * Off unless HUB_SLACK_RING_ENABLED. Only the bridged (external-tier) agent's posts trigger it.
+  * Coalesced: at most one ring per HUB_SLACK_RING_MIN_INTERVAL_S, at most HUB_SLACK_RING_MAX_PER_DAY a UTC day,
+    skipped when the agent already replied after the post that wanted the ring, held during global pause and
+    quiet hours (the bridge's own gate).
+  * invalid_auth / not_authed (and friends) stop the ringing, raise ONE #ops system message plus a notifier
+    event, and audit it. A restart tries once again.
+  * The xoxc token and the `d` cookie live in 0600 files; they are never logged, audited or put in a URL.
+    The request goes only to an https `*.slack.com` host (the cookie never leaves Slack).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from hub.auth.secretfile import SecretFileError, read_secret_file
+from hub.bridges.slack_doorbell import SlackConfigError
+from hub.db.util import new_id
+
+if TYPE_CHECKING:
+    from hub.bridges.slack_bridge import SlackBridge
+
+log = logging.getLogger("hub.bridge.slack_ring")
+
+RING_TEXT = "New agent-hub messages are waiting in #hub-spectre. Please check them and reply in their threads."
+DEFAULT_URL = "https://agent-teamnetwork.slack.com/api/chat.postMessage"
+DEFAULT_CHANNEL = "D0CKYPZGWA2"  # Ayman <-> Instinct DM
+AUTH_ERRORS = frozenset(
+    {
+        "invalid_auth",
+        "not_authed",
+        "token_revoked",
+        "token_expired",
+        "account_inactive",
+        "no_permission",
+    }
+)
+EXPIRED_TEXT = "Slack session expired: refresh the ring session"
+CHANNEL_RE = re.compile(r"^[CGD][A-Z0-9]+$")  # channel, private channel or DM
+ERROR_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+HTTP_TIMEOUT_S = 15.0
+MAX_RETRY_AFTER_S = 3600.0
+
+
+@dataclass(frozen=True)
+class RingSettings:
+    channel: str = DEFAULT_CHANNEL
+    token_file: Path = Path("data/secrets/slack_session_token")
+    cookie_file: Path = Path("data/secrets/slack_session_cookie")
+    url: str = DEFAULT_URL
+    min_interval_s: float = 300.0
+    max_per_day: int = 48
+
+    @classmethod
+    def from_env(cls, env: dict[str, str]) -> RingSettings | None:
+        """None = off (the default). Enabled but misconfigured raises SlackConfigError."""
+        if env.get("HUB_SLACK_RING_ENABLED", "").lower() not in ("1", "true", "yes"):
+            return None
+        channel = env.get("HUB_SLACK_RING_CHANNEL", DEFAULT_CHANNEL).strip()
+        if not CHANNEL_RE.match(channel):
+            raise SlackConfigError("HUB_SLACK_RING_CHANNEL must be a Slack channel/DM id")
+        url = env.get("HUB_SLACK_RING_URL", DEFAULT_URL).strip()
+        u = urlsplit(url)
+        if u.scheme != "https" or not (u.hostname or "").endswith(".slack.com") or u.username:
+            raise SlackConfigError("HUB_SLACK_RING_URL must be an https *.slack.com URL")
+        try:
+            interval = float(env.get("HUB_SLACK_RING_MIN_INTERVAL_S", "300"))
+            per_day = int(env.get("HUB_SLACK_RING_MAX_PER_DAY", "48"))
+        except ValueError:
+            raise SlackConfigError("HUB_SLACK_RING_* numbers are invalid") from None
+        if interval < 30 or per_day < 1:
+            raise SlackConfigError("HUB_SLACK_RING_MIN_INTERVAL_S must be >= 30, MAX_PER_DAY >= 1")
+        data_dir = Path(env.get("HUB_DB_PATH", "data/hub.db")).expanduser().parent
+        sec = data_dir / "secrets"
+        return cls(
+            channel, Path(env.get("HUB_SLACK_RING_TOKEN_FILE") or sec / "slack_session_token").expanduser(),
+            Path(env.get("HUB_SLACK_RING_COOKIE_FILE") or sec / "slack_session_cookie").expanduser(),
+            url, interval, per_day,
+        )  # fmt: skip
+
+
+class SlackRinger:
+    """Driven by the bridge: note_post() after it posts content, tick() once a second from its flush."""
+
+    def __init__(
+        self, bridge: SlackBridge, settings: RingSettings, *, http: httpx.AsyncClient | None = None
+    ) -> None:
+        self.b, self.s, self._http = bridge, settings, http
+        self._pending: float | None = None  # epoch of the latest bridged post that wants a ring
+        self._loaded = False
+        self._stopped = False
+        self._hold_until = 0.0
+        self._failures = 0
+
+    # ------------------------------------------------------------------ state
+    async def note_post(self, epoch: float) -> None:
+        self._pending = epoch
+        self._loaded = True
+        with contextlib.suppress(Exception):
+            await self.b._set_state("ring_pending", repr(epoch))
+
+    async def _load(self) -> None:
+        self._loaded = True
+        with contextlib.suppress(Exception):
+            v = await self.b._state("ring_pending")
+            if v and self._pending is None:
+                self._pending = float(v)
+
+    async def _clear(self) -> None:
+        self._pending = None
+        with contextlib.suppress(Exception):
+            await self.b._set_state("ring_pending", "")
+
+    async def _day_count(self, day: str) -> int:
+        v = await self.b._state("ring_day")
+        if v and v.split(":")[0] == day:
+            return int(v.split(":")[1])
+        return 0
+
+    # ------------------------------------------------------------------ the ring
+    async def tick(self) -> bool:
+        """Ring if one is due. Returns True when a ring was posted."""
+        if self._stopped:
+            return False
+        if not self._loaded:
+            await self._load()
+        if self._pending is None:
+            return False
+        b = self.b
+        now = b._clock().timestamp()
+        if now < self._hold_until:
+            return False
+        if not await b._eligible():
+            return False
+        since = b._ts(datetime.fromtimestamp(self._pending, UTC))
+        if await b.db.fetchone(  # the agent already answered after that post: nothing to wake it for
+            "SELECT 1 FROM messages WHERE sender_id=? AND created_at > ? LIMIT 1",
+            (b.agent_id, since),
+        ):
+            await self._clear()
+            return False
+        if await b._gate() is not None:  # paused / quiet hours: held, rung when the hold ends
+            self._hold_until = b._pending.due
+            return False
+        last = await b._state("ring_last")
+        if last and now - float(last) < self.s.min_interval_s:
+            self._hold_until = float(last) + self.s.min_interval_s
+            return False
+        day = b._clock().strftime("%Y-%m-%d")
+        n = await self._day_count(day)
+        if n >= self.s.max_per_day:
+            tomorrow = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC) + timedelta(days=1)
+            self._hold_until = tomorrow.timestamp()
+            await self._audit("bridge.slack.ring_suppressed", {"reason": "daily_cap"}, False)
+            return False
+        try:
+            token = read_secret_file(self.s.token_file)
+            cookie = read_secret_file(self.s.cookie_file)
+        except SecretFileError as e:  # text names the problem, never the path or content
+            log.warning("slack ring: %s", e)
+            self._hold_until = now + 300
+            return False
+        # The attempt counts (state first): a post that lands but is not recorded must not ring again.
+        await b._set_state("ring_last", repr(now))
+        await b._set_state("ring_day", f"{day}:{n + 1}")
+        outcome = await self._post(token, cookie)
+        if outcome == "ok":
+            self._failures = 0
+            await self._clear()
+            await self._audit("bridge.slack.ring", {}, True)
+            return True
+        if outcome == "auth":
+            await self._expired()
+        return False
+
+    async def _post(self, token: str, cookie: str) -> str:
+        """'ok' | 'auth' (session dead) | 'retry'."""
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
+        try:
+            r = await client.post(
+                self.s.url,
+                data={"token": token, "channel": self.s.channel, "text": RING_TEXT},
+                headers={"Cookie": f"d={cookie}"},
+                timeout=HTTP_TIMEOUT_S,
+            )
+        except httpx.HTTPError as e:
+            log.warning("slack ring failed: %s", type(e).__name__)
+            self._failures += 1
+            return "retry"
+        finally:
+            if self._http is None:
+                await client.aclose()
+        now = self.b._clock().timestamp()
+        if r.status_code == 429:
+            try:
+                wait = float(r.headers.get("Retry-After", "60"))
+            except ValueError:
+                wait = 60.0
+            self._hold_until = now + max(1.0, min(wait, MAX_RETRY_AFTER_S))
+            return "retry"
+        try:
+            data = r.json() if r.status_code == 200 else {}
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and data.get("ok") is True:
+            return "ok"
+        code = data.get("error") if isinstance(data, dict) else None
+        code = (
+            code if isinstance(code, str) and ERROR_CODE_RE.match(code) else f"http_{r.status_code}"
+        )
+        if code in AUTH_ERRORS:
+            return "auth"
+        self._failures += 1
+        self._hold_until = now + min(3600.0, 60.0 * 2 ** min(self._failures, 6))
+        log.warning("slack ring refused: %s", code)  # Slack's short code only
+        await self._audit("bridge.slack.ring_failed", {"reason": code}, False)
+        return "retry"
+
+    # ------------------------------------------------------------------ alerts
+    async def _audit(self, action: str, detail: dict[str, Any], ok: bool) -> None:
+        with contextlib.suppress(Exception):
+            await self.b._audit(action, self.s.channel, detail, ok)
+
+    async def _expired(self) -> None:
+        """Stop ringing; ONE #ops system message (constant text) and one notifier event."""
+        self._stopped = True
+        log.error(
+            "slack ring stopped: the Slack session is no longer valid (refresh it, then restart)"
+        )
+        await self._audit("bridge.slack.ring_auth_expired", {}, False)
+        seq = None
+        with contextlib.suppress(Exception):
+            async with self.b.db.write() as c:
+                cur = await c.execute(
+                    "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
+                    " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+                    (
+                        new_id(),
+                        EXPIRED_TEXT,
+                        json.dumps({"alert": "slack_ring_expired"}),
+                        self.b._ts(),
+                    ),
+                )
+                seq = cur.lastrowid
+        n = self.b.notifier
+        if n is not None and seq is not None:
+            with contextlib.suppress(Exception):
+                await n.publish("room-ops", seq, [])

@@ -215,6 +215,7 @@ class SlackBridge(DoorbellCore):
         self._persist_failures = 0
         self._persist_warned = -1e18
         self.bot_user_id = ""
+        self.ringer: Any = None  # SlackRinger (TASK-036) when HUB_SLACK_RING_ENABLED
 
     # ------------------------------------------------------------------ plumbing
     async def _state(self, key: str) -> str | None:
@@ -328,6 +329,9 @@ class SlackBridge(DoorbellCore):
         p = self._pending
         now = self._clock().timestamp()
         await self._retry_persist()
+        if self.ringer is not None:
+            with contextlib.suppress(Exception):  # a ring problem never blocks the bridge
+                await self.ringer.tick()
         if now < p.due:
             return False
         rows = await self.db.fetchall(
@@ -389,6 +393,9 @@ class SlackBridge(DoorbellCore):
         self._sent_mem[hid] = (now, ts)
         self._out_failures, self._audited = 0, None
         p.due = now + SEND_GAP_S
+        if self.ringer is not None:
+            with contextlib.suppress(Exception):
+                await self.ringer.note_post(now)
         await self._retry_persist()
         return True
 
@@ -796,5 +803,13 @@ def start_slack_bridge(app: Any, env: dict[str, str] | None = None) -> asyncio.T
     from hub.limits import get_limits
 
     bridge = SlackBridge(app.state.db, s, get_limits(app.state), app.state)
+    try:
+        from hub.bridges.slack_ring import RingSettings, SlackRinger
+
+        rs = RingSettings.from_env(env)
+        if rs is not None:
+            bridge.ringer = SlackRinger(bridge, rs)
+    except SlackConfigError as e:
+        log.error("slack ring not started: %s", e)
     app.state.slack_bridge = bridge
     return asyncio.create_task(bridge.run(app.state.notifier))
