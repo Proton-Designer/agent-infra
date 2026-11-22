@@ -467,6 +467,7 @@ Usage:  cua_vnc.py shot OUT.png
 
 X and Y are pixels in the screenshot (the VNC framebuffer).
 """
+
 import datetime
 import os
 import sys

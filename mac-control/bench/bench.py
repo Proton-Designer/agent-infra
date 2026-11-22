@@ -311,6 +311,10 @@ if __name__ == "__main__":
     )
     ap.add_argument("--out", default="")
     a = ap.parse_args()
+    if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode == 0:
+        raise SystemExit(
+            "Calculator is already running (not started by this bench): it kills Calculator, so nothing was run"
+        )
     res = run_after(a.runs) if a.after else run(a.runs)
     md = res.md(f"{a.label} ({date.today()}, {a.runs} runs, cua-driver CLI)")
     print(md)

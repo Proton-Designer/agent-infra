@@ -45,9 +45,11 @@ Use the FIRST rung that can do the job. Each step down costs more time and conte
    - `macctl find APP 'Seven|Equals'` only the matching rows with tokens (50 B; a full read is 3-60 KB)
    - `macctl do APP click:button:7 click:button:9 click:button:Equals` ONE batch, then only what changed (250 B; the same 5 steps as separate call + full read were 316 KB / 15 calls)
    - `macctl do APP set:textfield:Email:ada@x.com type:textarea:hello key:return --fg`
-   - Menus/scroll/popups in `do`: `menu:File>Save As...` (runs between batches), `scroll:down:5[:ROLE:NAME]`, `pick:popup:Size:Large`. Output is trimmed to added/changed rows.
+   - Menus/scroll/popups in `do`: `menu:File>Save As...` (runs between batches), `scroll:down:5[:ROLE:NAME]`, `pick:popup:Size:Large` (verified: the batch fails unless the popup then shows that value). Output is trimmed to added/changed rows.
    - Browser (driver-owned isolated Edge, never Ayman's profile): `macctl web open URL`, `web find Q`, `web fill 'Name=Ada' 'Colour=green' 'I agree=on'`, `web click Q --expect TEXT`, `web type|select|scroll|expect|close`. Typed values are read back (UNVERIFIED = failure); secret-looking fields print only a length; URLs print without the query; a click without `--expect` says "sent, NOT verified". Default profile is throwaway; `open --persist` keeps logins for this label until `close --wipe`.
    - Safari: no CDP route; use `macctl do Safari set:textfield:NAME:v click:button:NAME expect:TEXT`. Its first read of a page may be empty (macctl retries once).
+   - **Pin the window you created**: `--title SUBSTR` or `--window ID` on any macctl command (`macctl windows APP` lists ids). Without one macctl acts on the app's biggest window, which may be someone else's (it prints a NOTE when several exist). Never quit or drive an app you did not start.
+   - Per-app verified recipes and failure recovery: [RECIPES.md](RECIPES.md). Pixel fallback (canvas/video only, needs a visible window): `macctl px APP click X Y`.
    - `macctl look APP` diff since your last look; `macctl shot APP /tmp/a.jpg` screenshot to a FILE (never into context)
 4. **Raw MCP tools** only when macctl cannot: always `run_steps` with `observe:{}` (never action + separate read), `get_window_state` always with `query` / `since:"latest"` / `include_screenshot:false`.
 5. **Screenshot / pixel clicks** last (canvas, video, custom-drawn surfaces missing from the tree). Use `screenshot_format:"jpeg", max_dimension:800` (21 KB vs 60 KB PNG) or `screenshot_out_file`.

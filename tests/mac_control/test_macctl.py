@@ -56,6 +56,7 @@ def test_do_prints_a_compact_result_and_caps_the_diff(monkeypatch, capsys):
         raise AssertionError(tool)
 
     monkeypatch.setattr(m, "call", fake_call)
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
     m.cmd_do(["Calculator", "click:button:7", "--fg"])
     out = capsys.readouterr().out
     assert len(out) < m.CAP + 200 and "x" * 50 not in out  # step messages only shown on failure
@@ -412,8 +413,248 @@ def test_menu_scroll_pick_steps_and_diff_noise_trim():
         "scroll": {"direction": "down", "amount": 5, "post_action_wait": "none"}
     }
     steps = m.expand_step("pick:popup:Size:Large")
-    assert [next(iter(s)) for s in steps] == ["click", "click"] and steps[1]["click"][
-        "name"
-    ] == "Large"
+    assert [next(iter(s)) for s in steps] == ["click", "click", "expect"]
+    assert steps[1]["click"]["name"] == "Large"
+    assert steps[2]["expect"]["value_contains"] == "Large"  # the pick is verified, not assumed
+    with pytest.raises(SystemExit, match="whole number"):
+        m.parse_step("scroll:down:abc")
     noisy = 'since s1: 1 added, 2 changed, 3 removed. Use tokens\n+ [1] AXButton "OK"\n~ [23] AXMenuBarItem "Help"\n⚠️ PARTIAL TREE: x\n- [11] AXButton (6)\nreindexed: [1-2]'
     assert m.compact_diff(noisy) == 'diff +1 ~2 -3\n+ [1] AXButton "OK"'
+
+
+def test_px_refusal_and_bad_input_fail_without_claiming_success(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+
+    def fake(tool, args=None, timeout=90):
+        if tool == "click":
+            return {"code": "screenshot_context_missing", "reason": "no_screenshot"}
+        return {"status": "ok"}
+
+    monkeypatch.setattr(m, "call", fake)
+    with pytest.raises(SystemExit, match="px click refused"):
+        m.cmd_px(["Preview", "click", "5", "5"])
+    assert "sent px" not in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="usage"):
+        m.cmd_px(["Preview", "wiggle", "1", "2"])
+    with pytest.raises(SystemExit, match="numbers"):
+        m.cmd_px(["Preview", "click", "a", "b"])
+
+
+def test_px_takes_a_screenshot_first_then_acts_in_the_same_session(monkeypatch):
+    m = load()
+    seen = []
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(m, "cmd_look", lambda argv: None)
+    monkeypatch.setattr(
+        m, "call", lambda tool, args=None, timeout=90: seen.append(tool) or {"status": "ok"}
+    )
+    m.cmd_px(["Preview", "click", "5", "5"])
+    assert seen == ["get_window_state", "click"]
+
+
+def test_main_window_is_the_biggest_not_the_newest(monkeypatch):
+    m = load()
+    ws = [
+        {
+            "pid": 1,
+            "window_id": 9,
+            "title": "helper",
+            "is_on_screen": True,
+            "bounds": {"width": 40, "height": 102},
+        },
+        {
+            "pid": 1,
+            "window_id": 3,
+            "title": "Calculator",
+            "is_on_screen": True,
+            "bounds": {"width": 230, "height": 408},
+        },
+    ]
+    monkeypatch.setattr(m, "call", lambda *a, **k: {"windows": ws})
+    assert m._window("Calculator")["window_id"] == 3
+
+
+def test_safari_style_window_not_on_screen_is_still_found(monkeypatch):
+    m = load()
+    ws = [
+        {
+            "pid": 1,
+            "window_id": 4,
+            "title": "t",
+            "is_on_screen": False,
+            "on_current_space": True,
+            "bounds": {"width": 9, "height": 9},
+        }
+    ]
+    monkeypatch.setattr(m, "call", lambda *a, **k: {"windows": ws})
+    assert m._window("Safari")["window_id"] == 4
+
+
+# ---- eng1 r2 review: B3 window pinning, masking by row, diff scope, persist, menu refusals -------------
+
+WS = [
+    {"pid": 1, "window_id": 10, "title": "Ayman's doc", "bounds": {"width": 900, "height": 700}},
+    {
+        "pid": 1,
+        "window_id": 11,
+        "title": "macctl-scratch-42",
+        "bounds": {"width": 500, "height": 400},
+    },
+]
+
+
+def _with_windows(m, monkeypatch, ws=WS):
+    monkeypatch.setattr(
+        m, "call", lambda *a, **k: {"windows": [dict(w, is_on_screen=True) for w in ws]}
+    )
+    monkeypatch.setitem(m.WANT, "title", None)
+    monkeypatch.setitem(m.WANT, "window", None)
+
+
+def test_without_a_selector_the_biggest_window_wins_and_a_note_warns(monkeypatch, capsys):
+    m = load()
+    _with_windows(m, monkeypatch)
+    assert m._window("TextEdit")["window_id"] == 10  # the old behaviour: could be Ayman's
+    assert "Pin yours with --title" in capsys.readouterr().out
+
+
+def test_title_selector_pins_the_window_you_created_and_never_falls_back(monkeypatch):
+    m = load()
+    _with_windows(m, monkeypatch)
+    monkeypatch.setitem(m.WANT, "title", "scratch-42")
+    assert m._window("TextEdit")["window_id"] == 11
+    monkeypatch.setitem(m.WANT, "title", "does-not-exist")
+    with pytest.raises(SystemExit, match="no TextEdit window whose title"):
+        m._window("TextEdit")  # must NOT silently use another window
+
+
+def test_window_id_selector_and_ambiguous_title(monkeypatch):
+    m = load()
+    _with_windows(m, monkeypatch)
+    monkeypatch.setitem(m.WANT, "window", "11")
+    assert m._window("X")["window_id"] == 11
+    monkeypatch.setitem(m.WANT, "window", "99")
+    with pytest.raises(SystemExit, match="no window 99"):
+        m._window("X")
+    monkeypatch.setitem(m.WANT, "window", None)
+    monkeypatch.setitem(m.WANT, "title", "c")  # matches both titles
+    with pytest.raises(SystemExit, match="2 X windows match"):
+        m._window("X")
+
+
+def test_selectors_are_stripped_from_argv_before_dispatch():
+    m = load()
+    out = m._pop_selectors(["TextEdit", "click:button:OK", "--title", "scratch", "--fg"])
+    assert out == ["TextEdit", "click:button:OK", "--fg"] and m.WANT["title"] == "scratch"
+    m.WANT["title"] = None
+    with pytest.raises(SystemExit, match="numeric"):
+        m._pop_selectors(["--window", "abc"])
+    m.WANT["window"] = None
+
+
+def test_do_acts_on_the_pinned_window_not_the_app_name(monkeypatch):
+    m = load()
+    seen = {}
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 7, "window_id": 11})
+
+    def fake(tool, args=None, timeout=90):
+        seen[tool] = args
+        return {"ok": True, "steps": []}
+
+    monkeypatch.setattr(m, "call", fake)
+    m.cmd_do(["TextEdit", "click:button:OK"])
+    assert (
+        seen["run_steps"]["pid"] == 7
+        and seen["run_steps"]["window_id"] == 11
+        and "app" not in seen["run_steps"]
+    )
+
+
+def test_bench_never_touches_an_already_running_app(monkeypatch):
+    import importlib.util as u
+
+    spec = u.spec_from_file_location("breadth", PATH.parent.parent / "bench" / "breadth.py")
+    assert spec and spec.loader
+    b = u.module_from_spec(spec)
+    spec.loader.exec_module(b)
+    monkeypatch.setattr(b, "is_running", lambda app: True)
+    me = b.Meter()
+    me.sh = lambda *a, **k: pytest.fail("the bench ran a command against a running Calculator")  # type: ignore[method-assign]
+    with pytest.raises(b.Skip, match="not ours"):
+        b.t_calc(me)
+
+
+def test_password_row_is_masked_whatever_its_label(monkeypatch):
+    m = load()
+    row = {"ref": "p1:0", "role": "textbox", "name": "Create account", "states": {"password": True}}
+    assert "chars" in m._shown("Create account", "hunter2", row)
+    assert "chars" in m._shown(
+        "x", "hunter2", {"role": "AXTextField", "subrole": "AXSecureTextField"}
+    )
+    assert m._shown("Create account", "hunter2", {"role": "textbox"}) == "hunter2"
+    assert "hunter2" not in m._fmt_ref({**row, "value": "hunter2"})
+
+
+def test_tree_markdown_is_never_trimmed_and_named_removals_survive():
+    m = load()
+    assert m.compact_diff(
+        '+ [1] AXSheet "Error"\n- [2] AXSheet "Are you sure?"\n- [3] AXButton (x)'
+    ) == ('+ [1] AXSheet "Error"\n- [2] AXSheet "Are you sure?"')
+
+
+def test_do_prints_full_tree_untouched(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    tree = '- [1] AXButton "OK"\n- [2] AXTextField "Name"'
+    monkeypatch.setattr(
+        m,
+        "call",
+        lambda *a, **k: {
+            "ok": True,
+            "steps": [],
+            "observation": {"state": {"tree_markdown": tree}},
+        },
+    )
+    m.cmd_do(["App", "click:button:OK"])
+    assert tree in capsys.readouterr().out
+
+
+def test_menu_failure_uses_refusal_text_not_raw_json(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "_window", lambda app: {"pid": 1, "window_id": 2})
+    monkeypatch.setattr(
+        m,
+        "call",
+        lambda *a, **k: {
+            "effect": "refused",
+            "error": {"code": "menu_item_disabled", "hint": "Save is disabled"},
+            "url": "https://x?token=S",
+        },
+    )
+    m.cmd_do(["App", "menu:File>Save"])
+    out = capsys.readouterr().out
+    assert "FAIL" in out and "menu_item_disabled" in out and "token=S" not in out
+
+
+def test_persist_request_rebinds_a_cached_throwaway_session(monkeypatch, tmp_path):
+    m = load()
+    monkeypatch.setattr(m, "LOCK_DIR", tmp_path)
+    monkeypatch.setattr(m, "WEB_STATE", tmp_path / "s.json")
+    (tmp_path / "s.json").write_text(
+        '{"target_id":"t","tab_id":"b","persist":false,"pid":1,"window_id":2}'
+    )
+    calls = []
+
+    def fake(tool, args=None, timeout=90):
+        calls.append(tool)
+        if tool == "get_browser_state" and "target_id" in (args or {}):
+            return {"status": "ok"}
+        if tool == "browser_prepare":
+            raise SystemExit("rebinding")  # reached: the cached throwaway state was NOT reused
+        return {}
+
+    monkeypatch.setattr(m, "call", fake)
+    assert m.web_state(persist=False)["persist"] is False  # plain request reuses the cache
+    with pytest.raises(SystemExit, match="rebinding"):
+        m.web_state(persist=True)

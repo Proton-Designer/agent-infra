@@ -23,3 +23,15 @@ calc: View>Basic by menu path, All Clear, 12 x 34 = (8 clicks, one batch + one m
 - Safari: a window of a background-launched app reports `is_on_screen:false` (macctl missed it before); WebKit exposes page content lazily, the first read of a fresh page is nearly empty (16 rows, then the form): `macctl find` now retries once.
 - Browser driver refusals used to be reported as success by macctl (review B1). The real browser_type refuses `replace` on type=email with browser_action_unavailable; macctl now falls back to a plain insert and verifies.
 - Not covered: Safari JS (needs "Allow JavaScript from Apple Events", Ayman's setting), the Notes/Preview GUIs beyond reading the window, drag-and-drop, file dialogs, multi-window apps.
+
+## MCP transport vs CLI (round 3; `bench/mcp_vs_cli.py`, 20 runs, read-only calls on Calculator)
+
+
+MCP session start (initialize): 21 ms (once per Claude Code session)
+
+| operation | CLI p50 ms | MCP p50 ms | CLI p95 | MCP p95 |
+|---|---|---|---|---|
+| list_windows (one app) | 29 | 7 | 36 | 12 |
+| get_window_state query, tree only | 32 | 18 | 74 | 20 |
+
+Reading: a long-lived MCP stdio session saves ~25 ms per call (process start) but the model round trip per step dominates either way; batch steps. Not measured: MCP with a model in the loop, write actions over MCP.

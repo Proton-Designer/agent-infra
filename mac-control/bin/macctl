@@ -21,6 +21,8 @@ that bypasses them. Kill switch: `cua-driver stop`.
   macctl look APP [--png PATH]               compact tree diff since last look; screenshot to PATH
   macctl tree APP [--max N]                  the (capped) tree, markdown
   macctl shot APP PATH [--width N]           JPEG screenshot to a FILE (not into context)
+  --title SUBSTR / --window ID (any command taking APP) pin the window you created
+  macctl px APP click|dblclick|right X Y | drag X1 Y1 X2 Y2 | scroll DIR N X Y   pixel fallback (canvas/video)
   macctl web ...                             browser (isolated Edge profile); `macctl web --help`
 
 One controller per desktop: do/find/look take an exclusive lock (waits MACCTL_LOCK_WAIT_S, default 30, then
@@ -182,6 +184,8 @@ def parse_step(s: str) -> dict:
         parts = rest.split(":", 3)
         a: dict = {"direction": parts[0] or "down", "post_action_wait": "none"}
         if len(parts) > 1 and parts[1]:
+            if not parts[1].isdigit():
+                raise SystemExit(f"scroll: amount must be a whole number, got {parts[1]!r}")
             a["amount"] = int(parts[1])
         if len(parts) > 3:
             a.update(role(parts[2]))
@@ -195,7 +199,12 @@ def expand_step(s: str) -> list[dict]:
     if s.lower().startswith("pick:"):
         r, _, rest = s[5:].partition(":")
         name, _, option = rest.partition(":")
-        return [parse_step(f"click:{r}:{name}"), parse_step(f"click:menuitem:{option}")]
+        # the trailing check makes it verified: a wrong menu item (e.g. a menu-bar "Copy") fails the batch
+        return [
+            parse_step(f"click:{r}:{name}"),
+            parse_step(f"click:menuitem:{option}"),
+            {"expect": {**role(r), "name": name, "value_contains": option}},
+        ]
     return [parse_step(s)]
 
 
@@ -203,13 +212,16 @@ _NOISE = ("⚠️ PARTIAL TREE", "reindexed:")
 
 
 def compact_diff(text: str) -> str:
-    """Keep what an agent needs: added/changed rows. Drop menu-bar churn, removed rows ('- '), the
-    PARTIAL TREE warning, reindex notes and the verbose 'since ...' header (measured: ~60% of a diff)."""
+    """For a tree DIFF only (never a full tree). Keep added/changed rows and NAMED removals (a dialog or banner
+    closing matters); drop menu-bar churn, unnamed removals, the PARTIAL TREE warning, reindex notes and
+    the verbose 'since ...' header (measured: ~60% of a diff)."""
     out = []
     for line in text.splitlines():
         if (
             line.startswith(_NOISE)
-            or line.startswith("- ")
+            or (
+                line.startswith("- ") and '"' not in line
+            )  # unnamed removals are churn; named ones stay
             or "AXMenuBarItem" in line
             or "AXMenuBar " in line
         ):
@@ -265,11 +277,63 @@ def _titled(app: str) -> list[dict]:
     return on or [w for w in allw if w.get("on_current_space")]
 
 
+WANT: dict = {"title": None, "window": None}  # set by --title SUBSTR / --window ID (see main)
+
+
+def _pop_selectors(argv: list[str]) -> list[str]:
+    """Strip `--title SUBSTR` and `--window ID` from argv into WANT. Pin the window YOU created: with
+    neither, macctl falls back to the app's biggest window, which may be someone else's."""
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] in ("--title", "--window") and i + 1 < len(argv):
+            WANT[argv[i][2:]] = argv[i + 1]
+            i += 2
+            continue
+        out.append(argv[i])
+        i += 1
+    if WANT["window"] is not None and not str(WANT["window"]).isdigit():
+        raise SystemExit("--window needs a numeric window id (macctl windows APP)")
+    return out
+
+
+def pick_window(ws: list[dict], app: str) -> dict:
+    """Choose ONE window: exact --window id, else --title substring (never falls back to another
+    window), else the biggest. With several candidates and no selector, say so."""
+    if WANT["window"] is not None:
+        hit = [w for w in ws if str(w["window_id"]) == str(WANT["window"])]
+        if not hit:
+            raise SystemExit(f"no window {WANT['window']} for {app} (macctl windows {app})")
+        return hit[0]
+    if WANT["title"] is not None:
+        hit = [w for w in ws if WANT["title"].lower() in (w.get("title") or "").lower()]
+        if not hit:
+            raise SystemExit(
+                f"no {app} window whose title contains {WANT['title']!r} (macctl windows {app})"
+            )
+        if len(hit) > 1:
+            raise SystemExit(
+                f"{len(hit)} {app} windows match {WANT['title']!r}; use --window ID (macctl windows {app})"
+            )
+        return hit[0]
+    big = max(
+        ws,
+        key=lambda w: (
+            (w.get("bounds") or {}).get("width", 0) * (w.get("bounds") or {}).get("height", 0),
+            w["window_id"],
+        ),
+    )
+    if len([w for w in ws if (w.get("bounds") or {}).get("width", 0) > 100]) > 1:
+        print(
+            f"NOTE: {app} has several windows; acting on {big.get('title')!r}. Pin yours with --title/--window."
+        )
+    return big
+
+
 def _window(app: str) -> dict:
     ws = _titled(app)
     if not ws:
         raise SystemExit(f"no window for {app} on this Space (is it running, and not minimised?)")
-    w = max(ws, key=lambda w: w["window_id"])
+    w = pick_window(ws, app)
     return {"pid": w["pid"], "window_id": w["window_id"]}
 
 
@@ -287,6 +351,7 @@ def cmd_do(argv: list[str]) -> None:
     look = "--look" in rest
     fg = "--fg" in rest  # brief foreground delivery: for typing/keys into a window that is not key
     steps = [x for s in rest if not s.startswith("--") for x in expand_step(s)]
+    win = _window(app)  # pinned ONCE: every step and the observation act on this exact window
     # invoke_menu cannot run inside a driver batch: split into batches around menu steps
     groups: list[list[dict]] = []
     for st in steps:
@@ -303,23 +368,20 @@ def cmd_do(argv: list[str]) -> None:
             r = call(
                 "invoke_menu",
                 {
-                    **_window(app),
+                    **win,
                     **g[0]["invoke_menu"],
                     **({"delivery_mode": "foreground"} if fg else {}),
                 },
             )
-            ok = r.get("status", "ok") == "ok" and "refusal" not in r and "error" not in r
-            print(
-                ("ok " if ok else "FAIL")
-                + f" {done} invoke_menu "
-                + ("" if ok else json.dumps(r)[:200])
-            )
+            why = _refused(r)
+            ok = why is None
+            print(("ok " if ok else "FAIL") + f" {done} invoke_menu " + (why or ""))
             if not ok:
                 print(f"failed_step={done}")
                 return
             done += 1
             continue
-        d = call("run_steps", {"app": app, "steps": g,
+        d = call("run_steps", {**win, "steps": g,
                                "observe": {"include_screenshot": look, "max_elements": 60},
                                **({"delivery_mode": "foreground"} if fg else {})})  # fmt: skip
         _print_steps(d, done)
@@ -328,9 +390,57 @@ def cmd_do(argv: list[str]) -> None:
             return
         done += len(g)
     state = (d.get("observation") or {}).get("state") or {}
-    text = state.get("tree_diff") or state.get("tree_markdown") or ""
-    if text:
-        print(compact_diff(text)[:CAP])
+    if state.get("tree_diff"):
+        print(compact_diff(state["tree_diff"])[:CAP])
+    elif state.get("tree_markdown"):
+        print(state["tree_markdown"][:CAP])  # a full tree is shown as-is: never trimmed
+
+
+def cmd_px(argv: list[str]) -> None:
+    """Pixel fallback for surfaces missing from the tree (canvas, video, custom-drawn). Coordinates are
+    window-local screenshot pixels (== points on a 1x display; see `macctl shot`). A pixel action needs a
+    screenshot taken in the same session first (driver: screenshot_context_missing), so this takes one
+    to a temp file (never into context), acts, then prints the compact diff as the verification."""
+    if len(argv) < 4 or argv[1] not in ("click", "dblclick", "right", "drag", "scroll"):
+        raise SystemExit(
+            "usage: macctl px APP click|dblclick|right X Y | drag X1 Y1 X2 Y2 | scroll up|down|left|right N X Y [--fg]"
+        )
+    app, verb, nums = argv[0], argv[1], [a for a in argv[2:] if not a.startswith("--")]
+    w = _window(app)
+    shot = f"/tmp/macctl-px-{os.getpid()}.jpg"
+    call("get_window_state", {**w, "include_accessibility_tree": False, "screenshot_out_file": shot,
+                              "screenshot_format": "jpeg", "max_dimension": 4000})  # fmt: skip
+    Path(shot).unlink(missing_ok=True)
+    fg = {"delivery_mode": "foreground"} if "--fg" in argv else {}
+    try:
+        if verb == "drag":
+            x1, y1, x2, y2 = (float(v) for v in nums[:4])
+            d = call("drag", {**w, "from_x": x1, "from_y": y1, "to_x": x2, "to_y": y2, **fg})
+        elif verb == "scroll":
+            d = call(
+                "scroll",
+                {
+                    **w,
+                    "direction": nums[0],
+                    "amount": int(nums[1]),
+                    "x": float(nums[2]),
+                    "y": float(nums[3]),
+                    **fg,
+                },
+            )
+        else:
+            tool = {"click": "click", "dblclick": "double_click", "right": "right_click"}[verb]
+            d = call(
+                tool,
+                {**w, "x": float(nums[0]), "y": float(nums[1]), "post_action_wait": "none", **fg},
+            )
+    except (ValueError, IndexError):
+        raise SystemExit("px: coordinates must be numbers") from None
+    why = _refused(d)
+    if why or d.get("code"):
+        raise SystemExit(f"px {verb} refused: {why or d.get('code')} {d.get('reason', '')}".strip())
+    print(f"sent px {verb} {' '.join(nums)}")
+    cmd_look([app])
 
 
 def cmd_look(argv: list[str]) -> None:
@@ -340,7 +450,10 @@ def cmd_look(argv: list[str]) -> None:
     if png:
         args.update(screenshot_out_file=png, screenshot_format="jpeg", max_dimension=900)
     d = call("get_window_state", args)
-    print(compact_diff(d.get("tree_diff") or d.get("tree_markdown") or json.dumps(d)[:300])[:CAP])
+    if d.get("tree_diff"):
+        print(compact_diff(d["tree_diff"])[:CAP])
+    else:
+        print((d.get("tree_markdown") or json.dumps(d)[:300])[:CAP])
 
 
 def cmd_tree(argv: list[str]) -> None:
@@ -378,10 +491,20 @@ def _secretish(name: str | None, value: str = "") -> bool:
     return bool(SECRET.search(name or "")) or len(value) > MASK_OVER
 
 
-def _shown(name: str | None, value) -> str:
+def _row_secret(r: dict | None) -> bool:
+    """The element itself says it is a secret field (password/secure), whatever its label."""
+    if not r:
+        return False
+    blob = json.dumps(
+        {k: r.get(k) for k in ("role", "subrole", "states", "type", "input_type")}, default=str
+    ).lower()
+    return "password" in blob or "secure" in blob
+
+
+def _shown(name: str | None, value, row: dict | None = None) -> str:
     """What may be echoed into the agent's context: masked for secret-looking fields."""
     v = "" if value is None else str(value)
-    return f"({len(v)} chars, verified)" if _secretish(name, v) else v
+    return f"({len(v)} chars, verified)" if _secretish(name, v) or _row_secret(row) else v
 
 
 def _safe_url(u: str) -> str:
@@ -447,8 +570,8 @@ def web_state(fresh: bool = False, persist: bool = False) -> dict:
                 "get_browser_state",
                 {"session": WEB_SESSION, "target_id": st["target_id"], "tab_id": st["tab_id"]},
             )
-            if d.get("status") == "ok":
-                return st
+            if d.get("status") == "ok" and (st.get("persist") or not persist):
+                return st  # a cached throwaway session must not satisfy a --persist request
         except (ValueError, KeyError):
             pass
     call("start_session", {"session": WEB_SESSION})  # an ended/idle-expired label must be restarted
@@ -509,7 +632,7 @@ def web_snapshot(st: dict, query: str | None = None, **kw) -> dict:
 
 
 def _fmt_ref(r: dict) -> str:
-    v = f" ={_shown(r.get('name'), r['value'])}" if r.get("value") not in (None, "") else ""
+    v = f" ={_shown(r.get('name'), r['value'], r)}" if r.get("value") not in (None, "") else ""
     flags = ",".join(
         (k if x is True else f"{k}={x}")
         for k, x in (r.get("states") or {}).items()
@@ -563,7 +686,7 @@ def web_set_text(st: dict, r: dict, text: str, append: bool = False, verify: boo
     if got == text or (append and text in str(got)):
         return str(got)
     raise SystemExit(
-        f"web: wrote into {r.get('name')!r} but it reads back {_shown(r.get('name'), got)!r}"
+        f"web: wrote into {r.get('name')!r} but it reads back {_shown(r.get('name'), got, row or r)!r}"
         " (field may need clearing first)"
     )
 
@@ -639,8 +762,8 @@ def _web_verify_value(st: dict, r: dict, want: str) -> None:
     if got is None:
         raise SystemExit(f"web: UNVERIFIED {q or r['ref']}: value not readable after select")
     if want.lower() not in str(got).lower():
-        raise SystemExit(f"web: wrote {want!r} into {q!r} but it reads {got!r}")
-    print(f"ok {q} ={_shown(q, got)}")
+        raise SystemExit(f"web: wrote into {q!r} but it reads {_shown(q, got, row)!r}")
+    print(f"ok {q} ={_shown(q, got, row)}")
 
 
 def _web_fill(st: dict, pairs: list[str]) -> None:
@@ -665,7 +788,7 @@ def _web_fill(st: dict, pairs: list[str]) -> None:
             print(f"ok {label} = {'on' if now else 'off'}")
         else:
             got = web_set_text(st, r, val)
-            print(f"ok {label} ={_shown(r.get('name') or label, got)}")
+            print(f"ok {label} ={_shown(r.get('name') or label, got, r)}")
 
 
 def cmd_web(argv: list[str]) -> None:
@@ -685,9 +808,22 @@ def cmd_web(argv: list[str]) -> None:
         _web_status(st)
         return
     if sub == "close":
+        pid = None
+        try:
+            pid = json.loads(WEB_STATE.read_text()).get("pid")
+        except (OSError, ValueError):
+            pass
         WEB_STATE.unlink(missing_ok=True)
         call("end_session", {"session": WEB_SESSION})
         if "--wipe" in a:
+            for _ in range(30):  # the browser must be gone before its profile is deleted
+                try:
+                    os.kill(pid, 0) if pid else None
+                except OSError:
+                    break
+                time.sleep(0.1)
+            else:
+                raise SystemExit("web close --wipe: browser still running; profile NOT wiped")
             _wipe_profile()
         print("ok closed" + (" (profile wiped)" if "--wipe" in a else ""))
         return
@@ -728,7 +864,8 @@ def cmd_web(argv: list[str]) -> None:
             append="--append" in a,
             verify="--unverified" not in a,
         )
-        print(f"ok {r.get('name') or r['ref']} ={_shown(r.get('name'), got)}")
+        pre = "unverified" if got == "(unverified)" else "ok"
+        print(f"{pre} {r.get('name') or r['ref']} ={_shown(r.get('name'), got, r)}")
         return
     if sub == "select":
         r = web_resolve(st, pos[0])
@@ -777,20 +914,26 @@ def cmd_web(argv: list[str]) -> None:
 
 
 COMMANDS = {"apps": cmd_apps, "windows": cmd_windows, "find": cmd_find, "do": cmd_do, "look": cmd_look,
-            "tree": cmd_tree, "shot": cmd_shot, "web": cmd_web}  # fmt: skip
+            "tree": cmd_tree, "shot": cmd_shot, "web": cmd_web, "px": cmd_px}  # fmt: skip
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in COMMANDS:
         print(__doc__)
         return 0 if len(argv) < 2 or argv[1] in ("-h", "--help") else 2
+    argv = argv[:2] + _pop_selectors(argv[2:])
     if argv[1] == "web" and argv[2:3] in (
         ["open"],
         ["close"],
     ):  # state-changing: serialise the bind
         with Desktop():
             COMMANDS["web"](argv[2:])
-    elif argv[1] in ("do", "find", "look"):  # reads too: they hand out / consume session tokens
+    elif argv[1] in (
+        "do",
+        "find",
+        "look",
+        "px",
+    ):  # reads too: they hand out / consume session tokens
         with Desktop():
             COMMANDS[argv[1]](argv[2:])
     else:
