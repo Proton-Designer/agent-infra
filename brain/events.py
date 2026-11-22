@@ -57,5 +57,9 @@ class HubEvents:
         if text:
             await self._post(ROOM, text)
 
+    async def alert(self, text: str) -> None:
+        """An `#ops` alert (see brain/alerts.py): generic text only."""
+        await self._post(OPS, text)
+
     async def close(self) -> None:
         await self._client.aclose()

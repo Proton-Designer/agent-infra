@@ -51,6 +51,9 @@ class FakeGraph:
         self.folders.clear()
         self.log.append(("clear_all", ""))
 
+    async def close(self) -> None:
+        self.log.append(("close", ""))
+
     # convenience for assertions
     def titles(self) -> set[str]:
         return {n.title for _, n in self.notes.values()}

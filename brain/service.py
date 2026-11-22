@@ -12,6 +12,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from brain.alerts import Alerts
 from brain.auth import AuthError, default_store, load_credentials
 from brain.config import BrainSettings
 from brain.drive import GoogleDrive
@@ -74,6 +75,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         settings.root_folder_id,
         poll_interval_s=settings.poll_interval_s,
         events=events,
+        alerts=Alerts(events) if isinstance(events, HubEvents) else None,
     )
     return indexer, graph, state, events, drive
 

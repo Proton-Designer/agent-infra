@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from brain.drive import Change, DriveClient, DriveError, InvalidPageToken
+from brain.alerts import Alerts
+from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
 from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
 from brain.ports import GraphSink, IndexerRun
@@ -119,12 +120,14 @@ class Indexer:
         *,
         poll_interval_s: float = 45.0,
         events: EventSink | None = None,
+        alerts: Alerts | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         health: Health | None = None,
     ) -> None:
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
         self.events = events or NullEvents()
+        self.alerts = alerts
         self.sleep = sleep
         self.health = health or Health()
         self.folders: dict[str, FolderRow] = {}  # folders inside the brain (incl. the root)
@@ -481,6 +484,8 @@ class Indexer:
         while stop is None or not stop.is_set():
             try:
                 await self.poll_once()
+                if failures and self.alerts:
+                    await self.alerts.recovered()
                 failures = 0
             except asyncio.CancelledError:
                 raise
@@ -488,5 +493,10 @@ class Indexer:
                 failures += 1
                 self.health.failed(safe_error(e))
                 log.error("poll failed (%d in a row): %s", failures, safe_error(e))
+                if self.alerts:
+                    if isinstance(e, AuthExpired):
+                        await self.alerts.auth_expired()
+                    else:
+                        await self.alerts.poll_failed(safe_error(e), failures)
             delay = self.poll_interval_s * (2 ** min(failures, 4) if failures else 1)
             await self.sleep(min(delay, 300.0))
