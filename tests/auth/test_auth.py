@@ -209,7 +209,7 @@ async def test_spawn_session_and_child_scopes(hub):
 
 async def test_child_default_scopes_never_admin_and_expiry_capped(hub):
     sess = await service.spawn_session(
-        hub.db, "t", frozenset(sc.ALL_SCOPES), machine="m", project="p"
+        hub.db, "ayman", frozenset(sc.ALL_SCOPES), machine="m", project="p"
     )
     child = await service.create_child(hub.db, sess.id, None, None)
     row = await hub.db.fetchone("SELECT scopes, expires_at FROM agents WHERE id=?", (child.id,))
@@ -219,7 +219,7 @@ async def test_child_default_scopes_never_admin_and_expiry_capped(hub):
 
 async def test_parent_cascade_revokes_descendant_tokens(hub):
     sess = await service.spawn_session(
-        hub.db, "t", frozenset(sc.ALL_SCOPES), machine="m", project="p"
+        hub.db, "ayman", frozenset(sc.ALL_SCOPES), machine="m", project="p"
     )
     child = await service.create_child(hub.db, sess.id, "c", None)
     await service.revoke(hub.db, "t", sess.id)
@@ -291,3 +291,124 @@ def test_non_loopback_host_refused(host):
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
 def test_loopback_host_ok(host):
     assert Settings(host=host).host == host
+
+
+DANGEROUS = {"admin", "brain:admin", "agents:spawn", "auth:introspect"}  # literal on purpose
+
+
+async def test_child_never_gets_spawn_admin_introspect(hub):
+    svc = await hub.make("launcher", scopes=["agents:spawn", "hub:read", "hub:send"])
+    spawned = (
+        await hub.client.post(
+            "/v1/agents/spawn",
+            headers=hub.h(svc),
+            json={"machine": "m", "project": "p", "scopes": ["hub:read", "hub:send"]},
+        )
+    ).json()
+    # a spawned session always has a parent (the launcher)
+    row = await hub.db.fetchone("SELECT parent_id FROM agents WHERE id=?", (spawned["id"],))
+    assert row["parent_id"] == "launcher"
+    # even a parent holding every scope hands none of the dangerous ones down
+    owner_child = await service.create_child(hub.db, "ayman", "c", None)
+    got = json.loads(
+        (await hub.db.fetchone("SELECT scopes FROM agents WHERE id=?", (owner_child.id,)))["scopes"]
+    )
+    assert not set(got) & DANGEROUS and "hub:read" in got
+    for bad in DANGEROUS:
+        r = await hub.client.post(
+            "/v1/agents/me/children", headers=hub.h(spawned["token"]), json={"scopes": [bad]}
+        )
+        assert r.status_code == 403, bad
+        r = await hub.client.post(
+            "/v1/agents/me/children", headers=hub.h(hub.admin), json={"scopes": [bad]}
+        )
+        assert r.status_code == 403, bad
+    # a child of a spawn-capable agent cannot spawn
+    c = await service.create_child(hub.db, "launcher", "k", None)
+    r = await hub.client.post(
+        "/v1/agents/spawn", headers=hub.h(c.token), json={"machine": "m", "project": "p"}
+    )
+    assert r.status_code == 403
+
+
+async def test_spawn_kind_restricted(hub):
+    svc = await hub.make("launcher", scopes=["agents:spawn", "hub:read"])
+    for kind in ("human", "system", "chatgpt"):
+        r = await hub.client.post(
+            "/v1/agents/spawn",
+            headers=hub.h(svc),
+            json={"machine": "m", "project": "p", "kind": kind, "scopes": ["hub:read"]},
+        )
+        assert r.status_code == 422, kind
+    ok = await hub.client.post(
+        "/v1/agents/spawn",
+        headers=hub.h(svc),
+        json={"machine": "m", "project": "p", "kind": "sdk_worker", "scopes": ["hub:read"]},
+    )
+    assert ok.status_code == 201
+
+
+async def test_revoking_launcher_revokes_its_sessions(hub):
+    svc = await hub.make("launcher", scopes=["agents:spawn", "hub:read"])
+    s = (
+        await hub.client.post(
+            "/v1/agents/spawn",
+            headers=hub.h(svc),
+            json={"machine": "m", "project": "p", "scopes": ["hub:read"]},
+        )
+    ).json()
+    await service.revoke(hub.db, "t", "launcher")
+    assert (await hub.client.get("/v1/agents", headers=hub.h(s["token"]))).status_code == 401
+
+
+async def test_child_cap(hub):
+    sess = await service.spawn_session(
+        hub.db, "ayman", frozenset(sc.ALL_SCOPES), machine="m", project="p"
+    )
+    for _ in range(service.MAX_LIVE_CHILDREN):
+        await service.create_child(hub.db, sess.id, None, ["hub:read"])
+    with pytest.raises(service.AgentError) as e:
+        await service.create_child(hub.db, sess.id, None, ["hub:read"])
+    assert e.value.status == 429
+
+
+async def test_client_ip_trust_and_deny_audit(hub):
+    from starlette.requests import Request
+
+    from hub.auth.limiter import client_ip
+
+    def Req(peer, xff=None):  # noqa: N802
+        headers = [(b"x-forwarded-for", xff.encode())] if xff else []
+        return Request({"type": "http", "client": (peer, 1234), "headers": headers})
+
+    assert client_ip(Req("127.0.0.1", "1.2.3.4, 9.9.9.9")) == "9.9.9.9"  # rightmost = proxy-seen
+    assert client_ip(Req("127.0.0.1", "garbage")) == "127.0.0.1"
+    assert client_ip(Req("203.0.113.5", "1.2.3.4")) == "203.0.113.5"  # forged header ignored
+    assert client_ip(Req("127.0.0.1")) == "127.0.0.1"
+    await hub.client.get(
+        "/v1/agents", headers={"Authorization": "Bearer ahk_x", "X-Forwarded-For": "8.8.8.8"}
+    )
+    row = await hub.db.fetchone("SELECT detail FROM audit_log WHERE action='auth.deny'")
+    assert json.loads(row["detail"])["ip"]  # ip recorded
+
+
+async def test_limiter_hook(hub):
+    class Block:
+        calls: list[str] = []
+
+        def check(self, key):
+            return 7 if key == "blocked" else 0
+
+        def fail(self, key):
+            self.calls.append(key)
+            return "skip"
+
+    lim = Block()
+    hub.client._transport.app.state.auth_limiter = lim
+    n = (await hub.db.fetchone("SELECT COUNT(*) c FROM audit_log"))["c"]
+    r = await hub.client.get("/v1/agents", headers=hub.h("ahk_bad"))
+    assert r.status_code == 401 and lim.calls  # fail() recorded
+    assert (await hub.db.fetchone("SELECT COUNT(*) c FROM audit_log"))["c"] == n  # 'skip': no row
+    lim.check = lambda key: 7  # type: ignore[method-assign]
+    r = await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
+    assert r.status_code == 429 and r.headers["retry-after"] == "7"

@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from hub.agents.router import router as agents_router
+from hub.auth.limiter import make_limiter
 from hub.auth.router import router as auth_router
 from hub.config import Settings, get_settings
 from hub.db.conn import Database
@@ -40,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Agent Hub", lifespan=lifespan)
     app.state.settings = settings
+    app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
     app.include_router(agents_router)
     # Other lanes: add include_router lines here (ask eng1/lead).

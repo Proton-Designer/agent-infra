@@ -41,8 +41,10 @@ TIER_MAX_SCOPES: dict[str, frozenset[str]] = {
     "external": frozenset({"hub:read", "hub:send"}),
 }
 
-# Scopes a spawned session / child may never receive from a non-owner parent.
-NEVER_DELEGATED: frozenset[str] = frozenset({"admin", "brain:admin"})
+# Scopes that are never handed down: not to spawned sessions, not to child agents.
+NEVER_DELEGATED: frozenset[str] = frozenset(
+    {"admin", "brain:admin", "agents:spawn", "auth:introspect"}
+)
 
 SESSION_DEFAULT_SCOPES: tuple[str, ...] = (
     "hub:read",

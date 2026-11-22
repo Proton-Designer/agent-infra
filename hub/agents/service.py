@@ -20,6 +20,9 @@ CHILD_TTL_S = 2 * 3600
 PERMANENT_TOKEN_TTL_S = 365 * 24 * 3600
 AUTO_JOIN_ROOMS = ("room-general", "room-announcements")
 PROTECTED_IDS = frozenset({"ayman", "system"})
+# `human`/`system` kinds carry meaning (hop-breaker reset, "from a person"): never self-served.
+SPAWN_KINDS = frozenset({"claude_code", "sdk_worker", "subagent"})
+MAX_LIVE_CHILDREN = 20
 
 
 class AgentError(Exception):
@@ -154,9 +157,11 @@ async def spawn_session(
     display_name: str | None = None,
 ) -> Created:
     """Session agent `cc-<machine>-<project>-<4hex>`; tier local; scopes ⊆ spawner's."""
+    if kind not in SPAWN_KINDS:
+        raise AgentError(422, "invalid_kind", f"spawn kind must be one of {sorted(SPAWN_KINDS)}")
     want = _checked_scopes("local", list(scopes or sc.SESSION_DEFAULT_SCOPES))
     try:
-        sc.check_subset(want, actor_scopes - {"agents:spawn"})
+        sc.check_subset(want, actor_scopes - sc.NEVER_DELEGATED)
     except sc.ScopeError as e:
         raise AgentError(403, "scope_escalation", str(e)) from e
     slug = _slug(machine) + "-" + _slug(project)
@@ -172,6 +177,7 @@ async def spawn_session(
                 kind=kind,
                 lifecycle="session",
                 tier="local",
+                parent_id=actor,  # a session always has a parent: revoking the launcher cascades
                 scopes=want,
                 display_name=display_name,
                 machine=machine,
@@ -198,11 +204,16 @@ async def create_child(
         if parent["lifecycle"] == "ephemeral":
             raise AgentError(403, "forbidden", "ephemeral agents cannot spawn children")
         parent_scopes = set(json.loads(parent["scopes"]))
-        want = sc.normalize(scopes) if scopes is not None else sorted(parent_scopes - {"admin"})
         try:
+            want = (
+                sc.normalize(scopes)
+                if scopes is not None
+                else sorted(parent_scopes - sc.NEVER_DELEGATED)
+            )
             sc.check_subset(want, parent_scopes)
-            if "admin" in want:
-                raise sc.ScopeError("children never receive admin")
+            banned = set(want) & sc.NEVER_DELEGATED
+            if banned:
+                raise sc.ScopeError(f"children never receive: {sorted(banned)}")
         except sc.ScopeError as e:
             raise AgentError(403, "scope_escalation", str(e)) from e
         async with c.execute(
@@ -210,6 +221,13 @@ async def create_child(
             (parent_id,),
         ) as cur:
             n = (await cur.fetchone())[0] + 1  # type: ignore[index]
+        async with c.execute(
+            "SELECT COUNT(*) FROM agents WHERE parent_id=? AND lifecycle='ephemeral'"
+            " AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+            (parent_id, now()),
+        ) as cur:
+            if (await cur.fetchone())[0] >= MAX_LIVE_CHILDREN:  # type: ignore[index]
+                raise AgentError(429, "too_many_children", "live child limit reached")
         child_id = f"{parent_id}.sub-{n}"
         while await _exists(c, child_id):
             n += 1

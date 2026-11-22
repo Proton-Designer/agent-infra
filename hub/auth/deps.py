@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from fastapi import Depends, HTTPException, Request
 
 from hub.auth.audit import audit
+from hub.auth.limiter import AuthLimiter, NullLimiter, client_ip
 from hub.auth.tokens import hash_token, in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
@@ -42,12 +43,32 @@ def get_db(request: Request) -> Database:
     return request.app.state.db
 
 
-async def _deny(db: Database, request: Request, reason: str, agent_id: str | None = None) -> None:
+def get_limiter(request: Request) -> AuthLimiter:
+    return getattr(request.app.state, "auth_limiter", None) or NullLimiter()
+
+
+async def _deny(
+    db: Database, request: Request, reason: str, agent_id: str | None = None, *, fail: bool = True
+) -> None:
+    """Audit a denial (with client ip), subject to the failed-auth limiter."""
+    ip = client_ip(request)
+    mode = get_limiter(request).fail(ip) if fail else "audit"
+    if mode == "skip":
+        return
+    detail: dict[str, str] = {"reason": reason, "ip": ip}
+    action = "auth.deny" if mode == "audit" else "auth.deny_suppressed"
     async with db.write() as c:
-        await audit(c, agent_id, "auth.deny", request.url.path, {"reason": reason})
+        await audit(c, agent_id, action, request.url.path, detail)
 
 
 async def current_agent(request: Request, db: Database = Depends(get_db)) -> AuthContext:
+    retry_after = get_limiter(request).check(client_ip(request))
+    if retry_after > 0:  # blocked: no lookup, no audit row (the limiter summarises)
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "too many failed attempts"},
+            headers={"Retry-After": str(retry_after)},
+        )
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
@@ -94,7 +115,7 @@ def require_scope(scope: str) -> Callable[..., Awaitable[AuthContext]]:
         db: Database = Depends(get_db),
     ) -> AuthContext:
         if scope not in principal.scopes:
-            await _deny(db, request, f"missing_scope:{scope}", principal.agent_id)
+            await _deny(db, request, f"missing_scope:{scope}", principal.agent_id, fail=False)
             raise HTTPException(
                 status_code=403,
                 detail={"code": "forbidden", "message": f"requires scope {scope}"},
