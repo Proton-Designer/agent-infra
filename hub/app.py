@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
+from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
@@ -78,6 +79,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app.state.brain_cache.clear,
                 )
             )
+        rotation: asyncio.Task[None] | None = None
+        if settings.token_rotate_days > 0 and settings.token_rotation_check_interval_s > 0:
+            rotation = asyncio.create_task(
+                rotation_loop(
+                    db,
+                    app.state.notifier,
+                    settings.token_rotate_days,
+                    settings.token_rotation_check_interval_s,
+                )
+            )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -105,6 +116,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 email_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await email_task
+            if rotation is not None:
+                rotation.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await rotation
             if reaper is not None:
                 reaper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

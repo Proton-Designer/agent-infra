@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     wake_enabled: bool = True  # the wake dispatcher (docs/20 §8); caps always apply
     wake_timezone: str = "UTC"  # default zone for quiet_hours without a `tz`
     reaper_interval_s: float = 60  # 0 disables the reaper loop
+    token_rotate_days: int = (
+        90  # #ops reminder for permanent-agent tokens older than this (0 = off)
+    )
+    token_rotation_check_interval_s: float = 3600  # 0 disables the check loop
     # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
     # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.
     # brain-mcp base URL and the file holding the brain SERVICE token: after a token/agent revoke the

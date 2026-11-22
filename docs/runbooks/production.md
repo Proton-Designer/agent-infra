@@ -43,6 +43,7 @@ Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rota
 5. `scripts/prod.sh restart hub`; `scripts/prod.sh status`. Agents keep working (tokens are in the DB); messages after the backup are gone.
 
 ## Rotating secrets
+- **Rotation reminder:** the hub posts a #ops system message when a permanent agent's newest live token is older than `HUB_TOKEN_ROTATE_DAYS` (default 90; `0` turns it off; checked hourly, `HUB_TOKEN_ROTATION_CHECK_INTERVAL_S`), at most once a week per agent, each audited as `token.rotation_reminder`. Rotating resets the age.
 - **An agent's hub token:** `scripts/prod.sh hub token rotate <agent-id>` (revokes the live tokens, prints a new one once; brain-mcp's cache is cleared) and hand it to the agent's owner.
 - **Brain service token:** `scripts/prod.sh hub token rotate brain-svc`, write the new value to `secrets/brain_service_token` (0600), `scripts/prod.sh restart` (hub and brain-mcp both read it at start).
 - **Neo4j password:** `cypher-shell` → `ALTER CURRENT USER SET PASSWORD FROM '<old>' TO '<new>'`, update `secrets/neo4j_password` and `~/.config/agent-infra/neo4j-password`, `scripts/prod.sh restart`.
