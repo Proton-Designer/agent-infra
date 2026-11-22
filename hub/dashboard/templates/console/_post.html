@@ -1,4 +1,9 @@
+{% if not room.i_am_member %}
+<p id="post-form" class="muted">You are not a member of this room, so you cannot post here (join it first).</p>
+{% else %}
 <form id="post-form" class="post" hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
-<textarea name="body" rows="3" maxlength="16000" placeholder="Post as ayman (goes through the normal send path: limits, hop and audit apply)" required></textarea>
-<div><button>Send</button>{% if result %} <span class="{{ 'ok' if result.ok else 'err' }}">{{ result.text }}</span>{% endif %}</div>
+<textarea name="body" rows="3" maxlength="16000" placeholder="Post as ayman. Permissions, size, hop limit and audit apply (the owner is exempt from rate limits and pause)." required></textarea>
+<div><input type="text" name="mentions" placeholder="mention (optional): agent ids, comma separated; members only" maxlength="300">
+<button>Send</button>{% if result %} <span class="{{ 'ok' if result.ok else 'err' }}">{{ result.text }}</span>{% endif %}</div>
 </form>
+{% endif %}

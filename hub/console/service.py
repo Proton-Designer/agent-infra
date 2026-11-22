@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.goals import service as goals
 from hub.limits import Limits
@@ -29,7 +30,7 @@ Probe = Callable[[], dict[str, tuple[bool, str]]]
 
 
 def trunc(text: str, n: int = OPS_TEXT_MAX) -> str:
-    return text if len(text) <= n else text[: n - 1] + "\u2026"
+    return reveal(text if len(text) <= n else text[: n - 1] + "\u2026")
 
 
 def default_probe() -> dict[str, tuple[bool, str]]:
@@ -149,7 +150,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         from hub.dashboard.router import _task_title
 
         who = f" ({r['assignee_id']})" if r["assignee_id"] else ""
-        items.append({"kind": "task", "text": f"Task “{_task_title(r['body'], r['data'])}” is waiting for input{who}",
+        items.append({"kind": "task", "text": f"Task “{reveal(_task_title(r['body'], r['data']))}” is waiting for input{who}",
                       "ref": None, "href": "/dashboard/classic#board-section"})  # fmt: skip
     unread = await db.fetchone(
         "SELECT COUNT(*) AS n FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
@@ -292,7 +293,7 @@ async def online_agents(db: Database) -> list[dict[str, Any]]:
         out.append({
             "id": a["id"], "kind": a["kind"], "tier": a["trust_tier"],
             "device": a["machine"] or ("Slack" if a["id"] == "spectre" else a["kind"]),
-            "status": a["presence"]["status"], "task": a["presence"]["task"],
+            "status": a["presence"]["status"], "task": reveal(a["presence"]["task"]),
             "since": ago(a["presence"]["heartbeat_at"], now_),
         })  # fmt: skip
     return out
@@ -306,7 +307,7 @@ async def active_goals(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     return [
         {
             "id": g["id"],
-            "title": g["title"],
+            "title": reveal(reveal(g["title"])),
             "done": g["progress"]["done"],
             "total": g["progress"]["total"],
         }

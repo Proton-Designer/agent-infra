@@ -117,7 +117,7 @@ def bridge_panels(
     return panels
 
 
-async def room_detail(db: Database, room_id: str) -> dict[str, Any] | None:
+async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict[str, Any] | None:
     from hub.dashboard.router import _short
 
     room = await db.fetchone("SELECT id, name, kind, topic FROM rooms WHERE id=?", (room_id,))
@@ -134,5 +134,6 @@ async def room_detail(db: Database, room_id: str) -> dict[str, Any] | None:
     return {
         "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
         "members": [dict(m) for m in members],
+        "i_am_member": any(m["agent_id"] == viewer for m in members),
         "messages": [_short(r) for r in reversed(msgs)],
     }  # fmt: skip

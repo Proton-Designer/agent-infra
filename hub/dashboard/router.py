@@ -23,6 +23,7 @@ from hub.agents import service as agents
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, authenticate_token, get_db
 from hub.auth.limiter import client_ip
+from hub.console.text import reveal
 from hub.dashboard import auth
 from hub.db.conn import Database
 from hub.db.util import now
@@ -74,7 +75,7 @@ def _short(env_row: Any) -> dict[str, Any]:
         "from": env_row["sender_id"],
         "kind": env_row["kind"],
         "sent_at": env_row["created_at"],
-        "content": body if len(body) <= SNIPPET else body[:SNIPPET] + "…",
+        "content": reveal(body if len(body) <= SNIPPET else body[:SNIPPET] + "…"),
     }
 
 

@@ -144,20 +144,38 @@ async def post_as_owner(
     room_id: str,
     request: Request,
     body: str = Form(max_length=16000),
+    mentions: str = Form(default="", max_length=300),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
-    """Post as ayman through the normal message service: scope, room permission, pause, rate limit, hop and audit all apply."""
+    """Post as ayman through the normal message service: scope, room permission, size, hop and audit apply
+    (the owner is deliberately exempt from the rate limits and the pause, so a flood cannot lock ayman out)."""
     auth.check_csrf(request)
     db = get_db(request)
-    room = await channels.room_detail(db, room_id)
+    room = await channels.room_detail(db, room_id, ctx.agent_id)
     if room is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    wanted = [m.strip().lstrip("@") for m in mentions.replace(" ", ",").split(",") if m.strip()]
+    stray = [m for m in wanted if m not in {x["agent_id"] for x in room["members"]}]
     result: dict | None
+    if stray:  # a mention only wakes a member: say so instead of silently posting without it
+        result = {
+            "ok": False,
+            "text": f"not sent: not a member of this room: {', '.join(stray)[:80]}",
+        }
+        return render(request, "console/_post.html", room=room, result=result)
     try:
         sent = await messages.send_message(
-            db, ctx, room_id, body, limits=get_limits(request.app.state)
+            db, ctx, room_id, body, mentions=wanted, limits=get_limits(request.app.state)
         )
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        async with db.write() as c:  # who/where/from-which-address, never the body
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.post",
+                room_id,
+                {"message": sent["id"], "ip": client_ip(request), "mentions": wanted},
+            )
         result = {"ok": True, "text": "sent"}
     except HubError as e:
         detail = (

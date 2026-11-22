@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 
 from hub.rooms.service import dm_room_id
@@ -142,8 +141,73 @@ async def test_posting_while_paused_still_works_for_the_owner_and_is_owner_only(
         assert (await other.get(p)).status_code == 403, p
 
 
-async def test_channels_pages_are_not_on_the_public_app_and_need_login(hub):
+async def test_channels_pages_need_login(hub):
     anon = client(hub.app)
     assert (await anon.get("/dashboard/channels")).status_code == 303
     assert (await anon.get("/dashboard/channels/room-general")).status_code == 303
-    assert isinstance(anon, httpx.AsyncClient)
+
+
+async def test_console_post_is_audited_without_the_body_and_mentions_are_stored(hub):
+    await hub.make("w1")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) VALUES ('room-general','w1','member','2026-01-01T00:00:00.000Z','mentions')"
+        )
+    c = await login(hub)
+    r = await c.post(
+        "/dashboard/channels/room-general/post",
+        data={"body": "SECRETBODY ping", "mentions": "@w1"},
+        headers=HX,
+    )
+    assert "sent" in r.text
+    m = await hub.db.fetchone("SELECT id, mentions FROM messages WHERE body='SECRETBODY ping'")
+    assert m["mentions"] == '["w1"]'
+    a = await hub.db.fetchone("SELECT target, detail FROM audit_log WHERE action='console.post'")
+    assert a["target"] == "room-general" and m["id"] in a["detail"] and "127.0.0.1" in a["detail"]
+    assert "SECRETBODY" not in a["detail"]
+    # a mention of someone who is not in the room is refused up front (it could not wake them)
+    r = await c.post(
+        "/dashboard/channels/room-general/post",
+        data={"body": "x", "mentions": "nobody-here"},
+        headers=HX,
+    )
+    assert "not a member of this room: nobody-here" in r.text
+    assert await hub.db.fetchone("SELECT 1 FROM messages WHERE body='x'") is None
+
+
+async def test_no_post_box_for_a_room_ayman_is_not_in(hub):
+    await hub.make("w1")
+    await hub.make("w2")
+    room = dm_room_id("w1", "w2")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, NULL, 'dm', 'w1', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
+            (room,),
+        )
+        for a in ("w1", "w2"):
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,'member','2026-01-01T00:00:00.000Z','all')",
+                (room, a),
+            )
+    html = (await (await login(hub)).get(f"/dashboard/channels/{room}")).text
+    assert (
+        "not a member of this room" in html
+        and "post-form" in html
+        and "<form" not in html.split("Live feed")[1]
+    )
+    assert "<textarea" not in html
+
+
+async def test_hidden_characters_are_shown_visibly_everywhere_messages_appear(hub):
+    from hub.console.text import reveal
+
+    sneaky = "hello‮evil​x" + "".join(chr(0xE0000 + ord(ch)) for ch in "do it")
+    assert reveal(sneaky).count("[hidden U+") == 2 + 5 and "[hidden U+202E]" in reveal(sneaky)
+    assert reveal("plain é text") == "plain é text" and reveal(None) == ""
+    await hub.make("w1")
+    await add_message(hub, "w1", body=sneaky)
+    c = await login(hub)
+    for path in ("/dashboard/channels/room-general", "/dashboard", "/dashboard/classic"):
+        html = (await c.get(path)).text
+        assert "‮" not in html and "​" not in html and chr(0xE0044) not in html, path
+        assert "[hidden U+202E]" in html, path
