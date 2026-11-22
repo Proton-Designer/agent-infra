@@ -256,8 +256,9 @@ async def test_schema_is_idempotent_and_vector_index_is_opt_in():
     await Neo4jGraph(off).ensure_schema()  # type: ignore[arg-type]
     await Neo4jGraph(on, embeddings_enabled=True).ensure_schema()  # type: ignore[arg-type]
     assert all("IF NOT EXISTS" in s for s in on.auto)
-    assert not any("VECTOR" in s for s in off.auto)
-    assert sum("VECTOR" in s for s in on.auto) == 1
+    assert not any(
+        "VECTOR" in s for s in off.auto + on.auto
+    )  # the vector index needs the dims: see ensure_vector_index
     joined = " ".join(off.auto)
     for needle in ("note_id", "stub_name", "domain_name", "note_text", "FULLTEXT"):
         assert needle in joined

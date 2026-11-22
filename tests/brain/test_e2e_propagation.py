@@ -62,7 +62,9 @@ class GraphReader:
     def _vis(self, a: Access) -> list[tuple[Any, Any]]:
         return [(f, n) for f, n in self.g.notes.values() if domain_visible(a, n.domain)]
 
-    async def search(self, a, query, k, type_, tags):
+    vector_enabled = False
+
+    async def search(self, a, query, k, type_, tags, mode="hybrid"):
         q = query.casefold()
         hits = [
             {**self._ptr(f, n), "score": 1.0}

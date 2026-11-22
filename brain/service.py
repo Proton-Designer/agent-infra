@@ -52,7 +52,12 @@ def load_graph(settings: BrainSettings) -> Any:
         mod = importlib.import_module("brain.graph")
     except ImportError as e:
         raise IndexerError("brain.graph is not available (TASK-012)") from e
-    return mod.Neo4jGraph.connect(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_secret())
+    return mod.Neo4jGraph.connect(
+        settings.neo4j_uri,
+        settings.neo4j_user,
+        settings.neo4j_secret(),
+        embeddings_enabled=settings.embeddings == "ollama",
+    )
 
 
 async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, EventSink, Any]:
@@ -69,6 +74,11 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
     events: EventSink = NullEvents()
     if settings.hub_url and settings.hub_token_file:
         events = HubEvents(settings.hub_url, settings.hub_token_file)
+    embed = None
+    if settings.embeddings == "ollama":
+        from brain.embed import EmbedStage, OllamaEmbedder
+
+        embed = EmbedStage(graph, OllamaEmbedder(settings.ollama_url, settings.embed_model))
     indexer = Indexer(
         drive,
         graph,
@@ -77,6 +87,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         poll_interval_s=settings.poll_interval_s,
         events=events,
         alerts=Alerts(events) if isinstance(events, HubEvents) else None,
+        embed=embed,
     )
     return indexer, graph, state, events, drive
 

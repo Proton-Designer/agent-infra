@@ -7,15 +7,21 @@ brain.cypher.rel() (whitelist), and one clamped integer path length."""
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Protocol
 
 from neo4j import AsyncDriver, unit_of_work
 
 from brain import cypher as c
+from brain.embed import QUERY_TIMEOUT_S, Embedder, EmbedError
 from brain.mcp.access import Access, domain_clause
 from brain.parser import normalize_name
 
+log = logging.getLogger("brain.mcp.reader")
+RRF_K = 60  # reciprocal rank fusion constant (docs/10 §7)
+TEXT_POOL = 100  # candidates taken from each ranker AFTER the scope filters
+VECTOR_CANDIDATES = 500  # nearest neighbours asked of the vector index before filtering
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
 CYPHER_ROWS = 500
@@ -64,9 +70,34 @@ def ensure_read_only(query: str) -> None:
         raise ValueError(f"not a read-only query: {m.group(0)!r}")
 
 
+def rrf(rankings: list[list[dict[str, Any]]], k: int) -> list[dict[str, Any]]:
+    """Reciprocal rank fusion over already-FILTERED rankings (each list is ordered best first and
+    contains only notes the caller may see, so an invisible note can neither appear nor shift a rank).
+    score = sum 1/(RRF_K + rank). Superseded notes go last; ties break on drive_id (deterministic)."""
+    fused: dict[str, dict[str, Any]] = {}
+    for name, ranking in zip(("text", "vector"), rankings, strict=False):
+        for rank, row in enumerate(ranking, start=1):
+            hit = fused.setdefault(row["drive_id"], {**row, "score": 0.0, "matched_by": []})
+            hit["score"] += 1.0 / (RRF_K + rank)
+            hit["matched_by"].append(name)
+    ordered = sorted(
+        fused.values(), key=lambda h: (bool(h["superseded"]), -h["score"], h["drive_id"])
+    )
+    return ordered[:k]
+
+
 class BrainReader(Protocol):
+    @property
+    def vector_enabled(self) -> bool: ...
+
     async def search(
-        self, a: Access, query: str, k: int, type_: str | None, tags: list[str]
+        self,
+        a: Access,
+        query: str,
+        k: int,
+        type_: str | None,
+        tags: list[str],
+        mode: str = "hybrid",
     ) -> list[dict[str, Any]]: ...
     async def pointer(self, a: Access, drive_id: str) -> dict[str, Any] | None: ...
     async def find(
@@ -97,8 +128,15 @@ class BrainReader(Protocol):
 
 
 class Neo4jReader:
-    def __init__(self, driver: AsyncDriver, database: str | None = None) -> None:
+    def __init__(
+        self, driver: AsyncDriver, database: str | None = None, embedder: Embedder | None = None
+    ) -> None:
         self._driver, self._database = driver, database
+        self._embedder = embedder  # None = text search only (BRAIN_EMBEDDINGS=off)
+
+    @property
+    def vector_enabled(self) -> bool:
+        return self._embedder is not None
 
     async def _run(
         self,
@@ -129,17 +167,54 @@ class Neo4jReader:
         return (await self._run(query, params))[0]
 
     # --- notes ---------------------------------------------------------------------------------
-    async def search(self, a, query, k, type_, tags):
+    async def _text(self, a, query, type_, tags, limit, superseded_last):
         dom, p = domain_clause(a, "n")
+        order = "superseded ASC, score DESC" if superseded_last else "score DESC"
         cypher = (
             "CALL db.index.fulltext.queryNodes('note_text', $q, {limit: 1000}) YIELD node AS n, score "
             f"WHERE {dom} AND ($type IS NULL OR n.type = $type) "
             "AND all(t IN $tags WHERE t IN n.tags) "
-            f"RETURN {POINTER}, score ORDER BY superseded ASC, score DESC LIMIT $k"
+            f"RETURN {POINTER}, score ORDER BY {order} LIMIT $k"
         )
         return await self._rows(
-            cypher, {**p, "q": lucene_escape(query), "type": type_, "tags": tags, "k": clamp(k, 10)}
+            cypher, {**p, "q": lucene_escape(query), "type": type_, "tags": tags, "k": limit}
         )
+
+    async def _vector(self, a, query, type_, tags, limit):
+        """Nearest notes by embedding. The scope/type/tag filters run in the query on every candidate
+        BEFORE ranking, so only visible notes are ever returned; raises EmbedError / a Neo4j error
+        when Ollama or the index is unavailable (the caller decides what that means)."""
+        assert self._embedder is not None
+        import asyncio
+
+        async with asyncio.timeout(QUERY_TIMEOUT_S):
+            (vec,) = await self._embedder.embed([query])
+        dom, p = domain_clause(a, "n")
+        cypher = (
+            c.VECTOR_SEARCH + f"WHERE {dom} AND ($type IS NULL OR n.type = $type) "
+            "AND all(t IN $tags WHERE t IN n.tags) "
+            f"RETURN {POINTER}, score ORDER BY score DESC LIMIT $k"
+        )
+        return await self._rows(
+            cypher,
+            {**p, "kk": VECTOR_CANDIDATES, "vec": vec, "type": type_, "tags": tags, "k": limit},
+        )
+
+    async def search(self, a, query, k, type_, tags, mode="hybrid"):
+        k = clamp(k, 10)
+        if mode == "text" or self._embedder is None:  # today's behaviour exactly
+            return await self._text(a, query, type_, tags, k, True)
+        try:
+            vec_rows = await self._vector(a, query, type_, tags, TEXT_POOL)
+        except Exception as e:  # Ollama down/slow, index missing, ...
+            if mode == "vector":
+                raise EmbedError(f"vector search unavailable: {type(e).__name__}") from None
+            log.warning("hybrid search fell back to text: %s", type(e).__name__)
+            return await self._text(a, query, type_, tags, k, True)
+        if mode == "vector":
+            return rrf([[], vec_rows], k)
+        text_rows = await self._text(a, query, type_, tags, TEXT_POOL, False)
+        return rrf([text_rows, vec_rows], k)
 
     async def pointer(self, a, drive_id):
         dom, p = domain_clause(a, "n")

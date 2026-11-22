@@ -16,6 +16,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from brain.embed import EmbedError
 from brain.mcp.access import Access, content_allowed, domain_visible
 from brain.mcp.reader import MAX_LIMIT, clamp, ensure_read_only
 from brain.parser import parse_note
@@ -129,9 +130,10 @@ async def _must_see(state: Any, access: Access, drive_id: str) -> dict[str, Any]
 
 
 @tool(
-    "Search notes by text (full-text over title, summary, aliases and tags). Returns pointers "
-    "{drive_id, title, type, summary, tags, path, web_url, modified_time, domain} plus score. "
-    "mode hybrid=text until embeddings are enabled. Only notes in your permitted domains."
+    "Search notes: full-text over title, summary, aliases and tags, fused with embedding similarity "
+    "(reciprocal rank fusion) when embeddings are enabled. Returns pointers {drive_id, title, type, "
+    "summary, tags, path, web_url, modified_time, domain} plus score. mode hybrid (default) falls back "
+    "to text when embeddings are off or unavailable; vector needs them. Only notes in your permitted domains."
 )
 async def search_notes(
     ctx: Context,
@@ -142,11 +144,17 @@ async def search_notes(
     mode: Annotated[str, Field(description="hybrid|text|vector")] = "hybrid",
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
-    if mode == "vector":
-        raise BrainError(422, "vector search is not enabled (no embeddings yet); use text")
-    rows = await state.reader.search(
-        access, query, k, type.casefold() if type else None, [t.casefold() for t in tags or []]
-    )
+    if mode not in ("hybrid", "text", "vector"):
+        raise BrainError(422, "mode must be hybrid, text or vector")
+    if mode == "vector" and not state.reader.vector_enabled:
+        raise BrainError(422, "vector search is not enabled (BRAIN_EMBEDDINGS is off); use text")
+    try:
+        rows = await state.reader.search(
+            access, query, k, type.casefold() if type else None,
+            [t.casefold() for t in tags or []], mode,
+        )  # fmt: skip
+    except EmbedError:
+        raise BrainError(503, "vector search is temporarily unavailable; use mode=text") from None
     return wrap(results=rows)
 
 

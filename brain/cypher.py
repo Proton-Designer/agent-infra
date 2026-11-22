@@ -8,11 +8,14 @@ fixed vocabulary below: the whitelist plus the structural types this module owns
 
 from __future__ import annotations
 
-from typing import LiteralString
+from typing import LiteralString, cast
 
 from brain.model import RELATION_WHITELIST
 
-STRUCTURAL = ("LINKS_TO", "RELATES", "HAS_TAG", "IN_FOLDER", "IN_DOMAIN", "HAS_KEY")
+STRUCTURAL = (
+    "LINKS_TO", "RELATES", "HAS_TAG", "IN_FOLDER", "IN_DOMAIN", "HAS_KEY",
+    "SUGGESTED_LINK",  # similarity suggestion for the owner's review: never a note edge (not in NOTE_EDGE_TYPES)
+)  # fmt: skip
 ALLOWED_REL_TYPES: frozenset[str] = frozenset(RELATION_WHITELIST) | frozenset(STRUCTURAL)
 
 # Edge types that point from a note to another note/stub (what a stub can receive).
@@ -48,10 +51,63 @@ SCHEMA: tuple[LiteralString, ...] = (
     "ON EACH [n.title, n.summary, n.aliases_text, n.tags_text]",
 )
 
-VECTOR_INDEX: LiteralString = (
-    "CREATE VECTOR INDEX note_vec IF NOT EXISTS FOR (n:Note) ON (n.embedding) "
-    "OPTIONS { indexConfig: { `vector.dimensions`: 768, "
-    "`vector.similarity_function`: 'cosine' } }"
+VECTOR_INDEX_NAME = "note_vec"
+
+
+def vector_index(dims: int) -> LiteralString:
+    """CREATE VECTOR INDEX for `dims` (an int clamped here: index options cannot be parameters)."""
+    d = int(dims)
+    if not 1 <= d <= 4096:
+        raise ValueError("embedding dimensions out of range")
+    text = (
+        f"CREATE VECTOR INDEX {VECTOR_INDEX_NAME} IF NOT EXISTS FOR (n:Note) ON (n.embedding) "
+        f"OPTIONS {{ indexConfig: {{ `vector.dimensions`: {d}, "
+        "`vector.similarity_function`: 'cosine' } }"
+    )
+    return cast(LiteralString, text)  # d is an int in 1..4096: nothing user-supplied is in the text
+
+
+DROP_VECTOR_INDEX: LiteralString = f"DROP INDEX {VECTOR_INDEX_NAME} IF EXISTS"
+EMBED_META_GET: LiteralString = (
+    "MATCH (m:BrainMeta {key: 'embedding'}) RETURN m.model AS model, m.dims AS dims"
+)
+EMBED_META_SET: LiteralString = (
+    "MERGE (m:BrainMeta {key: 'embedding'}) SET m.model = $model, m.dims = $dims"
+)
+CLEAR_EMBEDDINGS: LiteralString = (
+    "MATCH (n:Note) WHERE n.embedding IS NOT NULL REMOVE n.embedding, n.embed_done"
+)
+PENDING_EMBEDDINGS: LiteralString = (
+    "MATCH (n:Note) WHERE n.embed_src IS NOT NULL AND (n.embed_done IS NULL OR n.embed_done <> n.embed_src) "
+    "RETURN n.drive_id AS drive_id, n.title AS title, n.aliases AS aliases, n.tags AS tags, "
+    "n.summary AS summary, n.summary_source AS summary_source, n.embed_src AS embed_src LIMIT $limit"
+)
+SET_EMBEDDING: LiteralString = (
+    "MATCH (n:Note {drive_id: $id}) WHERE n.embed_src = $src "
+    "SET n.embedding = $vec, n.embed_done = $src RETURN count(n) AS c"
+)
+# Similar pairs for the owner's review. Both ends must be fully embedded; pairs are stored once,
+# low drive_id -> high; existing real edges (any note relation) in either direction exclude a pair.
+SUGGEST_CLEAR: LiteralString = "MATCH ()-[s:SUGGESTED_LINK]->() DELETE s"
+SUGGEST_PAIRS = (
+    "MATCH (a:Note) WHERE a.embedding IS NOT NULL AND a.embed_done = a.embed_src "
+    "CALL db.index.vector.queryNodes('note_vec', $kk, a.embedding) YIELD node AS b, score "
+    "WHERE b <> a AND score >= $threshold AND b.embed_done = b.embed_src "
+    "WITH a, b, score ORDER BY score DESC "
+    "WITH a, collect({b: b, score: score})[..$top_k] AS best UNWIND best AS hit "
+    "WITH CASE WHEN a.drive_id < hit.b.drive_id THEN a ELSE hit.b END AS lo, "
+    "CASE WHEN a.drive_id < hit.b.drive_id THEN hit.b ELSE a END AS hi, hit.score AS score "
+    "WHERE NOT EXISTS { MATCH (lo)-[r:" + rel_union(NOTE_EDGE_TYPES) + "]-(hi) } "
+    "WITH lo, hi, max(score) AS score ORDER BY score DESC LIMIT $max_pairs "
+    "MERGE (lo)-[s:SUGGESTED_LINK]->(hi) SET s.score = score, s.created_at = $now RETURN count(s) AS c"
+)
+SUGGEST_LIST: LiteralString = (
+    "MATCH (a:Note)-[s:SUGGESTED_LINK]->(b:Note) RETURN a.title AS a_title, a.path AS a_path, "
+    "a.domain AS a_domain, b.title AS b_title, b.path AS b_path, b.domain AS b_domain, "
+    "s.score AS score, s.created_at AS created_at ORDER BY s.score DESC LIMIT $limit"
+)
+VECTOR_SEARCH: LiteralString = (
+    "CALL db.index.vector.queryNodes('note_vec', $kk, $vec) YIELD node AS n, score "
 )
 
 # --- notes -------------------------------------------------------------------------------------
@@ -242,5 +298,5 @@ DELETE_FOLDER = "MATCH (f:Folder {drive_id: $id}) DETACH DELETE f"
 MERGE_RUN = "MERGE (r:IndexerRun {id: $id}) SET r += $props"
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
-    "OR n:IndexerRun CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
+    "OR n:IndexerRun OR n:BrainMeta CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
 )

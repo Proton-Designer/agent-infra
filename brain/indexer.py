@@ -123,6 +123,7 @@ class Indexer:
         alerts: Alerts | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         health: Health | None = None,
+        embed: Any = None,
     ) -> None:
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
@@ -130,6 +131,7 @@ class Indexer:
         self.alerts = alerts
         self.sleep = sleep
         self.health = health or Health()
+        self.embed = embed  # brain.embed.EmbedStage or None (BRAIN_EMBEDDINGS=off)
         self.folders: dict[str, FolderRow] = {}  # folders inside the brain (incl. the root)
         self._outside: set[str] = set()  # folders known to be outside the brain
         self._run: IndexerRun | None = None
@@ -362,6 +364,8 @@ class Indexer:
         await self.graph.ensure_schema()
         if rebuild:
             await self.graph.clear_all()
+            if self.embed is not None:
+                self.embed.reset()
             await self.state.reset()
             self.folders, self._outside = {}, set()
         token = await self._call(self.drive.get_start_page_token)  # BEFORE the crawl
@@ -383,6 +387,8 @@ class Indexer:
 
     async def _finish(self, run: IndexerRun) -> None:
         await self.graph.resolve_stubs()
+        if self.embed is not None:  # never raises, never blocks the batch on Ollama being up
+            await self.embed.run()
         run.finished_at = _now()
         await self.graph.record_run(run)
         self.health.notes = len(await self.state.all_files())

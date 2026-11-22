@@ -44,8 +44,13 @@ def build() -> object:
         notifications_min_severity="OFF",
     )
     auth = HubAuth(httpx.AsyncClient(base_url=s.hub_url, timeout=5), s.service_secret())
+    embedder = None
+    if s.embeddings == "ollama":
+        from brain.embed import OllamaEmbedder
+
+        embedder = OllamaEmbedder(s.ollama_url, s.embed_model)
     return create_app(
-        Neo4jReader(driver, s.neo4j_database),
+        Neo4jReader(driver, s.neo4j_database, embedder),
         note_source(s),
         auth,
         allowed_hosts=s.mcp_allowed_hosts,

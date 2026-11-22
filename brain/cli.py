@@ -18,7 +18,7 @@ from brain.auth import (
 )
 from brain.config import get_settings
 from brain.indexer import IndexerError
-from brain.service import build, serve, token_store
+from brain.service import build, load_graph, serve, token_store
 from brain.state import IndexerState
 
 QUIET_LIBS = ("aiosqlite", "neo4j", "httpx", "httpcore", "googleapiclient", "google", "urllib3")
@@ -98,6 +98,12 @@ def rebuild() -> None:
             typer.echo(
                 f"rebuilt: {run_.changes} changes, {run_.errors} errors, {len(run_.warnings)} warnings"
             )
+            settings = get_settings()
+            if settings.embeddings == "ollama":  # suggestions are derived data too: recreate them
+                n = await graph.suggest_links(SUGGEST_THRESHOLD, SUGGEST_TOP_K)
+                typer.echo(
+                    f"suggested links recreated: {n} (review with `brain suggest-links --list`)"
+                )
         finally:
             await state.close()
             await graph.close()
@@ -105,6 +111,52 @@ def rebuild() -> None:
     try:
         asyncio.run(go())
     except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+
+
+SUGGEST_THRESHOLD = 0.85
+SUGGEST_TOP_K = 3
+
+
+@app.command("suggest-links")
+def suggest_links(
+    threshold: float = typer.Option(
+        SUGGEST_THRESHOLD, min=0.0, max=1.0, help="Minimum cosine similarity"
+    ),
+    top_k: int = typer.Option(
+        SUGGEST_TOP_K, min=1, max=20, help="Best neighbours considered per note"
+    ),
+    list_only: bool = typer.Option(False, "--list", help="Only print the current suggestions"),
+    limit: int = typer.Option(50, min=1, max=1000, help="Rows to print"),
+) -> None:
+    """Find notes that look related but are not linked: SUGGESTED_LINK edges for YOUR review.
+
+    Never asserted as a real relation: the edges are not traversed by neighbors/path/backlinks, and
+    nothing is written to Drive. Needs BRAIN_EMBEDDINGS=ollama and notes already embedded."""
+    configure_logging()
+    settings = get_settings()
+
+    async def go() -> None:
+        graph = load_graph(settings)
+        try:
+            if not list_only:
+                if settings.embeddings != "ollama":
+                    raise IndexerError(
+                        "set BRAIN_EMBEDDINGS=ollama (and let the indexer embed first)"
+                    )
+                n = await graph.suggest_links(threshold, top_k)
+                typer.echo(f"{n} suggested links (score >= {threshold}, top {top_k} per note)")
+            for r in await graph.list_suggestions(limit):
+                typer.echo(
+                    f"{r['score']:.3f}  {r['a_title']} [{r['a_domain']}]  <->  {r['b_title']} [{r['b_domain']}]"
+                    f"\n        {r['a_path']}  |  {r['b_path']}"
+                )
+        finally:
+            await graph.close()
+
+    try:
+        asyncio.run(go())
+    except IndexerError as e:
         raise _fail(str(e)) from e
 
 

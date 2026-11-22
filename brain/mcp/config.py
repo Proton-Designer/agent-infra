@@ -35,6 +35,10 @@ class BrainMcpSettings(BaseSettings):
     neo4j_password_file: str = ""  # a 0600 file (native prod) or Docker secret holding it
     neo4j_database: str | None = None
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+    # Hybrid search (Phase 5): the QUERY text is embedded by a local Ollama; off = text search only.
+    embeddings: str = "off"
+    embed_model: str = "nomic-embed-text"
+    ollama_url: str = "http://127.0.0.1:11434"
     # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
     # as the indexer's) or, failing that, the OAuth token from `brain auth`. Neither = read_note says so.
     google_sa_key_file: str = "~/.config/agent-infra/google-service-account.json"

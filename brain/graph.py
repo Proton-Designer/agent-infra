@@ -26,6 +26,7 @@ from typing import Any, LiteralString
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
 from brain import cypher as q
+from brain.embed import embed_text, text_hash
 from brain.model import RELATION_WHITELIST, DriveFile, ParsedNote
 from brain.parser import normalize_name
 from brain.ports import IndexerRun
@@ -37,9 +38,11 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def note_properties(file: DriveFile, note: ParsedNote, now: str) -> dict[str, Any]:
+def note_properties(
+    file: DriveFile, note: ParsedNote, now: str, embeddings: bool = False
+) -> dict[str, Any]:
     """Property map for the :Note node. `None` values remove a property (Neo4j SET semantics)."""
-    return {
+    props = {
         "title": note.title,
         "title_key": normalize_name(note.title),
         "slug": note.slug,
@@ -65,6 +68,11 @@ def note_properties(file: DriveFile, note: ParsedNote, now: str) -> dict[str, An
         "parse_error": note.parse_error,
         "indexed_at": now,
     }
+    if embeddings:  # hash of the ONLY text that is embedded; the vector is set later, by EmbedStage
+        props["embed_src"] = text_hash(
+            embed_text(note.title, note.aliases, note.tags, note.summary, note.summary_source)
+        )
+    return props
 
 
 def name_keys(note: ParsedNote) -> list[str]:
@@ -130,9 +138,9 @@ class Neo4jGraph:
 
     # --- GraphSink -----------------------------------------------------------------------------
     async def ensure_schema(self) -> None:
-        statements: list[LiteralString] = list(q.SCHEMA)
-        if self._embeddings:
-            statements.append(q.VECTOR_INDEX)
+        statements: list[LiteralString] = list(
+            q.SCHEMA
+        )  # the vector index needs the dims: see below
         async with self._driver.session(database=self._database) as session:
             for stmt in statements:  # schema commands can't share a write transaction
                 await (await session.run(stmt)).consume()  # a failed constraint surfaces here
@@ -158,7 +166,7 @@ class Neo4jGraph:
         now = _now()
         keys = name_keys(note)
         names = _target_names(note)
-        props = note_properties(file, note, now)
+        props = note_properties(file, note, now, self._embeddings)
         drive_id = file.drive_id
 
         async def work(tx: Any) -> None:
@@ -306,3 +314,63 @@ class Neo4jGraph:
                 q.CLEAR_ALL
             )  # auto-commit: IN TRANSACTIONS can't run inside one
             await result.consume()
+
+    # --- embeddings (brain/embed.py: EmbedStore) -------------------------------------------------
+    async def embedding_meta(self) -> dict[str, Any] | None:
+        async def work(tx: Any) -> dict[str, Any] | None:
+            rec = await (await tx.run(q.EMBED_META_GET)).single()
+            return dict(rec) if rec else None
+
+        return await self._read(work)
+
+    async def ensure_vector_index(self, model: str, dims: int) -> None:
+        """Create the vector index for `dims`; if the stored model/dims differ, drop the index and
+        every stored vector first (they are not comparable), then record the new ones."""
+        meta = await self.embedding_meta()
+        async with self._driver.session(database=self._database) as session:
+            if not meta or meta.get("model") != model or int(meta.get("dims") or 0) != dims:
+                await (await session.run(q.DROP_VECTOR_INDEX)).consume()
+                await (await session.run(q.CLEAR_EMBEDDINGS)).consume()
+            await (await session.run(q.vector_index(dims))).consume()
+            await (await session.run(q.EMBED_META_SET, model=model, dims=int(dims))).consume()
+
+    async def pending_embeddings(self, limit: int) -> list[dict[str, Any]]:
+        async def work(tx: Any) -> list[dict[str, Any]]:
+            return [dict(r) async for r in await tx.run(q.PENDING_EMBEDDINGS, limit=int(limit))]
+
+        return await self._read(work)
+
+    async def set_embedding(self, drive_id: str, embed_src: str, vector: list[float]) -> bool:
+        """Store the vector only if the note still has the text hash it was computed for."""
+
+        async def work(tx: Any) -> bool:
+            rec = await (
+                await tx.run(q.SET_EMBEDDING, id=drive_id, src=embed_src, vec=vector)
+            ).single()
+            return bool(rec and rec["c"])
+
+        return bool(await self._write(work))
+
+    async def suggest_links(self, threshold: float, top_k: int, max_pairs: int = 2000) -> int:
+        """Recompute SUGGESTED_LINK edges (score >= threshold, best `top_k` neighbours per note)."""
+
+        async def clear(tx: Any) -> None:
+            await tx.run(q.SUGGEST_CLEAR)
+
+        async def work(tx: Any) -> int:
+            rec = await (
+                await tx.run(
+                    q.SUGGEST_PAIRS, kk=int(top_k) + 1 + 20, top_k=int(top_k), threshold=float(threshold),
+                    max_pairs=int(max_pairs), now=_now(),
+                )
+            ).single()  # fmt: skip
+            return int(rec["c"]) if rec else 0
+
+        await self._write(clear)
+        return int(await self._write(work))
+
+    async def list_suggestions(self, limit: int = 100) -> list[dict[str, Any]]:
+        async def work(tx: Any) -> list[dict[str, Any]]:
+            return [dict(r) async for r in await tx.run(q.SUGGEST_LIST, limit=int(limit))]
+
+        return await self._read(work)

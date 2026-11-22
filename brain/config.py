@@ -38,6 +38,11 @@ class BrainSettings(BaseSettings):
     )
     keychain_service: str = "agent-infra-brain"
     keychain_account: str = "google-drive"
+    # Hybrid search (Phase 5): off (default: text search only) | ollama. Only title, aliases, tags and the
+    # explicit summary are ever embedded, never the body, and only by a LOCAL Ollama.
+    embeddings: str = "off"
+    embed_model: str = "nomic-embed-text"
+    ollama_url: str = "http://127.0.0.1:11434"
     # Optional hub event poster (#brain-updates). Empty = off.
     hub_url: str = ""
     hub_token_file: str = ""
@@ -46,6 +51,20 @@ class BrainSettings(BaseSettings):
     @classmethod
     def _expand(cls, v: str) -> str:
         return _home(v)
+
+    @field_validator("embeddings")
+    @classmethod
+    def _embeddings_mode(cls, v: str) -> str:
+        if v not in ("off", "ollama"):
+            raise ValueError("BRAIN_EMBEDDINGS must be off or ollama")
+        return v
+
+    @field_validator("ollama_url")
+    @classmethod
+    def _ollama_local(cls, v: str) -> str:
+        from brain.embed import loopback_url
+
+        return loopback_url(v)
 
     @field_validator("healthz_host")
     @classmethod

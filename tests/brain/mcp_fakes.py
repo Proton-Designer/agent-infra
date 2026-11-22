@@ -46,7 +46,9 @@ class FakeReader:
     def _vis(self, a: Access) -> list[N]:
         return [n for n in self.notes.values() if domain_visible(a, n.domain)]
 
-    async def search(self, a, query, k, type_, tags):
+    vector_enabled = False
+
+    async def search(self, a, query, k, type_, tags, mode="hybrid"):
         q = query.casefold()
         hits = [
             {**self._ptr(n), "score": 1.0}

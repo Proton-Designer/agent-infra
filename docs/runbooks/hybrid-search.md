@@ -1,0 +1,37 @@
+# Runbook: hybrid search (Phase 5, TASK-027)
+
+Off by default (`BRAIN_EMBEDDINGS=off`): then nothing here runs and `search_notes` is exactly the full-text search of
+Phase 2. Needs a LOCAL Ollama (NEEDS-USER NU-12: `brew install ollama`, `ollama pull nomic-embed-text`).
+
+## What is embedded, and where it goes
+Only the note's **title, aliases, tags and its explicit frontmatter `summary`**: never the body (ADR 0001). An
+auto-generated summary is the start of the body, so it is excluded too (`summary_source == "auto"` adds nothing).
+The text goes to `BRAIN_OLLAMA_URL` (must be loopback; default `http://127.0.0.1:11434`) and nowhere else. The vector is
+stored on the `:Note` node (`embedding`), with `embed_src` (hash of the embedded text) and `embed_done` (the hash the vector
+was computed for): a note is re-embedded only when those fields change. The model and its dimensions are detected once
+(a constant probe string, never note text), stored in a `:BrainMeta` node, and the cosine vector index `note_vec` is created
+for them; switching `BRAIN_EMBED_MODEL` drops the index and the vectors and re-embeds. Ollama down = one log line per outage,
+indexing continues, and the next batch catches up. Private notes are never indexed, so they are never embedded.
+
+## Settings
+`BRAIN_EMBEDDINGS=off|ollama` · `BRAIN_EMBED_MODEL` (nomic-embed-text, 768-d) · `BRAIN_OLLAMA_URL`. Set the same three on the
+indexer AND on brain-mcp (brain-mcp embeds only the QUERY text, with a 5 s timeout; on failure `hybrid` silently falls
+back to text, `mode=vector` answers 503).
+
+## Search
+`search_notes(mode=hybrid|text|vector)`: hybrid = full-text + vector, **reciprocal rank fusion** (k=60) over the two
+rankings. The caller's domain/type/tag filters run INSIDE both queries before ranking, so a note the caller may not see
+neither appears nor shifts anyone's rank (the vector index is asked for 500 neighbours and filtered, so a very narrow scope
+over a huge index can see fewer than `k` hits). Superseded notes still sort last. Output caps are unchanged (k ≤ 100).
+
+## SUGGESTED_LINK (for your review)
+`scripts/brain-dev.sh suggest-links [--threshold 0.85] [--top-k 3]` recomputes `SUGGESTED_LINK {score, created_at}` edges for
+similar note pairs that are not already linked, then lists them; `--list` only prints. They are never real relations:
+no MCP tool traverses them, nothing is written to Drive, and accepting one means adding a `[[link]]` or `relations:` entry
+in the note yourself. `brain rebuild` recreates them at the end when embeddings are on.
+
+## Verify
+`uv run pytest tests/brain/test_embed.py` (fake embedder: what is embedded, hash-based re-embedding, Ollama-down, RRF, no body
+text ever sent) and, against a DISPOSABLE Neo4j, `NEO4J_TEST_URI=bolt://… uv run pytest tests/brain/test_embed_live.py` (real
+vector index, scope filters before ranking, suggestions not traversable). Live: `ollama list`, set the flag, restart the
+indexer, then `search_notes` with a query whose words are not in any title.
