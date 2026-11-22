@@ -1,0 +1,252 @@
+-- Curtain: black out the Mini's displays and block physical keyboard/mouse input,
+-- while the session stays logged in, unlocked and awake so agents (Cua Driver) keep working.
+--
+-- Lift it:  type the secret passphrase blind on the Mini's keyboard, or
+--           run `curtain off` (locally, or over SSH/Tailscale from the phone or MacBook).
+-- Arms:     at boot/login, and after IDLE_ARM_SECONDS without physical input.
+--
+-- This is a deterrent for someone sitting at the Mini, not a security boundary:
+-- a forced reboot, Recovery, or an app holding Secure Input can get around it.
+-- See mac-control/curtain/README.md.
+
+local M = {}
+
+local HOME = os.getenv("HOME")
+local STATE_DIR = HOME .. "/.config/agent-infra"
+local SECRET_PATH = STATE_DIR .. "/curtain-secret.json"   -- {salt, hash, len}; written by set-passphrase.sh
+local CMD_PATH = STATE_DIR .. "/curtain-cmd"              -- `curtain on|off` writes here
+local STATE_PATH = STATE_DIR .. "/curtain-state.json"     -- read by `curtain status`
+local IDLE_ARM_SECONDS = 300
+local BOOT_ARM_WINDOW_SECONDS = 600
+
+local log = hs.logger.new("curtain", "info")
+local types = hs.eventtap.event.types
+local props = hs.eventtap.event.properties
+
+M.active = false
+M.debug = false        -- true: log the source of every physical-looking event (for calibration)
+
+local canvases = {}
+local lastActivity = os.time()   -- last physical / Screen Sharing input (see onEvent)
+local buffer = ""
+local secret = nil
+local tap, idleTimer, watchdog, cmdWatcher, screenWatcher
+local lastChange = { at = os.time(), reason = "load" }
+
+-- ---------------------------------------------------------------- helpers
+
+local function writeState()
+  local f = io.open(STATE_PATH, "w")
+  if not f then return end
+  f:write(hs.json.encode({
+    active = M.active,
+    reason = lastChange.reason,
+    changed_at = os.date("!%Y-%m-%dT%H:%M:%SZ", lastChange.at),
+    passphrase_set = secret ~= nil,
+    tap_enabled = tap ~= nil and tap:isEnabled() or false,
+    idle_seconds = os.time() - lastActivity,
+  }))
+  f:close()
+end
+
+local function loadSecret()
+  local f = io.open(SECRET_PATH, "r")
+  if not f then return nil end
+  local raw = f:read("*a"); f:close()
+  local ok, t = pcall(hs.json.decode, raw)
+  if ok and type(t) == "table" and t.salt and t.hash and tonumber(t.len) then
+    t.len = tonumber(t.len)
+    return t
+  end
+  log.e("curtain-secret.json is malformed; ignoring it")
+  return nil
+end
+
+-- Physical input from a keyboard/mouse attached to the Mini arrives with source PID 0.
+-- Synthetic input (Cua Driver, Screen Sharing, scripts) carries the PID of the process
+-- that posted it. Calibrate with M.debug = true if a new macOS version changes this.
+local function isPhysical(e)
+  return e:getProperty(props.eventSourceUnixProcessID) == 0
+end
+
+-- ---------------------------------------------------------------- overlay
+
+local function clearCanvases()
+  for _, c in ipairs(canvases) do c:delete() end
+  canvases = {}
+end
+
+local function drawCanvases()
+  clearCanvases()
+  for _, screen in ipairs(hs.screen.allScreens()) do
+    local c = hs.canvas.new(screen:fullFrame())
+    c:appendElements({ type = "rectangle", action = "fill",
+                       fillColor = { red = 0, green = 0, blue = 0, alpha = 1 } })
+    c:level(hs.canvas.windowLevels.screenSaver)
+    c:behavior({ "canJoinAllSpaces", "stationary", "ignoresCycle" })
+    c:clickActivating(false)
+    c:show()
+    table.insert(canvases, c)
+  end
+end
+
+-- ---------------------------------------------------------------- on / off
+
+function M.on(reason)
+  if M.active then return "already on" end
+  secret = loadSecret()
+  if not secret then
+    log.w("refusing to arm: no passphrase set (run mac-control/curtain/set-passphrase.sh)")
+    writeState()
+    return "refused: no passphrase set"
+  end
+  M.active = true
+  buffer = ""
+  lastChange = { at = os.time(), reason = reason or "manual" }
+  drawCanvases()
+  log.i("curtain ON (" .. lastChange.reason .. ")")
+  writeState()
+  return "on"
+end
+
+function M.off(reason)
+  if not M.active then return "already off" end
+  M.active = false
+  buffer = ""
+  lastChange = { at = os.time(), reason = reason or "manual" }
+  clearCanvases()
+  log.i("curtain OFF (" .. lastChange.reason .. ")")
+  writeState()
+  return "off"
+end
+
+function M.status()
+  writeState()
+  return hs.json.encode({ active = M.active, reason = lastChange.reason,
+                          passphrase_set = loadSecret() ~= nil,
+                          tap_enabled = tap ~= nil and tap:isEnabled() or false })
+end
+
+-- ---------------------------------------------------------------- input gate
+
+local function checkPassphrase()
+  if not secret or #buffer < secret.len then return end
+  local candidate = buffer:sub(-secret.len)
+  if hs.hash.SHA256(secret.salt .. candidate) == secret.hash then
+    M.off("passphrase")
+  end
+end
+
+local watched = {}
+for _, name in ipairs({
+  "keyDown", "keyUp", "flagsChanged",
+  "leftMouseDown", "leftMouseUp", "rightMouseDown", "rightMouseUp",
+  "otherMouseDown", "otherMouseUp", "mouseMoved",
+  "leftMouseDragged", "rightMouseDragged", "otherMouseDragged",
+  "scrollWheel", "systemDefined", "gesture", "magnify", "swipe", "rotate",
+  "smartMagnify", "pressure", "tabletPointer", "tabletProximity",
+}) do
+  if types[name] then table.insert(watched, types[name]) end
+end
+
+-- Activity that should hold the curtain up = physical input, plus anything else that reaches this
+-- tap (e.g. Screen Sharing) EXCEPT Cua Driver. Cua's pid-targeted input normally bypasses the tap;
+-- its desktop-level input does not, so exclude it by bundle id. hs.host.idleTime() is not used
+-- because agent input can reset the system idle timer.
+local pidIsCua = {}
+local function fromCua(pid)
+  if pid == nil or pid == 0 then return false end
+  if pidIsCua[pid] == nil then
+    local app = hs.application.applicationForPID(pid)
+    pidIsCua[pid] = (app ~= nil and app:bundleID() == "com.trycua.driver") or false
+  end
+  return pidIsCua[pid]
+end
+
+local function onEvent(e)
+  local physical = isPhysical(e)
+  if physical or not fromCua(e:getProperty(props.eventSourceUnixProcessID)) then
+    lastActivity = os.time()
+  end
+  if M.debug and e:getType() ~= types.mouseMoved then
+    local f = io.open(STATE_DIR .. "/curtain-debug.log", "a")
+    if f then
+      f:write(string.format("%s type=%d pid=%s state=%s physical=%s\n", os.date("%H:%M:%S"),
+        e:getType(), tostring(e:getProperty(props.eventSourceUnixProcessID)),
+        tostring(e:getProperty(props.eventSourceStateID)), tostring(physical)))
+      f:close()
+    end
+  end
+  if not M.active or not physical then return false end   -- pass through
+  if e:getType() == types.keyDown then
+    local ch = e:getCharacters(false)
+    if ch and #ch == 1 and ch:byte() >= 32 and ch:byte() < 127 then
+      buffer = (buffer .. ch):sub(-128)
+      checkPassphrase()
+    elseif e:getKeyCode() == hs.keycodes.map["delete"] then
+      buffer = buffer:sub(1, -2)
+    end
+  end
+  return true                                               -- swallow physical input
+end
+
+-- ---------------------------------------------------------------- start
+
+function M.start()
+  hs.fs.mkdir(STATE_DIR)
+  secret = loadSecret()
+
+  -- Never let the display sleep or the screen saver start: either would engage the
+  -- lock screen, and Cua cannot act behind the lock screen.
+  hs.caffeinate.set("displayIdle", true, true)
+  hs.caffeinate.set("systemIdle", true, true)
+
+  tap = hs.eventtap.new(watched, onEvent)
+  tap:start()
+
+  -- macOS disables a slow tap; turn it back on.
+  watchdog = hs.timer.doEvery(5, function()
+    if tap and not tap:isEnabled() then
+      log.w("event tap was disabled; re-enabling")
+      tap:start()
+    end
+  end)
+
+  -- Auto-arm after IDLE_ARM_SECONDS without physical (or Screen Sharing) input.
+  idleTimer = hs.timer.doEvery(15, function()
+    if not M.active and (os.time() - lastActivity) >= IDLE_ARM_SECONDS then
+      M.on("idle")
+    end
+    writeState()
+  end)
+
+  -- `curtain on|off` from a shell (also over SSH) writes the command file.
+  local f = io.open(CMD_PATH, "a"); if f then f:close() end
+  cmdWatcher = hs.pathwatcher.new(CMD_PATH, function()
+    local h = io.open(CMD_PATH, "r"); if not h then return end
+    local cmd = (h:read("*l") or ""):gsub("%s+", ""); h:close()
+    if cmd == "on" then M.on("remote")
+    elseif cmd == "off" then M.off("remote")
+    elseif cmd == "debug" then
+      -- log event sources (never key characters) for 120 s, to calibrate isPhysical()
+      M.debug = true
+      hs.timer.doAfter(120, function() M.debug = false end)
+    end
+    local w = io.open(CMD_PATH, "w"); if w then w:close() end
+  end):start()
+
+  screenWatcher = hs.screen.watcher.new(function()
+    if M.active then drawCanvases() end
+  end):start()
+
+  -- Arm right away if we're starting shortly after boot (auto-login).
+  local ok, boot = pcall(hs.execute, "sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+).*/\\1/'")
+  local bootTime = ok and tonumber(boot) or nil
+  if bootTime and (os.time() - bootTime) < BOOT_ARM_WINDOW_SECONDS then
+    M.on("boot")
+  end
+  writeState()
+  log.i("curtain loaded; passphrase " .. (secret and "set" or "NOT set"))
+end
+
+return M

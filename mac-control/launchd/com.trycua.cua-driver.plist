@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps the Cua Driver daemon running in Ayman's GUI session, in UNRESTRICTED mode.
+  Recipe: cua.ai/docs/how-to-guides/driver/keep-running (launchd as direct parent keeps the
+  TCC identity com.trycua.driver). Mode flags are read once at start, so they live here.
+  Unrestricted = no Cua approval checks and no prompt-injection protection (Ayman's choice,
+  2026-11-21). To go back to standard, delete the dangerously-bypass-approvals line and
+  reload: see mac-control/README.md.
+  Installed copy: ~/Library/LaunchAgents/com.trycua.cua-driver.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.trycua.cua-driver</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/CuaDriver.app/Contents/MacOS/cua-driver</string>
+    <string>serve</string>
+    <string>--dangerously-bypass-approvals</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CUA_DRIVER_RS_TELEMETRY_ENABLED</key>
+    <string>0</string>
+    <key>CUA_DRIVER_ALLOW_BRIEF_FOREGROUND</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>/tmp/cua-driver.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/cua-driver.launchd.log</string>
+</dict>
+</plist>

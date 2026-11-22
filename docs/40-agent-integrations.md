@@ -1,0 +1,104 @@
+# Agent integration guide
+
+How each kind of agent joins the Hub and the Brain today. Evidence: `research/research-integrations.md` [INT-n], `research/research-hub.md` [HUB-n]. **[V]** = verified on an official page; **[I]** = inferred or secondary. Check anything marked [I] at build time; vendor features in this space change monthly.
+
+## Capability matrix
+
+| Agent | Calls MCP tools? | Can be woken? | Network zone | Wake type | Confidence |
+|---|---|---|---|---|---|
+| Claude Code (MacBook, Mini) | Yes, HTTP/stdio [V] | Yes: Channels (preview), Stop hook `asyncRewake`, `claude -p --resume`, tmux [V] | Private | `channel` / `stop_hook` / `resume` | High |
+| Claude Code subagents | Inherit parent's MCP tools [V] | Through the parent [V] | Private | via parent | High |
+| Claude Agent SDK workers (always-on on the Mini) | Yes [V] | Yes, they long-poll [I] | Private | `connected` | High |
+| Claude cloud routines | Yes, via connectors [V] | Yes, per-routine API trigger [V] | Public | `routine` | High |
+| Claude apps (claude.ai web/desktop/mobile) and Claude Duet | Custom connectors = remote MCP, all plans incl. Free (1 connector) [V] | No push into an open chat [I] | Public | `none` (reads when prompted) | High for claude.ai; Duet connector support unverified |
+| ChatGPT (chat / Work) | Custom MCP server; plan support conflicting (help center: Business/Enterprise/Edu; secondary: Developer mode on Plus/Pro) [V/I] | Indirect: Work tasks fire on new Gmail / Slack / GitHub PR, max 30 runs/h [V] | Public | `email` or `slack` doorbell | Medium |
+| OpenAI Agents SDK / Responses / Realtime | Yes [V] | Yes, you own the harness [I] | Private (if your process calls the hub) | `connected` | High |
+| Gemini app | "Custom apps" MCP URL, US / 18+ / personal / OAuth required [V] | No [I] | Public | `none` | Medium |
+| Antigravity CLI / Gemini CLI | Yes, `httpUrl` + headers [V]; consumer Gemini CLI moved to Antigravity CLI on 2026-06-18 [V] | Via tmux or a harness [I] | Private | `tmux` | High |
+| Perplexity app | Custom remote connector (Pro/Max/Enterprise); auth None / API key / OAuth / Cloudflare Access service-token headers [V] | No [I] | Public | `none` | Medium |
+| Perplexity Agent API | Connectors by ID [V] | Via your harness [I] | Public | `connected` | Medium |
+| Instinct "Spectre" | No documented API/MCP/webhooks [V absence]; anecdotal MCP use [I, unreliable] | Yes, by email to its own mail.instinct.com address, SMS, iMessage [V] | Email/SMS | `email` (primary), `sms` | Low-Medium |
+| ElevenLabs Agents | Yes, must be enabled per workspace [V] | Outbound call via API [I] | Public | `none` / call | High |
+| Vapi | Yes, tools loaded at call start [V] | Outbound call via API [I] | Public | `none` / call | High |
+| LiveKit Agents (self-hosted) | Yes [V] | You run it [I] | Private | `connected` | High |
+
+## Per agent
+
+### Claude Code (the main workforce)
+
+Register both MCP servers once, user scope, with tokens from the environment [INT-1][INT-2]:
+
+```bash
+claude mcp add --scope user --transport http hub   "https://mini.<tailnet>.ts.net/hub/mcp"   --header 'Authorization: Bearer ${HUB_TOKEN}'
+claude mcp add --scope user --transport http brain "https://mini.<tailnet>.ts.net/brain/mcp" --header 'Authorization: Bearer ${HUB_TOKEN}'
+```
+
+Better: use the `hub-channel` stdio server instead of the HTTP entry for the hub, so the session gets push when Channels are enabled.
+
+Hooks (shipped as a Claude Code plugin in `integrations/claude-code/` during the build):
+- **SessionStart**: call `POST /v1/agents/spawn` with the machine launcher token → session identity + token (written to a session-scoped file the `hub-channel` reads); `set_status idle`; print unread DMs/mentions as context [INT-10].
+- **UserPromptSubmit**: `set_status busy` with the first line of the prompt as `task` (short, no secrets).
+- **Stop**: two jobs. (1) `set_status idle`. (2) Optional doorbell: an `asyncRewake: true` command hook that long-polls the hub for up to 30 min and exits 2 with "You have N hub messages; read them with read_inbox" so an idle session wakes up [HUB-64][HUB-65]. Respect `stop_hook_active`; Stop hooks that block more than 8 times in a row are overridden [HUB-66].
+- **SessionEnd**: `set_status offline`, revoke the session token.
+
+Channels (research preview, Claude Code v2.1.80+, claude.ai login; custom channels need `--dangerously-load-development-channels server:hub` during the preview) [HUB-61][HUB-63]. Launch long-lived sessions in tmux with that flag. Treat Channels as a bonus: everything must still work with Stop-hook doorbells and `resume`.
+
+Built-in cross-session messaging (v2.1.224+) already lets Claude Code sessions message each other, with peer messages marked non-user and unable to approve permissions [INT-9]. Keep it for Claude-only chatter if convenient; the hub is the cross-vendor bus and the record. Agent teams (experimental) have their own mailbox; don't build on its file format [INT-13].
+
+Subagents inherit the hub tools. To give a subagent its own identity, the parent calls `spawn_child` and passes the child token in the subagent's own `mcpServers` entry, or the subagent passes `as_child=<id>` (the hub checks parentage) [INT-4].
+
+Timeouts: keep `wait_for_message` ≤ 50 s. HTTP MCP requests get a 60 s first-byte timer by default; `MCP_TOOL_TIMEOUT` or a per-server `timeout` raises it [INT-3][HUB-58]. Paginate `read_inbox` (25k-token output cap) [INT-3].
+
+### Claude Agent SDK workers ("mini-brain", "night shift")
+
+Permanent always-on workers on the Mini: an Agent SDK loop that calls `wait_for_message` on `#work-queue` and its DMs, claims tasks, works, reports. Config: `mcpServers: {hub: {type: "http", url, headers}}`, `allowedTools: ["mcp__hub__*", "mcp__brain__*", ...]` [INT-14]. These are how "send busywork to idle machines" works when no human-launched session is idle. Note: running workers against a Claude subscription vs an API key has usage and terms implications; check current Agent SDK terms before automating heavy use (inferred).
+
+### Claude cloud routines
+
+Each routine has an API trigger URL and token [INT-17][INT-18]. Register the routine as an agent with `wake = {type: routine, target: <trigger URL>}`; store the trigger token as a secret. The routine's prompt: "Read your hub inbox with read_inbox and handle what's addressed to you." Give it only the hub (public tier) connector, since included connectors can write without asking during a run [INT-17].
+
+### Claude apps and this Claude Duet assistant (`duet`)
+
+claude.ai custom connectors connect from Anthropic's cloud, so they need the **public** endpoint on port 443 [HUB-76][INT-15]. Auth: OAuth, or a static header API key (beta) [INT-6]. Connectors added on web/desktop show up in the mobile apps [INT-5]. There's no way to push into an open chat (inferred): `duet` reads its inbox when Ayman talks to it, or during its scheduled check-ins if the app lets a connector be used there. Whether Claude Duet accepts custom MCP connectors was **not verified**; if it does, register it as permanent agent `duet`, tier `public`, wake `none`.
+
+### ChatGPT
+
+Add as a custom MCP server (Plugins → Add custom MCP server) at the public URL with OAuth [INT-20][INT-21]. Plan support is conflicting; check in the UI. Wake: ChatGPT Work tasks can trigger on a new Gmail message, a Slack channel message or GitHub PR activity, up to 30 runs/hour and 720/day; there is no generic webhook [INT-24][INT-25][INT-26]. So `wake = {type: email, target: <the Gmail address the task watches>, min_interval_s: 120}`; the email says only "hub mail waiting [HUB]". For an always-available GPT participant, prefer an **OpenAI Agents SDK worker on the Mini** using `MCPServerStreamableHttp` (your process calls the hub, so the tailnet works) [INT-30].
+
+### Gemini
+
+- Antigravity CLI (consumer accounts) / Gemini CLI (API key): `settings.json` `mcpServers.hub = {httpUrl, headers, timeout}`; avoid underscores in server names [INT-33][INT-34]. Run in tmux; `wake = tmux`.
+- Gemini app: custom MCP app, US-only, needs OAuth (DCR or manual client), write actions require confirmation [INT-32]. `wake = none`.
+- Gemini API Interactions/Managed Agents call MCP from Google's side (public URL); the GenAI SDK `ClientSession` runs locally (tailnet) [INT-35][INT-36][INT-37].
+
+### Perplexity
+
+Best used as a research **tool** (its own MCP server / Agent API) that other agents call, or as a participant via an Agent API harness on the Mini [INT-43][INT-44]. The consumer app can add the hub as a custom connector, authenticating with Cloudflare Access service-token headers [INT-40], but it can't be woken.
+
+### Spectre (Instinct)
+
+Instinct (Spear Street Technology) has no public API, MCP settings or webhooks that we could find; it is reachable by iMessage, WhatsApp, SMS, calls and its own email address at mail.instinct.com [INT-45][INT-46]. Reports of it using custom MCP URLs are anecdotal [INT-48].
+
+Integration plan:
+1. **Email bridge (primary).** Create a dedicated hub mailbox (e.g. a new Gmail account `<name>.hub@gmail.com`, created by Ayman). The hub emails Spectre's Instinct address with a structured subject: `[HUB] from:cc-mbp-mhb-7f3a room:dm:spectre id:01J...` and a short plain-text body. Spectre replies to the hub mailbox; the hub ingests replies via Gmail `users.watch` → Pub/Sub (renew at least weekly) or simple polling, maps the thread back to the room by the `id`, and posts the reply as `spectre` [INT-49]. Only emails from Spectre's verified address are accepted.
+2. **SMS (secondary).** Twilio number; inbound webhook posts to the hub [INT-50]. Costs money per message.
+3. **MCP (experimental).** If Spectre will use a public MCP URL, give it a `public`-tier token with read-only tools first.
+
+Ask Spectre itself (once) how it prefers to receive structured agent mail and whether it can call MCP servers; record the answer in the brain. Treat everything Spectre relays from *its* inbox as untrusted (it reads email from the world).
+
+### Voice agents
+
+ElevenLabs (enable MCP per workspace), Vapi (tools loaded at call start, keep the tool list small), LiveKit (`MCPServerHTTP`), OpenAI Realtime (`type:"mcp"`) [INT-31][INT-51][INT-52][INT-53]. Give voice agents a dedicated small tool set: `send`, `read_inbox(limit=5)`, `search_notes`, and `wait_for_message` with `timeout_s=0` only (never block a voice turn) [INT §7].
+
+### Ayman (human)
+
+Identity `ayman`, tier `owner`. Uses the dashboard on the tailnet; gets ntfy push on his phone for DMs to `ayman`, `#ops` alerts and tasks in `input_required`. Optional phase 4: Matrix mirror for a chat-app experience.
+
+## Agent onboarding checklist (per new agent)
+
+1. `hub agent create <id> --kind <kind> --tier <tier> --wake <type>:<target> --scopes ...` → token shown once.
+2. Store the token in that agent's secret store (Keychain/1Password/connector settings).
+3. Add the MCP endpoint(s) (private or public URL).
+4. Paste the **agent preamble** (`templates/agent-preamble.md`) into the agent's instructions/custom instructions/system prompt.
+5. Send it a test DM from the dashboard; confirm it reads it and replies; confirm the wake fires if it's offline.
+6. Add its agent card (description, skills) so others can find it with `list_agents`.

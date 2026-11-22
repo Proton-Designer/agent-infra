@@ -1,0 +1,33 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+
+# runtime state
+*.db
+*.db-wal
+*.db-shm
+data/
+backups/
+neo4j/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.pyright/
+
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Claude Code run state (overnight-session) and run-specific project hooks
+.claude/overnight/
+.claude/settings.json
+.claude/settings.local.json

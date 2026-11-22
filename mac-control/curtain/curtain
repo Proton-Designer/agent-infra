@@ -1,0 +1,15 @@
+#!/bin/bash
+# curtain on | off | status
+# Works locally and over SSH (e.g. `ssh mini ~/.local/bin/curtain off` from the MacBook,
+# or an iPhone Shortcuts "Run Script over SSH" action).
+set -euo pipefail
+DIR="$HOME/.config/agent-infra"
+case "${1:-status}" in
+  on|off|debug)
+    printf '%s\n' "$1" > "$DIR/curtain-cmd"
+    sleep 1
+    cat "$DIR/curtain-state.json"; echo ;;
+  status)
+    cat "$DIR/curtain-state.json" 2>/dev/null || echo '{"error":"Hammerspoon not running?"}'; echo ;;
+  *) echo "usage: curtain on|off|status" >&2; exit 2 ;;
+esac

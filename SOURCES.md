@@ -1,0 +1,266 @@
+# Sources
+
+Every source cited in the docs. `[KG-n]`, `[HUB-n]` and `[INT-n]` refer to the numbered lists below, which match the Sources sections of the three reports in `research/`. Each claim in those reports is tagged VERIFIED/[V] (read on a primary page) or INFERRED/[I]. All research was done on 2026-11-20; vendor features change quickly, so re-check anything a build step depends on.
+
+
+## Brain graph research (`research/research-kg.md`)
+
+- [KG-1] https://github.com/neo4j/docker-neo4j
+- [KG-2] https://neo4j.com/docs/operations-manual/current/docker/introduction
+- [KG-3] https://neo4j.com/docs/operations-manual/2026.09/docker/introduction
+- [KG-4] https://neo4j.com/docs/operations-manual/current/installation/requirements
+- [KG-5] https://neo4j.com/docs/operations-manual/current/installation/osx
+- [KG-6] https://neo4j.com/licensing
+- [KG-7] https://neo4j.com/docs/operations-manual/current/introduction
+- [KG-8] https://neo4j.com/docs/operations-manual/2026.09/backup-restore/planning
+- [KG-9] https://neo4j.com/docs/operations-manual/current/backup-restore/offline-backup
+- [KG-10] https://neo4j.com/docs/operations-manual/2026.09/backup-restore/restore-dump
+- [KG-11] https://neo4j.com/docs/operations-manual/2026.09/performance/memory-configuration
+- [KG-12] https://neo4j.com/docs/operations-manual/2026.09/docker/configuration
+- [KG-13] https://neo4j.com/docs/operations-manual/2026.09/docker/operations
+- [KG-14] https://neo4j.com/docs/operations-manual/2026.07/performance/vector-index-memory-configuration
+- [KG-15] https://github.com/neo4j/neo4j/issues/14016
+- [KG-16] https://orbstack.dev/blog/dynamic-memory
+- [KG-17] https://www.buildmvpfast.com/blog/orbstack-vs-docker-desktop-mac-developer-2026
+- [KG-18] https://usedocker.com/vs/orbstack
+- [KG-19] https://neo4j.com/docs/cypher-manual/current/indexes/semantic-indexes/vector-indexes
+- [KG-20] https://neo4j.com/docs/cypher-manual/25/indexes/semantic-indexes/vector-indexes
+- [KG-21] https://memgraph.com/docs/fundamentals/storage-memory-usage
+- [KG-22] https://revisit.tech/blog/graph-databases-in-2026-revisit-neo4j-community-memgraph-and-apache-age-before-you-model-another-relationship-in-sql-joins/
+- [KG-23] https://memgraph.com/pricing
+- [KG-24] https://memgraph.com/docs/deployment/best-practices
+- [KG-25] http://docs.falkordb.com/design
+- [KG-26] https://help.getzep.com/graphiti/graphiti/overview
+- [KG-27] https://docs.cognee.ai/setup-configuration/graph-stores
+- [KG-28] https://github.com/kuzudb/kuzu
+- [KG-29] https://pypi.org/project/kuzu
+- [KG-30] https://uwaterloo.ca/computer-science/news/waterloo-based-graph-database-start-up-kuzu-acquired-apple
+- [KG-31] https://www.theregister.com/software/2025/10/14/kuzudb-graph-database-abandoned-community-mulls-options/1142229
+- [KG-32] https://age.apache.org/overview
+- [KG-33] https://github.com/apache/age
+- [KG-34] https://github.com/pgvector/pgvector
+- [KG-35] https://neo4j.com/docs/aura/quotas-and-limits
+- [KG-36] https://support.neo4j.com/s/article/16094506528787-Support-resources-and-FAQ-for-Aura-Free-Tier
+- [KG-37] https://neo4j.com/free-graph-database
+- [KG-38] https://support.neo4j.com/s/article/17480821630355--Aura-Instance-Access-Issues-Understanding-Pausing-Resuming-and-Auto-Delete-Policy
+- [KG-39] https://neo4j.com/docs/aura/managing-instances/instance-actions
+- [KG-40] https://github.com/neo4j/mcp
+- [KG-41] https://github.com/neo4j-contrib/mcp-neo4j
+- [KG-42] https://github.com/HKUDS/LightRAG
+- [KG-43] https://developers.google.com/workspace/drive/api/guides/manage-changes
+- [KG-44] https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list
+- [KG-45] https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/getStartPageToken
+- [KG-46] https://developers.google.com/workspace/drive/api/guides/push
+- [KG-47] https://developers.google.com/drive/api/guides/search-files
+- [KG-48] https://developers.google.com/workspace/drive/api/guides/limits?view=full
+- [KG-49] https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+- [KG-50] https://developers.google.com/identity/protocols/oauth2/native-app
+- [KG-51] https://developers.google.com/identity/protocols/oauth2/resources/loopback-migration
+- [KG-52] https://developers.google.com/identity/protocols/oauth2
+- [KG-53] https://developers.google.com/identity/protocols/oauth2/production-readiness/overview
+- [KG-54] https://support.google.com/cloud/answer/13464323?hl=en
+- [KG-55] https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification
+- [KG-56] https://developers.google.com/workspace/drive/api/guides/about-shareddrives?hl=en
+- [KG-57] https://kb.wisc.edu/googleapps/123425
+- [KG-58] https://mastra.ai/integrations/file-storage/google-drive
+- [KG-59] https://support.google.com/drive/answer/12178485?hl=en
+- [KG-60] https://support.google.com/drive/answer/13401938?hl=en
+- [KG-61] https://atriens.com/learn/google-drive-sync-choices-on-mac
+- [KG-62] https://obsidian.md/help/sync-notes
+- [KG-63] https://www.stephanmiller.com/obsidian-google-drive-sync
+- [KG-64] https://www.technobezz.com/how-to-sync-an-obsidian-vault-with-google-drive
+- [KG-65] https://neo4j.com/docs/mcp/current
+- [KG-66] https://neo4j.com/docs/mcp/current/quickstart
+- [KG-67] https://github.com/neo4j/mcp/releases
+- [KG-68] https://neo4j.com/developer/genai-ecosystem/model-context-protocol-mcp
+- [KG-69] https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
+- [KG-70] https://developers.google.com/workspace/drive/api/reference/mcp
+- [KG-71] https://developers.google.com/workspace/guides/configure-mcp-servers
+- [KG-72] https://github.com/modelcontextprotocol/servers-archived/blob/main/src/gdrive/README.md
+- [KG-73] https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+- [KG-74] https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+- [KG-75] https://blog.modelcontextprotocol.io/posts/2026-07-28/
+- [KG-76] https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- [KG-77] https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery
+- [KG-78] https://docs.claude.com/en/docs/claude-code/mcp
+- [KG-79] https://github.com/nngochai2/obsidian-to-kb/blob/main/graph-builder/README.md
+- [KG-80] https://www.getzep.com/platform/graphiti
+- [KG-81] https://github.com/microsoft/graphrag
+- [KG-82] https://www.statewave.ai/blog/cognee-alternatives
+- [KG-83] https://github.com/topoteretes/cognee
+- [KG-84] https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/vector-indexes/
+- [KG-85] https://neo4j.com/developer/genai-ecosystem/vector-search
+- [KG-86] https://ollama.com/library/nomic-embed-text
+- [KG-87] https://www.morphllm.com/ollama-embedding-models
+- [KG-88] https://ollama.com/library/embeddinggemma
+- [KG-89] https://developers.googleblog.com/en/introducing-embeddinggemma
+- [KG-90] https://ollama.com/library/embeddinggemma-2
+- [KG-91] https://www.bigiron.cc/guides/embeddinggemma-2-vs-nomic-embed-text-for-homelab-rag-on-a-cpu
+- [KG-92] https://www.bestfreewebresources.com/best-local-embedding-models-rag-2026
+
+## Messaging hub research (`research/research-hub.md`)
+
+- [HUB-1] https://matrixdocs.github.io/docs/servers/conduit
+- [HUB-2] https://matrix.org/ecosystem/servers/
+- [HUB-3] https://github.com/matrix-construct/tuwunel
+- [HUB-4] https://github.com/matrix-construct/tuwunel/releases
+- [HUB-5] https://github.com/continuwuity/continuwuity
+- [HUB-6] https://github.com/continuwuity/continuwuity/blob/main/CHANGELOG.md
+- [HUB-7] https://matrixdocs.github.io/docs/servers/comparison
+- [HUB-8] https://selfhosting.sh/compare/conduit-vs-synapse/
+- [HUB-9] https://sumguy.com/matrix-self-hosting-synapse-dendrite-conduit
+- [HUB-10] https://element-hq.github.io/synapse/latest/setup/installation.html
+- [HUB-11] https://continuwuity.org/reference/config
+- [HUB-12] https://matrix-construct.github.io/tuwunel/docs/src/tuwunel_core/config/federation.rs.html
+- [HUB-13] https://matrix-construct.github.io/tuwunel/troubleshooting.html
+- [HUB-14] https://continuwuity.org/appservices
+- [HUB-15] https://matrix-construct.github.io/tuwunel/appservices.html
+- [HUB-16] https://spec.matrix.org/latest/client-server-api
+- [HUB-17] https://spec.matrix.org/v1.19/client-server-api
+- [HUB-18] https://element-hq.github.io/matrix-bot-sdk/MatrixClient.ts.html
+- [HUB-19] https://github.com/matrix-org/matrix-js-sdk/blob/develop/src/client.ts
+- [HUB-20] https://patrick.cloke.us/posts/2023/12/15/matrix-presence
+- [HUB-21] https://github.com/matrix-nio/matrix-nio
+- [HUB-22] https://github.com/cosmic-fire-eng/matrix-mcp
+- [HUB-23] https://matrix.org/ecosystem/sdks/
+- [HUB-24] https://github.com/mindroom-ai/matrix-mcp
+- [HUB-25] https://github.com/HutsonLabs/matrix-mcp-server
+- [HUB-26] https://github.com/cinnyapp/cinny
+- [HUB-27] https://nats.io/about
+- [HUB-28] https://docs.nats.io/running-a-nats-service/nats_docker
+- [HUB-29] https://docs.nats.io/running-a-nats-service/configuration/websocket/websocket_conf
+- [HUB-30] https://docs.nats.io/learn/deployment/sizing-and-resources
+- [HUB-31] https://valkey.io/commands/xreadgroup/
+- [HUB-32] https://redis.io/docs/latest/commands/xreadgroup
+- [HUB-33] https://renode.space/blog/valkey-pub-sub-and-streams
+- [HUB-34] https://zulip.readthedocs.io/en/stable/production/requirements.html
+- [HUB-35] https://centrifugal.dev/docs/getting-started/highlights
+- [HUB-36] https://centrifugal.dev/docs/server/engines
+- [HUB-37] https://centrifugal.dev/docs/faq
+- [HUB-38] https://docs.ntfy.sh/subscribe/api/
+- [HUB-39] https://pocketbase.io/docs/api-realtime
+- [HUB-40] https://developers.googleblog.com/en/a2a-a-new-era-of-agent-interoperability/
+- [HUB-41] https://www.linuxfoundation.org/press/linux-foundation-launches-the-agent2agent-protocol-project-to-enable-secure-intelligent-communication-between-ai-agents
+- [HUB-42] https://github.com/a2aproject/a2a/blob/main/docs/specification.md
+- [HUB-43] https://crystl.dev/blog/agent-communication-protocols
+- [HUB-44] https://www.linuxfoundation.org/press/a2a-protocol-surpasses-150-organizations-lands-in-major-cloud-platforms-and-sees-enterprise-production-use-in-first-year
+- [HUB-45] https://a2a-protocol.org/latest/topics/what-is-a2a
+- [HUB-46] https://github.com/orgs/i-am-bee/discussions/5
+- [HUB-47] https://research.ibm.com/projects/agent-communication-protocol
+- [HUB-48] https://github.com/Dicklesworthstone/mcp_agent_mail
+- [HUB-49] https://github.com/Dicklesworthstone/mcp_agent_mail/blob/main/SKILL.md
+- [HUB-50] https://code.claude.com/docs/en/agent-teams
+- [HUB-51] https://code.claude.com/docs/en/cross-session-messaging
+- [HUB-52] https://github.com/lleontor705/agent-mailbox-mcp
+- [HUB-53] https://github.com/MustaphaSteph/agent-bus
+- [HUB-54] https://github.com/marshallconsulting/intercom
+- [HUB-55] https://github.com/jessepwj/agent-teams-mcp
+- [HUB-56] https://github.com/jtianling/cross-agent-teams-mcp
+- [HUB-57] https://www.agentmail.to/
+- [HUB-58] https://code.claude.com/docs/en/mcp
+- [HUB-59] https://code.claude.com/docs/en/changelog
+- [HUB-60] https://claude.com/docs/connectors/building
+- [HUB-61] https://code.claude.com/docs/en/channels
+- [HUB-62] https://code.claude.com/docs/en/channels-reference
+- [HUB-63] https://code.claude.com/docs/en/channels?campaignId=17409921 (same page as 61, version noting v2.1.80 and the allowlist)
+- [HUB-64] https://code.claude.com/docs/en/hooks
+- [HUB-65] https://github.com/nilcolor/tandem/blob/main/docs/probes/2026-11-10-claude-asyncrewake.md
+- [HUB-66] https://code.claude.com/docs/en/hooks-guide
+- [HUB-67] https://code.claude.com/docs/en/headless
+- [HUB-68] https://tailscale.com/pricing
+- [HUB-69] https://aidtoolstack.com/blog/tailscale-for-developers
+- [HUB-70] https://tailscale.com/docs/features/tailscale-serve
+- [HUB-71] https://tailscale.com/docs/features/tailscale-funnel
+- [HUB-72] https://developers.cloudflare.com/tunnel
+- [HUB-73] https://www.ajayk.sh/blog/cloudflare-tunnel-vs-ngrok-vs-tailscale-funnel-2026/
+- [HUB-74] https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens
+- [HUB-75] https://developers.cloudflare.com/changelog/post/2026-06-26-mcp-portal-service-tokens/
+- [HUB-76] https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
+- [HUB-77] https://claude.com/docs/connectors/mcp-tunnels/overview
+- [HUB-78] https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
+- [HUB-79] https://developers.openai.com/api/docs/guides/developer-mode
+- [HUB-80] https://claude.com/docs/connectors/custom/remote-mcp
+- [HUB-81] https://orbstack.dev/blog/dynamic-memory
+- [HUB-82] https://docs.orbstack.dev/efficiency
+- [HUB-83] https://yuto-lab.com/blog/docker-mac-memory-solution
+- [HUB-84] https://astgl.com/p/apple-container-vs-docker-apple-silicon
+- [HUB-85] https://loadshift.ai/guides/docker-desktop-memory-usage-mac
+- [HUB-86] https://neo4j.com/docs/operations-manual/current/docker/configuration
+
+## Agent integrations and security research (`research/research-integrations.md`)
+
+- [INT-1] https://docs.claude.com/en/docs/claude-code/mcp
+- [INT-2] https://code.claude.com/docs/en/mcp
+- [INT-3] https://code.claude.com/docs/en/env-vars
+- [INT-4] https://code.claude.com/docs/en/sub-agents
+- [INT-5] https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
+- [INT-6] https://claude.com/docs/connectors/custom/remote-mcp
+- [INT-7] https://claude.com/docs/connectors/building and https://claude.com/docs/connectors/building/authentication
+- [INT-8] https://code.claude.com/docs/en/channels (and /channels-reference)
+- [INT-9] https://code.claude.com/docs/en/cross-session-messaging
+- [INT-10] https://code.claude.com/docs/en/hooks
+- [INT-11] https://claude.com/blog/how-to-configure-hooks
+- [INT-12] https://code.claude.com/docs/en/headless
+- [INT-13] https://code.claude.com/docs/en/agent-teams
+- [INT-14] https://code.claude.com/docs/en/agent-sdk/mcp
+- [INT-15] https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities
+- [INT-16] https://claude.com/docs/connectors/mcp-tunnels/overview and https://platform.claude.com/docs/en/agents-and-tools/mcp-tunnels/overview
+- [INT-17] https://code.claude.com/docs/en/routines
+- [INT-18] https://claude.com/blog/introducing-routines-in-claude-code
+- [INT-19] https://code.claude.com/docs/en/desktop-scheduled-tasks and https://code.claude.com/docs/en/scheduled-tasks
+- [INT-20] https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
+- [INT-21] https://developers.openai.com/plugins/deploy/connect-chatgpt
+- [INT-22] https://fastero.com/blog/chatgpt-mcp (secondary)
+- [INT-23] https://help.openai.com/en/articles/11752874-chatgpt-agent
+- [INT-24] https://help.openai.com/en/articles/10291617-scheduled-tasks-in-chatgpt
+- [INT-25] https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex
+- [INT-26] https://help.openai.com/en/articles/6825453-chatgpt-release-notes
+- [INT-27] https://github.com/tmux/tmux/wiki/Advanced-Use
+- [INT-28] https://crystl.dev/guides/tmux-for-ai-agents
+- [INT-29] https://developers.openai.com/api/docs/guides/tools-remote-mcp
+- [INT-30] https://openai.github.io/openai-agents-python/mcp
+- [INT-31] https://developers.openai.com/api/docs/guides/realtime-mcp
+- [INT-32] https://support.google.com/gemini/answer/17209137
+- [INT-33] https://geminicli.com/docs/tools/mcp-server
+- [INT-34] https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli
+- [INT-35] https://ai.google.dev/gemini-api/docs/generate-content/function-calling
+- [INT-36] https://aistudio.google.com/docs/function-calling
+- [INT-37] https://blog.google/innovation-and-ai/technology/developers-tools/expanding-managed-agents-gemini-api/
+- [INT-38] https://tailscale.com/docs/features/tailscale-serve
+- [INT-39] https://tailscale.com/docs/features/tailscale-funnel ; https://tailscale.com/docs/features/access-control/grants ; https://tailscale.com/docs/features/tags
+- [INT-40] https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors
+- [INT-41] https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity
+- [INT-42] https://developers.cloudflare.com/tunnel/ ; https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens
+- [INT-43] https://docs.perplexity.ai/docs/sonar/models
+- [INT-44] https://docs.perplexity.ai/guides/mcp-server ; https://www.perplexity.ai/changelog/what-we-shipped---march-13-2026
+- [INT-45] https://instinct.com/ ; https://clawdocx.com/blog/what-is-instinct
+- [INT-46] https://workerkit.ai/instinct ; https://personalagentbench.com/how-instinct-ai-works ; https://sacra.com/c/instinct/
+- [INT-47] https://www.theverge.com/tech/1008254/instinct-agent-ai-hands-on-muse-dots ; https://www.permit.io/blog/instinct-ai-agent-security-fleet-of-ai-agents ; https://docs.bland.ai/integrations/mcp/instinct
+- [INT-48] https://github.com/mariagorskikh/open-instinct/blob/main/docs/research/INSTINCT.md (secondary, unofficial)
+- [INT-49] https://developers.google.com/workspace/gmail/api/guides/push
+- [INT-50] https://www.twilio.com/docs/usage/webhooks/messaging-webhooks
+- [INT-51] https://elevenlabs.io/docs/eleven-agents/customization/tools/mcp
+- [INT-52] https://docs.vapi.ai/tools/mcp
+- [INT-53] https://docs.livekit.io/agents/logic/tools/mcp
+- [INT-54] https://indexagentica.com/compare/voice-agent-platforms/ (secondary)
+- [INT-55] https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html
+- [INT-56] https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/DesigningDaemons.html
+- [INT-57] https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+- [INT-58] https://genai.owasp.org/agentic-ai-threats-and-mitigations/
+- [INT-59] https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/
+- [INT-60] https://simonwillison.net/2025/Jun/16/the-lethal-trifecta
+- [INT-61] https://www.anaconda.com/blog/owasp-top-10-llm-applications-agents-how-to-check
+- [INT-62] https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks
+- [INT-63] https://www.anthropic.com/engineering/how-we-contain-claude
+- [INT-64] https://developers.openai.com/api/docs/guides/agent-builder-safety ; https://openai.com/safety/prompt-injections/
+- [INT-65] https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices
+- [INT-66] https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- [INT-67] https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations
+- [INT-68] https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html
+- [INT-69] https://developer.1password.com/cli/secret-references
+- [INT-70] https://developer.1password.com/cli/reference/commands/run
+
+## Added during writing
+
+- [ORA-1] https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm (VERIFIED: 2 OCPUs / 12 GB A1, idle reclamation rule)
+- [ORA-2] https://community.oracle.com/customerconnect/discussion/970310/oci-always-free-updated-ampere-a1-compute (VERIFIED: July 2026 change to 2 OCPU / 12 GB)
