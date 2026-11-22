@@ -20,6 +20,7 @@ RELATION_WHITELIST: tuple[str, ...] = (
     "ABOUT",
     "RELATED_TO",
     "OWNER",
+    "SUPERSEDED_BY",
 )
 
 DEFAULT_TYPE = "note"
@@ -65,6 +66,7 @@ class ParsedNote:
     links: list[Link] = field(default_factory=list)  # order of first appearance
     parse_error: str | None = None  # broken frontmatter etc.: note is still indexed (untyped)
     metadata_only: bool = False  # > 1 MB, or a Google-native Doc/Sheet: no body-derived fields
+    private: bool = False  # `visibility: private`: the indexer must not index this note at all
     warnings: list[str] = field(default_factory=list)
 
 

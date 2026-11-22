@@ -81,8 +81,9 @@ class DriveClient(Protocol):
 
     async def list_changes(self, page_token: str) -> ChangesPage: ...
 
-    async def download(self, file_id: str) -> bytes:
-        """Raw bytes of a non-native file (`alt=media`). Never cached by the caller."""
+    async def download(self, file_id: str, max_bytes: int | None = None) -> bytes:
+        """Raw bytes of a non-native file (`alt=media`), or just its first `max_bytes`. Never
+        cached by the caller."""
         ...
 
 
@@ -228,9 +229,14 @@ class GoogleDrive:
         ]
         return ChangesPage(changes, res.get("nextPageToken"), res.get("newStartPageToken"))
 
-    async def download(self, file_id: str) -> bytes:
-        data = await self._run(lambda: self._svc.files().get_media(fileId=file_id).execute())
-        return bytes(data)
+    async def download(self, file_id: str, max_bytes: int | None = None) -> bytes:
+        def fetch() -> Any:
+            req = self._svc.files().get_media(fileId=file_id)
+            if max_bytes:
+                req.headers["Range"] = f"bytes=0-{max_bytes - 1}"
+            return req.execute()
+
+        return bytes(await self._run(fetch))
 
 
 # --------------------------------------------------------------------------------------------
@@ -267,6 +273,7 @@ class FakeDrive:
         self._floor = 0  # tokens below this are invalid
         self._faults: list[_Fault] = []
         self.calls: dict[str, int] = {}
+        self.download_ranges: list[int | None] = []
         self.on_list_children: Callable[[str], None] | None = None
         self._nodes[self.MY_DRIVE] = _Node(
             DriveFile(self.MY_DRIVE, "My Drive", FOLDER_MIME, parents=[])
@@ -419,11 +426,12 @@ class FakeDrive:
             return ChangesPage(changes, next_page_token=f"{after}:{offset + self.page_size}")
         return ChangesPage(changes, new_start_page_token=str(self._seq))
 
-    async def download(self, file_id: str) -> bytes:
+    async def download(self, file_id: str, max_bytes: int | None = None) -> bytes:
         self._enter("download")
+        self.download_ranges.append(max_bytes)
         node = self._nodes.get(file_id)
         if node is None or node.removed:
             raise DriveError(404, "notFound", "no such file")
         if node.file.is_google_native or node.file.is_folder:
             raise DriveError(403, "fileNotDownloadable", "native Google files need export")
-        return node.content
+        return node.content[:max_bytes] if max_bytes else node.content

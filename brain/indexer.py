@@ -23,7 +23,7 @@ from typing import Any, Protocol
 
 from brain.drive import Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
-from brain.parser import MAX_PARSE_BYTES, normalize_name, parse_note
+from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
 
@@ -34,6 +34,8 @@ BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 60.0
 HEALTH_MAX_AGE_S = 300.0
 MAX_TREE_DEPTH = 64
+PRIVATE_FOLDER = "_private"  # a TOP-LEVEL folder with this name (any case) is never indexed
+HEAD_BYTES = 16 * 1024  # enough to see the frontmatter flag of an oversize note
 
 
 class IndexerError(Exception):
@@ -49,6 +51,21 @@ class EventSink(Protocol):
 class NullEvents:
     async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
         return None
+
+
+def safe_error(e: BaseException) -> str:
+    """Error text fit for logs and /healthz: no note titles, summaries or paths (drive_id only).
+    Our own error types carry safe messages; anything else is reduced to its class name."""
+    if isinstance(e, DriveError):
+        return f"{type(e).__name__} {e.status} {e.reason}".strip()
+    if isinstance(e, IndexerError):
+        return f"IndexerError: {e}"
+    return type(e).__name__
+
+
+def _error_kind(parse_error: str) -> str:
+    """'frontmatter: ValueError: ...' -> 'frontmatter ValueError' (no document text in logs)."""
+    return " ".join(parse_error.split(":")[:2]).strip()
 
 
 def _now() -> str:
@@ -127,7 +144,7 @@ class Indexer:
                 if not e.retryable or attempt == MAX_ATTEMPTS - 1:
                     raise
                 delay = min(BACKOFF_CAP_S, max(e.retry_after or 0.0, BACKOFF_BASE_S * 2**attempt))
-                log.warning("drive %s, retry in %.1fs", e, delay)
+                log.warning("drive %s %s, retry in %.1fs", e.status, e.reason, delay)
                 await self.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -157,6 +174,9 @@ class Indexer:
             stack.extend(self._children_of(cur))
         return out
 
+    def _is_private_folder(self, name: str, parent_id: str | None) -> bool:
+        return parent_id == self.root_id and name.casefold() == PRIVATE_FOLDER
+
     async def _is_inside(self, folder_id: str, depth: int = 0) -> bool:
         """True if `folder_id` is the brain root or a descendant. Unknown ancestors are looked
         up once via files.get; results are cached (inside folders enter the folder cache)."""
@@ -169,6 +189,8 @@ class Indexer:
             self._outside.add(folder_id)
             return False
         for parent in f.parents:
+            if self._is_private_folder(f.name, parent):
+                continue  # `_Private/` at the top level: never inside, never even cached
             if await self._is_inside(parent, depth + 1):
                 await self._add_folder(f, parent)
                 return True
@@ -192,21 +214,33 @@ class Indexer:
     # one file
     # ------------------------------------------------------------------------------------
     async def _index_file(self, f: DriveFile, folder_id: str) -> bool:
-        """Parse and upsert one note unless nothing relevant changed. Returns True if upserted."""
-        path = (self.folder_path(folder_id) + "/" + f.name).lstrip("/")
+        """Parse and upsert one note unless nothing relevant changed. Returns True if upserted.
+
+        Private notes (`visibility: private`) are never indexed: the note is deleted from the
+        graph if it was there, and only its drive_id + md5 are kept to skip it next time."""
+        assert self._run is not None
         prev = await self.state.get_file(f.drive_id)
+        if prev and prev.private and prev.md5 == f.md5:
+            return False  # known private and unchanged: not even a download
+        path = (self.folder_path(folder_id) + "/" + f.name).lstrip("/")
         version = f.md5 if f.md5 is not None else f.modified_time
         prev_version = prev and (prev.md5 if f.md5 is not None else prev.modified_time)
-        if prev and prev_version == version and prev.name == f.name and prev.path == path:
+        if (
+            prev
+            and not prev.private
+            and prev_version == version
+            and prev.name == f.name
+            and prev.path == path
+        ):
             return False  # md5 unchanged (or, for Google-native files, modifiedTime)
         f.path, f.folder_id = path, folder_id
-        assert self._run is not None
         text: str | None = None
         error: str | None = None
-        if not f.is_google_native and (f.size or 0) <= MAX_PARSE_BYTES:
+        if not f.is_google_native:
+            oversize = (f.size or 0) > MAX_PARSE_BYTES
             try:
-                text = (await self._call(self.drive.download, f.drive_id)).decode(
-                    "utf-8", errors="replace"
+                data = await self._call(
+                    self.drive.download, f.drive_id, *([HEAD_BYTES] if oversize else [])
                 )
             except InvalidPageToken:
                 raise
@@ -214,14 +248,22 @@ class Indexer:
                 if e.retryable:
                     raise  # exhausted retries: fail the batch, the token stays put
                 error = f"download failed: {e.status} {e.reason}"
+                data = None
+            if data is not None:
+                head = data.decode("utf-8", errors="replace")
+                if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
+                    return await self._make_private(f, prev)
+                text = None if oversize else head
         note = parse_note(text, filename=f.name, path=path, size=f.size)
+        if note.private:
+            return await self._make_private(f, prev)
         if error:
             note.parse_error = error
         if note.parse_error:
             self._run.errors += 1
-            log.warning("note %s indexed with error: %s", f.name, note.parse_error)
+            log.warning("drive_id=%s indexed with %s", f.drive_id, _error_kind(note.parse_error))
         if note.metadata_only and f.size and f.size > MAX_PARSE_BYTES:
-            log.warning("note %s over 1 MB: metadata only", f.name)
+            log.warning("drive_id=%s over 1 MB: metadata only", f.drive_id)
         await self.graph.upsert_note(f, note)  # one transaction; raises -> batch fails
         key = normalize_name(note.title)
         await self.state.put_file(
@@ -229,20 +271,40 @@ class Indexer:
         )
         self._run.changes += 1
         self._pending_events.append(
-            ("updated" if prev else "created", note.title, path, f.last_modifying_user)
+            (
+                "updated" if prev and not prev.private else "created",
+                note.title,
+                path,
+                f.last_modifying_user,
+            )
         )
         twins = await self.state.files_titled(key)
         if len(twins) > 1:
-            warning = f"duplicate_title: {note.title}"
+            warning = "duplicate_title: " + ",".join(sorted(twins))  # drive_ids, never titles
             if warning not in self._run.warnings:
                 self._run.warnings.append(warning)
         return True
+
+    async def _make_private(self, f: DriveFile, prev: FileRow | None) -> bool:
+        """Remove the note from the graph (idempotent) and remember only id + md5."""
+        assert self._run is not None
+        await self.graph.delete_note(f.drive_id)
+        await self.state.put_file(
+            FileRow(f.drive_id, "", f.md5, f.modified_time, None, "", "", private=True)
+        )
+        if prev and not prev.private:
+            self._run.changes += 1  # it was indexed: now it is gone
+        log.info("drive_id=%s is private: not indexed", f.drive_id)
+        return False
 
     async def _forget_file(self, file_id: str) -> None:
         prev = await self.state.get_file(file_id)
         if prev is None:
             return
         assert self._run is not None
+        if prev.private:  # never indexed: just forget the skip record
+            await self.state.delete_file(file_id)
+            return
         await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
         await self.state.delete_file(file_id)
         self._run.changes += 1
@@ -256,7 +318,9 @@ class Indexer:
         if depth > MAX_TREE_DEPTH:
             raise IndexerError("brain folder tree is deeper than 64 levels")
         children = await self._call(self.drive.list_children, folder_id)
-        subfolders = [c for c in children if c.is_folder]
+        subfolders = [
+            c for c in children if c.is_folder and not self._is_private_folder(c.name, folder_id)
+        ]
         for sub in subfolders:
             await self._add_folder(sub, folder_id)
         for f in children:
@@ -374,6 +438,8 @@ class Indexer:
                 await self._remove_subtree(c.file_id)
             return
         parent = await self._inside_parent(f)
+        if parent and self._is_private_folder(f.name, parent):
+            parent = None  # a top-level `_Private` folder is treated as outside the brain
         known = self.folders.get(f.drive_id)
         if parent is None:
             if known:
@@ -416,7 +482,7 @@ class Indexer:
                 raise
             except Exception as e:  # never let one bad batch end the service
                 failures += 1
-                self.health.failed(f"{type(e).__name__}: {e}")
-                log.exception("poll failed (%d in a row)", failures)
+                self.health.failed(safe_error(e))
+                log.error("poll failed (%d in a row): %s", failures, safe_error(e))
             delay = self.poll_interval_s * (2 ** min(failures, 4) if failures else 1)
             await self.sleep(min(delay, 300.0))

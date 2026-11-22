@@ -244,7 +244,9 @@ async def test_duplicate_titles_both_indexed_with_a_warning(env):
     d.add_file("same.md", "two", sub)  # case-insensitive duplicate
     run = await env.idx.bootstrap()
     assert len(g.notes) == 2
-    assert run.warnings == ["duplicate_title: same"] or run.warnings == ["duplicate_title: Same"]
+    assert len(run.warnings) == 1 and run.warnings[0].startswith(
+        "duplicate_title: id"
+    )  # ids, never titles
 
 
 async def test_google_native_doc_change_detected_by_modified_time(env):
@@ -283,7 +285,8 @@ async def test_oversize_note_is_metadata_only_without_download(env):
     d, g = env.drive, env.graph
     d.add_file("Huge.md", "x" * 1_000_001, env.root)
     await env.idx.bootstrap()
-    assert g.by_title("Huge").metadata_only and d.calls.get("download", 0) == 0
+    assert g.by_title("Huge").metadata_only
+    assert d.download_ranges == [16 * 1024]  # only the head is fetched, to check the flag
 
 
 # ---------------------------------------------------------------------------- the token rule
@@ -457,3 +460,191 @@ def test_health_goes_red_after_five_minutes():
     assert not h.healthy() and h.report()["seconds_since_success"] == 301.0
     h.failed("boom")
     assert h.report()["last_error"] == "boom"
+
+
+# ---------------------------------------------------------------------------- private notes
+import logging  # noqa: E402
+
+SECRET = "---\ntitle: ZZSecretTitle\nsummary: ZZSecretSummary\nvisibility: private\n---\nZZSecretBody [[Link]]"
+PUBLIC = "---\ntitle: ZZPublicTitle\nsummary: ZZPublicSummary\n---\nZZPublicBody"
+
+
+def all_log_text(caplog) -> str:
+    parts = []
+    for r in caplog.records:
+        parts.append(r.getMessage())
+        parts.append(str(r.__dict__.get("exc_text") or ""))
+        if r.exc_info:
+            import traceback
+
+            parts.append("".join(traceback.format_exception(*r.exc_info)))
+    return "\n".join(parts)
+
+
+async def test_private_note_is_never_indexed_and_leaves_only_id_and_md5(env, caplog):
+    from brain.cli import configure_logging
+
+    configure_logging()
+    caplog.set_level(logging.DEBUG, logger="brain")
+    d, g = env.drive, env.graph
+    area = d.add_folder("ZZArea", env.root)
+    sec = d.add_file("ZZSecretFile.md", SECRET, area)
+    d.add_file("Pub.md", PUBLIC, area)
+    run = await env.idx.bootstrap()
+    assert g.titles() == {"ZZPublicTitle"} and sec not in g.notes
+    row = await env.state.get_file(sec)
+    assert row and row.private and row.name == "" and row.path == "" and row.title_key == ""
+    assert row.md5 and run.changes >= 1
+    assert not [e for e in env.events.items if "Secret" in str(e)]
+    assert all("Secret" not in w for w in run.warnings)
+    # unchanged: skipped without another download
+    before = d.calls["download"]
+    await env.idx.poll_once()
+    d.touch(sec)
+    await env.idx.poll_once()
+    assert d.calls["download"] == before and sec not in g.notes
+    # edited but still private: re-checked, still absent
+    d.edit(sec, SECRET + " more")
+    await env.idx.poll_once()
+    assert sec not in g.notes and d.calls["download"] == before + 1
+    # nothing about it in any log line
+    text = all_log_text(caplog)
+    for needle in ("ZZSecret", "ZZArea/ZZSecretFile", "Link"):
+        assert needle not in text, needle
+
+
+async def test_note_that_becomes_private_is_deleted_and_back_again(env):
+    d, g = env.drive, env.graph
+    n = d.add_file("N.md", "---\ntitle: Visible\n---\nhello", env.root)
+    await env.idx.bootstrap()
+    assert g.titles() == {"Visible"}
+    d.edit(n, "---\ntitle: Visible\nvisibility: private\n---\nhello")
+    run = await env.idx.poll_once()
+    assert g.titles() == set() and ("delete", n) in g.log and run and run.changes == 1
+    assert not [e for e in env.events.items if e[0] == "deleted"]  # no event names the note
+    d.edit(n, "---\ntitle: Visible Again\n---\nhello")
+    await env.idx.poll_once()
+    assert g.titles() == {"Visible Again"}
+    row = await env.state.get_file(n)
+    assert row and not row.private and row.name == "N.md"
+
+
+async def test_private_flag_in_broken_yaml_and_oversize_notes_fails_closed(env):
+    d, g = env.drive, env.graph
+    broken = d.add_file("B.md", "---\ntype: [oops\nvisibility: private\n---\nx", env.root)
+    huge_private = d.add_file("H.md", "---\nvisibility: private\n---\n" + "x" * 1_100_000, env.root)
+    huge_public = d.add_file("P.md", "---\ntype: note\n---\n" + "x" * 1_100_000, env.root)
+    await env.idx.bootstrap()
+    assert broken not in g.notes and huge_private not in g.notes
+    assert huge_public in g.notes and g.notes[huge_public][1].metadata_only
+    assert (
+        d.download_ranges.count(16 * 1024) == 2
+    )  # oversize files: head only, never the whole file
+
+
+async def test_private_folder_is_never_indexed_nor_cached(env, caplog):
+    from brain.cli import configure_logging
+
+    configure_logging()
+    caplog.set_level(logging.DEBUG, logger="brain")
+    d, g = env.drive, env.graph
+    priv = d.add_folder("_Private", env.root)
+    sub = d.add_folder("ZZDeep", priv)
+    d.add_file("A.md", PUBLIC, priv)
+    d.add_file("B.md", PUBLIC.replace("ZZPublic", "ZZOther"), sub)
+    d.add_file("Fine.md", "fine", env.root)
+    d.add_file("C.md", "c", d.add_folder("_private", env.root))  # any case
+    await env.idx.bootstrap()
+    assert g.titles() == {"Fine"} and priv not in g.folders and sub not in g.folders
+    assert set(env.idx.folders) == {env.root} and len(g.folders) == 1
+    # changes inside it later are ignored too
+    d.add_file("New.md", "new", priv)
+    d.edit(
+        next(iter(f.drive_id for f in await d.list_children(priv) if f.name == "A.md")), "edited"
+    )
+    await env.idx.poll_once()
+    assert g.titles() == {"Fine"}
+    text = all_log_text(caplog)
+    assert "ZZPublic" not in text and "ZZDeep" not in text and "_Private" not in text
+
+
+async def test_private_folder_only_counts_at_the_top_level(env):
+    d, g = env.drive, env.graph
+    nested = d.add_folder("_Private", d.add_folder("Business", env.root))
+    d.add_file("X.md", "x", nested)
+    await env.idx.bootstrap()
+    assert g.titles() == {"X"}
+
+
+async def test_rename_to_private_removes_the_subtree_and_back_restores_it(env):
+    d, g = env.drive, env.graph
+    area = d.add_folder("Area", env.root)
+    inner = d.add_folder("Inner", area)
+    d.add_file("N.md", "n", inner)
+    d.add_file("M.md", "m", area)
+    await env.idx.bootstrap()
+    assert g.titles() == {"N", "M"}
+    d.rename(area, "_Private")
+    await env.idx.poll_once()
+    assert g.titles() == set() and area not in g.folders and inner not in g.folders
+    assert set(env.idx.folders) == {env.root}
+    d.rename(area, "Area")
+    await env.idx.poll_once()
+    assert g.titles() == {"N", "M"} and inner in g.folders
+
+
+async def test_move_note_in_and_out_of_the_private_folder(env):
+    d, g = env.drive, env.graph
+    priv = d.add_folder("_Private", env.root)
+    n = d.add_file("N.md", "n", env.root)
+    await env.idx.bootstrap()
+    assert g.titles() == {"N"}
+    d.move(n, priv)
+    await env.idx.poll_once()
+    assert g.titles() == set() and ("delete", n) in g.log
+    d.move(n, env.root)
+    await env.idx.poll_once()
+    assert g.titles() == {"N"}
+
+
+async def test_logs_and_health_never_contain_titles_summaries_or_paths(env, caplog):
+    from brain.cli import configure_logging
+
+    configure_logging()  # libraries (aiosqlite, neo4j, ...) are held at WARNING
+    caplog.set_level(logging.DEBUG, logger="brain")
+    d, g = env.drive, env.graph
+    area = d.add_folder("ZZLogArea", env.root)
+    d.add_file("ZZBroken.md", "---\ntype: [ZZYamlSecret\n---\nZZBody", area)  # parse_error path
+    d.add_file("ZZSame.md", "one", area)
+    d.add_file("zzsame.md", "two", env.root)  # duplicate titles
+    huge = d.add_file("ZZHuge.md", "x" * 1_100_000, area)
+    d.fail_next("download", 403, "insufficientPermissions")  # download error path
+    d.add_file("ZZLocked.md", "locked", area)
+    d.fail_next("list_children", 429, times=2)  # backoff path
+    run = await env.idx.bootstrap()
+    d.edit(huge, "y" * 1_100_000)
+    g.fail_upserts = 1  # a failed batch: error text must be sanitised too
+    d.add_file("ZZNew.md", "new", area)
+    with pytest.raises(RuntimeError):
+        await env.idx.poll_once()
+    await env.idx.poll_once()
+    env.idx.health.failed(
+        __import__("brain.indexer", fromlist=["safe_error"]).safe_error(
+            RuntimeError("ZZTitleInError")
+        )
+    )
+    text = all_log_text(caplog) + str(env.idx.health.report()) + str(run.warnings)
+    for needle in ("ZZ", "zzsame", "ZZLogArea"):
+        assert needle not in text, (needle, [ln for ln in text.splitlines() if needle in ln][:2])
+    assert "drive_id=" in text  # but the ids are there
+
+
+def test_production_logging_keeps_libraries_quiet():
+    from brain.cli import QUIET_LIBS, configure_logging
+
+    root = logging.getLogger().level
+    logging.getLogger().setLevel(logging.DEBUG)  # an operator turned the root up: libs stay quiet
+    configure_logging()
+    for name in QUIET_LIBS:
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING, name
+    logging.getLogger().setLevel(root)

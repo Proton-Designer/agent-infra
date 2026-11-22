@@ -382,3 +382,51 @@ def test_indented_code_blocks_are_ignored_but_list_continuations_are_not():
     assert [link.target for link in parse("    [[AtStart]]\n[[Real]]").links] == ["Real"]
     # a paragraph continuation line indented four spaces is not code
     assert [link.target for link in parse("text\n    [[Cont]]").links] == ["Cont"]
+
+
+# ---------------------------------------------------------------- private notes and superseded_by
+from brain.parser import is_private_head  # noqa: E402
+
+
+def test_visibility_private_notes_yield_nothing_but_the_flag():
+    for fm in (
+        "visibility: private",
+        "visibility: Private",
+        "visibility:private",
+        'visibility: "private"',
+        "  VISIBILITY : 'private'  ",
+    ):
+        n = parse(
+            f"---\ntitle: Secret Title\nsummary: secret summary\n{fm}\n---\nbody [[Link]]", "S.md"
+        )
+        assert (
+            n.private and n.title == "" and n.summary == "" and n.links == [] and n.relations == {}
+        )
+    # fail closed: broken YAML (or an alias bomb) that still contains the flag is private
+    assert parse("---\ntype: [oops\nvisibility: private\n---\nbody").private
+    assert parse(
+        bomb(7).replace("body [[Link]]", "").replace("\n---\n", "\nvisibility: private\n---\n", 1)
+    ).private
+    # not private
+    for fm in (
+        "visibility: public",
+        "visibility: privateer",
+        "note: visibility: private",
+        "tags: [private]",
+    ):
+        assert not parse(f"---\n{fm}\n---\nbody").private, fm
+    assert not parse("visibility: private\n\nno frontmatter fence").private
+    assert not parse("body\n---\nvisibility: private\n---\n").private  # not at the top
+
+
+def test_is_private_head_works_on_a_truncated_download():
+    head = "---\nvisibility: private\ntitle: X\nsummary: " + "x" * 100 + "\n---\nbody"
+    assert is_private_head(head[:40])  # cut inside the frontmatter: closing fence missing
+    assert not is_private_head("---\ntitle: X\n")
+
+
+def test_superseded_by_is_a_whitelisted_relation():
+    n = parse('---\nrelations:\n  superseded_by: "[[New Plan]]"\n  Superseded-By: Newer\n---\n')
+    assert n.relations["SUPERSEDED_BY"] == ["New Plan", "Newer"]
+    assert n.generic_relations == []
+    assert "SUPERSEDED_BY" in RELATION_WHITELIST

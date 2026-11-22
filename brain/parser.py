@@ -53,6 +53,9 @@ _WIKILINK = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
 _INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_PRIVATE_FLAG = re.compile(
+    r"^[ \t]*visibility[ \t]*:[ \t]*[\"']?private\b", re.IGNORECASE | re.MULTILINE
+)
 _FRONTMATTER_BLOCK = re.compile(r"\A---[ \t]*\n.*?\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 
 
@@ -84,6 +87,18 @@ def slugify(title: str) -> str:
 def title_from_filename(filename: str) -> str:
     base = filename.replace("\\", "/").rsplit("/", 1)[-1]
     return re.sub(r"\.md$", "", base, flags=re.IGNORECASE).strip() or base
+
+
+def is_private_head(text: str) -> bool:
+    """True if the note's frontmatter says `visibility: private`. Textual on purpose: it must work
+    on a truncated download and on frontmatter that does not parse (fail closed: a note whose YAML
+    is broken but contains the flag is still private)."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")[: MAX_FRONTMATTER_BYTES + 1024]
+    if not text.startswith("---"):
+        return False
+    m = _FRONTMATTER_BLOCK.match(text)
+    block = m.group(0) if m else text  # no closing fence in the head: scan what we have
+    return bool(_PRIVATE_FLAG.search(block))
 
 
 # --------------------------------------------------------------------------------------------
@@ -386,6 +401,9 @@ def parse_note(
         return note
 
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
+    if is_private_head(text):
+        # Nothing else is computed: no title, summary, links or relations leave this function.
+        return ParsedNote(title="", private=True)
     body = text
     meta: dict[str, Any] = {}
     if text.startswith("---"):

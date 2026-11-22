@@ -15,6 +15,18 @@ from brain.indexer import IndexerError
 from brain.service import build, serve, token_store
 from brain.state import IndexerState
 
+QUIET_LIBS = ("aiosqlite", "neo4j", "httpx", "httpcore", "googleapiclient", "google", "urllib3")
+
+
+def configure_logging() -> None:
+    """INFO for brain.*; libraries stay at WARNING even if the root is turned up, because their
+    DEBUG output includes SQL parameters and Bolt messages (note titles). Our own log lines carry
+    drive_id only."""
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    for name in QUIET_LIBS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 app = typer.Typer(help="Brain indexer: Google Drive -> Neo4j pointer graph", no_args_is_help=True)
 
 
@@ -55,7 +67,7 @@ def auth(
 @app.command()
 def run() -> None:
     """Run the indexer loop and GET /healthz until stopped."""
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    configure_logging()
     try:
         asyncio.run(serve(get_settings()))
     except IndexerError as e:
@@ -65,7 +77,7 @@ def run() -> None:
 @app.command()
 def rebuild() -> None:
     """Drop the graph and indexer state, then re-crawl Drive (the graph is derived data)."""
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    configure_logging()
 
     async def go() -> None:
         indexer, graph, state, _events, _drive = await build(get_settings())

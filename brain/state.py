@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS folders (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT);
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, md5 TEXT, modified_time TEXT,
-  folder_id TEXT, path TEXT NOT NULL, title_key TEXT NOT NULL);
+  folder_id TEXT, path TEXT NOT NULL, title_key TEXT NOT NULL,
+  private INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
 CREATE INDEX IF NOT EXISTS idx_files_title ON files(title_key);
 """
@@ -39,6 +40,7 @@ class FileRow:
     folder_id: str | None
     path: str
     title_key: str
+    private: bool = False  # a private note keeps only id + md5 (+ modifiedTime) here
 
 
 class IndexerState:
@@ -50,6 +52,10 @@ class IndexerState:
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
         await conn.executescript(SCHEMA)
+        async with conn.execute("PRAGMA table_info(files)") as cur:
+            cols = {r["name"] for r in await cur.fetchall()}
+        if "private" not in cols:  # state db from before private notes existed
+            await conn.execute("ALTER TABLE files ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
         await conn.commit()
         return cls(conn)
 
@@ -102,6 +108,7 @@ class IndexerState:
             r["folder_id"],
             r["path"],
             r["title_key"],
+            bool(r["private"]),
         )
 
     async def get_file(self, file_id: str) -> FileRow | None:
@@ -115,11 +122,21 @@ class IndexerState:
 
     async def put_file(self, f: FileRow) -> None:
         await self.conn.execute(
-            "INSERT INTO files(id, name, md5, modified_time, folder_id, path, title_key)"
-            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,"
+            "INSERT INTO files(id, name, md5, modified_time, folder_id, path, title_key, private)"
+            " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,"
             " md5=excluded.md5, modified_time=excluded.modified_time,"
-            " folder_id=excluded.folder_id, path=excluded.path, title_key=excluded.title_key",
-            (f.id, f.name, f.md5, f.modified_time, f.folder_id, f.path, f.title_key),
+            " folder_id=excluded.folder_id, path=excluded.path, title_key=excluded.title_key,"
+            " private=excluded.private",
+            (
+                f.id,
+                f.name,
+                f.md5,
+                f.modified_time,
+                f.folder_id,
+                f.path,
+                f.title_key,
+                int(f.private),
+            ),
         )
         await self.conn.commit()
 
