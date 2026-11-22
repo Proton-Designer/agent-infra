@@ -1,0 +1,139 @@
+"""Shared doorbell logic for the bridges that ring Spectre (email, Slack). ADR 0008.
+
+A doorbell rings when the bridged agent has a DM / mention / notify=all message it is not
+listening for. This module holds the part both bridges share: deciding that a message qualifies
+(`_triage`), coalescing (`_accumulate`: ONE ring per min-interval), the global-pause and quiet-hours
+hold (`_gate`), and the tap loop that feeds new message seqs (`_pump`). What a bridge SENDS and its
+own caps live in the subclass."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.db.conn import Database
+from hub.delivery.wake import quiet_state
+from hub.limits import Limits
+
+
+@dataclass
+class _Pending:
+    count: int = 0
+    last_message_id: str = ""
+    last_sender: str = ""
+    last_room_id: str = ""
+    last_label: str = ""
+    due: float = 0.0
+    rooms: Counter[str] = field(default_factory=Counter)
+
+
+class DoorbellCore:
+    """Subclasses set `agent_id` and `min_interval_s` and implement `on_message` / `flush`."""
+
+    agent_id: str
+    min_interval_s: float
+
+    def __init__(
+        self, db: Database, limits: Limits, *, clock: Callable[[], datetime] | None = None
+    ) -> None:
+        self.db, self.limits = db, limits
+        self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
+        self._pending = _Pending()
+        self._last_sent: float | None = None
+        self._last_seq = 0
+
+    def _ts(self, dt: datetime | None = None) -> str:
+        return (dt or self._clock()).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    async def _wake_cfg(self) -> dict[str, Any]:
+        """The bridged agent's `wake` JSON, used ONLY for quiet_hours / min_interval_s. Its type is
+        `none` (the hub dispatcher must not also ring it); anything else is warned about at start."""
+        a = await self.db.fetchone("SELECT wake FROM agents WHERE id = ?", (self.agent_id,))
+        try:
+            return json.loads(a["wake"]) if a and a["wake"] else {}
+        except ValueError:
+            return {}
+
+    async def _triage(self, seq: int) -> Any | None:
+        """The message row (id, sender_id, room_id, rkind, rname) if it should ring the doorbell."""
+        row = await self.db.fetchone(
+            "SELECT m.id, m.sender_id, m.mentions, m.room_id, r.kind AS rkind, r.name AS rname"
+            " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
+            (seq,),
+        )
+        if row is None or row["sender_id"] == self.agent_id:
+            return None
+        mem = await self.db.fetchone(
+            "SELECT mem.notify FROM members mem JOIN agents a ON a.id = mem.agent_id"
+            " WHERE mem.room_id = ? AND mem.agent_id = ? AND a.revoked_at IS NULL",
+            (row["room_id"], self.agent_id),
+        )
+        if mem is None or mem["notify"] == "none":
+            return None
+        try:
+            mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
+        except ValueError:
+            mentions = set()
+        if not (row["rkind"] == "dm" or self.agent_id in mentions or mem["notify"] == "all"):
+            return None
+        return row
+
+    async def _accumulate(self, row: Any) -> None:
+        p = self._pending
+        first = p.count == 0
+        p.count += 1
+        p.last_message_id, p.last_sender, p.last_room_id = (
+            row["id"],
+            row["sender_id"],
+            row["room_id"],
+        )
+        if first:
+            now = self._clock().timestamp()
+            interval = float((await self._wake_cfg()).get("min_interval_s", self.min_interval_s))
+            p.due = now if self._last_sent is None else max(now, self._last_sent + interval)
+
+    async def _gate(self) -> str | None:
+        """'paused' (global pause) or 'quiet' (quiet hours) while the ring must be held, else None.
+        The pending ring is kept and rescheduled: one coalesced ring when the hold ends."""
+        p = self._pending
+        if await Limits.is_paused(self.db):
+            p.due = self._clock().timestamp() + 60
+            return "paused"
+        quiet, ends = quiet_state((await self._wake_cfg()).get("quiet_hours"), self._clock(), "UTC")
+        if quiet and ends is not None:
+            p.due = ends.timestamp()
+            return "quiet"
+        return None
+
+    async def _pump(self, notifier: Any) -> None:
+        """Feed every new message seq (never history) to on_message, and flush once a second."""
+        top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
+        self._last_seq = top["s"] if top else 0
+        tap = notifier.tap(maxsize=5000)
+        try:
+            while True:
+                try:
+                    _t, data = await asyncio.wait_for(tap.queue.get(), 1.0)
+                    seq = int(data["seq"])
+                    if seq > self._last_seq:
+                        self._last_seq = seq
+                        with contextlib.suppress(Exception):
+                            await self.on_message(seq)
+                except TimeoutError:
+                    pass
+                with contextlib.suppress(Exception):
+                    await self.flush()
+        finally:
+            notifier.untap(tap)
+
+    async def on_message(self, seq: int) -> None:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    async def flush(self) -> bool:  # pragma: no cover - interface
+        raise NotImplementedError

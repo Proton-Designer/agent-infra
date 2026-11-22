@@ -16,21 +16,20 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
 from hub.auth.deps import AuthContext
 from hub.bridges import mailtext
+from hub.bridges.doorbell import DoorbellCore, _Pending
 from hub.bridges.gmail import GmailClient
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
-from hub.delivery.wake import quiet_state
 from hub.limits import Limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
@@ -67,18 +66,7 @@ class EmailSettings:
         )
 
 
-@dataclass
-class _Pending:
-    count: int = 0
-    last_message_id: str = ""
-    last_sender: str = ""
-    last_room_id: str = ""
-    last_label: str = ""
-    due: float = 0.0
-    rooms: Counter[str] = field(default_factory=Counter)
-
-
-class EmailBridge:
+class EmailBridge(DoorbellCore):
     def __init__(
         self,
         db: Database,
@@ -89,54 +77,24 @@ class EmailBridge:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self.db, self.gmail, self.s, self.limits = db, gmail, settings, limits
-        self.app_state, self._clock = app_state, clock
-        self._pending = _Pending()
-        self._last_sent: float | None = None
-        self._last_seq = 0
+        super().__init__(db, limits, clock=clock)
+        self.gmail, self.s = gmail, settings
+        self.agent_id, self.min_interval_s = settings.agent_id, settings.min_interval_s
+        self.app_state = app_state
         self._attempts: dict[str, int] = {}
         self.notifier: Any = None
-
-    def _ts(self, dt: datetime | None = None) -> str:
-        return (dt or self._clock()).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
     # ------------------------------------------------------------------ outbound
     async def on_message(self, seq: int) -> None:
         if not self.s.allowed_address:
             return
-        row = await self.db.fetchone(
-            "SELECT m.id, m.sender_id, m.mentions, m.room_id, r.kind AS rkind, r.name AS rname"
-            " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
-            (seq,),
-        )
-        if row is None or row["sender_id"] == self.s.agent_id:
+        row = await self._triage(seq)
+        if row is None:
             return
-        mem = await self.db.fetchone(
-            "SELECT mem.notify FROM members mem JOIN agents a ON a.id = mem.agent_id"
-            " WHERE mem.room_id = ? AND mem.agent_id = ? AND a.revoked_at IS NULL",
-            (row["room_id"], self.s.agent_id),
+        await self._accumulate(row)
+        self._pending.last_label = mailtext.room_label(
+            row["room_id"], row["rkind"], row["rname"], SYSTEM_ROOMS
         )
-        if mem is None or mem["notify"] == "none":
-            return
-        try:
-            mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
-        except ValueError:
-            mentions = set()
-        if not (row["rkind"] == "dm" or self.s.agent_id in mentions or mem["notify"] == "all"):
-            return
-        p = self._pending
-        first = p.count == 0
-        p.count += 1
-        p.last_message_id, p.last_sender, p.last_room_id = (
-            row["id"],
-            row["sender_id"],
-            row["room_id"],
-        )
-        p.last_label = mailtext.room_label(row["room_id"], row["rkind"], row["rname"], SYSTEM_ROOMS)
-        if first:
-            now = self._clock().timestamp()
-            interval = float((await self._wake_cfg()).get("min_interval_s", self.s.min_interval_s))
-            p.due = now if self._last_sent is None else max(now, self._last_sent + interval)
         await self.flush()
 
     async def flush(self) -> bool:
@@ -144,12 +102,7 @@ class EmailBridge:
         p = self._pending
         if p.count == 0 or p.due > self._clock().timestamp():
             return False
-        if await Limits.is_paused(self.db):
-            p.due = self._clock().timestamp() + 60  # the pause also stops outbound mail
-            return False
-        quiet, ends = quiet_state((await self._wake_cfg()).get("quiet_hours"), self._clock(), "UTC")
-        if quiet and ends is not None:
-            p.due = ends.timestamp()  # hold: one coalesced doorbell when quiet hours end
+        if await self._gate():  # paused or quiet hours: hold, one coalesced doorbell later
             return False
         since = self._ts(self._clock() - timedelta(hours=1))
         rows = await self.db.fetchall(
@@ -190,15 +143,6 @@ class EmailBridge:
         if ok:
             self._last_sent = self._clock().timestamp()
         return ok
-
-    async def _wake_cfg(self) -> dict[str, Any]:
-        """The bridged agent's `wake` JSON, used ONLY for quiet_hours / min_interval_s. Its type is
-        `none` (the hub dispatcher must not also ring it); anything else is warned about at start."""
-        a = await self.db.fetchone("SELECT wake FROM agents WHERE id = ?", (self.s.agent_id,))
-        try:
-            return json.loads(a["wake"]) if a and a["wake"] else {}
-        except ValueError:
-            return {}
 
     # ------------------------------------------------------------------ inbound
     async def _drop(self, gmail_id: str, reason: str, rfc_id: str | None = None) -> None:
@@ -376,28 +320,13 @@ class EmailBridge:
             log.warning(
                 "bridged agent has a wake type other than none: the dispatcher would also ring it"
             )
-        top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
-        self._last_seq = top["s"] if top else 0  # never email about history
-        tap = notifier.tap(maxsize=5000)
         poll = asyncio.create_task(self._poll_loop())
         try:
-            while True:
-                try:
-                    _t, data = await asyncio.wait_for(tap.queue.get(), 1.0)
-                    seq = int(data["seq"])
-                    if seq > self._last_seq:
-                        self._last_seq = seq
-                        with contextlib.suppress(Exception):
-                            await self.on_message(seq)
-                except TimeoutError:
-                    pass
-                with contextlib.suppress(Exception):
-                    await self.flush()
+            await self._pump(notifier)
         finally:
             poll.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await poll
-            notifier.untap(tap)
 
     async def _poll_loop(self) -> None:
         while True:
