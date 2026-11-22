@@ -32,6 +32,7 @@ class CreateAgent(BaseModel):
 
 
 class SpawnSession(BaseModel):
+    wake: dict[str, Any] | None = None
     machine: str = Field(min_length=1, max_length=64)
     project: str = Field(min_length=1, max_length=64)
     kind: str = "claude_code"
@@ -95,6 +96,7 @@ async def spawn(
             kind=body.kind,
             scopes=body.scopes,
             display_name=body.display_name,
+            wake=body.wake,
         )
     except AgentError as e:
         raise _http(e) from e
@@ -134,6 +136,23 @@ async def heartbeat(
 ) -> dict[str, bool]:
     await request.app.state.presence.heartbeat(ctx.agent_id)
     return {"ok": True}
+
+
+class SetWake(BaseModel):
+    wake: dict[str, Any] | None = None  # null clears it
+
+
+@router.put("/me/wake")
+async def set_my_wake(
+    body: SetWake,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Register or change how I am woken (resume target after SessionStart, a tmux pane, ...)."""
+    try:
+        return {"wake": await service.set_wake(db, ctx.agent_id, body.wake)}
+    except AgentError as e:
+        raise _http(e) from e
 
 
 @router.get("")

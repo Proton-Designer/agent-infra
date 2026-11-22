@@ -189,7 +189,10 @@ async def ws(
             except ValueError:
                 log.warning("ws frame not json", extra={"agent_id": ctx.agent_id})
                 continue
-            if isinstance(msg, dict) and msg.get("type") == "heartbeat":
+            if isinstance(msg, dict) and msg.get("type") == "wake_result":
+                # a hub_node answering a wake_request: only the node it was sent to is believed
+                await app.state.wake.on_result(ctx.agent_id, msg)
+            elif isinstance(msg, dict) and msg.get("type") == "heartbeat":
                 t = time.monotonic()
                 if t - last_beat >= WS_HEARTBEAT_MIN_S:  # each beat is two writes: throttle
                     last_beat = t

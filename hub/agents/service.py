@@ -14,6 +14,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery.wake import validate_wake
 
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
@@ -99,6 +100,29 @@ async def _insert_agent(
     return Created(id=id, token=token, expires_at=expires_at)
 
 
+def checked_wake(wake: dict[str, Any] | None) -> dict[str, Any] | None:
+    if wake is None:
+        return None
+    try:
+        return validate_wake(wake)
+    except ValueError as e:
+        raise AgentError(422, "invalid_wake", str(e)) from e
+
+
+async def set_wake(
+    db: Database, agent_id: str, wake: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Replace an agent's own wake configuration (None clears it)."""
+    clean = checked_wake(wake)
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",
+            (json.dumps(clean) if clean else None, agent_id),
+        )
+        await audit(c, agent_id, "agent.wake", agent_id, {"type": (clean or {}).get("type")})
+    return clean
+
+
 def _checked_scopes(tier: str, scopes: list[str]) -> list[str]:
     try:
         out = sc.normalize(scopes)
@@ -125,6 +149,7 @@ async def create_permanent(
 ) -> Created:
     if tier == "owner" and not allow_owner:
         raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
+    wake = checked_wake(wake)
     out = _checked_scopes(tier, scopes)
     async with db.write() as c:
         created = await _insert_agent(
@@ -155,10 +180,12 @@ async def spawn_session(
     kind: str = "claude_code",
     scopes: list[str] | None = None,
     display_name: str | None = None,
+    wake: dict[str, Any] | None = None,
 ) -> Created:
     """Session agent `cc-<machine>-<project>-<4hex>`; tier local; scopes ⊆ spawner's."""
     if kind not in SPAWN_KINDS:
         raise AgentError(422, "invalid_kind", f"spawn kind must be one of {sorted(SPAWN_KINDS)}")
+    wake = checked_wake(wake)
     want = _checked_scopes("local", list(scopes or sc.SESSION_DEFAULT_SCOPES))
     try:
         sc.check_subset(want, actor_scopes - sc.NEVER_DELEGATED)
@@ -181,6 +208,7 @@ async def spawn_session(
                 scopes=want,
                 display_name=display_name,
                 machine=machine,
+                wake=wake,
                 expires_at=expires,
                 token_expires_at=expires,
             )

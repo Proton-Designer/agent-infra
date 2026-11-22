@@ -1,0 +1,537 @@
+"""Wake dispatcher (docs/20 §6, §8; ADR 0008): the doorbell for agents that are not listening.
+
+After a message commits, every recipient WITHOUT a live connection whose configured wake type can
+be rung gets one: for DMs, @mentions and rooms with notify=all. A wake carries NO message content,
+only "N new messages in <room>"; the agent then reads through MCP. Wakes are coalesced within the
+agent's min_interval_s (default 60 s), capped at 30 per agent per hour, silenced in quiet hours,
+and every attempt leaves a wake_log row.
+
+Types (agents.wake = {type, target, min_interval_s, quiet_hours}):
+  connected | channel | stop_hook | none   nothing to do on the hub side (client-side mechanisms)
+  resume | tmux    a `wake_request` event to that machine's hub_node (`node-<machine>`), which
+                   answers with a `wake_result` frame over its WebSocket
+  routine | ntfy   an HTTPS POST (ntfy topic URL; routine trigger URL with a Keychain token) [I: the
+                   routine API shape is unverified, phase 4]
+  email | sms | slack   accepted in configuration, not implemented yet: logged as unsupported
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ipaddress
+import json
+import logging
+import re
+import subprocess
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
+
+from hub.db.conn import Database
+from hub.db.util import new_id
+from hub.delivery.notify import Notifier
+
+log = logging.getLogger("hub.wake")
+
+WAKE_TYPES = (
+    "connected",
+    "channel",
+    "stop_hook",
+    "resume",
+    "tmux",
+    "routine",
+    "ntfy",
+    "email",
+    "sms",
+    "slack",
+    "none",
+)
+NOOP_TYPES = frozenset({"connected", "channel", "stop_hook", "none"})
+NODE_TYPES = frozenset({"resume", "tmux"})
+HTTP_TYPES = frozenset({"routine", "ntfy"})
+UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
+
+DEFAULT_INTERVAL_S = 60
+MIN_INTERVAL_S = 10
+MAX_INTERVAL_S = 86_400
+MAX_PER_HOUR = 30
+LIVE_GRACE_S = 75.0  # a heartbeat this recent counts as listening (between long-poll windows)
+RESULT_TIMEOUT_S = 60.0
+HTTP_TIMEOUT_S = 10.0
+MAX_TARGET_BYTES = 2048
+SUPPRESSED = (
+    "suppressed"  # wake_log type of rows that record a skipped wake (not counted by the cap)
+)
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_SESSION = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I
+)
+_PANE = re.compile(r"^(%[0-9]{1,6}|[A-Za-z0-9_-]{1,40}:[0-9]{1,3}\.[0-9]{1,3})$")
+_ITEM = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_LABEL_BAD = re.compile(r"[^A-Za-z0-9#_.:-]")
+_CODE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+# --------------------------------------------------------------------------------------------
+# configuration (agents.wake)
+# --------------------------------------------------------------------------------------------
+def _https_url(value: Any) -> str:
+    if not isinstance(value, str) or len(value) > 500:
+        raise ValueError("target.url must be a string")
+    u = urlparse(value)
+    if (
+        u.scheme != "https"
+        or not u.hostname
+        or u.username
+        or u.password
+        or u.port not in (None, 443)
+    ):
+        raise ValueError("target.url must be a plain https URL (port 443, no credentials)")
+    try:
+        ip = ipaddress.ip_address(u.hostname)
+    except ValueError:
+        ip = None
+    if (
+        ip is not None
+        or u.hostname in ("localhost",)
+        or u.hostname.endswith((".local", ".internal"))
+    ):
+        raise ValueError("target.url must use a public host name, not an address or a local name")
+    return value
+
+
+def validate_wake(wake: Any) -> dict[str, Any]:
+    """Normalise an agent's wake configuration or raise ValueError (message safe to show)."""
+    if not isinstance(wake, dict):
+        raise ValueError("wake must be an object")
+    allowed = {"type", "target", "min_interval_s", "quiet_hours"}
+    if set(wake) - allowed:
+        raise ValueError(f"wake has unknown keys: {sorted(set(wake) - allowed)}")
+    wtype = wake.get("type")
+    if wtype not in WAKE_TYPES:
+        raise ValueError(f"wake.type must be one of {list(WAKE_TYPES)}")
+    interval = wake.get("min_interval_s", DEFAULT_INTERVAL_S)
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, int)
+        or not MIN_INTERVAL_S <= interval <= MAX_INTERVAL_S
+    ):
+        raise ValueError(
+            f"wake.min_interval_s must be an integer {MIN_INTERVAL_S}-{MAX_INTERVAL_S}"
+        )
+    out: dict[str, Any] = {"type": wtype, "min_interval_s": interval}
+    qh = wake.get("quiet_hours")
+    if qh is not None:
+        if not isinstance(qh, dict) or set(qh) - {"start", "end", "tz"}:
+            raise ValueError("wake.quiet_hours is {start: 'HH:MM', end: 'HH:MM', tz?: zone}")
+        if not (
+            isinstance(qh.get("start"), str)
+            and _HHMM.match(qh["start"])
+            and isinstance(qh.get("end"), str)
+            and _HHMM.match(qh["end"])
+        ):
+            raise ValueError("wake.quiet_hours start/end must be 'HH:MM'")
+        if qh["start"] == qh["end"]:
+            raise ValueError("wake.quiet_hours start and end must differ")
+        if "tz" in qh:
+            try:
+                ZoneInfo(str(qh["tz"]))
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                raise ValueError("wake.quiet_hours.tz is not a known time zone") from None
+        out["quiet_hours"] = {k: qh[k] for k in ("start", "end", "tz") if k in qh}
+    target = wake.get("target")
+    if wtype in NODE_TYPES | HTTP_TYPES:
+        if not isinstance(target, dict) or len(json.dumps(target)) > MAX_TARGET_BYTES:
+            raise ValueError(f"wake.target is required for {wtype}")
+        out["target"] = _validate_target(wtype, target)
+    elif target is not None:
+        if not isinstance(target, dict) or len(json.dumps(target)) > MAX_TARGET_BYTES:
+            raise ValueError("wake.target must be a small object")
+        out["target"] = target
+    return out
+
+
+def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
+    keys = {
+        "resume": {"session_id", "config_dir", "cwd", "mcp_config"},
+        "tmux": {"pane"},
+        "ntfy": {"url"},
+        "routine": {"url", "token_item"},
+    }[wtype]
+    if set(t) != keys:
+        raise ValueError(f"wake.target for {wtype} needs exactly {sorted(keys)}")
+    if wtype == "resume":
+        if not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"]):
+            raise ValueError("target.session_id must be a UUID")
+        for k in ("config_dir", "cwd", "mcp_config"):
+            v = t[k]
+            if not isinstance(v, str) or not v.startswith("/") or "\x00" in v or len(v) > 400:
+                raise ValueError(f"target.{k} must be an absolute path")
+    elif wtype == "tmux":
+        if not isinstance(t["pane"], str) or not _PANE.fullmatch(t["pane"]):
+            raise ValueError("target.pane must look like %12 or session:0.1")
+    else:
+        _https_url(t["url"])
+        if wtype == "routine" and (
+            not isinstance(t["token_item"], str) or not _ITEM.fullmatch(t["token_item"])
+        ):
+            raise ValueError("target.token_item must be a Keychain item name")
+    return dict(t)
+
+
+def quiet_state(
+    qh: dict[str, str] | None, now: datetime, default_tz: str
+) -> tuple[bool, datetime | None]:
+    """(in quiet hours now, when they end as an aware UTC datetime)."""
+    if not qh:
+        return False, None
+    tz = ZoneInfo(qh.get("tz") or default_tz)
+    local = now.astimezone(tz)
+    sh, sm = map(int, qh["start"].split(":"))
+    eh, em = map(int, qh["end"].split(":"))
+    start, end = time(sh, sm), time(eh, em)
+    t = local.time().replace(second=0, microsecond=0)
+    inside = start <= t < end if start < end else (t >= start or t < end)
+    if not inside:
+        return False, None
+    end_local = local.replace(hour=eh, minute=em, second=0, microsecond=0)
+    if end_local <= local:
+        end_local += timedelta(days=1)
+    return True, end_local.astimezone(UTC)
+
+
+def summary_text(count: int, rooms: Counter[str]) -> str:
+    """The ENTIRE wake payload text. Counts and a room name only; never message content."""
+    noun = "message" if count == 1 else "messages"
+    dm = rooms.get("", 0)
+    named = {r: n for r, n in rooms.items() if r}
+    if not named:
+        return f"{count} new direct {noun}"
+    top = max(named, key=lambda r: named[r])
+    if len(rooms) == 1:
+        return f"{count} new {noun} in {top}"
+    return (
+        f"{count} new {noun} ({len(rooms)} rooms, {dm} direct)"
+        if dm
+        else f"{count} new {noun} in {top} and {len(rooms) - 1} more"
+    )
+
+
+def room_label(name: str | None, kind: str) -> str:
+    """'' for a DM, else a sanitised room name (no content, no markup)."""
+    if kind == "dm" or not name:
+        return ""
+    return _LABEL_BAD.sub("", name)[:40]
+
+
+def keychain_secret(item: str, run: Callable[..., Any] = subprocess.run) -> str | None:
+    res = run(
+        ["security", "find-generic-password", "-s", item, "-w"], capture_output=True, text=True
+    )
+    return res.stdout.strip() or None if res.returncode == 0 else None
+
+
+# --------------------------------------------------------------------------------------------
+# the dispatcher
+# --------------------------------------------------------------------------------------------
+@dataclass
+class _Pending:
+    count: int = 0
+    rooms: Counter[str] = field(default_factory=Counter)
+    due: float = 0.0  # epoch seconds
+    capped_logged_until: float = 0.0
+
+
+@dataclass
+class _Await:
+    agent_id: str
+    node_id: str
+    deadline: float
+
+
+class WakeDispatcher:
+    def __init__(
+        self,
+        db: Database,
+        notifier: Notifier,
+        *,
+        default_tz: str = "UTC",
+        http: httpx.AsyncClient | None = None,
+        secret_reader: Callable[[str], str | None] = keychain_secret,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        max_per_hour: int = MAX_PER_HOUR,
+    ) -> None:
+        self.db, self.notifier, self.default_tz = db, notifier, default_tz
+        self._http, self._secret, self._clock = http, secret_reader, clock
+        self.max_per_hour = max_per_hour
+        self._pending: dict[str, _Pending] = {}
+        self._last_fired: dict[str, float] = {}
+        self._awaiting: dict[str, _Await] = {}
+        self._last_seq = 0
+
+    def _now(self) -> float:
+        return self._clock().timestamp()
+
+    # ---- feed ------------------------------------------------------------------------------
+    async def on_message(self, seq: int) -> None:
+        """Decide wakes for one committed message."""
+        row = await self.db.fetchone(
+            "SELECT m.sender_id, m.mentions, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
+            (seq,),
+        )
+        if row is None:
+            return
+        try:
+            mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
+        except ValueError:
+            mentions = set()
+        members = await self.db.fetchall(
+            "SELECT mem.agent_id, mem.notify, a.wake, a.machine, a.revoked_at, a.expires_at,"
+            " p.connected, p.heartbeat_at FROM members mem JOIN agents a ON a.id = mem.agent_id"
+            " LEFT JOIN presence p ON p.agent_id = a.id WHERE mem.room_id = ? AND mem.agent_id != ?",
+            (row["rid"], row["sender_id"]),
+        )
+        now_iso = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        grace = (self._clock() - timedelta(seconds=LIVE_GRACE_S)).strftime("%Y-%m-%dT%H:%M:%S.%f")[
+            :-3
+        ] + "Z"
+        label = room_label(row["rname"], row["rkind"])
+        for m in members:
+            if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso) or not m["wake"]:
+                continue
+            if m["notify"] == "none":
+                continue
+            matters = row["rkind"] == "dm" or m["agent_id"] in mentions or m["notify"] == "all"
+            if not matters:
+                continue
+            try:
+                wake = json.loads(m["wake"])
+            except ValueError:
+                continue
+            if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
+                continue
+            if (
+                self.notifier.is_listening(m["agent_id"])
+                or m["connected"]
+                or (m["heartbeat_at"] or "") > grace
+            ):
+                continue  # push is enough: it is listening
+            await self._note(m["agent_id"], label, wake, m["machine"])
+
+    async def _note(
+        self, agent_id: str, label: str, wake: dict[str, Any], machine: str | None
+    ) -> None:
+        st = self._pending.setdefault(agent_id, _Pending())
+        first = st.count == 0
+        st.count += 1
+        st.rooms[label] += 1
+        if first:
+            interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
+            last = self._last_fired.get(agent_id)
+            now = self._now()
+            st.due = now if last is None or now - last >= interval else last + interval
+        await self._fire_due(agent_id)
+
+    # ---- timing ----------------------------------------------------------------------------
+    async def tick(self) -> None:
+        """Fire coalesced wakes that are due; expire node requests that never got an answer."""
+        now = self._now()
+        for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
+            await self._fire_due(agent_id)
+        for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
+            a = self._awaiting.pop(wid)
+            await self._finish(wid, ok=False, error="no_result")
+            log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
+
+    async def _fire_due(self, agent_id: str) -> None:
+        st = self._pending.get(agent_id)
+        if st is None or st.count == 0 or st.due > self._now():
+            return
+        a = await self.db.fetchone(
+            "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
+        )
+        if a is None or a["revoked_at"] or not a["wake"]:
+            self._pending.pop(agent_id, None)
+            return
+        wake = json.loads(a["wake"])
+        qh = wake.get("quiet_hours")
+        quiet, ends = quiet_state(qh, self._clock(), self.default_tz)
+        if quiet and ends is not None:
+            st.due = ends.timestamp()  # hold: one coalesced wake when quiet hours end
+            return
+        recent = await self._recent_wakes(agent_id)
+        if len(recent) >= self.max_per_hour:
+            now = self._now()
+            st.due = recent[0] + 3600  # the oldest wake leaves the window then
+            if st.capped_logged_until <= now:  # one log row per window, not per message
+                st.capped_logged_until = st.due
+                await self._log(
+                    agent_id,
+                    SUPPRESSED,
+                    f"cap of {self.max_per_hour}/hour reached",
+                    ok=False,
+                    error="cap_reached",
+                )
+                log.warning("wake cap reached", extra={"agent_id": agent_id})
+            return
+        count, rooms = st.count, st.rooms
+        self._pending.pop(agent_id, None)
+        self._last_fired[agent_id] = self._now()
+        await self._send(agent_id, wake, a["machine"], count, rooms)
+
+    async def _recent_wakes(self, agent_id: str) -> list[float]:
+        since = (self._clock() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        rows = await self.db.fetchall(
+            "SELECT at FROM wake_log WHERE agent_id = ? AND at > ? AND type != ? ORDER BY at",
+            (agent_id, since, SUPPRESSED),
+        )
+        return [datetime.fromisoformat(r["at"].replace("Z", "+00:00")).timestamp() for r in rows]
+
+    # ---- delivery --------------------------------------------------------------------------
+    async def _send(
+        self,
+        agent_id: str,
+        wake: dict[str, Any],
+        machine: str | None,
+        count: int,
+        rooms: Counter[str],
+    ) -> None:
+        wtype = wake["type"]
+        text = summary_text(count, rooms)
+        wid = new_id()
+        if wtype in UNSUPPORTED_TYPES:
+            await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
+            return
+        if wtype in NODE_TYPES:
+            node_id = f"node-{machine}" if machine else None
+            if node_id is None:
+                await self._log(agent_id, wtype, text, ok=False, error="no_machine", wid=wid)
+            elif not self.notifier.is_listening(node_id):
+                await self._log(agent_id, wtype, text, ok=False, error="node_offline", wid=wid)
+            else:
+                top = max((r for r in rooms if r), key=lambda r: rooms[r], default="")
+                data = {
+                    "id": wid,
+                    "action": wtype,
+                    "target": wake["target"],
+                    "count": count,
+                    "room": top,
+                }
+                await self._log(agent_id, wtype, text, ok=False, error="pending", wid=wid)
+                self._awaiting[wid] = _Await(agent_id, node_id, self._now() + RESULT_TIMEOUT_S)
+                await self.notifier.emit("wake_request", data, [node_id])
+            return
+        ok, error = await self._http_wake(wtype, wake["target"], text)
+        await self._log(agent_id, wtype, text, ok=ok, error=error, wid=wid)
+
+    async def _http_wake(
+        self, wtype: str, target: dict[str, Any], text: str
+    ) -> tuple[bool, str | None]:
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S)
+        try:
+            if wtype == "ntfy":
+                r = await client.post(
+                    _https_url(target["url"]),
+                    content=text.encode(),
+                    headers={"Title": "Agent Hub", "Priority": "default"},
+                )
+            else:
+                token = self._secret(target["token_item"])
+                if not token:
+                    return False, "no_token"
+                r = await client.post(
+                    _https_url(target["url"]),
+                    json={"text": text},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except ValueError:
+            return False, "bad_target"
+        except httpx.HTTPError:
+            return False, "http_error"
+        finally:
+            if self._http is None:
+                await client.aclose()
+        return (True, None) if r.status_code < 300 else (False, f"http_{r.status_code}")
+
+    # ---- results from a node ---------------------------------------------------------------
+    async def on_result(self, node_id: str, msg: dict[str, Any]) -> bool:
+        """A `wake_result` frame from `node_id`. Only the node a wake was sent to may answer it."""
+        wid, ok, err = msg.get("id"), msg.get("ok"), msg.get("error")
+        if not isinstance(wid, str) or not isinstance(ok, bool):
+            return False
+        waiting = self._awaiting.get(wid)
+        if waiting is None or waiting.node_id != node_id:
+            return False
+        if err is not None and not (isinstance(err, str) and _CODE.fullmatch(err)):
+            err = "bad_error_code"  # never store free text from a node
+        del self._awaiting[wid]
+        await self._finish(wid, ok=ok, error=None if ok else (err or "failed"))
+        return True
+
+    async def _finish(self, wid: str, *, ok: bool, error: str | None) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
+            )
+
+    async def _log(
+        self,
+        agent_id: str,
+        wtype: str,
+        reason: str,
+        *,
+        ok: bool,
+        error: str | None,
+        wid: str | None = None,
+    ) -> None:
+        at = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"  # the dispatcher's clock
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO wake_log(id, agent_id, type, reason, at, ok, error) VALUES (?,?,?,?,?,?,?)",
+                (wid or new_id(), agent_id, wtype, reason, at, int(ok), error),
+            )
+
+    # ---- loop ------------------------------------------------------------------------------
+    async def run(self) -> None:
+        """Consume every committed message (the notifier tap) and tick once a second."""
+        top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
+        self._last_seq = top["s"] if top else 0  # never wake for history
+        tap = self.notifier.tap(maxsize=5000)
+        try:
+            while True:
+                try:
+                    _type, data = await asyncio.wait_for(tap.queue.get(), 1.0)
+                    seq = int(data["seq"])
+                    if seq > self._last_seq:
+                        self._last_seq = seq
+                    with contextlib.suppress(Exception):
+                        await self.on_message(seq)
+                except TimeoutError:
+                    pass
+                if (
+                    tap.overflowed and tap.queue.empty()
+                ):  # events were dropped: catch up from the db
+                    tap.overflowed = False
+                    rows = await self.db.fetchall(
+                        "SELECT seq FROM messages WHERE seq > ? ORDER BY seq LIMIT 1000",
+                        (self._last_seq,),
+                    )
+                    for r in rows:
+                        self._last_seq = r["seq"]
+                        with contextlib.suppress(Exception):
+                            await self.on_message(r["seq"])
+                try:
+                    await self.tick()
+                except Exception:
+                    log.exception("wake tick failed")
+        finally:
+            self.notifier.untap(tap)

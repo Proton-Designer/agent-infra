@@ -40,6 +40,10 @@ class Notifier:
         self._subs: dict[str, set[Subscription]] = defaultdict(set)
         self._taps: set[Subscription] = set()
 
+    def is_listening(self, agent_id: str) -> bool:
+        """A push stream or a long-poll is open for this agent right now."""
+        return bool(self._subs.get(agent_id) or self._waiters.get(agent_id))
+
     def latest(self, agent_id: str) -> int:
         """Highest seq published to this agent since process start (0 if none)."""
         return self._latest.get(agent_id, 0)
