@@ -475,3 +475,27 @@ def test_declared_domain_is_slugified_like_folders():
     assert resolve_domain("R&D/Labs/x.md", "R&D/Labs")[0] == "r-d/labs"
     assert resolve_domain("Résumé/x.md", "Résumé")[0] == "resume"
     assert resolve_domain("Résumé/x.md", "Resume/Sub")[0] == "resume/sub"
+
+
+def test_the_shipped_note_template_parses_cleanly_and_is_not_private():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / "templates" / "note-template.md").read_text()
+    n = parse(text, "Template.md")
+    assert n.parse_error is None and not n.private and n.type == "concept"
+    assert (
+        n.relations == {} and n.generic_relations == []
+    )  # every relation in the template is empty
+    # the template's keys are exactly the whitelist the parser accepts
+    for key in ("part_of", "works_with", "works_at", "owns", "depends_on", "decided_in", "about",
+                "related_to", "superseded_by"):  # fmt: skip
+        assert key in text and key.upper() in RELATION_WHITELIST
+    conv = (Path(__file__).resolve().parents[2] / "templates" / "BRAIN-CONVENTIONS.md").read_text()
+    for needle in (
+        "visibility: private",
+        "_Private/",
+        "superseded_by",
+        "as-of date",
+        "One owner per kind of data",
+    ):
+        assert needle in conv, needle

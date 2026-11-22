@@ -1,4 +1,4 @@
-# Agent Hub image (ARM64 on the Mac Mini). Pin by digest before production:
+# Agent Hub + Brain image (ARM64 on the Mac Mini). Pin by digest before production:
 #   docker buildx imagetools inspect python:3.12-slim-bookworm   (NU-2: needs Docker installed)
 FROM ghcr.io/astral-sh/uv:0.13.9 AS uv
 
@@ -15,9 +15,10 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY hub ./hub
+COPY brain ./brain
 
 # Run as an unprivileged user; /data is the volume holding hub.db.
-RUN useradd --system --uid 10001 --home /app hub && mkdir /data && chown hub /data
+RUN useradd --system --uid 10001 --home /app hub && mkdir /data /state && chown hub /data /state
 USER hub
 VOLUME /data
 EXPOSE 8700

@@ -1,4 +1,5 @@
-# Agent Hub. Docker is not installed on the Mini yet (NU-2); until then use scripts/hub-dev.sh.
+# Agent Hub + Brain (Neo4j, indexer, brain-mcp). Docker is not installed on the Mini yet (NU-2);
+# until then use scripts/hub-dev.sh and scripts/brain-dev.sh (docs/runbooks/phase2-demo.md).
 # Config comes from environment variables (see .env.example); secrets never go in this file.
 services:
   hub:
@@ -18,6 +19,11 @@ services:
       HUB_LOG_LEVEL: ${HUB_LOG_LEVEL:-INFO}
       # Host name Tailscale Serve presents (MCP DNS-rebinding protection), e.g. mini.tail1234.ts.net
       HUB_MCP_ALLOWED_HOSTS: ${HUB_MCP_ALLOWED_HOSTS:-}
+      # After a revoke the hub tells brain-mcp to drop its introspection cache (best effort).
+      HUB_BRAIN_MCP_URL: http://brain-mcp:8710
+      HUB_BRAIN_SERVICE_TOKEN_FILE: /run/secrets/brain_service_token
+    secrets:
+      - brain_service_token
     volumes:
       - hub-data:/data
     mem_limit: 512m
@@ -32,5 +38,131 @@ services:
       retries: 3
       start_period: 10s
 
+
+  # ---- Brain ---------------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:2026.10.2  # pin the exact patch; ARM64 image (docs/10 §7)
+    container_name: brain-neo4j
+    restart: unless-stopped
+    ports:  # loopback only: reach the browser through Tailscale Serve or an SSH tunnel
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 512m
+      NEO4J_server_jvm_additional: -XX:+ExitOnOutOfMemoryError
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:7474 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 45s
+
+  brain-indexer:
+    image: agent-infra-hub:0.1.0  # same image as the hub (the `brain` package is in it)
+    build: .
+    container_name: brain-indexer
+    restart: unless-stopped
+    command: ["python", "-m", "brain", "run"]
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BRAIN_ROOT_FOLDER_ID: ${BRAIN_ROOT_FOLDER_ID:?set BRAIN_ROOT_FOLDER_ID in .env}
+      BRAIN_POLL_INTERVAL_S: ${BRAIN_POLL_INTERVAL_S:-45}
+      BRAIN_STATE_PATH: /state/indexer.db
+      BRAIN_NEO4J_URI: bolt://neo4j:7687
+      BRAIN_NEO4J_USER: neo4j
+      BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      BRAIN_TOKEN_FILE: /run/secrets/brain_google_token  # written by `brain auth` (see the runbook)
+      BRAIN_HUB_URL: http://hub:8700  # #brain-updates (counts only) and #ops alerts; optional
+      BRAIN_HUB_TOKEN_FILE: /run/secrets/brain_indexer_hub_token
+    secrets:
+      - brain_google_token
+      - brain_indexer_hub_token
+    volumes:
+      - indexer-state:/state
+    mem_limit: 256m
+    healthcheck:  # the indexer's own /healthz binds 127.0.0.1 INSIDE the container
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8711/healthz', timeout=2).status == 200 else 1)"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+
+  brain-mcp:
+    image: agent-infra-hub:0.1.0
+    build: .
+    container_name: brain-mcp
+    restart: unless-stopped
+    # Binds 0.0.0.0 INSIDE the container only (the settings class insists on loopback, so the app
+    # factory is run directly); compose publishes it on the host's 127.0.0.1.
+    command:
+      - python
+      - -m
+      - uvicorn
+      - --factory
+      - brain.mcp.__main__:build
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8710"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8710:8710"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BRAIN_HUB_URL: http://hub:8700  # token introspection (POST /v1/auth/introspect)
+      BRAIN_SERVICE_TOKEN_FILE: /run/secrets/brain_service_token
+      BRAIN_NEO4J_URI: bolt://neo4j:7687
+      BRAIN_NEO4J_USER: neo4j
+      BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      # Host name Tailscale Serve presents for /mcp (DNS-rebinding protection)
+      BRAIN_MCP_ALLOWED_HOSTS: ${BRAIN_MCP_ALLOWED_HOSTS:-}
+    secrets:
+      - brain_service_token
+    mem_limit: 256m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8710/healthz', timeout=2).status == 200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+# Secret files live under ./secrets/ (gitignored). Create them as described in
+# docs/runbooks/phase2-demo.md; none of them is ever committed.
+secrets:
+  brain_service_token:  # the brain service's hub token (scope auth:introspect)
+    file: ./secrets/brain-service-token
+  brain_google_token:  # Google refresh token JSON from `brain auth` with BRAIN_TOKEN_FILE set
+    file: ./secrets/brain-google-token.json
+  brain_indexer_hub_token:  # a hub token for the indexer agent (posts to #brain-updates, #ops)
+    file: ./secrets/brain-indexer-hub-token
+
 volumes:
   hub-data:
+  neo4j-data:
+  neo4j-logs:
+  indexer-state:
