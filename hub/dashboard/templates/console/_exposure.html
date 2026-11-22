@@ -1,0 +1,3 @@
+<div id="exposure"><span class="chip {{ 'ok' if exposure.ok else ('bad' if exposure.ok is false else 'off') }}">{% if not exposure.enabled %}watch off{% elif exposure.ok is none %}not run yet{% elif exposure.ok %}ok{% else %}FAILING{% endif %}</span>
+<span class="muted">only 127.0.0.1:8720 may be funnelled · last check {{ exposure.ago }}{% if exposure.ago not in ("never", "not run yet") %} ago{% endif %}</span>
+{% if exposure.enabled %}<button hx-post="/dashboard/security/exposure/run" hx-target="#exposure" hx-swap="outerHTML">Check now</button>{% endif %}</div>

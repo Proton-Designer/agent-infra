@@ -238,6 +238,11 @@ class SlackBridge(DoorbellCore):
         return d
 
     # ------------------------------------------------------------------ plumbing
+    async def is_switched_off(self) -> bool:
+        """The owner's runtime kill switch for the whole bridge (slack_state `bridge_off`=1, set from the
+        console Security page). It can only turn a configured bridge OFF; env decides whether one exists."""
+        return await self._state("bridge_off") == "1"
+
     async def _state(self, key: str) -> str | None:
         r = await self.db.fetchone("SELECT value FROM slack_state WHERE key=?", (key,))
         return r["value"] if r else None
@@ -362,6 +367,11 @@ class SlackBridge(DoorbellCore):
             return False
         if not await self._eligible():
             await self._suppress("agent_tier")
+            return False
+        if (
+            await self.is_switched_off()
+        ):  # the console kill switch (Security page): held, nothing is dropped
+            await self._suppress("switched_off")
             return False
         if (why := await self._gate()) is not None:
             await self._suppress(why)
@@ -546,7 +556,7 @@ class SlackBridge(DoorbellCore):
         if now < self._poll_due:
             return 0
         ctx = await self._ctx()
-        if ctx is None or await Limits.is_paused(self.db):
+        if ctx is None or await Limits.is_paused(self.db) or await self.is_switched_off():
             return 0  # held, not dropped: nothing is marked seen
         token = self._token()
         if token is None:

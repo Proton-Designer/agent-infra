@@ -1,0 +1,31 @@
+<div id="brain" hx-get="/dashboard/fragments/brain" hx-trigger="every 60s" hx-swap="outerHTML">
+{% if not snap.ok %}
+<div class="card warn"><b>Brain data unavailable.</b> {{ reason_text }}.
+<span class="muted">Setup: hub agent <code>console-brain</code> (tier local, scope <code>brain:read</code> only), its token in <code>secrets/console_brain_token</code> (0600). See docs/runbooks/control-center.md.</span></div>
+{% else %}
+{% set s = snap.stats %}
+<div class="grid">
+<div class="card"><h3>Graph</h3><table>
+<tr><td class="muted">notes</td><td>{{ s.notes if s.notes is not none else "?" }}</td></tr>
+<tr><td class="muted">domains</td><td>{{ s.domains if s.domains is not none else "?" }}</td></tr>
+<tr><td class="muted">folders / tags / stubs</td><td>{{ s.folders if s.folders is not none else "?" }} / {{ s.tags if s.tags is not none else "?" }} / {{ s.stubs if s.stubs is not none else "?" }}</td></tr>
+</table></div>
+<div class="card{% if s.lag_bad %} warn{% endif %}"><h3>Indexer</h3><table>
+<tr><td class="muted">index age</td><td>{{ s.lag or "unknown" }}</td></tr>
+{% if s.run %}<tr><td class="muted">last run</td><td>{{ s.run.kind }} · {{ s.run.finished }}{% if s.run.finished != "running" %} ago{% endif %}</td></tr>
+<tr><td class="muted">changes / errors</td><td>{{ s.run.changes if s.run.changes is not none else "?" }} / {{ s.run.errors if s.run.errors is not none else "?" }}</td></tr>{% else %}<tr><td colspan="2" class="muted">no indexer run recorded</td></tr>{% endif %}
+</table></div>
+</div>
+<h3>Recent changes <span class="muted">titles only, untrusted text</span></h3>
+<table class="list">{% for r in snap.recent %}
+<tr><td>{% if r.link %}<a href="{{ r.link }}" rel="noopener noreferrer" target="_blank">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.superseded %} <span class="muted">(superseded)</span>{% endif %}</td><td class="muted">{{ r.type }}</td><td class="muted">{{ r.domain }}</td><td class="muted">{{ r.when }} ago</td></tr>
+{% else %}<tr><td class="muted">No notes yet.</td></tr>{% endfor %}</table>
+<h3>Unresolved links <span class="muted">names linked from notes that have no note yet</span></h3>
+<table class="list">{% for u in snap.unresolved %}
+<tr><td>{{ u.name }}</td><td class="muted">{{ u.referrers }} note{{ "s" if u.referrers != 1 }}</td><td class="muted">{{ u.from|join(", ") }}</td></tr>
+{% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table>
+{% endif %}
+<h3>Suggested links and the graph itself</h3>
+<p class="muted">Suggested links (similarity) are reviewed on the Mini with <code>scripts/prod.sh brain suggest-links --list</code>: the hub has no Neo4j access, so there is no queue here.
+{% if neo4j_url %} <a href="{{ neo4j_url }}" rel="noopener noreferrer" target="_blank">Open the Neo4j Browser</a> (tailnet only).{% endif %}</p>
+</div>

@@ -1,0 +1,159 @@
+"""Brain and Security pages (CC-6). Owner cookie + CSRF like the rest of the console; PRIVATE app only.
+State-changing routes (exposure re-check, ring/bridge kill switches) are CSRF-checked and audited with the owner as
+actor; turning something OFF is two-step enforced on the server (`confirm=yes`), turning it back on is immediate."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, Response
+
+from hub.auth.audit import audit
+from hub.auth.deps import AuthContext, get_db
+from hub.auth.limiter import client_ip
+from hub.console import brain, security, service
+from hub.dashboard import auth
+from hub.dashboard.router import _oauth_view, _owner_or_redirect, render
+
+router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+
+
+async def _chrome(request: Request, ctx: AuthContext, active: str) -> dict:
+    bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
+    return {"bar": bar, "paused": bar["paused"], "active": active}
+
+
+async def _brain_ctx(request: Request) -> dict:
+    snap = await brain.view_of(request.app.state).snapshot()
+    return {
+        "snap": snap,
+        "reason_text": brain.REASONS.get(snap["reason"] or "", ""),
+        "neo4j_url": brain.neo4j_browser_url(),
+    }
+
+
+@router.get("/brain", response_class=HTMLResponse)
+async def brain_page(request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    async with get_db(request).write() as c:
+        await audit(c, got.agent_id, "dashboard.view", "brain", {"ip": client_ip(request)})
+    return render(
+        request,
+        "console/brain.html",
+        **await _brain_ctx(request),
+        **await _chrome(request, got, "brain"),
+    )
+
+
+@router.get("/fragments/brain", response_class=HTMLResponse)
+async def brain_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return render(request, "console/_brain.html", **await _brain_ctx(request))
+
+
+async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> dict:
+    db, st = get_db(request), request.app.state
+    return {
+        "tokens": await security.tokens_view(db),
+        "audit": await security.audit_view(db, f or security.audit_filters("", "", "", "")),
+        "exposure": security.exposure_view(st),
+        "toggles": await security.toggles_view(db, st),
+        "oauth_enabled": st.settings.public_oauth_enabled,
+        "oauth": await _oauth_view(db) if st.settings.public_oauth_enabled else None,
+    }
+
+
+@router.get("/security", response_class=HTMLResponse)
+async def security_page(request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    async with get_db(request).write() as c:
+        await audit(c, got.agent_id, "dashboard.view", "security", {"ip": client_ip(request)})
+    return render(
+        request,
+        "console/security.html",
+        **await _security_ctx(request),
+        **await _chrome(request, got, "security"),
+    )
+
+
+@router.get("/fragments/audit", response_class=HTMLResponse)
+async def audit_fragment(
+    request: Request,
+    actor: str = Query(default="", max_length=64),
+    action: str = Query(default="", max_length=40),
+    ok: str = Query(default="", max_length=3),
+    before: str = Query(default="", max_length=40),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    f = security.audit_filters(actor, action, ok, before)
+    return render(
+        request, "console/_audit.html", audit=await security.audit_view(get_db(request), f)
+    )
+
+
+@router.get("/fragments/toggles", response_class=HTMLResponse)
+async def toggles_fragment(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    return render(
+        request,
+        "console/_toggles.html",
+        toggles=await security.toggles_view(get_db(request), request.app.state),
+    )
+
+
+@router.post("/security/exposure/run", response_class=HTMLResponse)
+async def exposure_run(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    auth.check_csrf(request)
+    w = getattr(request.app.state, "exposure_watch", None)
+    if w is None:
+        raise HTTPException(
+            409, detail={"code": "off", "message": "the exposure watch is not running in this hub"}
+        )
+    ok = await w.tick()
+    async with get_db(request).write() as c:
+        await audit(
+            c,
+            ctx.agent_id,
+            "console.exposure_check",
+            None,
+            {"ip": client_ip(request), "ok": bool(ok)},
+        )
+    return render(
+        request, "console/_exposure.html", exposure=security.exposure_view(request.app.state)
+    )
+
+
+@router.post("/security/toggle/{name}", response_class=HTMLResponse)
+async def toggle(
+    name: str,
+    request: Request,
+    state: str = Form(max_length=3),
+    confirm: str = Form(default="", max_length=5),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    if name not in security.TOGGLES or state not in ("on", "off"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such switch"})
+    db = get_db(request)
+    row = next(t for t in await security.toggles_view(db, request.app.state) if t["name"] == name)
+    if not row["configured"]:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "not_configured",
+                "message": f"{row['label']} is not enabled in this hub (env)",
+            },
+        )
+    if state == "off" and confirm != "yes":  # step one: only the confirm panel, nothing changes
+        return render(request, "console/_toggle_confirm.html", t=row)
+    await security.set_toggle(db, name, state == "off")
+    async with db.write() as c:
+        await audit(
+            c, ctx.agent_id, "console.toggle", name, {"ip": client_ip(request), "state": state}
+        )
+    return render(
+        request, "console/_toggles.html", toggles=await security.toggles_view(db, request.app.state)
+    )

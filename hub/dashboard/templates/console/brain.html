@@ -1,0 +1,8 @@
+{% extends "console/base_console.html" %}
+{% block title %}Brain · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/cc6.css">
+<section class="wide"><h2>Brain <span class="muted">pointers only: titles, types, counts, Drive links. Never note text.</span></h2>
+{% include "console/_brain.html" %}
+</section>
+{% endblock %}

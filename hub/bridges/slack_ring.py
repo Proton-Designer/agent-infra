@@ -182,6 +182,10 @@ class SlackRinger:
             await self._load()
         if self._clear_owed:
             await self._clear()
+        if (
+            await self.b._state("ring_off") == "1"
+        ):  # the console kill switch: the pending ring is kept
+            return False
         if self._pending is None:
             return False
         b = self.b
