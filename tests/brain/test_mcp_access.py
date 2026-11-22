@@ -247,3 +247,18 @@ async def test_cypher_read_runs_in_a_read_tx_with_5s_timeout_and_row_cap():
 def test_lucene_text_is_neutralised_and_limits_are_clamped():
     assert rd.lucene_escape('a AND (b) title:"x" *') == 'a AND \\(b\\) title\\:\\"x\\" \\*'
     assert rd.clamp(None) == 20 and rd.clamp(0) == 1 and rd.clamp(1000) == 100 and rd.clamp(7) == 7
+
+
+def test_per_domain_content_scopes():
+    from brain.mcp.access import content_allowed
+
+    a = from_introspection(
+        intro("public", "brain:read:business", "brain:read:personal", "brain:read_content:business")
+    )
+    assert a and a.has_content and not a.content and a.content_domains == ("business",)
+    assert content_allowed(a, "business/mhb") and content_allowed(a, "business")
+    assert not content_allowed(a, "personal") and not content_allowed(a, "businessx")
+    plain = from_introspection(intro("local", "brain:read", "brain:read_content"))
+    assert plain and content_allowed(plain, "anything")
+    none = from_introspection(intro("local", "brain:read"))
+    assert none and not none.has_content

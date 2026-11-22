@@ -91,7 +91,7 @@ class BrainMcp:
             return
         scope["brain_access"] = access
         scope["brain_state"] = self.state
-        await self._apps[(access.content, access.admin)](scope, receive, send)
+        await self._apps[(access.has_content, access.admin)](scope, receive, send)
 
     @staticmethod
     async def _deny(scope: Any, receive: Any, send: Any, status: int, msg: str) -> None:

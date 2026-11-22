@@ -27,15 +27,21 @@ class Access:
     tier: str
     all_domains: bool
     domains: tuple[str, ...]  # explicit prefixes (ignored when all_domains)
-    content: bool  # holds brain:read_content
+    content: bool  # holds the plain brain:read_content
     admin: bool
+    content_domains: tuple[str, ...] = ()  # brain:read_content:<prefix> grants
+
+    @property
+    def has_content(self) -> bool:
+        """May use read_note at all (for some domain)."""
+        return self.content or bool(self.content_domains)
 
 
-def _prefixes(scopes: frozenset[str]) -> tuple[str, ...]:
+def _prefixes(scopes: frozenset[str], base: str = "brain:read") -> tuple[str, ...]:
     out = []
     for s in scopes:
-        if s.startswith("brain:read:"):
-            p = s[len("brain:read:") :].strip("/").casefold()
+        if s.startswith(base + ":"):
+            p = s[len(base) + 1 :].strip("/").casefold()
             if _PREFIX.match(p):
                 out.append(p)
     return tuple(sorted(set(out)))
@@ -58,7 +64,17 @@ def from_introspection(data: dict[str, Any]) -> Access | None:
         domains=domains,
         content="brain:read_content" in scopes,
         admin=admin,
+        content_domains=_prefixes(scopes, "brain:read_content"),
     )
+
+
+def content_allowed(access: Access, domain: str | None) -> bool:
+    """read_note permission for a note in `domain`: the plain content scope, or a content grant
+    whose prefix covers it. (Visibility of the note is checked separately and always required.)"""
+    if access.content:
+        return True
+    d = (domain or "").casefold()
+    return any(d == p or d.startswith(p + "/") for p in access.content_domains)
 
 
 def domain_visible(access: Access, domain: str | None) -> bool:

@@ -15,7 +15,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain.mcp.access import Access, domain_visible
+from brain.mcp.access import Access, content_allowed, domain_visible
 from brain.mcp.reader import MAX_LIMIT, clamp, ensure_read_only
 from brain.parser import parse_note
 
@@ -271,9 +271,11 @@ async def graph_stats(ctx: Context) -> dict[str, Any]:
 )
 async def read_note(ctx: Context, drive_id: str) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
-    if not access.content:
+    if not access.has_content:
         raise BrainError(403, "missing scope brain:read_content")
     ptr = await _must_see(state, access, drive_id)
+    if not content_allowed(access, ptr.get("domain")):
+        raise BrainError(404, "no such note")  # content grant doesn't cover this domain
     if ptr.get("metadata_only") or str(ptr.get("mime_type") or "").startswith(
         "application/vnd.google-apps."
     ):
@@ -293,7 +295,7 @@ async def read_note(ctx: Context, drive_id: str) -> dict[str, Any]:
     # Re-check visibility on what Drive actually returned: a note whose folder/frontmatter moved
     # it out of the caller's domains since the last index run must not be served.
     live = parse_note(text, filename=meta.name, path=ptr.get("path"), size=len(data))
-    if not domain_visible(access, live.domain):
+    if not domain_visible(access, live.domain) or not content_allowed(access, live.domain):
         raise BrainError(404, "no such note")
     truncated = len(text) > MAX_CONTENT_CHARS
     return wrap(

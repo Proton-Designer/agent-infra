@@ -366,3 +366,17 @@ async def test_limits_are_capped_at_100_and_vector_mode_is_refused(st: Stack):
         assert (
             await s.call_tool("get_note", {"drive_id": "b1", "title": "Acme"})
         ).is_error  # exactly one
+
+
+@stacked()
+async def test_per_domain_content_scope_limits_read_note_to_its_domain(st: Stack):
+    tok = await st.agent(
+        "pubd", "public", ["brain:read", "hub:read"],
+        extra=["brain:read:business", "brain:read:personal", "brain:read_content:business/mhb"],
+    )  # fmt: skip
+    async with st.session(tok) as s:
+        assert "read_note" in {t.name for t in (await s.list_tools()).tools}
+        assert not (await s.call_tool("read_note", {"drive_id": "b1"})).is_error  # business/mhb
+        # visible (personal is readable) but the content grant doesn't cover it
+        assert (await s.call_tool("read_note", {"drive_id": "p1"})).is_error
+        assert not (await s.call_tool("get_note", {"drive_id": "p1"})).is_error  # pointer is fine
