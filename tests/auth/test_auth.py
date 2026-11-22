@@ -447,3 +447,11 @@ async def test_limiter_key_is_ip_and_token_fingerprint(hub):
     assert bare.status_code == 401
     assert any(k.startswith("198.51.100.7|") and len(k.split("|")[1]) == 16 for k in seen)
     assert "198.51.100.7" in seen  # no token presented: bare ip
+
+
+def test_mcp_allowed_hosts_setting_comma_separated(monkeypatch):
+    from hub.config import Settings
+
+    assert Settings().mcp_allowed_hosts == []
+    monkeypatch.setenv("HUB_MCP_ALLOWED_HOSTS", "mini.tail1234.ts.net, other.example ,")
+    assert Settings().mcp_allowed_hosts == ["mini.tail1234.ts.net", "other.example"]

@@ -1,9 +1,10 @@
 """Hub settings, read from HUB_* environment variables (see .env.example)."""
 
 import ipaddress
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -17,6 +18,16 @@ class Settings(BaseSettings):
     # Tailscale Serve forwards it. Empty = header auth off (cookie login only).
     owner_tailscale_login: str = ""
     reaper_interval_s: float = 60  # 0 disables the reaper loop
+    # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
+    # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.
+    mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+
+    @field_validator("mcp_allowed_hosts", mode="before")
+    @classmethod
+    def _split_hosts(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [h.strip() for h in v.split(",") if h.strip()]
+        return v
 
     @field_validator("host")
     @classmethod

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import aiosqlite
@@ -14,9 +15,11 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.limits import get_limits
+from hub.delivery.notify import Notifier
+from hub.limits import Limits, get_limits
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
+log = logging.getLogger("hub.tasks")
 
 # from-state -> allowed to-states. `submitted -> working` happens only through claim.
 TRANSITIONS: dict[str, frozenset[str]] = {
@@ -86,26 +89,22 @@ async def _record_update(
     }
 
 
-async def _announce(request: Request, db: Database, actor: str, posted: dict[str, Any]) -> None:
+async def _announce(db: Database, notifier: Notifier, actor: str, posted: dict[str, Any]) -> None:
     """After commit: wake long-polls/streams of everyone else in the room."""
     rows = await db.fetchall(
         "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
         (posted["room_id"], actor),
     )
     ids = [r["agent_id"] for r in rows]
-    n = request.app.state.notifier
     try:
-        await n.publish(posted["room_id"], posted["seq"], ids)
-        await n.emit("task_update", posted["event"], ids)
+        await notifier.publish(posted["room_id"], posted["seq"], ids)
+        await notifier.emit("task_update", posted["event"], ids)
     except Exception:  # the update is committed; never fail the request over a push
-        import logging
-
-        logging.getLogger("hub").exception("task_update notify failed")
+        log.exception("task_update notify failed")
 
 
-async def _guard(request: Request, db: Database, ctx: AuthContext, message_id: str) -> None:
+async def _guard(db: Database, ctx: AuthContext, message_id: str, limits: Limits) -> None:
     """Task changes post messages, so they obey the global pause and the send budget."""
-    limits = get_limits(request.app.state)
     await limits.guard_paused(db, ctx)
     row = await db.fetchone(
         "SELECT m.room_id FROM tasks t JOIN messages m ON m.id = t.message_id"
@@ -117,15 +116,11 @@ async def _guard(request: Request, db: Database, ctx: AuthContext, message_id: s
     await limits.check_send(db, ctx, row["room_id"])
 
 
-@router.post("/{message_id}/claim")
-async def claim(
-    message_id: str,
-    request: Request,
-    ctx: AuthContext = Depends(require_scope("hub:tasks")),
-    db: Database = Depends(get_db),
+async def claim_task(
+    db: Database, ctx: AuthContext, message_id: str, limits: Limits, notifier: Notifier
 ) -> dict[str, Any]:
-    """Atomic: exactly one claimer wins; everyone else gets 409."""
-    await _guard(request, db, ctx, message_id)
+    """Atomic: exactly one claimer wins; everyone else gets 409. Obeys pause and send budget."""
+    await _guard(db, ctx, message_id, limits)
     ts = now()
     async with db.write() as c:
         async with c.execute(
@@ -146,22 +141,24 @@ async def claim(
             raise _err(409, "already_claimed", f"task is {row['state']}")
         await audit(c, ctx.agent_id, "task.claim", message_id)
         posted = await _record_update(c, message_id, ctx.agent_id, "working", None, None)
-    await _announce(request, db, ctx.agent_id, posted)
+    await _announce(db, notifier, ctx.agent_id, posted)
     return {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
 
 
-@router.put("/{message_id}")
-async def update(
+async def update_task(
+    db: Database,
+    ctx: AuthContext,
     message_id: str,
-    body: UpdateBody,
-    request: Request,
-    ctx: AuthContext = Depends(require_scope("hub:tasks")),
-    db: Database = Depends(get_db),
+    state: str,
+    note: str | None,
+    result_ref: str | None,
+    limits: Limits,
+    notifier: Notifier,
 ) -> dict[str, Any]:
     """Assignee moves the task along; the poster may cancel; admins may do either."""
-    if body.state not in STATES:
+    if state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
-    await _guard(request, db, ctx, message_id)
+    await _guard(db, ctx, message_id, limits)
     ts = now()
     async with db.write() as c:
         async with c.execute(
@@ -176,15 +173,15 @@ async def update(
             raise _err(404, "not_found", "no such task")
         is_admin = "admin" in ctx.scopes
         is_assignee = row["assignee_id"] == ctx.agent_id
-        is_poster_cancel = row["sender_id"] == ctx.agent_id and body.state == "canceled"
+        is_poster_cancel = row["sender_id"] == ctx.agent_id and state == "canceled"
         if not (is_admin or is_assignee or is_poster_cancel):
             raise _err(403, "forbidden", "only the assignee (or the poster, to cancel) may update")
-        if body.state not in TRANSITIONS[row["state"]]:
-            raise _err(409, "bad_transition", f"cannot go from {row['state']} to {body.state}")
+        if state not in TRANSITIONS[row["state"]]:
+            raise _err(409, "bad_transition", f"cannot go from {row['state']} to {state}")
         res = await c.execute(
             "UPDATE tasks SET state=?, updated_at=?, result_ref=COALESCE(?, result_ref)"
             " WHERE message_id=? AND state=?",
-            (body.state, ts, body.result_ref, message_id, row["state"]),
+            (state, ts, result_ref, message_id, row["state"]),
         )
         if res.rowcount != 1:  # state moved under us
             raise _err(409, "bad_transition", "task state changed; retry")
@@ -193,10 +190,33 @@ async def update(
             ctx.agent_id,
             "task.update",
             message_id,
-            {"from": row["state"], "to": body.state, "note": body.note},
+            {"from": row["state"], "to": state, "note": note},
         )
-        posted = await _record_update(
-            c, message_id, ctx.agent_id, body.state, body.note, body.result_ref
-        )
-    await _announce(request, db, ctx.agent_id, posted)
-    return {"message_id": message_id, "state": body.state}
+        posted = await _record_update(c, message_id, ctx.agent_id, state, note, result_ref)
+    await _announce(db, notifier, ctx.agent_id, posted)
+    return {"message_id": message_id, "state": state}
+
+
+@router.post("/{message_id}/claim")
+async def claim(
+    message_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(require_scope("hub:tasks")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    st = request.app.state
+    return await claim_task(db, ctx, message_id, get_limits(st), st.notifier)
+
+
+@router.put("/{message_id}")
+async def update(
+    message_id: str,
+    body: UpdateBody,
+    request: Request,
+    ctx: AuthContext = Depends(require_scope("hub:tasks")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    st = request.app.state
+    return await update_task(
+        db, ctx, message_id, body.state, body.note, body.result_ref, get_limits(st), st.notifier
+    )

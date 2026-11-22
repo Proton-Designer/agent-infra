@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from tests.delivery.conftest import add_message
 
 
@@ -97,3 +99,31 @@ async def test_task_endpoints_obey_pause_and_send_budget(hub):
     assert (
         await hub.client.post(f"/v1/tasks/{mid}/claim", headers=hub.h(toks[1]))
     ).status_code == 200
+
+
+async def test_task_service_functions_are_what_routes_call(hub):
+    """eng2's MCP tools call these directly: same guards, same atomic claim, same events."""
+    from hub.auth.deps import AuthContext
+    from hub.delivery.tasks import claim_task, update_task
+    from hub.limits import get_limits
+
+    await hub.make("w0")
+    await hub.make("poster")
+    mid, _ = await add_message(hub, "poster", kind="task", task=True)
+    ctx = AuthContext("w0", "sdk_worker", "local", "permanent", None, frozenset({"hub:tasks"}), "t")
+    limits, notifier = get_limits(hub.app.state), hub.app.state.notifier
+    sub = notifier.subscribe("poster")
+    r = await claim_task(hub.db, ctx, mid, limits, notifier)
+    assert r == {"message_id": mid, "state": "working", "assignee_id": "w0"}
+    kinds = [sub.queue.get_nowait()[0] for _ in range(sub.queue.qsize())]
+    assert kinds == ["message", "task_update"]
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as e:
+        await claim_task(hub.db, ctx, mid, limits, notifier)
+    assert e.value.status_code == 409
+    done = await update_task(hub.db, ctx, mid, "completed", "ok", "note:1", limits, notifier)
+    assert done["state"] == "completed"
+    with pytest.raises(HTTPException) as e:
+        await update_task(hub.db, ctx, mid, "bogus", None, None, limits, notifier)
+    assert e.value.status_code == 422
