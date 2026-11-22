@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Literal, Protocol
 
-from fastapi import Request
+from starlette.requests import HTTPConnection
 
 AuditMode = Literal["audit", "summary", "skip"]
 
@@ -48,7 +48,7 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     """Peer address; X-Forwarded-For is honoured only when the peer is loopback.
 
     Tailscale Serve and cloudflared both connect from 127.0.0.1. Anyone else could forge the

@@ -1,0 +1,155 @@
+"""Presence: status, heartbeats, live-connection tracking (docs/20 §4, §6).
+
+An agent is effectively `offline` when it has no live stream AND no heartbeat in 120 s.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from hub.auth.tokens import in_seconds
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.delivery.notify import Notifier
+
+STALE_S = 120
+SESSION_TTL_S = 12 * 3600
+SETTABLE = ("idle", "busy", "blocked", "away")
+
+
+def stale_cutoff() -> str:
+    return in_seconds(-STALE_S)
+
+
+class Presence:
+    def __init__(self, db: Database, notifier: Notifier) -> None:
+        self.db, self.notifier = db, notifier
+        self._conns: dict[str, int] = {}
+
+    async def reset(self) -> None:
+        """Process start: no connections survive a restart."""
+        async with self.db.write() as c:
+            await c.execute("UPDATE presence SET connected=0")
+
+    async def _announce(self, agent_id: str) -> None:
+        row = await self.db.fetchone(
+            "SELECT status, task, eta, connected, heartbeat_at FROM presence WHERE agent_id=?",
+            (agent_id,),
+        )
+        if row is None:
+            return
+        live = bool(row["connected"]) or (row["heartbeat_at"] or "") > stale_cutoff()
+        data = {
+            "agent_id": agent_id,
+            "status": row["status"] if live else "offline",
+            "task": row["task"],
+            "eta": row["eta"],
+        }
+        await self.notifier.emit("presence", data, None)
+
+    # connect/disconnect run inside stream handlers that the server cancels when a client drops.
+    # A cancel landing mid-transaction would abort the rollback and wedge the shared connection
+    # ("cannot start a transaction within a transaction"), so the DB work is shielded.
+    async def connect(self, agent_id: str, kind: str) -> None:
+        await asyncio.shield(self._connect(agent_id, kind))
+
+    async def disconnect(self, agent_id: str) -> None:
+        await asyncio.shield(self._disconnect(agent_id))
+
+    async def _connect(self, agent_id: str, kind: str) -> None:
+        self._conns[agent_id] = self._conns.get(agent_id, 0) + 1
+        if self._conns[agent_id] == 1:
+            async with self.db.write() as c:
+                await c.execute(
+                    "UPDATE presence SET connected=1, connection_kind=?, heartbeat_at=?,"
+                    " status=CASE WHEN status='offline' THEN 'idle' ELSE status END"
+                    " WHERE agent_id=?",
+                    (kind, now(), agent_id),
+                )
+            await self._announce(agent_id)
+
+    async def _disconnect(self, agent_id: str) -> None:
+        n = self._conns.get(agent_id, 0) - 1
+        if n > 0:
+            self._conns[agent_id] = n
+            return
+        self._conns.pop(agent_id, None)
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE presence SET connected=0, heartbeat_at=? WHERE agent_id=?",
+                (now(), agent_id),
+            )
+        await self._announce(agent_id)
+
+    async def set_status(
+        self, agent_id: str, status: str, task: str | None, eta: str | None
+    ) -> dict[str, Any]:
+        """Also counts as a heartbeat."""
+        await self._touch(agent_id, status, task, eta)
+        await self._announce(agent_id)
+        return {"agent_id": agent_id, "status": status, "task": task, "eta": eta}
+
+    async def heartbeat(self, agent_id: str) -> None:
+        before = await self.db.fetchone(
+            "SELECT status, connected, heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
+        )
+        was_live = before is not None and (
+            bool(before["connected"]) or (before["heartbeat_at"] or "") > stale_cutoff()
+        )
+        await self._touch(agent_id, None, None, None)
+        if not was_live:
+            await self._announce(agent_id)
+
+    async def _touch(
+        self, agent_id: str, status: str | None, task: str | None, eta: str | None
+    ) -> None:
+        ts = now()
+        async with self.db.write() as c:
+            if status is None:
+                await c.execute(
+                    "UPDATE presence SET heartbeat_at=?,"
+                    " status=CASE WHEN status='offline' THEN 'idle' ELSE status END"
+                    " WHERE agent_id=?",
+                    (ts, agent_id),
+                )
+            else:
+                await c.execute(
+                    "UPDATE presence SET status=?, task=?, eta=?, heartbeat_at=? WHERE agent_id=?",
+                    (status, task, eta, ts, agent_id),
+                )
+            # Session identities live 12 h from their last heartbeat; children (2 h) do not extend.
+            exp = in_seconds(SESSION_TTL_S)
+            cur = await c.execute(
+                "UPDATE agents SET expires_at=? WHERE id=? AND lifecycle='session'"
+                " AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at < ?",
+                (exp, agent_id, exp),
+            )
+            if cur.rowcount:
+                await c.execute(
+                    "UPDATE tokens SET expires_at=? WHERE agent_id=? AND revoked_at IS NULL"
+                    " AND expires_at IS NOT NULL",
+                    (exp, agent_id),
+                )
+
+    async def sweep_stale(self) -> list[str]:
+        """Flip agents with no stream and no recent heartbeat to offline. Returns their ids."""
+        cut = stale_cutoff()
+        rows = await self.db.fetchall(
+            "SELECT agent_id FROM presence WHERE connected=0 AND status != 'offline'"
+            " AND (heartbeat_at IS NULL OR heartbeat_at <= ?)",
+            (cut,),
+        )
+        ids = [r["agent_id"] for r in rows]
+        if ids:
+            async with self.db.write() as c:
+                await c.executemany(
+                    "UPDATE presence SET status='offline' WHERE agent_id=?", [(i,) for i in ids]
+                )
+            for i in ids:
+                await self.notifier.emit(
+                    "presence",
+                    {"agent_id": i, "status": "offline", "task": None, "eta": None},
+                    None,
+                )
+        return ids

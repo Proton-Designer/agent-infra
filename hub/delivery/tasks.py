@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+import aiosqlite
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
-from hub.db.util import now
+from hub.db.util import new_id, now
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
@@ -36,9 +39,73 @@ def _err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
+async def _record_update(
+    c: aiosqlite.Connection,
+    message_id: str,
+    actor: str,
+    state: str,
+    note: str | None,
+    result_ref: str | None,
+) -> dict[str, Any]:
+    """Post a `task_update` message into the task's room (same transaction as the state change)."""
+    async with c.execute(
+        "SELECT m.room_id, m.thread_root, r.retention_days, t.assignee_id FROM messages m"
+        " JOIN rooms r ON r.id = m.room_id JOIN tasks t ON t.message_id = m.id WHERE m.id = ?",
+        (message_id,),
+    ) as cur:
+        t = await cur.fetchone()
+    assert t is not None
+    body = f"task {state}" + (f": {note}" if note else "")
+    data = {"task": message_id, "state": state, "note": note, "result_ref": result_ref}
+    cur2 = await c.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, created_at,"
+        " expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            new_id(),
+            t["room_id"],
+            actor,
+            "task_update",
+            body,
+            json.dumps(data),
+            t["thread_root"] or message_id,
+            now(),
+            in_seconds(t["retention_days"] * 86400),
+        ),
+    )
+    return {
+        "room_id": t["room_id"],
+        "seq": cur2.lastrowid,
+        "event": {
+            "message_id": message_id,
+            "state": state,
+            "assignee_id": t["assignee_id"],
+            "room_id": t["room_id"],
+            "seq": cur2.lastrowid,
+        },
+    }
+
+
+async def _announce(request: Request, db: Database, actor: str, posted: dict[str, Any]) -> None:
+    """After commit: wake long-polls/streams of everyone else in the room."""
+    rows = await db.fetchall(
+        "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
+        (posted["room_id"], actor),
+    )
+    ids = [r["agent_id"] for r in rows]
+    n = request.app.state.notifier
+    try:
+        await n.publish(posted["room_id"], posted["seq"], ids)
+        await n.emit("task_update", posted["event"], ids)
+    except Exception:  # the update is committed; never fail the request over a push
+        import logging
+
+        logging.getLogger("hub").exception("task_update notify failed")
+
+
 @router.post("/{message_id}/claim")
 async def claim(
     message_id: str,
+    request: Request,
     ctx: AuthContext = Depends(require_scope("hub:tasks")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -62,6 +129,8 @@ async def claim(
         if won.rowcount != 1:
             raise _err(409, "already_claimed", f"task is {row['state']}")
         await audit(c, ctx.agent_id, "task.claim", message_id)
+        posted = await _record_update(c, message_id, ctx.agent_id, "working", None, None)
+    await _announce(request, db, ctx.agent_id, posted)
     return {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
 
 
@@ -69,6 +138,7 @@ async def claim(
 async def update(
     message_id: str,
     body: UpdateBody,
+    request: Request,
     ctx: AuthContext = Depends(require_scope("hub:tasks")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -108,4 +178,8 @@ async def update(
             message_id,
             {"from": row["state"], "to": body.state, "note": body.note},
         )
+        posted = await _record_update(
+            c, message_id, ctx.agent_id, body.state, body.note, body.result_ref
+        )
+    await _announce(request, db, ctx.agent_id, posted)
     return {"message_id": message_id, "state": body.state}

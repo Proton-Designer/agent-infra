@@ -6,7 +6,7 @@ from tests.delivery.conftest import add_message
 
 
 def _notifier(h) -> Notifier:
-    return h.client._transport.app.state.notifier
+    return h.app.state.notifier
 
 
 async def test_returns_existing_messages_in_envelope(hub):
@@ -119,7 +119,7 @@ async def test_subscribe_queue(hub):
     n = Notifier()
     q = n.subscribe("a")
     await n.publish("room", 7, ["a", "b"])
-    assert q.get_nowait() == ("room", 7)
+    assert q.get_nowait() == ("message", {"room_id": "room", "seq": 7})
     n.unsubscribe("a", q)
     await n.publish("room", 8, ["a"])
     assert q.empty()

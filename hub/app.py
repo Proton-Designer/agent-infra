@@ -1,5 +1,7 @@
 """FastAPI app factory. Routers from other lanes are included here."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,6 +17,9 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.notify import Notifier
+from hub.delivery.presence import Presence
+from hub.delivery.reaper import run_forever as reaper_loop
+from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
@@ -36,12 +41,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await migrate(db)
         await seed(db)
         app.state.db = db
-        # Startup stubs: reaper/presence tasks (delivery).
+        presence = Presence(db, app.state.notifier)
+        app.state.presence = presence
+        await presence.reset()
+        reaper: asyncio.Task[None] | None = None
+        if settings.reaper_interval_s > 0:
+            reaper = asyncio.create_task(
+                reaper_loop(db, app.state.notifier, presence, settings.reaper_interval_s)
+            )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         try:
             yield
         finally:
-            # Shutdown stubs: cancel background tasks.
+            if reaper is not None:
+                reaper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reaper
             await db.close()
             log.info("hub stopped")
 
@@ -56,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(tasks_router)
+    app.include_router(stream_router)
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")

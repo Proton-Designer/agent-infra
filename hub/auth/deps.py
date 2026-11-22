@@ -9,7 +9,8 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException
+from starlette.requests import HTTPConnection
 
 from hub.auth.audit import audit
 from hub.auth.limiter import AuthLimiter, NullLimiter, client_ip
@@ -39,16 +40,21 @@ def _unauthorized(message: str = "invalid or expired token") -> HTTPException:
     )
 
 
-def get_db(request: Request) -> Database:
+def get_db(request: HTTPConnection) -> Database:
     return request.app.state.db
 
 
-def get_limiter(request: Request) -> AuthLimiter:
+def get_limiter(request: HTTPConnection) -> AuthLimiter:
     return getattr(request.app.state, "auth_limiter", None) or NullLimiter()
 
 
 async def _deny(
-    db: Database, request: Request, reason: str, agent_id: str | None = None, *, fail: bool = True
+    db: Database,
+    request: HTTPConnection,
+    reason: str,
+    agent_id: str | None = None,
+    *,
+    fail: bool = True,
 ) -> None:
     """Audit a denial (with client ip), subject to the failed-auth limiter."""
     ip = client_ip(request)
@@ -61,7 +67,7 @@ async def _deny(
         await audit(c, agent_id, action, request.url.path, detail)
 
 
-async def current_agent(request: Request, db: Database = Depends(get_db)) -> AuthContext:
+async def current_agent(request: HTTPConnection, db: Database = Depends(get_db)) -> AuthContext:
     retry_after = get_limiter(request).check(client_ip(request))
     if retry_after > 0:  # blocked: no lookup, no audit row (the limiter summarises)
         raise HTTPException(
@@ -110,7 +116,7 @@ async def current_agent(request: Request, db: Database = Depends(get_db)) -> Aut
 
 def require_scope(scope: str) -> Callable[..., Awaitable[AuthContext]]:
     async def dep(
-        request: Request,
+        request: HTTPConnection,
         principal: AuthContext = Depends(current_agent),
         db: Database = Depends(get_db),
     ) -> AuthContext:

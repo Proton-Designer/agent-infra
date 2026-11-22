@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from hub.agents import service
@@ -12,6 +12,7 @@ from hub.agents.service import AgentError
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.db.conn import Database
+from hub.delivery.presence import SETTABLE
 
 router = APIRouter(prefix="/v1/agents", tags=["agents"])
 
@@ -36,6 +37,12 @@ class SpawnSession(BaseModel):
     kind: str = "claude_code"
     scopes: list[str] | None = None
     display_name: str | None = None
+
+
+class SetStatus(BaseModel):
+    status: str
+    task: str | None = Field(default=None, max_length=200)
+    eta: str | None = Field(default=None, max_length=64)
 
 
 class CreateChild(BaseModel):
@@ -105,6 +112,28 @@ async def create_child(
     except AgentError as e:
         raise _http(e) from e
     return {"id": c.id, "token": c.token, "expires_at": c.expires_at}
+
+
+@router.put("/me/status")
+async def set_status(
+    body: SetStatus, request: Request, ctx: AuthContext = Depends(require_scope("hub:read"))
+) -> dict[str, Any]:
+    """Set my presence (also counts as a heartbeat)."""
+    if body.status not in SETTABLE:
+        raise HTTPException(
+            422, detail={"code": "invalid_status", "message": f"status must be one of {SETTABLE}"}
+        )
+    return await request.app.state.presence.set_status(
+        ctx.agent_id, body.status, body.task, body.eta
+    )
+
+
+@router.post("/me/heartbeat")
+async def heartbeat(
+    request: Request, ctx: AuthContext = Depends(require_scope("hub:read"))
+) -> dict[str, bool]:
+    await request.app.state.presence.heartbeat(ctx.agent_id)
+    return {"ok": True}
 
 
 @router.get("")

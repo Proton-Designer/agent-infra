@@ -1,0 +1,171 @@
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import websockets
+
+from tests.delivery.conftest import add_message
+
+
+async def read_events(resp: httpx.Response):
+    """Yield (event, data) from an SSE response."""
+    event, data = None, None
+    async for line in resp.aiter_lines():
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data = json.loads(line[5:].strip())
+        elif line == "" and event is not None:
+            yield event, data
+            event, data = None, None
+
+
+async def next_of(it, kind: str, timeout: float = 5) -> Any:  # noqa: ASYNC109
+    async def go():
+        async for ev, data in it:
+            if ev == kind:
+                return data
+        raise AssertionError(f"stream ended before a {kind} event")
+
+    return await asyncio.wait_for(go(), timeout)
+
+
+async def test_sse_receives_message_event(live):
+    h = live.hub
+    a, _ = await h.make("a"), await h.make("b")
+    async with h.client.stream("GET", "/v1/stream", headers=h.h(a)) as resp:
+        assert resp.status_code == 200
+        it = read_events(resp)
+        hello = await next_of(it, "hello")
+        assert hello["agent_id"] == "a"
+        _, seq = await add_message(h, "b", body="over sse", publish_to=["a"])
+        env = await next_of(it, "message")
+        assert env["content"] == "over sse" and env["seq"] == seq
+        assert env["trust"] == "untrusted_peer_content" and env["from"]["id"] == "b"
+
+
+async def test_sse_requires_auth_and_scope(live):
+    h = live.hub
+    assert (await h.client.get("/v1/stream")).status_code == 401
+    ext = await h.make("x", tier="external", scopes=["hub:send"])
+    assert (await h.client.get("/v1/stream", headers=h.h(ext))).status_code == 403
+
+
+async def test_sse_replays_backlog_since(live):
+    h = live.hub
+    a, _ = await h.make("a"), await h.make("b")
+    _, s1 = await add_message(h, "b", body="one")
+    await add_message(h, "b", body="two")
+    async with h.client.stream("GET", f"/v1/stream?since={s1}", headers=h.h(a)) as resp:
+        it = read_events(resp)
+        env = await next_of(it, "message")
+        assert env["content"] == "two"  # one is at/below the cursor
+    # Last-Event-ID works as the cursor too
+    async with h.client.stream(
+        "GET", "/v1/stream", headers={**h.h(a), "Last-Event-ID": "0"}
+    ) as resp:
+        it = read_events(resp)
+        assert (await next_of(it, "message"))["content"] == "one"
+
+
+async def test_sse_does_not_leak_other_rooms(live):
+    h = live.hub
+    a, _ = await h.make("a"), await h.make("b")
+    async with h.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id,name,kind,created_by,created_at,post_policy,invite_policy)"
+            " VALUES ('secret','#secret','group','b','t','all','members')"
+        )
+        await c.execute("INSERT INTO members(room_id,agent_id,joined_at) VALUES ('secret','b','t')")
+    async with h.client.stream("GET", "/v1/stream", headers=h.h(a)) as resp:
+        it = read_events(resp)
+        await next_of(it, "hello")
+        # notifier is told (wrongly) that `a` has seq in a room it is not in: content must not flow
+        await add_message(h, "b", room="secret", body="private", publish_to=["a"])
+        _, s2 = await add_message(h, "b", body="public", publish_to=["a"])
+        env = await next_of(it, "message")
+        assert env["content"] == "public" and env["seq"] == s2
+
+
+async def test_websocket_stream_and_heartbeat(live):
+    h = live.hub
+    a, _ = await h.make("a"), await h.make("b")
+    url = f"ws://127.0.0.1:{live.port}/v1/ws"
+    async with websockets.connect(url, additional_headers=h.h(a)) as ws:
+        hello = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert hello["event"] == "hello"
+        await add_message(h, "b", body="over ws", publish_to=["a"])
+        while True:  # own presence frames may precede the message
+            frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            if frame["event"] != "presence":
+                break
+        assert frame["event"] == "message" and frame["data"]["content"] == "over ws"
+        await ws.send(json.dumps({"type": "heartbeat"}))
+        row = await h.db.fetchone(
+            "SELECT connected, connection_kind FROM presence WHERE agent_id='a'"
+        )
+        assert (row["connected"], row["connection_kind"]) == (1, "ws")
+    await asyncio.sleep(0.3)
+    row = await h.db.fetchone("SELECT connected FROM presence WHERE agent_id='a'")
+    assert row["connected"] == 0
+
+
+async def test_websocket_rejects_bad_token(live):
+    url = f"ws://127.0.0.1:{live.port}/v1/ws"
+    try:
+        async with websockets.connect(url, additional_headers={"Authorization": "Bearer ahk_bad"}):
+            raise AssertionError("handshake should have failed")
+    except websockets.exceptions.InvalidStatus as e:
+        assert e.response.status_code in (401, 403)
+
+
+async def test_task_update_message_and_event(live):
+    h = live.hub
+    poster, worker = await h.make("poster"), await h.make("worker")
+    mid, _ = await add_message(h, "poster", kind="task", task=True)
+    async with h.client.stream("GET", "/v1/stream", headers=h.h(poster)) as resp:
+        it = read_events(resp)
+        await next_of(it, "hello")
+        r = await h.client.post(f"/v1/tasks/{mid}/claim", headers=h.h(worker))
+        assert r.status_code == 200
+        env = await next_of(it, "message")
+        assert env["kind"] == "task_update" and env["from"]["id"] == "worker"
+        assert env["thread_root"] == mid and env["data"]["state"] == "working"
+        ev = await next_of(it, "task_update")
+        assert ev["message_id"] == mid and ev["state"] == "working"
+        r = await h.client.put(
+            f"/v1/tasks/{mid}",
+            headers=h.h(worker),
+            json={"state": "completed", "note": "done", "result_ref": "note:x"},
+        )
+        assert r.status_code == 200
+        env = await next_of(it, "message")
+        assert env["data"] == {
+            "task": mid,
+            "state": "completed",
+            "note": "done",
+            "result_ref": "note:x",
+        }
+    # also in the room history for everyone via inbox
+    inbox = (await h.client.get("/v1/inbox", headers=h.h(poster))).json()["messages"]
+    assert [m["kind"] for m in inbox if m["kind"] == "task_update"] == [
+        "task_update",
+        "task_update",
+    ]
+
+
+async def test_dropped_streams_do_not_wedge_the_db(live):
+    """Regression: a client dropping mid-stream must never leave the shared connection in a txn."""
+    h = live.hub
+    a = await h.make("a")
+    for _ in range(15):
+        async with h.client.stream("GET", "/v1/stream", headers=h.h(a)) as resp:
+            it = read_events(resp)
+            await next_of(it, "hello")
+    await asyncio.sleep(0.3)
+    row = await h.db.fetchone("SELECT connected FROM presence WHERE agent_id='a'")
+    assert row["connected"] == 0
+    # a write after all the cancellations still works
+    r = await h.client.put("/v1/agents/me/status", headers=h.h(a), json={"status": "busy"})
+    assert r.status_code == 200

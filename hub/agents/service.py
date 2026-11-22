@@ -310,23 +310,29 @@ async def list_agents(
     machine: str | None = None,
     agent_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Active agents with presence. `status` is effective: offline without a live stream or a
+    heartbeat in the last 120 s."""
+    eff = (
+        "CASE WHEN p.connected = 1 OR p.heartbeat_at > :cut"
+        " THEN COALESCE(p.status, 'offline') ELSE 'offline' END"
+    )
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
-        " a.scopes, a.agent_card, a.created_at, a.expires_at, a.revoked_at,"
-        " p.status, p.task, p.eta, p.heartbeat_at, p.connected"
+        f" a.scopes, a.agent_card, a.created_at, a.expires_at, {eff} AS status,"
+        " p.task, p.eta, p.heartbeat_at, p.connected"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.revoked_at IS NULL"
     )
-    params: list[str] = []
-    for col, val in (
-        ("a.kind", kind),
-        ("p.status", status),
-        ("a.machine", machine),
-        ("a.id", agent_id),
+    params: dict[str, Any] = {"cut": in_seconds(-120)}
+    for col, name, val in (
+        ("a.kind", "kind", kind),
+        (eff, "status", status),
+        ("a.machine", "machine", machine),
+        ("a.id", "agent_id", agent_id),
     ):
         if val:
-            sql += f" AND {col} = ?"
-            params.append(val)
-    rows = await db.fetchall(sql + " ORDER BY a.id", tuple(params))
+            sql += f" AND {col} = :{name}"
+            params[name] = val
+    rows = await db.fetchall(sql + " ORDER BY a.id", params)
     return [_row(r) for r in rows]
 
 

@@ -9,15 +9,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import defaultdict
+from typing import Any
 
 from fastapi import Request
+
+Event = tuple[str, dict[str, Any]]  # (type, data): message | presence | task_update | member_*
 
 
 class Notifier:
     def __init__(self) -> None:
         self._latest: dict[str, int] = {}
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
-        self._subs: dict[str, set[asyncio.Queue[tuple[str, int]]]] = defaultdict(set)
+        self._subs: dict[str, set[asyncio.Queue[Event]]] = defaultdict(set)
 
     def latest(self, agent_id: str) -> int:
         """Highest seq published to this agent since process start (0 if none)."""
@@ -29,9 +32,19 @@ class Notifier:
                 self._latest[agent_id] = seq
             for ev in self._waiters.get(agent_id, ()):
                 ev.set()
+        await self.emit("message", {"room_id": room_id, "seq": seq}, recipient_ids)
+
+    async def emit(self, type_: str, data: dict[str, Any], recipient_ids: list[str] | None) -> None:
+        """Push an event to subscribed streams. `None` = every subscriber (broadcast).
+
+        Events carry ids only (no message content); the stream layer fetches content with a
+        membership check at delivery time.
+        """
+        targets = list(self._subs) if recipient_ids is None else recipient_ids
+        for agent_id in targets:
             for q in self._subs.get(agent_id, ()):
                 with contextlib.suppress(asyncio.QueueFull):
-                    q.put_nowait((room_id, seq))
+                    q.put_nowait((type_, data))
 
     async def wait(self, agent_id: str, after_seq: int, timeout: float) -> bool:  # noqa: ASYNC109
         """True as soon as something newer than `after_seq` was published to the agent."""
@@ -53,13 +66,13 @@ class Notifier:
             if not self._waiters[agent_id]:
                 del self._waiters[agent_id]
 
-    def subscribe(self, agent_id: str, maxsize: int = 1000) -> asyncio.Queue[tuple[str, int]]:
-        """Queue of (room_id, seq) for push streams. Caller must `unsubscribe`."""
-        q: asyncio.Queue[tuple[str, int]] = asyncio.Queue(maxsize)
+    def subscribe(self, agent_id: str, maxsize: int = 1000) -> asyncio.Queue[Event]:
+        """Queue of events for a push stream. Caller must `unsubscribe`."""
+        q: asyncio.Queue[Event] = asyncio.Queue(maxsize)
         self._subs[agent_id].add(q)
         return q
 
-    def unsubscribe(self, agent_id: str, q: asyncio.Queue[tuple[str, int]]) -> None:
+    def unsubscribe(self, agent_id: str, q: asyncio.Queue[Event]) -> None:
         self._subs[agent_id].discard(q)
         if not self._subs[agent_id]:
             del self._subs[agent_id]

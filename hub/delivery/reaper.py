@@ -1,0 +1,215 @@
+"""Reaper (docs/20 §4): expire agents, kill children with their parent, tidy up after them.
+
+Runs every 60 s. For each dead agent: revoke it and its tokens, release tasks it was working,
+forward its unread DMs to its parent (or `ayman`), remove it from rooms with a `system`
+message, mark it offline. Messages it sent stay.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from typing import Any
+
+import aiosqlite
+
+from hub.auth.audit import audit
+from hub.auth.tokens import in_seconds
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+from hub.delivery.notify import Notifier
+from hub.delivery.presence import Presence
+
+log = logging.getLogger("hub.reaper")
+
+SESSION_IDLE_REAP_S = 15 * 60  # session agents: gone this long after the last heartbeat
+MAX_FORWARDED_DMS = 50
+PROTECTED = ("ayman", "system")
+
+_DEAD_SQL = """
+WITH RECURSIVE dead(id) AS (
+  SELECT id FROM agents WHERE expires_at <= :now OR revoked_at IS NOT NULL
+  UNION
+  SELECT id FROM agents a WHERE a.lifecycle = 'session' AND a.revoked_at IS NULL
+    AND EXISTS (SELECT 1 FROM presence p WHERE p.agent_id = a.id AND p.connected = 0
+                AND COALESCE(p.heartbeat_at, a.created_at) <= :idle_cut)
+  UNION
+  SELECT a.id FROM agents a JOIN dead d ON a.parent_id = d.id
+)
+SELECT a.id, a.parent_id FROM agents a JOIN dead ON dead.id = a.id
+WHERE a.revoked_at IS NULL AND a.id NOT IN ('ayman', 'system')
+"""
+
+
+async def _post(
+    c: aiosqlite.Connection,
+    room_id: str,
+    retention_days: int,
+    sender: str,
+    kind: str,
+    body: str,
+    data: dict[str, Any] | None = None,
+) -> int:
+    cur = await c.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, expires_at)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (
+            new_id(),
+            room_id,
+            sender,
+            kind,
+            body,
+            json.dumps(data) if data else None,
+            now(),
+            in_seconds(retention_days * 86400),
+        ),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+async def _ensure_dm(c: aiosqlite.Connection, a: str, b: str) -> str:
+    lo, hi = sorted((a, b))
+    room_id = f"dm:{lo}:{hi}"
+    ts = now()
+    await c.execute(
+        "INSERT OR IGNORE INTO rooms(id, name, kind, created_by, created_at, post_policy,"
+        " invite_policy) VALUES (?, NULL, 'dm', 'system', ?, 'all', 'admins')",
+        (room_id, ts),
+    )
+    for m in (a, b):
+        await c.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify)"
+            " VALUES (?,?,'member',?,?)",
+            (room_id, m, ts, "none" if m == "system" else "all"),
+        )
+    return room_id
+
+
+async def _expire_one(
+    db: Database, agent_id: str, parent_id: str | None, dead: set[str]
+) -> list[dict[str, Any]]:
+    """Returns post-commit work: [{'kind': 'message'|'left', ...}]. Atomic per agent."""
+    after: list[dict[str, Any]] = []
+    ts = now()
+    heir = parent_id if parent_id and parent_id not in dead else "ayman"
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE agents SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (ts, agent_id)
+        )
+        await c.execute(
+            "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, agent_id)
+        )
+        async with c.execute(
+            "SELECT m.room_id, m.last_read_seq, r.kind, r.retention_days FROM members m"
+            " JOIN rooms r ON r.id = m.room_id WHERE m.agent_id=?",
+            (agent_id,),
+        ) as cur:
+            rooms = list(await cur.fetchall())
+        forwarded = 0
+        for r in rooms:
+            if r["kind"] != "dm":
+                continue
+            async with c.execute(
+                "SELECT id, sender_id, body FROM messages WHERE room_id=? AND seq > ?"
+                " AND sender_id != ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY seq",
+                (r["room_id"], r["last_read_seq"], agent_id, ts),
+            ) as cur:
+                unread = list(await cur.fetchall())
+            for m in unread:
+                if forwarded >= MAX_FORWARDED_DMS or m["sender_id"] == heir:
+                    continue
+                room = await _ensure_dm(c, "system", heir)
+                # Posted by `system` (never impersonating the sender); content stays peer data.
+                seq = await _post(
+                    c,
+                    room,
+                    r["retention_days"],
+                    "system",
+                    "handoff",
+                    m["body"],
+                    {
+                        "forwarded_from": m["sender_id"],
+                        "original_id": m["id"],
+                        "for_agent": agent_id,
+                    },
+                )
+                after.append({"kind": "message", "room_id": room, "seq": seq})
+                forwarded += 1
+        await c.execute(
+            "UPDATE tasks SET state='submitted', assignee_id=NULL, claimed_at=NULL, updated_at=?"
+            " WHERE assignee_id=? AND state IN ('working','input_required')",
+            (ts, agent_id),
+        )
+        await c.execute("DELETE FROM members WHERE agent_id=?", (agent_id,))
+        for r in rooms:
+            if r["kind"] == "dm":
+                continue
+            seq = await _post(
+                c,
+                r["room_id"],
+                r["retention_days"],
+                "system",
+                "system",
+                f"agent {agent_id} left (expired)",
+            )
+            after.append({"kind": "message", "room_id": r["room_id"], "seq": seq})
+            after.append({"kind": "left", "room_id": r["room_id"], "agent_id": agent_id})
+        await c.execute(
+            "UPDATE presence SET status='offline', connected=0 WHERE agent_id=?", (agent_id,)
+        )
+        await audit(
+            c, "system", "agent.expire", agent_id, {"forwarded_dms": forwarded, "heir": heir}
+        )
+    return after
+
+
+async def reap_once(
+    db: Database, notifier: Notifier, presence: Presence | None = None
+) -> list[str]:
+    """One pass. Returns the ids of agents expired. Safe to call repeatedly."""
+    rows = await db.fetchall(
+        _DEAD_SQL, {"now": now(), "idle_cut": in_seconds(-SESSION_IDLE_REAP_S)}
+    )
+    dead = {r["id"] for r in rows}
+    reaped: list[str] = []
+    for r in rows:
+        try:
+            after = await _expire_one(db, r["id"], r["parent_id"], dead)
+        except Exception:
+            log.exception("reap failed", extra={"agent_id": r["id"]})
+            continue
+        reaped.append(r["id"])
+        for item in after:
+            members = await db.fetchall(
+                "SELECT agent_id FROM members WHERE room_id=?", (item["room_id"],)
+            )
+            ids = [m["agent_id"] for m in members if m["agent_id"] != "system"]
+            if item["kind"] == "message":
+                await notifier.publish(item["room_id"], item["seq"], ids)
+            else:
+                await notifier.emit(
+                    "member_left", {"room_id": item["room_id"], "agent_id": item["agent_id"]}, ids
+                )
+        await notifier.emit(
+            "presence", {"agent_id": r["id"], "status": "offline", "task": None, "eta": None}, None
+        )
+    if presence is not None:
+        await presence.sweep_stale()
+    return reaped
+
+
+async def run_forever(
+    db: Database, notifier: Notifier, presence: Presence, interval_s: float
+) -> None:
+    while True:
+        await asyncio.sleep(interval_s)
+        with contextlib.suppress(Exception):
+            try:
+                reaped = await reap_once(db, notifier, presence)
+                if reaped:
+                    log.info("reaped agents", extra={"agents": reaped})
+            except Exception:
+                log.exception("reaper pass failed")

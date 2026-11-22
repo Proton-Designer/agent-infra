@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     port: int = 8700
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
+    reaper_interval_s: float = 60  # 0 disables the reaper loop
 
     @field_validator("host")
     @classmethod
