@@ -33,7 +33,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -207,7 +207,9 @@ class SlackBridge(DoorbellCore):
         self._poll_failures = 0
         self._attempts: dict[str, int] = {}
         self._seen: set[str] = set()
-        self._sent_mem: dict[str, float] = {}  # posted to Slack, db write possibly not done yet
+        # posted to Slack but not yet recorded in the db: hub_message_id -> (sent epoch, slack ts). Kept until
+        # the write succeeds (retried on every flush): it never expires, or the message would be re-posted.
+        self._sent_mem: dict[str, tuple[float, str]] = {}
         self._refused = False
         self.bot_user_id = ""
 
@@ -322,10 +324,9 @@ class SlackBridge(DoorbellCore):
         """Send the oldest queued message if allowed: one per call (Slack's ~1/s), in hub order."""
         p = self._pending
         now = self._clock().timestamp()
+        await self._retry_persist()
         if now < p.due:
             return False
-        for k in [k for k, t in self._sent_mem.items() if now - t > 3600]:
-            del self._sent_mem[k]
         rows = await self.db.fetchall(
             "SELECT hub_message_id FROM slack_out WHERE state='pending' ORDER BY seq LIMIT 50"
         )
@@ -349,7 +350,7 @@ class SlackBridge(DoorbellCore):
             ).timestamp()
             for r in sent_rows
         }
-        times.update({k: t for k, t in self._sent_mem.items() if k not in times})
+        times.update({k: t for k, (t, _ts) in self._sent_mem.items() if k not in times})
         if len(times) >= self.s.max_per_hour:
             p.due = max(now + 30, min(times.values()) + 3600)
             await self._suppress("hourly_cap")
@@ -381,22 +382,46 @@ class SlackBridge(DoorbellCore):
         # Settle the in-memory state BEFORE any db write: if the write below fails, the message is still
         # known as sent (no re-post storm, the cap still counts it). A crash right between the post and the
         # write can duplicate ONE message: Slack has no idempotency key for chat.postMessage.
-        self._sent_mem[hid] = now
+        ts = str(data.get("ts") or "")
+        self._sent_mem[hid] = (now, ts)
         self._out_failures, self._audited = 0, None
         p.due = now + SEND_GAP_S
-        await self._persist_sent(hid, str(data.get("ts") or ""))
+        await self._retry_persist()
         return True
 
-    async def _persist_sent(self, hid: str, ts: str) -> None:
+    async def _retry_persist(self) -> None:
+        """Record every post the db does not know about yet (a failed write is retried on the next flush,
+        however long that takes: the entry only leaves memory once the row says `sent` with its slack ts)."""
+        for hid, (t, ts) in list(self._sent_mem.items()):
+            try:
+                done = await self._persist_sent(hid, t, ts)
+            except (
+                Exception
+            ):  # never let bookkeeping break the loop: it is retried on the next flush
+                done = False
+            if done:
+                self._sent_mem.pop(hid, None)
+
+    async def _persist_sent(self, hid: str, sent_epoch: float, ts: str) -> bool:
         try:
             async with self.db.write() as c:
                 await c.execute(
                     "UPDATE slack_out SET state='sent', slack_ts=?, sent_at=?, last_reply_ts=? WHERE hub_message_id=?",
-                    (ts or None, self._ts(), ts or None, hid),
+                    (
+                        ts or None,
+                        self._ts(datetime.fromtimestamp(sent_epoch, UTC)),
+                        ts or None,
+                        hid,
+                    ),
                 )
-            await self._audit("bridge.slack.out", hid, {}, True)
-        except Exception as e:  # never re-post because bookkeeping failed
+        except Exception as e:  # never re-post because bookkeeping failed: keep it and retry
             log.warning("slack bridge bookkeeping failed after a send: %s", type(e).__name__)
+            return False
+        with contextlib.suppress(
+            Exception
+        ):  # the audit row is best effort; the state above is what counts
+            await self._audit("bridge.slack.out", hid, {}, True)
+        return True
 
     async def _eligible(self) -> bool:
         """The bridged agent must be a public/external-tier agent and never ayman/system: Slack text is

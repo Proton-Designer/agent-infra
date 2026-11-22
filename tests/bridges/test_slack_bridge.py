@@ -694,3 +694,42 @@ async def test_s4_the_inbound_dedupe_lookup_uses_an_index(hub):
         ("spectre", "1.0"),
     )
     assert any("idx_messages_bridge_slack" in str(tuple(r)) for r in plan), [tuple(r) for r in plan]
+
+
+async def test_035b_a_failed_bookkeeping_write_is_retried_and_never_expires_into_a_repost(
+    hub, tmp_path, monkeypatch
+):
+    bridge, slack, clock = await setup(hub, tmp_path, min_interval_s=0)
+    real = bridge._persist_sent
+
+    async def down(*a, **k):
+        return False  # the db write keeps failing
+
+    monkeypatch.setattr(bridge, "_persist_sent", down)
+    mid = await ring(hub, bridge, body="only once")
+    assert len(slack.posts) == 1
+    for _ in range(4):  # far beyond the old 1 h expiry of the in-memory record
+        clock.advance(3 * 3600)
+        await bridge.flush()
+    assert len(slack.posts) == 1  # never re-posted
+    assert (
+        await hub.db.fetchone(
+            "SELECT state, slack_ts FROM slack_out WHERE hub_message_id=?", (mid,)
+        )
+    )["state"] == "pending"
+    monkeypatch.setattr(bridge, "_persist_sent", real)  # the db comes back
+    await bridge.flush()
+    row = await hub.db.fetchone(
+        "SELECT state, slack_ts, sent_at FROM slack_out WHERE hub_message_id=?", (mid,)
+    )
+    assert (
+        row["state"] == "sent" and row["slack_ts"]
+    )  # recorded with its ts, so a thread reply maps back
+    assert row["sent_at"] < bridge._ts()  # the ORIGINAL send time, not the retry time
+    assert bridge._sent_mem == {} and len(slack.posts) == 1
+    # a thread reply to that message now maps back
+    slack.add(PEER, "reply", thread_ts=row["slack_ts"])
+    bridge.s = SlackBridgeSettings(
+        "spectre", CHANNEL, PEER, bridge.s.token_file, default_room="room-general"
+    )
+    assert await bridge.poll_once() == 1
