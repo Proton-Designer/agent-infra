@@ -148,3 +148,29 @@ async def test_contact_policy_applies_to_room_membership(tmp_path):
             r["action"] == "room.invite" and '"ok": false' in r["detail"]
             for r in await db.fetchall("SELECT action, detail FROM audit_log")
         )
+
+
+async def test_new_members_start_with_cursor_at_now(tmp_path):
+    """Invited agents (and auto-joined ones) don't see the room's old history as unread."""
+    async with hub(tmp_path) as (c, db):
+        rid = (await _mk(c, "alice", name="old", members=["bob"])).json()["id"]
+        for i in range(3):
+            await c.post(f"/v1/rooms/{rid}/messages", json={"body": f"m{i}"}, headers=as_("alice"))
+        mx = await db.fetchone("SELECT MAX(seq) m FROM messages")
+        assert mx is not None
+        top = mx["m"]
+        await c.post(
+            f"/v1/rooms/{rid}/members", json={"agent_ids": ["carol"]}, headers=as_("alice")
+        )
+        row = await db.fetchone(
+            "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id='carol'", (rid,)
+        )
+        assert row is not None and row["last_read_seq"] == top
+        rooms = {
+            r["id"]: r for r in (await c.get("/v1/rooms", headers=as_("carol"))).json()["rooms"]
+        }
+        assert rooms[rid]["unread"] == 0
+        # existing member keeps their cursor (history unread for bob)
+        assert {r["id"]: r for r in (await c.get("/v1/rooms", headers=as_("bob"))).json()["rooms"]}[
+            rid
+        ]["unread"] == 3

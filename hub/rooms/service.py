@@ -162,8 +162,9 @@ async def invite(db: Database, ctx: AuthContext, ref: str, agent_ids: list[str])
     async with db.write() as c:
         for a in agent_ids:
             await c.execute(
-                "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at) "
-                "VALUES (?,?,'member',?)",
+                # cursor starts at "now": a newcomer doesn't get the room's history as unread
+                "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, last_read_seq) "
+                "VALUES (?,?,'member',?, COALESCE((SELECT MAX(seq) FROM messages), 0))",
                 (room["id"], a, ts),
             )
         await audit(c, ctx.agent_id, "room.invite", room["id"], {"agents": agent_ids})
@@ -217,8 +218,10 @@ async def join_system_rooms(db: Database, agent_id: str) -> None:
     ts = now()
     async with db.write() as c:
         await c.execute(
-            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) "
-            "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END "
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, "
+            "last_read_seq) SELECT id, ?, 'member', ?, "
+            "CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END, "
+            "COALESCE((SELECT MAX(seq) FROM messages), 0) "
             "FROM rooms WHERE created_by='system' AND kind='channel'",
             (agent_id, ts),
         )
