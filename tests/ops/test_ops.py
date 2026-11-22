@@ -551,3 +551,40 @@ def test_install_checks_before_it_stops_anything_and_only_chmods_directories_it_
         text=True,
     )
     assert r.returncode == 0 and (new.stat().st_mode & 0o777) == 0o700
+
+
+def test_ops_brain_runs_the_brain_cli_with_the_production_env(tmp_path, monkeypatch, capsys):
+    import ops.__main__ as om
+
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    monkeypatch.setenv("AGENT_INFRA_UV", "/usr/bin/uv")
+    assert ops_main(["brain", "--dry-run", "status"]) == EX_CONFIG  # same checks as brain-indexer
+    assert "refusing to run" in capsys.readouterr().err
+    secret(lay.secrets / "neo4j_password", "SUPERSECRETPW")
+    sa = tmp_path / "sa.json"
+    secret(sa, "{}")
+    secret(
+        lay.prod_env,
+        f"BRAIN_ROOT_FOLDER_ID=abc\nBRAIN_EMBEDDINGS=ollama\nBRAIN_GOOGLE_SA_KEY_FILE={sa}\n",
+    )
+    assert ops_main(["brain", "--dry-run", "rebuild"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].endswith("python -m brain rebuild") and f"cwd={lay.data}" in out
+    assert "brain run" not in out.splitlines()[0]  # the service's own `run` is not appended
+    # real exec: production env (embeddings flag, state path), cwd = data dir, no healthz port clash
+    seen = {}
+    monkeypatch.setattr(om.os, "execve", lambda path, a, env: seen.update(a=a, env=env))
+    monkeypatch.setattr(om.os, "chdir", lambda d: seen.update(cwd=str(d)))
+    monkeypatch.setattr(om, "_indexer_running", lambda: False)
+    ops_main(["brain", "rebuild"])
+    assert seen["a"][-3:] == ["-m", "brain", "rebuild"] and seen["cwd"] == str(lay.data)
+    assert seen["env"]["BRAIN_EMBEDDINGS"] == "ollama" and "BRAIN_STATE_PATH" in seen["env"]
+    assert "BRAIN_HEALTHZ_PORT" not in seen["env"] and "ANTHROPIC_API_KEY" not in seen["env"]
+    # a rebuild is refused while the indexer is running; read-only commands are not
+    seen.clear()
+    monkeypatch.setattr(om, "_indexer_running", lambda: True)
+    assert ops_main(["brain", "rebuild"]) == 1 and not seen
+    assert "indexer is running" in capsys.readouterr().err
+    ops_main(["brain", "status"])
+    assert seen["a"][-1] == "status"

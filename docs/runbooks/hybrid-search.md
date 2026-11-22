@@ -18,6 +18,11 @@ indexing continues, and the next batch catches up. Private notes are never index
 indexer AND on brain-mcp (brain-mcp embeds only the QUERY text, with a 5 s timeout; on failure `hybrid` silently falls
 back to text, `mode=vector` answers 503).
 
+## Turning embeddings on in production
+1. `ollama pull nomic-embed-text` (or your `BRAIN_EMBED_MODEL`), then set `BRAIN_EMBEDDINGS=ollama` in `prod.env` (and the same on brain-mcp, which embeds the query: both read `prod.env`).
+2. Stop the indexer, rebuild so every note gets a vector, start it again: `launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer && scripts/prod.sh brain rebuild && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist` (`prod.sh brain rebuild` refuses while the indexer is running). Then `scripts/prod.sh restart brain-mcp`.
+3. Without the rebuild the indexer still embeds notes as they change, but existing notes get no vector until they are touched.
+
 ## Search
 `search_notes(mode=hybrid|text|vector)`: hybrid = full-text + vector, **reciprocal rank fusion** (k=60) over the two
 rankings. The caller's domain/type/tag filters run INSIDE both queries before ranking, so a note the caller may not see

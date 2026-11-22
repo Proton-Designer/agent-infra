@@ -92,6 +92,54 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0  # unreachable
 
 
+def _indexer_running() -> bool:
+    """True if something answers on the indexer's loopback healthz port."""
+    import socket
+
+    with socket.socket() as sk:
+        sk.settimeout(0.5)
+        return sk.connect_ex(("127.0.0.1", 8711)) == 0
+
+
+def cmd_brain(a: argparse.Namespace) -> int:
+    """`python -m brain ARGS` with the production environment, built exactly like `ops run brain-indexer`
+    (same checks, same minimal env, data dir as cwd) minus the healthz port, so it can never clash with
+    the running indexer's. `rebuild` rewrites the graph and the indexer's state db: refused while the
+    indexer is running."""
+    args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
+    lay = layout()
+    try:
+        site = load_prod_env(lay.prod_env)
+    except ConfigError as e:
+        print(f"brain: refusing to run: {e}", file=sys.stderr)
+        return EX_CONFIG
+    problems = check_service("brain-indexer", lay, site)
+    if problems:
+        for p in problems:
+            print(f"brain: refusing to run: {p}", file=sys.stderr)
+        return EX_CONFIG
+    if args[:1] == ["rebuild"] and not a.dry_run and _indexer_running():
+        print(
+            "brain: the indexer is running (127.0.0.1:8711); a rebuild rewrites its graph and state.\n"
+            "  stop it:  launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer\n"
+            "  then rerun this, then start it: launchctl bootstrap gui/$(id -u) "
+            "~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist",
+            file=sys.stderr,
+        )
+        return 1
+    env = service_env("brain-indexer", lay, site)
+    env.pop("BRAIN_HEALTHZ_HOST", None)
+    env.pop("BRAIN_HEALTHZ_PORT", None)
+    cmd = [*argv("brain-indexer", _uv())[:-1], *args]  # drop the service's own `run`
+    if a.dry_run:
+        print(" ".join(cmd))
+        print(f"cwd={lay.data}")
+        return 0
+    os.chdir(lay.data)  # NOT the repo: no dev .env
+    os.execve(cmd[0], cmd, env)  # noqa: S606 (fixed argv prefix, minimal env)
+    return 0  # unreachable
+
+
 def cmd_backup(a: argparse.Namespace) -> int:
     lay = layout()
     try:
@@ -153,6 +201,10 @@ def main(args: list[str] | None = None) -> int:
     x.add_argument("service", choices=SERVICES)
     x.add_argument("--dry-run", action="store_true")
     x.set_defaults(fn=cmd_run)
+    br = sub.add_parser("brain")
+    br.add_argument("--dry-run", action="store_true")
+    br.add_argument("args", nargs=argparse.REMAINDER)
+    br.set_defaults(fn=cmd_brain)
     b = sub.add_parser("backup")
     b.add_argument("--keep", type=_keep, default=bk.KEEP)
     b.set_defaults(fn=cmd_backup)

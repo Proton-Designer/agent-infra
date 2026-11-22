@@ -78,3 +78,50 @@ def test_apps_lists_only_running_apps(monkeypatch, capsys):
     )
     m.cmd_apps([])
     assert capsys.readouterr().out == "Finder 1\n"
+
+
+def test_session_label_is_per_controller_and_sanitised(monkeypatch):
+    monkeypatch.delenv("MACCTL_SESSION", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    assert load().SESSION == "macctl"
+    monkeypatch.setenv("TMUX_PANE", "%12")
+    assert load().SESSION == "macctl-12"  # one agent per tmux pane: no shared tokens
+    monkeypatch.setenv("MACCTL_SESSION", "eng2 /../x;rm")
+    assert load().SESSION == "eng2..xrm"
+
+
+def test_a_second_controller_fails_clearly_instead_of_interleaving(monkeypatch, tmp_path, capsys):
+    import fcntl
+    import os
+
+    monkeypatch.setenv("MACCTL_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("MACCTL_LOCK_WAIT_S", "0.3")
+    monkeypatch.setenv("MACCTL_SESSION", "agent-b")
+    m = load()
+    (tmp_path / "owner.json").write_text('{"label": "agent-a", "at": 0}')
+    fd = os.open(tmp_path / "desktop.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # agent-a is mid-action
+    try:
+        with pytest.raises(SystemExit) as e, m.Desktop():
+            pass
+        assert "desktop busy" in str(e.value) and "agent-a" in str(e.value)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    with m.Desktop():  # free again
+        pass
+
+
+def test_a_different_controller_acting_recently_is_noted(monkeypatch, tmp_path, capsys):
+    import time
+
+    monkeypatch.setenv("MACCTL_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("MACCTL_SESSION", "agent-b")
+    m = load()
+    (tmp_path / "owner.json").write_text(f'{{"label": "agent-a", "at": {time.time() - 5}}}')
+    with m.Desktop():
+        pass
+    assert "controller agent-a acted" in capsys.readouterr().out
+    with m.Desktop():  # now it is our own record: silent
+        pass
+    assert capsys.readouterr().out == ""

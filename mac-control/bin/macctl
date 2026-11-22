@@ -22,6 +22,9 @@ that bypasses them. Kill switch: `cua-driver stop`.
   macctl tree APP [--max N]                  the (capped) tree, markdown
   macctl shot APP PATH [--width N]           JPEG screenshot to a FILE (not into context)
 
+One controller per desktop: do/find/look take an exclusive lock (waits MACCTL_LOCK_WAIT_S, default 30, then
+fails naming the holder). Session label: $MACCTL_SESSION, else per tmux pane, else 'macctl'.
+
 STEP grammar (fields split on ':', the last field may contain ':'):
   click:ROLE:NAME        press an element by role (button, textfield, textarea, checkbox, menuitem, any) and name
   dblclick:ROLE:NAME     right:ROLE:NAME      set:ROLE:NAME:VALUE      (set_value)
@@ -32,12 +35,79 @@ STEP grammar (fields split on ':', the last field may contain ':'):
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import re
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 CLI = "cua-driver"
-SESSION = "macctl"
+LOCK_DIR = Path(os.environ.get("MACCTL_STATE_DIR", "~/.cache/macctl")).expanduser()
+LOCK_WAIT_S = float(os.environ.get("MACCTL_LOCK_WAIT_S", "30"))
+RECENT_S = 30  # another controller acted this recently: say so
+
+
+def session_label() -> str:
+    """One driver session per controller. Tokens (find) only live inside one session, so two agents
+    sharing a label would invalidate each other's tokens. Label = $MACCTL_SESSION, else per tmux pane
+    (one agent per pane here), else the shared 'macctl' (then the desktop lock + notice below apply)."""
+    raw = os.environ.get("MACCTL_SESSION") or (
+        "macctl-" + os.environ["TMUX_PANE"] if os.environ.get("TMUX_PANE") else "macctl"
+    )
+    return re.sub(r"[^A-Za-z0-9_.-]", "", raw)[:48] or "macctl"
+
+
+SESSION = session_label()
+
+
+class Desktop:
+    """ONE controller acts on the desktop at a time (README: one controller per desktop). Mutating
+    commands hold an exclusive flock for the duration of the call; a second controller waits up to
+    MACCTL_LOCK_WAIT_S and then fails with who holds it, instead of interleaving clicks. The owner file
+    records the last controller, so a different one can be told its tokens/diffs may be stale."""
+
+    def __init__(self) -> None:
+        LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.lock = LOCK_DIR / "desktop.lock"
+        self.owner = LOCK_DIR / "owner.json"
+        self.fd = -1
+
+    def __enter__(self) -> Desktop:
+        self.fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
+        end = time.time() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= end:
+                    os.close(self.fd)
+                    raise SystemExit(
+                        f"desktop busy: another controller ({self._read().get('label', '?')}) has held the"
+                        f" desktop lock for {LOCK_WAIT_S:.0f} s. One controller per desktop: wait, or"
+                        " `cua-driver stop` if it is stuck."
+                    ) from None
+                time.sleep(0.1)
+        o = self._read()
+        if o.get("label") and o["label"] != SESSION and time.time() - o.get("at", 0) < RECENT_S:
+            print(f"NOTE: controller {o['label']} acted {time.time() - o['at']:.0f} s ago on this desktop;"
+                  " re-read (macctl find/look) before trusting earlier tokens or diffs.")  # fmt: skip
+        self.owner.write_text(json.dumps({"label": SESSION, "at": time.time()}))
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.owner.write_text(json.dumps({"label": SESSION, "at": time.time()}))
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+    def _read(self) -> dict:
+        try:
+            return json.loads(self.owner.read_text())
+        except (OSError, ValueError):
+            return {}
 CAP = 1800  # characters of diff / tree text returned
 
 ROLES = {
@@ -182,7 +252,11 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in COMMANDS:
         print(__doc__)
         return 0 if len(argv) < 2 or argv[1] in ("-h", "--help") else 2
-    COMMANDS[argv[1]](argv[2:])
+    if argv[1] in ("do", "find", "look"):  # reads too: they hand out / consume session tokens
+        with Desktop():
+            COMMANDS[argv[1]](argv[2:])
+    else:
+        COMMANDS[argv[1]](argv[2:])
     return 0
 
 
