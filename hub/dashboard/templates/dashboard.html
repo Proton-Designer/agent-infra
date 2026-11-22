@@ -6,6 +6,12 @@
 <button hx-post="/dashboard/logout">Sign out</button>
 </header>
 <main>
+<section class="wide" id="board-section">
+<h2>Task board <span class="muted">drag a submitted task onto an idle agent</span></h2>
+<div id="board" hx-get="/dashboard/fragments/board" hx-trigger="every 5s [!document.querySelector('.dragging')]" hx-swap="innerHTML">
+{% include "_board.html" %}
+</div>
+</section>
 <section class="wide" id="agents-section">
 <h2>Agents by machine</h2>
 <div id="agents" hx-get="/dashboard/fragments/agents" hx-trigger="every 5s" hx-swap="innerHTML">

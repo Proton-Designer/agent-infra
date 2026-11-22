@@ -1,6 +1,7 @@
 """Owner-only dashboard: Jinja pages, HTMX fragments, an SSE live feed, and the pause button.
 
-Read-only except pause/resume. Message content is untrusted peer data: Jinja autoescapes it and
+Read-only except pause/resume and assigning a submitted task to an idle agent (owner actions,
+CSRF-protected the same way). Message content is untrusted peer data: Jinja autoescapes it and
 the feed script writes it with textContent. Never mount this on the public endpoint.
 """
 
@@ -26,14 +27,22 @@ from hub.dashboard import auth
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.stream import RECHECK_S, _still_valid
-from hub.limits import Limits
+from hub.limits import Limits, get_limits
+from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
+from hub.rooms import service as rooms
+from hub.rooms.errors import HubError
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
 RECENT = 30
+TASK_STATES = ("submitted", "working", "input_required", "completed", "failed", "canceled")
+DONE_STATES = ("completed", "failed", "canceled")
+BOARD_ACTIVE_LIMIT = 100
+BOARD_DONE_LIMIT = 15
+TITLE_MAX = 120
 SNIPPET = 400
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -72,6 +81,53 @@ async def agents_by_machine(db: Database) -> list[tuple[str, list[dict[str, Any]
     for a in await agents.list_agents(db):
         groups[a["machine"] or "(no machine)"].append(a)
     return sorted(groups.items())
+
+
+def _task_title(body: str, data_json: str | None) -> str:
+    """Untrusted peer text, shown autoescaped and truncated: the task title, else the first line."""
+    title = ""
+    try:
+        d = json.loads(data_json) if data_json else None
+        t = d.get("task", {}).get("title") if isinstance(d, dict) else None
+        title = t if isinstance(t, str) else ""
+    except ValueError:
+        pass
+    title = title or (body.strip().splitlines() or [""])[0]
+    return title if len(title) <= TITLE_MAX else title[: TITLE_MAX - 1] + "…"
+
+
+async def task_board(db: Database) -> dict[str, Any]:
+    """Tasks by A2A state (+ the idle agents a submitted task can be dragged onto)."""
+    cols: dict[str, list[dict[str, Any]]] = {st: [] for st in TASK_STATES}
+    for st in TASK_STATES:
+        limit = BOARD_DONE_LIMIT if st in DONE_STATES else BOARD_ACTIVE_LIMIT
+        rows = await db.fetchall(
+            "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.result_ref, m.sender_id,"
+            " m.body, m.data, m.created_at, r.id AS room_id, r.name AS room_name, a.machine AS machine"
+            " FROM tasks t JOIN messages m ON m.id = t.message_id JOIN rooms r ON r.id = m.room_id"
+            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ?"
+            " ORDER BY t.updated_at DESC LIMIT ?",
+            (st, limit),
+        )
+        for r in rows:
+            cols[st].append(
+                {
+                    "id": r["message_id"],
+                    "title": _task_title(r["body"], r["data"]),
+                    "from": r["sender_id"],
+                    "room": r["room_name"] or r["room_id"],
+                    "assignee": r["assignee_id"],
+                    "machine": r["machine"],
+                    "updated_at": r["updated_at"],
+                    "result_ref": r["result_ref"],
+                }
+            )
+    idle = [
+        a
+        for a in await agents.list_agents(db)
+        if a["presence"]["status"] == "idle" and a["id"] != "ayman"
+    ]
+    return {"columns": [(st, cols[st]) for st in TASK_STATES], "idle": idle}
 
 
 async def rooms_summary(db: Database) -> list[dict[str, Any]]:
@@ -155,6 +211,7 @@ async def page(request: Request) -> Response:
         request,
         "dashboard.html",
         groups=await agents_by_machine(db),
+        board=await task_board(db),
         rooms=await rooms_summary(db),
         messages=list(reversed(await recent_messages(db))),
         paused=await _paused(request),
@@ -165,6 +222,62 @@ async def page(request: Request) -> Response:
 @router.get("/fragments/agents", response_class=HTMLResponse)
 async def agents_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     return render(request, "_agents.html", groups=await agents_by_machine(get_db(request)))
+
+
+@router.get("/fragments/board", response_class=HTMLResponse)
+async def board_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return render(request, "_board.html", board=await task_board(get_db(request)))
+
+
+@router.post("/tasks/{message_id}/assign", response_class=HTMLResponse)
+async def assign_task(
+    message_id: str,
+    request: Request,
+    agent_id: str = Form(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """Owner action: DM + mention an idle agent about a submitted task. The DM carries NO task text
+    (the title is peer content; it must not be re-sent under the owner's name): a fixed sentence
+    and the task id; the agent reads the task itself and claims it (atomic, so a race is safe)."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    task = await db.fetchone(
+        "SELECT t.state, m.room_id FROM tasks t JOIN messages m ON m.id = t.message_id"
+        " WHERE t.message_id = ?",
+        (message_id,),
+    )
+    if task is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+    if task["state"] != "submitted":
+        raise HTTPException(409, detail={"code": "conflict", "message": "task is not submitted"})
+    target = next((a for a in await agents.list_agents(db) if a["id"] == agent_id), None)
+    if target is None or target["id"] == ctx.agent_id:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    if target["presence"]["status"] != "idle":
+        raise HTTPException(409, detail={"code": "conflict", "message": "agent is not idle"})
+    if await rooms.get_member(db, task["room_id"], agent_id) is None:
+        raise HTTPException(
+            422, detail={"code": "invalid", "message": "agent is not in the task's room"}
+        )
+    try:
+        sent = await messages.send_dm(
+            db,
+            ctx,
+            agent_id,
+            f"Task {message_id} was assigned to you from the dashboard. Read it and claim it "
+            "with claim_task if you can do it.",
+            data={"assigned_task": message_id},
+            mentions=[agent_id],
+            limits=get_limits(request.app.state),
+        )
+    except HubError as e:
+        raise HTTPException(
+            e.status_code, detail={"code": "denied", "message": "assignment refused by the hub"}
+        ) from None
+    await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+    async with db.write() as c:
+        await audit(c, ctx.agent_id, "dashboard.assign", message_id, {"agent": agent_id})
+    return render(request, "_board.html", board=await task_board(db))
 
 
 @router.get("/fragments/rooms", response_class=HTMLResponse)

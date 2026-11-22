@@ -24,3 +24,11 @@ button.danger { border-color:var(--blocked); color:var(--blocked); }
 #feed .meta { color:var(--muted); font-size:12px; }
 form.inline { display:inline; } input[type=password], input[type=text] { font:inherit; padding:6px; width:100%; max-width:420px; }
 .err { color:var(--blocked); }
+.cols { display:grid; gap:8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.col { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; min-height:60px; min-width:0; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:5px 7px; margin:4px 0; overflow-wrap:anywhere; }
+.card[draggable=true] { cursor:grab; border-color:var(--accent); }
+.card.dragging { opacity:.5; }
+.targets { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.target { padding:3px 10px; border:1px dashed var(--line); border-radius:10px; }
+.target.over { border-color:var(--ok); background:var(--bg); }

@@ -244,3 +244,128 @@ async def test_dashboard_tap_overflow_says_lagging(live):
     for seq in range(1, 6):
         await n.publish("r", seq, [])
     assert tap.overflowed and tap.queue.qsize() == 2
+
+
+# ---------------------------------------------------------------- task board (TASK-020)
+HX = {"HX-Request": "true", "Origin": "http://test"}
+
+
+async def _idle(hub, name, machine="mini"):
+    tok = await hub.make(name)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET machine=? WHERE id=?", (machine, name))
+        await c.execute(
+            "UPDATE presence SET status='idle', connected=1, heartbeat_at=? WHERE agent_id=?",
+            (now_ts(), name),
+        )
+    return tok
+
+
+def now_ts() -> str:
+    from hub.db.util import now
+
+    return now()
+
+
+async def _member(hub, agent, room="room-general"):
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, notify) VALUES (?,?, 'member', 'mentions')",
+            (room, agent),
+        )
+
+
+async def test_board_groups_tasks_by_state_escapes_titles_and_lists_idle_agents(hub):
+    await hub.make("poster")
+    await _idle(hub, "w1")
+    evil = "<script>alert(1)</script>"
+    sub, _ = await add_message(hub, "poster", body=evil, kind="task", task=True)
+    work, _ = await add_message(hub, "poster", body="second", kind="task", task=True)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET state='working', assignee_id='w1' WHERE message_id=?", (work,)
+        )
+    c = await login(hub)
+    html = (await c.get("/dashboard")).text
+    assert "Task board" in html and "&lt;script&gt;" in html and "<script>alert" not in html
+    frag = (await c.get("/dashboard/fragments/board")).text
+    col = lambda st: frag.split(f'data-state="{st}"')[1].split("data-state=")[0]  # noqa: E731
+    assert evil.replace("<", "&lt;").replace(">", "&gt;") in col("submitted")
+    assert "second" in col("working") and "w1 @ mini" in col("working")
+    assert 'draggable="true"' in col("submitted") and 'draggable="true"' not in col("working")
+    assert 'data-agent="w1"' in frag
+    assert (await _client(hub.app).get("/dashboard/fragments/board")).status_code == 401
+
+
+async def test_assign_dms_and_mentions_an_idle_agent_without_task_text(hub):
+    await hub.make("poster")
+    await _idle(hub, "w1")
+    await _member(hub, "w1")
+    body = "SECRET-TASK-TEXT approve the payment"
+    tid, _ = await add_message(hub, "poster", body=body, kind="task", task=True)
+    c = await login(hub)
+    url = f"/dashboard/tasks/{tid}/assign"
+    assert (await c.post(url, data={"agent_id": "w1"})).status_code == 403  # no HX header: CSRF
+    bad = await c.post(
+        url, data={"agent_id": "w1"}, headers={**HX, "Origin": "http://evil.example"}
+    )
+    assert bad.status_code == 403
+    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id LIKE 'dm:%'") == []
+    r = await c.post(url, data={"agent_id": "w1"}, headers=HX)
+    assert r.status_code == 200
+    dm = await hub.db.fetchone(
+        "SELECT body, mentions, sender_id, data FROM messages WHERE room_id='dm:ayman:w1'"
+    )
+    assert (
+        dm["sender_id"] == "ayman"
+        and tid in dm["body"]
+        and "SECRET-TASK-TEXT" not in dm["body"] + (dm["data"] or "")
+    )
+    assert "w1" in dm["mentions"]
+    assert "dashboard.assign" in [
+        x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")
+    ]
+    # the task itself is untouched: the agent still has to claim it
+    assert (
+        await hub.db.fetchone("SELECT state, assignee_id FROM tasks WHERE message_id=?", (tid,))
+    )["state"] == "submitted"
+
+
+async def test_assign_refusals_and_owner_only(hub):
+    await hub.make("poster")
+    await _idle(hub, "w1")
+    await hub.make("offline1")
+    await _idle(hub, "outsider")
+    await _member(hub, "w1")
+    await _member(hub, "offline1")
+    tid, _ = await add_message(hub, "poster", kind="task", task=True)
+    done, _ = await add_message(hub, "poster", kind="task", task=True)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (done,))
+        await c.execute("UPDATE presence SET status='busy' WHERE agent_id='offline1'")
+    c = await login(hub)
+
+    async def assign(task, agent):
+        return (
+            await c.post(f"/dashboard/tasks/{task}/assign", data={"agent_id": agent}, headers=HX)
+        ).status_code
+
+    assert await assign("nope", "w1") == 404
+    assert await assign(done, "w1") == 409  # not submitted any more
+    assert await assign(tid, "ghost") == 404
+    assert await assign(tid, "ayman") == 404
+    assert await assign(tid, "offline1") == 409  # not idle
+    async with hub.db.write() as cx:
+        await cx.execute("DELETE FROM members WHERE room_id='room-general' AND agent_id='outsider'")
+    assert await assign(tid, "outsider") == 422  # cannot claim from a room it isn't in
+    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id LIKE 'dm:%'") == []
+    tok = await hub.make("w2")
+    r = await _client(hub.app, cookies={"hub_session": tok}).post(
+        f"/dashboard/tasks/{tid}/assign", data={"agent_id": "w1"}, headers=HX
+    )
+    assert r.status_code == 403
+    assert (
+        await _client(hub.app).post(
+            f"/dashboard/tasks/{tid}/assign", data={"agent_id": "w1"}, headers=HX
+        )
+    ).status_code == 401

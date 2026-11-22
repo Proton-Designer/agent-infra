@@ -52,3 +52,6 @@ work is not redone). On shutdown a running task is reported `failed worker_stopp
 ## Verify
 `uv run pytest tests/mini_worker` (real in-process hub, fake agent runner). Live: with the plist installed,
 post a task to `#work-queue` and watch it go busy → completed.
+
+## Dashboard task board (TASK-020)
+`/dashboard` shows tasks by A2A state (submitted, working, input_required, completed, failed, canceled) and the idle agents grouped with their machine. Drag a **submitted** card onto an idle agent (confirm dialog): the owner's session sends that agent a DM + mention ("Task <id> was assigned to you…", no task text, because the title is peer content) which wakes it through the normal wake path; the agent then claims the task itself (atomic). Refused when the task is no longer submitted, the agent isn't idle, or the agent isn't a member of the task's room. CSRF-protected like the pause button; audited as `dashboard.assign`.
