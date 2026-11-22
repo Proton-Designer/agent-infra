@@ -144,6 +144,52 @@ def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
     _clear_brain_cache()
 
 
+def _scope_list(raw: str) -> list[str]:
+    out = [x.strip() for x in raw.split(",") if x.strip()]
+    if not out:
+        typer.echo("error: give at least one scope", err=True)
+        raise typer.Exit(2)
+    return out
+
+
+def _scope_cmd(agent_id: str, scopes: str, db: str | None, *, grant: bool) -> None:
+    want = _scope_list(scopes)
+
+    async def fn(d: Database) -> dict[str, Any]:
+        return await service.change_scopes(d, "system-cli", agent_id, want, grant=grant)
+
+    try:
+        r = _run(db, fn)
+    except typer.Exit as e:
+        if e.exit_code == 1:  # AgentError (tier ceiling, unknown scope, no such agent): exit 2
+            raise typer.Exit(2) from e
+        raise
+    verb = "granted" if grant else "removed"
+    typer.echo(f"{verb}: {', '.join(r['changed']) or '(nothing to change)'}")
+    typer.echo(f"{agent_id} now holds: {', '.join(r['scopes'])}")
+    _clear_brain_cache()
+
+
+@agent_app.command("grant")
+def agent_grant(
+    agent_id: str,
+    scopes: str = typer.Argument(..., help="comma-separated scopes, e.g. hub:goals"),
+    db: str | None = DbOption,
+) -> None:
+    """Add scopes to an agent (inside its tier's ceiling). Exit 2 if refused."""
+    _scope_cmd(agent_id, scopes, db, grant=True)
+
+
+@agent_app.command("revoke-scope")
+def agent_revoke_scope(
+    agent_id: str,
+    scopes: str = typer.Argument(..., help="comma-separated scopes to remove"),
+    db: str | None = DbOption,
+) -> None:
+    """Remove scopes from an agent."""
+    _scope_cmd(agent_id, scopes, db, grant=False)
+
+
 @app.command("dashboard-login")
 def dashboard_login(hours: int = 12, db: str | None = DbOption) -> None:
     """Print a short-lived `ayman` token to paste at /dashboard/login (shown once)."""

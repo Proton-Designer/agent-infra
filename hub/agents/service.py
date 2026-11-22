@@ -385,6 +385,53 @@ async def rotate_token(db: Database, actor: str | None, agent_id: str) -> Create
     return Created(id=agent_id, token=token, expires_at=exp)
 
 
+async def change_scopes(
+    db: Database, actor: str, agent_id: str, scopes: list[str], *, grant: bool
+) -> dict[str, Any]:
+    """Add (grant) or remove (revoke_scope) scopes on an ACTIVE PERMANENT agent. Grants stay inside
+    the tier ceiling (TIER_MAX_SCOPES); idempotent; audited. Scopes live on the agent row, so every
+    live token of the agent picks the change up at once. Owner/`admin` removal is refused so the
+    CLI cannot lock the owner out of the console."""
+    want = _checked_scopes("owner", scopes) if not grant else None
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT trust_tier, scopes, lifecycle, revoked_at FROM agents WHERE id=?", (agent_id,)
+        ) as cur:
+            a = await cur.fetchone()
+        if a is None or a["revoked_at"]:
+            raise AgentError(404, "not_found", "no such active agent")
+        if a["lifecycle"] != "permanent":
+            raise AgentError(422, "not_permanent", "scopes can only be changed on permanent agents")
+        async with c.execute(
+            "SELECT 1 FROM tokens WHERE agent_id=? AND revoked_at IS NULL"
+            " AND (expires_at IS NULL OR expires_at > ?)",
+            (agent_id, now()),
+        ) as cur:
+            if await cur.fetchone() is None:
+                raise AgentError(422, "no_active_token", "agent has no active token")
+        have = set(json.loads(a["scopes"]))
+        if grant:
+            add = set(_checked_scopes(a["trust_tier"], scopes))
+            new = have | add
+            changed = sorted(add - have)
+        else:
+            assert want is not None
+            drop = set(want)
+            if a["trust_tier"] == "owner" and drop & {"admin"}:
+                raise AgentError(422, "invalid_scopes", "refusing to remove admin from the owner")
+            new = have - drop
+            changed = sorted(have & drop)
+        if changed:
+            await c.execute(
+                "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted(new)), agent_id)
+            )
+            await audit(
+                c, actor, "agent.grant" if grant else "agent.revoke_scope", agent_id,
+                {"scopes": changed},
+            )  # fmt: skip
+    return {"agent": agent_id, "changed": changed, "scopes": sorted(new)}
+
+
 def _slug(s: str) -> str:
     out = "".join(ch if ch.isalnum() else "-" for ch in s.lower()).strip("-")
     return out[:24] or "x"

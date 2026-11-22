@@ -14,6 +14,16 @@ Only `brain:read` (no `brain:read_content`): the page shows titles, types, domai
 - Allow-list: every field shown is picked by name; unknown keys are never read; control, bidi, zero-width and Unicode tag characters are stripped; titles are truncated; only `https://drive.google.com` / `docs.google.com` URLs become links.
 - Not built: the suggested-links queue. Review them on the Mini with `scripts/prod.sh brain suggest-links --list` (there is no brain-mcp tool for them and the hub must not hold Neo4j credentials).
 
+## Scopes and goals (TASK-053)
+
+An owner token issued before `hub:goals` existed cannot create goals. Scopes live on the agent, so granting takes effect for its live tokens at once (no reissue):
+
+    scripts/prod.sh hub agent grant ayman hub:goals          # add (inside the tier ceiling; exit 2 if refused)
+    scripts/prod.sh hub agent revoke-scope ayman hub:goals   # remove
+    HUB_TOKEN_ADMIN=... uv run python scripts/seed-goals.py --dry-run   # then without --dry-run
+
+Both are idempotent and audited (`agent.grant` / `agent.revoke_scope`, actor `system-cli`). `seed-goals.py` creates the four starter goals by title and skips any that exist; the token is read from the environment only.
+
 ## Security page
 | Section | What it does |
 |---|---|
