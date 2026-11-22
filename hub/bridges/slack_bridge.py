@@ -1,0 +1,662 @@
+"""Two-way Slack bridge for Spectre (TASK-035, ADR 0008 amended: Ayman accepted that message CONTENT for
+Spectre's room/DMs passes through Slack).
+
+Why: Instinct (Spectre) cannot add custom MCP servers, so it cannot read the hub; it IS a Slack app in a
+private channel with our bot. This bridge carries content both ways over ONE channel:
+
+OUTBOUND (hub -> Slack). Each hub message addressed to the bridged agent (DM, mention, notify=all, or a room
+in HUB_SLACK_BRIDGE_ROOMS) is posted by the bot as its own Slack message: first line `[hub] from:<sender id>
+room:<label>` (hub-stamped ids only; a room an agent named is shown as "room"), then the body, capped, as
+PLAIN text with &, <, > escaped (a body cannot @channel/@here or fake a mention) and well-known secret shapes
+redacted. Queued in the db (survives restarts), one per second, capped per hour, held for the global pause
+and quiet hours. slack ts <-> hub message id is kept so a thread reply maps back.
+
+INBOUND (Slack -> hub). conversations.history/replies are polled. ONLY a message whose `user` equals the
+configured Instinct member id (HUB_SLACK_BRIDGE_PEER_USER) is accepted: never Ayman's, never another bot's
+(including our own), never edits/joins/other subtypes. A reply in the thread of a bridged message is posted
+as the bridged agent into that message's room as a thread reply; a top-level message goes to the default room
+(HUB_SLACK_BRIDGE_DEFAULT_ROOM, default the DM with `ayman`). It is posted through the NORMAL service path
+as an external-tier agent: rate limits, size cap, hop breaker and the untrusted envelope all apply, the sender
+is the token-bound agent, and nothing in the text can approve anything for Ayman. Dedupe by Slack ts in the db
+(restarts never double-post); messages older than the bridge's first-run watermark are ignored. Files are not
+bridged (a note line). Everything dropped is audited with a reason code, never with content.
+
+Replaces the content-free Slack doorbell for the same agent (never both)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import html
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from hub.auth.deps import AuthContext
+from hub.auth.secretfile import SecretFileError, read_secret_file
+from hub.bridges import mailtext
+from hub.bridges.doorbell import DoorbellCore
+from hub.bridges.slack_doorbell import CHANNEL_RE, USER_RE, SlackConfigError
+from hub.db.conn import Database
+from hub.db.migrate import SEED_ROOMS
+from hub.db.util import new_id
+from hub.limits import Limits
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
+
+log = logging.getLogger("hub.bridge.slack_bridge")
+API = "https://slack.com/api/"
+SYSTEM_ROOMS = frozenset(n for n, _, _ in SEED_ROOMS)
+ERROR_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+HTTP_TIMEOUT_S = 15.0
+SEND_GAP_S = 1.1  # Slack allows ~1 message/second/channel
+BACKOFF_BASE_S, BACKOFF_MAX_S, MAX_FAILURES = 60.0, 3600.0, 6
+MAX_RETRY_AFTER_S = 3600.0
+THREAD_WINDOW = timedelta(days=3)  # a thread reply is looked for this long after our message
+SEEN_RETENTION = timedelta(days=14)
+MAX_POST_ATTEMPTS = 10
+MAX_INBOUND_CHARS = 4000
+SECRET_SHAPES = re.compile(
+    r"(ahk_[A-Za-z0-9_\-]{8,}|xox[abeprs]-[A-Za-z0-9\-]{8,}|xapp-[A-Za-z0-9\-]{8,}|sk-[A-Za-z0-9_\-]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+)
+LINK = re.compile(r"<(https?://[^|>\s]+)(?:\|([^>]*))?>")
+
+
+class _RateLimited(Exception):
+    def __init__(self, wait: float) -> None:
+        self.wait = wait
+
+
+class _SlackError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SlackBridgeSettings:
+    agent_id: str
+    channel: str
+    peer_user: str
+    token_file: Path
+    mention: str = ""
+    rooms: frozenset[str] = frozenset()
+    max_chars: int = 3000
+    poll_s: float = 10.0
+    max_per_hour: int = 60
+    default_room: str = ""  # "" = the DM with `ayman`
+    min_interval_s: float = 0.0
+
+    @classmethod
+    def from_env(cls, env: dict[str, str]) -> SlackBridgeSettings:
+        channel = (
+            env.get("HUB_SLACK_BRIDGE_CHANNEL") or env.get("HUB_SLACK_DOORBELL_CHANNEL", "")
+        ).strip()
+        if not CHANNEL_RE.match(channel):
+            raise SlackConfigError("HUB_SLACK_BRIDGE_CHANNEL must be a channel id like C0123ABCD")
+        peer = env.get("HUB_SLACK_BRIDGE_PEER_USER", "").strip()
+        if not USER_RE.match(peer):
+            raise SlackConfigError(
+                "HUB_SLACK_BRIDGE_PEER_USER must be the Slack member id of the bridged app (U...)"
+            )
+        mention = env.get("HUB_SLACK_DOORBELL_MENTION", "").strip()
+        if mention and not USER_RE.match(mention):
+            raise SlackConfigError("HUB_SLACK_DOORBELL_MENTION must be a Slack user id")
+        try:
+            max_chars = int(env.get("HUB_SLACK_BRIDGE_MAX_CHARS", "3000"))
+            poll = float(env.get("HUB_SLACK_BRIDGE_POLL_S", "10"))
+            per_hour = int(env.get("HUB_SLACK_BRIDGE_MAX_PER_HOUR", "60"))
+        except ValueError:
+            raise SlackConfigError("HUB_SLACK_BRIDGE_* numbers are invalid") from None
+        if not (200 <= max_chars <= 3900) or poll < 2 or per_hour < 1:
+            raise SlackConfigError(
+                "HUB_SLACK_BRIDGE_MAX_CHARS must be 200..3900, POLL_S >= 2, MAX_PER_HOUR >= 1"
+            )
+        rooms = frozenset(
+            r.strip() for r in env.get("HUB_SLACK_BRIDGE_ROOMS", "").split(",") if r.strip()
+        )
+        data_dir = Path(env.get("HUB_DB_PATH", "data/hub.db")).expanduser().parent
+        token = env.get("HUB_SLACK_BOT_TOKEN_FILE") or str(data_dir / "secrets" / "slack_bot_token")
+        agent = (
+            env.get("HUB_SLACK_BRIDGE_AGENT") or env.get("HUB_SLACK_DOORBELL_AGENT") or "spectre"
+        ).strip()
+        return cls(
+            agent, channel, peer, Path(token).expanduser(), mention, rooms, max_chars, poll,
+            per_hour, env.get("HUB_SLACK_BRIDGE_DEFAULT_ROOM", "").strip(),
+        )  # fmt: skip
+
+
+# ----------------------------------------------------------------------------- text
+def escape_out(text: str) -> str:
+    """Slack's escaping rules: & < > become entities, so no <!channel>, <!here>, <@U..> or link markup can
+    be formed from message text. Secret-shaped strings are redacted first."""
+    t = SECRET_SHAPES.sub("[redacted]", mailtext.scrub(text))
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def clean_in(text: str) -> str:
+    """Slack text -> plain text: link markup <url|label> -> `label url`, entities unescaped, invisible and
+    bidi characters dropped, capped."""
+
+    def link(m: re.Match[str]) -> str:
+        label = m.group(2)
+        return f"{label} {m.group(1)}" if label else m.group(1)
+
+    t = LINK.sub(link, text)
+    t = html.unescape(t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
+    t = mailtext.scrub(t).strip()
+    return t if len(t) <= MAX_INBOUND_CHARS else t[:MAX_INBOUND_CHARS].rstrip() + "…[truncated]"
+
+
+def ts_key(ts: str) -> Decimal:
+    try:
+        return Decimal(ts)
+    except Exception:
+        return Decimal(0)
+
+
+def slack_ts(t: datetime) -> str:
+    return f"{int(t.timestamp())}.{int((t.timestamp() % 1) * 1_000_000):06d}"
+
+
+class SlackBridge(DoorbellCore):
+    def __init__(
+        self,
+        db: Database,
+        settings: SlackBridgeSettings,
+        limits: Limits,
+        app_state: Any = None,
+        *,
+        http: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        super().__init__(db, limits, clock=clock)
+        self.s, self.app_state, self._http = settings, app_state, http
+        self.agent_id, self.min_interval_s = settings.agent_id, settings.min_interval_s
+        self.notifier: Any = None
+        self._out_failures = 0
+        self._audited: str | None = None
+        self._poll_due = 0.0
+        self._poll_failures = 0
+        self._attempts: dict[str, int] = {}
+        self._seen: set[str] = set()
+
+    # ------------------------------------------------------------------ plumbing
+    async def _state(self, key: str) -> str | None:
+        r = await self.db.fetchone("SELECT value FROM slack_state WHERE key=?", (key,))
+        return r["value"] if r else None
+
+    async def _set_state(self, key: str, value: str) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO slack_state(key, value) VALUES (?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    async def _audit(
+        self, action: str, target: str | None, detail: dict[str, Any], ok: bool
+    ) -> None:
+        """Reason codes, ids and counts only: never message text, never the token."""
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,?,?,?,?)",
+                (new_id(), self._ts(), self.agent_id, action, target, json.dumps({**detail, "ok": ok})),
+            )  # fmt: skip
+
+    async def _suppress(self, reason: str) -> None:
+        if self._audited == reason:
+            return
+        self._audited = reason
+        await self._audit("bridge.slack.out_suppressed", self.s.channel, {"reason": reason}, False)
+
+    async def _api(
+        self, method: str, token: str, *, params: dict | None = None, body: dict | None = None
+    ) -> dict:
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
+        try:
+            headers = {"Authorization": f"Bearer {token}"}
+            if body is not None:
+                r = await client.post(
+                    API + method, json=body, headers=headers, timeout=HTTP_TIMEOUT_S
+                )
+            else:
+                r = await client.get(
+                    API + method, params=params, headers=headers, timeout=HTTP_TIMEOUT_S
+                )
+        finally:
+            if self._http is None:
+                await client.aclose()
+        if r.status_code == 429:
+            try:
+                wait = float(r.headers.get("Retry-After", "30"))
+            except ValueError:
+                wait = 30.0
+            raise _RateLimited(max(1.0, min(wait, MAX_RETRY_AFTER_S)))
+        if r.status_code != 200:
+            raise _SlackError(f"http_{r.status_code}")
+        try:
+            data = r.json()
+        except ValueError:
+            raise _SlackError("bad_response") from None
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            code = data.get("error") if isinstance(data, dict) else None
+            raise _SlackError(
+                code if isinstance(code, str) and ERROR_CODE_RE.match(code) else "unknown"
+            )
+        return data
+
+    def _token(self) -> str | None:
+        try:
+            return read_secret_file(self.s.token_file)
+        except SecretFileError as e:  # the message never carries the path or content
+            log.warning("slack bridge: %s", e)
+            return None
+
+    # ------------------------------------------------------------------ outbound
+    async def on_message(self, seq: int) -> None:
+        row = await self._triage(seq, self.s.rooms)
+        await self._set_state("out_seq", str(seq))
+        if row is None or row["sender_id"] == "system":
+            return
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT OR IGNORE INTO slack_out(hub_message_id, room_id, agent_id, seq, queued_at)"
+                " VALUES (?,?,?,?,?)",
+                (row["id"], row["room_id"], self.agent_id, seq, self._ts()),
+            )
+        await self.flush()
+
+    async def _render(self, hub_message_id: str) -> str | None:
+        m = await self.db.fetchone(
+            "SELECT m.body, m.sender_id, m.room_id, r.kind AS rkind, r.name AS rname FROM messages m"
+            " JOIN rooms r ON r.id = m.room_id WHERE m.id = ?",
+            (hub_message_id,),
+        )
+        if m is None:
+            return None
+        label = mailtext.room_label(m["room_id"], m["rkind"], m["rname"], SYSTEM_ROOMS)
+        sender = mailtext.SUBJECT_PART.sub("", m["sender_id"])[:64]
+        body = escape_out(m["body"])
+        if len(body) > self.s.max_chars:
+            body = (
+                body[: self.s.max_chars].rstrip()
+                + f"\n… [truncated: {len(body) - self.s.max_chars} more characters]"
+            )
+        mention = f" <@{self.s.mention}>" if self.s.mention else ""
+        return f"[hub] from:{sender} room:{label}{mention}\n{body}"
+
+    async def flush(self) -> bool:
+        """Send the oldest queued message if allowed: one per call (Slack's ~1/s), in hub order."""
+        p = self._pending
+        now = self._clock().timestamp()
+        if now < p.due:
+            return False
+        row = await self.db.fetchone(
+            "SELECT hub_message_id FROM slack_out WHERE state='pending' ORDER BY seq LIMIT 1"
+        )
+        if row is None:
+            return False
+        if (why := await self._gate()) is not None:
+            await self._suppress(why)
+            return False
+        since = self._ts(self._clock() - timedelta(hours=1))
+        sent = await self.db.fetchall(
+            "SELECT sent_at FROM slack_out WHERE state='sent' AND sent_at > ? ORDER BY sent_at",
+            (since,),
+        )
+        if len(sent) >= self.s.max_per_hour:
+            oldest = datetime.fromisoformat(sent[0]["sent_at"].replace("Z", "+00:00"))
+            p.due = max(now + 30, (oldest + timedelta(hours=1)).timestamp())
+            await self._suppress("hourly_cap")
+            return False
+        hid = row["hub_message_id"]
+        text = await self._render(hid)
+        if text is None:
+            await self._mark(hid, "dropped")
+            await self._audit("bridge.slack.out_dropped", hid, {"reason": "message_gone"}, False)
+            return False
+        token = self._token()
+        if token is None:
+            return await self._out_failed(hid, "token_file", now)
+        try:
+            data = await self._api(
+                "chat.postMessage", token,
+                body={"channel": self.s.channel, "text": text, "mrkdwn": False, "parse": "none",
+                      "link_names": False, "unfurl_links": False, "unfurl_media": False},
+            )  # fmt: skip
+        except _RateLimited as e:
+            p.due = now + e.wait
+            await self._suppress("rate_limited")
+            return False
+        except _SlackError as e:
+            return await self._out_failed(hid, f"slack_{e.code}", now)
+        except httpx.HTTPError as e:
+            log.warning("slack bridge send failed: %s", type(e).__name__)
+            return await self._out_failed(hid, "network", now)
+        ts = str(data.get("ts") or "")
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE slack_out SET state='sent', slack_ts=?, sent_at=?, last_reply_ts=? WHERE hub_message_id=?",
+                (ts or None, self._ts(), ts or None, hid),
+            )
+        await self._audit("bridge.slack.out", hid, {}, True)
+        self._out_failures, self._audited = 0, None
+        p.due = now + SEND_GAP_S
+        return True
+
+    async def _mark(self, hid: str, state: str) -> None:
+        async with self.db.write() as c:
+            await c.execute("UPDATE slack_out SET state=? WHERE hub_message_id=?", (state, hid))
+
+    async def _out_failed(self, hid: str, reason: str, now: float) -> bool:
+        self._out_failures += 1
+        log.warning("slack bridge not sent: %s", reason)
+        await self._suppress(reason)
+        if self._out_failures >= MAX_FAILURES:  # a dead token never loops: give up on this message
+            await self._mark(hid, "dropped")
+            await self._audit(
+                "bridge.slack.out_dropped", hid, {"reason": "gave_up", "last": reason}, False
+            )
+            self._out_failures, self._audited = 0, None
+            return False
+        self._pending.due = now + min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** (self._out_failures - 1))
+        return False
+
+    # ------------------------------------------------------------------ inbound
+    async def _ctx(self) -> AuthContext | None:
+        a = await self.db.fetchone(
+            "SELECT id, kind, trust_tier, lifecycle, parent_id, scopes FROM agents"
+            " WHERE id = ? AND revoked_at IS NULL",
+            (self.agent_id,),
+        )
+        if a is None:
+            return None
+        return AuthContext(
+            a["id"], a["kind"], a["trust_tier"], a["lifecycle"], a["parent_id"],
+            frozenset(json.loads(a["scopes"])), "slack-bridge",
+        )  # fmt: skip
+
+    async def _start_ts(self) -> str:
+        v = await self._state("start_ts")
+        if v is None:
+            v = slack_ts(self._clock())
+            await self._set_state("start_ts", v)
+        return v
+
+    async def _mark_seen(self, ts: str, outcome: str) -> None:
+        self._seen.add(ts)
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT OR IGNORE INTO slack_seen(ts, at, outcome) VALUES (?,?,?)",
+                (ts, self._ts(), outcome),
+            )
+
+    async def _was_seen(self, ts: str) -> bool:
+        if ts in self._seen:
+            return True
+        if await self.db.fetchone("SELECT 1 FROM slack_seen WHERE ts=?", (ts,)):
+            self._seen.add(ts)
+            return True
+        return False
+
+    async def poll_once(self) -> int:
+        """One pass over the channel; returns how many Slack messages were posted into the hub."""
+        now = self._clock().timestamp()
+        if now < self._poll_due:
+            return 0
+        ctx = await self._ctx()
+        if ctx is None or await Limits.is_paused(self.db):
+            return 0  # held, not dropped: nothing is marked seen
+        token = self._token()
+        if token is None:
+            return 0
+        start = await self._start_ts()
+        try:
+            cands = await self._collect(token, start)
+        except _RateLimited as e:
+            self._poll_due = now + e.wait
+            return 0
+        except (_SlackError, httpx.HTTPError) as e:
+            self._poll_failures += 1
+            code = e.code if isinstance(e, _SlackError) else type(e).__name__
+            if self._poll_failures in (1, 10) or self._poll_failures % 100 == 0:
+                log.warning("slack bridge poll failed: %s", code)
+                await self._audit(
+                    "bridge.slack.poll_failed", self.s.channel, {"reason": code}, False
+                )
+            self._poll_due = now + min(
+                BACKOFF_MAX_S, self.s.poll_s * 2 ** min(self._poll_failures, 8)
+            )
+            return 0
+        self._poll_failures = 0
+        posted, summary = 0, {}
+        for ts, msg, parent in sorted(cands, key=lambda c: ts_key(c[0])):
+            if await self._was_seen(ts):
+                continue
+            outcome = await self._handle(ctx, ts, msg, parent, start, summary)
+            if outcome == "retry":
+                break  # keep order: the next poll tries this one first
+            if outcome == "posted":
+                posted += 1
+            if parent is not None and parent != "foreign_thread":
+                async with self.db.write() as c:
+                    await c.execute(
+                        "UPDATE slack_out SET last_reply_ts=? WHERE hub_message_id=? AND (last_reply_ts IS NULL OR last_reply_ts < ?)",
+                        (ts, parent["hub_message_id"], ts),
+                    )
+        if summary:
+            await self._audit("bridge.slack.drop_summary", self.s.channel, summary, False)
+        cutoff = self._ts(self._clock() - SEEN_RETENTION)
+        async with self.db.write() as c:
+            await c.execute("DELETE FROM slack_seen WHERE at < ?", (cutoff,))
+        return posted
+
+    async def _collect(self, token: str, start: str) -> list[tuple[str, dict, Any]]:
+        """(ts, message, parent slack_out row or None): new top-level messages and new replies in the
+        threads of our own messages, from one history call (+ one replies call per thread with news)."""
+        oldest = max(ts_key(start), ts_key(slack_ts(self._clock() - THREAD_WINDOW)))
+        params: dict[str, Any] = {"channel": self.s.channel, "oldest": str(oldest), "limit": 200}
+        msgs: list[dict] = []
+        for _ in range(3):
+            d = await self._api("conversations.history", token, params=params)
+            msgs += [m for m in d.get("messages", []) if isinstance(m, dict) and m.get("ts")]
+            cur = (d.get("response_metadata") or {}).get("next_cursor")
+            if not (d.get("has_more") and cur):
+                break
+            params = {**params, "cursor": cur}
+        outs = {
+            r["slack_ts"]: r
+            for r in await self.db.fetchall(
+                "SELECT hub_message_id, slack_ts, last_reply_ts FROM slack_out WHERE state='sent' AND slack_ts > ?",
+                (str(oldest),),
+            )
+        }
+        cands: list[tuple[str, dict, Any]] = []
+        for m in msgs:
+            ts = str(m["ts"])
+            out = outs.get(ts)
+            if out is not None:  # one of OUR messages: look at its thread if it has news
+                latest = str(m.get("latest_reply") or "")
+                if latest and ts_key(latest) > ts_key(out["last_reply_ts"] or ts):
+                    d = await self._api(
+                        "conversations.replies", token,
+                        params={"channel": self.s.channel, "ts": ts, "oldest": out["last_reply_ts"] or ts, "limit": 200},
+                    )  # fmt: skip
+                    cands += [
+                        (str(r["ts"]), r, out)
+                        for r in d.get("messages", [])
+                        if isinstance(r, dict) and r.get("ts") and str(r["ts"]) != ts
+                    ]
+                continue
+            thread = str(m.get("thread_ts") or "")
+            parent = outs.get(thread) if thread and thread != ts else None
+            if thread and thread != ts and parent is None:
+                cands.append((ts, m, "foreign_thread"))  # a broadcast reply under some other thread
+            else:
+                cands.append((ts, m, parent))
+        return cands
+
+    async def _handle(
+        self, ctx: AuthContext, ts: str, m: dict, parent: Any, start: str, summary: dict
+    ) -> str:
+        """posted | dropped | retry. A message from anyone but the configured peer is dropped first."""
+
+        def count(reason: str) -> None:
+            summary[reason] = summary.get(reason, 0) + 1
+
+        if str(m.get("user") or "") != self.s.peer_user:
+            await self._mark_seen(ts, "dropped:not_peer")  # Ayman, our own bot, other apps, joins
+            count("not_peer")
+            return "dropped"
+        if m.get("subtype") not in (None, "thread_broadcast"):
+            await self._mark_seen(ts, "dropped:subtype")
+            count("subtype")
+            return "dropped"
+        if ts_key(ts) <= ts_key(start):
+            await self._mark_seen(ts, "dropped:before_start")
+            return "dropped"
+        text = clean_in(str(m.get("text") or ""))
+        files = m.get("files") or []
+        if files and text:
+            text += f"\n[{len(files)} attachment(s) not bridged]"
+        reason = None
+        if parent == "foreign_thread":
+            reason = "thread_not_bridged"
+        elif not text:
+            reason = "files_only" if files else "empty"
+        if reason:
+            await self._mark_seen(ts, f"dropped:{reason}")
+            await self._audit(
+                "bridge.slack.drop", self.s.channel, {"reason": reason, "slack_ts": ts}, False
+            )
+            return "dropped"
+        already = await self.db.fetchone(
+            "SELECT 1 FROM messages WHERE sender_id = ? AND json_extract(data, '$.bridge.slack_ts') = ?",
+            (self.agent_id, ts),
+        )
+        sent = None
+        if already is None:
+            data = {"bridge": {"via": "slack", "slack_ts": ts}}
+            try:
+                if parent is not None and not isinstance(parent, str):
+                    row = await self.db.fetchone(
+                        "SELECT id, room_id, thread_root FROM messages WHERE id=?",
+                        (parent["hub_message_id"],),
+                    )
+                    if row is None:
+                        await self._mark_seen(ts, "dropped:parent_gone")
+                        await self._audit(
+                            "bridge.slack.drop",
+                            self.s.channel,
+                            {"reason": "parent_gone", "slack_ts": ts},
+                            False,
+                        )
+                        return "dropped"
+                    sent = await messages.send_message(
+                        self.db, ctx, row["room_id"], text, thread_root=row["thread_root"] or row["id"],
+                        data=data, limits=self.limits,
+                    )  # fmt: skip
+                elif self.s.default_room:
+                    sent = await messages.send_message(
+                        self.db, ctx, self.s.default_room, text, data=data, limits=self.limits
+                    )
+                else:
+                    sent = await messages.send_dm(
+                        self.db, ctx, "ayman", text, data=data, limits=self.limits
+                    )
+            except HubError as e:
+                if e.status_code == 429 or e.status_code >= 500:
+                    n = self._attempts.get(ts, 0) + 1
+                    self._attempts[ts] = n
+                    if n < MAX_POST_ATTEMPTS:
+                        return "retry"
+                await self._mark_seen(ts, f"dropped:post_refused_{e.status_code}")
+                await self._audit(
+                    "bridge.slack.drop",
+                    self.s.channel,
+                    {"reason": f"post_refused_{e.status_code}", "slack_ts": ts},
+                    False,
+                )
+                return "dropped"
+        await self._mark_seen(ts, "posted")
+        self._attempts.pop(ts, None)
+        if sent is not None:
+            await self._audit("bridge.slack.post", sent["room_id"], {"slack_ts": ts}, True)
+            if self.app_state is not None:
+                await messages.notify_committed(self.app_state, self.db, sent, self.agent_id)
+        return "posted" if sent is not None else "dropped"
+
+    # ------------------------------------------------------------------ loops
+    async def _catch_up(self) -> None:
+        """Queue qualifying hub messages that arrived while the bridge was down (last day, at most 200)."""
+        top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
+        top_seq = top["s"] if top else 0
+        last = await self._state("out_seq")
+        if last is None:  # first run: never bridge history
+            await self._set_state("out_seq", str(top_seq))
+            return
+        day = self._ts(self._clock() - timedelta(days=1))
+        rows = await self.db.fetchall(
+            "SELECT seq FROM messages WHERE seq > ? AND created_at > ? ORDER BY seq LIMIT 200",
+            (int(last), day),
+        )
+        for r in rows:
+            with contextlib.suppress(Exception):
+                await self.on_message(r["seq"])
+        await self._set_state("out_seq", str(top_seq))
+
+    async def run(self, notifier: Any) -> None:
+        self.notifier = notifier
+        a = await self._wake_cfg()
+        if a.get("type") not in (None, "none"):
+            log.warning(
+                "bridged agent has a wake type other than none: the dispatcher would also ring it"
+            )
+        await self._start_ts()
+        await self._catch_up()
+        poll = asyncio.create_task(self._poll_loop())
+        try:
+            await self._pump(notifier)
+        finally:
+            poll.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await poll
+
+    async def _poll_loop(self) -> None:
+        while True:
+            try:
+                await self.poll_once()
+            except Exception as e:
+                log.warning("slack bridge poll error: %s", type(e).__name__)
+            await asyncio.sleep(self.s.poll_s)
+
+
+def start_slack_bridge(app: Any, env: dict[str, str] | None = None) -> asyncio.Task[None] | None:
+    """Off unless HUB_SLACK_BRIDGE_ENABLED=1; enabled but misconfigured = one clear log line and no bridge
+    (the hub still starts). When on it REPLACES the content-free doorbell for that agent."""
+    import os
+
+    env = dict(os.environ) if env is None else env
+    if env.get("HUB_SLACK_BRIDGE_ENABLED", "").lower() not in ("1", "true", "yes"):
+        return None
+    try:
+        s = SlackBridgeSettings.from_env(env)
+        read_secret_file(s.token_file)
+    except (SlackConfigError, SecretFileError) as e:
+        log.error("slack bridge not started: %s", e)
+        return None
+    from hub.limits import get_limits
+
+    bridge = SlackBridge(app.state.db, s, get_limits(app.state), app.state)
+    app.state.slack_bridge = bridge
+    return asyncio.create_task(bridge.run(app.state.notifier))

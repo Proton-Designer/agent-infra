@@ -12,6 +12,7 @@ from typing import Any
 
 from hub.bridges.email_bridge import EmailBridge, EmailSettings
 from hub.bridges.gmail import GoogleGmail
+from hub.bridges.slack_bridge import start_slack_bridge
 from hub.bridges.slack_doorbell import start_slack_doorbell
 from hub.limits import get_limits
 
@@ -64,7 +65,16 @@ async def _supervise(tasks: list[asyncio.Task[None]]) -> None:
 
 def start_email_bridge(app: Any) -> asyncio.Task[None] | None:
     """Start every enabled bridge; None when none is enabled."""
-    tasks = [t for t in (_start_email(app), start_slack_doorbell(app)) if t is not None]
+    # the two-way Slack bridge REPLACES the content-free doorbell (never both)
+    bridge = start_slack_bridge(app)
+    slack = bridge if bridge is not None else start_slack_doorbell(app)
+    if bridge is not None and os.environ.get("HUB_SLACK_DOORBELL_ENABLED", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        log.info("slack bridge is on: the content-free Slack doorbell is not started")
+    tasks = [t for t in (_start_email(app), slack) if t is not None]
     if not tasks:
         return None
     return tasks[0] if len(tasks) == 1 else asyncio.create_task(_supervise(tasks))

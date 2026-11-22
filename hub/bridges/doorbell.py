@@ -60,8 +60,9 @@ class DoorbellCore:
         except ValueError:
             return {}
 
-    async def _triage(self, seq: int) -> Any | None:
-        """The message row (id, sender_id, room_id, rkind, rname) if it should ring the doorbell."""
+    async def _triage(self, seq: int, extra_rooms: frozenset[str] = frozenset()) -> Any | None:
+        """The message row (id, sender_id, room_id, rkind, rname) if it should ring the doorbell: a DM, a
+        mention, notify=all, or (`extra_rooms`: room ids/names) a room the bridge was told to carry."""
         row = await self.db.fetchone(
             "SELECT m.id, m.sender_id, m.mentions, m.room_id, r.kind AS rkind, r.name AS rname"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
@@ -80,7 +81,10 @@ class DoorbellCore:
             mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
         except ValueError:
             mentions = set()
-        if not (row["rkind"] == "dm" or self.agent_id in mentions or mem["notify"] == "all"):
+        carried = row["room_id"] in extra_rooms or (row["rname"] or "\0") in extra_rooms
+        if not (
+            row["rkind"] == "dm" or self.agent_id in mentions or mem["notify"] == "all" or carried
+        ):
             return None
         return row
 
