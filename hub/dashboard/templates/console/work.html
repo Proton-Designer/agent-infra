@@ -1,0 +1,27 @@
+{% extends "console/base_console.html" %}
+{% block title %}Work · Agent Hub{% endblock %}
+{% block content %}
+<section class="wide"><h2>Filters</h2>
+<form method="get" action="/dashboard/work" class="filters">
+<label>Goal <select name="goal"><option value="">all</option><option value="none"{% if view.filters.goal == "none" %} selected{% endif %}>unfiled only</option>{% for g in view.goal_options %}<option value="{{ g.id }}"{% if view.filters.goal == g.id %} selected{% endif %}>{{ g.title }}</option>{% endfor %}</select></label>
+<label>Agent <select name="agent"><option value="">any</option>{% for a in view.agents %}<option{% if view.filters.agent == a %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+<label>Device <select name="device"><option value="">any</option>{% for d in view.devices %}<option{% if view.filters.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<label>State <select name="state"><option value="">any</option>{% for s in view.columns %}<option{% if view.filters.state == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+<label>Goals <select name="show"><option value="active">active + paused</option><option value="all"{% if view.filters.show == "all" %} selected{% endif %}>all</option></select></label>
+<button>Apply</button></form></section>
+<section><h2>New goal</h2>
+<form hx-post="/dashboard/work/goals?{{ view.query }}" hx-target="#work" hx-swap="outerHTML" class="stack">
+<input type="text" name="title" placeholder="Goal title" maxlength="200" required>
+<textarea name="why" rows="2" maxlength="4000" placeholder="Why (optional)"></textarea>
+<input type="text" name="target_date" placeholder="Target date YYYY-MM-DD (optional)" maxlength="10">
+<button>Create goal</button></form></section>
+<section><h2>New task</h2>
+<form hx-post="/dashboard/work/tasks?{{ view.query }}" hx-target="#work" hx-swap="outerHTML" class="stack">
+<select name="room" required>{% for r in view.rooms %}<option value="{{ r.id }}">{{ r.name }}</option>{% endfor %}</select>
+<input type="text" name="title" placeholder="Task title" maxlength="200" required>
+<textarea name="spec" rows="3" maxlength="15000" placeholder="What should be done" required></textarea>
+<select name="goal_id"><option value="">no goal (unfiled)</option>{% for g in view.goal_options %}<option value="{{ g.id }}">{{ g.title }}</option>{% endfor %}</select>
+<button>Create task</button></form></section>
+<div class="wide">{% include "console/_work_board.html" %}</div>
+{% endblock %}
+{% block scripts %}<script src="/dashboard/static/work.js"></script>{% endblock %}

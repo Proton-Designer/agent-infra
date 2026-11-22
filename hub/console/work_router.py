@@ -1,0 +1,179 @@
+"""Work page routes (CC-4). Owner cookie + CSRF like the rest of the console; PRIVATE app only. Every action goes
+through the existing services (goals, messages, the dashboard assign), so scopes, limits and audit are the same
+as for any caller; this module adds no write path of its own."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+
+from hub.auth.audit import audit
+from hub.auth.deps import AuthContext, get_db
+from hub.auth.limiter import client_ip
+from hub.console import service, work
+from hub.dashboard import auth
+from hub.dashboard.router import _owner_or_redirect, do_assign, render
+from hub.goals import service as goals
+from hub.limits import get_limits
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
+
+router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+
+
+def _filters(request: Request) -> work.Filters:
+    q = request.query_params
+    return work.Filters(
+        q.get("goal", ""),
+        q.get("agent", ""),
+        q.get("state", ""),
+        q.get("device", ""),
+        q.get("show", "active"),
+    )
+
+
+async def _chrome(request: Request, ctx: AuthContext) -> dict:
+    bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
+    return {"bar": bar, "paused": bar["paused"], "active": "work"}
+
+
+async def _board(request: Request, flash: dict | None = None) -> HTMLResponse:
+    view = await work.work_view(get_db(request), _filters(request))
+    return render(request, "console/_work_board.html", view=view, flash=flash)
+
+
+def _msg(e: HTTPException) -> str:
+    d = e.detail
+    return str(d if isinstance(d, str) else (d or {}).get("message", "refused"))[:160]
+
+
+@router.get("/work", response_class=HTMLResponse)
+async def work_page(request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    db = get_db(request)
+    async with db.write() as c:
+        await audit(c, got.agent_id, "dashboard.view", "work", {"ip": client_ip(request)})
+    view = await work.work_view(db, _filters(request))
+    return render(
+        request, "console/work.html", view=view, flash=None, **await _chrome(request, got)
+    )
+
+
+@router.get("/fragments/work", response_class=HTMLResponse)
+async def work_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return await _board(request)
+
+
+async def _act(request: Request, what, ok: str) -> HTMLResponse:  # noqa: ANN001
+    """Run one owner action; show the service's refusal text instead of swallowing it."""
+    auth.check_csrf(request)
+    try:
+        await what()
+        flash = {"ok": True, "text": ok}
+    except HTTPException as e:  # HubError is an HTTPException
+        flash = {"ok": False, "text": f"not done: {_msg(e)} ({e.status_code})"}
+    return await _board(request, flash)
+
+
+@router.post("/work/goals", response_class=HTMLResponse)
+async def create_goal(
+    request: Request,
+    title: str = Form(max_length=200),
+    why: str = Form(default="", max_length=4000),
+    target_date: str = Form(default="", max_length=10),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    db = get_db(request)
+    return await _act(
+        request,
+        lambda: goals.create_goal(db, ctx, title, why=why or None, target_date=target_date or None),
+        "goal created",
+    )
+
+
+@router.post("/work/goals/{goal_id}/status", response_class=HTMLResponse)
+async def goal_status(
+    goal_id: str,
+    request: Request,
+    status: str = Form(max_length=10),
+    confirm: str = Form(default="", max_length=3),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    db = get_db(request)
+    if (
+        status in ("done", "dropped") and confirm != "yes"
+    ):  # enforced on the server, not only by hx-confirm
+        auth.check_csrf(request)
+        return await _board(
+            request, {"ok": False, "text": f"not done: marking a goal {status} needs confirm=yes"}
+        )
+    return await _act(
+        request, lambda: goals.update_goal(db, ctx, goal_id, status=status), f"goal {status}"
+    )
+
+
+@router.post("/work/tasks", response_class=HTMLResponse)
+async def create_task(
+    request: Request,
+    title: str = Form(max_length=200),
+    spec: str = Form(max_length=15000),
+    room: str = Form(max_length=64),
+    goal_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    db = get_db(request)
+
+    async def run() -> None:
+        if goal_id:  # fail before posting if the goal does not exist
+            await goals.get_goal(db, ctx, goal_id)
+        sent = await messages.send_message(
+            db, ctx, room, f"{title}\n\n{spec}", data={"task": {"title": title, "spec": spec, "inputs": []}},
+            kind="task", task=True, limits=get_limits(request.app.state),
+        )  # fmt: skip
+        await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        if goal_id:
+            await goals.link_task(db, ctx, sent["id"], goal_id)
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.task",
+                sent["id"],
+                {"room": room, "goal": goal_id or None, "ip": client_ip(request)},
+            )
+
+    return await _act(request, run, "task created")
+
+
+@router.post("/work/tasks/{message_id}/goal", response_class=HTMLResponse)
+async def link_task(
+    message_id: str,
+    request: Request,
+    goal_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    db = get_db(request)
+    return await _act(
+        request,
+        lambda: goals.link_task(db, ctx, message_id, goal_id or None),
+        "task moved" if goal_id else "task unfiled",
+    )
+
+
+@router.post("/work/tasks/{message_id}/assign", response_class=HTMLResponse)
+async def assign(
+    message_id: str,
+    request: Request,
+    agent_id: str = Form(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    return await _act(
+        request,
+        lambda: do_assign(request, ctx, message_id, agent_id),
+        f"assigned to {agent_id[:40]}",
+    )
+
+
+__all__ = ["router", "HubError"]

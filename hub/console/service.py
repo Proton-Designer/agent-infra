@@ -151,7 +151,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
 
         who = f" ({r['assignee_id']})" if r["assignee_id"] else ""
         items.append({"kind": "task", "text": f"Task “{reveal(_task_title(r['body'], r['data']))}” is waiting for input{who}",
-                      "ref": None, "href": "/dashboard/classic#board-section"})  # fmt: skip
+                      "ref": None, "href": "/dashboard/work"})  # fmt: skip
     unread = await db.fetchone(
         "SELECT COUNT(*) AS n FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
         " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"

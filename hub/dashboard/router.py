@@ -234,17 +234,10 @@ async def board_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
     return render(request, "_board.html", board=await task_board(get_db(request)))
 
 
-@router.post("/tasks/{message_id}/assign", response_class=HTMLResponse)
-async def assign_task(
-    message_id: str,
-    request: Request,
-    agent_id: str = Form(max_length=64),
-    ctx: AuthContext = Depends(auth.owner),
-) -> HTMLResponse:
+async def do_assign(request: Request, ctx: AuthContext, message_id: str, agent_id: str) -> None:
     """Owner action: DM + mention an idle agent about a submitted task. The DM carries NO task text
     (the title is peer content; it must not be re-sent under the owner's name): a fixed sentence
     and the task id; the agent reads the task itself and claims it (atomic, so a race is safe)."""
-    auth.check_csrf(request)
     db = get_db(request)
     task = await db.fetchone(
         "SELECT t.state, m.room_id FROM tasks t JOIN messages m ON m.id = t.message_id"
@@ -282,7 +275,18 @@ async def assign_task(
     await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
     async with db.write() as c:
         await audit(c, ctx.agent_id, "dashboard.assign", message_id, {"agent": agent_id})
-    return render(request, "_board.html", board=await task_board(db))
+
+
+@router.post("/tasks/{message_id}/assign", response_class=HTMLResponse)
+async def assign_task(
+    message_id: str,
+    request: Request,
+    agent_id: str = Form(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    await do_assign(request, ctx, message_id, agent_id)
+    return render(request, "_board.html", board=await task_board(get_db(request)))
 
 
 @router.get("/fragments/rooms", response_class=HTMLResponse)

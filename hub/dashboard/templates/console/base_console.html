@@ -6,7 +6,7 @@
 </header>
 <div class="shell">
 <nav class="nav" aria-label="Main">
-{% for key, label, href in [("overview","Overview","/dashboard"),("agents","Agents","/dashboard/agents"),("work","Work","/dashboard/classic#board-section"),("channels","Channels","/dashboard/channels"),("brain","Brain","/dashboard/brain"),("security","Security","/dashboard/security")] %}
+{% for key, label, href in [("overview","Overview","/dashboard"),("agents","Agents","/dashboard/agents"),("work","Work","/dashboard/work"),("channels","Channels","/dashboard/channels"),("brain","Brain","/dashboard/brain"),("security","Security","/dashboard/security")] %}
 {% if href %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="soon" title="coming in a later phase">{{ label }}</span>{% endif %}
 {% endfor %}
 </nav>
