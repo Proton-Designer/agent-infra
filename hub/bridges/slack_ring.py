@@ -124,6 +124,27 @@ class SlackRinger:
             False  # the post succeeded but clearing the persisted flag failed: retry it
         )
 
+    async def status(self) -> dict[str, Any]:
+        """Control Center panel: enabled, last ring, rings today/cap, session state. Never the token/cookie."""
+        b = self.b
+        last = await b._state("ring_last")
+        day = b._clock().strftime("%Y-%m-%d")
+        try:
+            last_ring = b._ts(datetime.fromtimestamp(float(last), UTC)) if last else None
+        except ValueError:
+            last_ring = None
+        return {
+            "enabled": True,
+            "channel": self.s.channel,
+            "session": "expired" if self._stopped else "active",
+            "last_ring": last_ring,
+            "rings_today": await self._day_count(day),
+            "daily_cap": self.s.max_per_day,
+            "pending": self._pending is not None,
+            "held": self._hold_until > b._clock().timestamp(),
+            "failures": self._failures,
+        }
+
     # ------------------------------------------------------------------ state
     async def note_post(self, epoch: float) -> None:
         self._pending = epoch

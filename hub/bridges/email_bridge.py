@@ -84,6 +84,23 @@ class EmailBridge(DoorbellCore):
         self._attempts: dict[str, int] = {}
         self.notifier: Any = None
 
+    async def status(self) -> dict[str, Any]:
+        """Control Center panel: counts and last ok only (no addresses, subjects or token paths)."""
+        d = await self._audit_status("bridge.email", "bridge.email.out", "bridge.email.post")
+        o = await self.db.fetchone(
+            "SELECT MAX(at) AS at FROM wake_log WHERE agent_id=? AND type='email' AND ok=1",
+            (self.s.agent_id,),
+        )
+        waiting = await self.db.fetchone("SELECT COUNT(*) AS n FROM email_out")
+        d.update(
+            kind="email",
+            last_out=o["at"] if o and o["at"] else d["last_out"],
+            queue_depth=self._pending.count,
+            awaiting_reply=waiting["n"] if waiting else 0,
+            max_per_hour=self.s.max_per_hour,
+        )
+        return d
+
     # ------------------------------------------------------------------ outbound
     async def on_message(self, seq: int) -> None:
         if not self.s.allowed_address:

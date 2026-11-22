@@ -14,7 +14,7 @@ import json
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
@@ -47,6 +47,29 @@ class DoorbellCore:
         self._pending = _Pending()
         self._last_sent: float | None = None
         self._last_seq = 0
+
+    async def _audit_status(self, prefix: str, out_action: str, in_action: str) -> dict[str, Any]:
+        """Shared, secret-free part of status(): last ok in/out and failures in the last 24 h, from the audit log."""
+
+        async def last(action: str) -> str | None:
+            r = await self.db.fetchone(
+                "SELECT MAX(at) AS at FROM audit_log WHERE agent_id = ? AND action = ?",
+                (self.agent_id, action),
+            )
+            return r["at"] if r else None
+
+        since = self._ts(self._clock() - timedelta(hours=24))
+        f = await self.db.fetchone(
+            "SELECT COUNT(*) AS n, MAX(at) AS at FROM audit_log WHERE agent_id = ? AND action LIKE ?"
+            " AND json_extract(detail, '$.ok') = 0 AND at > ?",
+            (self.agent_id, prefix + ".%", since),
+        )
+        return {
+            "last_in": await last(in_action),
+            "last_out": await last(out_action),
+            "failures_24h": f["n"] if f else 0,
+            "last_failure": f["at"] if f else None,
+        }
 
     def _ts(self, dt: datetime | None = None) -> str:
         return (dt or self._clock()).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"

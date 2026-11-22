@@ -217,6 +217,23 @@ class SlackBridge(DoorbellCore):
         self.bot_user_id = ""
         self.ringer: Any = None  # SlackRinger (TASK-036) when HUB_SLACK_RING_ENABLED
 
+    async def status(self) -> dict[str, Any]:
+        """Control Center panel (docs/70 §3): counts, last ok, errors, session state. No tokens, paths or text."""
+        d = await self._audit_status("bridge.slack", "bridge.slack.out", "bridge.slack.post")
+        d.update(
+            kind="slack",
+            channel=self.s.channel,
+            peer_configured=bool(self.s.peer_user),
+            queue_depth=self._pending.count + len(self._sent_mem),
+            send_failures=self._out_failures,
+            poll_failures=self._poll_failures,
+            persist_failures=self._persist_failures,
+            refused=self._refused,
+            suppressed_reason=self._audited,
+            ring=await self.ringer.status() if self.ringer is not None else None,
+        )
+        return d
+
     # ------------------------------------------------------------------ plumbing
     async def _state(self, key: str) -> str | None:
         r = await self.db.fetchone("SELECT value FROM slack_state WHERE key=?", (key,))
