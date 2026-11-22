@@ -62,10 +62,15 @@ async def test_connected_agent_is_not_offline_despite_old_heartbeat(hub):
 async def test_presence_event_broadcast(hub):
     a = await hub.make("a")
     n = _app(hub).state.notifier
-    q = n.subscribe("a")
+    sub = n.subscribe("a")
     await hub.client.put("/v1/agents/me/status", headers=hub.h(a), json={"status": "blocked"})
-    ev = q.get_nowait()
+    ev = sub.queue.get_nowait()
     assert ev[0] == "presence" and ev[1]["status"] == "blocked" and ev[1]["agent_id"] == "a"
+    assert ev[1]["trust"] == "untrusted_peer_content"  # task/eta are agent-written free text
+    # public/external identities do not receive presence at all
+    pub = n.subscribe("a", "public")
+    await hub.client.put("/v1/agents/me/status", headers=hub.h(a), json={"status": "idle"})
+    assert pub.queue.empty()
 
 
 async def _session(hub, parent="ayman"):
@@ -129,8 +134,13 @@ async def test_reaper_forwards_unread_dms_to_parent_or_ayman(hub):
     inbox = (await hub.client.get("/v1/inbox", headers=hub.h(hub.admin))).json()["messages"]
     fwd = [m for m in inbox if m["kind"] == "handoff"]
     assert len(fwd) == 1
-    assert fwd[0]["from"]["id"] == "system" and fwd[0]["content"] == "please review the PR"
-    assert fwd[0]["data"]["forwarded_from"] == "sender" and fwd[0]["data"]["for_agent"] == sess.id
+    # provenance kept: the body is only a marker; the peer's words never appear as system's own
+    assert fwd[0]["from"]["id"] == "system"
+    assert fwd[0]["content"] == "[forwarded, untrusted, originally from sender]"
+    assert "please review the PR" not in fwd[0]["content"]
+    f = fwd[0]["data"]["forwarded"]
+    assert f["from"] == "sender" and f["text"] == "please review the PR" and f["message_id"]
+    assert fwd[0]["data"]["for_agent"] == sess.id
     assert fwd[0]["trust"] == "untrusted_peer_content"
 
 

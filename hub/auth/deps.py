@@ -1,6 +1,7 @@
 """FastAPI auth dependencies: Bearer token -> AuthContext, scope checks.
 
-Every auth denial is written to audit_log; successes only touch tokens.last_used_at (throttled). Contract: wip/contract-auth.md.
+Every auth denial is written to audit_log; successes only touch tokens.last_used_at (throttled).
+Contract: wip/contract-auth.md.
 """
 
 from __future__ import annotations
@@ -48,6 +49,22 @@ def get_limiter(request: HTTPConnection) -> AuthLimiter:
     return getattr(request.app.state, "auth_limiter", None) or NullLimiter()
 
 
+def limiter_key(request: HTTPConnection, token: str | None) -> str:
+    """`<ip>|<sha256(token)[:16]>` when a token was presented, else the bare client ip."""
+    ip = client_ip(request)
+    return f"{ip}|{hash_token(token)[:16]}" if token else ip
+
+
+def _check_limit(request: HTTPConnection, key: str) -> None:
+    retry_after = get_limiter(request).check(key)
+    if retry_after > 0:  # blocked: no lookup, no audit row (the limiter summarises)
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "too many failed attempts"},
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 async def _deny(
     db: Database,
     request: HTTPConnection,
@@ -55,10 +72,11 @@ async def _deny(
     agent_id: str | None = None,
     *,
     fail: bool = True,
+    token: str | None = None,
 ) -> None:
     """Audit a denial (with client ip), subject to the failed-auth limiter."""
     ip = client_ip(request)
-    mode = get_limiter(request).fail(ip) if fail else "audit"
+    mode = get_limiter(request).fail(limiter_key(request, token)) if fail else "audit"
     if mode == "skip":
         return
     detail: dict[str, str] = {"reason": reason, "ip": ip}
@@ -69,23 +87,19 @@ async def _deny(
 
 async def current_agent(request: HTTPConnection, db: Database = Depends(get_db)) -> AuthContext:
     """Bearer token from the Authorization header."""
-    retry_after = get_limiter(request).check(client_ip(request))
-    if retry_after > 0:  # blocked: no lookup, no audit row (the limiter summarises)
-        raise HTTPException(
-            status_code=429,
-            detail={"code": "rate_limited", "message": "too many failed attempts"},
-            headers={"Retry-After": str(retry_after)},
-        )
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        _check_limit(request, limiter_key(request, None))
         await _deny(db, request, "missing_or_malformed_header")
         raise _unauthorized("missing bearer token")
-    return await authenticate_token(request, db, token.strip())
+    return await authenticate_token(request, db, token)
 
 
 async def authenticate_token(request: HTTPConnection, db: Database, token: str) -> AuthContext:
     """Validate a presented token (header bearer, dashboard cookie, ...): audited, limited."""
+    _check_limit(request, limiter_key(request, token))
     row = await db.fetchone(
         "SELECT t.id AS token_id, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
         " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
@@ -94,7 +108,7 @@ async def authenticate_token(request: HTTPConnection, db: Database, token: str) 
         (hash_token(token),),
     )
     if row is None:
-        await _deny(db, request, "unknown_token")
+        await _deny(db, request, "unknown_token", token=token)
         raise _unauthorized()
     ts = now()
     reason = None
@@ -103,7 +117,7 @@ async def authenticate_token(request: HTTPConnection, db: Database, token: str) 
     elif (row["t_exp"] and row["t_exp"] <= ts) or (row["a_exp"] and row["a_exp"] <= ts):
         reason = "expired"
     if reason:
-        await _deny(db, request, reason, row["agent_id"])
+        await _deny(db, request, reason, row["agent_id"], token=token)
         raise _unauthorized()
     # Throttled: at most one write per token per minute (per-tool-call audit comes later).
     if row["t_used"] is None or row["t_used"] <= in_seconds(-LAST_USED_THROTTLE_S):

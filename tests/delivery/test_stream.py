@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 import websockets
 
+from hub.agents import service
 from tests.delivery.conftest import add_message
 
 
@@ -169,3 +170,86 @@ async def test_dropped_streams_do_not_wedge_the_db(live):
     # a write after all the cancellations still works
     r = await h.client.put("/v1/agents/me/status", headers=h.h(a), json={"status": "busy"})
     assert r.status_code == 200
+
+
+async def test_overflowed_stream_sends_resync_with_last_seq_then_ends(hub, monkeypatch):
+    """A slow consumer must be told to resync, never silently miss messages."""
+    from hub.auth.deps import AuthContext
+    from hub.delivery import stream as stream_mod
+
+    monkeypatch.setattr(stream_mod, "QUEUE_MAX", 3)  # own presence takes one slot
+    await hub.make("a")
+    await hub.make("b")
+    row = await hub.db.fetchone(
+        "SELECT token_id FROM (SELECT t.id AS token_id FROM tokens t WHERE t.agent_id='a')"
+    )
+    ctx = AuthContext(
+        "a", "sdk_worker", "local", "permanent", None, frozenset({"hub:read"}), row["token_id"]
+    )
+    gen = stream_mod.frames(
+        hub.db, hub.app.state.notifier, hub.app.state.presence, ctx, "sse", None
+    )
+    assert (await gen.__anext__())[1] == "hello"
+    seqs = []
+    for i in range(6):  # nobody is reading: the queue (presence + 2 messages) overflows
+        _, s = await add_message(hub, "b", body=f"m{i}", publish_to=["a"])
+        seqs.append(s)
+    got = []
+    async for _fid, event, data in gen:
+        got.append((event, data))
+    events = [e for e, _ in got]
+    assert events == ["presence", "message", "message", "resync"]  # then the stream ended
+    last_delivered = got[2][1]["seq"]
+    assert got[3][1]["last_seq"] == last_delivered == seqs[1]
+    # reconnecting with ?since=last_seq recovers everything that was dropped
+    gen2 = stream_mod.frames(
+        hub.db, hub.app.state.notifier, hub.app.state.presence, ctx, "sse", last_delivered
+    )
+    assert (await gen2.__anext__())[1] == "hello"
+    replay = [(await gen2.__anext__())[2]["seq"] for _ in range(4)]
+    assert replay == seqs[2:]
+    await gen2.aclose()
+
+
+async def test_revoked_agent_stream_ends(live):
+    h = live.hub
+    a = await h.make("a")
+    await h.make("b")
+    async with h.client.stream("GET", "/v1/stream", headers=h.h(a)) as resp:
+        it = read_events(resp)
+        await next_of(it, "hello")
+        await service.revoke(h.db, "t", "a")
+        await add_message(h, "b", body="after revoke", publish_to=["a"])
+        events = []
+
+        async def drain():
+            async for ev, _ in it:
+                events.append(ev)
+
+        await asyncio.wait_for(drain(), 5)  # the stream closes on its own
+    assert "message" not in events
+
+
+async def test_ws_heartbeat_throttled_and_garbage_tolerated(live):
+    h = live.hub
+    a = await h.make("a")
+    url = f"ws://127.0.0.1:{live.port}/v1/ws"
+    async with websockets.connect(url, additional_headers=h.h(a)) as ws:
+        await asyncio.wait_for(ws.recv(), 5)  # hello
+        await ws.send("not json")
+        before = (await h.db.fetchone("SELECT heartbeat_at FROM presence WHERE agent_id='a'"))[
+            "heartbeat_at"
+        ]
+        for _ in range(5):
+            await ws.send(json.dumps({"type": "heartbeat"}))
+        await asyncio.sleep(0.4)
+        mid = (await h.db.fetchone("SELECT heartbeat_at FROM presence WHERE agent_id='a'"))[
+            "heartbeat_at"
+        ]
+        await ws.send(json.dumps({"type": "heartbeat"}))
+        await asyncio.sleep(0.3)
+        after = (await h.db.fetchone("SELECT heartbeat_at FROM presence WHERE agent_id='a'"))[
+            "heartbeat_at"
+        ]
+        assert mid > before  # the first beat is applied
+        assert after == mid  # later beats inside 30 s do not touch the db

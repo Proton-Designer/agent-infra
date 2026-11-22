@@ -16,11 +16,28 @@ from fastapi import Request
 Event = tuple[str, dict[str, Any]]  # (type, data): message | presence | task_update | member_*
 
 
+class Subscription:
+    """One push stream's queue. If it ever overflows the stream must resync: events were lost."""
+
+    def __init__(self, agent_id: str, tier: str, maxsize: int) -> None:
+        self.agent_id, self.tier = agent_id, tier
+        self.queue: asyncio.Queue[Event] = asyncio.Queue(maxsize)
+        self.overflowed = False
+
+    def offer(self, event: Event) -> None:
+        if self.overflowed:
+            return
+        try:
+            self.queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self.overflowed = True
+
+
 class Notifier:
     def __init__(self) -> None:
         self._latest: dict[str, int] = {}
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
-        self._subs: dict[str, set[asyncio.Queue[Event]]] = defaultdict(set)
+        self._subs: dict[str, set[Subscription]] = defaultdict(set)
         self._taps: set[asyncio.Queue[tuple[str, int]]] = set()
 
     def latest(self, agent_id: str) -> int:
@@ -38,17 +55,25 @@ class Notifier:
                 tap.put_nowait((room_id, seq))
         await self.emit("message", {"room_id": room_id, "seq": seq}, recipient_ids)
 
-    async def emit(self, type_: str, data: dict[str, Any], recipient_ids: list[str] | None) -> None:
-        """Push an event to subscribed streams. `None` = every subscriber (broadcast).
+    async def emit(
+        self,
+        type_: str,
+        data: dict[str, Any],
+        recipient_ids: list[str] | None,
+        tiers: frozenset[str] | None = None,
+    ) -> None:
+        """Push an event to subscribed streams. `None` = every subscriber (broadcast), optionally
+        limited to subscribers of the given trust tiers.
 
         Events carry ids only (no message content); the stream layer fetches content with a
-        membership check at delivery time.
+        membership check at delivery time. A subscriber whose queue is full is flagged
+        `overflowed` (never silently dropped): its stream sends `resync` and closes.
         """
         targets = list(self._subs) if recipient_ids is None else recipient_ids
         for agent_id in targets:
-            for q in self._subs.get(agent_id, ()):
-                with contextlib.suppress(asyncio.QueueFull):
-                    q.put_nowait((type_, data))
+            for sub in self._subs.get(agent_id, ()):
+                if tiers is None or sub.tier in tiers:
+                    sub.offer((type_, data))
 
     def tap(self, maxsize: int = 1000) -> asyncio.Queue[tuple[str, int]]:
         """Every committed message (room, seq), regardless of recipients. Owner dashboard only."""
@@ -79,16 +104,16 @@ class Notifier:
             if not self._waiters[agent_id]:
                 del self._waiters[agent_id]
 
-    def subscribe(self, agent_id: str, maxsize: int = 1000) -> asyncio.Queue[Event]:
-        """Queue of events for a push stream. Caller must `unsubscribe`."""
-        q: asyncio.Queue[Event] = asyncio.Queue(maxsize)
-        self._subs[agent_id].add(q)
-        return q
+    def subscribe(self, agent_id: str, tier: str = "local", maxsize: int = 1000) -> Subscription:
+        """Caller must `unsubscribe`."""
+        sub = Subscription(agent_id, tier, maxsize)
+        self._subs[agent_id].add(sub)
+        return sub
 
-    def unsubscribe(self, agent_id: str, q: asyncio.Queue[Event]) -> None:
-        self._subs[agent_id].discard(q)
-        if not self._subs[agent_id]:
-            del self._subs[agent_id]
+    def unsubscribe(self, sub: Subscription) -> None:
+        self._subs[sub.agent_id].discard(sub)
+        if not self._subs[sub.agent_id]:
+            del self._subs[sub.agent_id]
 
 
 def get_notifier(request: Request) -> Notifier:

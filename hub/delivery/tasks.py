@@ -14,6 +14,7 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.limits import get_limits
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
@@ -102,6 +103,20 @@ async def _announce(request: Request, db: Database, actor: str, posted: dict[str
         logging.getLogger("hub").exception("task_update notify failed")
 
 
+async def _guard(request: Request, db: Database, ctx: AuthContext, message_id: str) -> None:
+    """Task changes post messages, so they obey the global pause and the send budget."""
+    limits = get_limits(request.app.state)
+    await limits.guard_paused(db, ctx)
+    row = await db.fetchone(
+        "SELECT m.room_id FROM tasks t JOIN messages m ON m.id = t.message_id"
+        " JOIN members mem ON mem.room_id = m.room_id AND mem.agent_id = ? WHERE t.message_id = ?",
+        (ctx.agent_id, message_id),
+    )
+    if row is None:
+        raise _err(404, "not_found", "no such task")
+    await limits.check_send(db, ctx, row["room_id"])
+
+
 @router.post("/{message_id}/claim")
 async def claim(
     message_id: str,
@@ -110,6 +125,7 @@ async def claim(
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     """Atomic: exactly one claimer wins; everyone else gets 409."""
+    await _guard(request, db, ctx, message_id)
     ts = now()
     async with db.write() as c:
         async with c.execute(
@@ -145,6 +161,7 @@ async def update(
     """Assignee moves the task along; the poster may cancel; admins may do either."""
     if body.state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
+    await _guard(request, db, ctx, message_id)
     ts = now()
     async with db.write() as c:
         async with c.execute(

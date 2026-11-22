@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
@@ -27,6 +29,9 @@ from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["stream"])
 BACKLOG_LIMIT = 100
+WS_MAX_FRAME = 4096
+WS_HEARTBEAT_MIN_S = 30.0
+log = logging.getLogger("hub.stream")
 
 Frame = tuple[str | None, str, dict[str, Any]]  # (id, event, data)
 
@@ -40,6 +45,25 @@ async def _envelope(db: Database, agent_id: str, seq: int) -> dict[str, Any] | N
     return to_envelope(row) if row else None
 
 
+QUEUE_MAX = 1000
+RECHECK_S = 30  # re-validate the token this often even when idle
+
+
+async def _still_valid(db: Database, token_id: str, agent_id: str) -> bool:
+    """False once the token or the agent has been revoked or has expired."""
+    ts = now()
+    if token_id == "tailscale-header":
+        return True
+    row = await db.fetchone(
+        "SELECT 1 FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.id = ? AND a.id = ?"
+        " AND t.revoked_at IS NULL AND a.revoked_at IS NULL"
+        " AND (t.expires_at IS NULL OR t.expires_at > ?)"
+        " AND (a.expires_at IS NULL OR a.expires_at > ?)",
+        (token_id, agent_id, ts, ts),
+    )
+    return row is not None
+
+
 async def frames(
     db: Database,
     notifier: Notifier,
@@ -48,12 +72,17 @@ async def frames(
     kind: str,
     since: int | None,
 ) -> AsyncGenerator[Frame, None]:
-    """Subscribe first, then replay the backlog, so nothing falls between the two."""
-    q = notifier.subscribe(ctx.agent_id)
+    """Subscribe first, then replay the backlog, so nothing falls between the two.
+
+    Ends (so the client must reconnect with `?since=<last id>`) when: the queue overflowed
+    (a `resync` event carrying the last delivered seq is sent first), or the token or agent
+    was revoked/expired (checked on every event and every 30 s while idle).
+    """
+    sub = notifier.subscribe(ctx.agent_id, ctx.tier, QUEUE_MAX)
+    last = since or 0
     try:
         await presence.connect(ctx.agent_id, kind)
         yield None, "hello", {"agent_id": ctx.agent_id, "server_time": now()}
-        last = since or 0
         if since is not None:
             while True:
                 backlog = await fetch_inbox(
@@ -70,7 +99,17 @@ async def frames(
                 if len(backlog) < BACKLOG_LIMIT:
                     break
         while True:
-            type_, data = await q.get()
+            if sub.overflowed and sub.queue.empty():
+                yield None, "resync", {"last_seq": last, "reason": "overflow"}
+                return
+            try:
+                type_, data = await asyncio.wait_for(sub.queue.get(), RECHECK_S)
+            except TimeoutError:
+                type_, data = "", {}
+            if not await _still_valid(db, ctx.token_id, ctx.agent_id):
+                return
+            if not type_:
+                continue
             if type_ == "message":
                 seq = data["seq"]
                 if seq <= last:
@@ -83,7 +122,7 @@ async def frames(
             else:
                 yield None, type_, data
     finally:
-        notifier.unsubscribe(ctx.agent_id, q)
+        notifier.unsubscribe(sub)
         await presence.disconnect(ctx.agent_id)
 
 
@@ -135,10 +174,22 @@ async def ws(
             await websocket.send_json(frame)
 
     async def listen() -> None:
+        last_beat = 0.0
         while True:
-            msg = await websocket.receive_json()
+            raw = await websocket.receive_text()
+            if len(raw) > WS_MAX_FRAME:
+                log.warning("ws frame too large", extra={"agent_id": ctx.agent_id})
+                return
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                log.warning("ws frame not json", extra={"agent_id": ctx.agent_id})
+                continue
             if isinstance(msg, dict) and msg.get("type") == "heartbeat":
-                await app.state.presence.heartbeat(ctx.agent_id)
+                t = time.monotonic()
+                if t - last_beat >= WS_HEARTBEAT_MIN_S:  # each beat is two writes: throttle
+                    last_beat = t
+                    await app.state.presence.heartbeat(ctx.agent_id)
 
     tasks = [asyncio.create_task(pump()), asyncio.create_task(listen())]
     try:

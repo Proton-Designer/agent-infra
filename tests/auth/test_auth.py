@@ -418,3 +418,32 @@ async def test_limiter_hook(hub):
     lim.check = lambda key: 7  # type: ignore[method-assign]
     r = await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
     assert r.status_code == 429 and r.headers["retry-after"] == "7"
+
+
+async def test_limiter_key_is_ip_and_token_fingerprint(hub):
+    """Bad tokens from one forwarded ip can't lock out another token from the same ip."""
+    app = hub.app
+    seen: list[str] = []
+    real = app.state.auth_limiter
+
+    class Spy:
+        def check(self, key):
+            seen.append(key)
+            return real.check(key)
+
+        def fail(self, key):
+            return real.fail(key)
+
+    app.state.auth_limiter = Spy()
+    good = await hub.make("w1")
+    xff = {"X-Forwarded-For": "198.51.100.7"}
+    for _ in range(12):
+        await hub.client.get("/v1/agents", headers={**xff, **hub.h("ahk_same_bad")})
+    r = await hub.client.get("/v1/agents", headers={**xff, **hub.h("ahk_same_bad")})
+    assert r.status_code == 429  # same (ip, token) key is cut off
+    ok = await hub.client.get("/v1/agents", headers={**xff, **hub.h(good)})
+    assert ok.status_code == 200  # a different token from the same ip is not
+    bare = await hub.client.get("/v1/agents", headers=xff)
+    assert bare.status_code == 401
+    assert any(k.startswith("198.51.100.7|") and len(k.split("|")[1]) == 16 for k in seen)
+    assert "198.51.100.7" in seen  # no token presented: bare ip

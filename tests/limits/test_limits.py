@@ -263,8 +263,10 @@ async def test_valid_token_still_works_after_15_bad_ones_from_same_ip(tmp_path):
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             for fwd in ("198.51.100.7", None):
                 h = {"x-forwarded-for": fwd} if fwd else {}
-                for _ in range(15):
-                    r = await c.get("/v1/agents", headers={**h, "authorization": "Bearer ahk_bad"})
+                for i in range(15):  # different bad tokens: the per-ip cap is coarse (100/min)
+                    r = await c.get(
+                        "/v1/agents", headers={**h, "authorization": f"Bearer ahk_bad{i}"}
+                    )
                     assert r.status_code == 401
                 ok = await c.get(
                     "/v1/agents", headers={**h, "authorization": f"Bearer {made.token}"}

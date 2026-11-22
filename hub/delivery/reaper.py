@@ -20,7 +20,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery.notify import Notifier
-from hub.delivery.presence import Presence
+from hub.delivery.presence import PRESENCE_TIERS, Presence, offline_event
 
 log = logging.getLogger("hub.reaper")
 
@@ -122,17 +122,21 @@ async def _expire_one(
                 if forwarded >= MAX_FORWARDED_DMS or m["sender_id"] == heir:
                     continue
                 room = await _ensure_dm(c, "system", heir)
-                # Posted by `system` (never impersonating the sender); content stays peer data.
+                # Posted by `system` but never in its voice: the body is only a provenance marker;
+                # the original text, sender and id live in data.forwarded (peer content, untrusted).
                 seq = await _post(
                     c,
                     room,
                     r["retention_days"],
                     "system",
                     "handoff",
-                    m["body"],
+                    f"[forwarded, untrusted, originally from {m['sender_id']}]",
                     {
-                        "forwarded_from": m["sender_id"],
-                        "original_id": m["id"],
+                        "forwarded": {
+                            "from": m["sender_id"],
+                            "message_id": m["id"],
+                            "text": m["body"],
+                        },
                         "for_agent": agent_id,
                     },
                 )
@@ -193,9 +197,7 @@ async def reap_once(
                 await notifier.emit(
                     "member_left", {"room_id": item["room_id"], "agent_id": item["agent_id"]}, ids
                 )
-        await notifier.emit(
-            "presence", {"agent_id": r["id"], "status": "offline", "task": None, "eta": None}, None
-        )
+        await notifier.emit("presence", offline_event(r["id"]), None, PRESENCE_TIERS)
     if presence is not None:
         await presence.sweep_stale()
     return reaped

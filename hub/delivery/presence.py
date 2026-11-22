@@ -16,10 +16,22 @@ from hub.delivery.notify import Notifier
 STALE_S = 120
 SESSION_TTL_S = 12 * 3600
 SETTABLE = ("idle", "busy", "blocked", "away")
+# public/external identities get a reduced view: no presence events (docs/50 §3)
+PRESENCE_TIERS = frozenset({"owner", "local"})
 
 
 def stale_cutoff() -> str:
     return in_seconds(-STALE_S)
+
+
+def offline_event(agent_id: str) -> dict[str, Any]:
+    return {
+        "agent_id": agent_id,
+        "status": "offline",
+        "task": None,
+        "eta": None,
+        "trust": "untrusted_peer_content",
+    }
 
 
 class Presence:
@@ -45,8 +57,9 @@ class Presence:
             "status": row["status"] if live else "offline",
             "task": row["task"],
             "eta": row["eta"],
+            "trust": "untrusted_peer_content",  # task/eta are free text written by the agent
         }
-        await self.notifier.emit("presence", data, None)
+        await self.notifier.emit("presence", data, None, PRESENCE_TIERS)
 
     # connect/disconnect run inside stream handlers that the server cancels when a client drops.
     # A cancel landing mid-transaction would abort the rollback and wedge the shared connection

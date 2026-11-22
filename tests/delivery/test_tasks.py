@@ -69,3 +69,31 @@ async def test_poster_can_cancel_unclaimed_but_not_complete(hub):
 async def test_tasks_need_scope(hub):
     t = await hub.make("ro", scopes=["hub:read"])
     assert (await hub.client.post("/v1/tasks/x/claim", headers=hub.h(t))).status_code == 403
+
+
+async def test_task_endpoints_obey_pause_and_send_budget(hub):
+    from hub.limits import get_limits
+
+    toks, mid = await _setup(hub, 2)
+    limits = get_limits(hub.app.state)
+    # global pause: non-owner claim/update refused with 503, nothing changes
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='1' WHERE key='paused'")
+    r = await hub.client.post(f"/v1/tasks/{mid}/claim", headers=hub.h(toks[0]))
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "paused"
+    row = await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mid,))
+    assert row["state"] == "submitted"
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='0' WHERE key='paused'")
+    # send budget: exhausted agent gets 429 before any write
+    limits.agent_sends.limit = 1
+    limits.agent_sends.hit("w1")
+    r = await hub.client.post(f"/v1/tasks/{mid}/claim", headers=hub.h(toks[1]))
+    assert r.status_code == 429
+    assert (await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mid,)))[
+        "state"
+    ] == "submitted"
+    limits.agent_sends.limit = 30
+    assert (
+        await hub.client.post(f"/v1/tasks/{mid}/claim", headers=hub.h(toks[1]))
+    ).status_code == 200

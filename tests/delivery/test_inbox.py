@@ -117,12 +117,29 @@ async def test_wait_capped_at_50(hub):
 
 async def test_subscribe_queue(hub):
     n = Notifier()
-    q = n.subscribe("a")
+    sub = n.subscribe("a")
     await n.publish("room", 7, ["a", "b"])
-    assert q.get_nowait() == ("message", {"room_id": "room", "seq": 7})
-    n.unsubscribe("a", q)
+    assert sub.queue.get_nowait() == ("message", {"room_id": "room", "seq": 7})
+    n.unsubscribe(sub)
     await n.publish("room", 8, ["a"])
-    assert q.empty()
+    assert sub.queue.empty()
+
+
+async def test_overflow_is_flagged_not_silent(hub):
+    n = Notifier()
+    sub = n.subscribe("a", maxsize=2)
+    for seq in range(1, 6):
+        await n.publish("room", seq, ["a"])
+    assert sub.overflowed and sub.queue.qsize() == 2
+
+
+async def test_broadcast_limited_to_tiers(hub):
+    n = Notifier()
+    local, public = n.subscribe("l", "local"), n.subscribe("p", "public")
+    await n.emit("presence", {"agent_id": "x"}, None, frozenset({"owner", "local"}))
+    assert local.queue.qsize() == 1 and public.queue.empty()
+    await n.emit("presence", {"agent_id": "x"}, None)  # no tier filter: everyone
+    assert public.queue.qsize() == 1
 
 
 async def test_ack_idempotent_and_membership(hub):
