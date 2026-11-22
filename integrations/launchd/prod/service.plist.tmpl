@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- __NAME__ (production, native). Rendered by `scripts/prod.sh install` (ops/render.py): the double-underscore
+     placeholders become absolute paths. NO secrets here: secrets are 0600 files under the data dir
+     (or the Keychain) that `python -m ops run __NAME__` checks before it starts anything, and it
+     refuses to start (exit 78) when one is missing. Services bind 127.0.0.1 only. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>ops</string>
+    <string>run</string>
+    <string>__NAME__</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENT_INFRA_DATA</key>
+    <string>__DATA__</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__LOGS__/__NAME__.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGS__/__NAME__.err.log</string>
+</dict>
+</plist>

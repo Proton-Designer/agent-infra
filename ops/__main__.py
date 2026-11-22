@@ -1,0 +1,135 @@
+"""`python -m ops <command>`: render | check | run | backup | health | ram | env-check."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from ops import backup as bk
+from ops import health as hl
+from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
+from ops.paths import ALL_UNITS, SERVICES, layout
+from ops.render import RenderError, render
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _uv() -> str:
+    uv = os.environ.get("AGENT_INFRA_UV") or shutil.which("uv")
+    if not uv or not uv.startswith("/"):
+        sys.exit("uv not found (brew install uv)")
+    return uv
+
+
+def cmd_render(a: argparse.Namespace) -> int:
+    lay = layout()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    path_env = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    for unit in a.units or ALL_UNITS:
+        try:
+            data = render(unit, repo=REPO, uv=a.uv or _uv(), lay=lay, path_env=path_env)
+        except RenderError as e:
+            print(f"{unit}: {e}", file=sys.stderr)
+            return 1
+        target = out / f"com.agent-infra.{unit}.plist"
+        target.write_bytes(data)
+        os.chmod(target, 0o644)
+        print(target)
+    return 0
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    lay = layout()
+    try:
+        site = load_prod_env(lay.prod_env)
+    except ConfigError as e:
+        print(f"{a.service}: {e}", file=sys.stderr)
+        return EX_CONFIG
+    problems = check_service(a.service, lay, site)
+    for p in problems:
+        print(f"{a.service}: {p}", file=sys.stderr)
+    if not problems:
+        print(f"{a.service}: secrets and config ok")
+    return EX_CONFIG if problems else 0
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    lay = layout()
+    try:
+        site = load_prod_env(lay.prod_env)
+    except ConfigError as e:
+        print(f"{a.service}: refusing to start: {e}", file=sys.stderr)
+        return EX_CONFIG
+    problems = check_service(a.service, lay, site)
+    if problems:
+        for p in problems:
+            print(f"{a.service}: refusing to start: {p}", file=sys.stderr)
+        return EX_CONFIG
+    env = service_env(a.service, lay, site)
+    cmd = argv(a.service, _uv())
+    if a.dry_run:
+        print(" ".join(cmd))
+        for k in sorted(env):
+            print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
+        return 0
+    os.chdir(REPO)
+    os.execve(cmd[0], cmd, env)  # noqa: S606 (fixed argv, minimal env)
+    return 0  # unreachable
+
+
+def cmd_backup(a: argparse.Namespace) -> int:
+    lay = layout()
+    try:
+        dest = bk.backup_sqlite(lay.hub_db, lay.backups)
+    except bk.BackupError as e:
+        print(f"backup failed: {e}", file=sys.stderr)
+        return 1
+    gone = bk.rotate(lay.backups, a.keep)
+    print(f"backup {dest.name} ok; rotated out {len(gone)}")
+    return 0
+
+
+def cmd_health(a: argparse.Namespace) -> int:
+    res = hl.check_all()
+    for h in res:
+        print(f"{'ok  ' if h.ok else 'DOWN'} {h.name:<14} {h.detail}")
+    return 0 if all(h.ok for h in res) else 1
+
+
+def cmd_ram(a: argparse.Namespace) -> int:
+    for k, v in hl.rss_mb().items():
+        budget = hl.RAM_BUDGET_MB[k]
+        print(f"{'ok  ' if v <= budget else 'OVER'} {k:<10} {v:7.0f} MB (budget {budget} MB)")
+    return 0
+
+
+def main(args: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="ops")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("render")
+    r.add_argument("--out", required=True)
+    r.add_argument("--uv")
+    r.add_argument("units", nargs="*", choices=[*ALL_UNITS, []])
+    r.set_defaults(fn=cmd_render)
+    c = sub.add_parser("check")
+    c.add_argument("service", choices=[*SERVICES, "backup"])
+    c.set_defaults(fn=cmd_check)
+    x = sub.add_parser("run")
+    x.add_argument("service", choices=SERVICES)
+    x.add_argument("--dry-run", action="store_true")
+    x.set_defaults(fn=cmd_run)
+    b = sub.add_parser("backup")
+    b.add_argument("--keep", type=int, default=bk.KEEP)
+    b.set_defaults(fn=cmd_backup)
+    sub.add_parser("health").set_defaults(fn=cmd_health)
+    sub.add_parser("ram").set_defaults(fn=cmd_ram)
+    ns = p.parse_args(args)
+    return int(ns.fn(ns))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -40,7 +40,7 @@ def build() -> object:
     logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)  # no query-text warnings
     driver = AsyncGraphDatabase.driver(
         s.neo4j_uri,
-        auth=(s.neo4j_user, s.neo4j_password.get_secret_value()),
+        auth=(s.neo4j_user, s.neo4j_secret()),
         notifications_min_severity="OFF",
     )
     auth = HubAuth(httpx.AsyncClient(base_url=s.hub_url, timeout=5), s.service_secret())

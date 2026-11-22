@@ -20,6 +20,7 @@ class BrainMcpSettings(BaseSettings):
     neo4j_uri: str = "bolt://127.0.0.1:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr = SecretStr("")
+    neo4j_password_file: str = ""  # a 0600 file (native prod) or Docker secret holding it
     neo4j_database: str | None = None
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
     # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
@@ -52,3 +53,10 @@ class BrainMcpSettings(BaseSettings):
 
             return Path(self.service_token_file).expanduser().read_text().strip()
         return self.service_token.get_secret_value()
+
+    def neo4j_secret(self) -> str:
+        if self.neo4j_password_file:
+            from pathlib import Path
+
+            return Path(self.neo4j_password_file).expanduser().read_text().strip()
+        return self.neo4j_password.get_secret_value()
