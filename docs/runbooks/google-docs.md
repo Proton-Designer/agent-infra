@@ -16,3 +16,8 @@ Same tool, scopes (`brain:read_content:<domain>`), envelope and caps (60,000 cha
 ## Notes
 - The Drive credential (service account or OAuth) needs read access only (`drive.readonly`); `files.export` works with it.
 - UNVERIFIED against live Drive: the real `GoogleDrive.export` (chunked `export_media`, aborts past the cap) and the exact shape Google's markdown exporter produces for a header; tests use the in-memory fake. First live check: put a Doc with a header and a `[[link]]` in a test folder, run `scripts/brain-dev.sh run`, then `search_notes`.
+
+## Private flag and limits (review fixes)
+- A Doc is treated as private if `visibility: private` appears within its first 40 non-empty lines in any shape (frontmatter, a `key: value` paragraph after an unknown key or a `# Title`, **bold**, a table cell; case-insensitive). The scan fails closed: a false positive only hides a note. The same check runs in the indexer and in `read_note`.
+- Google's own export limit (403 `exportSizeLimitExceeded`, ~10 MB) is treated like our 1 MB cap: the Doc is metadata-only, not an error.
+- `files.export` may ignore Range and return the whole body (bounded by Google's limit) before our cap is checked; memory is at most the cap plus one 256 KB chunk on the chunked path.

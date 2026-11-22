@@ -178,3 +178,57 @@ async def test_read_note_streams_a_docs_export_with_the_same_envelope_and_rules(
     nocontent = await st.agent("bob", "local", ["brain:read", "hub:read"])
     async with st.session(nocontent) as s:
         assert (await s.call_tool("read_note", {"drive_id": "d2"})).is_error
+
+
+PRIVATE_SHAPES = {
+    "unknown-key-first": "type: note\n\nauthor: me\n\nvisibility: private\n\nsecret body",
+    "title-first": "# My Doc\n\nvisibility: private\n\nsecret body",
+    "bold": "**visibility:** private\n\nsecret body",
+    "bold-escaped": "\\*\\*Visibility:\\*\\* Private\n\nsecret body",
+    "unknown-first-no-known": "author: me\n\nVISIBILITY : PRIVATE\n\nsecret body",
+    "after-blank-lines": "\n\n\ndate: 2026-01-01\n\ntags: [a]\n\nvisibility:   private\n",
+}
+
+
+async def test_private_flag_in_any_header_shape_is_never_indexed(env):  # noqa: F811
+    d, g = env.drive, env.graph
+    ids = {name: d.add_doc(f"Doc {name}", body, env.root) for name, body in PRIVATE_SHAPES.items()}
+    d.add_doc("Public", "# Title\n\nvisibility is a word in prose, not private flag", env.root)
+    await env.idx.bootstrap()
+    assert g.titles() == {"Public"}, g.titles()
+    assert not (set(ids.values()) & set(g.notes))
+
+
+def test_unknown_header_keys_and_a_leading_title_still_form_the_header():
+    out = normalize_export("# T\n\nauthor: me\n\ntype: project\n\nrelations: x\n\n---\n\nBody")
+    assert out.startswith("---\nauthor: me\ntype: project\nrelations: x\n---\n# T")
+    assert (
+        normalize_export("author: me\n\nhello") == "author: me\n\nhello"
+    )  # no known key: untouched
+
+
+async def test_google_export_size_limit_403_is_metadata_only_not_an_error(env):  # noqa: F811
+    d, g = env.drive, env.graph
+    d.add_doc("Giant", "[[Link]] body", env.root)
+    d.fail_next("export", 403, "exportSizeLimitExceeded", times=2)
+    run = await env.idx.bootstrap()
+    n = g.by_title("Giant")
+    assert n.metadata_only and run.errors == 0 and n.parse_error is None
+
+
+@stacked()
+async def test_read_note_on_a_doc_with_a_private_flag_in_any_shape_is_refused(st: Stack):
+    keys = list(PRIVATE_SHAPES)
+    for i, k in enumerate(keys):
+        st.reader.notes[f"p{i}"] = doc_note(f"p{i}")
+        st.source.texts[f"p{i}"] = ""
+        st.source.docs[f"p{i}"] = (PRIVATE_SHAPES[k], "x")
+    st.reader.notes["ok"] = doc_note("ok")
+    st.source.texts["ok"] = ""
+    st.source.docs["ok"] = ("# Title\n\nfine", "x")
+    tok = await st.agent("alice", "local", LOCAL)
+    async with st.session(tok) as s:
+        for i in range(len(keys)):
+            res = await s.call_tool("read_note", {"drive_id": f"p{i}"})
+            assert res.is_error, keys[i]
+        assert not (await s.call_tool("read_note", {"drive_id": "ok"})).is_error

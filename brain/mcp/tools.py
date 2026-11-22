@@ -16,7 +16,14 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain.docs import EXPORT_MARKDOWN, EXPORT_PLAIN, GOOGLE_DOC_MIME, normalize_export
+from brain.docs import (
+    EXPORT_MARKDOWN,
+    EXPORT_PLAIN,
+    GOOGLE_DOC_MIME,
+    doc_is_private,
+    is_too_large,
+    normalize_export,
+)
 from brain.embed import EmbedError, ModelMismatch
 from brain.mcp.access import Access, content_allowed, domain_visible
 from brain.mcp.reader import MAX_LIMIT, clamp, ensure_read_only
@@ -287,7 +294,7 @@ async def _export_doc(source: Any, drive_id: str) -> bytes:
         try:
             return await source.export(drive_id, mime, MAX_NOTE_BYTES)
         except DriveError as e:
-            if e.status == 413:
+            if is_too_large(e):
                 raise BrainError(413, "note is larger than 1 MB") from None
             if e.status in (400, 403) and mime == EXPORT_MARKDOWN:
                 continue
@@ -343,7 +350,9 @@ async def read_note(ctx: Context, drive_id: str) -> dict[str, Any]:
     # Re-check visibility on what Drive actually returned: a note whose folder/frontmatter moved
     # it out of the caller's domains since the last index run must not be served.
     live = parse_note(text, filename=meta.name, path=ptr.get("path"), size=len(data))
-    if live.private:  # edited to `visibility: private` since the last index run: nobody gets it
+    if live.private or (
+        is_doc and doc_is_private(text)
+    ):  # edited to `visibility: private` since the last index run: nobody gets it
         raise BrainError(404, "no such note")
     if not domain_visible(access, live.domain) or not content_allowed(access, live.domain):
         raise BrainError(404, "no such note")

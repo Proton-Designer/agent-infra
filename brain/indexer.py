@@ -22,7 +22,15 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from brain.alerts import Alerts
-from brain.docs import EXPORT_CAP, EXPORT_MARKDOWN, EXPORT_PLAIN, GOOGLE_DOC_MIME, normalize_export
+from brain.docs import (
+    EXPORT_CAP,
+    EXPORT_MARKDOWN,
+    EXPORT_PLAIN,
+    GOOGLE_DOC_MIME,
+    doc_is_private,
+    is_too_large,
+    normalize_export,
+)
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
 from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
@@ -253,7 +261,9 @@ class Indexer:
         if f.mime_type == GOOGLE_DOC_MIME:
             text, error = await self._export_doc(f)
             if text is not None:
-                if is_private_head(text):  # `visibility: private` in the Doc's header
+                if doc_is_private(
+                    text
+                ):  # `visibility: private` near the top, in any shape (fails closed)
                     return await self._make_private(f, prev)
                 size = len(text.encode("utf-8"))  # Docs report no size: the export's own
         elif not f.is_google_native:
@@ -312,8 +322,8 @@ class Indexer:
             except DriveError as e:
                 if e.retryable:
                     raise
-                if e.status == 413:
-                    log.warning("drive_id=%s export over 1 MB: metadata only", f.drive_id)
+                if is_too_large(e):
+                    log.warning("drive_id=%s export over the size limit: metadata only", f.drive_id)
                     return None, None
                 last = e
                 if e.status in (400, 403) and mime == EXPORT_MARKDOWN:
