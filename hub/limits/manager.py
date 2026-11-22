@@ -14,6 +14,7 @@ from hub.rooms.errors import HubError, RateLimited
 
 AGENT_SENDS_PER_MIN = 30
 ROOM_MSGS_PER_MIN = 120
+ROOM_OPS_PER_MIN = 20  # create_room / invite / opening a new DM, per agent
 HOP_LIMIT = 6
 
 
@@ -23,9 +24,11 @@ class Limits:
         clock: Callable[[], float] = time.monotonic,
         agent_per_min: int = AGENT_SENDS_PER_MIN,
         room_per_min: int = ROOM_MSGS_PER_MIN,
+        room_ops_per_min: int = ROOM_OPS_PER_MIN,
     ) -> None:
         self.agent_sends = RateLimiter(agent_per_min, 60, clock)
         self.room_msgs = RateLimiter(room_per_min, 60, clock)
+        self.room_ops = RateLimiter(room_ops_per_min, 60, clock)
 
     # --- global pause (persisted in hub_state) -------------------------------------------
     @staticmethod
@@ -54,20 +57,42 @@ class Limits:
             await audit(c, actor, "admin.pause" if paused else "admin.resume", None, None)
 
     # --- send rate limits ------------------------------------------------------------------
-    async def check_send(self, db: Database, agent_id: str, room_id: str) -> None:
-        """Per-agent 30/min and per-room 120/min, all-or-nothing; audited on deny."""
-        hit = acquire_all([(self.agent_sends, agent_id), (self.room_msgs, room_id)])
-        if hit is None:
-            return
-        idx, wait = hit
-        scope = ("agent", "room")[idx]
+    async def _refuse(
+        self, db: Database, agent_id: str, target: str | None, scope: str, wait: float
+    ) -> None:
         async with db.write() as c:
             await audit(
                 c,
                 agent_id,
                 "limit.rate",
-                room_id,
+                target,
                 {"scope": scope, "retry_after": round(wait, 1)},
                 ok=False,
             )
-        raise RateLimited(f"{scope} send limit exceeded", wait)
+        raise RateLimited(f"{scope} limit exceeded", wait)
+
+    async def check_send(self, db: Database, ctx: Any, room_id: str) -> None:
+        """Per-agent 30/min and per-room 120/min, all-or-nothing; audited on deny. The owner is
+        never refused (a flood must not lock ayman out of the room), and isn't counted either."""
+        if ctx.tier == "owner":
+            return
+        hit = acquire_all([(self.agent_sends, ctx.agent_id), (self.room_msgs, room_id)])
+        if hit is not None:
+            idx, wait = hit
+            await self._refuse(db, ctx.agent_id, room_id, ("agent", "room")[idx], wait)
+
+    async def peek_send(self, db: Database, ctx: Any) -> None:
+        """Refuse an exhausted sender early (before a DM room is created) without consuming."""
+        if ctx.tier == "owner":
+            return
+        wait = self.agent_sends.retry_after(ctx.agent_id)
+        if wait > 0:
+            await self._refuse(db, ctx.agent_id, None, "agent", wait)
+
+    async def check_room_op(self, db: Database, ctx: Any, action: str) -> None:
+        """Modest per-agent cap on create_room / invite / opening a DM (unbounded rows otherwise)."""
+        if ctx.tier == "owner":
+            return
+        wait = self.room_ops.try_acquire(ctx.agent_id)
+        if wait > 0:
+            await self._refuse(db, ctx.agent_id, action, "room_ops", wait)

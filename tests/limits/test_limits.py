@@ -64,7 +64,7 @@ async def test_per_agent_30_per_min_429_json_and_audit(tmp_path):
 async def test_per_room_120_per_min(tmp_path):
     async with hub(tmp_path) as (c, db):
         rid = await _mkroom(c, members=("bob", "carol", "ayman", "pub", "dave"))
-        senders = ["alice", "bob", "carol", "ayman", "pub"]  # 5 x 24 = 120, each under 30
+        senders = ["alice", "bob", "carol", "dave", "pub"]  # 5 x 24 = 120, each under 30
         for i in range(120):
             assert (await _send(c, rid, senders[i % 5])).status_code == 201
         r = await _send(c, rid, "dave")
@@ -122,30 +122,41 @@ async def test_pause_persists_across_restart(tmp_path):
         assert await Limits.is_paused(db)
 
 
-def test_auth_failure_limiter_per_ip_and_audit_modes():
+def test_auth_failure_limiter_per_token_key_ip_cap_and_loopback_exempt():
     from hub.limits.auth_failures import AuthFailureLimiter
 
     clk = Clock()
-    lim = AuthFailureLimiter(limit=3, window_s=60, clock=clk)
+    lim = AuthFailureLimiter(limit=3, window_s=60, clock=clk, ip_cap=30)
+    ip = "203.0.113.9"
+    bad = f"{ip}|badtoken0000000a"
     modes = []
     for _ in range(3):
-        assert lim.check("1.2.3.4") == 0
-        modes.append(lim.fail("1.2.3.4"))
+        assert lim.check(bad) == 0
+        modes.append(lim.fail(bad))
     assert modes == ["audit", "audit", "summary"]  # the tripping failure carries the summary
-    assert lim.check("1.2.3.4") >= 1  # now 429
-    assert [lim.fail("1.2.3.4") for _ in range(5)] == ["skip"] * 5
-    assert lim.check("5.6.7.8") == 0 and lim.fail("5.6.7.8") == "audit"  # other IPs unaffected
+    assert lim.check(bad) >= 1  # that (ip, token) pair is now 429
+    assert [lim.fail(bad) for _ in range(5)] == ["skip"] * 5
+    # a VALID token from the same address is unaffected by 15 bad ones
+    assert lim.check(f"{ip}|validtoken000000") == 0
+    assert lim.check("198.51.100.1|badtoken0000000a") == 0  # other IPs unaffected
+    # coarse per-ip cap: spraying many different bad tokens still trips (30 = 10x of limit 3)
+    spray = "203.0.113.50"
+    for i in range(30):
+        lim.fail(f"{spray}|tok{i:013d}")
+    assert lim.check(f"{spray}|fresh0000000000") >= 1
+    assert lim.check(spray) >= 1  # bare-ip key sees the coarse cap
     clk.t += 61
-    assert lim.check("1.2.3.4") == 0
-    assert lim.fail("1.2.3.4") == "audit"
+    assert lim.check(bad) == 0 and lim.fail(bad) == "audit"
 
 
-async def test_send_requires_explicit_limits(tmp_path):
-    from hub.messages.service import send_message
+def test_loopback_peers_are_never_blocked_or_counted():
+    from hub.limits.auth_failures import AuthFailureLimiter
 
-    async with hub(tmp_path) as (_, db):
-        with pytest.raises(TypeError):
-            await send_message(db, None, "room-general", "x")  # type: ignore[call-arg,arg-type]
+    lim = AuthFailureLimiter(limit=2, window_s=60, clock=Clock(), ip_cap=4)
+    for k in ("127.0.0.1", "127.0.0.1|abcd", "::1|abcd"):
+        for _ in range(20):
+            assert lim.fail(k) == "audit"
+        assert lim.check(k) == 0
 
 
 async def test_real_app_failed_auth_limiter_end_to_end(tmp_path):
@@ -166,13 +177,13 @@ async def test_real_app_failed_auth_limiter_end_to_end(tmp_path):
             for _ in range(15):
                 r = await c.get("/v1/agents", headers={"authorization": "Bearer ahk_bogus"})
                 codes.append(r.status_code)
-            assert codes[:10] == [401] * 10 and set(codes[10:]) == {429}
-            assert "retry-after" in r.headers
+            # direct loopback peers are exempt: never 429, and nothing is suppressed
+            assert set(codes) == {401}
         rows = await app.state.db.fetchall(
             "SELECT action FROM audit_log WHERE action LIKE 'auth.%'"
         )
         actions = [x["action"] for x in rows]
-        assert actions.count("auth.deny") == 9 and actions.count("auth.deny_suppressed") == 1
+        assert actions.count("auth.deny") == 15 and "auth.deny_suppressed" not in actions
 
 
 async def test_unthreaded_dm_ping_pong_trips_breaker_and_alerts_once(tmp_path):
@@ -232,3 +243,159 @@ async def test_thread_chain_resets_on_human_reply_and_retrips_with_new_alert(tmp
         assert ok.json()["hop"] == 0
         await ping_pong("bob")  # trips again: a new chain, so a second alert
         assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 2
+
+
+async def test_valid_token_still_works_after_15_bad_ones_from_same_ip(tmp_path):
+    """Through the real app and a forwarded (non-loopback) client address: bad tokens never block
+    a valid one from the same IP, and a direct loopback client is never blocked at all."""
+    import httpx
+
+    from hub.agents.service import create_permanent
+    from hub.app import create_app
+    from hub.config import Settings
+
+    app = create_app(Settings(db_path=str(tmp_path / "hub.db")))
+    async with app.router.lifespan_context(app):
+        made = await create_permanent(
+            app.state.db, None, id="w1", kind="sdk_worker", tier="local", scopes=["hub:read"]
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            for fwd in ("198.51.100.7", None):
+                h = {"x-forwarded-for": fwd} if fwd else {}
+                for _ in range(15):
+                    r = await c.get("/v1/agents", headers={**h, "authorization": "Bearer ahk_bad"})
+                    assert r.status_code == 401
+                ok = await c.get(
+                    "/v1/agents", headers={**h, "authorization": f"Bearer {made.token}"}
+                )
+                assert ok.status_code == 200, fwd
+
+
+async def test_owner_never_rate_limited_even_when_room_is_exhausted(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = await _mkroom(c, members=("bob", "carol", "ayman", "pub", "dave"))
+        senders = ["alice", "bob", "carol", "pub", "dave"]
+        for i in range(120):
+            assert (await _send(c, rid, senders[i % 5])).status_code == 201
+        assert (await _send(c, rid, "alice")).status_code == 429  # room exhausted
+        for _ in range(40):  # > 30/min per agent and room is full: ayman still posts
+            assert (await _send(c, rid, "ayman")).status_code == 201
+        acts = await db.fetchall(
+            "SELECT 1 FROM audit_log WHERE action='message.send' AND agent_id='ayman'"
+        )
+        assert len(acts) == 40  # still audited
+
+
+async def test_dm_policy_rechecked_on_every_send(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        assert (
+            await c.post("/v1/dm/bob/messages", json={"body": "1"}, headers=as_("alice"))
+        ).status_code == 201
+        async with db.write() as w:
+            await w.execute("UPDATE agents SET contact_policy='block_all' WHERE id='bob'")
+        r = await c.post("/v1/dm/bob/messages", json={"body": "2"}, headers=as_("alice"))
+        assert r.status_code == 403  # existing DM no longer bypasses the recipient's policy
+        # ...but replying from bob's side still works (alice stayed open)
+        assert (
+            await c.post("/v1/dm/alice/messages", json={"body": "3"}, headers=as_("bob"))
+        ).status_code == 201
+
+
+async def test_paused_or_exhausted_sender_cannot_create_dm_rooms(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = await _mkroom(c)
+        for _ in range(30):  # burn alice's 30/min (the room creation isn't a send)
+            await _send(c, rid, "alice")
+        r = await c.post("/v1/dm/carol/messages", json={"body": "x"}, headers=as_("alice"))
+        assert r.status_code == 429
+        assert await db.fetchone("SELECT 1 FROM rooms WHERE id='dm:alice:carol'") is None
+        await c.post("/v1/admin/pause", headers=as_("ayman"))
+        r = await c.post("/v1/dm/dave/messages", json={"body": "x"}, headers=as_("bob"))
+        assert r.status_code == 503
+        assert await db.fetchone("SELECT 1 FROM rooms WHERE id='dm:bob:dave'") is None
+
+
+async def test_room_ops_budget_for_create_invite_and_dm_open(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        codes = []
+        for i in range(25):
+            r = await c.post("/v1/rooms", json={"name": f"r{i}"}, headers=as_("alice"))
+            codes.append(r.status_code)
+        assert codes[:20] == [201] * 20 and set(codes[20:]) == {429}
+        # owner exempt; other agents unaffected
+        assert (
+            await c.post("/v1/rooms", json={"name": "own"}, headers=as_("ayman"))
+        ).status_code == 201
+        assert (
+            await c.post("/v1/rooms", json={"name": "bob1"}, headers=as_("bob"))
+        ).status_code == 201
+
+
+async def test_write_cancellation_cannot_wedge_the_connection(tmp_path):
+    """A client disconnect (task cancel) mid-transaction must roll back cleanly and leave the
+    shared connection usable for the next writer."""
+    import asyncio
+
+    from hub.db.conn import Database
+    from hub.db.migrate import migrate
+
+    db = await Database.open(str(tmp_path / "w.db"))
+    await migrate(db)
+    started = asyncio.Event()
+
+    async def victim():
+        async with db.write() as w:
+            await w.execute("INSERT INTO audit_log(id, at, action) VALUES ('c1', 't', 'x')")
+            started.set()
+            await asyncio.sleep(30)
+
+    t = asyncio.create_task(victim())
+    await started.wait()
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    async with asyncio.timeout(5):
+        async with db.write() as w:
+            await w.execute("INSERT INTO audit_log(id, at, action) VALUES ('c2', 't', 'y')")
+    ids = [r["id"] for r in await db.fetchall("SELECT id FROM audit_log")]
+    assert ids == ["c2"]  # the cancelled transaction was rolled back
+    await db.close()
+
+
+async def test_cancel_during_commit_still_commits_and_frees_the_connection(tmp_path):
+    """The dangerous moment: cancellation landing while COMMIT is in flight. Shielded, the commit
+    finishes and the next writer works; unshielded the txn is left open and BEGIN fails."""
+    import asyncio
+
+    from hub.db.conn import Database
+    from hub.db.migrate import migrate
+
+    db = await Database.open(str(tmp_path / "w2.db"))
+    await migrate(db)
+    real_commit = db.conn.commit
+    in_commit = asyncio.Event()
+
+    async def slow_commit():
+        in_commit.set()
+        await asyncio.sleep(0.2)
+        await real_commit()
+
+    db.conn.commit = slow_commit  # type: ignore[method-assign]
+
+    async def victim():
+        async with db.write() as w:
+            await w.execute("INSERT INTO audit_log(id, at, action) VALUES ('k1', 't', 'x')")
+
+    t = asyncio.create_task(victim())
+    await in_commit.wait()
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    db.conn.commit = real_commit  # type: ignore[method-assign]
+    async with asyncio.timeout(5):
+        async with db.write() as w:
+            await w.execute("INSERT INTO audit_log(id, at, action) VALUES ('k2', 't', 'y')")
+    ids = sorted(r["id"] for r in await db.fetchall("SELECT id FROM audit_log"))
+    assert ids == ["k1", "k2"]  # the in-flight commit completed
+    await db.close()

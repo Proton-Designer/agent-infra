@@ -93,6 +93,7 @@ DM = [
     ("public", "external", "open", False, False),
     ("external", "local", "open", False, False),  # external can't open DMs (docs/50 §3)
     ("external", "local", "open", True, False),
+    ("owner", "external", "block_all", True, True),
     ("owner", "local", "open", False, True),
 ]
 
@@ -131,3 +132,10 @@ ADD = [
 @pytest.mark.parametrize("tier,policy,shared,ok", ADD)
 def test_add_member(tier, policy, shared, ok):
     assert (perms.can_add_member(tier, policy, shared) is None) is ok
+
+
+def test_existing_dm_skips_only_the_external_cannot_open_rule():
+    assert perms.can_dm("external", "local", "open", False, existing_dm=True) is None
+    assert perms.can_dm("external", "local", "block_all", False, existing_dm=True) is not None
+    assert perms.can_dm("local", "local", "block_all", True, existing_dm=True) is not None
+    assert perms.can_dm("local", "external", "contacts_only", False, existing_dm=True) is not None

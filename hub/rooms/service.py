@@ -10,6 +10,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.limits import Limits
 from hub.rooms import perms
 from hub.rooms.errors import HubError
 
@@ -104,10 +105,12 @@ async def create_room(
     kind: str,
     topic: str | None,
     members: list[str],
+    limits: Limits,
 ) -> dict[str, Any]:
     d = perms.can_create_room(ctx.scopes, kind)
     if d:
         await deny(db, ctx, "room.create", name, d)
+    await limits.check_room_op(db, ctx, "room.create")
     if name is not None:
         if kind == "channel" and not name.startswith("#"):
             name = "#" + name
@@ -142,7 +145,9 @@ async def create_room(
     return {"id": room_id, "name": name, "kind": kind, "topic": topic}
 
 
-async def invite(db: Database, ctx: AuthContext, ref: str, agent_ids: list[str]) -> list[str]:
+async def invite(
+    db: Database, ctx: AuthContext, ref: str, agent_ids: list[str], limits: Limits
+) -> list[str]:
     if "hub:rooms" not in ctx.scopes:
         await deny(db, ctx, "room.invite", ref, (403, "missing scope hub:rooms"))
     room = await get_room(db, ref)
@@ -155,6 +160,7 @@ async def invite(db: Database, ctx: AuthContext, ref: str, agent_ids: list[str])
     agent_ids = list(dict.fromkeys(agent_ids))
     if not agent_ids or len(agent_ids) > MAX_INITIAL_MEMBERS:
         raise HubError(422, "agent_ids must have 1-50 entries")
+    await limits.check_room_op(db, ctx, "room.invite")
     for a in agent_ids:
         if await get_member(db, room["id"], a) is None:  # already-members need no check
             await check_addable(db, ctx, await get_live_agent(db, a), "room.invite", room["id"])
@@ -232,8 +238,10 @@ def dm_room_id(a: str, b: str) -> str:
     return f"dm:{lo}:{hi}"
 
 
-async def ensure_dm(db: Database, ctx: AuthContext, to_agent: str) -> Any:
-    """Create or reuse the deterministic DM room after the contact-policy check."""
+async def ensure_dm(db: Database, ctx: AuthContext, to_agent: str, limits: Limits) -> Any:
+    """Create or reuse the deterministic DM room. The contact policy runs on EVERY send (a
+    recipient who later sets block_all stops receiving); an existing DM only skips the external
+    tier's "cannot open a DM" rule. Opening a new DM costs from the per-agent room-ops budget."""
     if to_agent == ctx.agent_id:
         raise HubError(422, "cannot DM yourself")
     target = await get_live_agent(db, to_agent)
@@ -246,14 +254,17 @@ async def ensure_dm(db: Database, ctx: AuthContext, to_agent: str) -> Any:
         if await db.fetchone("SELECT 1 FROM rooms WHERE id=?", (room_id,))
         else None
     )
-    # Already a member of this DM: continuing it is posting, not opening (external tier may reply).
-    d = None
-    if existing is None:
-        d = perms.can_dm(
-            ctx.tier, target["trust_tier"], target["contact_policy"], contacted is not None
-        )
+    d = perms.can_dm(
+        ctx.tier,
+        target["trust_tier"],
+        target["contact_policy"],
+        contacted is not None,
+        existing_dm=existing is not None,
+    )
     if d:
         await deny(db, ctx, "dm.open", to_agent, d)
+    if existing is None:
+        await limits.check_room_op(db, ctx, "dm.open")
     ts = now()
     async with db.write() as c:
         await c.execute(

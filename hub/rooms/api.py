@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent
+from hub.limits import get_limits
 from hub.rooms import service
 
 router = APIRouter(tags=["rooms"])
@@ -33,13 +34,23 @@ async def list_rooms(request: Request, ctx: Ctx):
 @router.post("/rooms", status_code=201)
 async def create_room(request: Request, ctx: Ctx, body: CreateRoom):
     return await service.create_room(
-        request.app.state.db, ctx, body.name, body.kind, body.topic, body.members
+        request.app.state.db,
+        ctx,
+        body.name,
+        body.kind,
+        body.topic,
+        body.members,
+        get_limits(request.app.state),
     )
 
 
 @router.post("/rooms/{room}/members")
 async def invite(request: Request, ctx: Ctx, room: str, body: Invite):
-    return {"invited": await service.invite(request.app.state.db, ctx, room, body.agent_ids)}
+    return {
+        "invited": await service.invite(
+            request.app.state.db, ctx, room, body.agent_ids, get_limits(request.app.state)
+        )
+    }
 
 
 @router.delete("/rooms/{room}/members/{agent_id}", status_code=204)

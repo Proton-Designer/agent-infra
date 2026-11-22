@@ -118,7 +118,7 @@ async def send_message(
     agent = await db.fetchone("SELECT kind FROM agents WHERE id=?", (ctx.agent_id,))
     sender_kind = agent["kind"] if agent else ctx.kind
 
-    await limits.check_send(db, ctx.agent_id, room["id"])
+    await limits.check_send(db, ctx, room["id"])
     msg_id, ts = new_id(), now()
     expires = (
         (datetime.now(UTC) + timedelta(days=room["retention_days"]))
@@ -176,15 +176,25 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
                 if root
                 else (f"room {room['name'] or room['id']}")
             )
+            # TODO(TASK-007): publish this alert via publish_committed once it is on main, so
+            # watchers of #ops get a push instead of waiting for their next poll.
+            async with c.execute("SELECT retention_days FROM rooms WHERE id='room-ops'") as cur:
+                ops = await cur.fetchone()
+            expires = (
+                (datetime.now(UTC) + timedelta(days=ops["retention_days"] if ops else 90))
+                .isoformat(timespec="milliseconds")
+                .replace("+00:00", "Z")
+            )
             await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) "
-                "VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, "
+                "expires_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?, ?)",
                 (
                     new_id(),
                     f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
                     "are blocked until a human replies.",
                     data,
                     now(),
+                    expires,
                 ),
             )
         await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
@@ -261,8 +271,10 @@ async def _insert(
 async def send_dm(
     db: Database, ctx: AuthContext, to_agent: str, body: str, **kw: Any
 ) -> dict[str, Any]:
-    await kw["limits"].guard_paused(db, ctx)  # before a DM room is created
-    room = await rooms.ensure_dm(db, ctx, to_agent)
+    limits: Limits = kw["limits"]
+    await limits.guard_paused(db, ctx)  # pause and send budget both apply BEFORE a room exists
+    await limits.peek_send(db, ctx)
+    room = await rooms.ensure_dm(db, ctx, to_agent, limits)
     return await send_message(db, ctx, room["id"], body, **kw)
 
 

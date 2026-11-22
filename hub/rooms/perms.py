@@ -68,12 +68,17 @@ def can_leave(room_kind: str, role: str | None, system_room: bool, permanent: bo
 
 
 def can_dm(
-    sender_tier: str, target_tier: str, target_policy: str, target_has_contacted_sender: bool
+    sender_tier: str,
+    target_tier: str,
+    target_policy: str,
+    target_has_contacted_sender: bool,
+    existing_dm: bool = False,
 ) -> Denial:
     """Contact policy: block_all refuses all but the owner; contacts_only needs the target to
     have written to the sender first (or the sender to be the owner). Public-tier senders may
-    only DM owner/local agents (docs/20 section 9)."""
-    if sender_tier == "external":
+    only DM owner/local agents (docs/20 section 9). Evaluated on every send: the one rule that
+    existing DMs skip is "external agents cannot open DMs"."""
+    if sender_tier == "external" and not existing_dm:
         return 403, "external agents cannot open DMs (they may post in DMs they are already in)"
     if sender_tier == "public" and target_tier not in ("owner", "local"):
         return 403, "public-tier agents may only DM owner/local agents"

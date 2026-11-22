@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
+from typing import Any
 
 import aiosqlite
 
@@ -27,18 +28,38 @@ class Database:
         await conn.commit()
         return cls(conn)
 
+    @staticmethod
+    async def _shielded(coro: Awaitable[Any]) -> None:
+        """Run `coro` to completion even if the caller is cancelled (client disconnect). Without
+        this a cancellation landing inside BEGIN/COMMIT/ROLLBACK can leave the shared connection
+        mid-transaction and wedge every later writer."""
+        task = asyncio.ensure_future(coro)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.wait({task})
+            raise
+
     @asynccontextmanager
     async def write(self) -> AsyncIterator[aiosqlite.Connection]:
-        """Exclusive write transaction: commits on success, rolls back on error."""
+        """Exclusive write transaction: commits on success, rolls back on error or cancellation."""
         async with self._write_lock:
-            await self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                await self._shielded(self.conn.execute("BEGIN IMMEDIATE"))
+            except BaseException:
+                await self._shielded(self.conn.rollback())
+                raise
             try:
                 yield self.conn
             except BaseException:
-                await self.conn.rollback()
+                await self._shielded(self.conn.rollback())
                 raise
             else:
-                await self.conn.commit()
+                try:
+                    await self._shielded(self.conn.commit())
+                except BaseException:
+                    await self._shielded(self.conn.rollback())
+                    raise
 
     async def fetchall(self, sql: str, params: tuple | dict = ()) -> list[aiosqlite.Row]:
         async with self.conn.execute(sql, params) as cur:
