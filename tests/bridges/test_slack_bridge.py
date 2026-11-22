@@ -733,3 +733,23 @@ async def test_035b_a_failed_bookkeeping_write_is_retried_and_never_expires_into
         "spectre", CHANNEL, PEER, bridge.s.token_file, default_room="room-general"
     )
     assert await bridge.poll_once() == 1
+
+
+async def test_the_persist_warning_is_rate_limited_with_a_count(hub, tmp_path, monkeypatch, caplog):
+    bridge, slack, clock = await setup(hub, tmp_path, min_interval_s=0)
+
+    def down(*a, **k):
+        raise RuntimeError("db is down")
+
+    monkeypatch.setattr(bridge.db, "write", down)  # the real _persist_sent hits a failing db
+    caplog.set_level(logging.WARNING, logger="hub.bridge.slack_bridge")
+    bridge._sent_mem["m1"] = (clock().timestamp(), "1.1")
+    for _ in range(150):  # a flush every second for 2.5 minutes
+        clock.advance(1)
+        await bridge.flush()
+    warns = [r.getMessage() for r in caplog.records if "bookkeeping failed" in r.getMessage()]
+    assert 2 <= len(warns) <= 4, len(warns)  # ~once a minute, not 150
+    assert (
+        any("failures since the last warning" in w for w in warns[1:]) and TOKEN not in caplog.text
+    )
+    assert "m1" in bridge._sent_mem  # still kept for the retry

@@ -63,6 +63,7 @@ MAX_RETRY_AFTER_S = 3600.0
 THREAD_WINDOW = timedelta(days=3)  # a thread reply is looked for this long after our message
 SEEN_RETENTION = timedelta(days=14)
 MAX_POST_ATTEMPTS = 10
+PERSIST_WARN_EVERY_S = 60.0  # a down db is logged once a minute (with a count), not on every flush
 MAX_INBOUND_CHARS = 4000
 SECRET_SHAPES = re.compile(
     r"(ahk_[A-Za-z0-9_\-]{8,}|xox[abeprs]-[A-Za-z0-9\-]{8,}|xapp-[A-Za-z0-9\-]{8,}|sk-[A-Za-z0-9_\-]{16,}"
@@ -211,6 +212,8 @@ class SlackBridge(DoorbellCore):
         # the write succeeds (retried on every flush): it never expires, or the message would be re-posted.
         self._sent_mem: dict[str, tuple[float, str]] = {}
         self._refused = False
+        self._persist_failures = 0
+        self._persist_warned = -1e18
         self.bot_user_id = ""
 
     # ------------------------------------------------------------------ plumbing
@@ -415,7 +418,15 @@ class SlackBridge(DoorbellCore):
                     ),
                 )
         except Exception as e:  # never re-post because bookkeeping failed: keep it and retry
-            log.warning("slack bridge bookkeeping failed after a send: %s", type(e).__name__)
+            self._persist_failures += 1
+            t = self._clock().timestamp()
+            if t - self._persist_warned >= PERSIST_WARN_EVERY_S:  # once a minute, not once a second
+                log.warning(
+                    "slack bridge bookkeeping failed after a send: %s (%d failures since the last warning)",
+                    type(e).__name__,
+                    self._persist_failures,
+                )
+                self._persist_warned, self._persist_failures = t, 0
             return False
         with contextlib.suppress(
             Exception
