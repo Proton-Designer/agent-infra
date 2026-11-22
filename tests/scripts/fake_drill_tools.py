@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Fakes for the drill tests: one file, dispatched on argv[0]'s basename (symlink/wrapper names: launchctl, kill, prod, brew).
+
+State lives in the directory $FAKE_DRILL (files):  loaded/<label> (content = pid or empty), pidseq, counts.json,
+rebuild.json (what a rebuild will produce), prod_rc (exit code of `status`, with prod_fail_first = N bad calls first),
+nokeep (labels that do not come back after kill -9), log (every command, one per line)."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+D = Path(os.environ["FAKE_DRILL"])
+
+
+def log(line: str) -> None:
+    with open(D / "log", "a") as f:
+        f.write(line + "\n")
+
+
+def next_pid() -> str:
+    p = D / "pidseq"
+    n = int(p.read_text()) + 1 if p.exists() else 1000
+    p.write_text(str(n))
+    return str(n)
+
+
+def launchctl(a: list[str]) -> int:
+    log("launchctl " + " ".join(a))
+    cmd = a[0]
+    if cmd == "print":
+        label = a[1].rsplit("/", 1)[1]
+        f = D / "loaded" / label
+        if not f.exists():
+            return 113
+        pid = f.read_text().strip()
+        print("\tstate = running" if pid else "\tstate = waiting")
+        if pid:
+            print(f"\tpid = {pid}")
+        return 0
+    if cmd == "bootout":
+        f = D / "loaded" / a[1].rsplit("/", 1)[1]
+        if not f.exists():
+            return 3
+        f.unlink()
+        return 0
+    if cmd == "bootstrap":
+        label = Path(a[2]).name.removesuffix(".plist")
+        if not Path(a[2]).exists():
+            return 5
+        f = D / "loaded" / label
+        if f.exists():
+            return 5
+        (D / "loaded").mkdir(exist_ok=True)
+        f.write_text("" if label.endswith("backup") else next_pid())
+        return 0
+    return 2
+
+
+def kill(a: list[str]) -> int:
+    log("kill " + " ".join(a))
+    pid = a[-1]
+    for f in (D / "loaded").iterdir():
+        if f.read_text().strip() == pid:
+            nokeep = (D / "nokeep").read_text().split() if (D / "nokeep").exists() else []
+            f.write_text("" if f.name in nokeep else next_pid())
+            return 0
+    return 1
+
+
+def counts_file() -> Path:
+    return D / "counts.json"
+
+
+def prod(a: list[str]) -> int:
+    log("prod " + " ".join(a))
+    if a[0] == "status":
+        n = D / "prod_calls"
+        calls = int(n.read_text()) + 1 if n.exists() else 1
+        n.write_text(str(calls))
+        first = int((D / "prod_fail_first").read_text()) if (D / "prod_fail_first").exists() else 0
+        rc = int((D / "prod_rc").read_text()) if (D / "prod_rc").exists() else 0
+        return rc if calls > first else 1
+    if a[:2] == ["brain", "counts"]:
+        print(counts_file().read_text().strip())
+        return 0
+    if a[:2] == ["brain", "wipe"]:
+        if "--yes" not in a:
+            return 1
+        counts_file().write_text(
+            json.dumps({"notes": 0, "links": 0, "embedded": 0, "suggested": 0})
+        )
+        return 0
+    if a[:2] == ["brain", "rebuild"]:
+        if (D / "loaded" / "com.agent-infra.brain-indexer").exists():
+            print("brain: the indexer is running", file=sys.stderr)
+            return 1
+        counts_file().write_text((D / "rebuild.json").read_text())
+        return 0
+    return 2
+
+
+def brew(a: list[str]) -> int:
+    log("brew " + " ".join(a))
+    return 0
+
+
+def tsx(a: list[str]) -> int:
+    log("tsx " + " ".join(a))
+    return int((D / "ts_rc").read_text()) if (D / "ts_rc").exists() else 0
+
+
+if __name__ == "__main__":
+    name = os.environ["FAKE_ROLE"]
+    sys.exit(
+        {"launchctl": launchctl, "kill": kill, "prod": prod, "brew": brew, "tsx": tsx}[name](
+            sys.argv[1:]
+        )
+    )

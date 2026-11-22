@@ -238,3 +238,13 @@ async def test_stub_privacy_domain_on_edges_and_sums_and_orphan_tags(g):
     )
     assert c == [{"k": "s", "c": 3}, {"k": "secret", "c": 2}]  # one edge per name; counts kept
     assert await rows(g, "MATCH (t:Tag {name:'x'}) RETURN t") == []  # dropped tag is gone
+
+
+async def test_counts_are_the_restore_drill_yardstick_and_wipe_empties_them(g):
+    await g.upsert_note(f("a1"), n("Alpha", links=[Link("Beta", 1)], tags=["t"]))
+    await g.upsert_note(f("b1"), n("Beta"))
+    c = await g.counts()
+    assert c["notes"] == 2 and c["links"] >= 3 and c["embedded"] == 0 and c["suggested"] == 0
+    assert await g.counts() == c  # stable: nothing random in it
+    await g.clear_all()  # what `brain wipe --yes` runs
+    assert await g.counts() == {"notes": 0, "links": 0, "embedded": 0, "suggested": 0}

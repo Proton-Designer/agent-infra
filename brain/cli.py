@@ -114,6 +114,50 @@ def rebuild() -> None:
         raise _fail(str(e)) from e
 
 
+@app.command()
+def counts() -> None:
+    """Print {notes, links, embedded, suggested} from the graph as JSON (read-only; used by the restore drill)."""
+    settings = get_settings()
+
+    async def go() -> None:
+        graph = load_graph(settings)
+        try:
+            typer.echo(json.dumps(await graph.counts()))
+        finally:
+            await graph.close()
+
+    try:
+        asyncio.run(go())
+    except IndexerError as e:
+        raise _fail(str(e)) from e
+
+
+@app.command()
+def wipe(yes: bool = typer.Option(False, "--yes", help="Really drop the graph")) -> None:
+    """Drop every node and edge the brain owns (the graph is derived: `brain rebuild` recreates it).
+
+    Uses the same Cypher as `rebuild` (only brain-owned labels, never files). The indexer's state db is kept,
+    so run `brain rebuild` next (with the indexer stopped); a wiped graph with a running indexer is NOT
+    refilled until a rebuild."""
+    if not yes:
+        raise _fail(
+            "refusing without --yes (this empties the graph; Drive and the state db are untouched)"
+        )
+
+    async def go() -> None:
+        graph = load_graph(get_settings())
+        try:
+            await graph.clear_all()
+            typer.echo("graph wiped")
+        finally:
+            await graph.close()
+
+    try:
+        asyncio.run(go())
+    except IndexerError as e:
+        raise _fail(str(e)) from e
+
+
 SUGGEST_THRESHOLD = 0.85
 SUGGEST_TOP_K = 3
 

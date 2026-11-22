@@ -296,6 +296,13 @@ LINK_FOLDER_PARENT = (
 )
 DELETE_FOLDER = "MATCH (f:Folder {drive_id: $id}) DETACH DELETE f"
 MERGE_RUN = "MERGE (r:IndexerRun {id: $id}) SET r += $props"
+COUNTS: LiteralString = (
+    "CALL () { MATCH (n:Note) RETURN count(n) AS notes } "
+    "CALL () { MATCH (:Note)-[r]->() WHERE type(r) <> 'SUGGESTED_LINK' RETURN count(r) AS links } "
+    "CALL () { MATCH (n:Note) WHERE n.embedding IS NOT NULL RETURN count(n) AS embedded } "
+    "CALL () { MATCH ()-[r:SUGGESTED_LINK]->() RETURN count(r) AS suggested } "
+    "RETURN notes, links, embedded, suggested"
+)
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
     "OR n:IndexerRun OR n:BrainMeta CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"

@@ -308,6 +308,15 @@ class Neo4jGraph:
 
         await self._write(work)
 
+    async def counts(self) -> dict[str, int]:
+        """Notes, links (real relations only), embedded notes and suggested links: the restore drill's yardstick."""
+
+        async def work(tx: Any) -> dict[str, int]:
+            rec = await (await tx.run(q.COUNTS)).single()
+            return {k: int(rec[k]) for k in ("notes", "links", "embedded", "suggested")}
+
+        return await self._read(work)
+
     async def clear_all(self) -> None:
         async with self._driver.session(database=self._database) as session:
             result = await session.run(
