@@ -330,3 +330,35 @@ async def test_exposure_chip_uses_the_watch_state(hub):
     assert (
         'chip ok" title="exposure: \u2713"' in (await c.get("/dashboard/fragments/statusbar")).text
     )
+
+
+def _htmx_eval_uses() -> list[tuple[str, str]]:
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates"
+    bad = []
+    for f in root.rglob("*.html"):
+        t = f.read_text()
+        for m in re.finditer(r'hx-trigger="[^"]*\[', t):
+            bad.append((f.name, m.group(0)))
+        for m in re.finditer(r"hx-on[:\w-]*=|hx-vals=\"js:|hx-vars=|hx-headers=\"js:", t):
+            bad.append((f.name, m.group(0)))
+    return bad
+
+
+async def test_templates_use_nothing_htmx_would_eval_and_the_login_post_carries_a_real_origin(hub):
+    """Found in the browser (TASK-056): htmx config has allowEval=false, so hx-trigger filters / hx-on / js: values
+    throw and the poll dies; and Referrer-Policy: no-referrer made browsers send `Origin: null` on the login POST, which
+    the same-origin check (correctly) refuses, so nobody could sign in."""
+    bad = _htmx_eval_uses()
+    assert not bad, bad
+    c = client(hub.app)
+    r = await c.get("/dashboard/login")
+    assert r.headers["referrer-policy"] == "same-origin"
+    r = await c.post("/dashboard/login", data={"token": hub.admin}, headers={"Origin": "null"})
+    assert r.status_code == 403  # a null Origin is still refused
+    r = await c.post(
+        "/dashboard/login", data={"token": hub.admin}, headers={"Origin": "http://test"}
+    )
+    assert r.status_code == 303

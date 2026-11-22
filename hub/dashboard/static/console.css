@@ -12,9 +12,10 @@
 .nav { display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
 .nav a, .nav .soon { padding:6px 10px; border-radius:6px; text-decoration:none; color:var(--fg); }
 .nav a.on { background:var(--card); border:1px solid var(--line); } .nav .soon { color:var(--off); }
-.page { display:grid; gap:12px; padding:12px; grid-template-columns:1fr; align-content:start; min-width:0; }
+.page { display:grid; gap:12px; padding:12px; grid-template-columns:1fr; align-content:start; min-width:0; max-width:none; margin:0; }
 @media (min-width:900px) { .page { grid-template-columns:1fr 1fr; } .page .wide { grid-column:1 / -1; } }
-.need { display:flex; gap:10px; align-items:center; justify-content:space-between; overflow-wrap:anywhere; }
+.need { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+.need > span { min-width:0; overflow-wrap:anywhere; } .need > a, .need > form { flex:none; } .need button { white-space:nowrap; }
 .need.paused, .need.ring { border-color:var(--blocked); } .need.oauth, .need.task { border-color:var(--warn); }
 .agent { padding:4px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .goal { margin:6px 0; } .bar-track { height:8px; background:var(--bg); border:1px solid var(--line); border-radius:5px; overflow:hidden; }
@@ -35,3 +36,6 @@
 .goalbox .why { margin:4px 0; } .move { font-size:12px; margin-top:4px; max-width:100%; }
 .cols { display:grid; gap:8px; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); margin-top:8px; }
 @media (max-width:700px) { .cols { grid-template-columns:1fr; } }
+.goal-bar { appearance:none; -webkit-appearance:none; border:1px solid var(--line); border-radius:5px; background:var(--bg); overflow:hidden; }
+.goal-bar::-webkit-progress-bar { background:var(--bg); } .goal-bar::-webkit-progress-value { background:var(--ok); }
+.goal-bar::-moz-progress-bar { background:var(--ok); } .confirm { border-color:var(--blocked); }

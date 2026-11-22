@@ -31,6 +31,10 @@
   var board = document.getElementById("board");
   if (!board || !window.htmx) return;
   var dragged = null;
+  // the poll must not swap the board while a card is being dragged (htmx trigger filters are eval, which is off)
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    if (dragged && e.detail.elt === board) e.preventDefault();
+  });
   board.addEventListener("dragstart", function (e) {
     var card = e.target.closest && e.target.closest(".card[draggable=true]");
     if (!card) return;
