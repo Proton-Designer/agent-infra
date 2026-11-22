@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 ALL_SCOPES: frozenset[str] = frozenset(
@@ -60,25 +61,61 @@ class ScopeError(ValueError):
     pass
 
 
+# Per-domain brain scopes: `brain:read:<domain>` / `brain:read_content:<domain>` where domain is
+# `area` or `area/project` (the first two folder levels of a note, see brain/parser.py). Prefix
+# based: a grant on `business` covers `business/myhomebase`.
+DOMAIN_SCOPE = re.compile(
+    r"^(brain:read|brain:read_content):([a-z0-9-]{1,64}(?:/[a-z0-9-]{1,64})?)$"
+)
+
+
+def split_domain_scope(scope: str) -> tuple[str, str] | None:
+    """`brain:read:business/x` -> (`brain:read`, `business/x`); None if not a domain scope."""
+    m = DOMAIN_SCOPE.match(scope)
+    return (m.group(1), m.group(2)) if m else None
+
+
 def normalize(scopes: Iterable[str]) -> list[str]:
-    """Validate against the known scope list; return sorted, de-duplicated."""
+    """Validate against the known scope list (plus per-domain brain scopes); sorted, unique."""
     out = set(scopes)
-    unknown = out - ALL_SCOPES
+    unknown = {s for s in out if s not in ALL_SCOPES and split_domain_scope(s) is None}
     if unknown:
         raise ScopeError(f"unknown scopes: {sorted(unknown)}")
     return sorted(out)
 
 
 def check_tier(tier: str, scopes: Iterable[str]) -> None:
+    """Tier ceilings. Per-domain brain scopes are an explicit, narrowed grant, so every tier may
+    hold them (this is how public/external identities get a slice of the brain)."""
     if tier not in TIER_MAX_SCOPES:
         raise ScopeError(f"unknown tier: {tier}")
-    excess = set(scopes) - TIER_MAX_SCOPES[tier]
+    excess = {s for s in set(scopes) - TIER_MAX_SCOPES[tier] if split_domain_scope(s) is None}
     if excess:
         raise ScopeError(f"tier {tier} cannot hold scopes: {sorted(excess)}")
 
 
+def covers(held: Iterable[str], scope: str) -> bool:
+    """Does the set `held` grant `scope`? Exact match, or for a domain scope: the unscoped base
+    scope (`brain:read` covers `brain:read:x`) or a grant on the same domain or an ancestor."""
+    held = set(held)
+    if scope in held:
+        return True
+    parsed = split_domain_scope(scope)
+    if parsed is None:
+        return False
+    base, domain = parsed
+    if base in held:
+        return True
+    for h in held:
+        hp = split_domain_scope(h)
+        if hp and hp[0] == base and (domain == hp[1] or domain.startswith(hp[1] + "/")):
+            return True
+    return False
+
+
 def check_subset(child: Iterable[str], parent: Iterable[str]) -> None:
-    """Child scopes must be a subset of the parent's."""
-    excess = set(child) - set(parent)
+    """Child scopes must be covered by the parent's (a domain scope may narrow a parent's)."""
+    parent = set(parent)
+    excess = {c for c in set(child) if not covers(parent, c)}
     if excess:
         raise ScopeError(f"child scopes exceed parent's: {sorted(excess)}")

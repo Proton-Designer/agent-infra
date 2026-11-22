@@ -455,3 +455,117 @@ def test_mcp_allowed_hosts_setting_comma_separated(monkeypatch):
     assert Settings().mcp_allowed_hosts == []
     monkeypatch.setenv("HUB_MCP_ALLOWED_HOSTS", "mini.tail1234.ts.net, other.example ,")
     assert Settings().mcp_allowed_hosts == ["mini.tail1234.ts.net", "other.example"]
+
+
+# ---------------------------------------------------------------- per-domain brain scopes
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "brain:read:business",
+        "brain:read:business/myhomebase",
+        "brain:read_content:deen",
+        "brain:read_content:a-b/c-9",
+    ],
+)
+def test_domain_scopes_accepted(scope):
+    assert sc.normalize([scope, "hub:read", scope]) == sorted({scope, "hub:read"})
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "brain:read:",
+        "brain:read:Business",  # uppercase
+        "brain:read:business/a/b",  # three levels
+        "brain:read:system:inbox",  # ':' in the domain
+        "brain:read:a b",
+        "brain:read:/x",
+        "brain:read:x/",
+        "brain:read:" + "z" * 65,
+        "brain:admin:business",  # only read / read_content have domain forms
+        "hub:send:business",
+        "admin:x",
+        "brain:readx:business",
+        "brain:read:business ",
+    ],
+)
+def test_malformed_domain_scopes_rejected(scope):
+    with pytest.raises(sc.ScopeError):
+        sc.normalize([scope])
+
+
+def test_every_tier_may_hold_domain_scopes_but_not_other_extras():
+    for tier in ("owner", "local", "public", "external"):
+        sc.check_tier(tier, ["brain:read:business", "brain:read_content:business/x"])
+    with pytest.raises(sc.ScopeError):
+        sc.check_tier("external", ["brain:read:business", "hub:rooms"])
+    with pytest.raises(sc.ScopeError):
+        sc.check_tier("public", ["brain:read_content"])  # the unscoped one stays refused
+
+
+def test_domain_scope_subset_rules():
+    parent = {"brain:read:business", "brain:read_content:deen/quran", "hub:read"}
+    sc.check_subset(["brain:read:business"], parent)
+    sc.check_subset(["brain:read:business/myhomebase"], parent)  # narrower: ok
+    sc.check_subset(["brain:read_content:deen/quran"], parent)
+    for bad in (
+        "brain:read:businessx",  # not a path prefix
+        "brain:read:school",
+        "brain:read_content:business",  # read does not grant read_content
+        "brain:read:deen/quran",  # read_content does not grant read
+        "brain:read",  # the unscoped scope is wider than any domain grant
+    ):
+        with pytest.raises(sc.ScopeError):
+            sc.check_subset([bad], parent)
+    # the unscoped base covers every domain of its kind
+    sc.check_subset(["brain:read:anything/at-all"], {"brain:read"})
+    with pytest.raises(sc.ScopeError):
+        sc.check_subset(["brain:read_content:x"], {"brain:read"})
+
+
+async def test_mint_external_token_with_domain_scopes_and_introspect(hub):
+    r = await hub.client.post(
+        "/v1/agents",
+        headers=hub.h(hub.admin),
+        json={
+            "id": "spectre",
+            "kind": "spectre",
+            "tier": "external",
+            "scopes": [
+                "hub:read",
+                "hub:send",
+                "brain:read:business/myhomebase",
+                "brain:read_content:deen",
+            ],
+        },
+    )
+    assert r.status_code == 201, r.text
+    token = r.json()["token"]
+    svc = await hub.make("brain-mcp", scopes=["auth:introspect"])
+    r = await hub.client.post("/v1/auth/introspect", headers=hub.h(svc), json={"token": token})
+    assert r.json()["scopes"] == sorted(
+        ["hub:read", "hub:send", "brain:read:business/myhomebase", "brain:read_content:deen"]
+    )
+    assert r.json()["tier"] == "external"
+    bad = await hub.client.post(
+        "/v1/agents",
+        headers=hub.h(hub.admin),
+        json={"id": "x", "kind": "spectre", "tier": "external", "scopes": ["brain:read:Business"]},
+    )
+    assert bad.status_code == 422
+    # a spawned session / child can only get a covered slice
+    launcher = await hub.make(
+        "launcher", scopes=["agents:spawn", "brain:read:business", "hub:read"]
+    )
+    ok = await hub.client.post(
+        "/v1/agents/spawn",
+        headers=hub.h(launcher),
+        json={"machine": "m", "project": "p", "scopes": ["brain:read:business/mhb", "hub:read"]},
+    )
+    assert ok.status_code == 201
+    wide = await hub.client.post(
+        "/v1/agents/spawn",
+        headers=hub.h(launcher),
+        json={"machine": "m", "project": "p", "scopes": ["brain:read:school"]},
+    )
+    assert wide.status_code == 403
