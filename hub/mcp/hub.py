@@ -3,8 +3,9 @@ hub's bearer-token auth. Two tool sets: full (owner/local) and reduced (public/e
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -54,8 +55,10 @@ def _build(reduced: bool) -> MCPServer:
 
 
 class McpHub:
-    def __init__(self, allowed_hosts: str = "") -> None:
-        """allowed_hosts: settings.mcp_allowed_hosts."""
+    def __init__(self, allowed_hosts: str | Sequence[str] = "") -> None:
+        """allowed_hosts: settings.mcp_allowed_hosts (a list, or a comma-separated string)."""
+        if not isinstance(allowed_hosts, str):
+            allowed_hosts = ",".join(allowed_hosts)
         self.full = _build(reduced=False)
         self.reduced = _build(reduced=True)
         kw: dict[str, Any] = dict(
@@ -87,6 +90,26 @@ class McpHub:
 
     @contextlib.asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
-        """Start both session managers; enter this in the app lifespan."""
-        async with self.full.session_manager.run(), self.reduced.session_manager.run():
+        """Start both session managers; enter this in the app lifespan.
+
+        The managers' anyio task groups must be entered and exited by the same task, but ASGI
+        lifespans (and test harnesses) may start and stop in different tasks. So both live in one
+        dedicated task that waits for a stop signal."""
+        ready, stop = asyncio.Event(), asyncio.Event()
+
+        async def runner() -> None:
+            async with self.full.session_manager.run(), self.reduced.session_manager.run():
+                ready.set()
+                await stop.wait()
+
+        task = asyncio.create_task(runner())
+        waiter = asyncio.create_task(ready.wait())
+        await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        waiter.cancel()
+        if task.done():  # failed to start: surface the error
+            await task
+        try:
             yield
+        finally:
+            stop.set()
+            await task

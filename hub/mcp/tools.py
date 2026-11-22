@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Annotated, Any
 
-import httpx
 from fastapi import HTTPException
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -21,9 +20,10 @@ from pydantic import Field
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
+from hub.delivery import tasks
 from hub.delivery.inbox import fetch_inbox
 from hub.limits import get_limits
-from hub.mcp.auth import agent_of, app_of, request_of
+from hub.mcp.auth import agent_of, app_of
 from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import service as messages
 from hub.rooms import service as rooms
@@ -499,26 +499,6 @@ async def post_task(
     return {"id": sent["id"], "seq": sent["seq"], "state": "submitted"}
 
 
-async def _rest(ctx: Context, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-    """TODO: call eng1's task service functions directly once they exist (this validates the
-    token a second time and keys denials as loopback). Calls the hub's own REST route in-process with the caller's Authorization header, so MCP
-    and REST share one implementation (and one set of rules) for task claim/update."""
-    req = request_of(ctx)
-    auth = req.headers.get("authorization", "")
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_of(ctx), client=("127.0.0.1", 0)),
-        base_url="http://hub.internal",
-    ) as c:
-        r = await c.request(method, path, json=body, headers={"authorization": auth})
-    if r.status_code >= 400:
-        try:
-            detail = r.json().get("detail")
-        except ValueError:
-            detail = r.text
-        raise HubError(r.status_code, detail)
-    return r.json()
-
-
 @tool(
     "Claim a submitted task atomically: exactly one claimer wins, everyone else gets a 409. "
     "The task moves to working and I become its assignee."
@@ -539,7 +519,7 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
             raise HubError(404, "no such task")
         if row["kind"] != "dm":
             raise HubError(403, "this tier may only claim tasks assigned to it directly")
-    return await _rest(ctx, "POST", f"/v1/tasks/{message_id}/claim")
+    return await tasks.claim_task(state.db, who, message_id, get_limits(state), state.notifier)
 
 
 @tool(
@@ -558,8 +538,9 @@ async def update_task(
 ) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
-    body = {"state": task_state, "note": note, "result_ref": result_ref}
-    return await _rest(ctx, "PUT", f"/v1/tasks/{message_id}", body)
+    return await tasks.update_task(
+        state.db, who, message_id, task_state, note, result_ref, get_limits(state), state.notifier
+    )
 
 
 # ---------------------------------------------------------------------------------------------

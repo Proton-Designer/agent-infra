@@ -26,6 +26,7 @@ from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
+from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
 from hub.rooms.api import router as rooms_router
 
@@ -54,7 +55,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         try:
-            yield
+            async with app.state.mcp.run():
+                yield
         finally:
             if reaper is not None:
                 reaper.cancel()
@@ -81,6 +83,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StaticFiles(directory=DASHBOARD_DIR / "static"),
         name="dashboard-static",
     )
+    app.state.mcp = McpHub(settings.mcp_allowed_hosts)
+    app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")

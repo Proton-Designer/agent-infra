@@ -19,7 +19,6 @@ from hub.agents.service import create_permanent
 from hub.app import create_app
 from hub.auth import scopes as sc
 from hub.config import Settings
-from hub.mcp import McpHub
 
 URL = "http://127.0.0.1:8700/mcp"
 
@@ -62,10 +61,10 @@ def parse(res: Any) -> Any:
 
 @contextlib.asynccontextmanager
 async def open_env(tmp_path, allowed_hosts: str = "") -> AsyncIterator[Env]:
-    app = create_app(Settings(db_path=str(tmp_path / "hub.db")))
-    mcp = McpHub(allowed_hosts)
-    mcp.mount(app)
-    async with app.router.lifespan_context(app), mcp.run():
+    """The real app (create_app mounts /mcp and starts the MCP session managers in its lifespan)."""
+    hosts = [h.strip() for h in allowed_hosts.split(",") if h.strip()]
+    app = create_app(Settings(db_path=str(tmp_path / "hub.db"), mcp_allowed_hosts=hosts))
+    async with app.router.lifespan_context(app):
         yield Env(app)
 
 
