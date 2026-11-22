@@ -1,3 +1,5 @@
+import pytest
+
 from brain.parser import (
     MAX_PARSE_BYTES,
     RELATION_WHITELIST,
@@ -255,7 +257,7 @@ def test_domain_rules():
     assert domain_for("Business/x.md", " Business/Sub ") == "business/sub"  # narrows: accepted
     assert domain_for("Business/x.md", "Deen/Quran") == "business"  # another area: ignored
     # `_` only counts at the top level
-    assert domain_for("Business/_old/x.md") == "business/_old"
+    assert domain_for("Business/_old/x.md") == "business/old"  # `_` is only special at the top
 
 
 def test_no_hardcoded_area_names():
@@ -430,3 +432,46 @@ def test_superseded_by_is_a_whitelisted_relation():
     assert n.relations["SUPERSEDED_BY"] == ["New Plan", "Newer"]
     assert n.generic_relations == []
     assert "SUPERSEDED_BY" in RELATION_WHITELIST
+
+
+# ---------------------------------------------------------------- domain segments are grantable
+@pytest.mark.parametrize(
+    "folder,slug",
+    [
+        ("R&D", "r-d"),
+        ("Résumé", "resume"),
+        ("Q4_Plan", "q4-plan"),
+        ("v1.2", "v1-2"),
+        ("My  Home Base", "my-home-base"),
+        ("  Spaced  ", "spaced"),
+        ("Ünïcödé", "unicode"),
+        ("日本語", "folder"),  # nothing ascii left: still a valid segment
+        ("---", "folder"),
+        ("a" * 100, "a" * 64),
+    ],
+)
+def test_folder_names_become_grantable_segments(folder, slug):
+    assert domain_for(f"{folder}/x.md") == slug
+
+
+def test_every_domain_scope_regex_accepts_every_possible_domain():
+    """The parser's domains and the hub's `brain:read:<domain>` scopes use one vocabulary."""
+    import itertools
+
+    from hub.auth import scopes as sc
+
+    names = ["R&D", "Résumé", "Q4_Plan", "v1.2", "日本語", "a b", "x" * 99, "Business", "-", "_x"]
+    for a, b in itertools.product(names, names):
+        for path in (f"{a}/x.md", f"{a}/{b}/x.md", f"{a}/{b}/deep/x.md"):
+            domain = domain_for(path)
+            if domain.startswith("system:"):
+                continue
+            assert sc.split_domain_scope(f"brain:read:{domain}") is not None, (path, domain)
+            assert sc.normalize([f"brain:read_content:{domain}"])
+    assert domain_for("_Résumé & Co/x.md") == "system:resume-co"
+
+
+def test_declared_domain_is_slugified_like_folders():
+    assert resolve_domain("R&D/Labs/x.md", "R&D/Labs")[0] == "r-d/labs"
+    assert resolve_domain("Résumé/x.md", "Résumé")[0] == "resume"
+    assert resolve_domain("Résumé/x.md", "Resume/Sub")[0] == "resume/sub"

@@ -16,6 +16,7 @@ SECRET = "ahk_brain_service_token_xyz"
 def clearer(tmp_path, handler, *, token=SECRET) -> BrainCacheClearer:
     f = tmp_path / "brain-token"
     f.write_text(token + "\n")
+    f.chmod(0o600)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return BrainCacheClearer("http://127.0.0.1:8710/", str(f), client)
 
@@ -115,3 +116,10 @@ def test_cli_revoke_and_rotate_clear_the_brain_cache(tmp_path, monkeypatch):
     assert runner.invoke(cli_app, ["token", "rotate", "w1", "--db", db]).exit_code == 0
     assert runner.invoke(cli_app, ["agent", "revoke", "w1", "--db", db]).exit_code == 0
     assert cleared == [1, 1]
+
+
+async def test_clear_refuses_a_world_readable_token_file(tmp_path):
+    called = []
+    c = clearer(tmp_path, lambda r: called.append(r) or httpx.Response(200, json={}))
+    (tmp_path / "brain-token").chmod(0o644)
+    assert await c.clear() is False and called == []

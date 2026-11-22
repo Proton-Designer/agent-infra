@@ -15,11 +15,13 @@ class Recorder:
 
 
 class Events:
-    def __init__(self):
-        self.items: list[tuple[str, str, str, str | None]] = []
+    """Records what the indexer would post to #brain-updates: (created, updated, deleted)."""
 
-    async def note_event(self, kind, title, path, by):
-        self.items.append((kind, title, path, by))
+    def __init__(self):
+        self.items: list[tuple[int, int, int]] = []
+
+    async def batch_summary(self, created, updated, deleted):
+        self.items.append((created, updated, deleted))
 
 
 @pytest.fixture
@@ -119,8 +121,8 @@ async def test_poll_create_edit_and_md5_skip(env):
     d.add_file("New.md", "n", env.root)
     await env.idx.poll_once()
     assert "New" in g.titles()
-    kinds = [(k, t) for k, t, _, _ in env.events.items]
-    assert ("updated", "A") in kinds and ("created", "New") in kinds
+    assert env.events.items[-1] == (1, 0, 0)  # the New note, counted
+    assert (0, 1, 0) in env.events.items  # the edit of A
 
 
 async def test_rename_file_changes_title_without_content_change(env):
@@ -495,7 +497,7 @@ async def test_private_note_is_never_indexed_and_leaves_only_id_and_md5(env, cap
     row = await env.state.get_file(sec)
     assert row and row.private and row.name == "" and row.path == "" and row.title_key == ""
     assert row.md5 and run.changes >= 1
-    assert not [e for e in env.events.items if "Secret" in str(e)]
+    assert all(isinstance(x, int) for e in env.events.items for x in e)
     assert all("Secret" not in w for w in run.warnings)
     # unchanged: skipped without another download
     before = d.calls["download"]
@@ -521,7 +523,7 @@ async def test_note_that_becomes_private_is_deleted_and_back_again(env):
     d.edit(n, "---\ntitle: Visible\nvisibility: private\n---\nhello")
     run = await env.idx.poll_once()
     assert g.titles() == set() and ("delete", n) in g.log and run and run.changes == 1
-    assert not [e for e in env.events.items if e[0] == "deleted"]  # no event names the note
+    assert env.events.items[-1] == (0, 0, 1)  # counted as a deletion; the event names nothing
     d.edit(n, "---\ntitle: Visible Again\n---\nhello")
     await env.idx.poll_once()
     assert g.titles() == {"Visible Again"}
@@ -648,3 +650,50 @@ def test_production_logging_keeps_libraries_quiet():
     for name in QUIET_LIBS:
         assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING, name
     logging.getLogger().setLevel(root)
+
+
+# ---------------------------------------------------------------------------- lost state = rebuild
+async def test_state_loss_rebuilds_so_notes_deleted_meanwhile_disappear(env):
+    d, g = env.drive, env.graph
+    keep = d.add_file("Keep.md", "keep", env.root)
+    gone = d.add_file("Gone.md", "gone", env.root)
+    moved = d.add_file("Moved.md", "moved", env.root)
+    await env.idx.bootstrap()
+    assert g.titles() == {"Keep", "Gone", "Moved"}
+    # the indexer is down; meanwhile Drive changes
+    d.remove(gone)
+    d.move(moved, d.add_folder("Elsewhere"))
+    d.edit(keep, "keep v2")
+    # ... and indexer.db is lost (new, empty state; the graph in Neo4j survived)
+    fresh = await IndexerState.open(":memory:")
+    idx2 = Indexer(d, g, fresh, env.root, sleep=env.sleep)
+    await idx2.load()
+    run = await idx2.poll_once()
+    assert run and run.kind == "bootstrap"
+    assert ("clear_all", "") in g.log
+    assert g.titles() == {"Keep"} and gone not in g.notes and moved not in g.notes
+    await fresh.close()
+
+
+async def test_changed_root_rebuilds_and_drops_the_old_roots_notes(env):
+    d, g = env.drive, env.graph
+    other = d.add_folder("Other brain")
+    d.add_file("Old.md", "old", env.root)
+    d.add_file("New.md", "new", other)
+    await env.idx.bootstrap()
+    assert g.titles() == {"Old"}
+    moved = Indexer(d, g, env.state, other, sleep=env.sleep)  # BRAIN_ROOT_FOLDER_ID changed
+    await moved.load()  # resets the state (different root)
+    await moved.poll_once()
+    assert g.titles() == {"New"}
+
+
+# ---------------------------------------------------------------------------- hardening
+async def test_indexer_db_is_owner_only(tmp_path):
+    import stat
+
+    path = tmp_path / "data" / "indexer.db"
+    st = await IndexerState.open(str(path))
+    await st.set("k", "v")
+    await st.close()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

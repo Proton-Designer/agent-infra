@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import unicodedata
 from typing import Any
 
 import yaml
@@ -104,11 +105,17 @@ def is_private_head(text: str) -> bool:
 # --------------------------------------------------------------------------------------------
 # domain
 # --------------------------------------------------------------------------------------------
+SEGMENT_OK = re.compile(r"^[a-z0-9-]{1,64}$")  # the grantable domain segment (hub scopes: same)
+
+
 def _segment(name: str) -> str:
-    return re.sub(r"\s+", "-", name.strip().casefold())
-
-
-_DECLARED_OK = re.compile(r"^[a-z0-9][a-z0-9\-]*(/[a-z0-9][a-z0-9\-]*)?$")
+    """Folder name -> domain segment: ascii-fold, lowercase, every run of other characters becomes
+    '-', trimmed, <= 64 chars (`R&D` -> `r-d`, `Résumé` -> `resume`, `Q4_Plan` -> `q4-plan`).
+    Whatever a folder is called, a `brain:read:<domain>` scope can name its domain. Renaming a
+    folder changes its domain (and so who can read it)."""
+    folded = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", folded.casefold()).strip("-")[:MAX_SEGMENT].strip("-")
+    return slug or "folder"
 
 
 def folder_domain(path: str | None) -> str:
@@ -127,12 +134,15 @@ def folder_domain(path: str | None) -> str:
 
 
 def _normalize_declared(declared: str) -> str | None:
-    d = re.sub(r"\s+", "-", declared.strip().casefold()).strip("/")
-    if not d or ":" in d or not _DECLARED_OK.match(d):
+    """A declared domain, slugified per segment like folders; None if unusable (empty segment,
+    more than two levels, or a ':' which only a `_` folder may produce)."""
+    if ":" in declared:
         return None
-    if any(len(seg) > MAX_SEGMENT for seg in d.split("/")):
+    segments = declared.strip().strip("/").split("/")
+    if not 1 <= len(segments) <= DOMAIN_LEVELS or any(not seg.strip() for seg in segments):
         return None
-    return d
+    slugs = [_segment(seg) for seg in segments]
+    return "/".join(slugs) if all(SEGMENT_OK.match(x) for x in slugs) else None
 
 
 def resolve_domain(path: str | None, declared: str | None = None) -> tuple[str, str | None]:

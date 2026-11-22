@@ -5,6 +5,7 @@ import stat
 from types import SimpleNamespace
 
 import pytest
+from pydantic import SecretStr
 
 from brain.auth import (
     AuthError,
@@ -244,3 +245,42 @@ async def test_refresh_failure_becomes_auth_expired_and_is_not_retried():
     with pytest.raises(AuthExpired) as e:
         await d.get_start_page_token()
     assert e.value.status == 401 and not e.value.retryable
+
+
+# ---------------------------------------------------------------- review hardening
+def test_read_secret_file_refuses_loose_modes_except_docker_secrets(tmp_path):
+    from brain.auth import read_secret_file
+
+    f = tmp_path / "t"
+    f.write_text("s3cret\n")
+    os.chmod(f, 0o600)
+    assert read_secret_file(f) == "s3cret"
+    os.chmod(f, 0o640)
+    with pytest.raises(AuthError, match="readable by others"):
+        read_secret_file(f)
+    with pytest.raises(AuthError, match="not found"):
+        read_secret_file(tmp_path / "missing")
+
+
+def test_file_store_leaves_no_tmp_file_when_writing_fails(tmp_path):
+    s = FileStore(tmp_path / "t.json")
+    with pytest.raises(TypeError):
+        s.save({"x": object()})  # not JSON serialisable
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_chain_store_says_why_the_keychain_was_skipped(tmp_path, caplog):
+    run = FakeSecurity()
+    run.item = "!!!not base64!!!"  # keychain item unusable
+    FileStore(tmp_path / "t.json").save(INFO)
+    chain = ChainStore(KeychainStore("s", "a", run), FileStore(tmp_path / "t.json"))
+    assert chain.load() == INFO
+    assert "KeychainStore unusable" in caplog.text and "rt-123" not in caplog.text
+
+
+def test_neo4j_password_is_a_secret_in_reprs(monkeypatch):
+    from brain.config import BrainSettings
+
+    s = BrainSettings(neo4j_password=SecretStr("hunter2-very-secret"))
+    assert "hunter2" not in repr(s) and "hunter2" not in str(s.model_dump())
+    assert s.neo4j_secret() == "hunter2-very-secret"

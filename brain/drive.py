@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from brain.model import FOLDER_MIME, DriveFile
 
 SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+DOWNLOAD_CAP = 2_000_000  # a whole-file download never reads more than this (notes are <= 1 MB)
 FILE_FIELDS = (
     "id,name,mimeType,parents,md5Checksum,size,modifiedTime,createdTime,webViewLink,trashed,"
     "lastModifyingUser(displayName)"
@@ -230,13 +231,18 @@ class GoogleDrive:
         return ChangesPage(changes, res.get("nextPageToken"), res.get("newStartPageToken"))
 
     async def download(self, file_id: str, max_bytes: int | None = None) -> bytes:
+        # Always a ranged request, so a mislabelled multi-GB file can never be read whole.
+        last = (max_bytes - 1) if max_bytes else DOWNLOAD_CAP
+
         def fetch() -> Any:
             req = self._svc.files().get_media(fileId=file_id)
-            if max_bytes:
-                req.headers["Range"] = f"bytes=0-{max_bytes - 1}"
+            req.headers["Range"] = f"bytes=0-{last}"
             return req.execute()
 
-        return bytes(await self._run(fetch))
+        data = bytes(await self._run(fetch))
+        if max_bytes is None and len(data) > DOWNLOAD_CAP:
+            raise DriveError(413, "fileTooLarge", f"file is larger than {DOWNLOAD_CAP} bytes")
+        return data
 
 
 # --------------------------------------------------------------------------------------------
@@ -434,4 +440,6 @@ class FakeDrive:
             raise DriveError(404, "notFound", "no such file")
         if node.file.is_google_native or node.file.is_folder:
             raise DriveError(403, "fileNotDownloadable", "native Google files need export")
+        if max_bytes is None and len(node.content) > DOWNLOAD_CAP:
+            raise DriveError(413, "fileTooLarge", "file is too large")
         return node.content[:max_bytes] if max_bytes else node.content

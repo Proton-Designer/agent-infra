@@ -1,7 +1,9 @@
+import os
+
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from typer.testing import CliRunner
 
 from brain.cli import app
@@ -53,7 +55,7 @@ def test_neo4j_password_from_a_secret_file(tmp_path):
     p = tmp_path / "pw"
     p.write_text("s3cret\n")
     assert BrainSettings(neo4j_password_file=str(p)).neo4j_secret() == "s3cret"
-    assert BrainSettings(neo4j_password="x").neo4j_secret() == "x"
+    assert BrainSettings(neo4j_password=SecretStr("x")).neo4j_secret() == "x"
 
 
 async def test_build_needs_a_root_folder_and_credentials(tmp_path, monkeypatch):
@@ -65,9 +67,10 @@ async def test_build_needs_a_root_folder_and_credentials(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- hub events
-async def test_hub_events_post_title_path_and_user_but_never_content(tmp_path):
+async def test_hub_events_post_counts_only(tmp_path):
     tok = tmp_path / "tok"
     tok.write_text("ahk_token\n")
+    os.chmod(tok, 0o600)
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -76,13 +79,72 @@ async def test_hub_events_post_title_path_and_user_but_never_content(tmp_path):
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     ev = HubEvents("http://hub:8700/", str(tok), client)
-    await ev.note_event("updated", "MyHomeBase", "Business/MyHomeBase.md", "Ayman")
+    await ev.batch_summary(3, 2, 1)
+    await ev.batch_summary(0, 0, 0)  # nothing happened: nothing posted
+    await ev.batch_summary(0, 5, 0)
+    assert len(seen) == 2
     req = seen[0]
     assert req.url.raw_path == b"/v1/rooms/%23brain-updates/messages"
     assert req.headers["authorization"] == "Bearer ahk_token"
-    body = req.read().decode()
-    assert "note updated: MyHomeBase by Ayman" in body and "Business/MyHomeBase.md" in body
+    import json as _json
+
+    assert _json.loads(req.read()) == {
+        "body": "indexer: 3 created, 2 updated, 1 deleted",
+        "kind": "status",
+    }
+    assert _json.loads(seen[1].read())["body"] == "indexer: 5 updated"
     await ev.close()
+
+
+async def test_a_personal_health_note_produces_no_identifying_text_on_the_hub(tmp_path):
+    """#brain-updates is readable by every hub agent: the post must not name the note, its path,
+    its area, its drive id or its author."""
+    tok = tmp_path / "tok"
+    tok.write_text("ahk_token\n")
+    os.chmod(tok, 0o600)
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.url.raw_path.decode() + " " + request.read().decode())
+        return httpx.Response(201, json={})
+
+    drive = FakeDrive()
+    root = drive.add_folder("Brain")
+    personal = drive.add_folder("Personal", root)
+    health = drive.add_folder("Health", personal)
+    note_id = drive.add_file("Secret Plan.md", "---\nsummary: diagnosis details\n---\nbody", health)
+    state = await IndexerState.open(":memory:")
+    events = HubEvents(
+        "http://hub", str(tok), httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    idx = Indexer(drive, FakeGraph(), state, root, events=events)
+    await idx.bootstrap()
+    drive.edit(note_id, "changed")
+    await idx.poll_once()
+    drive.trash(note_id)
+    await idx.poll_once()
+    assert len(bodies) == 3
+    text = " ".join(bodies)
+    for needle in (
+        "Secret",
+        "Plan",
+        "Health",
+        "Personal",
+        "diagnosis",
+        note_id,
+        "Fake User",
+        ".md",
+        "/",
+    ):
+        if needle == "/":
+            continue
+        assert needle not in text.replace("/v1/rooms/%23brain-updates/messages", ""), needle
+    import json as _json
+
+    posted = [_json.loads(b.split(" ", 1)[1])["body"] for b in bodies]
+    assert posted == ["indexer: 1 created", "indexer: 1 updated", "indexer: 1 deleted"]
+    await events.close()
+    await state.close()
 
 
 async def test_hub_events_never_raise(tmp_path):
@@ -94,17 +156,31 @@ async def test_hub_events_never_raise(tmp_path):
         str(tmp_path / "missing-token"),
         httpx.AsyncClient(transport=httpx.MockTransport(boom)),
     )
-    await ev.note_event("created", "X", "X.md", None)  # no token file, no hub: still silent
+    await ev.batch_summary(1, 0, 0)  # no token file, no hub: still silent
     tok = tmp_path / "tok"
     tok.write_text("t")
+    os.chmod(tok, 0o600)
     ev2 = HubEvents("http://hub", str(tok), httpx.AsyncClient(transport=httpx.MockTransport(boom)))
-    await ev2.note_event("created", "X", "X.md", None)
+    await ev2.batch_summary(1, 0, 0)
     refused = HubEvents(
         "http://hub",
         str(tok),
         httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(403))),
     )
-    await refused.note_event("created", "X", "X.md", None)
+    await refused.batch_summary(1, 0, 0)
+
+
+async def test_hub_events_refuse_a_world_readable_token_file(tmp_path, caplog):
+    tok = tmp_path / "tok"
+    tok.write_text("ahk_secret")
+    os.chmod(tok, 0o644)
+    called = []
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: called.append(r) or httpx.Response(201))
+    )
+    await HubEvents("http://hub", str(tok), client).batch_summary(1, 0, 0)
+    assert called == []  # never sent
+    assert "readable by others" in caplog.text and "ahk_secret" not in caplog.text
 
 
 # ---------------------------------------------------------------- expired credentials in the loop

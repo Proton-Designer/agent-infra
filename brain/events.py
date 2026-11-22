@@ -1,7 +1,9 @@
-"""Optional `#brain-updates` events: "note X updated by <user>". Best effort, never raises.
+"""Optional `#brain-updates` events. Best effort, never raises.
 
-Only the note title, path and the Drive user's display name are sent: never a note body or its
-summary (pointers only). Disabled unless BRAIN_HUB_URL and a token file are configured.
+Counts only: "indexer: 3 created, 2 updated, 1 deleted". No titles, paths, drive ids or user
+names ever reach the hub from here: `#brain-updates` is readable by every hub agent (public and
+external tiers included), so an event naming a note would bypass brain-mcp's domain scoping.
+Disabled unless BRAIN_HUB_URL and a token file are configured.
 """
 
 from __future__ import annotations
@@ -11,8 +13,20 @@ from pathlib import Path
 
 import httpx
 
+from brain.auth import AuthError, read_secret_file
+
 log = logging.getLogger("brain.events")
 ROOM = "%23brain-updates"  # '#brain-updates', URL-encoded
+OPS = "%23ops"  # '#ops', URL-encoded
+
+
+def summary_text(created: int, updated: int, deleted: int) -> str | None:
+    parts = [
+        f"{n} {word}"
+        for n, word in ((created, "created"), (updated, "updated"), (deleted, "deleted"))
+        if n > 0
+    ]
+    return "indexer: " + ", ".join(parts) if parts else None
 
 
 class HubEvents:
@@ -23,20 +37,25 @@ class HubEvents:
         self.token_file = Path(token_file).expanduser()
         self._client = client or httpx.AsyncClient(timeout=5.0)
 
-    async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
+    async def _post(self, room: str, body: str) -> None:
         try:
-            token = self.token_file.read_text().strip()
-            who = f" by {by}" if by else ""
-            body = f"note {kind}: {title}{who}"
+            token = read_secret_file(self.token_file)
             r = await self._client.post(
-                f"{self.url}/v1/rooms/{ROOM}/messages",
+                f"{self.url}/v1/rooms/{room}/messages",
                 headers={"Authorization": f"Bearer {token}"},
-                json={"body": body[:500], "kind": "status", "data": {"brain": {"path": path}}},
+                json={"body": body[:500], "kind": "status"},
             )
             if r.status_code >= 400:
                 log.warning("hub event refused: %s", r.status_code)
+        except AuthError as e:
+            log.warning("hub token file unusable: %s", e)
         except Exception:  # an event must never block or fail indexing
-            log.warning("hub event failed", exc_info=True)
+            log.warning("hub event failed", exc_info=False)
+
+    async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
+        text = summary_text(created, updated, deleted)
+        if text:
+            await self._post(ROOM, text)
 
     async def close(self) -> None:
         await self._client.aclose()

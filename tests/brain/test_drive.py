@@ -116,6 +116,7 @@ def test_retryable_classification():
 class _Call:
     def __init__(self, result=None, exc=None):
         self.result, self.exc = result, exc
+        self.headers: dict = {}  # a real HttpRequest has headers: the client sets Range on it
 
     def execute(self):
         if self.exc:
@@ -133,7 +134,9 @@ class _Resource:
         def call(**kw):
             self.log.append((self.name, method, kw))
             item = self.queue[(self.name, method)].pop(0)
-            return _Call(exc=item) if isinstance(item, Exception) else _Call(item)
+            req = _Call(exc=item) if isinstance(item, Exception) else _Call(item)
+            self.queue.setdefault(("requests", method), []).append(req)
+            return req
 
         return call
 
@@ -255,3 +258,29 @@ async def test_google_drive_errors_are_converted():
         await d.list_changes("old")
     err = convert_http_error(_http_error(500, "backendError"))
     assert err.retryable and err.status == 500
+
+
+async def test_download_is_always_ranged_and_bounded():
+    from brain.drive import DOWNLOAD_CAP
+
+    svc = _Service({("files", "get_media"): [b"head", b"whole", b"x" * (DOWNLOAD_CAP + 1)]})
+    d = GoogleDrive(svc)
+    assert await d.download("f1", max_bytes=16 * 1024) == b"head"
+    assert await d.download("f1") == b"whole"
+    reqs: list = svc.queue[("requests", "get_media")]  # type: ignore[assignment]
+    assert reqs[0].headers["Range"] == f"bytes=0-{16 * 1024 - 1}"
+    assert reqs[1].headers["Range"] == f"bytes=0-{DOWNLOAD_CAP}"  # one byte past the cap: detect it
+    with pytest.raises(DriveError) as e:  # a server that ignores Range and returns too much
+        await d.download("f1")
+    assert e.value.status == 413 and not e.value.retryable
+
+
+async def test_fake_drive_applies_the_same_cap():
+    from brain.drive import DOWNLOAD_CAP
+
+    d = FakeDrive()
+    root = d.add_folder("B")
+    big = d.add_file("Big.md", b"x" * (DOWNLOAD_CAP + 1), root)
+    with pytest.raises(DriveError):
+        await d.download(big)
+    assert len(await d.download(big, max_bytes=10)) == 10

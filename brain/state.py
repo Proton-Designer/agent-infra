@@ -7,7 +7,9 @@ content and is not a backup target: losing it only forces a rebuild.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import aiosqlite
 
@@ -49,6 +51,10 @@ class IndexerState:
 
     @classmethod
     async def open(cls, path: str) -> IndexerState:
+        if path != ":memory:":  # file names and paths live here: owner-only, born 0600
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            os.chmod(path, 0o600)
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
         await conn.executescript(SCHEMA)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,10 +25,26 @@ from typing import Any, Protocol
 from brain.drive import SCOPES
 
 _NOT_FOUND = 44  # `security` exit status: item not found
+log = logging.getLogger("brain.auth")
+DOCKER_SECRETS = "/run/secrets/"  # mounted 0444 by Docker: the mode check does not apply there
 
 
 class AuthError(Exception):
     pass
+
+
+def read_secret_file(path: str | Path) -> str:
+    """Contents of a token file, refusing one that is readable by group/other (like FileStore).
+    Docker secrets (/run/secrets/*) are exempt: Docker mounts them world-readable inside the
+    container's own namespace."""
+    p = Path(path).expanduser()
+    try:
+        st = p.stat()
+    except FileNotFoundError as e:
+        raise AuthError(f"{p} not found") from e
+    if not str(p).startswith(DOCKER_SECRETS) and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise AuthError(f"{p} is readable by others (mode {stat.S_IMODE(st.st_mode):o}); chmod 600")
+    return p.read_text().strip()
 
 
 class TokenStore(Protocol):
@@ -67,9 +84,13 @@ class FileStore:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # born 0600
-        with os.fdopen(fd, "w") as f:
-            json.dump(info, f)
-        os.replace(tmp, self.path)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(info, f)
+            os.replace(tmp, self.path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # never leave a half-written secret behind
+            raise
 
     def delete(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -133,7 +154,8 @@ class ChainStore:
         for s in self.stores:
             try:
                 got = s.load()
-            except AuthError:
+            except AuthError as e:  # e.g. keychain access denied: say so, then try the next store
+                log.warning("token store %s unusable: %s", type(s).__name__, e)
                 continue
             if got is not None:
                 return got

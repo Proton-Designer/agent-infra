@@ -43,13 +43,15 @@ class IndexerError(Exception):
 
 
 class EventSink(Protocol):
-    async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
-        """Optional `#brain-updates` post ("note X updated by <user>"). Must never raise."""
+    async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
+        """Optional `#brain-updates` post: COUNTS ONLY ("indexer: 3 created, 2 updated, 1
+        deleted"). Never titles, paths or drive ids: every hub agent can read that channel, so an
+        event must not name what a domain-scoped reader may not see. Must never raise."""
         ...
 
 
 class NullEvents:
-    async def note_event(self, kind: str, title: str, path: str, by: str | None) -> None:
+    async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
         return None
 
 
@@ -128,7 +130,7 @@ class Indexer:
         self.folders: dict[str, FolderRow] = {}  # folders inside the brain (incl. the root)
         self._outside: set[str] = set()  # folders known to be outside the brain
         self._run: IndexerRun | None = None
-        self._pending_events: list[tuple[str, str, str, str | None]] = []
+        self._counts: dict[str, int] = {}  # created / updated / deleted since the last _finish
 
     # ------------------------------------------------------------------------------------
     # Drive calls with backoff
@@ -270,14 +272,7 @@ class Indexer:
             FileRow(f.drive_id, f.name, f.md5, f.modified_time, folder_id, path, key)
         )
         self._run.changes += 1
-        self._pending_events.append(
-            (
-                "updated" if prev and not prev.private else "created",
-                note.title,
-                path,
-                f.last_modifying_user,
-            )
-        )
+        self._count("updated" if prev and not prev.private else "created")
         twins = await self.state.files_titled(key)
         if len(twins) > 1:
             warning = "duplicate_title: " + ",".join(sorted(twins))  # drive_ids, never titles
@@ -294,8 +289,12 @@ class Indexer:
         )
         if prev and not prev.private:
             self._run.changes += 1  # it was indexed: now it is gone
+            self._count("deleted")
         log.info("drive_id=%s is private: not indexed", f.drive_id)
         return False
+
+    def _count(self, kind: str) -> None:
+        self._counts[kind] = self._counts.get(kind, 0) + 1
 
     async def _forget_file(self, file_id: str) -> None:
         prev = await self.state.get_file(file_id)
@@ -308,7 +307,7 @@ class Indexer:
         await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
         await self.state.delete_file(file_id)
         self._run.changes += 1
-        self._pending_events.append(("deleted", prev.name, prev.path, None))
+        self._count("deleted")
 
     # ------------------------------------------------------------------------------------
     # subtrees
@@ -356,7 +355,7 @@ class Indexer:
 
     async def bootstrap(self, *, rebuild: bool = False) -> IndexerRun:
         self._run = run = IndexerRun(uuid.uuid4().hex, "bootstrap", _now())
-        self._pending_events = []
+        self._counts = {}
         await self.graph.ensure_schema()
         if rebuild:
             await self.graph.clear_all()
@@ -385,9 +384,11 @@ class Indexer:
         await self.graph.record_run(run)
         self.health.notes = len(await self.state.all_files())
         self.health.ok_now()
-        events, self._pending_events = self._pending_events, []
-        for kind, title, path, by in events:
-            await self.events.note_event(kind, title, path, by)
+        counts, self._counts = self._counts, {}
+        if counts:
+            await self.events.batch_summary(
+                counts.get("created", 0), counts.get("updated", 0), counts.get("deleted", 0)
+            )
 
     # ------------------------------------------------------------------------------------
     # polling
@@ -395,9 +396,12 @@ class Indexer:
     async def poll_once(self) -> IndexerRun | None:
         token = await self.state.get("page_token")
         if token is None:
-            return await self.bootstrap()
+            # No saved token: first run, or the state was lost/reset (changed root). The graph may
+            # hold notes that Drive no longer has, which a state-less crawl cannot know about, so
+            # rebuild from scratch (the graph is derived data).
+            return await self.bootstrap(rebuild=True)
         self._run = run = IndexerRun(uuid.uuid4().hex, "poll", _now())
-        self._pending_events = []
+        self._counts = {}
         changes: list[Change] = []
         cursor: str | None = token
         new_token: str | None = None

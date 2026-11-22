@@ -6,7 +6,7 @@ import ipaddress
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -24,7 +24,7 @@ class BrainSettings(BaseSettings):
     state_path: str = "data/indexer.db"
     neo4j_uri: str = "bolt://127.0.0.1:7687"
     neo4j_user: str = "neo4j"
-    neo4j_password: str = ""  # or neo4j_password_file (Docker secret)
+    neo4j_password: SecretStr = SecretStr("")  # or neo4j_password_file (Docker secret)
     neo4j_password_file: str = ""
     # Google OAuth: client JSON is created by Ayman (NU-3); the refresh token goes to the macOS
     # Keychain (or a 0600 file), never into the repo.
@@ -64,7 +64,7 @@ class BrainSettings(BaseSettings):
     def neo4j_secret(self) -> str:
         if self.neo4j_password_file:
             return Path(self.neo4j_password_file).read_text().strip()
-        return self.neo4j_password
+        return self.neo4j_password.get_secret_value()
 
 
 def get_settings() -> BrainSettings:
