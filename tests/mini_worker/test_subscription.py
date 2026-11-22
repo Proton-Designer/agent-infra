@@ -10,7 +10,7 @@ import pytest
 
 from tests.mini_worker.test_worker import FakeRunner, open_stack
 from workers.mini_worker.config import ConfigError, Settings, from_env, ledger_path, resolve_api_env
-from workers.mini_worker.ledger import DAY_S, RunLedger
+from workers.mini_worker.ledger import DAY_S, LedgerError, RunLedger
 from workers.mini_worker.worker import Worker
 
 
@@ -104,3 +104,71 @@ async def test_a_failed_run_still_counts_against_the_day(tmp_path):
         w.ledger = RunLedger(tmp_path / "r.json", 1)
         assert await w.handle(await st.envelope(a)) == "failed"
         assert await w.handle(await st.envelope(b)) == "rate_limited"
+
+
+# --------------------------------------------------------------------------- TASK-040b
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_BASE_URL",
+    ],
+)  # fmt: skip
+def test_s3_every_auth_provider_endpoint_switch_is_blanked_in_subscription_mode(monkeypatch, name):
+    monkeypatch.setenv(name, "1")  # the parent environment has it
+    env = resolve_api_env(from_env({}))
+    assert env[name] == ""  # the SDK merges env over the parent's, so blank = off
+    api = resolve_api_env(from_env({"HUB_WORKER_AUTH": "api_key"}))
+    assert name not in api or name == "ANTHROPIC_API_KEY"  # api_key mode does not touch the others
+
+
+def test_s1_the_ledger_must_be_writable_at_startup(tmp_path):
+    ok = tmp_path / "state" / "runs.json"
+    RunLedger(ok, 5).verify_writable()
+    assert json.loads(ok.read_text()) == {"runs": []} and stat.S_IMODE(ok.stat().st_mode) == 0o600
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    try:
+        with pytest.raises(LedgerError) as e:
+            RunLedger(ro / "sub" / "runs.json", 5).verify_writable()
+        assert "persistent daily run cap" in str(e.value) and str(ro) not in str(e.value)
+    finally:
+        ro.chmod(0o700)
+
+
+def test_s1_a_later_save_failure_is_logged_once_not_silent(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.ERROR)
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    try:
+        led = RunLedger(ro / "sub" / "runs.json", 9)
+        for _ in range(3):
+            led.record()  # never raises mid-run
+        errs = [r for r in caplog.records if "NOT saved" in r.getMessage()]
+        assert len(errs) == 1 and led.count() == 3  # one ERROR, not one per run
+    finally:
+        ro.chmod(0o700)
+
+
+async def test_s1_the_worker_exits_2_at_startup_when_the_ledger_cannot_be_written(
+    tmp_path, monkeypatch
+):
+    from workers.mini_worker import __main__ as m
+
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    for k, v in {
+        "HUB_WORKER_TOKEN": "tok", "HUB_WORKER_STATE_FILE": str(ro / "x" / "runs.json"),
+        "HUB_WORKER_CWD": str(tmp_path / "cwd"),
+    }.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    try:
+        assert await m.amain() == 2  # before any hub call: nothing was claimed
+    finally:
+        ro.chmod(0o700)
+    assert not (tmp_path / "cwd").exists()  # it stopped before even creating the scratch dir

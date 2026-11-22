@@ -92,7 +92,7 @@ async def run_demo(
                     d.mark(now, f"{worker} presence busy (task id only)")
         # the hub rate-limits tool calls per minute: read the inbox only once the task has ended
         if d.result_at is None and any(x in d.states for x in TERMINAL):
-            inbox = await call("read_inbox", {"limit": 20})
+            inbox = await call("read_inbox", {"limit": 20, "mark_read": False})
             for m in inbox.get("messages", []):
                 if m["from"]["id"] == worker and d.marker in str(m.get("content", "")):
                     d.result_at, d.result_ok = now, True
@@ -171,6 +171,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout-s", type=float, default=300.0)
     ap.add_argument("--strict", action="store_true")
     a = ap.parse_args(argv)
+    from urllib.parse import urlsplit
+
+    u = urlsplit(a.url)
+    if not (
+        u.scheme == "https"
+        or (u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost", "::1"))
+    ):
+        print(
+            "--url must be https or http on a loopback host (the owner token is sent in a header)",
+            file=sys.stderr,
+        )
+        return 2
     token = os.environ.get("HUB_TOKEN_ADMIN", "")
     if not token:
         print(

@@ -19,7 +19,7 @@ from workers.mini_worker.config import (
     resolve_api_env,
 )
 from workers.mini_worker.hubapi import HubApi
-from workers.mini_worker.ledger import RunLedger
+from workers.mini_worker.ledger import LedgerError, RunLedger
 from workers.mini_worker.runner import SdkRunner
 from workers.mini_worker.worker import Worker
 
@@ -56,6 +56,12 @@ async def amain() -> int:
     except ConfigError as e:
         logging.getLogger("mini_worker").error("bad configuration: %s", e)
         return 2
+    ledger = RunLedger(ledger_path(settings), settings.max_runs_per_day)
+    try:
+        ledger.verify_writable()  # no persistent daily cap, no worker: exit 2 before claiming anything
+    except LedgerError as e:
+        logging.getLogger("mini_worker").error("%s", e)
+        return 2
     settings.cwd.mkdir(
         mode=0o700, parents=True, exist_ok=True
     )  # an empty scratch dir for the agent
@@ -66,7 +72,7 @@ async def amain() -> int:
             SdkRunner(),
             cached.get,
             api_env,
-            ledger=RunLedger(ledger_path(settings), settings.max_runs_per_day),
+            ledger=ledger,
         )
         task = asyncio.create_task(worker.run())
         stop = asyncio.Event()

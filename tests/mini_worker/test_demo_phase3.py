@@ -44,7 +44,8 @@ class Answering(FakeRunner):
 
 
 async def drive(env: Env, runner: FakeRunner, **kw: Any):
-    await env.agent("poster")
+    if "poster" not in env.tokens:
+        await env.agent("poster")
     await env.agent("mini-worker", "sdk_worker")
     st = Stack(env.app, env.tokens)
     w, _ = st.worker(runner)
@@ -110,3 +111,49 @@ def test_the_task_is_harmless_and_the_token_is_env_only(capsys, monkeypatch):
     assert demo.main([]) == 2
     assert "HUB_TOKEN_ADMIN" in capsys.readouterr().err
     assert "--token" not in (SPEC_PATH.read_text())
+
+
+@with_env
+async def test_s2_the_demo_does_not_mark_the_posters_unread_messages_as_read(env: Env):
+    await env.agent("alice")
+    await env.agent("poster")
+    async with env.session("alice") as s:  # an unread DM waiting for the admin/poster
+        res = await s.call_tool("send", {"to_agent": "poster", "text": "ping, please read me"})
+        assert not res.is_error
+    db = env.app.state.db
+
+    async def cursors() -> dict[str, int]:
+        rows = await db.fetchall(
+            "SELECT room_id, last_read_seq FROM members WHERE agent_id='poster'"
+        )
+        return {r["room_id"]: r["last_read_seq"] for r in rows}
+
+    before = await cursors()
+    d = await drive(env, Answering(), timeout_s=30)
+    assert d.verdict == "PASS", d.problems  # the DM from the worker was found without consuming it
+    after = await cursors()
+    assert {k: after[k] for k in before} == before  # nothing the poster had was marked read
+    dm = [k for k in after if k.startswith("dm:") and "mini-worker" in k]
+    assert not dm or after[dm[0]] == 0  # the worker's result DM is still unread too
+
+
+def test_n2_the_demo_refuses_a_non_https_non_loopback_url(capsys, monkeypatch):
+    monkeypatch.setenv("HUB_TOKEN_ADMIN", "tok")
+    for bad in ("http://hub.example.com/mcp", "ftp://127.0.0.1/mcp"):
+        assert demo.main(["--url", bad]) == 2
+    assert "https or http on a loopback host" in capsys.readouterr().err
+
+
+def test_n1_the_installer_refuses_a_cleartext_non_loopback_hub_url():
+    import subprocess
+
+    script = (
+        Path(__file__).resolve().parents[2] / "integrations" / "launchd" / "install-mini-worker.sh"
+    )
+    for bad in ("http://hub.example.com:8700", "http://127.0.0.1.evil.com", "ftp://127.0.0.1"):
+        r = subprocess.run(["bash", str(script), bad], capture_output=True, text=True, timeout=30)
+        assert (
+            r.returncode == 1
+            and "https, or http on a loopback" in r.stderr + "x" * 0
+            or "unexpected" in r.stderr
+        ), bad

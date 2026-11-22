@@ -18,6 +18,19 @@ KEYCHAIN_SERVICE = "agent-hub-worker"
 KEYCHAIN_API_SERVICE = "agent-hub-worker-anthropic"
 
 
+# Variables that switch the CLI's auth method, provider or endpoint: all blanked in subscription mode (measured
+# on claude 2.1.330: CLAUDE_CODE_OAUTH_TOKEN -> another account's credit, USE_BEDROCK/USE_VERTEX -> third-party
+# billing; ANTHROPIC_BASE_URL would send the subscription token elsewhere).
+SUBSCRIPTION_BLANKED = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "ANTHROPIC_BASE_URL",
+)
+
+
 class ConfigError(Exception):
     pass
 
@@ -173,8 +186,8 @@ def resolve_api_env(s: Settings) -> dict[str, str]:
     api_key: ANTHROPIC_API_KEY from the environment or the Keychain item agent-hub-worker-anthropic."""
     out: dict[str, str] = {"HUB_WORKER_TOKEN": ""}  # the CLI child must not inherit the hub token
     if s.auth_mode == "subscription":
-        out["ANTHROPIC_API_KEY"] = ""
-        out["ANTHROPIC_AUTH_TOKEN"] = ""
+        for name in SUBSCRIPTION_BLANKED:
+            out[name] = ""
     else:
         key = os.environ.get("ANTHROPIC_API_KEY") or keychain(KEYCHAIN_API_SERVICE, s.agent_id)
         if key:

@@ -22,6 +22,7 @@ fi
 
 HUB_URL="${1:-http://127.0.0.1:8700}"
 [[ "$HUB_URL" =~ ^https?://[A-Za-z0-9.:_/-]+$ ]] || { echo "hub url has unexpected characters" >&2; exit 1; }
+[[ "$HUB_URL" =~ ^https://|^http://(127\.0\.0\.1|localhost)([:/]|$) ]] || { echo "hub url must be https, or http on a loopback host (the hub token is sent in a header)" >&2; exit 1; }
 UV="$(command -v uv)" || { echo "uv not found: brew install uv" >&2; exit 1; }
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/agent-infra"
