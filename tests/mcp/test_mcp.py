@@ -1,14 +1,14 @@
 import asyncio
 import json
 
-from tests.mcp.conftest import Env, parse, with_env
+from tests.mcp.conftest import Env, open_env, parse, with_env
 
 ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",
     "leave", "send", "read_inbox", "wait_for_message", "get_history", "ack", "post_task",
     "claim_task", "update_task", "spawn_child",
 }  # fmt: skip
-REDUCED_OUT = {"create_room", "invite", "remove", "spawn_child"}
+REDUCED_OUT = {"create_room", "invite", "remove", "spawn_child", "post_task"}
 
 
 @with_env
@@ -230,3 +230,140 @@ async def test_spawn_child_returns_scoped_token_once(env: Env):
     async with env.session("child", res["token"]) as c:
         me = parse(await c.call_tool("whoami", {}))
         assert me["id"] == "parent.sub-1" and set(me["scopes"]) <= {"hub:read", "hub:send"}
+
+
+@with_env
+async def test_history_cap_pages_cover_every_message_exactly_once(env: Env):
+    await env.agent("alice")
+    await env.agent("bob")
+    big = "y" * 15000
+    async with env.session("alice") as a, env.session("bob") as b:
+        room = parse(await a.call_tool("create_room", {"name": "hist", "members": ["bob"]}))
+        sent = []
+        for i in range(12):
+            r = parse(await a.call_tool("send", {"room": room["id"], "text": f"{i:02d}{big}"}))
+            sent.append(r["seq"])
+        seen: list[int] = []
+        before = None
+        pages = 0
+        while True:
+            args = {"room": room["id"], "limit": 12}
+            if before:
+                args["before"] = before
+            page = parse(await b.call_tool("get_history", args))
+            seqs = [m["seq"] for m in page["messages"]]
+            assert seqs == sorted(seqs) and len(json.dumps(page)) < 80_000
+            seen = seqs + seen
+            pages += 1
+            before = page["next_before"]
+            if before is None:
+                break
+            assert pages < 20
+        assert pages > 1  # the cap really bit
+        assert seen == sorted(sent)  # every seq once; newest messages not skipped
+
+
+async def test_dns_rebinding_allow_list_comes_from_settings(tmp_path):
+    import httpx2
+
+    init = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "t", "version": "1"}},
+    }  # fmt: skip
+    hdrs = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+    async with open_env(tmp_path, "mini.tail1234.ts.net") as env:
+        tok = await env.agent("alice")
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=env.app), base_url="http://127.0.0.1:8700",
+        ) as c:  # fmt: skip
+            auth = {"authorization": f"Bearer {tok}", **hdrs}
+            bad = await c.post("/mcp", json=init, headers={**auth, "host": "evil.example"})
+            assert bad.status_code == 421
+            good = await c.post("/mcp", json=init, headers={**auth, "host": "mini.tail1234.ts.net"})
+            assert good.status_code == 200
+            local = await c.post("/mcp", json=init, headers={**auth, "host": "127.0.0.1:8700"})
+            assert local.status_code == 200
+    async with open_env(tmp_path, "") as env2:  # not configured
+        tok = await env2.agent("bob")
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=env2.app), base_url="http://127.0.0.1:8700",
+        ) as c:  # fmt: skip
+            r = await c.post(
+                "/mcp", json=init,
+                headers={"authorization": f"Bearer {tok}", **hdrs, "host": "mini.tail1234.ts.net"},
+            )  # fmt: skip
+            assert r.status_code == 421
+
+
+@with_env
+async def test_public_tier_post_task_gone_and_claims_only_directly_assigned(env: Env):
+    await env.agent("alice")
+    await env.agent("pub1", "chatgpt", "public")
+    async with env.session("alice") as a, env.session("pub1") as p:
+        assert "post_task" not in {t.name for t in (await p.list_tools()).tools}
+        assert (
+            await p.call_tool("post_task", {"room": "#work-queue", "title": "t", "spec": "s"})
+        ).is_error
+        # a task in a shared queue can't be picked by the public tier
+        q = parse(
+            await a.call_tool("post_task", {"room": "#work-queue", "title": "q", "spec": "s"})
+        )
+        res = await p.call_tool("claim_task", {"message_id": q["id"]})
+        assert res.is_error and "403" in str(parse(res))
+        # a task addressed to it (DM) can be claimed and worked
+        await p.call_tool("send", {"to_agent": "alice", "text": "hi"})  # opens the contact
+        d = parse(await a.call_tool("post_task", {"to_agent": "pub1", "title": "d", "spec": "s"}))
+        won = await p.call_tool("claim_task", {"message_id": d["id"]})
+        assert not won.is_error and parse(won)["state"] == "working"
+        done = await p.call_tool("update_task", {"message_id": d["id"], "task_state": "completed"})
+        assert not done.is_error
+
+
+@with_env
+async def test_per_agent_tool_budget_and_idle_reads_not_audited(env: Env):
+    from hub.limits import Limits
+
+    env.app.state.limits = Limits(tool_calls_per_min=5)
+    await env.agent("alice")
+    async with env.session("alice") as a:
+        for _ in range(5):
+            assert not (await a.call_tool("whoami", {})).is_error
+        res = await a.call_tool("whoami", {})
+        assert res.is_error and "429" in str(parse(res)) and "retry after" in str(parse(res))
+    rows = await env.app.state.db.fetchall("SELECT detail FROM audit_log WHERE action='limit.rate'")
+    assert rows and "tool_calls" in rows[0]["detail"]
+
+
+@with_env
+async def test_idle_read_inbox_is_not_audited(env: Env):
+    await env.agent("alice")
+    async with env.session("alice") as a:
+        assert parse(await a.call_tool("read_inbox", {}))["messages"] == []
+    rows = await env.app.state.db.fetchall("SELECT 1 FROM audit_log WHERE action='mcp.read_inbox'")
+    assert rows == []
+
+
+@with_env
+async def test_unexpected_tool_exception_is_audited_and_generic(env: Env):
+    import hub.rooms.service as rooms_service
+
+    await env.agent("alice")
+    original = rooms_service.list_rooms
+
+    async def boom(*a, **k):
+        raise RuntimeError("secret internal detail /etc/passwd")
+
+    rooms_service.list_rooms = boom  # type: ignore[assignment]
+    try:
+        async with env.session("alice") as a:
+            res = await a.call_tool("list_rooms", {})
+    finally:
+        rooms_service.list_rooms = original
+    assert res.is_error
+    text = str(parse(res))
+    assert "internal error" in text and "secret" not in text and "passwd" not in text
+    row = await env.app.state.db.fetchone(
+        "SELECT detail FROM audit_log WHERE action='mcp.list_rooms'"
+    )
+    assert row is not None and '"ok": false' in row["detail"]

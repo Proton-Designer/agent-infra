@@ -14,6 +14,7 @@ from hub.rooms.errors import HubError, RateLimited
 
 AGENT_SENDS_PER_MIN = 30
 ROOM_MSGS_PER_MIN = 120
+TOOL_CALLS_PER_MIN = 120  # MCP tool calls of any kind, per agent (owner exempt)
 ROOM_OPS_PER_MIN = 20  # create_room / invite / opening a new DM, per agent
 HOP_LIMIT = 6
 
@@ -25,10 +26,12 @@ class Limits:
         agent_per_min: int = AGENT_SENDS_PER_MIN,
         room_per_min: int = ROOM_MSGS_PER_MIN,
         room_ops_per_min: int = ROOM_OPS_PER_MIN,
+        tool_calls_per_min: int = TOOL_CALLS_PER_MIN,
     ) -> None:
         self.agent_sends = RateLimiter(agent_per_min, 60, clock)
         self.room_msgs = RateLimiter(room_per_min, 60, clock)
         self.room_ops = RateLimiter(room_ops_per_min, 60, clock)
+        self.tool_calls = RateLimiter(tool_calls_per_min, 60, clock)
 
     # --- global pause (persisted in hub_state) -------------------------------------------
     @staticmethod
@@ -96,3 +99,12 @@ class Limits:
         wait = self.room_ops.try_acquire(ctx.agent_id)
         if wait > 0:
             await self._refuse(db, ctx.agent_id, action, "room_ops", wait)
+
+    async def check_tool(self, db: Database, ctx: Any) -> None:
+        """Per-agent budget across all MCP tools (reads, searches, long-polls): stops a connector
+        from hammering the single writer. The owner is exempt."""
+        if ctx.tier == "owner":
+            return
+        wait = self.tool_calls.try_acquire(ctx.agent_id)
+        if wait > 0:
+            await self._refuse(db, ctx.agent_id, None, "tool_calls", wait)

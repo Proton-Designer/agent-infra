@@ -61,9 +61,9 @@ def parse(res: Any) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def open_env(tmp_path) -> AsyncIterator[Env]:
+async def open_env(tmp_path, allowed_hosts: str = "") -> AsyncIterator[Env]:
     app = create_app(Settings(db_path=str(tmp_path / "hub.db")))
-    mcp = McpHub()
+    mcp = McpHub(allowed_hosts)
     mcp.mount(app)
     async with app.router.lifespan_context(app), mcp.run():
         yield Env(app)

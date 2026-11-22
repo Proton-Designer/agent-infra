@@ -4,7 +4,6 @@ hub's bearer-token auth. Two tool sets: full (owner/local) and reduced (public/e
 from __future__ import annotations
 
 import contextlib
-import os
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,10 +25,10 @@ INSTRUCTIONS = (
 REDUCED_TIERS = ("public", "external")
 
 
-def _security() -> TransportSecuritySettings:
-    """Loopback hosts always; extra Host/Origin names (e.g. the Tailscale Serve hostname) from
-    HUB_MCP_ALLOWED_HOSTS, a comma-separated list of host names (no scheme)."""
-    extra = [h.strip() for h in os.environ.get("HUB_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+def _security(allowed_hosts: str) -> TransportSecuritySettings:
+    """Loopback hosts always, plus the names in `allowed_hosts` (settings.mcp_allowed_hosts, a
+    comma-separated list of bare host names such as the Tailscale Serve hostname)."""
+    extra = [h.strip() for h in allowed_hosts.split(",") if h.strip()]
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"] + [f"{h}:*" for h in extra] + extra
     origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
     origins += [f"https://{h}" for h in extra]
@@ -55,11 +54,14 @@ def _build(reduced: bool) -> MCPServer:
 
 
 class McpHub:
-    def __init__(self) -> None:
+    def __init__(self, allowed_hosts: str = "") -> None:
+        """allowed_hosts: settings.mcp_allowed_hosts."""
         self.full = _build(reduced=False)
         self.reduced = _build(reduced=True)
         kw: dict[str, Any] = dict(
-            streamable_http_path="/mcp", stateless_http=True, transport_security=_security()
+            streamable_http_path="/mcp",
+            stateless_http=True,
+            transport_security=_security(allowed_hosts),
         )
         self._apps = {
             False: self.full.streamable_http_app(**kw),

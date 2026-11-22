@@ -5,6 +5,7 @@ hub proxies no third-party tools. Every message a tool returns goes through `to_
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from hub.messages import service as messages
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
+log = logging.getLogger("hub.mcp")
 MAX_WAIT_S = 50
 SETTABLE = ("idle", "busy", "blocked", "away")  # TODO(TASK-007): import from delivery.presence
 PRIVILEGED_TIERS = ("owner", "local")
@@ -64,10 +66,17 @@ def tool(description: str, *, read_only: bool = False, public: bool = True):
         async def wrapper(ctx: Context, **kw: Any) -> Any:
             who, state = hub_ctx(ctx)
             try:
+                await get_limits(state).check_tool(state.db, who)
                 result = await fn(ctx, **kw)
             except HTTPException as e:
                 await _audit(state, who, name, kw, False, _detail(e))
                 raise ToolError(_detail(e)) from None
+            except ToolError:
+                raise
+            except Exception:  # unexpected: log, audit, and give the caller nothing internal
+                log.exception("mcp tool crashed", extra={"tool": name, "agent_id": who.agent_id})
+                await _audit(state, who, name, kw, False, "internal error")
+                raise ToolError("500: internal error") from None
             await _audit(state, who, name, kw, True, None, result)
             return result
 
@@ -91,10 +100,11 @@ async def _audit(
     err: str | None,
     result: Any = None,
 ) -> None:
-    # Idle long-poll timeouts would flood the log: audit them only when something was delivered.
+    # Empty reads (idle long-poll timeouts, nothing unread) would flood the log: audit only when
+    # something was delivered.
     if (
         ok
-        and name == "wait_for_message"
+        and name in ("wait_for_message", "read_inbox")
         and isinstance(result, dict)
         and not result.get("messages")
     ):
@@ -417,12 +427,13 @@ async def get_history(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     res = await messages.history(state.db, who, room, before, limit, query)
-    shown, truncated = cap_envelopes(res["messages"])
+    # History pages go newest-first: keep the NEWEST messages that fit and resume before the
+    # oldest one kept, so successive pages cover every message exactly once.
+    kept, truncated = cap_envelopes(list(reversed(res["messages"])))
+    shown = list(reversed(kept))
     next_before = res["next_before"]
     if truncated and shown:
-        next_before = shown[0][
-            "seq"
-        ]  # page was cut from the old end: continue before the first kept
+        next_before = shown[0]["seq"]
     return {"note": MSG_NOTE, "messages": shown, "next_before": next_before, "truncated": truncated}
 
 
@@ -455,7 +466,8 @@ async def ack(ctx: Context, message_id: str) -> dict[str, Any]:
     "Post a task to a room (`room`, e.g. #work-queue) or to one agent (`to_agent`; they are "
     "mentioned so they get woken). `spec` is the instructions, `inputs` optional brain pointers "
     "[{drive_id, title}] (pointers only, never note bodies). Starts in state submitted; any "
-    "member of the room can claim it. Returns {id, seq}."
+    "member of the room can claim it. Returns {id, seq}.",
+    public=False,
 )
 async def post_task(
     ctx: Context,
@@ -488,7 +500,8 @@ async def post_task(
 
 
 async def _rest(ctx: Context, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-    """Call the hub's own REST route in-process with the caller's Authorization header, so MCP
+    """TODO: call eng1's task service functions directly once they exist (this validates the
+    token a second time and keys denials as loopback). Calls the hub's own REST route in-process with the caller's Authorization header, so MCP
     and REST share one implementation (and one set of rules) for task claim/update."""
     req = request_of(ctx)
     auth = req.headers.get("authorization", "")
@@ -513,6 +526,19 @@ async def _rest(ctx: Context, method: str, path: str, body: dict[str, Any] | Non
 async def claim_task(ctx: Context, message_id: str) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    if who.tier in ("public", "external"):
+        # Untrusted tiers may only take tasks addressed to them (a DM post_task), never pick
+        # work out of shared queues.
+        row = await state.db.fetchone(
+            "SELECT r.kind FROM tasks t JOIN messages m ON m.id = t.message_id "
+            "JOIN rooms r ON r.id = m.room_id JOIN members mem ON mem.room_id = r.id "
+            "AND mem.agent_id = ? WHERE t.message_id = ?",
+            (who.agent_id, message_id),
+        )
+        if row is None:
+            raise HubError(404, "no such task")
+        if row["kind"] != "dm":
+            raise HubError(403, "this tier may only claim tasks assigned to it directly")
     return await _rest(ctx, "POST", f"/v1/tasks/{message_id}/claim")
 
 
