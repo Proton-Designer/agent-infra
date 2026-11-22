@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>macctl test page</title></head>
+<body style="font-family:sans-serif">
+<h1 id="h">macctl test page</h1>
+<form id="f" onsubmit="document.getElementById('out').textContent='submitted:'+[...new FormData(this)].map(p=>p.join('=')).join('&');return false">
+ <label>Name <input name="name" id="name"></label><br>
+ <label>Email <input name="email" type="email"></label><br>
+ <label>Colour <select name="colour" id="colour"><option value="">--</option><option>red</option><option>green</option><option>blue</option></select></label><br>
+ <label><input type="checkbox" name="agree"> I agree</label><br>
+ <label>Notes <textarea name="notes"></textarea></label><br>
+ <button type="submit">Send form</button>
+</form>
+<p id="out">not submitted</p>
+<iframe src="frame.html" title="inner" width="300" height="80"></iframe>
+<div style="height:1500px">spacer</div>
+<button id="bottom" onclick="this.textContent='clicked bottom'">Bottom button</button>
+</body></html>

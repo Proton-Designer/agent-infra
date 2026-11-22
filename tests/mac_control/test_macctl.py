@@ -125,3 +125,89 @@ def test_a_different_controller_acting_recently_is_noted(monkeypatch, tmp_path, 
     with m.Desktop():  # now it is our own record: silent
         pass
     assert capsys.readouterr().out == ""
+
+
+def _web_stub(m, monkeypatch, *, email_replace_works: bool, checked: str = "false"):
+    """A fake browser: one email textbox and one checkbox, driven through the real helpers."""
+    state = {"email": "", "checked": checked, "typed": []}
+
+    def fake_call(tool, args=None, timeout=90):
+        a = args or {}
+        if tool == "get_browser_state":
+            q = a.get("query", "")
+            rows = []
+            if "Email" in q:
+                rows.append(
+                    {
+                        "ref": "p1:0",
+                        "role": "textbox",
+                        "name": "Email",
+                        "value": state["email"] or None,
+                    }
+                )
+            if "agree" in q:
+                rows.append(
+                    {
+                        "ref": "p1:1",
+                        "role": "checkbox",
+                        "name": "I agree",
+                        "states": {"checked": state["checked"]},
+                    }
+                )
+            return {"status": "ok", "refs": rows}
+        if tool == "browser_type":
+            state["typed"].append(a["replace"])
+            if a["replace"] and not email_replace_works:
+                return {"status": "ok"}  # silently ignored: the measured type=email behaviour
+            state["email"] = a["text"] if a["replace"] else state["email"] + a["text"]
+            return {"status": "ok"}
+        if tool == "browser_click":
+            state["checked"] = "true" if state["checked"] == "false" else "false"
+            return {"status": "ok"}
+        raise AssertionError(tool)
+
+    monkeypatch.setattr(m, "call", fake_call)
+    return state
+
+
+ST = {"pid": 1, "window_id": 2, "target_id": "t", "tab_id": "b"}
+
+
+def test_web_type_falls_back_when_replace_is_silently_ignored(monkeypatch):
+    m = load()
+    state = _web_stub(m, monkeypatch, email_replace_works=False)
+    r = {"ref": "p1:0", "role": "textbox", "name": "Email"}
+    assert m.web_set_text(ST, r, "a@b.c") == "a@b.c"
+    assert state["typed"] == [True, False]  # tried replace, saw it empty, inserted, verified
+
+
+def test_web_type_fails_loudly_when_the_value_never_lands(monkeypatch):
+    m = load()
+    _web_stub(m, monkeypatch, email_replace_works=False)
+    monkeypatch.setattr(
+        m, "_read_back", lambda st, r: {"role": "textbox", "name": "Email", "value": "wrong"}
+    )
+    with pytest.raises(SystemExit, match="reads 'wrong'"):
+        m.web_set_text(ST, {"ref": "p1:0", "role": "textbox", "name": "Email"}, "a@b.c")
+
+
+def test_web_fill_checkbox_state_is_a_string_not_a_bool(monkeypatch, capsys):
+    m = load()
+    state = _web_stub(m, monkeypatch, email_replace_works=True, checked="false")
+    monkeypatch.setattr(m, "web_state", lambda fresh=False: ST)
+    m.cmd_web(["fill", "I agree=on"])
+    assert state["checked"] == "true" and "I agree = on" in capsys.readouterr().out
+    m.cmd_web(["fill", "I agree=on"])  # already on: must not toggle it off
+    assert state["checked"] == "true"
+
+
+def test_web_resolve_reports_ambiguity_with_candidates(monkeypatch):
+    m = load()
+    rows = [
+        {"ref": f"p1:{i}", "role": "button", "name": f"Save {i}", "visibility": "in_viewport"}
+        for i in range(3)
+    ]
+    monkeypatch.setattr(m, "call", lambda *a, **k: {"status": "ok", "refs": rows})
+    with pytest.raises(SystemExit, match="3 matches"):
+        m.web_resolve(ST, "Save")
+    assert m.web_resolve(ST, "p9:1")["ref"] == "p9:1"  # a literal ref passes through
