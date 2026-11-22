@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block body %}
+<link rel="stylesheet" href="/dashboard/static/console.css">
+<header class="bar" id="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
+{% include "console/_statusbar.html" %}
+</header>
+<div class="shell">
+<nav class="nav" aria-label="Main">
+{% for key, label, href in [("overview","Overview","/dashboard"),("agents","Agents","/dashboard/classic#agents-section"),("work","Work","/dashboard/classic#board-section"),("channels","Channels","/dashboard/classic#rooms"),("brain","Brain",""),("security","Security","/dashboard/classic#oauth-section")] %}
+{% if href %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="soon" title="coming in a later phase">{{ label }}</span>{% endif %}
+{% endfor %}
+</nav>
+<main class="page">{% block content %}{% endblock %}</main>
+</div>
+<script src="/dashboard/static/htmx.min.js"></script>
+{% block scripts %}{% endblock %}
+{% endblock %}

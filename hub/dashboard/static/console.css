@@ -1,0 +1,28 @@
+/* Control Center shell: status bar, nav (bottom bar on phones), cards. Uses the dashboard's colour variables. */
+:root { --warn:#bf8700; }
+.bar { position:sticky; top:0; z-index:5; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:8px 12px; background:var(--card); border-bottom:1px solid var(--line); }
+.brand { letter-spacing:.06em; font-size:13px; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; list-style:none; margin:0; padding:0; flex:1; min-width:0; }
+.chip { border:1px solid var(--line); border-radius:10px; padding:1px 8px; font-size:12px; white-space:nowrap; }
+.chip.ok { border-color:var(--ok); color:var(--ok); } .chip.warn { border-color:var(--warn); color:var(--warn); }
+.chip.bad { border-color:var(--blocked); color:var(--blocked); font-weight:600; } .chip.off { color:var(--off); }
+.needs { padding:1px 10px; border:1px solid var(--line); border-radius:10px; text-decoration:none; color:var(--fg); }
+.needs.has { border-color:var(--blocked); color:var(--blocked); font-weight:600; }
+.shell { display:grid; grid-template-columns:150px 1fr; }
+.nav { display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
+.nav a, .nav .soon { padding:6px 10px; border-radius:6px; text-decoration:none; color:var(--fg); }
+.nav a.on { background:var(--card); border:1px solid var(--line); } .nav .soon { color:var(--off); }
+.page { display:grid; gap:12px; padding:12px; grid-template-columns:1fr; align-content:start; min-width:0; }
+@media (min-width:900px) { .page { grid-template-columns:1fr 1fr; } .page .wide { grid-column:1 / -1; } }
+.need { display:flex; gap:10px; align-items:center; justify-content:space-between; overflow-wrap:anywhere; }
+.need.paused, .need.ring { border-color:var(--blocked); } .need.oauth, .need.task { border-color:var(--warn); }
+.agent { padding:4px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.goal { margin:6px 0; } .bar-track { height:8px; background:var(--bg); border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+.bar-track span { display:block; height:100%; background:var(--ok); }
+.line { padding:3px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+@media (max-width:700px) {
+  .shell { grid-template-columns:1fr; padding-bottom:56px; }
+  .nav { position:fixed; bottom:0; left:0; right:0; flex-direction:row; justify-content:space-around; background:var(--card); border-top:1px solid var(--line); border-right:0; padding:6px 4px; z-index:6; }
+  .nav a, .nav .soon { padding:8px 6px; font-size:12px; }
+  .chips { flex-basis:100%; order:3; }
+}

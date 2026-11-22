@@ -1,0 +1,5 @@
+<div id="online-list" hx-get="/dashboard/fragments/online" hx-trigger="every 5s" hx-swap="outerHTML">
+{% for a in online %}
+<div class="agent"><span class="dot {{ a.status }}"></span><b>{{ a.id }}</b> <span class="muted">{{ a.device }} · {{ a.tier }}</span> <span>{{ a.status }}{% if a.task %} · {{ a.task }}{% endif %}</span> <span class="muted">{{ a.since }}</span></div>
+{% else %}<p class="muted">Nobody is online.</p>{% endfor %}
+</div>

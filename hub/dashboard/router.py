@@ -200,7 +200,7 @@ async def logout(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Re
     return resp
 
 
-@router.get("", response_class=HTMLResponse)
+@router.get("/classic", response_class=HTMLResponse)
 async def page(request: Request) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):

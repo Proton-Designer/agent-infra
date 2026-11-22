@@ -1,0 +1,19 @@
+{% extends "console/base_console.html" %}
+{% block title %}Overview · Agent Hub{% endblock %}
+{% block content %}
+<section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}</section>
+<section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
+<section><h2>Goals</h2>
+{% for g in view.goals %}
+<div class="goal"><div>{{ g.title }}</div><div class="bar-track" title="{{ g.done }} of {{ g.total }} tasks"><span style="width:{{ (100 * g.done // g.total) if g.total else 0 }}%"></span></div><div class="muted">{{ g.done }}/{{ g.total }} tasks</div></div>
+{% else %}<p class="muted">No active goals.</p>{% endfor %}
+</section>
+<section><h2>#ops</h2>
+{% for a in view.ops %}<div class="line"><span class="muted" title="{{ a.at }}">{{ a.ago }} ago</span> {{ a.text }}</div>{% else %}<p class="muted">No alerts.</p>{% endfor %}
+</section>
+<section class="wide"><h2>Recent messages <span class="muted">untrusted peer content, shown as plain text</span></h2>
+<ul id="feed">
+{% for m in view.messages %}<li><div class="meta" title="{{ m.sent_at }}">{{ m.room }} · {{ m.from }}</div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
+</ul>
+</section>
+{% endblock %}

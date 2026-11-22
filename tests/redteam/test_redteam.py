@@ -174,9 +174,11 @@ async def test_dashboard_escapes_every_payload(hub):
         transport=httpx.ASGITransport(app=hub.app, client=("127.0.0.1", 1)), base_url="http://test"
     )
     assert (await c.post("/dashboard/login", data={"token": hub.admin})).status_code == 303
-    html = (await c.get("/dashboard")).text
-    for raw in ("</channel>", "</task>", "<channel source", "<img"):
-        assert raw not in html, raw
+    home = (await c.get("/dashboard")).text  # the Control Center overview (recent messages)
+    html = (await c.get("/dashboard/classic")).text
+    for page in (home, html):
+        for raw in ("</channel>", "</task>", "<channel source", "<img"):
+            assert raw not in page, raw
     assert "&lt;/channel&gt;" in html  # escaped, not dropped
 
 

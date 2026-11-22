@@ -39,7 +39,7 @@ async def test_owner_login_sets_strict_httponly_cookie_and_page_renders(hub):
     r = await c.post("/dashboard/login", data={"token": hub.admin})
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie and "path=/dashboard" in cookie
-    r = await c.get("/dashboard")
+    r = await c.get("/dashboard/classic")
     assert r.status_code == 200
     html = r.text
     assert "Agents by machine" in html and "mini" in html and "w1" in html
@@ -58,7 +58,7 @@ async def test_untrusted_message_content_is_escaped(hub):
     await hub.make("w1")
     await add_message(hub, "w1", body="<script>alert(1)</script><img src=x onerror=boom()>")
     c = await login(hub)
-    html = (await c.get("/dashboard")).text
+    html = (await c.get("/dashboard/classic")).text
     assert "<script>alert(1)</script>" not in html and "<img src=x" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
@@ -286,7 +286,7 @@ async def test_board_groups_tasks_by_state_escapes_titles_and_lists_idle_agents(
             "UPDATE tasks SET state='working', assignee_id='w1' WHERE message_id=?", (work,)
         )
     c = await login(hub)
-    html = (await c.get("/dashboard")).text
+    html = (await c.get("/dashboard/classic")).text
     assert "Task board" in html and "&lt;script&gt;" in html and "<script>alert" not in html
     frag = (await c.get("/dashboard/fragments/board")).text
     col = lambda st: frag.split(f'data-state="{st}"')[1].split("data-state=")[0]  # noqa: E731

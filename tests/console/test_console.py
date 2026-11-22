@@ -1,0 +1,251 @@
+"""Control Center shell + Overview (TASK-044): status bar, needs-you, no secrets, owner-only, never on the public app."""
+
+from __future__ import annotations
+
+import re
+
+import httpx
+import pytest
+
+from hub.console import service
+from tests.delivery.conftest import add_message
+
+pytestmark = pytest.mark.asyncio
+
+HX = {"HX-Request": "true"}
+
+
+def client(app, **kw) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 5555)),
+        base_url="http://test",
+        **kw,
+    )
+
+
+async def login(hub) -> httpx.AsyncClient:
+    c = client(hub.app)
+    r = await c.post("/dashboard/login", data={"token": hub.admin})
+    assert r.status_code == 303
+    return c
+
+
+def fake_probe(**ok):
+    def probe():
+        return {k: (v, "x") for k, v in ok.items()}
+
+    return probe
+
+
+async def test_overview_renders_the_shell_and_the_status_bar(hub):
+    hub.app.state.console_probe = fake_probe(hub=True, neo4j=True, **{"brain-indexer": True})
+    c = await login(hub)
+    r = await c.get("/dashboard")
+    assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
+    html = r.text
+    for want in (
+        "AGENT HUB",
+        "Overview",
+        "Agents",
+        "Work",
+        "Channels",
+        "graph",
+        "indexer",
+        "backup",
+        "online",
+        "Needs you",
+        "console.css",
+    ):
+        assert want in html, want
+    assert 'class="chip ok"' in html  # graph/indexer ok
+    assert "Nothing needs you" in html
+    assert "Pause all sends" in html  # pause control lives in the bar
+    assert (await c.get("/dashboard/classic")).status_code == 200  # the old page keeps working
+
+
+async def test_status_bar_colours_follow_the_probes_and_pause(hub):
+    hub.app.state.console_probe = fake_probe(neo4j=False, **{"brain-indexer": True})
+    c = await login(hub)
+    bar = (await c.get("/dashboard/fragments/statusbar")).text
+    assert re.search(r'chip bad" title="graph: down"', bar) and "indexer: ✓" in bar
+    await c.post("/dashboard/pause", headers=HX)
+    bar = (await c.get("/dashboard/fragments/statusbar")).text
+    assert 'chip warn" title="hub: paused"' in bar and "Resume sends" in bar
+    # a paused hub is also a needs-you item
+    assert "The hub is paused" in (await c.get("/dashboard/fragments/needs")).text
+
+
+async def test_needs_you_lists_ops_alerts_tasks_and_dms_and_ack_clears_an_alert(hub):
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("w1")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES"
+            " ('01OPSALERT0000000000000001','room-ops','system','system','Public exposure check FAILED: fix it', strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+        )
+    tid, _ = await add_message(hub, "w1", body="Book <b>dentist</b>", kind="task", task=True)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET state='input_required', assignee_id='w1' WHERE message_id=?", (tid,)
+        )
+    cl = await login(hub)
+    frag = (await cl.get("/dashboard/fragments/needs")).text
+    assert "Public exposure check FAILED" in frag and "waiting for input (w1)" in frag
+    assert "&lt;b&gt;dentist" in frag and "<b>dentist" not in frag  # peer text is escaped
+    bar = (await cl.get("/dashboard/fragments/statusbar")).text
+    assert 'class="needs has"' in bar
+    # ack needs CSRF + the owner; then the alert is gone but the task stays
+    assert (
+        await cl.post(
+            "/dashboard/ack", data={"kind": "ops_alert", "ref": "01OPSALERT0000000000000001"}
+        )
+    ).status_code == 403
+    r = await cl.post(
+        "/dashboard/ack",
+        data={"kind": "ops_alert", "ref": "01OPSALERT0000000000000001"},
+        headers=HX,
+    )
+    assert (
+        r.status_code == 200
+        and "Public exposure check FAILED" not in r.text
+        and "waiting for input" in r.text
+    )
+    assert "console.ack" in [
+        x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")
+    ]
+
+
+async def test_everything_is_owner_only_and_unauthenticated_redirects(hub):
+    tok = await hub.make("w1")
+    anon = client(hub.app)
+    assert (await anon.get("/dashboard")).status_code == 303
+    for path in (
+        "/dashboard/fragments/statusbar",
+        "/dashboard/fragments/needs",
+        "/dashboard/fragments/online",
+    ):
+        assert (await anon.get(path)).status_code == 401, path
+        assert (await client(hub.app, cookies={"hub_session": tok}).get(path)).status_code == 403, (
+            path
+        )
+    assert (
+        await anon.post("/dashboard/ack", data={"kind": "k", "ref": "r"}, headers=HX)
+    ).status_code == 401
+    assert (
+        await client(hub.app, cookies={"hub_session": tok}).post(
+            "/dashboard/ack", data={"kind": "k", "ref": "r"}, headers=HX
+        )
+    ).status_code == 403
+    assert (
+        await client(hub.app, cookies={"hub_session": tok}).get("/dashboard")
+    ).status_code == 403
+
+
+async def test_no_secrets_on_any_console_page(hub):
+    hub.app.state.console_probe = fake_probe(hub=True)
+    await hub.make("w1")
+    c = await login(hub)
+    pages = [
+        "/dashboard",
+        "/dashboard/fragments/statusbar",
+        "/dashboard/fragments/needs",
+        "/dashboard/fragments/online",
+        "/dashboard/classic",
+    ]
+    blob = "".join([(await c.get(p)).text for p in pages])
+    for bad in (hub.admin, "token_hash", "ahk_", "xoxc-", "xoxd-", "sha256", "Bearer "):
+        assert bad not in blob, bad
+    assert not re.search(r"\b[0-9a-f]{64}\b", blob)  # no token hashes
+
+
+async def test_online_strip_shows_presence_and_goals_progress(hub):
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("w1")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET machine='mini' WHERE id='w1'")
+        await c.execute(
+            "INSERT INTO presence(agent_id, status, task, heartbeat_at, connected) VALUES ('w1','busy','TASK-9 <i>x</i>', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1)"
+            " ON CONFLICT(agent_id) DO UPDATE SET status='busy', task=excluded.task, heartbeat_at=excluded.heartbeat_at, connected=1"
+        )
+    from hub.goals import service as goals
+
+    owner = await _owner_ctx(hub)
+    g = await goals.create_goal(hub.db, owner, "Ship v1")
+    t1, _ = await add_message(hub, "w1", body="a", kind="task", task=True)
+    t2, _ = await add_message(hub, "w1", body="b", kind="task", task=True)
+    await goals.link_task(hub.db, owner, t1, g["id"])
+    await goals.link_task(hub.db, owner, t2, g["id"])
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (t1,))
+    c = await login(hub)
+    html = (await c.get("/dashboard")).text
+    assert (
+        "w1" in html and "mini" in html and "busy" in html and "TASK-9 &lt;i&gt;x&lt;/i&gt;" in html
+    )
+    assert "Ship v1" in html and "1/2 tasks" in html and "width:50%" in html
+
+
+async def _owner_ctx(hub):
+    import json
+
+    from hub.auth.deps import AuthContext
+
+    row = await hub.db.fetchone(
+        "SELECT id, kind, trust_tier, lifecycle, parent_id, scopes FROM agents WHERE id='ayman'"
+    )
+    scopes = frozenset(json.loads(row["scopes"]))
+    return AuthContext(
+        row["id"], row["kind"], row["trust_tier"], row["lifecycle"], row["parent_id"], scopes, "t"
+    )
+
+
+async def test_no_console_route_exists_on_the_public_app(tmp_path):
+
+    from starlette.responses import PlainTextResponse
+
+    from hub.app import create_app
+    from hub.config import Settings
+    from hub.public.app import create_public_app
+
+    origin = "https://hub.example.com"
+    st = Settings(db_path=str(tmp_path / "p.db"), reaper_interval_s=0, public_enabled=True,
+                  public_allow_loopback=True, public_port=0, public_base_url=origin)  # fmt: skip
+    app = create_app(st)
+    async with app.router.lifespan_context(app):
+        pub = create_public_app(app, st, app.state.public_mcp)
+
+        def leaked() -> list[str]:
+            return [p for r in pub.routes if (p := getattr(r, "path", "")).startswith("/dashboard")]
+
+        assert not leaked()
+        pub.add_route(
+            "/dashboard/x", lambda request: PlainTextResponse("x")
+        )  # positive control: the scan sees a leak
+        assert leaked() == ["/dashboard/x"]
+        pub.routes.pop()
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=pub), base_url=origin)
+        for p in (
+            "/dashboard",
+            "/dashboard/classic",
+            "/dashboard/fragments/statusbar",
+            "/dashboard/ack",
+            "/dashboard/static/console.css",
+        ):
+            for method in ("GET", "POST"):
+                r = await c.request(method, p, headers={"HX-Request": "true"})
+                assert r.status_code in (401, 403, 404, 405), (p, method, r.status_code)
+                assert "AGENT HUB" not in r.text
+
+
+async def test_the_cache_serves_health_for_15_seconds_and_ago_formats():
+    calls = []
+    t = [0.0]
+    cache = service.Cache(clock=lambda: t[0])
+    await cache.get("h", 15, lambda: calls.append(1) or 1)
+    t[0] = 10
+    await cache.get("h", 15, lambda: calls.append(1) or 1)
+    assert len(calls) == 1
+    t[0] = 16
+    await cache.get("h", 15, lambda: calls.append(1) or 1)
+    assert len(calls) == 2
+    assert service.ago(None) == "never" and service.ago("garbage") == "?"

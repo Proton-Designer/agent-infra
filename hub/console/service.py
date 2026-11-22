@@ -1,0 +1,318 @@
+"""Control Center read models (docs/70-control-center.md §3, §6): the status bar, the needs-you list and the
+Overview. Read-only SQL plus small cached probes; no secrets, token hashes or message bodies beyond the
+escaped snippets the dashboard already shows. Nothing here is mounted on the public app."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.conn import Database
+from hub.goals import service as goals
+from hub.limits import Limits
+from hub.oauth import service as oauth
+
+OK, WARN, BAD, OFF = "ok", "warn", "bad", "off"
+HEALTH_TTL_S = 15.0
+SLOW_TTL_S = 60.0
+ONLINE = ("idle", "busy", "blocked")
+OPS_ALERT_HOURS = 24
+BACKUP_WARN_H, BACKUP_BAD_H = 30.0, 72.0
+Probe = Callable[[], dict[str, tuple[bool, str]]]
+
+
+def default_probe() -> dict[str, tuple[bool, str]]:
+    """Loopback /healthz of hub-adjacent services + Neo4j bolt (the pieces of ops.health that are cheap)."""
+    try:
+        from ops import health
+    except ImportError:  # ops not installed: everything shows as unknown
+        return {}
+    out: dict[str, tuple[bool, str]] = {}
+    for name, url in health.CHECKS:
+        h = health.http_ok(url, 0.7)
+        out[name] = (h.ok, h.detail)
+    import socket
+
+    try:
+        with socket.create_connection(health.NEO4J, timeout=0.7):
+            out["neo4j"] = (True, "bolt accepting")
+    except OSError as e:
+        out["neo4j"] = (False, type(e).__name__)
+    return out
+
+
+class Cache:
+    """Tiny TTL cache keyed by name (health 15 s, backups 60 s): the page is polled by HTMX every few seconds."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._v: dict[str, tuple[float, Any]] = {}
+
+    async def get(self, key: str, ttl: float, make: Callable[[], Any]) -> Any:
+        t = self._clock()
+        hit = self._v.get(key)
+        if hit and t - hit[0] < ttl:
+            return hit[1]
+        val = await asyncio.to_thread(make)
+        self._v[key] = (t, val)
+        return val
+
+
+def _cache(app_state: Any) -> Cache:
+    c = getattr(app_state, "console_cache", None)
+    if c is None:
+        c = app_state.console_cache = Cache()
+    return c
+
+
+def ago(ts: str | None, now: datetime | None = None) -> str:
+    """'12 m', '3 h', '2 d' (never a raw ISO timestamp on a card)."""
+    if not ts:
+        return "never"
+    try:
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return "?"
+    s = max(0, int(((now or datetime.now(UTC)) - t).total_seconds()))
+    if s < 90:
+        return f"{s} s"
+    if s < 5400:
+        return f"{round(s / 60)} m"
+    if s < 172800:
+        return f"{round(s / 3600)} h"
+    return f"{s // 86400} d"
+
+
+def backup_dir(db_path: str) -> Path:
+    p = Path(db_path).expanduser().resolve().parent  # <data>/hub
+    return p.parent / "backups" / "hub"
+
+
+def newest_backup(db_path: str) -> float | None:
+    d = backup_dir(db_path)
+    try:
+        times = [
+            f.stat().st_mtime
+            for f in d.iterdir()
+            if f.is_file() and not f.name.endswith(".partial")
+        ]
+    except OSError:
+        return None
+    return max(times) if times else None
+
+
+async def _status_of(obj: Any) -> dict[str, Any] | None:
+    if obj is None:
+        return None
+    try:
+        return await obj.status()
+    except Exception:  # a broken bridge must not break the console
+        return {"error": True}
+
+
+def _item(key: str, label: str, state: str, text: str, href: str = "") -> dict[str, str]:
+    return {"key": key, "label": label, "state": state, "text": text, "href": href}
+
+
+async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[str, Any]]:
+    """The computed inbox (docs/70 §3). Each item: kind, text (constant or escaped data), ref (for ack), href."""
+    items: list[dict[str, Any]] = []
+    s = app_state.settings
+    if await Limits.is_paused(db):
+        items.append(
+            {
+                "kind": "paused",
+                "text": "The hub is paused: only ayman can send.",
+                "ref": None,
+                "href": "#pause",
+            }
+        )
+    if s.public_oauth_enabled:
+        for p in await oauth.pending(db):
+            items.append({"kind": "oauth", "text": f"{p['host']} wants to connect (code {p['code']})",
+                          "ref": None, "href": "/dashboard/classic#oauth-section"})  # fmt: skip
+    for r in await db.fetchall(
+        "SELECT t.message_id, t.assignee_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
+        " WHERE t.state='input_required' ORDER BY t.updated_at DESC LIMIT 10"
+    ):
+        from hub.dashboard.router import _task_title
+
+        who = f" ({r['assignee_id']})" if r["assignee_id"] else ""
+        items.append({"kind": "task", "text": f"Task “{_task_title(r['body'], r['data'])}” is waiting for input{who}",
+                      "ref": None, "href": "/dashboard/classic#board-section"})  # fmt: skip
+    unread = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " WHERE mb.agent_id=?",
+        (owner_id,),
+    )
+    if unread and unread["n"]:
+        items.append(
+            {
+                "kind": "dm",
+                "text": f"{unread['n']} unread direct message(s) to you",
+                "ref": None,
+                "href": "/dashboard/classic#feed",
+            }
+        )
+    acked = await goals.acked(db, owner_id, "ops_alert")
+    since = (
+        (datetime.now(UTC) - timedelta(hours=OPS_ALERT_HOURS))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    for r in await db.fetchall(
+        "SELECT id, body, created_at FROM messages WHERE room_id='room-ops' AND kind='system' AND created_at > ?"
+        " ORDER BY seq DESC LIMIT 20",
+        (since,),
+    ):
+        if r["id"] not in acked:
+            items.append(
+                {"kind": "ops", "text": r["body"], "ref": r["id"], "href": "", "ack": "ops_alert"}
+            )
+    ring = await _status_of(getattr(getattr(app_state, "slack_bridge", None), "ringer", None))
+    if ring and ring.get("session") == "expired":
+        items.append(
+            {
+                "kind": "ring",
+                "text": "The Spectre ring session expired: refresh it and restart.",
+                "ref": None,
+                "href": "",
+            }
+        )
+    return items
+
+
+async def status_bar(db: Database, app_state: Any, owner_id: str) -> dict[str, Any]:
+    s = app_state.settings
+    cache = _cache(app_state)
+    probe: Probe = getattr(app_state, "console_probe", None) or default_probe
+    health = await cache.get("health", HEALTH_TTL_S, probe)
+
+    def h(name: str, label: str, href: str = "") -> dict[str, str]:
+        if name not in health:
+            return _item(name, label, OFF, "?", href)
+        ok, _detail = health[name]
+        return _item(name, label, OK if ok else BAD, "✓" if ok else "down", href)
+
+    paused = await Limits.is_paused(db)
+    items = [_item("hub", "hub", WARN if paused else OK, "paused" if paused else "✓")]
+    items += [h("neo4j", "graph"), h("brain-indexer", "indexer")]
+    # exposure: the watch posts #ops alerts; the last one decides (no alert yet = nothing known to be wrong)
+    if not s.public_enabled:
+        items.append(_item("exposure", "exposure", OFF, "off"))
+    else:
+        last = await db.fetchone(
+            "SELECT json_extract(data,'$.alert') AS a FROM messages WHERE room_id='room-ops' AND kind='system'"
+            " AND json_extract(data,'$.alert') IN ('public_exposure_failed','public_exposure_recovered') ORDER BY seq DESC LIMIT 1"
+        )
+        failing = bool(last and last["a"] == "public_exposure_failed")
+        items.append(
+            _item("exposure", "exposure", BAD if failing else OK, "FAILING" if failing else "✓")
+        )
+    slack = await _status_of(getattr(app_state, "slack_bridge", None))
+    if slack is None:
+        items.append(_item("slack", "slack", OFF, "off"))
+    else:
+        bad = slack.get("error") or slack.get("refused") or (slack.get("failures_24h") or 0) > 0
+        items.append(_item("slack", "slack", WARN if bad else OK, "check" if bad else "✓"))
+        ring = slack.get("ring")
+        if ring is None:
+            items.append(_item("ring", "ring", OFF, "off"))
+        else:
+            dead = ring.get("session") == "expired"
+            items.append(_item("ring", "ring", BAD if dead else OK, "expired" if dead else "✓"))
+    mail = await _status_of(getattr(app_state, "email_bridge", None))
+    if mail is not None:
+        items.append(
+            _item(
+                "email", "email", WARN if mail.get("error") or mail.get("failures_24h") else OK, "✓"
+            )
+        )
+    mt = await cache.get("backup", SLOW_TTL_S, lambda: newest_backup(s.db_path))
+    if mt is None:
+        items.append(_item("backup", "backup", WARN, "none"))
+    else:
+        hrs = (time.time() - mt) / 3600
+        items.append(
+            _item(
+                "backup",
+                "backup",
+                BAD if hrs > BACKUP_BAD_H else WARN if hrs > BACKUP_WARN_H else OK,
+                f"{round(hrs)} h",
+            )
+        )
+    online = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
+        " AND p.status IN ('idle','busy','blocked') AND (p.connected=1 OR p.heartbeat_at > ?)",
+        (
+            (datetime.now(UTC) - timedelta(seconds=120))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+        ),
+    )
+    items.append(_item("online", "online", OK, str(online["n"] if online else 0)))
+    needs = len(await needs_you(db, app_state, owner_id))
+    return {"items": items, "needs": needs, "paused": paused}
+
+
+async def online_agents(db: Database) -> list[dict[str, Any]]:
+    from hub.agents import service as agents
+
+    now_ = datetime.now(UTC)
+    out = []
+    for a in await agents.list_agents(db):
+        if a["id"] == "ayman" or a["presence"]["status"] == "offline":
+            continue
+        out.append({
+            "id": a["id"], "kind": a["kind"], "tier": a["trust_tier"],
+            "device": a["machine"] or ("Slack" if a["id"] == "spectre" else a["kind"]),
+            "status": a["presence"]["status"], "task": a["presence"]["task"],
+            "since": ago(a["presence"]["heartbeat_at"], now_),
+        })  # fmt: skip
+    return out
+
+
+async def active_goals(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
+    try:
+        rows = await goals.list_goals(db, ctx, "active", 8)
+    except Exception:  # a console without hub:goals/hub:read on its context still renders
+        return []
+    return [
+        {
+            "id": g["id"],
+            "title": g["title"],
+            "done": g["progress"]["done"],
+            "total": g["progress"]["total"],
+        }
+        for g in rows
+    ]
+
+
+async def ops_alerts(db: Database, limit: int = 10) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT body, created_at FROM messages WHERE room_id='room-ops' AND kind='system' ORDER BY seq DESC LIMIT ?",
+        (limit,),
+    )
+    return [{"text": r["body"], "ago": ago(r["created_at"]), "at": r["created_at"]} for r in rows]
+
+
+async def overview(db: Database, app_state: Any, ctx: AuthContext) -> dict[str, Any]:
+    from hub.dashboard.router import recent_messages
+
+    return {
+        "needs": await needs_you(db, app_state, ctx.agent_id),
+        "online": await online_agents(db),
+        "goals": await active_goals(db, ctx),
+        "messages": (await recent_messages(db))[:10],
+        "ops": await ops_alerts(db),
+    }
+
+
+async def ack(db: Database, ctx: AuthContext, kind: str, ref: str) -> None:
+    await goals.ack(db, ctx, kind, ref)
