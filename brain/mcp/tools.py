@@ -4,6 +4,7 @@ notes. Note-derived text (titles, summaries, content) is peer content: results s
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -101,10 +102,13 @@ def tool(description: str, *, content: bool = False, admin: bool = False):
             except Exception as e:
                 if type(e).__name__ in ("ServiceUnavailable", "SessionExpired", "AuthError"):
                     raise ToolError("503: graph unavailable, search Drive directly") from None
-                log.exception("brain tool crashed", extra={"tool": name})
+                # class name only: driver/Drive messages can carry query or note text
+                log.error("brain tool crashed", extra={"tool": name, "error": type(e).__name__})
                 raise ToolError("500: internal error") from None
-            log.info("brain tool", extra={"tool": name, "agent_id": access.agent_id,
-                                          "target": kw.get("drive_id") or kw.get("title")})  # fmt: skip
+            log.info(
+                "brain tool",
+                extra={"tool": name, "agent_id": access.agent_id, "target": kw.get("drive_id")},
+            )  # ids only, never titles
             return result
 
         REGISTRY[name] = Spec(wrapper, description, content, admin)
@@ -284,6 +288,14 @@ async def read_note(ctx: Context, drive_id: str) -> dict[str, Any]:
         meta = await state.source.get_file(drive_id)
         if meta is None or meta.trashed:
             raise BrainError(404, "the note no longer exists in Drive")
+        # Fail closed if the file is not exactly where the index last saw it: a move into a
+        # private folder since the last run must not be served from the stale (indexed) path.
+        if list(meta.parents) != [ptr.get("folder_id")]:
+            with contextlib.suppress(Exception):
+                await state.reindexer.request(drive_id)
+            raise BrainError(404, "no such note")
+        if (meta.size or 0) > MAX_NOTE_BYTES:  # before downloading anything
+            raise BrainError(413, "note is larger than 1 MB")
         data = await state.source.download(drive_id)
     except BrainError:
         raise
@@ -295,6 +307,8 @@ async def read_note(ctx: Context, drive_id: str) -> dict[str, Any]:
     # Re-check visibility on what Drive actually returned: a note whose folder/frontmatter moved
     # it out of the caller's domains since the last index run must not be served.
     live = parse_note(text, filename=meta.name, path=ptr.get("path"), size=len(data))
+    if live.private:  # edited to `visibility: private` since the last index run: nobody gets it
+        raise BrainError(404, "no such note")
     if not domain_visible(access, live.domain) or not content_allowed(access, live.domain):
         raise BrainError(404, "no such note")
     truncated = len(text) > MAX_CONTENT_CHARS

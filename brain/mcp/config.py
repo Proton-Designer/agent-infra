@@ -9,13 +9,14 @@ from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
-class BrainSettings(BaseSettings):
+class BrainMcpSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="BRAIN_", env_file=".env", extra="ignore")
 
     host: str = "127.0.0.1"
     port: int = 8710
     hub_url: str = "http://127.0.0.1:8700"
     service_token: SecretStr = SecretStr("")  # the brain service's own hub token (auth:introspect)
+    service_token_file: str = ""  # or a Docker secret file holding it
     neo4j_uri: str = "bolt://127.0.0.1:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr = SecretStr("")
@@ -41,3 +42,10 @@ class BrainSettings(BaseSettings):
         except ValueError:
             pass
         raise ValueError(f"BRAIN_HOST must be a loopback address, got {v!r}")
+
+    def service_secret(self) -> str:
+        if self.service_token_file:
+            from pathlib import Path
+
+            return Path(self.service_token_file).expanduser().read_text().strip()
+        return self.service_token.get_secret_value()

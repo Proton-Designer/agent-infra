@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -23,8 +25,11 @@ from brain.mcp import tools
 from brain.mcp.auth import AuthUnavailable, HubAuth
 from brain.mcp.reader import BrainReader
 from brain.mcp.source import NoteSource, NullReindexer, Reindexer
+from hub.auth.limiter import client_ip
+from hub.limits.auth_failures import AuthFailureLimiter
 from hub.limits.ratelimit import RateLimiter
 
+log = logging.getLogger("brain.mcp")
 INSTRUCTIONS = "Brain graph over Ayman's notes (pointers only). " + tools.NOTE
 CALLS_PER_MIN = 120
 
@@ -36,6 +41,7 @@ class BrainState:
     auth: HubAuth
     reindexer: Reindexer
     limiter: RateLimiter | None
+    auth_limiter: AuthFailureLimiter | None = None
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -81,12 +87,26 @@ class BrainMcp:
         if scheme.lower() != "bearer" or not token.strip():
             await self._deny(scope, receive, send, 401, "missing bearer token")
             return
+        token = token.strip()
+        # Failed-auth limiter (same rules as the hub: per ip|token key, loopback exempt) BEFORE
+        # a garbage token costs a hub introspection call.
+        limiter = self.state.auth_limiter
+        key = f"{client_ip(Request(scope))}|{hashlib.sha256(token.encode()).hexdigest()[:16]}"
+        if limiter is not None:
+            wait = limiter.check(key)
+            if wait > 0:
+                await JSONResponse(
+                    {"detail": "too many failed attempts"}, 429, headers={"Retry-After": str(wait)}
+                )(scope, receive, send)
+                return
         try:
-            access = await self.state.auth.verify(token.strip())
+            access = await self.state.auth.verify(token)
         except AuthUnavailable:
             await self._deny(scope, receive, send, 503, "authentication service unavailable")
             return
         if access is None:
+            if limiter is not None:
+                limiter.fail(key)
             await self._deny(scope, receive, send, 401, "invalid token or no brain access")
             return
         scope["brain_access"] = access
@@ -132,7 +152,12 @@ def create_app(
     calls_per_min: int = CALLS_PER_MIN,
 ) -> Starlette:
     state = BrainState(
-        reader, source, auth, reindexer or NullReindexer(), RateLimiter(calls_per_min, 60)
+        reader,
+        source,
+        auth,
+        reindexer or NullReindexer(),
+        RateLimiter(calls_per_min, 60),
+        AuthFailureLimiter(),
     )
     mcp = BrainMcp(state, allowed_hosts)
 
@@ -141,7 +166,17 @@ def create_app(
         token is revoked). Everyone else gets 401; the cache is bounded to 60 s regardless."""
         header = request.headers.get("authorization", "")
         _, _, tok = header.partition(" ")
+        ip = client_ip(request)
+        key = f"{ip}|cache-clear"  # a per-(ip, endpoint) budget, not just the coarse per-ip cap
+        wait = state.auth_limiter.check(key) if state.auth_limiter else 0
+        if wait > 0:
+            return JSONResponse(
+                {"detail": "too many failed attempts"}, 429, headers={"Retry-After": str(wait)}
+            )
         if not auth.is_service_token(tok.strip()):
+            if state.auth_limiter:
+                state.auth_limiter.fail(key)
+            log.warning("cache clear refused", extra={"ip": ip})  # never the presented token
             return JSONResponse({"detail": "service token required"}, 401)
         return JSONResponse({"cleared": auth.clear()})
 

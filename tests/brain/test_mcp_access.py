@@ -262,3 +262,20 @@ def test_per_domain_content_scopes():
     assert plain and content_allowed(plain, "anything")
     none = from_introspection(intro("local", "brain:read"))
     assert none and not none.has_content
+
+
+def test_prefix_vocabulary_matches_the_hubs_and_never_forms_system_prefixes():
+    for bad in (
+        "brain:read:system:agents",
+        "brain:read:a_b",
+        "brain:read:a.b",
+        "brain:read:UP",
+        "brain:read:a/b/c",
+        "brain:read:",
+    ):
+        a = from_introspection(intro("public", bad))
+        assert (
+            a is None or a.domains == () or all(":" not in d and "_" not in d for d in a.domains)
+        ), bad
+    ok = from_introspection(intro("public", "brain:read:business/my-home", "brain:read:build"))
+    assert ok and ok.domains == ("build", "business/my-home")

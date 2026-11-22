@@ -39,6 +39,15 @@ TEXTS = {
 }
 
 
+class RecordingReindexer:
+    def __init__(self) -> None:
+        self.requested: list[str | None] = []
+
+    async def request(self, drive_id: str | None) -> bool:
+        self.requested.append(drive_id)
+        return True
+
+
 class Counting(httpx.AsyncBaseTransport):
     def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
         self.inner, self.calls = inner, 0
@@ -61,6 +70,7 @@ class Stack:
     source: FakeSource
     counting: Counting
     service_token: str
+    reindexer: Any = None
 
     async def agent(
         self, id: str, tier: str, scopes: list[str], extra: list[str] | None = None
@@ -94,7 +104,7 @@ class Stack:
 @contextlib.asynccontextmanager
 async def open_stack(
     tmp_path, *, calls_per_min: int = 120, hub_down: bool = False
-) -> AsyncIterator[Stack]:
+) -> AsyncIterator[Stack]:  # reindexer recorded on the stack
     hub = create_hub_app(Settings(db_path=str(tmp_path / "hub.db")))
     async with hub.router.lifespan_context(hub):
         svc = await create_permanent(
@@ -108,11 +118,12 @@ async def open_stack(
         counting = Counting(Down() if hub_down else httpx.ASGITransport(app=hub))
         client = httpx.AsyncClient(transport=counting, base_url="http://hub")
         reader, source = FakeReader(list(NOTES)), FakeSource(dict(TEXTS))
+        reindexer = RecordingReindexer()
         brain = create_brain_app(
-            reader, source, HubAuth(client, svc.token), calls_per_min=calls_per_min
+            reader, source, HubAuth(client, svc.token), reindexer, calls_per_min=calls_per_min
         )
         async with brain.router.lifespan_context(brain):
-            yield Stack(hub, brain, reader, source, counting, svc.token)
+            yield Stack(hub, brain, reader, source, counting, svc.token, reindexer)
 
 
 def stacked(**kw: Any):
@@ -128,9 +139,34 @@ def stacked(**kw: Any):
     return deco
 
 
-def raw(st: Stack) -> httpx2.AsyncClient:
+class capture:  # noqa: N801
+    """Collect log records from every logger while the test runs."""
+
+    def __init__(self) -> None:
+        import logging
+
+        self.records: list[Any] = []
+        outer = self
+
+        class H(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                outer.records.append(record)
+
+        self._h, self._root = H(level=logging.INFO), logging.getLogger()
+        self._old = self._root.level
+        self._root.setLevel(logging.INFO)
+        self._root.addHandler(self._h)
+
+    def stop(self) -> list[Any]:
+        self._root.removeHandler(self._h)
+        self._root.setLevel(self._old)
+        return self.records
+
+
+def raw(st: Stack, ip: str = "127.0.0.1") -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=st.brain), base_url="http://127.0.0.1:8710"
+        transport=httpx2.ASGITransport(app=st.brain, client=(ip, 5000)),
+        base_url="http://127.0.0.1:8710",
     )
 
 
@@ -300,7 +336,8 @@ async def test_admin_tools_only_for_admin_and_cypher_read_rejects_writes(st: Sta
         for bad in ("CREATE (n:X)", "MATCH (n) DETACH DELETE n", "CALL apoc.x()"):
             res = await s.call_tool("cypher_read", {"query": bad})
             assert res.is_error and "422" in str(parse(res))
-        assert parse(await s.call_tool("request_reindex", {}))["queued"] is False  # none attached
+        assert parse(await s.call_tool("request_reindex", {}))["queued"] is True
+    assert st.reindexer.requested == [None]
     assert st.reader.queries == ["MATCH (n:Note) RETURN n.title LIMIT 5"]
     local = await st.agent("alice", "local", LOCAL)
     async with st.session(local) as s:
@@ -380,3 +417,92 @@ async def test_per_domain_content_scope_limits_read_note_to_its_domain(st: Stack
         # visible (personal is readable) but the content grant doesn't cover it
         assert (await s.call_tool("read_note", {"drive_id": "p1"})).is_error
         assert not (await s.call_tool("get_note", {"drive_id": "p1"})).is_error  # pointer is fine
+
+
+@stacked()
+async def test_read_note_refuses_notes_edited_to_private_even_for_owner_and_local(st: Stack):
+    local = await st.agent("alice", "local", LOCAL)
+    from hub.agents.service import create_permanent as cp
+
+    owner = (await cp(st.hub.state.db, None, id="root", kind="human", tier="owner",
+                      scopes=["brain:admin", "brain:read", "brain:read_content"], allow_owner=True)).token  # fmt: skip
+    async with st.session(local) as s:
+        assert not (await s.call_tool("read_note", {"drive_id": "b1"})).is_error
+    st.source.texts["b1"] = "---\nvisibility: private\n---\nnow private, index has not caught up"
+    for tok in (local, owner):
+        async with st.session(tok) as s:
+            res = await s.call_tool("read_note", {"drive_id": "b1"})
+            assert res.is_error and "404" in str(parse(res))
+            assert "now private" not in str(parse(res))
+
+
+@stacked()
+async def test_read_note_fails_closed_when_the_file_moved_since_the_last_index(st: Stack):
+    local = await st.agent("alice", "local", LOCAL)
+    pub = await st.agent("pubc", "public", ["brain:read", "hub:read"], extra=["brain:read:business", "brain:read_content"])  # fmt: skip
+    st.source.parents["b1"] = ["_Private-folder-id"]  # moved into _Private/ in Drive
+    for tok in (local, pub):
+        async with st.session(tok) as s:
+            res = await s.call_tool("read_note", {"drive_id": "b1"})
+            assert res.is_error and "404" in str(parse(res))
+    assert st.source.downloads == 0  # refused before any content was fetched
+    assert st.reindexer.requested == ["b1", "b1"]  # and a re-check of that note was requested
+    st.source.parents["b1"] = ["fold-b1"]  # back where the index saw it
+    async with st.session(local) as s:
+        assert not (await s.call_tool("read_note", {"drive_id": "b1"})).is_error
+
+
+@stacked()
+async def test_read_note_checks_size_before_downloading(st: Stack):
+    local = await st.agent("alice", "local", LOCAL)
+    st.source.sizes["b1"] = 5_000_000
+    async with st.session(local) as s:
+        res = await s.call_tool("read_note", {"drive_id": "b1"})
+        assert res.is_error and "413" in str(parse(res))
+    assert st.source.downloads == 0
+
+
+@stacked()
+async def test_failed_auth_limiter_protects_the_hub_and_spares_valid_tokens(st: Stack):
+    tok = await st.agent("alice", "local", LOCAL)
+    async with raw(st, "203.0.113.9") as http:
+        codes = []
+        for _ in range(12):
+            r = await http.post("/mcp", json={}, headers={"authorization": "Bearer ahk_garbage"})
+            codes.append(r.status_code)
+        assert codes[:10] == [401] * 10 and set(codes[10:]) == {429}
+        calls = st.counting.calls
+        r = await http.post("/mcp", json={}, headers={"authorization": "Bearer ahk_garbage"})
+        assert r.status_code == 429 and st.counting.calls == calls  # blocked before the hub call
+        assert "retry-after" in r.headers
+        ok = await http.post("/mcp", json={}, headers={"authorization": f"Bearer {tok}"})
+        assert ok.status_code != 401 and ok.status_code != 429  # a valid token is unaffected
+
+
+@stacked()
+async def test_cache_clear_endpoint_is_limited_and_never_logs_the_token(st: Stack):
+    cap = capture()
+    async with raw(st, "203.0.113.50") as http:
+        codes = []
+        for _ in range(12):
+            r = await http.post(
+                "/internal/cache/clear", headers={"authorization": "Bearer SECRET-GUESS"}
+            )
+            codes.append(r.status_code)
+    assert codes[:10] == [401] * 10 and set(codes[10:]) == {429}
+    records = cap.stop()
+    assert any("cache clear refused" in rec.getMessage() for rec in records)
+    assert "SECRET-GUESS" not in " ".join(f"{r.getMessage()} {r.__dict__}" for r in records)
+
+
+@stacked()
+async def test_logs_carry_drive_ids_never_titles_or_note_text(st: Stack):
+    cap = capture()
+    local = await st.agent("alice", "local", LOCAL)
+    async with st.session(local) as s:
+        await s.call_tool("get_note", {"title": "Secret Plan"})
+        await s.call_tool("read_note", {"drive_id": "b1"})
+    records = cap.stop()
+    blob = " ".join(f"{r.getMessage()} {r.__dict__}" for r in records)
+    assert "Secret Plan" not in blob and "Acme body" not in blob
+    assert any(getattr(r, "target", None) == "b1" for r in records)

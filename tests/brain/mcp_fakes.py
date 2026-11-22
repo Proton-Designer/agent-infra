@@ -27,6 +27,7 @@ class N:
     links: list[str] = field(default_factory=list)  # drive_ids of notes
     stubs: list[str] = field(default_factory=list)  # display names of unresolved links
     superseded: bool = False
+    folder_id: str = ""
 
 
 class FakeReader:
@@ -61,7 +62,7 @@ class FakeReader:
         if n is None or not domain_visible(a, n.domain):
             return None
         return {**self._ptr(n), "md5": n.md5, "size": 10, "mime_type": n.mime_type,
-                "metadata_only": n.metadata_only}  # fmt: skip
+                "metadata_only": n.metadata_only, "folder_id": n.folder_id or "fold-" + n.drive_id}  # fmt: skip
 
     async def find(self, a, drive_id, title):
         for n in self._vis(a):
@@ -164,12 +165,16 @@ class FakeReader:
 class FakeSource:
     def __init__(self, texts: dict[str, str]) -> None:
         self.texts, self.downloads = texts, 0
+        self.parents: dict[str, list[str]] = {}  # override to simulate a move in Drive
+        self.sizes: dict[str, int] = {}
 
     async def get_file(self, file_id: str) -> DriveFile | None:
         if file_id not in self.texts:
             return None
         return DriveFile(drive_id=file_id, name=file_id + ".md", mime_type="text/markdown",
-                         md5="m", modified_time="2026-11-02T00:00:00Z")  # fmt: skip
+                         md5="m", modified_time="2026-11-02T00:00:00Z",
+                         parents=self.parents.get(file_id, ["fold-" + file_id]),
+                         size=self.sizes.get(file_id))  # fmt: skip
 
     async def download(self, file_id: str) -> bytes:
         self.downloads += 1

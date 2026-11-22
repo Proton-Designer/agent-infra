@@ -19,6 +19,7 @@ query-safety rules against a recording driver.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, LiteralString
 
@@ -109,7 +110,10 @@ class Neo4jGraph:
         database: str | None = None,
         embeddings_enabled: bool = False,
     ) -> Neo4jGraph:
-        driver = AsyncGraphDatabase.driver(uri, auth=(user, password))
+        logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
+        driver = AsyncGraphDatabase.driver(
+            uri, auth=(user, password), notifications_min_severity="OFF"
+        )
         return cls(driver, database, embeddings_enabled)
 
     async def close(self) -> None:

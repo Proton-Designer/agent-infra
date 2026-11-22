@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import uvicorn
 from neo4j import AsyncGraphDatabase
 
 from brain.mcp.app import create_app
 from brain.mcp.auth import HubAuth
-from brain.mcp.config import BrainSettings
+from brain.mcp.config import BrainMcpSettings
 from brain.mcp.reader import Neo4jReader
 from brain.mcp.source import NotConfiguredSource
 
 
 def build() -> object:
-    s = BrainSettings()
+    s = BrainMcpSettings()
+    logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)  # no query-text warnings
     driver = AsyncGraphDatabase.driver(
-        s.neo4j_uri, auth=(s.neo4j_user, s.neo4j_password.get_secret_value())
+        s.neo4j_uri,
+        auth=(s.neo4j_user, s.neo4j_password.get_secret_value()),
+        notifications_min_severity="OFF",
     )
-    auth = HubAuth(
-        httpx.AsyncClient(base_url=s.hub_url, timeout=5), s.service_token.get_secret_value()
-    )
+    auth = HubAuth(httpx.AsyncClient(base_url=s.hub_url, timeout=5), s.service_secret())
     # TODO(NU-3): pass brain.drive.GoogleDrive here once `brain auth` has run; until then
     # read_note answers "Drive is not configured".
     return create_app(
@@ -32,5 +35,5 @@ def build() -> object:
 
 
 if __name__ == "__main__":
-    settings = BrainSettings()
+    settings = BrainMcpSettings()
     uvicorn.run(build(), host=settings.host, port=settings.port)  # type: ignore[arg-type]

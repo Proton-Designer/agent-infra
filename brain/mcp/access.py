@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from typing import Any
 
 PRIVILEGED_TIERS = ("owner", "local")
-_PREFIX = re.compile(r"^[a-z0-9_.:-]+(/[a-z0-9_.:-]+)?$")
+# identical to the hub's DOMAIN_SCOPE vocabulary: no `:`/`_`/`.`, so a malformed scope can never
+# form a `system:*` prefix
+_PREFIX = re.compile(r"^[a-z0-9-]{1,64}(/[a-z0-9-]{1,64})?$")
 
 
 @dataclass(frozen=True)

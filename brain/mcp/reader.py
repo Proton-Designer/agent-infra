@@ -145,7 +145,7 @@ class Neo4jReader:
         dom, p = domain_clause(a, "n")
         rows = await self._rows(
             f"MATCH (n:Note {{drive_id: $id}}) WHERE {dom} RETURN {POINTER}, n.md5 AS md5, "
-            "n.size AS size, n.mime_type AS mime_type, n.metadata_only AS metadata_only",
+            "n.folder_id AS folder_id, n.size AS size, n.mime_type AS mime_type, n.metadata_only AS metadata_only",
             {**p, "id": drive_id},
         )
         return rows[0] if rows else None
