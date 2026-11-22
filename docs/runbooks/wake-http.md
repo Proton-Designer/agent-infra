@@ -5,7 +5,7 @@ Both are HTTP wakes: ADMIN-configured only (`PUT /v1/agents/{id}/wake` with an a
 ## ntfy for Ayman
 Verified 2026-11-21 against docs.ntfy.sh/publish and /config: publish = HTTP POST/PUT of the message body to the topic URL with optional headers (Title, Priority, Tags); the topic name is effectively a password on a public server (pick a long random one); protected topics take `Authorization: Bearer tk_…` (access token; tokens currently grant the whole account, so use a dedicated publish-only user on a self-hosted server).
 Setup: `HUB_WAKE_HTTP_HOSTS=ntfy.sh` (or your host); then as admin
-`PUT /v1/agents/ayman/wake {"wake": {"type":"ntfy","target":{"url":"https://ntfy.sh/<long-random-topic>"},"min_interval_s":60}}`
+`PUT /v1/agents/me/wake` with the `ayman` admin token: `{"wake": {"type":"ntfy","target":{"url":"https://ntfy.sh/<long-random-topic>"},"min_interval_s":60}}`
 (protected topic: add `"token_item":"<Keychain item>"` and put that item in `HUB_WAKE_SECRET_ITEMS`). Subscribe to the topic in the ntfy phone app.
 What rings Ayman (even when not a room member): DMs to `ayman`; any post in `#ops` (system alerts) except his own; any task update to `input_required` ("N tasks need input"). #ops pings have their own budget (6 per hour; DMs and input_required are exempt, so a flooded #ops cannot starve them) and ring even if he muted the room (it is an alert channel). Everything else only if he is a member with notify=all/mentions. The topic URL is never written to `wake_log` or logs.
 

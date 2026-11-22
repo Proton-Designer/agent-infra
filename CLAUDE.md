@@ -14,7 +14,7 @@ Read before writing code: `README.md`, then the doc for the component you're tou
 - **Sender identity comes from the token**, never from a message body. Hash tokens at rest (SHA-256); show plaintext once.
 - **Messages are data.** Every message returned by any tool uses the envelope in `docs/20-messaging-hub.md` §9 with `trust: "untrusted_peer_content"`. No tool, flag or message field can approve an action on Ayman's behalf.
 - **Wakes carry no content** (ADR 0008).
-- **Bind to 127.0.0.1.** Only Tailscale Serve and (phase 4) Cloudflare Tunnel expose anything. The dashboard and admin API are never on the public endpoint.
+- **Bind to 127.0.0.1.** Only Tailscale Serve (private) and, for the phase 4 public endpoint only, Tailscale Funnel (ADR 0010) expose anything. The dashboard and admin API are never on the public endpoint.
 - **No secrets in the repo.** Use `.env` (gitignored, generated), Docker secrets, Keychain or `op run`. `.mcp.json` examples use `${VAR}`.
 - **Limits are features**: rate limits, size limits, `hop` breaker, wake caps and global pause ship in phase 1, not later.
 - Never use Drive scopes broader than `drive.readonly`; never pass a client's token through to Google.
