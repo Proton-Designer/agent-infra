@@ -1,0 +1,15 @@
+# Runbook: ntfy and routine wakes (TASK-025)
+
+Both are HTTP wakes: ADMIN-configured only (`PUT /v1/agents/{id}/wake` with an admin token; agents cannot set them on themselves), hosts on `HUB_WAKE_HTTP_HOSTS`, Keychain items on `HUB_WAKE_SECRET_ITEMS`, both default empty. Text is always counts-only (ADR 0008).
+
+## ntfy for Ayman
+Verified 2026-11-21 against docs.ntfy.sh/publish and /config: publish = HTTP POST/PUT of the message body to the topic URL with optional headers (Title, Priority, Tags); the topic name is effectively a password on a public server (pick a long random one); protected topics take `Authorization: Bearer tk_…` (access token; tokens currently grant the whole account, so use a dedicated publish-only user on a self-hosted server).
+Setup: `HUB_WAKE_HTTP_HOSTS=ntfy.sh` (or your host); then as admin
+`PUT /v1/agents/ayman/wake {"wake": {"type":"ntfy","target":{"url":"https://ntfy.sh/<long-random-topic>"},"min_interval_s":60}}`
+(protected topic: add `"token_item":"<Keychain item>"` and put that item in `HUB_WAKE_SECRET_ITEMS`). Subscribe to the topic in the ntfy phone app.
+What rings Ayman (even when not a room member): DMs to `ayman`; any post in `#ops` (system alerts) except his own; any task update to `input_required` ("N new messages in input needed"). Everything else only if he is a member with notify=all/mentions. The topic URL is never written to `wake_log` or logs.
+
+## routine wake (Claude Code routine API trigger)
+Verified 2026-11-21 against code.claude.com/docs/en/routines and platform.claude.com/docs/en/api/claude-code/routines-fire:
+`POST https://api.anthropic.com/v1/claude_code/routines/<trig_id>/fire`, `Authorization: Bearer <per-routine token, sk-ant-oat01-…>`, `anthropic-version: 2023-06-01` (required), `anthropic-beta: experimental-cc-routine-2026-04-01` (shown in the Claude Code docs' example; sent, harmless if optional), body `{"text": "<≤65,536 chars>"}` (optional; Claude wraps it in a `<routine-fire-payload>` block labelled untrusted), reply `200 {"type":"routine_fire","claude_code_session_id":…,"claude_code_session_url":…}`. No idempotency key: every successful call starts a session, so the hub NEVER retries a failed fire. Research preview: shapes and limits may change; limits seen in secondary docs: ~30 runs/routine/hour, 100/account/hour (the hub's 30/hour wake cap matches). The token is created in the web UI only (shown once) and scoped to that one routine.
+Setup (NU, needs Ayman): create the routine + API trigger at claude.ai/code/routines, store the token in the Keychain (item e.g. `agent-hub-routine-ayman`), add the item to `HUB_WAKE_SECRET_ITEMS` and `api.anthropic.com` to `HUB_WAKE_HTTP_HOSTS`, then (admin) `PUT /v1/agents/<agent>/wake {"wake":{"type":"routine","target":{"url":"https://api.anthropic.com/v1/claude_code/routines/<trig_id>/fire","token_item":"<item>"},"min_interval_s":120}}`. The target URL must match that exact path shape. The routine's saved prompt must say "check the hub inbox" (fire text is inert context unless the prompt references it).

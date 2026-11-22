@@ -44,12 +44,17 @@ async def public_dns(host):
     return [PUBLIC_IP]
 
 
+ROUTINE_URL = "https://api.example.com/v1/claude_code/routines/trig_01ABCDEFGHJKLMNOP/fire"
 NTFY = {"type": "ntfy", "target": {"url": "https://ntfy.example.com/hub-ayman"}}
 
 
 class Rig:
     def __init__(self, hub, clock, posts, d):
         self.hub, self.clock, self.posts, self.d = hub, clock, posts, d
+
+    async def set_wake(self, id, wake):
+        async with self.hub.db.write() as c:
+            await c.execute("UPDATE agents SET wake=? WHERE id=?", (json.dumps(wake), id))
 
     async def agent(self, id, wake=NTFY, machine=None, tier="local"):
         await service.create_permanent(
@@ -359,7 +364,7 @@ async def test_no_wake_payload_carries_message_content(rig):
         "rt",
         {
             "type": "routine",
-            "target": {"url": "https://api.example.com/trigger", "token_item": "routine-tok"},
+            "target": {"url": ROUTINE_URL, "token_item": "routine-tok"},
         },
     )
     rig.d._secret = lambda item: "tok-123"
@@ -469,7 +474,7 @@ async def test_http_wakes_record_status_codes_and_need_a_keychain_token_for_rout
         "rt",
         {
             "type": "routine",
-            "target": {"url": "https://api.example.com/t", "token_item": "routine-tok"},
+            "target": {"url": ROUTINE_URL, "token_item": "routine-tok"},
             "min_interval_s": 10,
         },
     )
@@ -571,7 +576,7 @@ async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
 # ---------------------------------------------------------------- who may configure wakes (TASK-019 review)
 HTTP_WAKE = {
     "type": "routine",
-    "target": {"url": "https://api.example.com/t", "token_item": "routine-tok"},
+    "target": {"url": ROUTINE_URL, "token_item": "routine-tok"},
 }
 
 
@@ -579,7 +584,10 @@ async def test_only_an_admin_configures_http_wakes_never_via_me_wake(hub):
     ntfy = {"type": "ntfy", "target": {"url": "https://ntfy.sh/x"}}
     evil = {
         "type": "routine",
-        "target": {"url": "https://attacker.example/x", "token_item": "agent-hub-worker"},
+        "target": {
+            "url": "https://attacker.example/v1/claude_code/routines/trig_01ABCDEFGHJKLMNOP/fire",
+            "token_item": "agent-hub-worker",
+        },
     }
     local = await hub.make("worker", scopes=["hub:read"])
     pub = await hub.make("chatgpt", tier="public", scopes=["hub:read"])
@@ -750,3 +758,151 @@ async def test_room_names_chosen_by_agents_never_reach_a_wake_text(rig):
     rig.clock.advance(11)
     await rig.say("sender", gen["id"])
     assert body(rig.posts[-1]) == "1 new message in #ops"
+
+
+# ---------------------------------------------------------------- TASK-025: ntfy for ayman, routine fire
+async def test_routine_fire_shape_headers_and_no_retry(rig):
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(429)  # rate limited by Anthropic
+
+    rig.d._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    rig.d._secret = lambda item: "sk-ant-oat01-TOKEN"
+    await rig.agent(
+        "rt", {"type": "routine", "target": {"url": ROUTINE_URL, "token_item": "routine-tok"}}
+    )
+    room = await rig.dm("sender", "rt")
+    await rig.say("sender", room)
+    (p,) = posts
+    assert p.method == "POST" and str(p.url) == ROUTINE_URL
+    assert p.headers["authorization"] == "Bearer sk-ant-oat01-TOKEN"
+    assert p.headers["anthropic-version"] == "2023-06-01"
+    assert p.headers["anthropic-beta"] == "experimental-cc-routine-2026-04-01"
+    assert json.loads(p.content) == {"text": "1 new direct message"}
+    row = (await rig.log("rt"))[0]
+    assert (row["ok"], row["error"]) == (0, "http_429") and "sk-ant" not in json.dumps(row)
+    rig.clock.advance(61)
+    await rig.d.tick()
+    assert len(posts) == 1  # no idempotency key at Anthropic: a failed fire is never retried
+
+
+def test_routine_and_ntfy_targets_are_shape_checked():
+    ok = validate_wake(
+        {"type": "routine", "target": {"url": ROUTINE_URL, "token_item": "routine-tok"}}
+    )
+    assert ok["type"] == "routine"
+    for bad in (
+        "https://api.example.com/trigger",
+        "https://api.example.com/v1/claude_code/routines/routine_01ABC/fire",
+        ROUTINE_URL + "?x=1",
+        ROUTINE_URL.replace("/fire", "/fire/extra"),
+    ):
+        with pytest.raises(ValueError):
+            validate_wake({"type": "routine", "target": {"url": bad, "token_item": "routine-tok"}})
+    good = validate_wake(
+        {"type": "ntfy", "target": {"url": "https://ntfy.example.com/t", "token_item": "ntfy-tok"}}
+    )
+    assert good["target"]["token_item"] == "ntfy-tok"
+    with pytest.raises(ValueError):
+        validate_wake(
+            {
+                "type": "ntfy",
+                "target": {"url": "https://ntfy.example.com/t", "token_item": "bad item"},
+            }
+        )
+    with pytest.raises(ValueError):
+        validate_wake({"type": "ntfy", "target": {"url": "https://ntfy.example.com/t", "extra": 1}})
+
+
+async def test_ntfy_protected_topic_uses_a_bearer_token_that_must_be_allowlisted(rig):
+    rig.d.policy = WakePolicy(frozenset({"ntfy.example.com"}), frozenset({"ntfy-tok"}))
+    rig.d._secret = lambda item: "tk_SECRETTOKEN" if item == "ntfy-tok" else None
+    await rig.set_wake(
+        "ayman",
+        {
+            "type": "ntfy",
+            "target": {
+                "url": "https://ntfy.example.com/long-random-topic",
+                "token_item": "ntfy-tok",
+            },
+        },
+    )
+    room = await rig.dm("sender", "ayman")
+    await rig.say("sender", room)
+    (p,) = rig.posts
+    assert (
+        p.headers["authorization"] == "Bearer tk_SECRETTOKEN" and body(p) == "1 new direct message"
+    )
+    assert "long-random-topic" not in json.dumps(
+        await rig.log("ayman")
+    )  # the topic is a password: never logged
+    rig.d.policy = WakePolicy(
+        frozenset({"ntfy.example.com"}), frozenset()
+    )  # item removed from the allowlist
+    rig.clock.advance(61)
+    await rig.say("sender", room)
+    assert (await rig.log("ayman"))[-1]["error"] == "bad_target" and len(rig.posts) == 1
+
+
+async def test_ayman_gets_ntfy_for_ops_alerts_and_tasks_needing_input_but_nothing_else(rig):
+    await rig.set_wake("ayman", NTFY)  # not a member of #ops, not in any task room
+    # 1. an alert in #ops (hub-seeded room), counts only
+    await rig.say("sender", "room-ops", body=f"{SECRET} indexer is down")
+    assert [body(p) for p in rig.posts] == ["1 new message in #ops"] and SECRET not in body(
+        rig.posts[0]
+    )
+    # 2. a task entering input_required (the update, not the task text)
+    rig.clock.advance(61)
+    tid, _ = await add_message(
+        rig.hub,
+        "sender",
+        room="room-work-queue",
+        body=f"{SECRET} wire the money",
+        kind="task",
+        task=True,
+    )
+    await rig.say(
+        "sender",
+        "room-work-queue",
+        body=f"task input_required: {SECRET} need the account number",
+        kind="task_update",
+    )  # state comes from the message data: first without it nothing rings
+    assert len(rig.posts) == 1
+    _, seq = await add_message(
+        rig.hub,
+        "sender",
+        room="room-work-queue",
+        body="task input_required: need info",
+        kind="task_update",
+    )
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET data=? WHERE seq=?",
+            (json.dumps({"task": tid, "state": "input_required"}), seq),
+        )
+    await rig.d.on_message(seq)
+    assert body(rig.posts[-1]) == "1 new message in input needed"
+    assert all(SECRET not in body(p) and "account number" not in body(p) for p in rig.posts)
+    # 3. things that must NOT ring: a working update, chatter in #general, ayman's own posts, a room an agent made
+    rig.clock.advance(61)
+    n = len(rig.posts)
+    _, seq = await add_message(
+        rig.hub, "sender", room="room-work-queue", body="task working", kind="task_update"
+    )
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET data=? WHERE seq=?",
+            (json.dumps({"task": tid, "state": "working"}), seq),
+        )
+    await rig.d.on_message(seq)
+    await rig.say("sender", "room-general")
+    await rig.say("ayman", "room-ops")
+    assert len(rig.posts) == n
+    # 4. no wake configured for ayman -> nothing
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE agents SET wake=NULL WHERE id='ayman'")
+    rig.clock.advance(61)
+    await rig.say("sender", "room-ops")
+    assert len(rig.posts) == n

@@ -83,6 +83,13 @@ _SESSION = re.compile(
 _ITEM = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _LABEL_BAD = re.compile(r"[^A-Za-z0-9#_.:-]")
 _CODE = re.compile(r"^[a-z0-9_]{1,40}$")
+# Claude Code routine fire URL (code.claude.com/docs/en/routines; platform.claude.com/docs/en/api/claude-code/routines-fire)
+ROUTINE_PATH = re.compile(r"^/v1/claude_code/routines/trig_[A-Za-z0-9]{8,64}/fire$")
+ROUTINE_HEADERS = {
+    "anthropic-version": "2023-06-01",  # required; every version from 2023-06-01 is accepted
+    "anthropic-beta": "experimental-cc-routine-2026-04-01",  # in the Claude Code docs' example; harmless if optional
+}
+OWNER_ID = "ayman"
 
 
 # --------------------------------------------------------------------------------------------
@@ -171,11 +178,15 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
         "ntfy": {"url"},
         "routine": {"url", "token_item"},
     }[wtype]
+    ntfy_auth = wtype == "ntfy" and set(t) == {
+        "url",
+        "token_item",
+    }  # protected topic: Bearer tk_...
     # resume: the hub names only the session. cwd / config_dir are optional hints the node honours
     # solely under roots configured on that machine; the node looks the rest up from the record the
     # plugin's SessionStart hook wrote there (hub_node/session.py). The MCP config is node-built.
     hints = wtype in NODE_TYPES and set(t) == {"session_id", "cwd", "config_dir"}
-    if set(t) != keys and not hints:
+    if set(t) != keys and not hints and not ntfy_auth:
         raise ValueError(f"wake.target for {wtype} needs exactly {sorted(keys)}")
     if wtype in NODE_TYPES:
         if not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"]):
@@ -185,8 +196,15 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(v, str) or not v.startswith("/") or "\x00" in v or len(v) > 400:
                 raise ValueError(f"target.{k} must be an absolute path")
     else:
-        _https_url(t["url"])
+        url = _https_url(t["url"])
+        parsed = urlparse(url)
         if wtype == "routine" and (
+            not ROUTINE_PATH.fullmatch(parsed.path) or parsed.query or parsed.fragment
+        ):
+            raise ValueError(
+                "routine target.url must be .../v1/claude_code/routines/<trig_id>/fire"
+            )
+        if "token_item" in t and (
             not isinstance(t["token_item"], str) or not _ITEM.fullmatch(t["token_item"])
         ):
             raise ValueError("target.token_item must be a Keychain item name")
@@ -212,7 +230,7 @@ class WakePolicy:
         host = (urlparse(target["url"]).hostname or "").lower()
         if host not in self.http_hosts:
             raise ValueError("target.url host is not on this hub's HUB_WAKE_HTTP_HOSTS allowlist")
-        if wtype == "routine" and target["token_item"] not in self.secret_items:
+        if "token_item" in target and target["token_item"] not in self.secret_items:
             raise ValueError("target.token_item is not on this hub's HUB_WAKE_SECRET_ITEMS list")
 
     def authorize(
@@ -371,7 +389,7 @@ class WakeDispatcher:
     async def on_message(self, seq: int) -> None:
         """Decide wakes for one committed message."""
         row = await self.db.fetchone(
-            "SELECT m.sender_id, m.mentions, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            "SELECT m.sender_id, m.mentions, m.kind, m.data, r.kind AS rkind, r.name AS rname, r.id AS rid"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
             (seq,),
         )
@@ -413,6 +431,43 @@ class WakeDispatcher:
             ):
                 continue  # push is enough: it is listening
             await self._note(m["agent_id"], label, wake, m["machine"])
+        await self._owner_watch(seq, row, label)
+
+    async def _owner_watch(self, seq: int, row: Any, label: str) -> None:
+        """Things Ayman wants on his phone even if he is not in the room: any post in #ops (system
+        alerts) and any task that moves to input_required (an agent is blocked on a human). The
+        text stays counts-only: "N new messages in #ops" / "N new messages in input needed"."""
+        if row["sender_id"] == OWNER_ID:
+            return
+        reason = None
+        if row["rid"] == "room-ops":
+            reason = label
+        elif row["kind"] == "task_update":
+            try:
+                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+            except ValueError:
+                state = None
+            if state == "input_required":
+                reason = "input needed"
+        if reason is None:
+            return
+        a = await self.db.fetchone(
+            "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (OWNER_ID,)
+        )
+        if a is None or a["revoked_at"] or not a["wake"]:
+            return
+        try:
+            wake = json.loads(a["wake"])
+        except ValueError:
+            return
+        if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
+            return
+        already = await self.db.fetchone(  # a member who already got this one via the room loop
+            "SELECT 1 FROM members WHERE room_id = ? AND agent_id = ? AND (notify = 'all' OR ? = 'dm')",
+            (row["rid"], OWNER_ID, row["rkind"]),
+        )
+        if already is None:
+            await self._note(OWNER_ID, reason, wake, a["machine"])
 
     async def _note(
         self, agent_id: str, label: str, wake: dict[str, Any], machine: str | None
@@ -541,17 +596,24 @@ class WakeDispatcher:
         client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
             if wtype == "ntfy":
-                r = await client.post(
-                    url,
-                    content=text.encode(),
-                    headers={"Title": "Agent Hub", "Priority": "default"},
-                )
+                headers = {"Title": "Agent Hub", "Priority": "default"}
+                if "token_item" in target:  # a protected topic: ntfy access token (Bearer tk_...)
+                    token = await asyncio.to_thread(self._secret, target["token_item"])
+                    if not token:
+                        return False, "no_token"
+                    headers["Authorization"] = f"Bearer {token}"
+                r = await client.post(url, content=text.encode(), headers=headers)
             else:
                 token = await asyncio.to_thread(self._secret, target["token_item"])
                 if not token:
                     return False, "no_token"
+                # POST .../fire with the per-routine token; `text` is freeform, wrapped by Claude Code as
+                # untrusted data (we only ever send the content-free summary). No idempotency key:
+                # a retry would start a second session, so a failed fire is logged, never retried.
                 r = await client.post(
-                    url, json={"text": text}, headers={"Authorization": f"Bearer {token}"}
+                    url,
+                    json={"text": text},
+                    headers={"Authorization": f"Bearer {token}", **ROUTINE_HEADERS},
                 )
         except httpx.HTTPError:
             return False, "http_error"
