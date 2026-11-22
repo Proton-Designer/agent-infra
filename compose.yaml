@@ -1,0 +1,36 @@
+# Agent Hub. Docker is not installed on the Mini yet (NU-2); until then use scripts/hub-dev.sh.
+# Config comes from environment variables (see .env.example); secrets never go in this file.
+services:
+  hub:
+    build: .
+    image: agent-infra-hub:0.1.0
+    container_name: agent-hub
+    restart: unless-stopped
+    # Host side is loopback only: Tailscale Serve (and, in phase 4, Cloudflare Tunnel) are the
+    # only ways in. The container itself listens on 0.0.0.0 inside its own network namespace.
+    ports:
+      - "127.0.0.1:8700:8700"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HUB_DB_PATH: /data/hub.db
+      HUB_LOG_LEVEL: ${HUB_LOG_LEVEL:-INFO}
+      # Host name Tailscale Serve presents (MCP DNS-rebinding protection), e.g. mini.tail1234.ts.net
+      HUB_MCP_ALLOWED_HOSTS: ${HUB_MCP_ALLOWED_HOSTS:-}
+    volumes:
+      - hub-data:/data
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8700/healthz', timeout=2).status == 200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  hub-data:
