@@ -56,6 +56,10 @@ CHANNEL_RE = re.compile(r"^[CGD][A-Z0-9]+$")  # channel, private channel or DM
 ERROR_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 HTTP_TIMEOUT_S = 15.0
 MAX_RETRY_AFTER_S = 3600.0
+AUTH_STATUSES = frozenset(
+    {301, 302, 401, 403}
+)  # a dead session often answers with a login redirect
+MAX_FAILURES = 5  # consecutive non-transport failures = the session is treated as expired
 
 
 @dataclass(frozen=True)
@@ -77,8 +81,17 @@ class RingSettings:
             raise SlackConfigError("HUB_SLACK_RING_CHANNEL must be a Slack channel/DM id")
         url = env.get("HUB_SLACK_RING_URL", DEFAULT_URL).strip()
         u = urlsplit(url)
-        if u.scheme != "https" or not (u.hostname or "").endswith(".slack.com") or u.username:
-            raise SlackConfigError("HUB_SLACK_RING_URL must be an https *.slack.com URL")
+        try:
+            port = u.port
+        except ValueError:
+            port = -1
+        if (
+            u.scheme != "https"
+            or not (u.hostname or "").endswith(".slack.com")
+            or u.username
+            or port not in (None, 443)
+        ):
+            raise SlackConfigError("HUB_SLACK_RING_URL must be an https *.slack.com URL (port 443)")
         try:
             interval = float(env.get("HUB_SLACK_RING_MIN_INTERVAL_S", "300"))
             per_day = int(env.get("HUB_SLACK_RING_MAX_PER_DAY", "48"))
@@ -107,6 +120,9 @@ class SlackRinger:
         self._stopped = False
         self._hold_until = 0.0
         self._failures = 0
+        self._clear_owed = (
+            False  # the post succeeded but clearing the persisted flag failed: retry it
+        )
 
     # ------------------------------------------------------------------ state
     async def note_post(self, epoch: float) -> None:
@@ -124,8 +140,11 @@ class SlackRinger:
 
     async def _clear(self) -> None:
         self._pending = None
-        with contextlib.suppress(Exception):
+        try:
             await self.b._set_state("ring_pending", "")
+            self._clear_owed = False
+        except Exception:  # retried on the next tick: otherwise a restart would ring once more
+            self._clear_owed = True
 
     async def _day_count(self, day: str) -> int:
         v = await self.b._state("ring_day")
@@ -140,6 +159,8 @@ class SlackRinger:
             return False
         if not self._loaded:
             await self._load()
+        if self._clear_owed:
+            await self._clear()
         if self._pending is None:
             return False
         b = self.b
@@ -214,6 +235,8 @@ class SlackRinger:
                 wait = 60.0
             self._hold_until = now + max(1.0, min(wait, MAX_RETRY_AFTER_S))
             return "retry"
+        if r.status_code in AUTH_STATUSES:
+            return "auth"
         try:
             data = r.json() if r.status_code == 200 else {}
         except ValueError:
@@ -227,6 +250,8 @@ class SlackRinger:
         if code in AUTH_ERRORS:
             return "auth"
         self._failures += 1
+        if self._failures >= MAX_FAILURES:  # HTML/odd replies forever = a dead session, not a blip
+            return "auth"
         self._hold_until = now + min(3600.0, 60.0 * 2 ** min(self._failures, 6))
         log.warning("slack ring refused: %s", code)  # Slack's short code only
         await self._audit("bridge.slack.ring_failed", {"reason": code}, False)

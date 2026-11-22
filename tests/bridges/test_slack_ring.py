@@ -249,3 +249,80 @@ async def test_ring_is_wired_in_only_when_enabled(hub, tmp_path):
         b: SlackBridge = hub.app.state.slack_bridge
         assert (b.ringer is not None) is expect
         t.cancel()
+
+
+async def _ops_alerts(hub):
+    rows = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE room_id='room-ops' AND kind='system' AND body LIKE 'Slack session%'"
+    )
+    return [r["body"] for r in rows]
+
+
+@pytest.mark.parametrize("status", [301, 302, 401, 403])
+async def test_s1_a_login_redirect_or_401_403_is_an_expired_session(hub, tmp_path, status):
+    bridge, slack, clock, web = await ringer(hub, tmp_path, min_interval_s=30)
+    web.reply = [
+        httpx.Response(status, headers={"Location": "https://evil.example/x"}, text="<html>")
+    ]
+    for i in range(4):
+        await hub_ring(hub, bridge, body=f"m{i}")
+        clock.advance(60)
+        await bridge.flush()
+        clock.advance(60)
+        await bridge.flush()
+    assert len(web.reqs) == 1 and bridge.ringer._stopped is True  # stopped, redirect not followed
+    assert await _ops_alerts(hub) == ["Slack session expired: refresh the ring session"]
+    assert len(await audits(hub, "bridge.slack.ring_auth_expired")) == 1
+
+
+async def test_s1_repeated_non_json_replies_count_as_expired_but_a_success_resets(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(hub, tmp_path, min_interval_s=30)
+
+    async def round_(n_fail: int, then_ok: bool):
+        web.reply = [httpx.Response(200, text="<html>login</html>") for _ in range(n_fail)]
+        if then_ok:
+            web.reply.append(httpx.Response(200, json={"ok": True}))
+        for i in range(n_fail + 1):
+            await hub_ring(hub, bridge, body=f"x{i}")
+            clock.advance(4000)  # past any back-off
+            await bridge.flush()
+            clock.advance(2)
+            await bridge.flush()
+
+    await round_(4, True)  # four failures then a success: not stopped, counter reset
+    assert bridge.ringer._stopped is False and bridge.ringer._failures == 0
+    await round_(5, False)  # five in a row
+    assert bridge.ringer._stopped is True
+    assert await _ops_alerts(hub) == ["Slack session expired: refresh the ring session"]
+
+
+async def test_n1_the_ring_url_must_use_port_443():
+    ok = "https://agent-teamnetwork.slack.com:443/api/chat.postMessage"
+    assert RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1", "HUB_SLACK_RING_URL": ok})
+    for bad in ("https://x.slack.com:8443/api/chat.postMessage", "https://x.slack.com:abc/api"):
+        with pytest.raises(SlackConfigError):
+            RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1", "HUB_SLACK_RING_URL": bad})
+
+
+async def test_n2_a_failed_clear_after_a_successful_ring_is_retried_not_left_to_ring_again(
+    hub, tmp_path
+):
+    bridge, slack, clock, web = await ringer(hub, tmp_path, min_interval_s=30)
+    real = bridge._set_state
+    fails = {"n": 1}
+
+    async def flaky(key, value):
+        if key == "ring_pending" and value == "" and fails["n"]:
+            fails["n"] -= 1
+            raise RuntimeError("db down")
+        await real(key, value)
+
+    bridge._set_state = flaky
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()  # rings, the clear fails
+    assert len(web.reqs) == 1 and bridge.ringer._clear_owed is True
+    clock.advance(2)
+    await bridge.flush()  # retried
+    assert bridge.ringer._clear_owed is False
+    assert await bridge._state("ring_pending") == ""  # a restart finds nothing pending
