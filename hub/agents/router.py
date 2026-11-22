@@ -208,7 +208,11 @@ async def revoke_agent(
 
 
 def _visible(row: dict[str, Any], ctx: AuthContext) -> dict[str, Any]:
-    """Scopes are only shown to admins and to the agent itself."""
+    """Scopes are only shown to admins and to the agent itself. Free-text presence (task, eta:
+    it can hold the first line of a user's prompt) is not shown to public/external identities."""
     if "admin" in ctx.scopes or row["id"] == ctx.agent_id:
         return row
-    return {k: v for k, v in row.items() if k != "scopes"}
+    out = {k: v for k, v in row.items() if k != "scopes"}
+    if ctx.tier in ("public", "external") and isinstance(out.get("presence"), dict):
+        out["presence"] = {**out["presence"], "task": None, "eta": None}
+    return out

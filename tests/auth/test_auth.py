@@ -613,3 +613,25 @@ async def test_the_owner_and_system_cannot_be_revoked_even_by_themselves(hub):
         await hub.client.delete("/v1/agents/ayman", headers=hub.h(hub.admin))
     ).status_code == 403
     assert (await hub.client.get("/v1/agents", headers=hub.h(hub.admin))).status_code == 200
+
+
+async def test_public_and_external_do_not_see_free_text_presence(hub):
+    local = await hub.make("worker", scopes=["hub:read"])
+    pub = await hub.make("chatgpt", tier="public", scopes=["hub:read"])
+    ext = await hub.make("spectre", tier="external", scopes=["hub:read"])
+    await hub.client.put(
+        "/v1/agents/me/status",
+        headers=hub.h(local),
+        json={"status": "busy", "task": "ZZ prompt first line", "eta": "5m"},
+    )
+    for tok in (hub.admin, local):  # privileged identities still see it
+        rows = (await hub.client.get("/v1/agents", headers=hub.h(tok))).json()
+        assert {r["id"]: r["presence"]["task"] for r in rows}["worker"] == "ZZ prompt first line"
+    for tok in (pub, ext):
+        rows = (await hub.client.get("/v1/agents", headers=hub.h(tok))).json()
+        one = next(r for r in rows if r["id"] == "worker")
+        assert one["presence"]["task"] is None and one["presence"]["eta"] is None
+        assert one["presence"]["status"] == "busy"  # the status itself is fine
+        got = (await hub.client.get("/v1/agents/worker", headers=hub.h(tok))).json()
+        assert got["presence"]["task"] is None
+        assert "ZZ prompt" not in (await hub.client.get("/v1/agents", headers=hub.h(tok))).text
