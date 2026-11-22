@@ -522,3 +522,58 @@ def test_gmail_token_file_must_be_private_and_not_a_symlink(tmp_path):
     link = tmp_path / "l.json"
     link.symlink_to(f)
     assert not token_file_ok(link) and not token_file_ok(tmp_path / "absent")
+
+
+def test_only_a_gmail_hop_at_the_top_counts_and_a_forged_one_below_does_not():
+    forged_below = GmailMessage(
+        "g",
+        "t",
+        [
+            ("Authentication-Results", GOOD_AR),
+            ("From", SPECTRE),
+            ("Received", "from evil by relay.evil.example"),
+            ("Received", "from x by mx.google.com with ESMTPS id forged"),
+        ],
+        "x",
+    )
+    assert mailtext.verify_sender(forged_below, SPECTRE).reason == "no_gmail_received_hop"
+    internal_on_top = [
+        ("Received", "by 2002:a05:6a00:1 with SMTP id x; date"),
+        ("Received", "from mail.i.example by mx.google.com with ESMTPS id g1"),
+    ]
+    ok = GmailMessage(
+        "g", "t", [("Authentication-Results", GOOD_AR), *internal_on_top, ("From", SPECTRE)], "x"
+    )
+    assert mailtext.verify_sender(ok, SPECTRE).ok
+    too_deep = GmailMessage(
+        "g",
+        "t",
+        [
+            ("Authentication-Results", GOOD_AR),
+            ("Received", "by 2002:a05:6a00:1 with SMTP id x"),
+            ("Received", "from a by b"),
+            ("Received", "from x by mx.google.com"),
+        ],
+        "x",
+    )
+    assert mailtext.verify_sender(too_deep, SPECTRE).reason == "no_gmail_received_hop"
+
+
+def test_variation_selectors_and_line_separators_are_stripped_too():
+    dirty = "a\ufe0fb\U000e0100c\U000e01efd\u2028e\u2029f"
+    assert mailtext.clean_body(dirty) == "abcdef"
+
+
+async def test_date_header_must_agree_with_gmails_internal_date(hub):
+    bridge, gm, clock, mid, subj = await doorbell(hub)
+    gm.deliver(
+        from_=SPECTRE,
+        subject=subj,
+        text="replayed old mail",
+        date_header="Mon, 03 Nov 2025 09:00:00 +0000",
+    )
+    gm.deliver(from_=SPECTRE, subject=subj, text="no date", date_header="not a date")
+    gm.deliver(from_=SPECTRE, subject=subj, text="fine")
+    assert await bridge.poll_once() == 1
+    got = await outcomes(hub)
+    assert got.count("dropped:date_skew") == 2 and got.count("posted") == 1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.policy
+import email.utils
 from collections.abc import Callable
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -34,19 +35,26 @@ class FakeGmail:
         message_id: str | None = None,
         received: bool = True,
         date_ms: int | None = None,
+        date_header: str | None = None,
     ) -> str:
         n = next(self._n)
         mid = f"g{n:04d}"
         headers: list[tuple[str, str]] = []
         if auth_results is not None:
             headers.append(("Authentication-Results", auth_results))  # Gmail prepends its own
-        if received:
+        if received:  # Gmail prepends: its internal hop on top, then the mx.google.com hop
             headers.append(
                 ("Received", "by 2002:a05:6a00:1 with SMTP id x; Sun, 22 Nov 2026 12:00:00 -0600")
             )
             headers.append(
                 ("Received", "from mail.instinct.example by mx.google.com with ESMTPS id g1")
             )
+        when = datetime.fromtimestamp(
+            date_ms / 1000 if date_ms is not None else self.clock().timestamp() + 1, UTC
+        )
+        headers.append(
+            ("Date", email.utils.format_datetime(when) if date_header is None else date_header)
+        )
         headers += [("From", from_), ("To", "hub@example.test"), ("Subject", subject)]
         if message_id != "":  # "" = deliver without a Message-ID header
             headers.append(("Message-ID", message_id or f"<{mid}@instinct.example>"))

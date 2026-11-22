@@ -263,6 +263,9 @@ class EmailBridge:
         if parseaddr((m.header("From") or [""])[0])[1].lower() == self.s.hub_address:
             await self._drop(m.id, "own_mail")
             return 0
+        if not mailtext.date_skew_ok(m):
+            await self._drop(m.id, "date_skew")  # an old (replayed) or forged Date
+            return 0
         # 2. replay: the same RFC Message-ID can only ever be used once
         rfc = (m.header("Message-ID") or [""])[0].strip()
         if not rfc or len(rfc) > 998:

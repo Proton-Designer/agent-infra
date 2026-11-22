@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 
 from hub.bridges.gmail import GmailMessage
@@ -52,6 +52,32 @@ def _results(parts: list[str]) -> dict[str, list[str]]:
 
 
 RECEIVED_GMAIL = re.compile(r"\bby\s+mx\.google\.com\b", re.I)
+# Gmail's own internal hop as the Gmail API shows it: "by 2002:a05:6a00:1 with SMTP id ...;"
+RECEIVED_INTERNAL = re.compile(r"^\s*by\s+[0-9a-f:.]+\s+with\s+SMTP\s+id\b", re.I)
+MAX_DATE_SKEW_S = 86_400
+
+
+def gmail_received_on_top(msg: GmailMessage) -> bool:
+    """Servers PREPEND Received headers, so the sender can only add lines BELOW Gmail's. Require the
+    topmost one to be Gmail's (its `by mx.google.com` hop, or the internal `by <addr> with SMTP id` hop
+    that sits above it) and the `by mx.google.com` hop within the top two. A forged copy further down
+    proves nothing and is not enough."""
+    rec = msg.header("Received")
+    if not rec:
+        return False
+    top_ok = bool(RECEIVED_GMAIL.search(rec[0]) or RECEIVED_INTERNAL.search(rec[0]))
+    return top_ok and any(RECEIVED_GMAIL.search(r) for r in rec[:2])
+
+
+def date_skew_ok(msg: GmailMessage) -> bool:
+    """The Date header must agree with Gmail's internalDate to within a day: a replayed old mail
+    carries an old Date (and a forged new Date would not match internalDate)."""
+    raw = (msg.header("Date") or [""])[0]
+    try:
+        sent = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return False
+    return abs(sent.timestamp() - msg.internal_date_ms / 1000) <= MAX_DATE_SKEW_S
 
 
 def verify_sender(msg: GmailMessage, allowed_address: str) -> Verdict:
@@ -73,7 +99,7 @@ def verify_sender(msg: GmailMessage, allowed_address: str) -> Verdict:
         len(trusted) > 1
     ):  # Gmail writes exactly one: a second one claiming to be Gmail is the sender's
         return Verdict(False, "multiple_auth_results")
-    if not any(RECEIVED_GMAIL.search(r) for r in msg.header("Received")):
+    if not gmail_received_on_top(msg):
         return Verdict(
             False, "no_gmail_received_hop"
         )  # the verdict header did not come from Gmail's hop
@@ -138,12 +164,26 @@ _QUOTE_START = re.compile(
 _BAD_CATEGORIES = ("Cc", "Cf", "Co", "Cn", "Cs")
 
 
+# Mn variation selectors (invisible, can carry data) and the line/paragraph separators (Zl, Zp)
+_EXTRA_BAD = frozenset(
+    [
+        *(chr(c) for c in range(0xFE00, 0xFE10)),
+        *(chr(c) for c in range(0xE0100, 0xE01F0)),
+        "\u2028",
+        "\u2029",
+    ]
+)
+
+
 def scrub(text: str) -> str:
     """NFKC-normalise, then drop control (Cc, except newline/tab), format (Cf: zero-width, bidi marks and
     overrides, tag characters), private-use (Co), unassigned (Cn) and surrogate code points."""
     norm = unicodedata.normalize("NFKC", text)
     return "".join(
-        ch for ch in norm if ch in "\n\t" or unicodedata.category(ch) not in _BAD_CATEGORIES
+        ch
+        for ch in norm
+        if ch not in _EXTRA_BAD
+        and (ch in "\n\t" or unicodedata.category(ch) not in _BAD_CATEGORIES)
     )
 
 

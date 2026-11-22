@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+log = logging.getLogger("hub.migrate")
 _NAME = re.compile(r"^(\d{3,})_[a-z0-9_]+\.sql$")
 
 SEED_ROOMS: list[tuple[str, str, str]] = [
@@ -45,9 +47,17 @@ async def migrate(db: Database) -> list[int]:
     await db.conn.commit()
     done = {r["version"] for r in await db.fetchall("SELECT version FROM schema_migrations")}
     applied: list[int] = []
+    newest = max(done, default=0)
     for version, path in _migration_files():
         if version in done:
             continue
+        if version < newest:
+            # A lower-numbered migration that this database never saw (two branches took different
+            # numbers and merged in the other order). It IS applied, never skipped, and loudly.
+            log.warning(
+                "applying out-of-order migration",
+                extra={"version": version, "newest_applied": newest},
+            )
         sql = path.read_text()
         async with db.write() as c:
             # executescript would COMMIT implicitly; run statements inside our transaction.
