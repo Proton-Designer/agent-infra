@@ -15,6 +15,7 @@ ALL_SCOPES: frozenset[str] = frozenset(
         "brain:read_content",
         "brain:admin",
         "admin",
+        "auth:introspect",
     }
 )
 
@@ -33,6 +34,7 @@ TIER_MAX_SCOPES: dict[str, frozenset[str]] = {
             "agents:spawn",
             "brain:read",
             "brain:read_content",
+            "auth:introspect",
         }
     ),
     "public": frozenset({"hub:read", "hub:send", "hub:tasks", "brain:read"}),

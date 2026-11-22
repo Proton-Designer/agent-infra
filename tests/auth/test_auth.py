@@ -53,6 +53,29 @@ async def test_revoked_and_expired_rejected(hub):
     assert (await hub.client.get("/v1/agents", headers=hub.h(tok3))).status_code == 401
 
 
+async def test_last_used_throttled_and_no_ok_audit(hub):
+    await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
+    first = (await hub.db.fetchone("SELECT last_used_at FROM tokens"))["last_used_at"]
+    assert first
+    await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
+    assert (await hub.db.fetchone("SELECT last_used_at FROM tokens"))["last_used_at"] == first
+    async with hub.db.write() as c:  # pretend the last use was 2 minutes ago
+        await c.execute("UPDATE tokens SET last_used_at='2000-01-01T00:00:00.000Z'")
+    await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
+    assert (await hub.db.fetchone("SELECT last_used_at FROM tokens"))["last_used_at"] > first[:4]
+    assert not await hub.db.fetchall("SELECT 1 FROM audit_log WHERE action='auth.ok'")
+
+
+async def test_introspect_needs_its_own_scope_not_admin(hub):
+    svc = await hub.make("brain-mcp", scopes=["auth:introspect"])
+    tok = await hub.make("w1", scopes=["hub:read"])
+    r = await hub.client.post("/v1/auth/introspect", headers=hub.h(svc), json={"token": tok})
+    assert r.status_code == 200 and r.json()["agent_id"] == "w1"
+    adm = await hub.make("adm", scopes=["hub:read"])  # local tier cannot hold admin; use read-only
+    r = await hub.client.post("/v1/auth/introspect", headers=hub.h(adm), json={"token": tok})
+    assert r.status_code == 403
+
+
 async def test_every_auth_decision_audited(hub):
     await hub.client.get("/v1/agents")
     await hub.client.get("/v1/agents", headers=hub.h(hub.admin))
@@ -61,7 +84,9 @@ async def test_every_auth_decision_audited(hub):
         "/v1/agents", headers=hub.h(tok), json={"id": "x", "kind": "voice", "scopes": []}
     )
     actions = [r["action"] for r in await hub.db.fetchall("SELECT action FROM audit_log")]
-    assert actions.count("auth.deny") >= 2 and "auth.ok" in actions and "agent.create" in actions
+    assert (
+        actions.count("auth.deny") >= 2 and "agent.create" in actions and "auth.ok" not in actions
+    )
 
 
 async def test_403_without_scope(hub):

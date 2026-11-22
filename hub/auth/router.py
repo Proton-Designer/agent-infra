@@ -1,4 +1,4 @@
-"""POST /v1/auth/introspect: internal token check for brain-mcp (needs the `admin` scope)."""
+"""POST /v1/auth/introspect: internal token check for brain-mcp (needs `auth:introspect`)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class Introspect(BaseModel):
 @router.post("/introspect")
 async def introspect(
     body: Introspect,
-    ctx: AuthContext = Depends(require_scope("admin")),
+    ctx: AuthContext = Depends(require_scope("auth:introspect")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     row = await db.fetchone(

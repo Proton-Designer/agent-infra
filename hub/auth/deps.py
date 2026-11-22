@@ -1,6 +1,6 @@
 """FastAPI auth dependencies: Bearer token -> AuthContext, scope checks.
 
-Every auth decision (ok / deny) is written to audit_log. Contract: wip/contract-auth.md.
+Every auth denial is written to audit_log; successes only touch tokens.last_used_at (throttled). Contract: wip/contract-auth.md.
 """
 
 from __future__ import annotations
@@ -12,9 +12,11 @@ from dataclasses import dataclass
 from fastapi import Depends, HTTPException, Request
 
 from hub.auth.audit import audit
-from hub.auth.tokens import hash_token
+from hub.auth.tokens import hash_token, in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
+
+LAST_USED_THROTTLE_S = 60
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ async def current_agent(request: Request, db: Database = Depends(get_db)) -> Aut
         await _deny(db, request, "missing_or_malformed_header")
         raise _unauthorized("missing bearer token")
     row = await db.fetchone(
-        "SELECT t.id AS token_id, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
+        "SELECT t.id AS token_id, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
         " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
         " a.expires_at AS a_exp, a.revoked_at AS a_rev"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
@@ -70,9 +72,10 @@ async def current_agent(request: Request, db: Database = Depends(get_db)) -> Aut
     if reason:
         await _deny(db, request, reason, row["agent_id"])
         raise _unauthorized()
-    async with db.write() as c:
-        await c.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (ts, row["token_id"]))
-        await audit(c, row["agent_id"], "auth.ok", request.url.path)
+    # Throttled: at most one write per token per minute (per-tool-call audit comes later).
+    if row["t_used"] is None or row["t_used"] <= in_seconds(-LAST_USED_THROTTLE_S):
+        async with db.write() as c:
+            await c.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (ts, row["token_id"]))
     return AuthContext(
         agent_id=row["agent_id"],
         kind=row["kind"],
