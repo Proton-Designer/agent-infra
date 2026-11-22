@@ -11,6 +11,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import service, work
+from hub.console.text import reveal
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, do_assign, render
 from hub.goals import service as goals
@@ -37,9 +38,11 @@ async def _chrome(request: Request, ctx: AuthContext) -> dict:
     return {"bar": bar, "paused": bar["paused"], "active": "work"}
 
 
-async def _board(request: Request, flash: dict | None = None) -> HTMLResponse:
+async def _board(
+    request: Request, flash: dict | None = None, confirm: dict | None = None
+) -> HTMLResponse:
     view = await work.work_view(get_db(request), _filters(request))
-    return render(request, "console/_work_board.html", view=view, flash=flash)
+    return render(request, "console/_work_board.html", view=view, flash=flash, confirm=confirm)
 
 
 def _msg(e: HTTPException) -> str:
@@ -70,8 +73,8 @@ async def _act(request: Request, what, ok: str) -> HTMLResponse:  # noqa: ANN001
     """Run one owner action; show the service's refusal text instead of swallowing it."""
     auth.check_csrf(request)
     try:
-        await what()
-        flash = {"ok": True, "text": ok}
+        partial = await what()
+        flash = {"ok": True, "text": partial if isinstance(partial, str) else ok}
     except HTTPException as e:  # HubError is an HTTPException
         flash = {"ok": False, "text": f"not done: {_msg(e)} ({e.status_code})"}
     return await _board(request, flash)
@@ -102,12 +105,15 @@ async def goal_status(
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     db = get_db(request)
-    if (
-        status in ("done", "dropped") and confirm != "yes"
-    ):  # enforced on the server, not only by hx-confirm
+    if status in ("done", "dropped") and confirm != "yes":
+        # Real two-step: the server renders a confirmation that names the goal and the new status; only the
+        # confirm button inside it carries confirm=yes (the normal status form never does).
         auth.check_csrf(request)
+        g = await db.fetchone("SELECT id, title FROM goals WHERE id=?", (goal_id,))
+        if g is None:
+            return await _board(request, {"ok": False, "text": "not done: goal not found (404)"})
         return await _board(
-            request, {"ok": False, "text": f"not done: marking a goal {status} needs confirm=yes"}
+            request, confirm={"goal": g["id"], "title": reveal(g["title"]), "status": status}
         )
     return await _act(
         request, lambda: goals.update_goal(db, ctx, goal_id, status=status), f"goal {status}"
@@ -125,17 +131,21 @@ async def create_task(
 ) -> HTMLResponse:
     db = get_db(request)
 
-    async def run() -> None:
-        if goal_id:  # fail before posting if the goal does not exist
+    async def run() -> str | None:
+        if goal_id:  # fail BEFORE posting: the goal must exist and the owner must be allowed to file under it
+            if "hub:goals" not in ctx.scopes:
+                raise HTTPException(
+                    403, detail="missing scope hub:goals (needed to file a task under a goal)"
+                )
             await goals.get_goal(db, ctx, goal_id)
         sent = await messages.send_message(
             db, ctx, room, f"{title}\n\n{spec}", data={"task": {"title": title, "spec": spec, "inputs": []}},
             kind="task", task=True, limits=get_limits(request.app.state),
         )  # fmt: skip
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
-        if goal_id:
-            await goals.link_task(db, ctx, sent["id"], goal_id)
-        async with db.write() as c:
+        async with (
+            db.write() as c
+        ):  # audited as soon as the task exists, whatever happens to the link
             await audit(
                 c,
                 ctx.agent_id,
@@ -143,6 +153,12 @@ async def create_task(
                 sent["id"],
                 {"room": room, "goal": goal_id or None, "ip": client_ip(request)},
             )
+        if goal_id:
+            try:
+                await goals.link_task(db, ctx, sent["id"], goal_id)
+            except HTTPException as e:
+                return f"task created but NOT filed under the goal: {_msg(e)} ({e.status_code})"
+        return None
 
     return await _act(request, run, "task created")
 

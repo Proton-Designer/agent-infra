@@ -1,4 +1,7 @@
-<div id="work" hx-get="/dashboard/fragments/work?{{ view.query }}" hx-trigger="every 8s [!document.querySelector('.dragging')]" hx-swap="outerHTML">
+<div id="work" hx-get="/dashboard/fragments/work?{{ view.query }}" hx-trigger="every 8s" hx-swap="outerHTML">
+{% if confirm %}<div class="card confirm" role="alertdialog"><p>Mark goal <b>{{ confirm.title }}</b> as <b>{{ confirm.status }}</b>?</p>
+<form class="inline" hx-post="/dashboard/work/goals/{{ confirm.goal }}/status?{{ view.query }}" hx-target="#work" hx-swap="outerHTML"><input type="hidden" name="status" value="{{ confirm.status }}"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, mark {{ confirm.status }}</button></form>
+<button hx-get="/dashboard/fragments/work?{{ view.query }}" hx-target="#work" hx-swap="outerHTML">Cancel</button></div>{% endif %}
 {% if flash %}<p class="{{ 'ok' if flash.ok else 'err' }}" role="status">{{ flash.text }}</p>{% endif %}
 {% for g in view.goals %}
 <section class="goalbox wide" data-goal="{{ g.id }}">
@@ -8,7 +11,7 @@
 <progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress> <span class="muted">{{ g.done }}/{{ g.total }} tasks</span>
 <form class="inline" hx-post="/dashboard/work/goals/{{ g.id }}/status?{{ view.query }}" hx-target="#work" hx-swap="outerHTML">
 <select name="status">{% for s in view.statuses %}<option{% if s == g.status %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>
-<input type="hidden" name="confirm" value="yes"><button hx-confirm="Change this goal's status?">Set</button></form>
+<button>Set</button></form>
 {% with columns=g.columns %}{% include "console/_work_cols.html" %}{% endwith %}
 </section>
 {% else %}<p class="muted">No goals match.</p>{% endfor %}

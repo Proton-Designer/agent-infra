@@ -137,5 +137,5 @@ async def work_view(db: Database, f: Filters) -> dict[str, Any]:
         "goals": goals, "unfiled": unfiled, "idle": idle, "filters": f, "query": f.query(),
         "agents": [r["assignee_id"] for r in people], "devices": [r["machine"] for r in devices],
         "goal_options": [{"id": g["id"], "title": reveal(g["title"])} for g in all_goals],
-        "rooms": [dict(r) for r in my_rooms], "columns": COLUMNS, "statuses": GOAL_STATUSES,
+        "rooms": [{"id": r["id"], "name": reveal(r["name"])} for r in my_rooms], "columns": COLUMNS, "statuses": GOAL_STATUSES,
     }  # fmt: skip

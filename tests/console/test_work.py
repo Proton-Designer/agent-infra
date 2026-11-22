@@ -105,7 +105,10 @@ async def test_goal_status_changes_need_server_side_confirmation_for_done_and_dr
     r = await c.post(
         f"/dashboard/work/goals/{g1['id']}/status", data={"status": "dropped"}, headers=HX
     )
-    assert "needs confirm=yes" in r.text
+    assert (
+        "Mark goal <b>Ship v1</b> as <b>dropped</b>?" in r.text
+        and 'name="confirm" value="yes"' in r.text
+    )
     assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (g1["id"],)))[
         "status"
     ] == "active"
@@ -225,3 +228,83 @@ async def test_every_work_route_is_owner_only_and_csrf_protected(hub):
         assert (await owner.post(p, data=form)).status_code == 403, p  # no HX-Request header
         r = await owner.post(p, data=form, headers={**HX, "Origin": "http://evil.example"})
         assert r.status_code == 403, p
+
+
+async def test_the_status_form_itself_never_carries_confirm_yes(hub):
+    owner, g1, g2, _ = await seed(hub)
+    c = await login(hub)
+    page = (await c.get("/dashboard/work")).text.split('id="work"')[
+        1
+    ]  # the board only (the status bar has its own pause confirm)
+    assert (
+        'name="confirm"' not in page and "hx-confirm" not in page
+    )  # a real server-rendered step, not a constant
+    r = await c.post(
+        f"/dashboard/work/goals/{g1['id']}/status", data={"status": "done"}, headers=HX
+    )
+    assert r.text.count('name="confirm" value="yes"') == 1 and "Yes, mark done" in r.text
+    assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (g1["id"],)))[
+        "status"
+    ] == "active"
+
+
+async def test_work_page_escapes_and_reveals_hidden_characters_everywhere(hub):
+    hub.app.state.console_probe = fake_probe()
+    owner, g1, g2, (t1, t2, t3) = await seed(hub)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE goals SET title=?, why=? WHERE id=?",
+            ("<script>alert(1)</script> G\u202e", "why\u200b<img src=x onerror=boom()>", g2["id"]),
+        )
+        await c.execute(
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES ('room-x','#r\u202eoom','channel','ayman','2026-01-01T00:00:00.000Z','all','admins')"
+        )
+        await c.execute(
+            "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES ('room-x','ayman','owner','2026-01-01T00:00:00.000Z','all')"
+        )
+        await c.execute(
+            "UPDATE messages SET data=? WHERE id=?",
+            ('{"task":{"title":"<script>alert(2)</script>\u200bT"}}', t3),
+        )
+    c = await login(hub)
+    for path in ("/dashboard/work", "/dashboard/fragments/work"):
+        html = (await c.get(path)).text
+        assert "<script>alert" not in html and "<img src=x" not in html, path
+        assert "&lt;script&gt;alert(1)&lt;/script&gt; G[hidden U+202E]" in html, path
+        assert (
+            "why[hidden U+200B]&lt;img" in html
+            and "&lt;script&gt;alert(2)&lt;/script&gt;[hidden U+200B]T" in html
+        ), path
+        assert "\u202e" not in html and "\u200b" not in html, path
+    assert (
+        "#r[hidden U+202E]oom" in (await c.get("/dashboard/work")).text
+    )  # room names in the new-task select
+
+
+async def test_create_task_checks_the_link_scope_before_posting_and_audits_partial_failures(hub):
+    owner, g1, g2, _ = await seed(hub)
+    c = await login(hub)
+    before = (await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages"))["n"]
+    async with hub.db.write() as cx:  # an owner token minted before hub:goals existed
+        await cx.execute(
+            "UPDATE agents SET scopes=? WHERE id='ayman'",
+            ('["admin","hub:read","hub:send","hub:tasks","hub:rooms"]',),
+        )
+    r = await c.post(
+        "/dashboard/work/tasks",
+        data={"room": "room-general", "title": "t", "spec": "s", "goal_id": g1["id"]},
+        headers=HX,
+    )
+    assert "not done" in r.text and "hub:goals" in r.text
+    assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages"))[
+        "n"
+    ] == before  # nothing was posted
+    r = await c.post(
+        "/dashboard/work/tasks",
+        data={"room": "room-general", "title": "plain", "spec": "s"},
+        headers=HX,
+    )
+    assert "task created" in r.text  # no goal: no scope needed
+    assert "console.task" in [
+        x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")
+    ]
