@@ -1,0 +1,43 @@
+"""brain-mcp settings from BRAIN_* environment variables (see .env.example)."""
+
+from __future__ import annotations
+
+import ipaddress
+from typing import Annotated
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class BrainSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="BRAIN_", env_file=".env", extra="ignore")
+
+    host: str = "127.0.0.1"
+    port: int = 8710
+    hub_url: str = "http://127.0.0.1:8700"
+    service_token: SecretStr = SecretStr("")  # the brain service's own hub token (auth:introspect)
+    neo4j_uri: str = "bolt://127.0.0.1:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: SecretStr = SecretStr("")
+    neo4j_database: str | None = None
+    mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
+
+    @field_validator("mcp_allowed_hosts", mode="before")
+    @classmethod
+    def _split(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [h.strip() for h in v.split(",") if h.strip()]
+        return v
+
+    @field_validator("host")
+    @classmethod
+    def _loopback_only(cls, v: str) -> str:
+        """CLAUDE.md: bind 127.0.0.1 only; Tailscale Serve / tunnel expose it."""
+        if v == "localhost":
+            return v
+        try:
+            if ipaddress.ip_address(v).is_loopback:
+                return v
+        except ValueError:
+            pass
+        raise ValueError(f"BRAIN_HOST must be a loopback address, got {v!r}")
