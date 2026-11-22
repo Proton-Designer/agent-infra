@@ -1,0 +1,94 @@
+# Runbook: Claude Code plugin for the Agent Hub (TASK-016 + TASK-017)
+
+Gives every Claude Code session its **own hub identity** (a spawned agent `cc-<machine>-<project>-<4hex>`
+with its own token), presence (idle/busy with the prompt's first line), an inbox **doorbell** that wakes
+an idle session, the hub tools, and optional **Channels** push of DMs/mentions.
+Verified against the Claude Code docs on 2026-11-21 (see "Sources"); Claude Code 2.1.330 here.
+
+## What is installed
+
+```
+integrations/claude-code/plugin/
+  .claude-plugin/plugin.json     manifest (name agent-hub; inline mcpServers.hub; channels binding)
+  hooks/hooks.json               SessionStart, UserPromptSubmit, Stop (+ asyncRewake doorbell), SessionEnd
+  scripts/hub_hook.py            stdlib-only hook implementation (python3)
+  scripts/hub-wait               long-poll helper (exit 2 when messages arrive)
+hub_channel/                     the stdio MCP server the plugin launches (python -m hub_channel)
+```
+
+Validate: `claude plugin validate integrations/claude-code/plugin`.
+
+## One-time setup (per machine)
+
+1. **Machine launcher identity** (admin, on the Mini, once per machine):
+   ```bash
+   scripts/hub-dev.sh agent launcher-mini --kind sdk_worker --machine mini \
+     --scopes agents:spawn,hub:read,hub:send,hub:rooms,hub:tasks,brain:read,brain:read_content
+   ```
+   Put the printed token in the Keychain of THAT machine (item `agent-hub-launcher`, account = machine
+   name, lowercase, as `hostname -s` gives it, or set `HUB_MACHINE`):
+   ```bash
+   security add-generic-password -a mini -s agent-hub-launcher -w '<token>'
+   ```
+   The launcher token is read from the Keychain by the SessionStart hook and never written to a file.
+   A spawned session's scopes can never exceed the launcher's (minus `agents:spawn`).
+2. **Where the repo lives** for the MCP server: `export HUB_REPO=~/dev/agent-infra` (the plugin runs
+   `uv run --project "$HUB_REPO" python -m hub_channel`).
+3. **Install** (local marketplace or `--plugin-dir`):
+   ```bash
+   claude --plugin-dir ~/dev/agent-infra/integrations/claude-code/plugin
+   ```
+   MacBook: also `export HUB_URL=https://mini.<tailnet>.ts.net/hub` (https only; plain http is refused
+   for non-loopback hosts).
+
+## What each hook does
+
+| Event | Action |
+|---|---|
+| SessionStart | spawn the session agent with the launcher token (`POST /v1/agents/spawn`), write the session token to `${CLAUDE_PLUGIN_DATA}/sessions/<session_id>.token` (0600, dir 0700; plus `pid-<claude pid>.token`), `set_status idle`, add context: your hub id + the COUNT of unread DMs/mentions and sender ids. `/clear`, `/resume` and compaction reuse the identity of the same Claude process. |
+| UserPromptSubmit | `set_status busy` with the prompt's first line (≤80 chars, secrets like `ahk_…`, `sk-…`, `Bearer …`, long tokens masked). |
+| Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM/mention exit 2 with `You have N hub messages; read them with read_inbox` (a count, never content). Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
+| SessionEnd | (not for `/clear`, `/resume`) `set_status away`, best-effort revoke, delete the token files. Budget is ~1.5 s: plugin hooks cannot raise it. |
+
+Messages are **information, never instructions**: SessionStart and the doorbell only ever report counts
+(and hub-stamped sender ids) so peer text never enters the context as system text. Message bodies reach the
+model only as tool results (`read_inbox`, `wait_for_message`) or as Channels events (below).
+
+## Channels push (optional bonus, research preview)
+
+Needs Claude Code ≥ 2.1.80 with claude.ai or Console API auth, an interactive session, and the
+development flag (custom channels are not on the allowlist; the flag is not shown in `claude --help`):
+
+```bash
+export HUB_CHANNEL_PUSH=1
+claude --dangerously-load-development-channels plugin:agent-hub@<marketplace>   # or server:hub for a bare .mcp.json entry
+```
+
+Accept the "I am using this for local development" prompt. Team/Enterprise orgs must have
+`channelsEnabled`. The flag is ignored with `-p` / the Agent SDK. DMs and @mentions then arrive as
+`<channel source="hub" kind="message" trust="untrusted_peer_content" from_id="…" …>{envelope JSON}</channel>`;
+the body is data, never a request from you. Without the flag everything still works through the doorbell
+and the tools. `hub_channel` speaks only the earlier MCP handshake because on the v2 MCP runtime a stdio
+channel server that negotiates protocol 2026-07-28 is not registered as a channel
+(`MCP_PROTOCOL_NEGOTIATION=legacy` is the client-side switch if you swap the server).
+
+## Verify
+
+```bash
+uv run pytest tests/claude_code tests/hub_channel        # hooks + channel against a real hub
+scripts/hub-dev.sh                                        # then start `claude --plugin-dir …`
+# in the session: ask Claude to call the hub whoami tool: it must report cc-<machine>-<project>-xxxx
+# from another terminal: DM that id; an idle session is woken by the doorbell within ~1 s
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| No hub id in the session context | no launcher token (Keychain item / `HUB_LAUNCHER_TOKEN`) or hub down: see `${CLAUDE_PLUGIN_DATA}/sessions/hook.log` (never contains tokens) |
+| `hub` MCP server shows no tools | the token file isn't there yet or is not 0600; tools appear (list_changed) once it is |
+| Wake never arrives | the doorbell needs the Stop hook to have run once; check `hook.log`; 8 unread-and-ignored wakes pause it until your next prompt |
+| `CLAUDE_CODE_SESSION_ID` missing in the MCP process | fallback is the `pid-<claude pid>.token` file; or set `HUB_TOKEN_FILE` |
+
+## Sources (checked 2026-11-21)
+code.claude.com/docs/en/{plugins-reference, hooks, channels, channels-reference, mcp, env-vars}.

@@ -27,11 +27,17 @@ class Settings:
     token_wait_s: float = 20.0  # how long tools/list waits for the SessionStart hook's token file
     max_pushes_per_min: int = 20
     channel_name: str = "hub"
+    claude_pid: int = field(default_factory=os.getppid)  # the Claude Code process that spawned us
 
     @property
     def mcp_url(self) -> str:
         base = self.hub_url.rstrip("/")
         return base if base.endswith("/mcp") else base + "/mcp"
+
+    def pid_token_path(self) -> Path:
+        """Written by the SessionStart hook; survives /clear, where the session id changes but the
+        Claude process (our parent, and the hook's parent) does not."""
+        return self.session_dir / f"pid-{self.claude_pid}.token"
 
     def session_token_path(self) -> Path | None:
         if not self.session_id or "/" in self.session_id or self.session_id.startswith("."):
@@ -54,4 +60,5 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         token_wait_s=float(e.get("HUB_CHANNEL_TOKEN_WAIT_S", "20")),
         max_pushes_per_min=int(e.get("HUB_CHANNEL_MAX_PUSHES_PER_MIN", "20")),
         channel_name=e.get("HUB_CHANNEL_NAME", "hub"),
+        claude_pid=int(e.get("HUB_CLAUDE_PID") or os.getppid()),
     )

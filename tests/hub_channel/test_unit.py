@@ -308,3 +308,14 @@ def test_settings_from_env_and_mcp_url():
     assert s.mcp_url == "https://mini.ts.net/hub/mcp" and s.push and s.session_id == "abc"
     assert from_env({"HUB_URL": "http://127.0.0.1:8700/mcp"}).mcp_url == "http://127.0.0.1:8700/mcp"
     assert from_env({}).push is False
+
+
+def test_pid_keyed_token_survives_a_session_id_change(tmp_path):
+    d = tmp_path / "s"
+    d.mkdir()
+    (d / "pid-4242.token").write_text("pid-token")
+    os.chmod(d / "pid-4242.token", 0o600)
+    # /clear: the MCP server still has its spawn-time session id, whose file is gone
+    s = Settings(session_dir=d, session_id="old-id", claude_pid=4242)
+    assert resolve_token(s) == "pid-token"
+    assert resolve_token(Settings(session_dir=d, session_id="old-id", claude_pid=1)) is None

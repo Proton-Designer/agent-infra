@@ -32,10 +32,12 @@ def read_token_file(path: str | Path) -> str | None:
 
 
 def resolve_token(settings: Settings) -> str | None:
-    """HUB_TOKEN, else HUB_TOKEN_FILE, else the SessionStart hook's per-session file."""
+    """HUB_TOKEN, else HUB_TOKEN_FILE, else the SessionStart hook's file for this session id, else its
+    file for this Claude process (the id changes on /clear, the process does not)."""
     if settings.token:
         return settings.token.strip()
     if settings.token_file:
         return read_token_file(settings.token_file)
     path = settings.session_token_path()
-    return read_token_file(path) if path else None
+    token = read_token_file(path) if path else None
+    return token or read_token_file(settings.pid_token_path())

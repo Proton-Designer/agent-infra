@@ -1,0 +1,4 @@
+#!/bin/sh
+# hub-wait [--timeout SECONDS]: long-poll the hub inbox; exit 2 with "You have N hub messages; read
+# them with read_inbox" when something arrives, 0 on timeout. No message content is printed.
+exec python3 "$(dirname "$0")/hub_hook.py" wait "$@"
