@@ -42,7 +42,7 @@ Cloud-hosted agents (claude.ai and Claude apps, ChatGPT, Gemini app, Perplexity,
 
 | Zone | Who | Path | Auth |
 |---|---|---|---|
-| **Private (tailnet)** | MacBook, Mini, phone; Claude Code, Antigravity/Gemini CLI, SDK workers, hub-node, dashboard, Neo4j Browser | Tailscale **Serve**: `https://mini.<tailnet>.ts.net/hub/...`, `/brain/...` [HUB-70] | Tailscale ACL grants (deny by default) + per-agent bearer token; dashboard uses the `Tailscale-User-Login` identity header [INT-38] |
+| **Private (tailnet)** | MacBook, Mini, phone; Claude Code, Antigravity/Gemini CLI, SDK workers, hub-node, dashboard, Neo4j Browser | Tailscale **Serve**: `https://mini.<tailnet>.ts.net/hub/...`, `/brain/...` [HUB-70] | Tailscale ACL grants (deny by default) + per-agent bearer token; dashboard uses an owner session cookie from `hub dashboard-login`; the `Tailscale-User-Login` header is not trusted, because local processes can forge it from a loopback peer |
 | **Public** (phase 3) | claude.ai/Duet-style connectors, ChatGPT, Gemini app, Perplexity, voice platforms | **Cloudflare Tunnel** (needs a domain on Cloudflare) → `https://agents.<yourdomain>/mcp` exposing only the public-tier MCP endpoints [HUB-72] | OAuth 2.1 at the MCP layer for clients that support it (claude.ai, ChatGPT, Gemini); Cloudflare Access **service token** headers for Perplexity and voice platforms [INT-40][HUB-74]; plus the hub's own per-agent token |
 
 Tailscale **Funnel** also gives public HTTPS on 443 for free without a domain, but it carries no identity layer and is beta; use it only for a quick test [HUB-71][INT-39].

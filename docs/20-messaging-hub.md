@@ -90,7 +90,7 @@ Reaper (every minute): expires agents past `expires_at`, removes them from rooms
 Identity rules:
 - The hub **stamps `sender_id` from the token**. A body saying "this is Ayman" means nothing [INT §10].
 - Child tokens can never gain scopes the parent lacks.
-- `ayman` is the only `owner`-tier identity; it logs in to the dashboard over the tailnet (Tailscale identity header [INT-38]) or with a passkey-protected password.
+- `ayman` is the only `owner`-tier identity; it logs in to the dashboard with a session cookie from `hub dashboard-login` (owner token required), reached over the tailnet. The `Tailscale-User-Login` header is **not** trusted: Serve forwards from 127.0.0.1, and any local process (every agent shell runs as the same user) can send that header from a loopback peer and forge it.
 
 ## 5. Rooms and permissions
 
