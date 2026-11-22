@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- hub-node: carries out local wake actions (resume / tmux) for the Agent Hub.
+     Placeholders (__REPO__, __HOME__, __MACHINE__, __UV__) are filled by install-hub-node.sh.
+     No secret lives here: the launcher token comes from the Keychain item agent-hub-node. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-infra.hub-node</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>hub_node</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_NODE_MACHINE</key>
+    <string>__MACHINE__</string>
+    <key>HUB_NODE_URL</key>
+    <string>__HUB_URL__</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/hub-node.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/hub-node.err.log</string>
+</dict>
+</plist>
