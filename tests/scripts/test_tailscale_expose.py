@@ -72,10 +72,14 @@ def test_apply_funnels_only_the_public_app_and_serves_the_rest_privately(rig):
     assert cfg["AllowFunnel"] == {f"{DNS}:443": True}  # ONLY 443 is funnelled
     assert cfg["Web"][f"{DNS}:443"]["Handlers"] == {"/": {"Proxy": "http://127.0.0.1:8720"}}
     private = cfg["Web"][f"{DNS}:8443"]["Handlers"]
-    assert private == {
-        "/hub": {"Proxy": "http://127.0.0.1:8700"},
-        "/brain": {"Proxy": "http://127.0.0.1:8710"},
-    }
+    assert (
+        private
+        == {  # the hub at the ROOT (the dashboard redirects to absolute paths), brain under /brain
+            "/": {"Proxy": "http://127.0.0.1:8700"},
+            "/brain": {"Proxy": "http://127.0.0.1:8710"},
+        }
+    )
+    assert "WARN" not in rig.run("check").stdout  # exactly our layout: nothing to warn about
     assert (
         f"https://{DNS}\n" in r.stdout + "\n" and "HUB_PUBLIC_BASE_URL=https://" + DNS in r.stdout
     )
@@ -90,6 +94,19 @@ def test_apply_is_idempotent_and_check_passes_after(rig):
     assert rig.config() == first
     c = rig.run("check", "--require")
     assert c.returncode == 0 and f"HUB_PUBLIC_BASE_URL=https://{DNS}" in c.stdout
+
+
+def test_an_old_hub_prefix_mount_is_replaced_by_apply_and_only_warned_about_by_check(rig):
+    cfg = json.loads(json.dumps(GOOD))
+    cfg["Web"][f"{DNS}:8443"] = {"Handlers": {"/hub": {"Proxy": "http://127.0.0.1:8700"}}}
+    cfg["TCP"]["8443"] = {"HTTPS": True}
+    rig.put(cfg)
+    c = rig.run("check")
+    assert (
+        c.returncode == 0 and "WARN" in c.stdout and "/hub" in c.stdout
+    )  # tailnet-only: a warning
+    assert rig.run("apply").returncode == 0
+    assert set(rig.config()["Web"][f"{DNS}:8443"]["Handlers"]) == {"/", "/brain"}
 
 
 def test_off_removes_what_apply_installed(rig):

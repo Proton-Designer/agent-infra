@@ -21,7 +21,10 @@ from typing import Any
 PUBLIC_TARGET = "127.0.0.1:8720"
 FUNNEL_PORT = "443"
 PRIVATE_PORT = "8443"
-PRIVATE_PATHS = {"/hub": "127.0.0.1:8700", "/brain": "127.0.0.1:8710"}
+PRIVATE_PATHS = {
+    "/": "127.0.0.1:8700",
+    "/brain": "127.0.0.1:8710",
+}  # hub at the ROOT (absolute redirects)
 
 
 def norm_target(proxy: str) -> str:

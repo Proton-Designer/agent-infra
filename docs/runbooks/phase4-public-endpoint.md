@@ -87,14 +87,14 @@ Still to do on the Mini once Funnel is live (NU-1): one live check of a real cli
 ## Publishing it with Tailscale Funnel (ADR 0010, TASK-032)
 No domain, no Cloudflare. Funnel gives the Mini a stable public name `https://<mini>.<tailnet>.ts.net` (port 443) that forwards
 ONLY `http://127.0.0.1:8720`. The private app (:8700) and brain-mcp (:8710) are exposed to the tailnet only, by Tailscale Serve on
-port **8443** (`/hub`, `/brain`); 8443 is never funnelled. Funnel ports are 443, 8443 and 10000 only; one port is one exposure.
+port **8443** (`/` -> the hub, so the dashboard's absolute redirects such as `/dashboard/login` work; `/brain` -> brain-mcp); 8443 is never funnelled. Funnel ports are 443, 8443 and 10000 only; one port is one exposure.
 
 Prerequisites (Ayman, NU-1): Tailscale installed and logged in on the Mini, MagicDNS + HTTPS certificates enabled, Funnel allowed for the
 node in the tailnet policy (`nodeAttrs` with `funnel`; the CLI prints the admin link if it is not).
 
 0. On the Mini tailscaled runs in USERSPACE mode as a LaunchAgent (`integrations/launchd/install-tailscaled.sh`, custom socket, no TUN interface, no sudo); its CLI is `~/.local/bin/ts`. `scripts/tailscale-expose.sh` (and `prod.sh status`, and the hub's periodic check) use `$TAILSCALE_BIN`, else `~/.local/bin/ts`, else `tailscale` on PATH. The script only needs `status --json`, `serve status --json` and funnel/serve to `http://127.0.0.1:<port>`, which userspace tailscaled serves itself.
 1. `scripts/tailscale-expose.sh apply` installs exactly: `tailscale funnel --bg --https=443 http://127.0.0.1:8720` and
-   `tailscale serve --bg --https=8443 --set-path=/hub|/brain http://127.0.0.1:8700|8710`, then runs `check`, and prints the public base URL.
+   `tailscale serve --bg --https=8443 http://127.0.0.1:8700` (root) and `... --set-path=/brain http://127.0.0.1:8710` (it also removes an old `/hub` mount), then runs `check`, and prints the public base URL.
    It is idempotent and CHECKS FIRST: if the current exposure already violates the rules (a foreign funnel, an extra path, a wrong target) it refuses and changes nothing, telling you to run `off` / remove it. `scripts/tailscale-expose.sh off` removes what it installed.
 2. `scripts/tailscale-expose.sh check` (also run by `scripts/prod.sh status`) exits 1 with `FAIL ...` if anything other than
    `<node>:443 -> http://127.0.0.1:8720` is funnelled: another port (8443, 10000), another path, another target (:8700, :8710, a
@@ -105,7 +105,7 @@ node in the tailnet policy (`nodeAttrs` with `funnel`; the CLI prints the admin 
    - `curl -si https://<name>/.well-known/oauth-protected-resource` -> 200 JSON whose `resource` is that origin.
    - `curl -si https://<name>/mcp -X POST -d '{}'` -> 401 with `WWW-Authenticate: Bearer resource_metadata=...`.
    - `curl -si https://<name>/` , `/v1/agents`, `/dashboard`, `/healthz` -> 404 (only the public routes exist).
-   - `curl -si https://<name>:8443/hub/healthz` -> must NOT connect from outside the tailnet; from a tailnet device it answers.
+   - `curl -si https://<name>:8443/healthz` -> must NOT connect from outside the tailnet; from a tailnet device it answers.
    - `tailscale funnel status` shows only `443 -> http://127.0.0.1:8720`.
 
 Header facts (checked against tailscale/tailscale `ipn/ipnlocal/serve.go`, 2026-11-22): for everything Serve or Funnel proxies,
