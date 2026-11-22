@@ -11,12 +11,13 @@
 #        · 6 start the indexer · 7 wait for embeddings · 8 compare. The indexer is ALWAYS started again on exit.
 # Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-neo4j-<UTC time>.txt (first line `RESULT: PASS|FAIL`;
 # default dir <AGENT_INFRA_DATA>/drills); scripts/dod-check.sh reads the newest one.
-# Env overrides (tests): PROD_SH, LAUNCHCTL, AGENTS_DIR, POLL_S, NEO4J_WAIT_S, DRILL_EVIDENCE_DIR.
+# Env overrides (tests): PROD_SH, LAUNCHCTL, NC, CURL, AGENTS_DIR, POLL_S, NEO4J_WAIT_S, INDEXER_STOP_WAIT_S, INDEXER_HEALTH_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 LIB="$HERE/drill_lib.py"
 PROD_SH="${PROD_SH:-$HERE/prod.sh}"
-LAUNCHCTL="${LAUNCHCTL:-launchctl}"
+LAUNCHCTL="${LAUNCHCTL:-launchctl}"; NC="${NC:-nc}"; CURL="${CURL:-curl}"
+INDEXER_PORT="${INDEXER_PORT:-8711}"; INDEXER_STOP_WAIT_S="${INDEXER_STOP_WAIT_S:-30}"; INDEXER_HEALTH_WAIT_S="${INDEXER_HEALTH_WAIT_S:-60}"
 AGENTS_DIR="${AGENTS_DIR:-${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}}"
 EVIDENCE_DIR="${DRILL_EVIDENCE_DIR:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/drills}"
 POLL_S="${POLL_S:-10}"
@@ -40,10 +41,10 @@ drill-neo4j PLAN (nothing is changed by --dry-run):
   1. $PROD_SH brain counts                       -> BEFORE {notes, links, embedded, suggested}
   1b. $PROD_SH brain auth --check                -> the Drive credentials must work BEFORE anything is wiped (nothing changed if not)
   2. launchctl kickstart -k gui/\$UID/com.agent-infra.neo4j -> wait up to ${NEO4J_WAIT_S}s for bolt AND the same counts (one more kickstart before FAIL)$( [ "$skip_restart" = 1 ] && echo " (SKIPPED by --skip-neo4j-restart)")
-  3. $LAUNCHCTL bootout gui/$UID_/$INDEXER       -> prod.sh refuses a rebuild while the indexer runs
+  3. $LAUNCHCTL bootout gui/$UID_/$INDEXER       -> wait (<= ${INDEXER_STOP_WAIT_S}s, else FAIL before the wipe) until its process is gone AND port $INDEXER_PORT is closed
   4. $PROD_SH brain wipe --yes                   -> brain's clear_all (brain-owned labels only; no files are deleted); counts must be 0
   5. $PROD_SH brain rebuild                      -> re-crawl Drive, recreate the graph
-  6. $LAUNCHCTL bootstrap gui/$UID_ $AGENTS_DIR/$INDEXER.plist  (also done on ANY exit)
+  6. $LAUNCHCTL bootstrap gui/$UID_ $AGENTS_DIR/$INDEXER.plist  (also done on ANY exit; up to 3 tries, then waits for /healthz)
   7. wait up to ${embed_wait}s for embedded >= BEFORE (tolerance ${tol}%)
   8. scripts/drill_lib.py compare BEFORE AFTER   -> PASS/FAIL table (exit 0/1)
 PLAN
@@ -53,10 +54,38 @@ fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/drill-neo4j.XXXXXX")"
 stopped_indexer=0
+indexer_port_open() { "$NC" -z 127.0.0.1 "$INDEXER_PORT" >/dev/null 2>&1; }
+indexer_pid() { "$LAUNCHCTL" print "gui/$UID_/$INDEXER" 2>/dev/null | awk '/^[[:space:]]*pid =/ {print $3; exit}'; }
+# bootout returns BEFORE the process has exited (live run 2026-11-22): the wipe guard then saw 127.0.0.1:8711 still up.
+# Wait until the indexer process is gone AND its healthz port is closed, or give up (the caller fails BEFORE any wipe).
+wait_indexer_gone() {  # $1 = pid captured before the bootout (may be empty)
+  local pid="$1" deadline=$((SECONDS + INDEXER_STOP_WAIT_S))
+  while true; do
+    if { [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; } && ! indexer_port_open; then return 0; fi
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep "$POLL_S"
+  done
+}
 restore_indexer() {
   if [ "$stopped_indexer" = 1 ]; then
-    "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$INDEXER.plist" >/dev/null 2>&1 && echo ">> indexer started again" || echo ">> WARNING: could not bootstrap the indexer: scripts/prod.sh restart brain-indexer" >&2
+    local n ok=0 deadline
+    for n in 1 2 3; do  # a bootstrap right after a bootout can fail with EIO / "in progress": retry, never give up on the first
+      if "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$INDEXER.plist" >/dev/null 2>&1; then ok=1; break; fi
+      "$LAUNCHCTL" print "gui/$UID_/$INDEXER" >/dev/null 2>&1 && { ok=1; break; }  # it is loaded after all
+      sleep "$POLL_S"
+    done
+    if [ "$ok" = 1 ]; then
+      deadline=$((SECONDS + INDEXER_HEALTH_WAIT_S))
+      until "$CURL" -fsS -m 2 "http://127.0.0.1:$INDEXER_PORT/healthz" >/dev/null 2>&1; do
+        [ "$SECONDS" -lt "$deadline" ] || { echo ">> WARNING: the indexer was bootstrapped but /healthz did not answer within ${INDEXER_HEALTH_WAIT_S}s: scripts/prod.sh status" >&2; ok=2; break; }
+        sleep "$POLL_S"
+      done
+      [ "$ok" = 1 ] && echo ">> indexer started again (healthz ok)"
+    else
+      echo ">> WARNING: could not bootstrap the indexer (3 tries): launchctl bootstrap gui/$UID_ $AGENTS_DIR/$INDEXER.plist" >&2
+    fi
     stopped_indexer=0
+    [ "$ok" = 1 ]  # the function's status: 0 only when it is loaded AND healthy
   fi
 }
 trap 'restore_indexer; rm -rf "$TMP"' EXIT
@@ -99,8 +128,11 @@ fi
 
 echo ">> 3. stop the indexer"
 if "$LAUNCHCTL" print "gui/$UID_/$INDEXER" >/dev/null 2>&1; then
+  ipid="$(indexer_pid)"
   "$LAUNCHCTL" bootout "gui/$UID_/$INDEXER" || fail "could not stop the indexer"
   stopped_indexer=1
+  wait_indexer_gone "$ipid" || fail "the indexer is still running ${INDEXER_STOP_WAIT_S}s after bootout (127.0.0.1:$INDEXER_PORT still answers or pid ${ipid:-?} is alive). Nothing was wiped."
+  echo "   indexer stopped (process gone, port $INDEXER_PORT closed)"
 else
   echo "   (not loaded)"
 fi
@@ -118,7 +150,7 @@ echo ">> 5. rebuild from Drive"
 counts >"$TMP/rebuilt.json" || fail "counts after rebuild"
 
 echo ">> 6. start the indexer"
-restore_indexer
+restore_indexer || fail "the indexer could not be started again (see the warning above): launchctl bootstrap gui/$UID_ $AGENTS_DIR/$INDEXER.plist, then scripts/prod.sh status"
 
 echo ">> 7. wait for embeddings (up to ${embed_wait}s)"
 waited=0

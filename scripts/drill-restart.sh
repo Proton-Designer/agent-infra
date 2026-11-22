@@ -75,8 +75,14 @@ ROWS="$TMP/rows"; : >"$ROWS"
 DOWN=()   # labels we booted out and have not yet bootstrapped again
 ACTIVE=() # the loaded services found at the start, in install order (restore_all walks this)
 row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$ROWS"; }
-boot_up() {  # bootstrap one label if it is down; records nothing, returns the launchctl status
-  "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$1.plist" >/dev/null 2>&1
+boot_up() {  # bootstrap one label if it is down; up to 3 tries (a bootstrap right after a bootout can fail with EIO / "in progress")
+  local n
+  for n in 1 2 3; do
+    "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$1.plist" >/dev/null 2>&1 && return 0
+    loaded "$1" && return 0
+    sleep "$POLL_S"
+  done
+  return 1
 }
 restore_all() {  # install order (ACTIVE), only the labels still in DOWN: the same order as the normal path
   local l d still

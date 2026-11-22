@@ -43,6 +43,22 @@ def launchctl(a: list[str]) -> int:
         if not f.exists():
             return 3
         f.unlink()
+        if f.name.endswith(
+            "brain-indexer"
+        ):  # launchd returns before the process exits: slow_bootout = seconds it lingers
+            slow = D / "slow_bootout"
+            if slow.exists():
+                import subprocess
+
+                subprocess.Popen(
+                    ["sh", "-c", f'sleep {slow.read_text().strip()}; rm -f "{D}/indexer_up"'],
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                (D / "indexer_up").unlink(missing_ok=True)
         return 0
     if (
         cmd == "kickstart"
@@ -66,11 +82,17 @@ def launchctl(a: list[str]) -> int:
         label = Path(a[2]).name.removesuffix(".plist")
         if not Path(a[2]).exists():
             return 5
+        bf = D / "bfail" / label  # N = the next N bootstraps of this label fail (EIO / in progress)
+        if bf.exists() and int(bf.read_text() or "0") > 0:
+            bf.write_text(str(int(bf.read_text()) - 1))
+            return 5
         f = D / "loaded" / label
         if f.exists():
             return 5
         (D / "loaded").mkdir(exist_ok=True)
         f.write_text("" if label.endswith("backup") else next_pid())
+        if label.endswith("brain-indexer"):
+            (D / "indexer_up").touch()
         return 0
     return 2
 
@@ -110,19 +132,30 @@ def prod(a: list[str]) -> int:
         print(counts_file().read_text().strip())
         return 0
     if a[:2] == ["brain", "wipe"]:
+        if (D / "indexer_up").exists():  # the real ops guard: refused while 127.0.0.1:8711 answers
+            print("brain: the indexer is running", file=sys.stderr)
+            return 1
         if "--yes" not in a:
             return 1
+        log("WIPE at " + str(__import__("time").time()))
         counts_file().write_text(
             json.dumps({"notes": 0, "links": 0, "embedded": 0, "suggested": 0})
         )
         return 0
     if a[:2] == ["brain", "rebuild"]:
-        if (D / "loaded" / "com.agent-infra.brain-indexer").exists():
+        if (D / "indexer_up").exists():
             print("brain: the indexer is running", file=sys.stderr)
             return 1
         counts_file().write_text((D / "rebuild.json").read_text())
         return 0
     return 2
+
+
+def probe(
+    a: list[str],
+) -> int:  # fake `nc -z` and `curl .../healthz`: the indexer answers iff it is up
+    log("probe " + " ".join(a))
+    return 0 if (D / "indexer_up").exists() else 1
 
 
 def brew(a: list[str]) -> int:
@@ -162,7 +195,13 @@ def tsx(a: list[str]) -> int:
 if __name__ == "__main__":
     name = os.environ["FAKE_ROLE"]
     sys.exit(
-        {"launchctl": launchctl, "kill": kill, "prod": prod, "brew": brew, "tsx": tsx}[name](
-            sys.argv[1:]
-        )
+        {
+            "launchctl": launchctl,
+            "kill": kill,
+            "prod": prod,
+            "brew": brew,
+            "tsx": tsx,
+            "nc": probe,
+            "curl": probe,
+        }[name](sys.argv[1:])
     )

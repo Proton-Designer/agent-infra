@@ -107,7 +107,7 @@ class Rig:
         self.agents.mkdir()
         self.bin = tmp / "bin"
         self.bin.mkdir()
-        for role in ("launchctl", "kill", "prod", "brew", "tsx"):
+        for role in ("launchctl", "kill", "prod", "brew", "tsx", "nc", "curl"):
             w = self.bin / role
             w.write_text(f'#!/bin/sh\nFAKE_ROLE={role} exec "{sys.executable}" "{FAKE}" "$@"\n')
             w.chmod(w.stat().st_mode | stat.S_IXUSR)
@@ -116,7 +116,12 @@ class Rig:
             (self.agents / f"{label}.plist").write_text(
                 f"<plist><dict><key>Label</key>{keep}</dict></plist>"
             )
-            (self.d / "loaded" / label).write_text("" if label.endswith("backup") else str(500 + i))
+            pid = (
+                str(90000000 + i) if label.endswith("brain-indexer") else str(500 + i)
+            )  # never a real pid
+            (self.d / "loaded" / label).write_text("" if label.endswith("backup") else pid)
+            if label.endswith("brain-indexer"):
+                (self.d / "indexer_up").touch()
         (self.d / "counts.json").write_text(json.dumps(NOTES))
         (self.d / "rebuild.json").write_text(json.dumps(NOTES))
 
@@ -132,6 +137,7 @@ class Rig:
             "LAUNCHCTL": str(self.bin / "launchctl"), "KILL_BIN": str(self.bin / "kill"),
             "PROD_SH": str(self.bin / "prod"), "TS_EXPOSE": str(self.bin / "tsx"),
             "BREW": str(self.bin / "brew"), "AGENTS_DIR": str(self.agents),
+            "NC": str(self.bin / "nc"), "CURL": str(self.bin / "curl"),
             "DRILL_EVIDENCE_DIR": str(self.d.parent / "evidence"),
             "POLL_S": "0.1", "STATUS_WAIT_S": "1", "KILL_WAIT_S": "1", "NEO4J_WAIT_S": "1",
         }  # fmt: skip
@@ -481,3 +487,96 @@ def test_neo4j_not_under_our_agent_is_refused_with_nothing_changed(rig):
     r = rig.run("drill-neo4j.sh", "--yes")
     assert r.returncode == 1 and "install-neo4j-agent.sh" in r.stderr
     assert not any(ln.startswith(("launchctl kickstart", "prod brain wipe")) for ln in rig.log())
+
+
+# ------------------------------------------------------------------ TASK-055: bootout is asynchronous
+def wipes(rig):
+    return [ln for ln in rig.log() if ln.startswith("WIPE at")]
+
+
+def test_neo4j_waits_for_a_slow_indexer_to_exit_before_the_wipe(rig):
+    (rig.d / "slow_bootout").write_text(
+        "1.5"
+    )  # launchd returned, the process lingers (and 8711 answers) for 1.5 s
+    r = rig.run("drill-neo4j.sh", "--yes", INDEXER_STOP_WAIT_S="20")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "indexer stopped" in r.stdout and len(wipes(rig)) == 1
+
+
+def test_neo4j_an_indexer_that_never_exits_fails_before_any_wipe_and_still_restores_it(rig):
+    (rig.d / "slow_bootout").write_text("60")
+    r = rig.run("drill-neo4j.sh", "--yes", INDEXER_STOP_WAIT_S="1")
+    assert r.returncode == 1 and "still running" in r.stderr and "Nothing was wiped" in r.stderr
+    assert wipes(rig) == []  # the guard was never even asked
+    assert not any(ln.startswith("prod brain wipe") for ln in rig.log())
+    assert any(
+        ln.startswith("launchctl bootstrap") and ln.endswith(f"{INDEXER}.plist") for ln in rig.log()
+    )  # exit trap
+
+
+def test_neo4j_a_live_pid_is_waited_for_not_just_the_port(rig, tmp_path):
+    import subprocess
+    import threading
+
+    proc = subprocess.Popen(["sleep", "30"])
+    (rig.d / "loaded" / INDEXER).write_text(
+        str(proc.pid)
+    )  # a REAL process: bootout (fake) does not kill it
+    (
+        rig.d / "indexer_up"
+    ).unlink()  # the port is already closed; only the pid keeps the drill waiting
+    killed: list[float] = []
+
+    def reap() -> (
+        None
+    ):  # the process lingers 1.2 s after bootout, then exits (reaped, like launchd would)
+        killed.append(time.time())
+        proc.kill()
+        proc.wait()
+
+    threading.Timer(1.2, reap).start()
+    r = rig.run("drill-neo4j.sh", "--yes", INDEXER_STOP_WAIT_S="20")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (w,) = wipes(rig)
+    assert (
+        killed and float(w.split()[-1]) >= killed[0]
+    )  # the wipe ran only after the process was gone
+
+
+def test_neo4j_restore_bootstrap_retries_then_waits_for_healthz(rig):
+    (rig.d / "bfail").mkdir()
+    (rig.d / "bfail" / INDEXER).write_text("2")  # the first two bootstraps fail (EIO / in progress)
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    tries = [
+        ln
+        for ln in rig.log()
+        if ln.startswith("launchctl bootstrap") and ln.endswith(f"{INDEXER}.plist")
+    ]
+    assert (
+        len(tries) == 3
+        and "healthz ok" in r.stdout
+        and any(ln.startswith("probe") and "healthz" in ln for ln in rig.log())
+    )
+    assert INDEXER in rig.loaded()
+
+
+def test_neo4j_an_indexer_that_cannot_be_started_again_is_a_fail_not_a_silent_pass(rig):
+    (rig.d / "bfail").mkdir()
+    (rig.d / "bfail" / INDEXER).write_text("99")
+    r = rig.run("drill-neo4j.sh", "--yes")
+    assert r.returncode == 1 and "could not bootstrap the indexer (3 tries)" in r.stderr
+    assert "could not be started again" in r.stderr
+
+
+def test_restart_drill_bootstrap_retries_a_service_that_is_still_shutting_down(rig):
+    (rig.d / "bfail").mkdir()
+    (rig.d / "bfail" / "com.agent-infra.hub").write_text("2")
+    r = rig.run("drill-restart.sh", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    tries = [
+        ln
+        for ln in rig.log()
+        if ln.startswith("launchctl bootstrap") and ln.endswith("com.agent-infra.hub.plist")
+    ]
+    assert len(tries) == 3 and "com.agent-infra.hub" in rig.loaded()
