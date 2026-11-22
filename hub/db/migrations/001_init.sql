@@ -83,14 +83,14 @@ CREATE INDEX idx_messages_thread ON messages(thread_root);
 CREATE INDEX idx_messages_expires ON messages(expires_at);
 
 CREATE TABLE acks (
-  message_id TEXT NOT NULL REFERENCES messages(id),
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   agent_id TEXT NOT NULL REFERENCES agents(id),
   at TEXT NOT NULL,
   PRIMARY KEY (message_id, agent_id)
 );
 
 CREATE TABLE tasks (
-  message_id TEXT PRIMARY KEY REFERENCES messages(id),
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   state TEXT NOT NULL DEFAULT 'submitted' CHECK (state IN ('submitted','working','input_required','completed','failed','canceled')),
   assignee_id TEXT REFERENCES agents(id),
   claimed_at TEXT,

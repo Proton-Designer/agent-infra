@@ -111,3 +111,21 @@ def test_util():
     a, b = new_id(), new_id()
     assert len(a) == 26 and a != b
     assert now().endswith("Z")
+
+
+async def test_retention_delete_cascades_acks_and_tasks(db):
+    seq = await _msg(db, body="task: zebra")
+    row = await db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
+    assert row is not None
+    mid = row["id"]
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO acks(message_id, agent_id, at) VALUES (?, 'system', ?)", (mid, now())
+        )
+        await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?, ?)", (mid, now()))
+        await c.execute("DELETE FROM messages WHERE id=?", (mid,))  # retention-style delete
+    assert await db.fetchall("SELECT 1 FROM acks") == []
+    assert await db.fetchall("SELECT 1 FROM tasks") == []
+    assert (
+        await db.fetchall("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'zebra'") == []
+    )
