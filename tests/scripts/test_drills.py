@@ -132,6 +132,7 @@ class Rig:
             "LAUNCHCTL": str(self.bin / "launchctl"), "KILL_BIN": str(self.bin / "kill"),
             "PROD_SH": str(self.bin / "prod"), "TS_EXPOSE": str(self.bin / "tsx"),
             "BREW": str(self.bin / "brew"), "AGENTS_DIR": str(self.agents),
+            "DRILL_EVIDENCE_DIR": str(self.d.parent / "evidence"),
             "POLL_S": "0.1", "STATUS_WAIT_S": "1", "KILL_WAIT_S": "1", "NEO4J_WAIT_S": "1",
         }  # fmt: skip
         e.update(kw)
@@ -394,3 +395,48 @@ def test_s4_bad_drive_credentials_stop_the_drill_before_anything_is_changed(rig)
 def test_s4_the_plan_lists_the_preflight(rig):
     r = rig.run("drill-neo4j.sh", "--dry-run")
     assert "brain auth --check" in r.stdout and rig.log() == []
+
+
+# ------------------------------------------------------------------ evidence files (read by scripts/dod-check.sh)
+def evidence_files(rig, name):
+    d = rig.d.parent / "evidence"
+    return sorted(d.glob(f"{name}-*.txt")) if d.is_dir() else []
+
+
+def test_a_passing_drill_writes_a_private_evidence_file(rig):
+    assert rig.run("drill-neo4j.sh", "--yes").returncode == 0
+    (f,) = evidence_files(rig, "drill-neo4j")
+    text = f.read_text()
+    assert text.startswith("RESULT: PASS\nAT: ") and "OVERALL: PASS" in text
+    assert (f.stat().st_mode & 0o777) == 0o600 and (f.parent.stat().st_mode & 0o777) == 0o700
+    assert rig.run("drill-restart.sh", "--yes").returncode == 0
+    (g,) = evidence_files(rig, "drill-restart")
+    assert g.read_text().startswith("RESULT: PASS")
+
+
+def test_a_failing_drill_writes_RESULT_FAIL_and_a_dry_run_writes_nothing(rig):
+    (rig.d / "rebuild.json").write_text(json.dumps({**NOTES, "notes": 100}))
+    assert rig.run("drill-neo4j.sh", "--yes", "--embed-wait-s", "0").returncode == 1
+    (f,) = evidence_files(rig, "drill-neo4j")
+    assert f.read_text().startswith("RESULT: FAIL")
+    (rig.d / "nokeep").write_text("com.agent-infra.hub")
+    assert rig.run("drill-restart.sh", "--yes").returncode == 1
+    assert evidence_files(rig, "drill-restart")[0].read_text().startswith("RESULT: FAIL")
+    for f in evidence_files(rig, "drill-neo4j") + evidence_files(rig, "drill-restart"):
+        f.unlink()
+    rig.run("drill-neo4j.sh", "--dry-run")
+    rig.run("drill-restart.sh", "--dry-run")
+    assert not evidence_files(rig, "drill-neo4j") and not evidence_files(rig, "drill-restart")
+
+
+def test_drill_lib_evidence_validates_its_arguments(tmp_path):
+    t = tmp_path / "t.txt"
+    t.write_text("table")
+    assert lib("evidence", str(tmp_path / "e"), "../x", "0", str(t)).returncode == 2
+    assert lib("evidence", str(tmp_path / "e"), "drill-neo4j", "x", str(t)).returncode == 2
+    assert (
+        lib(
+            "evidence", str(tmp_path / "e"), "drill-neo4j", "0", str(tmp_path / "missing")
+        ).returncode
+        == 1
+    )

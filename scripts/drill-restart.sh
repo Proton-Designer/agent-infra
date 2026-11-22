@@ -11,7 +11,8 @@
 #          private forwards that were up BEFORE the drill) = ok.
 # Phase B  kill -9 each KeepAlive service once and confirm launchd brings it back with a new pid.
 # Output   a PASS/FAIL/SKIP table; exit 0 only if nothing FAILed. Anything booted out is ALWAYS bootstrapped again on exit.
-# Env overrides (tests): LAUNCHCTL, KILL_BIN, PROD_SH, TS_EXPOSE, AGENTS_DIR, POLL_S, STATUS_WAIT_S, KILL_WAIT_S.
+# Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-restart-<UTC time>.txt (first line `RESULT: PASS|FAIL`).
+# Env overrides (tests): LAUNCHCTL, KILL_BIN, PROD_SH, TS_EXPOSE, AGENTS_DIR, POLL_S, STATUS_WAIT_S, KILL_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 LIB="$HERE/drill_lib.py"
@@ -20,6 +21,7 @@ KILL_BIN="${KILL_BIN:-kill}"
 PROD_SH="${PROD_SH:-$HERE/prod.sh}"
 TS_EXPOSE="${TS_EXPOSE:-$HERE/tailscale-expose.sh}"
 AGENTS_DIR="${AGENTS_DIR:-${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}}"
+EVIDENCE_DIR="${DRILL_EVIDENCE_DIR:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/drills}"
 POLL_S="${POLL_S:-3}"
 STATUS_WAIT_S="${STATUS_WAIT_S:-240}"
 KILL_WAIT_S="${KILL_WAIT_S:-90}"
@@ -163,4 +165,7 @@ wait_ok "B:prod.sh status" "$PROD_SH" status
 wait_ok "B:tailscale-expose check (${TS_CHECK[*]:2})" "${TS_CHECK[@]}"
 
 restore_all
-python3 "$LIB" table <"$ROWS"
+python3 "$LIB" table <"$ROWS" | tee "$TMP/table.txt"
+rc=${PIPESTATUS[0]}
+python3 "$LIB" evidence "$EVIDENCE_DIR" drill-restart "$rc" "$TMP/table.txt" || echo "drill-restart: WARNING could not write the evidence file" >&2
+exit "$rc"

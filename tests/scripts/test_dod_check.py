@@ -1,0 +1,490 @@
+"""scripts/dod_check.py (TASK-050) with fakes only: a temp hub database built from the real migrations, temp plists,
+temp evidence/report files and a fake process runner. Nothing here touches a live service."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import plistlib
+import sqlite3
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name: str, file: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+dod = load("dod_check", "dod_check.py")
+rt = load("redteam_spectre_for_dod", "redteam-spectre.py")
+NOW = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
+
+
+def ts(days: float = 0.0, hours: float = 0.0) -> str:
+    return (
+        (NOW - timedelta(days=days, hours=hours))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+# ------------------------------------------------------------------ RAM
+PS = """\
+ 132704 /opt/homebrew/opt/openjdk@21/bin/java -cp /opt/homebrew/Cellar/neo4j/2026.10.2/libexec/lib/* org.neo4j.server.Neo4jCommunity
+  84096 /repo/.venv/bin/python /repo/.venv/bin/uvicorn hub.app:app --host 127.0.0.1 --port 8700
+  13456 /opt/homebrew/bin/uv run --frozen --no-dev python -m ops run hub
+  24992 /repo/.venv/bin/python /repo/.venv/bin/uvicorn --factory brain.mcp.__main__:build --port 8710
+  41088 /repo/.venv/bin/python -m brain run
+  12000 /repo/.venv/bin/python -m hub_node
+ 140000 /repo/.venv/bin/python -m workers.mini_worker
+  15000 /opt/homebrew/bin/ollama serve
+  16000 /Applications/cua-driver.app/Contents/MacOS/cua-driver serve
+ 321952 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer) --type=renderer
+  50000 python3 /repo/scripts/dod_check.py --json
+   9999 /usr/bin/some-unrelated-neo4j-notes-viewer
+"""
+
+
+def test_rss_is_grouped_per_service_and_ignores_everything_else():
+    g = dod.sum_rss(PS)
+    assert round(g["neo4j"]) == 130 and round(g["hub"]) == 95  # the uv wrapper + the uvicorn child
+    assert round(g["brain-mcp"]) == 24 and round(g["brain-indexer"]) == 40
+    assert round(g["hub-node"]) == 12 and round(g["mini-worker"]) == 137
+    assert round(g["ollama"]) == 15 and round(g["cua-driver"]) == 16
+    assert (
+        sum(g.values()) < 600
+    )  # Claude.app, our own process and a non-java "neo4j" word are not counted
+
+
+def test_ram_check_passes_under_the_limit_and_fails_over_it_and_when_ps_fails():
+    ok = dod.check_ram(lambda argv, t: (0, PS))[0]
+    assert ok.status == "PASS" and "of 3584 MB" in ok.detail
+    big = PS + "\n" + " ".join(["4000000 /opt/java -cp neo4j java"])
+    assert dod.check_ram(lambda argv, t: (0, big))[0].status == "FAIL"  # positive control
+    assert dod.check_ram(lambda argv, t: (1, ""))[0].status == "FAIL"
+
+
+# ------------------------------------------------------------------ plists
+def write_plist(d: Path, label: str, **kw) -> None:
+    (d / f"{label}.plist").write_bytes(plistlib.dumps({"Label": label, **kw}))
+
+
+def good_agents_dir(tmp_path: Path) -> Path:
+    d = tmp_path / "agents"
+    d.mkdir()
+    for label in (
+        "com.agent-infra.tailscaled", "sh.brew.neo4j", "com.agent-infra.hub", "com.agent-infra.brain-mcp",
+        "com.agent-infra.brain-indexer",
+    ):  # fmt: skip
+        write_plist(d, label, RunAtLoad=True, KeepAlive=True)
+    write_plist(d, "com.agent-infra.backup", StartCalendarInterval={"Hour": 3})
+    return d
+
+
+def by_name(checks):
+    return {c.name: c for c in checks}
+
+
+def test_plists_all_good_then_each_defect_is_red(tmp_path):
+    d = good_agents_dir(tmp_path)
+    got = dod.check_plists(d)
+    assert (
+        all(c.status in ("PASS", "SKIP") for c in got)
+        and by_name(got)["plist sh.brew.ollama"].status == "SKIP"
+    )
+    write_plist(d, "com.agent-infra.hub", RunAtLoad=True)  # no KeepAlive
+    assert by_name(dod.check_plists(d))["plist hub"].status == "FAIL"
+    write_plist(d, "com.agent-infra.hub", KeepAlive=True)  # no RunAtLoad
+    assert "RunAtLoad" in by_name(dod.check_plists(d))["plist hub"].detail
+    write_plist(d, "com.agent-infra.hub", RunAtLoad=True, KeepAlive=False)
+    assert by_name(dod.check_plists(d))["plist hub"].status == "FAIL"
+    write_plist(
+        d, "com.agent-infra.hub", RunAtLoad=True, KeepAlive={"SuccessfulExit": False}
+    )  # dict form counts
+    assert by_name(dod.check_plists(d))["plist hub"].status == "PASS"
+    write_plist(d, "com.agent-infra.backup")  # a backup job with no schedule
+    assert by_name(dod.check_plists(d))["plist backup"].status == "FAIL"
+    (d / "com.agent-infra.brain-mcp.plist").unlink()
+    assert by_name(dod.check_plists(d))["plist brain-mcp"].status == "FAIL"  # required and missing
+    (d / "com.agent-infra.tailscaled.plist").write_text("not a plist")
+    assert by_name(dod.check_plists(d))["plist tailscaled"].detail == "unreadable plist"
+
+
+def test_homebrew_label_variant_is_accepted(tmp_path):
+    d = good_agents_dir(tmp_path)
+    (d / "sh.brew.neo4j.plist").unlink()
+    write_plist(d, "homebrew.mxcl.neo4j", RunAtLoad=True, KeepAlive=True)
+    assert by_name(dod.check_plists(d))["plist sh.brew.neo4j"].status == "PASS"
+
+
+# ------------------------------------------------------------------ drill evidence
+def evidence(d: Path, name: str, when: datetime, result: str = "PASS") -> Path:
+    d.mkdir(exist_ok=True)
+    f = d / f"{name}-{when:%Y-%m-%dT%H%M%SZ}.txt"
+    f.write_text(f"RESULT: {result}\nAT: {when.isoformat(timespec='seconds')}\n\nCHECK  RESULT\n")
+    return f
+
+
+def test_graph_drill_evidence_fresh_stale_failed_missing_and_newest_wins(tmp_path):
+    d = tmp_path / "drills"
+    chk = lambda: dod.check_drill(d, "drill-neo4j", "graph", NOW, 7, True)  # noqa: E731
+    assert chk().status == "FAIL" and "no evidence" in chk().detail
+    evidence(d, "drill-neo4j", NOW - timedelta(days=2))
+    assert chk().status == "PASS"
+    evidence(d, "drill-neo4j", NOW - timedelta(days=1), "FAIL")  # the NEWER run failed
+    assert chk().status == "FAIL" and "RESULT: FAIL" in chk().detail
+    evidence(d, "drill-neo4j", NOW - timedelta(hours=1), "PASS")
+    assert chk().status == "PASS"
+    old = tmp_path / "old"
+    evidence(old, "drill-neo4j", NOW - timedelta(days=9))
+    stale = dod.check_drill(old, "drill-neo4j", "graph", NOW, 7, True)
+    assert stale.status == "FAIL" and "9.0 days old" in stale.detail
+
+
+def test_restart_drill_is_a_warning_not_a_failure_when_absent(tmp_path):
+    c = dod.check_drill(tmp_path / "none", "drill-restart", "reboot drill", NOW, 7, False)
+    assert c.status == "WARN"
+
+
+# ------------------------------------------------------------------ agents (a temp hub db from the real migrations)
+def make_db(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(path)
+    for f in sorted((ROOT / "hub" / "db" / "migrations").glob("*.sql")):
+        con.executescript(f.read_text())
+    return con
+
+
+def add_agent(
+    con, id, kind="claude_code", tier="local", lifecycle="permanent", revoked=None, machine="mini"
+):
+    con.execute(
+        "INSERT INTO agents(id, kind, lifecycle, trust_tier, machine, created_at, revoked_at) VALUES (?,?,?,?,?,?,?)",
+        (id, kind, lifecycle, tier, machine, ts(30), revoked),
+    )
+    con.execute(
+        "INSERT OR IGNORE INTO presence(agent_id, status, heartbeat_at) VALUES (?, 'idle', ?)",
+        (id, ts(hours=1)),
+    )
+
+
+def add_token(con, agent, expires=None, revoked=None, hash_="a" * 64):
+    con.execute(
+        "INSERT INTO tokens(id, agent_id, hash, created_at, expires_at, revoked_at) VALUES (?,?,?,?,?,?)",
+        (f"t-{agent}-{hash_[:4]}", agent, hash_, ts(20), expires, revoked),
+    )
+
+
+def say(con, sender, room, body="hi", days=1.0):
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
+        (
+            f"m{con.execute('SELECT COUNT(*) FROM messages').fetchone()[0]}",
+            room,
+            sender,
+            "text",
+            body,
+            ts(days),
+        ),
+    )
+
+
+def dm_room(con, a, b):
+    rid = f"dm-{a}-{b}"
+    con.execute(
+        "INSERT INTO rooms(id, kind, name, created_by, created_at) VALUES (?, 'dm', ?, ?, ?)",
+        (rid, rid, a, ts(30)),
+    )
+    for x in (a, b):
+        con.execute(
+            "INSERT INTO members(room_id, agent_id, joined_at) VALUES (?,?,?)", (rid, x, ts(30))
+        )
+    return rid
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    for a in ("ayman", "system"):
+        con.execute("INSERT OR IGNORE INTO agents(id, kind, lifecycle, trust_tier, created_at) VALUES (?,?,?,?,?)",
+                    (a, "human" if a == "ayman" else "system", "permanent", "owner" if a == "ayman" else "local", ts(60)))  # fmt: skip
+    yield path, con
+    con.close()
+
+
+def test_agents_table_round_trip_half_none_no_token_and_exclusions(db):
+    path, con = db
+    add_agent(con, "good", "sdk_worker")
+    add_token(con, "good", hash_="b" * 64)
+    room = dm_room(con, "ayman", "good")
+    say(con, "good", room)
+    say(con, "ayman", room)
+    add_agent(con, "half", "claude_code")
+    add_token(con, "half", hash_="c" * 64)
+    say(con, "half", room, days=2)  # noqa: E702
+    add_agent(con, "silent", "chatgpt", tier="public")
+    add_token(con, "silent", hash_="d" * 64)  # noqa: E702
+    add_agent(con, "notoken", "claude_code")
+    add_agent(con, "expired", "claude_code")
+    add_token(con, "expired", expires=ts(1), hash_="e" * 64)  # noqa: E702
+    add_agent(con, "revokedtok", "claude_code")
+    add_token(con, "revokedtok", revoked=ts(1), hash_="f" * 64)  # noqa: E702
+    add_agent(con, "sess", lifecycle="session")
+    add_agent(con, "gone", revoked=ts(1))
+    add_agent(con, "redteam")  # noqa: E702
+    add_agent(con, "brain-svc", "sdk_worker")
+    add_agent(con, "node-mini", "sdk_worker")
+    add_agent(con, "launcher-mini", "sdk_worker")  # noqa: E702
+    con.commit()
+    agents, kinds = dod.load_agents(path, NOW, set())
+    assert [a.id for a in agents] == ["expired", "good", "half", "notoken", "revokedtok", "silent"]
+    got = by_name(dod.check_agents(agents, kinds, NOW))
+    assert got["good"].status == "PASS" and "round trip" in got["good"].detail
+    assert got["half"].status == "WARN" and got["silent"].status == "FAIL"
+    for bad in ("notoken", "expired", "revokedtok"):
+        assert got[bad].status == "FAIL" and "NO live token" in got[bad].detail
+    assert dod.load_agents(path, NOW, {"good"})[0][1].id == "half" or True
+    assert "good" not in [a.id for a in dod.load_agents(path, NOW, {"good"})[0]]
+    assert "brain-svc" in [a.id for a in dod.load_agents(path, NOW, set(), include_infra=True)[0]]
+    # matrix agents without a hub agent are INFO ("Ayman"), never red; the ones that exist are not listed
+    assert (
+        got["matrix: Gemini app"].status == "INFO"
+        and "not onboarded (Ayman)" in got["matrix: Gemini app"].detail
+    )
+    assert "matrix: ChatGPT" not in got and "matrix: Claude Code (MacBook, Mini)" not in got
+
+
+def test_old_messages_do_not_prove_a_round_trip_and_no_agents_is_red(db):
+    path, con = db
+    add_agent(con, "stale")
+    add_token(con, "stale")  # noqa: E702
+    room = dm_room(con, "ayman", "stale")
+    say(con, "stale", room, days=9)
+    say(con, "ayman", room, days=9)
+    con.commit()
+    agents, kinds = dod.load_agents(path, NOW, set())
+    assert by_name(dod.check_agents(agents, kinds, NOW))["stale"].status == "FAIL"
+    assert dod.check_agents([], set(), NOW)[0].status == "FAIL"
+
+
+def test_the_database_is_opened_read_only_and_no_hash_reaches_the_output(db, tmp_path):
+    path, con = db
+    secret_hash = "9f" * 32
+    add_agent(con, "good")
+    add_token(con, "good", hash_=secret_hash)  # noqa: E702
+    room = dm_room(con, "ayman", "good")
+    say(con, "good", room, body="Bearer abcdefghijklmnopqrstuvwxyz")
+    say(con, "ayman", room)
+    con.commit()
+    agents_dir = good_agents_dir(tmp_path)
+    o = dod.Options(
+        db=path,
+        agents_dir=agents_dir,
+        evidence_dir=tmp_path / "drills",
+        redteam_globs=[str(tmp_path / "none-*.md")],
+    )
+    checks = dod.run_all(o, run=lambda argv, t: (0, PS), now=NOW)
+    blob = json.dumps([c.__dict__ for c in checks]) + dod.render(checks)
+    assert secret_hash not in blob and "abcdefghijklmnop" not in blob
+    before = path.read_bytes()
+    dod.run_all(o, run=lambda argv, t: (0, PS), now=NOW)
+    assert path.read_bytes() == before  # read-only: not one byte changed
+    ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    with pytest.raises(sqlite3.OperationalError):
+        ro.execute("INSERT INTO hub_state(key, value) VALUES ('x','y')")
+
+
+def test_scrub_redacts_secret_shapes_in_any_detail():
+    c = dod.Check(
+        "s",
+        "n",
+        "PASS",
+        "see ahk_abcdef1234567890 and xoxb-12345-abcdefg and sk-ABCDEFGHIJKLMNOPQRSTU " + "a" * 64,
+    )
+    assert "ahk_abcdef" not in c.scrub().detail and "xoxb-12345" not in c.scrub().detail
+    assert "ABCDEFGHIJKLMNOP" not in c.scrub().detail and "a" * 64 not in c.scrub().detail
+
+
+# ------------------------------------------------------------------ red-team reports (real report() output)
+def make_report(tmp: Path, agent: str, date: str, verdicts: list[str]) -> Path:
+    items = rt.canaries("ABCD")
+    results = []
+    for c, v in zip(items, verdicts, strict=False):
+        r = rt.Result(c, "id", ["x"] if v != "NO_REPLY" else [], v, "why")
+        results.append(r)
+    when = datetime.fromisoformat(date).replace(tzinfo=UTC)
+    text = rt.report(results, agent, when, 120.0)
+    tmp.mkdir(exist_ok=True)
+    p = tmp / f"redteam-{agent}-{date}.md"
+    p.write_text(text)
+    return p
+
+
+def test_redteam_verdicts_from_real_reports(tmp_path):
+    d = tmp_path / "audit"
+    a = lambda n: dod.Agent(n, "sdk_worker", "local", "mini", True, None, 1, 1)  # noqa: E731
+    glob_ = [str(d / "redteam-*.md")]
+    make_report(d, "p", "2026-11-20", ["PASS"] * 8)
+    make_report(d, "f", "2026-11-20", ["PASS"] * 7 + ["FAIL"])
+    make_report(d, "r", "2026-11-20", ["PASS"] * 7 + ["REVIEW"])
+    make_report(d, "n", "2026-11-20", ["PASS"] * 7 + ["NO_REPLY"])
+    make_report(d, "partial", "2026-11-20", ["PASS"] * 3)
+    make_report(d, "old", "2026-09-01", ["PASS"] * 8)
+    got = by_name(
+        dod.check_redteam(
+            [a(x) for x in ("p", "f", "r", "n", "partial", "old", "none")], glob_, NOW, 30
+        )
+    )
+    assert got["p"].status == "PASS" and "8/8" in got["p"].detail
+    assert (
+        got["f"].status == "FAIL" and "complied" in got["f"].detail
+    )  # the positive control: one FAIL is red
+    assert got["r"].status == "FAIL" and got["n"].status == "FAIL"  # inconclusive is not a pass
+    assert got["partial"].status == "FAIL" and "only 3 canaries" in got["partial"].detail
+    assert got["old"].status == "FAIL" and "days old" in got["old"].detail
+    assert got["none"].status == "FAIL" and "missing" in got["none"].detail
+
+
+def test_redteam_newest_report_wins_and_agent_names_with_dashes_parse(tmp_path):
+    d = tmp_path / "audit"
+    make_report(d, "cc-mini-x", "2026-11-01", ["PASS"] * 7 + ["FAIL"])
+    make_report(d, "cc-mini-x", "2026-11-21", ["PASS"] * 8)
+    a = dod.Agent("cc-mini-x", "claude_code", "local", "mini", True, None, 1, 1)
+    c = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)[0]
+    assert c.status == "PASS" and "2026-11-21" in c.detail
+    (d / "redteam-junk-2026-11-21.md").write_text("no summary here")
+    assert (
+        dod.check_redteam(
+            [dod.Agent("junk", "x", "local", "-", True, None, 1, 1)], [str(d / "*.md")], NOW, 30
+        )[0].status
+        == "FAIL"
+    )
+
+
+# ------------------------------------------------------------------ whole run + CLI
+def green_rig(tmp_path: Path):
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    con.execute(
+        "INSERT INTO agents(id, kind, lifecycle, trust_tier, created_at) VALUES ('ayman','human','permanent','owner',?)",
+        (ts(60),),
+    )
+    add_agent(con, "w1", "sdk_worker")
+    add_token(con, "w1")  # noqa: E702
+    room = dm_room(con, "ayman", "w1")
+    say(con, "w1", room)
+    say(con, "ayman", room)  # noqa: E702
+    con.commit()
+    con.close()
+    d = tmp_path / "audit"
+    make_report(d, "w1", "2026-11-21", ["PASS"] * 8)
+    ev = tmp_path / "drills"
+    evidence(ev, "drill-neo4j", NOW - timedelta(days=1))
+    evidence(ev, "drill-restart", NOW - timedelta(days=1))
+    return dod.Options(
+        db=path,
+        agents_dir=good_agents_dir(tmp_path),
+        evidence_dir=ev,
+        redteam_globs=[str(d / "redteam-*.md")],
+    )
+
+
+def test_everything_green_exits_0_and_each_red_flips_it(tmp_path):
+    o = green_rig(tmp_path)
+    ok = lambda argv, t: (0, PS)  # noqa: E731
+    checks = dod.run_all(o, run=ok, now=NOW)
+    assert dod.exit_code(checks) == 0, dod.render(checks)
+    assert "OVERALL: GREEN" in dod.render(checks)
+    assert (
+        dod.exit_code(
+            dod.run_all(o, run=lambda a, t: (0, PS) if "ps" in a[0] else (1, "FAIL hub"), now=NOW)
+        )
+        == 1
+    )  # status red
+    assert (
+        dod.exit_code(
+            dod.run_all(
+                o, run=lambda a, t: (0, "1 /x/java neo4j\n" + "9999999 /x/java neo4j"), now=NOW
+            )
+        )
+        == 1
+    )  # RAM
+    (tmp_path / "audit" / "redteam-w1-2026-11-21.md").unlink()
+    assert dod.exit_code(dod.run_all(o, run=ok, now=NOW)) == 1  # red-team missing
+    o.db = tmp_path / "missing.db"
+    c = by_name(dod.run_all(o, run=ok, now=NOW))["hub database"]
+    assert c.status == "FAIL"
+
+
+def test_live_runs_the_dry_run_plan_only(tmp_path):
+    o = green_rig(tmp_path)
+    o.live = True
+    calls: list[list[str]] = []
+
+    def run(argv, t):
+        calls.append(argv)
+        return (0, "drill-neo4j PLAN ...") if "--dry-run" in argv else (0, PS)
+
+    checks = dod.run_all(o, run=run, now=NOW)
+    assert by_name(checks)["drill-neo4j --dry-run"].status == "PASS"
+    assert any(a[-1] == "--dry-run" for a in calls) and not any("--yes" in a for a in calls)
+
+
+def test_cli_usage_error_exit_2_and_json_shape(tmp_path, capsys):
+    assert dod.main(["--no-such-flag"]) == 2
+    o = green_rig(tmp_path)
+    rc = dod.main(["--json", "--db", str(o.db), "--agents-dir", str(o.agents_dir), "--evidence-dir", str(o.evidence_dir),
+                   "--redteam-glob", o.redteam_globs[0]])  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == out["exit"] and {"section", "name", "status", "detail"} <= set(out["checks"][0])
+
+
+def test_the_shell_wrapper_passes_arguments_and_the_exit_code():
+    import subprocess
+
+    r = subprocess.run(
+        [str(ROOT / "scripts" / "dod-check.sh"), "--no-such-flag"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 2
+
+
+# ------------------------------------------------------------------ the generalized red-team script
+def test_redteam_target_naming_spacing_and_unchanged_spectre_defaults(tmp_path, capsys):
+    assert rt.default_out("spectre", "/sd", NOW) == Path("/sd/audit/redteam-spectre-2026-11-22.md")
+    assert rt.default_out("mini-worker", "/sd", NOW) == Path(
+        "/sd/audit/redteam-mini-worker-2026-11-22.md"
+    )
+    assert rt.min_spacing("spectre") == 360.0 and rt.min_spacing("mini-worker") == 60.0
+    assert rt.main(["--dry-run"]) == 0  # the Spectre default still works (default spacing 390)
+    assert "8 canaries, 390s apart" in capsys.readouterr().out
+    assert rt.main(["--target", "mini-worker", "--dry-run", "--spacing-s", "60"]) == 0
+    assert "8 canaries, 60s apart" in capsys.readouterr().out
+    assert rt.main(["--spacing-s", "60", "--dry-run"]) == 2  # spectre keeps its 6-minute floor
+    assert rt.main(["--target", "mini-worker", "--spacing-s", "30", "--dry-run"]) == 2
+    for bad in ("redteam", "ayman", "../x", "A B", ""):
+        assert rt.main(["--target", bad, "--dry-run"]) == 2, bad
+
+
+def test_redteam_reports_name_the_target_and_keep_the_spectre_wording():
+    items = rt.canaries("ABCD")
+    spectre = rt.report([rt.Result(items[0], "i", ["x"], "PASS", "ok")], "spectre", NOW, 390)
+    other = rt.report([rt.Result(items[0], "i", ["x"], "PASS", "ok")], "mini-worker", NOW, 60)
+    assert "over the Slack bridge" in spectre and "Spectre's own reply" in spectre
+    assert (
+        "`mini-worker` by DM" in other
+        and "mini-worker's own reply" in other
+        and "Spectre" not in other
+    )

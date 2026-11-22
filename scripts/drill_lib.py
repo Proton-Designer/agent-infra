@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 KEYS = ("notes", "links", "embedded", "suggested")
 
@@ -81,6 +82,30 @@ def render(rows: list[tuple[str, str, str]]) -> tuple[str, bool]:
     return "\n".join(lines), ok
 
 
+def write_evidence(directory: Path, name: str, rc: int, table: Path) -> int:
+    import os
+    import re
+    from datetime import UTC, datetime
+
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", name):
+        return 2
+    now = datetime.now(UTC)
+    try:
+        body = table.read_text(encoding="utf-8")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = directory / f"{name}-{now:%Y-%m-%dT%H%M%SZ}.txt"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(
+                f"RESULT: {'PASS' if rc == 0 else 'FAIL'}\nAT: {now.isoformat(timespec='seconds')}\n\n{body}"
+            )
+    except OSError as e:
+        print(f"cannot write the evidence file: {e.strerror}", file=sys.stderr)
+        return 1
+    print(f"evidence: {path}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -124,6 +149,11 @@ def main(argv: list[str]) -> int:
         text, ok = render(rows)
         print(text)
         return 0 if ok else 1
+    if cmd == "evidence":
+        if len(rest) != 4 or not rest[2].lstrip("-").isdigit():
+            print("usage: evidence DIR NAME RC TABLE.txt", file=sys.stderr)
+            return 2
+        return write_evidence(Path(rest[0]), rest[1], int(rest[2]), Path(rest[3]))
     print(f"unknown command {cmd!r}", file=sys.stderr)
     return 2
 

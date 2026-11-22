@@ -9,7 +9,9 @@
 #        NOT read the folder) · 2 restart Neo4j (the store survives a restart) · 3 stop the indexer (prod.sh requires it)
 #        · 4 `brain wipe --yes` (brain's own clear_all: only brain-owned labels, NEVER files) · 5 `brain rebuild`
 #        · 6 start the indexer · 7 wait for embeddings · 8 compare. The indexer is ALWAYS started again on exit.
-# Env overrides (tests): PROD_SH, LAUNCHCTL, BREW, AGENTS_DIR, POLL_S, NEO4J_WAIT_S.
+# Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-neo4j-<UTC time>.txt (first line `RESULT: PASS|FAIL`;
+# default dir <AGENT_INFRA_DATA>/drills); scripts/dod-check.sh reads the newest one.
+# Env overrides (tests): PROD_SH, LAUNCHCTL, BREW, AGENTS_DIR, POLL_S, NEO4J_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 LIB="$HERE/drill_lib.py"
@@ -17,6 +19,7 @@ PROD_SH="${PROD_SH:-$HERE/prod.sh}"
 LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 BREW="${BREW:-brew}"
 AGENTS_DIR="${AGENTS_DIR:-${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}}"
+EVIDENCE_DIR="${DRILL_EVIDENCE_DIR:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/drills}"
 POLL_S="${POLL_S:-10}"
 NEO4J_WAIT_S="${NEO4J_WAIT_S:-120}"
 UID_="$(id -u)"
@@ -119,7 +122,8 @@ until python3 "$LIB" compare --quiet --tolerance-pct "$tol" "$TMP/before.json" "
 done
 
 echo ">> 8. compare"
-python3 "$LIB" compare --tolerance-pct "$tol" "$TMP/before.json" "$TMP/after.json"
-rc=$?
+python3 "$LIB" compare --tolerance-pct "$tol" "$TMP/before.json" "$TMP/after.json" | tee "$TMP/table.txt"
+rc=${PIPESTATUS[0]}
+python3 "$LIB" evidence "$EVIDENCE_DIR" drill-neo4j "$rc" "$TMP/table.txt" || echo "drill-neo4j: WARNING could not write the evidence file" >&2
 [ "$rc" = 0 ] && echo "drill-neo4j: PASS (the graph was rebuilt from Drive)" || echo "drill-neo4j: FAIL (see the table; the graph is whatever the rebuild produced: to retry: bootout the indexer first (launchctl bootout gui/$UID_/$INDEXER), then scripts/prod.sh brain rebuild, then start it)" >&2
 exit "$rc"
