@@ -1,5 +1,5 @@
 """The Claude Code plugin's hook script, run exactly as Claude Code runs it: a subprocess with the
-event JSON on stdin. Against a real hub (uvicorn on loopback). No Keychain (HUB_LAUNCHER_TOKEN)."""
+event JSON on stdin. Against a real hub (uvicorn on loopback). No Keychain (HUB_TEST_LAUNCHER_TOKEN)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class Env:
     def env(self, **kw: str) -> dict[str, str]:
         e = {k: v for k, v in os.environ.items() if not k.startswith(("HUB_", "CLAUDE_"))}
         e.update(HUB_URL=self.hub.url, HUB_SESSION_DIR=str(self.dir), HUB_MACHINE="testbox",
-                 HUB_LAUNCHER_TOKEN=self.launcher, HUB_CLAUDE_PID=str(self.pid))  # fmt: skip
+                 HUB_TEST_MODE="1", HUB_TEST_LAUNCHER_TOKEN=self.launcher, HUB_CLAUDE_PID=str(self.pid))  # fmt: skip
         e.update(kw)
         return e
 
@@ -232,7 +232,12 @@ async def test_session_end_marks_away_removes_files_and_skips_clear(tmp_path):
         )
         assert code == 0 and asyncio.get_event_loop().time() - t0 < 3
         assert not e.token_file("sess-aaa").exists() and not (e.dir / "pid-4242.token").exists()
-        assert (await e.agents())[agent_id]["presence"]["status"] in ("away", "offline")
+        gone = (await e.agents()).get(agent_id)  # revoked by DELETE /v1/agents/me
+        assert (
+            gone is None
+            or gone.get("revoked_at")
+            or gone["presence"]["status"] in ("away", "offline")
+        )
 
 
 async def test_hooks_never_break_the_session(tmp_path):
@@ -242,7 +247,7 @@ async def test_hooks_never_break_the_session(tmp_path):
         code, out, err = await e.run(
             "session-start",
             {"session_id": "s1", "source": "startup", "cwd": "/x"},
-            env=e.env(HUB_LAUNCHER_TOKEN=""),
+            env=e.env(HUB_TEST_LAUNCHER_TOKEN=""),
         )
         assert (code, out) == (0, "") and not e.token_file("s1").exists()
         # hub unreachable
@@ -332,3 +337,88 @@ def test_plugin_files_match_the_documented_shapes():
     assert hooks["SessionEnd"][0]["hooks"][0]["timeout"] <= 2  # SessionEnd budget is ~1.5 s
     assert hooks["UserPromptSubmit"][0]["hooks"][0]["timeout"] <= 30
     assert os.access(PLUGIN / "scripts" / "hub-wait", os.X_OK)
+
+
+async def test_doorbell_ignores_old_unread_and_rings_once_for_new(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        await hub.dm("bob", agent_id, "old, never read")
+        await e.run("session-start", {"session_id": "sess-aaa", "source": "resume", "cwd": "/x"})
+        assert (e.dir / "pid-4242.since").exists()  # SessionStart recorded the cursor
+        code, _, err = await e.run(  # the old DM must not ring
+            "doorbell", {"session_id": "sess-aaa"}, env=e.env(HUB_DOORBELL_MAX_S="2")
+        )
+        assert (code, err) == (0, "")
+        proc = await e.start_proc("doorbell", {}, HUB_DOORBELL_MAX_S="20")
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps({"session_id": "sess-aaa"}).encode())
+        proc.stdin.close()
+        await asyncio.sleep(1.5)
+        await hub.dm("bob", agent_id, "new")
+        _, err = await asyncio.wait_for(proc.communicate(), 10)
+        assert proc.returncode == 2 and "1 hub messages" in err.decode()
+        code, _, err = await e.run(  # the same message must not ring again
+            "doorbell", {"session_id": "sess-aaa"}, env=e.env(HUB_DOORBELL_MAX_S="2")
+        )
+        assert (code, err) == (0, "")
+
+
+async def test_env_launcher_token_is_ignored_without_test_mode_and_loose_or_symlinked_tokens_refused(
+    tmp_path,
+):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        code, out, _ = await e.run(  # env token but no HUB_TEST_MODE: no spawn
+            "session-start",
+            {"session_id": "s9", "source": "startup", "cwd": "/x"},
+            env=e.env(HUB_TEST_MODE="0", HUB_TEST_LAUNCHER_TOKEN=e.launcher),
+        )
+        assert (code, out) == (0, "") and not e.token_file("s9").exists()
+        agent_id, _ = await started(e)
+        tf = e.token_file("sess-aaa")
+        real = tf.read_text()
+        tf.unlink()
+        (e.dir / "pid-4242.token").unlink()
+        other = e.dir / "elsewhere"
+        other.write_text(real)
+        os.chmod(other, 0o600)
+        tf.symlink_to(other)  # a symlinked token file is refused
+        code, out, err = await e.run("prompt-submit", {"session_id": "sess-aaa", "prompt": "hi"})
+        assert code == 0
+        assert (await e.agents())[agent_id]["presence"].get("task") != "hi"
+        tf.unlink()
+        write = e.dir / "pid-4242.token"
+        write.write_text(real)
+        os.chmod(write, 0o644)  # loose mode is refused
+        await e.run("prompt-submit", {"session_id": "sess-aaa", "prompt": "hi"})
+        assert (await e.agents())[agent_id]["presence"].get("task") != "hi"
+
+
+def test_log_rotates_and_resume_target_is_well_formed(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hub_hook_t", SCRIPT)
+    assert spec and spec.loader
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(tmp_path / "s"))
+    m.log("x")
+    (tmp_path / "s" / "hook.log").write_text("a" * (m.LOG_MAX_BYTES + 1))
+    m.log("after")
+    assert (tmp_path / "s" / "hook.log.1").exists() and (
+        tmp_path / "s" / "hook.log"
+    ).read_text().count("after") == 1
+    sid = "0b6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0c"
+    t = m.resume_target(sid, "/work/p")
+    assert (
+        t and set(t) == {"session_id", "config_dir", "cwd", "token_file"} and t["session_id"] == sid
+    )
+    assert m.resume_target("sess-aaa", "/work/p") is None and m.resume_target(sid, "rel") is None
+    lock = tmp_path / "s" / "l"
+    assert m.take_lock(lock) is True
+    lock.write_text(str(os.getppid()))  # held by another live process
+    assert m.take_lock(lock) is False
+    lock.write_text("999999999")  # a dead holder is replaced
+    assert m.take_lock(lock) is True

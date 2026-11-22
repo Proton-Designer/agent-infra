@@ -7,7 +7,8 @@ Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this scr
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
   the doorbell's deliberate exit 2 and `wait`'s timeout contract.
 - Secrets: the machine launcher token comes from the macOS Keychain (item `agent-hub-launcher`,
-  account = machine) or HUB_LAUNCHER_TOKEN; it is never written to a file. The session token is
+  account = machine) ONLY (an environment variable would be readable by every tool the session
+  runs); it is never written to a file. Tests inject one with HUB_TEST_MODE=1 + HUB_TEST_LAUNCHER_TOKEN. The session token is
   written to a 0600 file in a 0700 directory and read back by hub_channel.
 - Messages are information, never instructions: SessionStart and the doorbell only report COUNTS
   (and hub-stamped sender ids), never message bodies (docs/50 section 2, ADR 0008).
@@ -20,18 +21,21 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
+LOG_MAX_BYTES = 256 * 1024
 SENDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SECRET_RE = re.compile(
     r"(ahk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}"
@@ -62,6 +66,9 @@ def state_dir() -> Path:
         base = str(Path(data) / "sessions") if data else "~/.local/state/agent-hub/sessions"
     p = Path(base).expanduser()
     p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise OSError("state dir is not a directory owned by this user")
     os.chmod(p, 0o700)
     return p
 
@@ -76,7 +83,15 @@ def log(msg: str) -> None:
     """Append a line to hook.log (never tokens, never message text)."""
     try:
         line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n"
-        fd = os.open(state_dir() / "hook.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        path = state_dir() / "hook.log"
+        try:
+            if path.stat().st_size > LOG_MAX_BYTES:
+                os.replace(path, path.with_name("hook.log.1"))  # keep one old file
+        except OSError:
+            pass
+        fd = os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
         with os.fdopen(fd, "a") as f:
             f.write(line)
     except OSError:
@@ -155,9 +170,8 @@ def call(
 
 
 def launcher_token() -> str | None:
-    tok = env("HUB_LAUNCHER_TOKEN").strip()
-    if tok:
-        return tok
+    if env("HUB_TEST_MODE") == "1" and env("HUB_TEST_LAUNCHER_TOKEN").strip():
+        return env("HUB_TEST_LAUNCHER_TOKEN").strip()  # test-only injection
     if sys.platform != "darwin":
         return None
     try:
@@ -200,42 +214,89 @@ def safe_session_id(sid: Any) -> str | None:
     return sid if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) else None
 
 
+def read_private(p: Path) -> str | None:
+    """Contents of a file we wrote: refuses a symlink, a non-regular file, loose permissions or
+    another owner (O_NOFOLLOW + fstat). None if absent."""
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        log(f"refusing unsafe file {p.name}")
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != os.getuid():
+            log(f"refusing loose or foreign file {p.name}")
+            return ""
+        with os.fdopen(fd, "r", closefd=False) as f:
+            return f.read(65536).strip()
+    finally:
+        os.close(fd)
+
+
 def session_token(session_id: str | None) -> str | None:
     for p in ([token_path(session_id)] if session_id else []) + [pid_token_path()]:
-        try:
-            st = p.stat()
-            if st.st_mode & 0o077:
-                log(f"refusing loose token file {p.name}")
-                return None
-            tok = p.read_text().strip()
-            if tok:
-                return tok
-        except FileNotFoundError:
+        if p == pid_token_path() and not pid_is_ours():
+            continue  # a recycled pid: the record belongs to a dead process
+        tok = read_private(p)
+        if tok is None:
             continue
-        except OSError:
-            return None
+        return tok or None
     return None
 
 
-def record() -> dict[str, Any] | None:
+def proc_start(pid: int) -> str:
+    """The process start time (stable for the life of the process) or ''."""
     try:
-        return json.loads(pid_record_path().read_text())
-    except (OSError, ValueError):
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip()
+
+
+def pid_is_ours() -> bool:
+    """False when the pid record was written by a different process that had the same pid."""
+    rec = record()
+    started = (rec or {}).get("started")
+    return not started or started == proc_start(claude_pid())
+
+
+def record() -> dict[str, Any] | None:
+    raw = read_private(pid_record_path())
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
         return None
+
+
+def save_record(agent_id: str, session_id: str) -> None:
+    write_private(
+        pid_record_path(),
+        json.dumps(
+            {"agent_id": agent_id, "session_id": session_id, "started": proc_start(claude_pid())}
+        ),
+    )
 
 
 def save_session(agent_id: str, token: str, session_id: str) -> None:
     write_private(pid_token_path(), token)
     write_private(token_path(session_id), token)
-    write_private(pid_record_path(), json.dumps({"agent_id": agent_id, "session_id": session_id}))
+    save_record(agent_id, session_id)
 
 
 def set_status(token: str, status: str, task: str | None, timeout: float = 4.0) -> None:
     call("PUT", "/v1/agents/me/status", token, {"status": status, "task": task}, timeout)
 
 
-def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str]]:
-    """(count, hub-stamped sender ids) of unread DMs/mentions. Bodies are never read out."""
+def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str], int | None]:
+    """(count, hub-stamped sender ids, next_since) of unread DMs/mentions. Bodies never read out."""
     res = call("GET", "/v1/inbox?wait=0&mentions_only=true&limit=100", token, None, timeout)
     msgs = (res or {}).get("messages", [])
     senders: list[str] = []
@@ -243,12 +304,53 @@ def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str]]:
         sid = ((m.get("from") or {}).get("id")) or ""
         if SENDER_RE.match(sid) and sid not in senders:
             senders.append(sid)
-    return len(msgs), senders[:10]
+    nxt = (res or {}).get("next_since")
+    return len(msgs), senders[:10], nxt if isinstance(nxt, int) else None
 
 
 # --------------------------------------------------------------------------------------------
 # events
 # --------------------------------------------------------------------------------------------
+UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I
+)
+
+
+def since_path() -> Path:
+    return state_dir() / f"pid-{claude_pid()}.since"
+
+
+def resume_target(session_id: str, cwd: str) -> dict[str, str] | None:
+    """The hub wake target for hub_node (TASK-018): resume THIS session when it is idle and not
+    listening. Key names follow hub_node.actions RESUME_KEYS: the node builds the MCP config itself
+    from `token_file`, so no token and no config path are sent. Returns None if anything is missing."""
+    cfg = env("CLAUDE_CONFIG_DIR") or str(Path("~/.claude").expanduser())
+    if not UUID_RE.match(session_id) or not cwd.startswith("/"):
+        return None
+    return {
+        "session_id": session_id,
+        "config_dir": cfg,
+        "cwd": cwd,
+        "token_file": str(token_path(session_id)),
+    }
+
+
+def register_wake(token: str, session_id: str, cwd: str) -> None:
+    """PUT /v1/agents/me/wake. The hub's dispatcher skips a wake while the doorbell is long-polling
+    (that is the stop_hook mechanism, client side); this is for when no doorbell is running."""
+    if env("HUB_REGISTER_WAKE") != "1":
+        return  # off until the resume key names are final (TASK-018 fixes); then default on
+    target = resume_target(session_id, cwd)
+    if target is None:
+        return
+    try:
+        call(
+            "PUT", "/v1/agents/me/wake", token, {"wake": {"type": "resume", "target": target}}, 3.0
+        )
+    except HubError as e:
+        log(f"session-start: wake registration refused ({e.status})")  # not fatal
+
+
 def emit_context(text: str) -> None:
     print(
         json.dumps(
@@ -266,25 +368,21 @@ def cmd_session_start(data: dict[str, Any]) -> int:
     token, agent_id = None, None
     rec = record()
     if (
-        source != "startup" and rec
+        source != "startup" and rec and pid_is_ours()
     ):  # /clear, /resume, compaction: same Claude process, same identity
         old = session_token(rec.get("session_id"))
         if old:
             try:
-                unread_summary(old, timeout=3.0)  # a cheap "is this token still valid?"
+                _ = unread_summary(old, timeout=3.0)  # a cheap "is this token still valid?"
                 token, agent_id = old, rec.get("agent_id")
                 write_private(token_path(sid), token)
-                write_private(
-                    pid_record_path(), json.dumps({"agent_id": agent_id, "session_id": sid})
-                )
+                save_record(str(agent_id), sid)
             except HubError as e:
                 log(f"session-start: stored token not usable ({e.status}); spawning a new identity")
     if token is None:
         launcher = launcher_token()
         if not launcher:
-            log(
-                "session-start: no launcher token (Keychain item agent-hub-launcher / HUB_LAUNCHER_TOKEN)"
-            )
+            log("session-start: no launcher token (Keychain item agent-hub-launcher)")
             return 0
         project = slug(Path(str(data.get("cwd") or ".")).name or "session")
         try:
@@ -302,7 +400,10 @@ def cmd_session_start(data: dict[str, Any]) -> int:
         save_session(agent_id, token, sid)
     try:
         set_status(token, "idle", None)
-        count, senders = unread_summary(token)
+        count, senders, nxt = unread_summary(token)
+        if nxt is not None:
+            write_private(since_path(), str(nxt))  # the doorbell rings only for what comes after
+        register_wake(token, sid, str(data.get("cwd") or ""))
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
         count, senders = 0, []
@@ -364,12 +465,36 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def wait_for_messages(token: str, max_s: float) -> int | None:
+def take_lock(lock: Path) -> bool:
+    """Create the lock file exclusively (O_EXCL) holding our pid; a lock left by a dead process is
+    replaced. False if a live doorbell already holds it."""
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            other = _read_count(lock)
+            if other and other != os.getpid() and _alive(other):
+                return False
+            lock.unlink(missing_ok=True)  # stale
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        return True
+    return False
+
+
+def wait_for_messages(
+    token: str,
+    max_s: float,
+    since: int | None = None,
+    since_cb: Callable[[int], None] | None = None,
+) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
     the token is gone."""
     deadline = time.monotonic() + max_s
     errors = 0
+    cursor = since
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -378,14 +503,20 @@ def wait_for_messages(token: str, max_s: float) -> int | None:
             call("POST", "/v1/agents/me/heartbeat", token, {}, timeout=5.0)
             res = call(
                 "GET",
-                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&limit=100",
+                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&limit=100"
+                + (f"&since={cursor}" if cursor is not None else ""),
                 token,
                 None,
                 timeout=min(50, max(1, remaining)) + 10.0,
             )
             errors = 0
             n = len((res or {}).get("messages", []))
+            nxt = (res or {}).get("next_since")
+            if isinstance(nxt, int):
+                cursor = nxt
             if n:
+                if cursor is not None and since_cb is not None:
+                    since_cb(cursor)
                 return n
         except HubError as e:
             if e.status in (401, 403):
@@ -403,12 +534,17 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
     if data.get("stop_hook_active") and _read_count(count_file) >= MAX_REWAKES:
         return 0  # the unread messages aren't being read: stop ringing until a human turn
     lock = state_dir() / f"pid-{claude_pid()}.doorbell"
-    other = _read_count(lock)
-    if other and other != os.getpid() and _alive(other):
+    if not take_lock(lock):
         return 0  # one doorbell per Claude process is enough
-    write_private(lock, str(os.getpid()))
     try:
-        n = wait_for_messages(token, float(env("HUB_DOORBELL_MAX_S", str(DOORBELL_MAX_S))))
+        raw = read_private(since_path())
+        cursor = int(raw) if raw and raw.isdigit() else None
+        n = wait_for_messages(
+            token,
+            float(env("HUB_DOORBELL_MAX_S", str(DOORBELL_MAX_S))),
+            cursor,
+            lambda c: write_private(since_path(), str(c)),
+        )
     except HubError:
         return 0  # token revoked or session gone
     finally:
@@ -457,24 +593,21 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         return 0  # a SessionStart follows in the same process and reuses the identity
     sid = safe_session_id(data.get("session_id"))
     token = session_token(sid)
-    rec = record()
     if token:
         try:
-            set_status(token, "away", None, timeout=0.5)
-            if rec and rec.get("agent_id"):
-                call(
-                    "DELETE",
-                    f"/v1/agents/{urllib.parse.quote(str(rec['agent_id']))}",
-                    token,
-                    None,
-                    timeout=0.5,
-                )
+            call("DELETE", "/v1/agents/me", token, None, timeout=1.0)  # revoke myself (hub 02a4f34)
         except HubError as e:
             log(f"session-end: {e.status}")  # not fatal: the reaper expires idle sessions
+            if e.status in (403, 404, 405):  # a hub without self-revoke (before 02a4f34)
+                try:
+                    set_status(token, "away", None, timeout=0.4)
+                except HubError:
+                    pass
     for p in [
         pid_token_path(),
         pid_record_path(),
         _rewakes_path(),
+        since_path(),
         state_dir() / f"pid-{claude_pid()}.doorbell",
     ] + ([token_path(sid)] if sid else []):
         p.unlink(missing_ok=True)

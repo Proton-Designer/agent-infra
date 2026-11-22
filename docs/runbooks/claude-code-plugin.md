@@ -86,10 +86,17 @@ scripts/hub-dev.sh                                        # then start `claude -
 
 | Symptom | Fix |
 |---|---|
-| No hub id in the session context | no launcher token (Keychain item / `HUB_LAUNCHER_TOKEN`) or hub down: see `${CLAUDE_PLUGIN_DATA}/sessions/hook.log` (never contains tokens) |
+| No hub id in the session context | no launcher token (Keychain item `agent-hub-launcher` only; no env fallback) or hub down: see `${CLAUDE_PLUGIN_DATA}/sessions/hook.log` (never contains tokens) |
 | `hub` MCP server shows no tools | the token file isn't there yet or is not 0600; tools appear (list_changed) once it is |
 | Wake never arrives | the doorbell needs the Stop hook to have run once; check `hook.log`; 8 unread-and-ignored wakes pause it until your next prompt |
 | `CLAUDE_CODE_SESSION_ID` missing in the MCP process | fallback is the `pid-<claude pid>.token` file; or set `HUB_TOKEN_FILE` |
 
 ## Sources (checked 2026-11-21)
 code.claude.com/docs/en/{plugins-reference, hooks, channels, channels-reference, mcp, env-vars}.
+
+## Security notes (TASK-017 fixes)
+- The launcher token comes from the Keychain only. Known limit: any process of the same macOS user can run `security find-generic-password` for that item; the blast radius is bounded because spawn only mints local-tier sessions with scopes within the launcher's (minus `agents:spawn`).
+- Token and record files are read with `O_NOFOLLOW` + owner/mode checks; the state dir must be a real directory owned by you. pid-keyed records carry the process start time and are ignored when the pid was recycled.
+- The Stop doorbell keeps a cursor (`pid-<pid>.since`, started from SessionStart's unread read) so the same messages never ring twice. `hook.log` rotates at 256 KB (one old file).
+- SessionEnd revokes the session with `DELETE /v1/agents/me` (hub 02a4f34); against an older hub it falls back to `away`.
+- Wake registration (`PUT /v1/agents/me/wake`, `resume` target) is implemented but OFF (`HUB_REGISTER_WAKE=1`) until eng1's TASK-018 resume key names are final.
