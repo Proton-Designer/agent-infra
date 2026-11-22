@@ -505,3 +505,93 @@ def test_redteam_reports_name_the_target_and_keep_the_spectre_wording():
         and "mini-worker's own reply" in other
         and "Spectre" not in other
     )
+
+
+# ------------------------------------------------------------------ TASK-054: accuracy
+def fresh(con, path):
+    con.commit()  # the checker opens its own read-only connection
+    return path
+
+
+def add_task(con, worker, state="completed", days=1.0):
+    n = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    mid = f"task{n}"
+    con.execute(
+        "INSERT OR IGNORE INTO rooms(id, kind, name, created_by, created_at) VALUES ('wq', 'channel', 'work-queue', 'ayman', ?)",
+        (ts(30),),
+    )
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?, 'wq', 'ayman', 'task', 't', ?)",
+        (mid, ts(days)),
+    )
+    con.execute(
+        "INSERT INTO tasks(message_id, state, assignee_id, updated_at) VALUES (?,?,?,?)",
+        (mid, state, worker, ts(days)),
+    )
+
+
+def test_console_brain_is_plumbing_like_brain_svc(db):
+    path, con = db
+    add_agent(con, "console-brain", "sdk_worker")
+    add_token(con, "console-brain", hash_="1" * 64)
+    assert "console-brain" not in [a.id for a in dod.load_agents(fresh(con, path), NOW, set())[0]]
+    assert "console-brain" in [
+        a.id for a in dod.load_agents(fresh(con, path), NOW, set(), include_infra=True)[0]
+    ]
+
+
+def test_a_task_workers_round_trip_is_a_completed_task_plus_its_result_dm(db):
+    path, con = db
+    add_agent(con, "mini-worker", "sdk_worker")
+    add_token(con, "mini-worker", hash_="2" * 64)
+    add_task(con, "mini-worker")
+    say(
+        con, "mini-worker", dm_room(con, "ayman", "mini-worker")
+    )  # the result DM; nobody DMed the worker
+    agents, kinds = dod.load_agents(fresh(con, path), NOW, set())
+    got = by_name(dod.check_agents(agents, kinds, NOW))["mini-worker"]
+    assert got.status == "PASS" and "task round trip" in got.detail
+    # controls: the same data on a NON-worker kind is only half a round trip; a worker without the completed task fails
+    con.execute("UPDATE agents SET kind='claude_code' WHERE id='mini-worker'")
+    agents, kinds = dod.load_agents(fresh(con, path), NOW, set())
+    assert by_name(dod.check_agents(agents, kinds, NOW))["mini-worker"].status == "WARN"
+    con.execute("UPDATE agents SET kind='sdk_worker' WHERE id='mini-worker'")
+    con.execute("UPDATE tasks SET state='failed'")
+    agents, kinds = dod.load_agents(fresh(con, path), NOW, set())
+    got = by_name(dod.check_agents(agents, kinds, NOW))["mini-worker"]
+    assert got.status != "PASS"
+    con.execute("DELETE FROM messages WHERE sender_id='mini-worker'")
+    agents, kinds = dod.load_agents(fresh(con, path), NOW, set())
+    got = by_name(dod.check_agents(agents, kinds, NOW))["mini-worker"]
+    assert got.status == "FAIL" and "demo-phase3" in got.detail
+
+
+def test_claude_code_is_onboarded_per_device_from_permanent_or_recent_session_agents(db):
+    path, con = db
+    got = by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))
+    assert got["matrix: Claude Code on Mini"].status == "INFO"  # nothing yet
+    assert "setup-macbook.sh" in got["matrix: Claude Code on MacBook"].detail
+    add_agent(con, "cc-mini-1", "claude_code", lifecycle="session", machine="mini")
+    got = by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))
+    assert got["matrix: Claude Code on Mini"].status == "PASS"
+    assert got["matrix: Claude Code on MacBook"].status == "INFO"  # Mini yes, MacBook no
+    # a revoked or long-stale session agent does not count
+    con.execute("UPDATE agents SET revoked_at=? WHERE id='cc-mini-1'", (ts(1),))
+    assert (
+        by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))[
+            "matrix: Claude Code on Mini"
+        ].status
+        == "INFO"
+    )
+    con.execute("UPDATE agents SET revoked_at=NULL WHERE id='cc-mini-1'")
+    con.execute("UPDATE presence SET heartbeat_at=? WHERE agent_id='cc-mini-1'", (ts(20),))
+    assert (
+        by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))[
+            "matrix: Claude Code on Mini"
+        ].status
+        == "INFO"
+    )
+    add_agent(con, "cc-mac", "claude_code", machine="MacBook-Pro")  # permanent, other device
+    got = by_name(dod.check_agents([], set(), NOW, dod.load_devices(fresh(con, path), NOW)))
+    assert got["matrix: Claude Code on MacBook"].status == "PASS"
+    assert "Claude Code (MacBook, Mini)" not in "".join(got)

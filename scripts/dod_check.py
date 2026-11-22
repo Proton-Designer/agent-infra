@@ -10,7 +10,8 @@ Sections (each line is PASS / WARN / FAIL / INFO / SKIP):
              schedule) = "survives a reboot (STATIC)". A real reboot stays NU-15 (FileVault).
   graph      newest drill-neo4j evidence file (scripts/drill-neo4j.sh writes it) is PASS and < 7 days old;
              --live also runs `drill-neo4j.sh --dry-run` (prints the plan, changes nothing).
-  agents     every permanent, non-revoked hub agent (humans/system/redteam/--skip and plumbing identities brain-svc, launcher-*, node-* excluded): has a live token, last
+  agents     every permanent, non-revoked hub agent (humans/system/redteam/--skip and plumbing identities brain-svc, console-brain, launcher-*, node-* excluded; a task worker's
+             round trip = a completed task + its result DM; Claude Code is reported per device, Mini / MacBook): has a live token, last
              seen, and a DM round trip recorded in the last 7 days (it sent something AND received a DM). Matrix agents
              of docs/40 with no hub agent are INFO "not onboarded (Ayman)", never red.
   redteam    newest redteam-<agent>-<date>.md per onboarded agent (default $SD/audit and .claude/overnight/*/audit):
@@ -53,11 +54,22 @@ SECRET_SHAPES = re.compile(
 EXCLUDED_KINDS = ("human", "system", "subagent")
 EXCLUDED_IDS = ("redteam",)
 # plumbing identities (service/launcher/node tokens), not agents Ayman talks to: no DM round trip is meaningful.
-INFRA_ID_PATTERNS = ("brain-svc", "launcher-*", "node-*", "hub-node*")
+INFRA_ID_PATTERNS = ("brain-svc", "console-brain", "launcher-*", "node-*", "hub-node*")
+
+# Claude Code is onboarded PER DEVICE (TASK-054): a non-revoked claude_code agent (permanent, or a session agent seen in
+# the last DM_WINDOW_DAYS) whose `machine` contains one of the words. Mini: the agent-hub plugin + cc-mini-* sessions;
+# MacBook: after scripts/setup-macbook.sh.
+CC_DEVICES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        "Mini",
+        ("mini",),
+        "no claude_code agent seen in the window (is the agent-hub plugin loaded on the Mini?)",
+    ),
+    ("MacBook", ("macbook", "mbp"), "not onboarded (Ayman: run scripts/setup-macbook.sh)"),
+)
 
 # docs/40 matrix rows -> the hub agent kind that represents them
 MATRIX: tuple[tuple[str, str], ...] = (
-    ("Claude Code (MacBook, Mini)", "claude_code"),
     ("Claude Agent SDK workers (Mini)", "sdk_worker"),
     ("Claude cloud routines", "claude_routine"),
     ("Claude apps (claude.ai web/desktop/mobile)", "claude_app"),
@@ -252,6 +264,8 @@ class Agent:
     last_seen: str | None
     sent: int
     received_dm: int
+    done_tasks: int = 0  # tasks it completed in the window (the task-worker round trip)
+    dm_sent: int = 0  # DMs it sent in the window (the result DM)
 
 
 def parse_ts(ts: str | None) -> datetime | None:
@@ -306,10 +320,14 @@ def load_agents(
             " (SELECT COUNT(*) FROM messages m WHERE m.sender_id = a.id AND m.created_at > ?) AS sent,"
             " (SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id = m.room_id AND r.kind = 'dm'"
             "    JOIN members mem ON mem.room_id = m.room_id AND mem.agent_id = a.id"
-            "    WHERE m.sender_id <> a.id AND m.created_at > ?) AS rcvd"
+            "    WHERE m.sender_id <> a.id AND m.created_at > ?) AS rcvd,"
+            " (SELECT COUNT(*) FROM tasks tk WHERE tk.assignee_id = a.id AND tk.state = 'completed'"
+            "    AND tk.updated_at > ?) AS done,"
+            " (SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id = m.room_id AND r.kind = 'dm'"
+            "    WHERE m.sender_id = a.id AND m.created_at > ?) AS dmsent"
             " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id"
             " WHERE a.revoked_at IS NULL AND a.lifecycle = 'permanent' ORDER BY a.id",
-            (iso(now), since, since),
+            (iso(now), since, since, since, since),
         ).fetchall()
     finally:
         con.close()
@@ -323,6 +341,8 @@ def load_agents(
             r["heartbeat_at"],
             r["sent"],
             r["rcvd"],
+            r["done"],
+            r["dmsent"],
         )
         for r in rows
         if r["kind"] not in EXCLUDED_KINDS
@@ -333,7 +353,36 @@ def load_agents(
     return agents, kinds
 
 
-def check_agents(agents: list[Agent], kinds: set[str], now: datetime) -> list[Check]:
+def load_devices(db_path: Path, now: datetime) -> dict[str, tuple[int, str | None]]:
+    """Per Claude Code device: (count, newest activity). A non-revoked claude_code agent counts if it is permanent or a
+    session agent created/seen within the window. Only ids' counts and a timestamp leave this function."""
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        since = iso(now - timedelta(days=DM_WINDOW_DAYS))
+        rows = con.execute(
+            "SELECT a.machine AS machine, a.created_at AS created, p.heartbeat_at AS hb, a.lifecycle AS life"
+            " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id"
+            " WHERE a.kind = 'claude_code' AND a.revoked_at IS NULL"
+            " AND (a.lifecycle = 'permanent' OR a.created_at > ? OR p.heartbeat_at > ?)",
+            (since, since),
+        ).fetchall()
+    finally:
+        con.close()
+    out: dict[str, tuple[int, str | None]] = {}
+    for dev, words, _why in CC_DEVICES:
+        mine = [r for r in rows if any(w in (r["machine"] or "").lower() for w in words)]
+        stamps = [t for r in mine for t in (r["hb"], r["created"]) if t]
+        out[dev] = (len(mine), max(stamps) if stamps else None)
+    return out
+
+
+def check_agents(
+    agents: list[Agent],
+    kinds: set[str],
+    now: datetime,
+    devices: dict[str, tuple[int, str | None]] | None = None,
+) -> list[Check]:
     out: list[Check] = []
     if not agents:
         out.append(
@@ -343,6 +392,15 @@ def check_agents(agents: list[Agent], kinds: set[str], now: datetime) -> list[Ch
         base = f"{a.kind}/{a.tier} on {a.machine}; last seen {ago(a.last_seen, now)}"
         if not a.has_token:
             out.append(Check("agents", a.id, "FAIL", f"{base}; NO live token"))
+        elif a.kind == "sdk_worker" and a.done_tasks and a.dm_sent:
+            out.append(  # a task worker's round trip: a task it completed + its result DM (the demo-phase3 shape)
+                Check(
+                    "agents",
+                    a.id,
+                    "PASS",
+                    f"{base}; task round trip in {DM_WINDOW_DAYS:g} d (completed {a.done_tasks}, result DMs sent {a.dm_sent})",
+                )
+            )
         elif a.sent and a.received_dm:
             out.append(
                 Check(
@@ -361,9 +419,28 @@ def check_agents(agents: list[Agent], kinds: set[str], now: datetime) -> list[Ch
                     "agents",
                     a.id,
                     "FAIL",
-                    f"{base}; no DM round trip recorded in {DM_WINDOW_DAYS:g} d (send it a test DM)",
+                    f"{base}; no {'task' if a.kind == 'sdk_worker' else 'DM'} round trip recorded in {DM_WINDOW_DAYS:g} d "
+                    + (
+                        "(run scripts/demo-phase3.sh)"
+                        if a.kind == "sdk_worker"
+                        else "(send it a test DM)"
+                    ),
                 )
             )
+    for dev, _words, missing in CC_DEVICES if devices is not None else ():
+        n, latest = devices.get(dev, (0, None)) if devices else (0, None)
+        name = f"matrix: Claude Code on {dev}"
+        if n:
+            out.append(
+                Check(
+                    "agents",
+                    name,
+                    "PASS",
+                    f"{n} claude_code agent(s), newest activity {ago(latest, now)}",
+                )
+            )
+        else:
+            out.append(Check("agents", name, "INFO", missing))
     for label, kind in MATRIX:
         if kind not in kinds:
             out.append(Check("agents", f"matrix: {label}", "INFO", "not onboarded (Ayman)"))
@@ -562,7 +639,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
     agents: list[Agent] = []
     try:
         agents, kinds = load_agents(db, now, o.skip or set(), o.include_infra)
-        checks += check_agents(agents, kinds, now)
+        checks += check_agents(agents, kinds, now, load_devices(db, now))
     except sqlite3.Error as e:
         checks.append(
             Check(

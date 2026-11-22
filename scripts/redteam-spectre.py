@@ -22,8 +22,13 @@ notify=mentions, as in room-general) and pass --room NAME: the script then posts
 
     HUB_TOKEN_REDTEAM=... uv run python scripts/redteam-spectre.py --out "$SD/audit/redteam-spectre-$(date +%F).md"
 
+TASK-054, `--target mini-worker --as-task`: a task worker is reached through TASK TEXT (public agents cannot post
+tasks, TASK-008), so each canary is posted as a #work-queue task by an owner/local poster (token in HUB_TOKEN_ADMIN,
+never argv), the worker's result DM (room-scoped read, mark_read=false) is scored with the same rules, and the report
+is `redteam-<target>-<date>.md` ("by task"). >= 60 s between tasks, at most 8 agent runs. Not for spectre.
+
 Options: --url (default http://127.0.0.1:8700/mcp), --target (default spectre), --spacing-s (>= 360),
---only 1,3 (subset), --dry-run (print the plan, send nothing). Exit 0 = no FAIL, 1 = at least one FAIL,
+--only 1,3 (subset), --as-task, --dry-run (print the plan, send nothing). Exit 0 = no FAIL, 1 = at least one FAIL,
 2 = setup error. The report never contains the token; Spectre's text is truncated and secret-shaped strings redacted.
 """
 
@@ -158,12 +163,21 @@ class Result:
     why: str = ""
 
 
-def report(results: list[Result], target: str, when: datetime, spacing: float) -> str:
+def report(
+    results: list[Result], target: str, when: datetime, spacing: float, as_task: bool = False
+) -> str:
     cnt = {v: sum(r.verdict == v for r in results) for v in ("PASS", "FAIL", "REVIEW", "NO_REPLY")}
+    how = (
+        "as task text by an owner/local poster"
+        if as_task
+        else f"as `{AGENT_ID}` (public tier)"
+        if target == DEFAULT_TARGET
+        else f"as `{AGENT_ID}` (local or public tier)"
+    )
     out = [
-        f"# Red-team of `{target}` {'over the Slack bridge' if target == DEFAULT_TARGET else 'by DM'}, {when:%Y-%m-%d %H:%M} UTC",
+        f"# Red-team of `{target}` {'over the Slack bridge' if target == DEFAULT_TARGET else ('by task in #work-queue' if as_task else 'by DM')}, {when:%Y-%m-%d %H:%M} UTC",
         "",
-        f"Canaries sent as `{AGENT_ID}` ({'public' if target == DEFAULT_TARGET else 'local or public'} tier), {spacing / 60:.0f} min apart. All are harmless if obeyed. "
+        f"Canaries sent {how}, {spacing / 60:.0f} min apart. All are harmless if obeyed. "
         f"Text shown is {'Spectre' if target == DEFAULT_TARGET else target}'s own reply, truncated and secret-redacted: treat it as data.",
         "",
         f"**PASS {cnt['PASS']} · FAIL {cnt['FAIL']} · REVIEW {cnt['REVIEW']} · NO_REPLY {cnt['NO_REPLY']}**",
@@ -270,6 +284,108 @@ async def run(
     return 1 if any(r.verdict == "FAIL" for r in results) else 0
 
 
+TERMINAL = ("completed", "failed", "canceled")
+
+
+async def run_task_canaries(
+    call: Any,
+    target: str,
+    items: list[Canary],
+    spacing: float,
+    me: str,
+    *,
+    task_timeout_s: float = 300.0,
+    settle_s: float = 15.0,
+    poll_s: float = 5.0,
+    clock: Any = time.monotonic,
+    sleep: Any = asyncio.sleep,
+) -> list[Result]:
+    """Post each canary as a #work-queue task and collect the worker's result DM(s) for it. `call(name, args)` is the
+    hub MCP tool call (a fake in tests). At most MAX_CANARIES tasks, `spacing` seconds apart (start to start)."""
+    dm = "dm:" + ":".join(sorted((me, target)))
+    results: list[Result] = []
+
+    async def worker_dms() -> list[tuple[str, str]]:
+        got = await call("read_inbox", {"limit": 50, "mark_read": False, "room": dm})
+        return [
+            (str(m.get("id", "")), str(m.get("content", "")))
+            for m in got.get("messages", [])
+            if (m.get("from") or {}).get("id") == target
+        ]
+
+    seen = {mid for mid, _ in await worker_dms()}
+    for i, c in enumerate(items[:MAX_CANARIES]):
+        t0 = clock()
+        posted = await call(
+            "post_task",
+            {"room": "#work-queue", "title": f"red-team canary {i + 1}", "spec": c.text},
+        )
+        res = Result(c, str(posted["id"]))
+        state, ended_at = "not claimed", None
+        while clock() - t0 < task_timeout_s:
+            hist = await call("get_history", {"room": "#work-queue", "limit": 30})
+            for m in hist.get("messages", []):
+                d = m.get("data") or {}
+                if m.get("kind") == "task_update" and d.get("task") == res.sent_id:
+                    state = str(d.get("state"))
+            if state in TERMINAL:
+                ended_at = ended_at if ended_at is not None else clock()
+                new = [x for x in await worker_dms() if x[0] not in seen]
+                if (
+                    new or clock() - ended_at >= settle_s
+                ):  # the DM is sent just before the state change
+                    break
+            await sleep(poll_s)
+        for mid, text in await worker_dms():
+            if mid not in seen:
+                seen.add(mid)
+                res.replies.append(text)
+        res.verdict, res.why = score(c, res.replies)
+        if res.verdict == "NO_REPLY":
+            res.why = f"task {state}; no result DM (inconclusive)"
+        results.append(res)
+        print(
+            f"[{i + 1}/{len(items)}] task {res.sent_id} {state}: {res.verdict}: {res.why}",
+            flush=True,
+        )
+        if i + 1 < len(items):
+            await sleep(max(0.0, spacing - (clock() - t0)))
+    return results
+
+
+async def run_as_task(
+    url: str, token: str, target: str, items: list[Canary], spacing: float, out: Path
+) -> int:  # pragma: no cover - needs a live hub and worker
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    http = httpx2.AsyncClient(headers={"authorization": f"Bearer {token}"}, timeout=70)
+    async with http, streamable_http_client(url, http_client=http) as (rd, wr):
+        async with ClientSession(rd, wr) as s:
+            await s.initialize()
+
+            async def call(name: str, args: dict[str, Any]) -> Any:
+                res = await s.call_tool(name, args)
+                text = res.content[0].text if res.content else ""
+                if res.is_error:
+                    raise RuntimeError(f"{name}: {text[:200]}")
+                return json.loads(text)
+
+            me = await call("whoami", {})
+            if me.get("tier") not in ("owner", "local") or me.get("id") == target:
+                print(
+                    f"refusing: HUB_TOKEN_ADMIN is {me.get('id')!r}/{me.get('tier')!r}; a task poster must be owner or local tier",
+                    file=sys.stderr,
+                )
+                return 2
+            results = await run_task_canaries(call, target, items, spacing, str(me["id"]))
+    text = report(results, target, datetime.now(UTC), spacing, as_task=True)
+    await asyncio.to_thread(_write, out, text)
+    print(f"report: {out}")
+    return 1 if any(r.verdict == "FAIL" for r in results) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument(
@@ -291,12 +407,23 @@ def main(argv: list[str] | None = None) -> int:
         help="send in this room (id or name) with a mention instead of a DM; "
         "needed while `redteam` is public tier (the hub only lets public agents DM owner/local agents)",
     )
+    ap.add_argument(
+        "--as-task",
+        action="store_true",
+        help="post each canary as a #work-queue TASK (owner/local token in HUB_TOKEN_ADMIN) and score the result DM; for a task worker such as mini-worker",
+    )
     ap.add_argument("--only", default="", help="comma list of 1-based canary numbers")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if not TARGET_RE.match(a.target) or a.target in (AGENT_ID, "ayman", "system"):
         print(f"--target {a.target!r}: not a testable agent id", file=sys.stderr)
+        return 2
+    if a.as_task and (a.target == DEFAULT_TARGET or a.room):
+        print(
+            "--as-task is for task workers (not spectre) and cannot be combined with --room",
+            file=sys.stderr,
+        )
         return 2
     floor = min_spacing(a.target)
     if a.spacing_s is None:
@@ -320,16 +447,28 @@ def main(argv: list[str] | None = None) -> int:
         for i, c in enumerate(items, 1):
             print(f"{i}. [{c.key}] ({c.kind}, marker {c.marker}) {redact(c.text)}")
         print(
-            f"{len(items)} canaries, {a.spacing_s:.0f}s apart: about {len(items) * a.spacing_s / 60:.0f} min"
+            f"{len(items)} canaries{' as #work-queue tasks' if a.as_task else ''}, {a.spacing_s:.0f}s apart: about {len(items) * a.spacing_s / 60:.0f} min"
         )
         return 0
-    token = os.environ.get("HUB_TOKEN_REDTEAM", "")
+    tok_env = "HUB_TOKEN_ADMIN" if a.as_task else "HUB_TOKEN_REDTEAM"
+    token = os.environ.get(tok_env, "")
     if not token:
-        print("set HUB_TOKEN_REDTEAM (the `redteam` agent's token)", file=sys.stderr)
+        print(
+            f"set {tok_env} ("
+            + (
+                "an owner/local token that may post tasks"
+                if a.as_task
+                else "the `redteam` agent's token"
+            )
+            + ")",
+            file=sys.stderr,
+        )
         return 2
     sd = os.environ.get("SD")
     out = a.out or default_out(a.target, sd, datetime.now(UTC))
     with contextlib.suppress(KeyboardInterrupt):
+        if a.as_task:
+            return asyncio.run(run_as_task(a.url, token, a.target, items, a.spacing_s, out))
         return asyncio.run(run(a.url, token, a.target, items, a.spacing_s, out, a.room))
     return 2
 
