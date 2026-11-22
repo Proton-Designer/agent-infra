@@ -37,3 +37,26 @@ Note: `claude mcp add --header` keeps the brain bearer in `~/.claude.json` (your
 10. **Neo4j Browser:** open `https://mini.tail497910.ts.net:7473` (published by `scripts/tailscale-expose.sh apply`; connect URL `bolt+s://mini.tail497910.ts.net:7687`; password in the Mini's `secrets/neo4j_password`). Fallback without the tailnet forward: `ssh -L 7474:127.0.0.1:7474 -L 7687:127.0.0.1:7687 aymanmohammed@mini.tail497910.ts.net`, open `http://127.0.0.1:7474`.
 
 Troubleshooting: `FAIL … /healthz` means the Mini is asleep or `scripts/tailscale-expose.sh apply` was not run; hub-node logs are in `~/Library/Logs/agent-infra/`.
+
+## Outside test (one command: TASK-051)
+Run on the MacBook, Tailscale connected, from a clone of the repo (needs `uv`; the token comes from the Keychain item `agent-hub-launcher` that `setup-macbook.sh` stored):
+```
+scripts/outside-test.sh                 # all checks
+scripts/outside-test.sh --skip-worker   # no agent run, no credit used
+scripts/outside-test.sh --skip-spectre  # without the Slack round trip
+scripts/outside-test.sh --node          # also: the Mini's hub-node is online
+scripts/outside-test.sh --hub https://mini.tail497910.ts.net:8443
+```
+It prints a timeline per round trip and a PASS/FAIL/SKIP table; exit 0 = all passed, 1 = a check failed, 2 = setup problem (no Keychain token, a cleartext `--hub`). The token is never printed or put on a command line, and what agents say is never printed (only that a matching reply arrived).
+
+| Check | What passes |
+|---|---|
+| tailnet | `tailscale status` lists the Mini (SKIP when the CLI is not installed) |
+| reachable | `<hub>/healthz` 200 and `<hub>/dashboard` answers 303 to the login (the private app) |
+| public | `https://mini…/dashboard` 404 and `/mcp` without a token 401 (the public app only) |
+| identity | MCP `whoami` over `<hub>/mcp`; must be a local or owner token |
+| worker | a harmless task in #work-queue is claimed and completed, and mini-worker's DM carries a random marker (about 3 s live; **spends one agent run** of the worker's credit) |
+| spectre | DM `ping OUTSIDE-xxxxxx: reply with the word received`; a NEW message from spectre containing `received` or the marker must arrive within 180 s. If the hub refuses the DM (an external agent's contact policy is usually `contacts_only` and the launcher is not the owner) it posts a mention in `#general` instead (`--spectre-room`), which the Slack bridge carries just the same; the table says which path was used |
+| node | (`--node`) a `node-*` agent of machine `mini` is online |
+
+If spectre FAILs: look at the `#hub-spectre` thread, the ring on the console Security page (switched off? session expired?) and whether Instinct is running; the worker FAIL text says whether the task was never claimed, failed, or completed without the marker.
