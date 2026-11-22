@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from workers.mini_worker.config import ConfigError, from_env, resolve_api_env, resolve_token
+from workers.mini_worker.config import CachedToken, ConfigError, from_env, resolve_api_env
 from workers.mini_worker.hubapi import HubApi
 from workers.mini_worker.runner import SdkRunner
 from workers.mini_worker.worker import Worker
@@ -37,8 +37,8 @@ async def amain() -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         settings = from_env()
-        token = resolve_token(settings)
-        if not token:
+        cached = CachedToken(settings)
+        if not cached.get():
             raise ConfigError(
                 "no worker token (HUB_WORKER_TOKEN_FILE or Keychain item agent-hub-worker)"
             )
@@ -52,9 +52,9 @@ async def amain() -> int:
     async with httpx.AsyncClient(base_url=settings.hub_url, timeout=30) as client:
         worker = Worker(
             settings,
-            HubApi(client, lambda: resolve_token(settings)),
+            HubApi(client, cached.get, cached.refresh),
             SdkRunner(),
-            lambda: resolve_token(settings),
+            cached.get,
             api_env,
         )
         task = asyncio.create_task(worker.run())

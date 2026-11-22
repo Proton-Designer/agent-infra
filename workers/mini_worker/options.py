@@ -59,7 +59,7 @@ def build_prompt(task_id: str, sender: str, title: str, spec: str, inputs: Any) 
 def tool_names(s: Settings) -> tuple[list[str], list[str]]:
     allowed = [f"mcp__hub__{t}" for t in HUB_TOOLS_ALLOWED]
     denied = [f"mcp__hub__{t}" for t in HUB_TOOLS_DENIED] + list(BUILTIN_TOOLS_DENIED)
-    if s.brain_url:
+    if s.brain_url and s.brain_domains:
         allowed += [f"mcp__brain__{t}" for t in BRAIN_TOOLS_ALLOWED]
         denied += [f"mcp__brain__{t}" for t in BRAIN_TOOLS_DENIED if t != "read_note"]
         if s.allow_read_note:
@@ -74,7 +74,7 @@ def mcp_servers(s: Settings, token: str) -> dict[str, dict[str, Any]]:
     servers: dict[str, dict[str, Any]] = {
         "hub": {"type": "http", "url": s.hub_url.rstrip("/") + "/mcp", "headers": headers}
     }
-    if s.brain_url:
+    if s.brain_url and s.brain_domains:
         servers["brain"] = {"type": "http", "url": s.brain_url, "headers": headers}
     return servers
 

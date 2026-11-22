@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import sys
@@ -85,6 +86,7 @@ class Stack:
         self, runner: AgentRunner, who: str = "mini-worker", **kw: Any
     ) -> tuple[Worker, RecordingApi]:
         api = self.api(who)
+        kw.setdefault("brain_domains", ("work",))
         s = Settings(agent_id=who, wait_s=1.0, max_budget_usd=0.25, max_turns=7, **kw)
         return Worker(s, api, runner, lambda: self.tokens[who]), api
 
@@ -238,12 +240,17 @@ async def test_agent_gets_no_builtin_tools_and_the_caps_and_strict_mcp(tmp_path)
         ):
             assert banned not in allowed and banned in o["disallowed_tools"], banned
         assert "untrusted" in o["system_prompt"] and "NEEDS USER" in o["system_prompt"]
-        with_note = opt.sdk_kwargs(Settings(allow_read_note=True), "t")
+        with_note = opt.sdk_kwargs(Settings(allow_read_note=True, brain_domains=("work",)), "t")
         assert (
             "mcp__brain__read_note" in with_note["allowed_tools"]
             and "mcp__brain__read_note" not in with_note["disallowed_tools"]
         )
         assert "brain" not in opt.sdk_kwargs(Settings(brain_url=""), "t")["mcp_servers"]
+        # no brain domains granted (the default) = no brain server and no brain tools at all
+        none = opt.sdk_kwargs(Settings(), "t")
+        assert set(none["mcp_servers"]) == {"hub"} and not any(
+            "brain" in t for t in none["allowed_tools"]
+        )
 
 
 async def test_task_text_is_data_never_in_logs_presence_or_notes(tmp_path):
@@ -304,7 +311,8 @@ async def test_only_tasks_for_me_are_considered(tmp_path):
 
 async def test_hourly_cap_leaves_extra_tasks_unclaimed_for_someone_else(tmp_path):
     async with open_stack(tmp_path) as st:
-        a, b = await st.post_task(title="a"), await st.post_task(title="b")
+        a = await st.post_task(title="a")
+        b = await st.post_task(title="b")
         w, _ = st.worker(FakeRunner(), max_tasks_per_hour=1)
         assert await w.handle(await st.envelope(a["id"])) == "completed"
         assert await w.handle(await st.envelope(b["id"])) == "rate_limited"
@@ -447,3 +455,128 @@ def test_config_validation_and_secret_files(tmp_path):
     link.symlink_to(f)
     with pytest.raises(ConfigError):
         read_secret_file(link)
+
+
+async def test_allowed_senders_spec_cap_and_daily_usd_cap(tmp_path):
+    async with open_stack(tmp_path) as st:
+        mine = await st.post_task(title="a", spec="x" * 50)
+        runner = FakeRunner(Outcome(True, text="ok", cost_usd=0.2, turns=1))
+        w, _ = st.worker(runner, allowed_senders=("somebody-else",))
+        assert await w.handle(await st.envelope(mine["id"])) == "skipped" and runner.calls == []
+        assert (await st.task_row(mine["id"]))["state"] == "submitted"  # untouched: left for others
+        w, _ = st.worker(
+            runner, allowed_senders=("poster",), max_spec_chars=10, max_usd_per_day=0.5
+        )
+        assert await w.handle(await st.envelope(mine["id"])) == "completed"
+        assert "x" * 10 in runner.calls[0][0] and "x" * 11 not in runner.calls[0][0]  # spec capped
+        # spent 0.2, cap 0.5, per-task cap 0.25: another task could reach 0.45 <= 0.5 -> allowed,
+        # after that 0.4 + 0.25 > 0.5 -> refused
+        b, c = await st.post_task(title="b"), await st.post_task(title="c")
+        assert await w.handle(await st.envelope(b["id"])) == "completed"
+        assert await w.handle(await st.envelope(c["id"])) == "rate_limited"
+        assert (await st.task_row(c["id"]))["state"] == "submitted"
+
+
+async def test_rate_limited_tasks_are_retried_not_consumed(tmp_path):
+    async with open_stack(tmp_path) as st:
+        await st.post_task(title="a")
+        b = await st.post_task(title="b")
+        t = {"now": 0.0}
+        sleeps: list[float] = []
+
+        async def fake_sleep(d: float) -> None:
+            sleeps.append(d)
+            t["now"] += 4000  # the hour passes
+            await asyncio.sleep(0)
+
+        runner = FakeRunner()
+        w, _ = st.worker(runner, max_tasks_per_hour=1)
+        w.clock, w.sleep = lambda: t["now"], fake_sleep
+        task = asyncio.create_task(w.run())
+        for _ in range(200):
+            if len(runner.calls) == 2:
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert len(runner.calls) == 2 and 30.0 in sleeps  # the second ran after the pause
+        assert (await st.task_row(b["id"]))["state"] == "completed"
+
+
+async def test_startup_releases_tasks_it_still_holds_and_tolerates_old_hubs():
+    calls: list[tuple[str, str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/tasks":
+            assert req.url.params["claimed_by"] == "me" and req.url.params["state"] == "working"
+            return httpx.Response(200, json={"tasks": [{"message_id": "m1"}, {"message_id": "m2"}]})
+        calls.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={})
+
+    api = HubApi(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://h"), lambda: "t"
+    )
+    w = Worker(Settings(), api, FakeRunner(), lambda: "t")
+    assert await w.release_stale() == 2
+    assert calls == [
+        (
+            "PUT",
+            f"/v1/tasks/{m}",
+            {"state": "failed", "note": "worker restarted", "result_ref": "worker restarted"},
+        )
+        for m in ("m1", "m2")
+    ]
+    old = HubApi(
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(404, json={})),
+            base_url="http://h",
+        ),
+        lambda: "t",
+    )
+    assert await Worker(Settings(), old, FakeRunner(), lambda: "t").release_stale() == 0
+
+
+async def test_token_is_cached_and_reread_once_on_401():
+    seen: list[str] = []
+    state = {"tok": "old"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers["authorization"])
+        return httpx.Response(401 if req.headers["authorization"].endswith("old") else 200, json={})
+
+    reads = {"n": 0}
+
+    def refresh() -> None:
+        reads["n"] += 1
+        state["tok"] = "new"
+
+    api = HubApi(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://h"),
+        lambda: state["tok"],
+        refresh,
+    )
+    await api.set_status("idle", None)
+    assert seen == ["Bearer old", "Bearer new"] and reads["n"] == 1
+    await api.set_status("idle", None)
+    assert reads["n"] == 1  # no re-read when the token works
+
+
+def test_new_config_knobs_and_child_env_never_carries_the_hub_token(tmp_path):
+    s = from_env(
+        {
+            "HUB_WORKER_BRAIN_DOMAINS": "work,home",
+            "HUB_WORKER_ALLOWED_SENDERS": "lead",
+            "HUB_WORKER_MAX_USD_PER_DAY": "2",
+        }
+    )
+    assert (
+        s.brain_domains == ("work", "home")
+        and s.allowed_senders == ("lead",)
+        and s.max_usd_per_day == 2.0
+    )
+    assert from_env({}).brain_domains == () and from_env({}).allowed_senders == ()
+    with pytest.raises(ConfigError):
+        from_env({"HUB_WORKER_BRAIN_DOMAINS": "ok,Bad Domain"})
+    from workers.mini_worker.config import resolve_api_env
+
+    assert resolve_api_env(Settings())["HUB_WORKER_TOKEN"] == ""

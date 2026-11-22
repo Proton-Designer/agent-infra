@@ -36,7 +36,13 @@ def check_url(url: str, name: str) -> str:
 class Settings:
     agent_id: str = "mini-worker"
     hub_url: str = "http://127.0.0.1:8700"
-    brain_url: str = "http://127.0.0.1:8710/mcp"  # "" = no brain tools
+    brain_url: str = "http://127.0.0.1:8710/mcp"
+    brain_domains: tuple[
+        str, ...
+    ] = ()  # the worker's brain:read:<domain> grants; empty = NO brain tools
+    allowed_senders: tuple[
+        str, ...
+    ] = ()  # empty = any local/owner poster (the hub already gates posting)
     token: str = ""  # HUB_WORKER_TOKEN
     token_file: str = ""  # HUB_WORKER_TOKEN_FILE
     model: str = ""
@@ -44,6 +50,8 @@ class Settings:
     max_budget_usd: float = 0.50
     task_timeout_s: float = 900.0
     max_tasks_per_hour: int = 20
+    max_usd_per_day: float = 5.0
+    max_spec_chars: int = 8000
     wait_s: float = 45.0
     allow_read_note: bool = (
         False  # brain read_note puts private note content in the model's context
@@ -55,6 +63,14 @@ class Settings:
     api_key_env: dict[str, str] = field(
         default_factory=dict
     )  # ANTHROPIC_API_KEY etc. for the child only
+
+
+def _ids(raw: str) -> tuple[str, ...]:
+    items = tuple(x.strip() for x in raw.split(",") if x.strip())
+    for x in items:
+        if not AGENT_ID.match(x):
+            raise ConfigError("domain/agent lists must be comma separated ids")
+    return items
 
 
 def from_env(env: Mapping[str, str] | None = None) -> Settings:
@@ -74,6 +90,9 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         max_budget_usd=float(e.get("HUB_WORKER_MAX_BUDGET_USD", "0.50")),
         task_timeout_s=float(e.get("HUB_WORKER_TASK_TIMEOUT_S", "900")),
         max_tasks_per_hour=int(e.get("HUB_WORKER_MAX_TASKS_PER_HOUR", "20")),
+        max_usd_per_day=float(e.get("HUB_WORKER_MAX_USD_PER_DAY", "5.0")),
+        brain_domains=_ids(e.get("HUB_WORKER_BRAIN_DOMAINS", "")),
+        allowed_senders=_ids(e.get("HUB_WORKER_ALLOWED_SENDERS", "")),
         allow_read_note=e.get("HUB_WORKER_ALLOW_READ_NOTE", "") in ("1", "true"),
         config_dir=e.get("HUB_WORKER_CLAUDE_CONFIG_DIR", ""),
         cwd=Path(e.get("HUB_WORKER_CWD") or "~/.local/state/agent-hub/worker-cwd").expanduser(),
@@ -127,10 +146,25 @@ def resolve_token(s: Settings) -> str | None:
 def resolve_api_env(s: Settings) -> dict[str, str]:
     """Env for the agent child ONLY: the Anthropic API key (never the hub token), from
     ANTHROPIC_API_KEY or the Keychain item agent-hub-worker-anthropic; plus CLAUDE_CONFIG_DIR."""
-    out: dict[str, str] = {}
+    out: dict[str, str] = {"HUB_WORKER_TOKEN": ""}  # the CLI child must not inherit the hub token
     key = os.environ.get("ANTHROPIC_API_KEY") or keychain(KEYCHAIN_API_SERVICE, s.agent_id)
     if key:
         out["ANTHROPIC_API_KEY"] = key
     if s.config_dir:
         out["CLAUDE_CONFIG_DIR"] = s.config_dir
     return out
+
+
+class CachedToken:
+    """The hub token, read once (Keychain/file) and cached; `refresh()` re-reads it (after a 401).
+    The blocking `security` call is never made per request."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._s = settings
+        self._tok = resolve_token(settings)
+
+    def get(self) -> str | None:
+        return self._tok
+
+    def refresh(self) -> None:
+        self._tok = resolve_token(self._s)

@@ -3,6 +3,7 @@ status, DM). The token is only ever in the Authorization header."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -24,8 +25,13 @@ def _code(r: httpx.Response) -> str:
 
 
 class HubApi:
-    def __init__(self, client: httpx.AsyncClient, token_source: Callable[[], str | None]) -> None:
-        self._c, self._token_source = client, token_source
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        token_source: Callable[[], str | None],
+        token_refresh: Callable[[], None] | None = None,
+    ) -> None:
+        self._c, self._token_source, self._refresh = client, token_source, token_refresh
 
     def _headers(self) -> dict[str, str]:
         token = self._token_source()
@@ -36,6 +42,9 @@ class HubApi:
     async def _req(self, method: str, path: str, **kw: Any) -> Any:
         try:
             r = await self._c.request(method, path, headers=self._headers(), **kw)
+            if r.status_code == 401 and self._refresh is not None:
+                await asyncio.to_thread(self._refresh)  # rotated token: re-read once (off the loop)
+                r = await self._c.request(method, path, headers=self._headers(), **kw)
         except httpx.HTTPError as e:
             raise HubError(0, type(e).__name__) from None
         if r.status_code >= 400:
@@ -50,6 +59,12 @@ class HubApi:
 
     async def mark_read(self, up_to_seq: int) -> None:
         await self._req("POST", "/v1/inbox/read", json={"up_to_seq": up_to_seq})
+
+    async def my_working_tasks(self) -> list[dict[str, Any]]:
+        """Tasks this identity claimed and still holds (GET /v1/tasks?claimed_by=me&state=working)."""
+        res = await self._req("GET", "/v1/tasks", params={"claimed_by": "me", "state": "working"})
+        items = res.get("tasks", []) if isinstance(res, dict) else []
+        return [t for t in items if isinstance(t, dict) and "message_id" in t]
 
     async def claim(self, message_id: str) -> None:
         await self._req("POST", f"/v1/tasks/{message_id}/claim")
