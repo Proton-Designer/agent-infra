@@ -27,8 +27,24 @@ INIT = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
 MCP_HDR = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
 
+class Clock:
+    """Free-running by default (each read advances `step`), so most tests never hit a rate limit."""
+
+    def __init__(self):
+        self.t, self.step = 1000.0, 7.0
+
+    def __call__(self):
+        self.t += self.step
+        return self.t
+
+    def advance(self, seconds):
+        self.t += seconds
+
+
 class Rig:
+    served: dict
     public: object
+    clock: Clock
 
     def __init__(self, hub, client, private, fetched):
         self.hub, self.client, self.private, self.fetched = hub, client, private, fetched
@@ -84,12 +100,17 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
                         public_base_url=ORIGIN, public_oauth_enabled=True, public_rate_per_min=1000)  # fmt: skip
     app = create_app(settings)
     fetched: list[str] = []
+    served = {"name": "Example <b>Client</b>", "uris": [CB]}
 
     async def fetch(client_id):
         fetched.append(client_id)
         if client_id != CLIENT:
             raise cimd.ClientMetadataError("unknown client")
-        return {"client_id": CLIENT, "client_name": "Example <b>Client</b>", "redirect_uris": [CB]}
+        return {
+            "client_id": CLIENT,
+            "client_name": served["name"],
+            "redirect_uris": list(served["uris"]),
+        }
 
     async with app.router.lifespan_context(app):
         from hub.agents import service as agents
@@ -97,12 +118,16 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
 
         owner = await agents.create_permanent(app.state.db, None, id="ayman", kind="human", tier="owner",
                                               scopes=sorted(sc.ALL_SCOPES), allow_owner=True)  # fmt: skip
-        public = create_public_app(app, settings, app.state.public_mcp, client_fetcher=fetch)
+        clock = Clock()
+        public = create_public_app(
+            app, settings, app.state.public_mcp, client_fetcher=fetch, oauth_clock=clock
+        )
         private = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=public), base_url=ORIGIN)
         async with client, private:
             r = Rig(Hub(private, app.state.db, owner.token, app), client, private, fetched)
-            r.public = public
+            r.served = served
+            r.public, r.clock = public, clock
             yield r
 
 
@@ -306,13 +331,141 @@ async def test_authorize_validates_client_redirect_pkce_and_resource(rig):
     assert row["resource"] == f"{ORIGIN}/brain/mcp"
 
 
-async def test_pending_requests_are_capped(rig):
-    for _ in range(service.MAX_PENDING):
-        await rig.start()
+async def test_pending_is_capped_per_client_and_address_evicting_the_oldest_not_locking_out(rig):
+    ids = []
+    for _ in range(service.MAX_PENDING_PER_CLIENT + 2):  # the same client keeps asking
+        rid, secret, _ = await rig.start()
+        ids.append((rid, secret))
+    pend = await rig.hub.db.fetchall("SELECT id FROM oauth_requests WHERE status='pending'")
+    assert len(pend) == service.MAX_PENDING_PER_CLIENT
+    assert (await rig.poll(*ids[0]))["status"] == "expired"  # the oldest was evicted...
+    assert (await rig.poll(*ids[-1]))["status"] == "pending"  # ...the newest is live: no lock-out
+    await rig.approve(ids[-1][0])  # and a legitimate approval still works
+
+
+async def test_global_pending_backstop(rig, monkeypatch):
+    monkeypatch.setattr(service, "MAX_PENDING", 2)
+    monkeypatch.setattr(service, "MAX_PENDING_PER_CLIENT", 10)
+    monkeypatch.setattr(service, "MAX_PENDING_PER_IP", 10)
+    await rig.start()
+    await rig.start()
     r = await rig.client.get("/oauth/authorize", params=rig.params(), follow_redirects=False)
     assert r.status_code == 302 and parse_qs(urlsplit(r.headers["location"]).query)["error"] == [
         "temporarily_unavailable"
     ]
+
+
+# ---------------------------------------------------------------- rate limits (review of 7e1b91a)
+async def test_a_request_can_be_polled_for_many_minutes_without_a_terminal_state(rig):
+    rig.clock.step = 0  # now time only moves when the test says so
+    rid, secret, _ = await rig.start()
+    for i in range(
+        300
+    ):  # 10 minutes of 2 s polls (> the 90 s the review asked for), with traffic in between
+        rig.clock.advance(2)
+        r = await rig.client.post("/oauth/poll", json={"id": rid, "secret": secret})
+        assert r.status_code == 200 and r.json()["status"] == "pending", i
+        if i % 15 == 0:
+            await rig.client.get(
+                "/oauth/authorize", params=rig.params(client_id="https://other.example.org/c.json")
+            )  # other traffic
+            await rig.client.post(
+                "/oauth/token", data={"grant_type": "authorization_code", "code": "x"}
+            )
+    # the approval is picked up on the very next poll
+    await rig.approve(rid)
+    out = await rig.poll(rid, secret)
+    assert out["status"] == "approved" and "code=" in out["redirect"]
+
+
+async def test_poll_flood_is_limited_per_request_and_is_not_terminal_and_does_not_starve_other_budgets(
+    rig,
+):
+    rig.clock.step = 0
+    rid, secret, _ = await rig.start()
+    codes = [
+        (await rig.client.post("/oauth/poll", json={"id": rid, "secret": secret})).status_code
+        for _ in range(60)
+    ]
+    assert codes[:40] == [200] * 40 and set(codes[40:]) == {429}
+    r = await rig.client.post("/oauth/poll", json={"id": rid, "secret": secret})
+    assert (
+        r.status_code == 429 and r.json()["status"] == "slow_down" and "retry-after" in r.headers
+    )  # not terminal
+    # another request id is unaffected, and so are authorize / token / revoke
+    rid2, secret2, _ = await rig.start()
+    assert (await rig.poll(rid2, secret2))["status"] == "pending"
+    assert (
+        await rig.client.get("/oauth/authorize", params=rig.params(), follow_redirects=False)
+    ).status_code == 200
+    assert (await rig.client.post("/oauth/token", data={"grant_type": "x"})).status_code == 400
+    assert (await rig.client.post("/oauth/revoke", data={"token": "x"})).status_code == 200
+    rig.clock.advance(61)
+    assert (await rig.poll(rid, secret))["status"] == "pending"  # recovers
+
+
+async def test_authorize_token_and_revoke_have_their_own_per_ip_budgets(rig):
+    rig.clock.step = 0
+    got = [
+        (await rig.client.post("/oauth/token", data={"grant_type": "x"})).status_code
+        for _ in range(32)
+    ]
+    assert got[:30] == [400] * 30 and got[30:] == [429, 429]
+    assert (
+        await rig.client.post("/oauth/revoke", data={"token": "x"})
+    ).status_code == 200  # separate budget
+    auth = [
+        (
+            await rig.client.get(
+                "/oauth/authorize", params=rig.params(client_id="https://x.example.org/c.json")
+            )
+        ).status_code
+        for _ in range(12)
+    ]
+    assert auth[:10] == [400] * 10 and auth[10:] == [429, 429]
+    assert (
+        await rig.client.post("/oauth/token", data={"grant_type": "x"})
+    ).status_code == 429  # token still spent
+
+
+# ---------------------------------------------------------------- a changed client document
+async def test_a_changed_client_document_needs_an_explicit_confirmation_on_reapproval(rig):
+    rid, secret, _ = await rig.start()
+    await rig.approve(rid)  # first approval: nothing to compare against, no confirmation needed
+    async with (
+        rig.hub.db.write() as c
+    ):  # the cached document expires; the domain now serves another one
+        await c.execute("UPDATE oauth_clients SET expires_at='2000-01-01T00:00:00.000Z'")
+    rig.served["uris"] = [CB, "https://attacker.example.net/callback"]
+    rid2, secret2, _ = await rig.start(redirect_uri="https://attacker.example.net/callback")
+    row = await rig.hub.db.fetchone("SELECT changed FROM oauth_requests WHERE id=?", (rid2,))
+    assert row["changed"] == 1
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    page = (await rig.private.get("/dashboard/fragments/oauth")).text
+    assert "CHANGED since you approved" in page and "attacker.example.net" in page
+    assert page.index("claude.example.org") < page.index(
+        "Example &lt;b&gt;Client&lt;/b&gt;"
+    )  # host before the self-declared name
+    assert "NOT authentication" in page
+    with pytest.raises(service.OAuthError) as e:
+        await rig.approve(rid2)
+    assert e.value.error == "confirm_required"
+    h = {"HX-Request": "true"}
+    r = await rig.private.post(
+        f"/dashboard/oauth/{rid2}/approve", headers=h, data={"scope": ["hub:read"]}
+    )
+    assert "confirm_required" in r.text and (await rig.poll(rid2, secret2))["status"] == "pending"
+    r = await rig.private.post(
+        f"/dashboard/oauth/{rid2}/approve",
+        headers=h,
+        data={"scope": ["hub:read"], "confirm_changed": "yes"},
+    )
+    assert r.status_code == 200 and (await rig.poll(rid2, secret2))["status"] == "approved"
+    # the grant now records the confirmed document: the same document is no longer "changed"
+    rid3, _, _ = await rig.start(redirect_uri="https://attacker.example.net/callback")
+    assert (await rig.hub.db.fetchone("SELECT changed FROM oauth_requests WHERE id=?", (rid3,)))[
+        "changed"
+    ] == 0
 
 
 # ---------------------------------------------------------------- owner consent
@@ -445,6 +598,7 @@ async def test_owner_revocation_and_rfc7009_revocation_work(rig):
 
 
 async def test_the_oauth_routes_exist_only_when_enabled_and_use_the_public_host(rig, tmp_path):
+    rig.clock.step = 7
     for path in (
         "/oauth/authorize",
         "/oauth/poll",
@@ -556,3 +710,113 @@ async def test_cimd_fetch_pins_the_address_and_refuses_private_hosts_redirects_a
         ),
     )
     assert len(ok["redirect_uris"]) == 3  # loopback http is fine for native clients
+
+
+async def test_cimd_has_an_overall_deadline_and_a_concurrency_cap(monkeypatch):
+    import asyncio
+
+    async def public(host):
+        return ["93.184.216.34"]
+
+    async def slow(request):
+        await asyncio.sleep(5)  # a server dripping data: each socket read is fast, the total is not
+
+    class Drip(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await asyncio.sleep(5)
+            return httpx.Response(200)
+
+    monkeypatch.setattr(cimd, "DEADLINE_S", 0.2)
+    with pytest.raises(cimd.ClientMetadataError, match="timed out"):
+        await cimd.fetch_client_metadata(
+            CLIENT, resolver=public, client=httpx.AsyncClient(transport=Drip())
+        )
+    assert cimd._inflight == 0  # released
+    monkeypatch.setattr(cimd, "_inflight", cimd.MAX_INFLIGHT)
+    with pytest.raises(cimd.ClientMetadataError, match="too many"):
+        await cimd.fetch_client_metadata(CLIENT, resolver=public)
+
+
+def _cert(tmp_path, name):
+    """A throwaway CA and a leaf certificate valid for `name` only."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def key():
+        return ec.generate_private_key(ec.SECP256R1())
+
+    def subj(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    now = datetime.datetime.now(datetime.UTC)
+    ca_key, leaf_key = key(), key()
+    ca = (x509.CertificateBuilder().subject_name(subj("test ca")).issuer_name(subj("test ca"))
+          .public_key(ca_key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(days=1))
+          .not_valid_after(now + datetime.timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .sign(ca_key, hashes.SHA256()))  # fmt: skip
+    leaf = (x509.CertificateBuilder().subject_name(subj(name)).issuer_name(ca.subject)
+            .public_key(leaf_key.public_key()).serial_number(2).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+            .sign(ca_key, hashes.SHA256()))  # fmt: skip
+    pem = serialization.Encoding.PEM
+    (tmp_path / "ca.pem").write_bytes(ca.public_bytes(pem))
+    (tmp_path / f"{name}.pem").write_bytes(
+        leaf.public_bytes(pem)
+        + leaf_key.private_bytes(
+            pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    return tmp_path / "ca.pem", tmp_path / f"{name}.pem"
+
+
+async def test_cimd_tls_verification_uses_the_host_name_not_the_pinned_address(
+    tmp_path, monkeypatch
+):
+    """Live TLS against a local server (the mock transport cannot show this): the connection goes to
+    the pinned IP, yet the certificate must be valid for the client_id's HOST NAME."""
+    import asyncio
+    import ssl
+
+    monkeypatch.setattr(cimd, "_public", lambda addr: True)  # the server is on loopback
+
+    async def loopback(host):
+        return ["127.0.0.1"]
+
+    async def serve(cert_name):
+        ca, pem = _cert(tmp_path, cert_name)
+        sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        sctx.load_cert_chain(pem)
+        body = doc()
+
+        async def handle(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n"
+                % len(body)
+                + body
+            )
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl=sctx)
+        cctx = ssl.create_default_context(cafile=str(ca))
+        return server, server.sockets[0].getsockname()[1], httpx.AsyncClient(verify=cctx, timeout=5)
+
+    good, port, client = await serve("claude.example.org")  # certificate for the real host name
+    async with good, client:
+        got = await cimd.fetch_client_metadata(
+            CLIENT, resolver=loopback, client=client, connect_port=port
+        )
+        assert got["client_name"] == "Ex"
+    bad, port, client = await serve("other.example.org")  # a valid chain, but for a different name
+    async with bad, client:
+        with pytest.raises(cimd.ClientMetadataError):
+            await cimd.fetch_client_metadata(
+                CLIENT, resolver=loopback, client=client, connect_port=port
+            )

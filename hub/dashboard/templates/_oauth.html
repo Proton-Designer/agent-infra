@@ -3,9 +3,15 @@
 <h3>Waiting for approval</h3>
 {% for p in oauth.pending %}
 <form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve" hx-target="#oauth-panel" hx-swap="outerHTML">
-<div><b>{{ p.client_name }}</b> <span class="muted">{{ p.host }}</span></div>
-<div>Approval code <code>{{ p.code }}</code> <span class="muted">(must match the code on the page the connector opened)</span></div>
-<div class="muted">redirects to {{ p.redirect_uri }} · asked for: {{ p.scope_requested or "(nothing specific)" }} · resource {{ p.resource }}</div>
+<div><b>{{ p.host }}</b> wants to connect <span class="muted">(redirects to <b>{{ p.redirect_host }}</b>)</span></div>
+<div>Name it claims: {{ p.client_name }} <span class="muted">(self-declared: not proof of who it is)</span></div>
+<div>Approval code <code>{{ p.code }}</code> <span class="muted">a confusion check against the page the connector opened, NOT authentication</span></div>
+{% if p.changed %}
+<div class="danger"><b>CHANGED since you approved this client.</b>
+Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_uris|join(", ") }}
+<label><input type="checkbox" name="confirm_changed" value="yes"> I checked the change and still trust this client</label></div>
+{% endif %}
+<div class="muted">asked for: {{ p.scope_requested or "(nothing specific)" }} · resource {{ p.resource }} · all redirect URIs: {{ p.new_uris|join(", ") }}</div>
 <div>
 {% for s in ["hub:read", "hub:send", "hub:tasks", "brain:read"] %}
 <label><input type="checkbox" name="scope" value="{{ s }}"{% if s == "hub:read" %} checked{% endif %}> {{ s }}</label>

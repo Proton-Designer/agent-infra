@@ -291,6 +291,7 @@ def create_public_app(
     mcp: McpHub,
     brain_client: httpx.AsyncClient | None = None,
     client_fetcher: Any = None,
+    oauth_clock: Any = None,
 ) -> Starlette:
     gate = PublicGate(hub_app, settings)
     servers = settings.public_authorization_servers or (
@@ -334,7 +335,7 @@ def create_public_app(
     if settings.public_oauth_enabled:  # the hub's own authorization server (TASK-023)
         from hub.oauth.server import oauth_routes
 
-        routes += oauth_routes(gate, client_fetcher)
+        routes += oauth_routes(gate, client_fetcher, *([oauth_clock] if oauth_clock else []))
     app = Starlette(routes=routes)
     app.state = hub_app.state  # the same db, limits and notifier as the private app
     app.state.public_gate = gate

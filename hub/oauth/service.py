@@ -28,7 +28,9 @@ ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 30 * 24 * 3600
 REQUEST_TTL_S = 600
 CODE_TTL_S = 60
-MAX_PENDING = 20
+MAX_PENDING = 50  # global backstop
+MAX_PENDING_PER_CLIENT = 3  # the oldest pending request of the same client is evicted
+MAX_PENDING_PER_IP = 5
 CLIENT_CACHE_S = 3600
 CLIENT_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity", "spectre", "voice")
 VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
@@ -45,6 +47,13 @@ class OAuthError(Exception):
 
 def _h(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def client_hash(meta: dict[str, Any]) -> str:
+    """Identity of what the owner is asked to trust: the client's name and its redirect URIs."""
+    return _h(
+        json.dumps({"n": meta["client_name"], "r": list(meta["redirect_uris"])}, sort_keys=True)
+    )
 
 
 def normalize_resource(origin: str, value: str | None) -> str:
@@ -106,26 +115,55 @@ async def create_request(
     scope: str,
     resource: str,
     code_challenge: str,
+    ip: str = "",
 ) -> tuple[str, str]:
-    """Park a pending request: (id, secret). The secret goes only to the waiting browser page."""
+    """Park a pending request: (id, secret). The secret goes only to the waiting browser page.
+    Pending requests are capped per client and per address (the OLDEST is evicted, so a flood cannot
+    lock a legitimate connector out) and globally."""
     if redirect_uri not in client["redirect_uris"]:
         raise OAuthError("invalid_request", "redirect_uri is not registered for this client")
     if not CHALLENGE.fullmatch(code_challenge):
         raise OAuthError("invalid_request", "bad code_challenge")
     await expire(db)
-    pending = await db.fetchone("SELECT COUNT(*) AS n FROM oauth_requests WHERE status='pending'")
-    if pending and pending["n"] >= MAX_PENDING:
-        raise OAuthError("temporarily_unavailable", "too many pending authorizations")
+    doc_hash = client_hash(client)
+    grant = await db.fetchone(
+        "SELECT g.doc_hash FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
+        " WHERE g.client_id=? AND a.revoked_at IS NULL",
+        (client["client_id"],),
+    )
+    changed = int(grant is not None and grant["doc_hash"] != doc_hash)
     rid, secret = new_id(), secrets.token_urlsafe(32)
     async with db.write() as c:
+        for col, val, cap in (("client_id", client["client_id"], MAX_PENDING_PER_CLIENT),
+                              ("ip", ip, MAX_PENDING_PER_IP)):  # fmt: skip
+            if col == "ip" and not val:
+                continue
+            await c.execute(
+                f"UPDATE oauth_requests SET status='expired' WHERE id IN (SELECT id FROM oauth_requests"
+                f" WHERE status='pending' AND {col}=? ORDER BY created_at, id"
+                f" LIMIT MAX(0, (SELECT COUNT(*) FROM oauth_requests WHERE status='pending' AND {col}=?) - ?))",
+                (val, val, cap - 1),
+            )
+        async with c.execute(
+            "SELECT COUNT(*) AS n FROM oauth_requests WHERE status='pending'"
+        ) as cur:
+            total = (await cur.fetchone())["n"]  # type: ignore[index]
+        if total >= MAX_PENDING:
+            raise OAuthError("temporarily_unavailable", "too many pending authorizations")
         await c.execute(
             "INSERT INTO oauth_requests(id,secret_hash,client_id,client_name,redirect_uri,state,"
-            "scope_requested,resource,code_challenge,status,created_at,expires_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+            "scope_requested,resource,code_challenge,ip,doc_hash,changed,status,created_at,expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
             (rid, _h(secret), client["client_id"], client["client_name"], redirect_uri, state,
-             scope[:500], resource, code_challenge, now(), in_seconds(REQUEST_TTL_S)),
+             scope[:500], resource, code_challenge, ip, doc_hash, changed, now(), in_seconds(REQUEST_TTL_S)),
         )  # fmt: skip
-        await audit(c, None, "oauth.authorize", rid, {"client_id": client["client_id"]})
+        await audit(
+            c,
+            None,
+            "oauth.authorize",
+            rid,
+            {"client_id": client["client_id"], "changed": bool(changed)},
+        )
     return rid, secret
 
 
@@ -164,7 +202,14 @@ def checked_grant(scopes: list[str]) -> list[str]:
         raise OAuthError("invalid_scope", str(e)) from None
 
 
-async def approve(db: Database, owner_id: str, rid: str, scopes: list[str], kind: str) -> str:
+async def approve(
+    db: Database,
+    owner_id: str,
+    rid: str,
+    scopes: list[str],
+    kind: str,
+    confirm_changed: bool = False,
+) -> str:
     """Owner approves a pending request: the connector becomes (or stays) a public-tier agent."""
     if kind not in CLIENT_KINDS:
         raise OAuthError("invalid_request", "unknown connector kind")
@@ -173,19 +218,30 @@ async def approve(db: Database, owner_id: str, rid: str, scopes: list[str], kind
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
     if row is None:
         raise OAuthError("invalid_request", "no such pending request")
+    if row["changed"] and not confirm_changed:
+        raise OAuthError(
+            "confirm_required",
+            "the client's name or redirect URIs CHANGED since you approved it: tick the confirmation",
+        )
     grant = await db.fetchone(
         "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND a.revoked_at IS NULL",
         (row["client_id"],),
     )
+    client = await cached_client(db, row["client_id"])
+    uris = json.dumps(client["redirect_uris"] if client else [row["redirect_uri"]])
     if grant:
         agent_id = grant["agent_id"]
         async with db.write() as c:
             await c.execute(
                 "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id)
             )
+            await c.execute(
+                "UPDATE oauth_grants SET client_name=?, redirect_uris=?, doc_hash=? WHERE client_id=?",
+                (row["client_name"], uris, row["doc_hash"], row["client_id"]),
+            )
     else:
-        agent_id = await _create_agent(db, owner_id, row, granted, kind)
+        agent_id = await _create_agent(db, owner_id, row, granted, kind, uris)
     async with db.write() as c:
         await c.execute(
             "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=?"
@@ -196,7 +252,9 @@ async def approve(db: Database, owner_id: str, rid: str, scopes: list[str], kind
     return agent_id
 
 
-async def _create_agent(db: Database, owner_id: str, row: Any, scopes: list[str], kind: str) -> str:
+async def _create_agent(
+    db: Database, owner_id: str, row: Any, scopes: list[str], kind: str, uris_json: str
+) -> str:
     host = re.sub(
         r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()
     ).strip("-")
@@ -214,10 +272,11 @@ async def _create_agent(db: Database, owner_id: str, row: Any, scopes: list[str]
             (now(), agent_id),
         )
         await c.execute(
-            "INSERT INTO oauth_grants(client_id,agent_id,client_name,created_at) VALUES (?,?,?,?)"
-            " ON CONFLICT(client_id) DO UPDATE SET agent_id=excluded.agent_id,"
-            " client_name=excluded.client_name, created_at=excluded.created_at",
-            (row["client_id"], agent_id, row["client_name"], now()),
+            "INSERT INTO oauth_grants(client_id,agent_id,client_name,redirect_uris,doc_hash,created_at)"
+            " VALUES (?,?,?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET agent_id=excluded.agent_id,"
+            " client_name=excluded.client_name, redirect_uris=excluded.redirect_uris,"
+            " doc_hash=excluded.doc_hash, created_at=excluded.created_at",
+            (row["client_id"], agent_id, row["client_name"], uris_json, row["doc_hash"], now()),
         )
     assert created
     return agent_id
@@ -235,12 +294,26 @@ async def deny(db: Database, owner_id: str, rid: str) -> None:
 async def pending(db: Database) -> list[dict[str, Any]]:
     await expire(db)
     rows = await db.fetchall(
-        "SELECT id, client_id, client_name, redirect_uri, scope_requested, resource, created_at"
-        " FROM oauth_requests WHERE status='pending' ORDER BY created_at"
+        "SELECT r.id, r.client_id, r.client_name, r.redirect_uri, r.scope_requested, r.resource,"
+        " r.created_at, r.changed, g.client_name AS old_name, g.redirect_uris AS old_uris"
+        " FROM oauth_requests r LEFT JOIN oauth_grants g ON g.client_id = r.client_id"
+        " WHERE r.status='pending' ORDER BY r.created_at"
     )
-    return [
-        {**dict(r), "code": r["id"][-6:], "host": urlsplit(r["client_id"]).hostname} for r in rows
-    ]
+    out = []
+    for r in rows:
+        client = await cached_client(db, r["client_id"])
+        out.append(
+            {
+                **dict(r),
+                "code": r["id"][-6:],
+                "host": urlsplit(r["client_id"]).hostname,
+                "redirect_host": urlsplit(r["redirect_uri"]).hostname,
+                "new_uris": client["redirect_uris"] if client else [r["redirect_uri"]],
+                "old_uris": json.loads(r["old_uris"]) if r["old_uris"] else [],
+                "changed": bool(r["changed"]),
+            }
+        )
+    return out
 
 
 async def connections(db: Database) -> list[dict[str, Any]]:

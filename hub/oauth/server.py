@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -56,7 +57,9 @@ def page(title: str, body: str, nonce: str | None = None, status: int = 200) -> 
                                               "X-Frame-Options": "DENY", **NO_STORE})  # fmt: skip
 
 
-def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
+def oauth_routes(
+    gate: PublicGate, fetch: Fetcher | None = None, clock: Callable[[], float] = time.monotonic
+) -> list[Route]:
     origin = gate.origin
 
     class _LazyDb:  # the hub's database opens in its lifespan, after this app is constructed
@@ -64,17 +67,28 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
             return getattr(gate.hub_app.state.db, name)
 
     db: Any = _LazyDb()
-    limiter = RateLimiter(30, 60.0)
+    # Separate budgets: the waiting page polls every 2 s for up to 10 minutes, so polls are limited
+    # per REQUEST ID (not per IP) and must never eat the budget of authorize/token/revoke.
     do_fetch: Fetcher = fetch or fetch_client_metadata
+    limits = {
+        "authorize": RateLimiter(10, 60.0, clock),
+        "poll_ip": RateLimiter(240, 60.0, clock),  # a few tabs / a shared NAT
+        "poll_id": RateLimiter(40, 60.0, clock),  # 1 per 1.5 s per request
+        "token": RateLimiter(30, 60.0, clock),
+        "revoke": RateLimiter(30, 60.0, clock),
+    }
 
-    def limited(request: Request) -> Response | None:
+    def limited(request: Request, *keys: tuple[str, str]) -> Response | None:
         if not gate.host_ok(request.scope):
             return JSONResponse({"error": "not_found"}, 404)
-        wait = limiter.try_acquire(client_ip(request))
-        if wait > 0:
-            return JSONResponse(
-                {"error": "slow_down"}, 429, headers={"Retry-After": str(int(wait) + 1)}
-            )
+        for name, key in keys:
+            wait = limits[name].try_acquire(key)
+            if wait > 0:
+                return JSONResponse(
+                    {"error": "slow_down", "status": "slow_down"},
+                    429,
+                    headers={"Retry-After": str(int(wait) + 1)},
+                )
         return None
 
     def err(status: int, error: str, desc: str = "") -> JSONResponse:
@@ -101,7 +115,7 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
         return JSONResponse(doc, headers={"Cache-Control": "public, max-age=300"})
 
     async def authorize(request: Request) -> Response:
-        if (blocked := limited(request)) is not None:
+        if (blocked := limited(request, ("authorize", client_ip(request)))) is not None:
             return blocked
         q = request.query_params
         client_id = q.get("client_id", "")
@@ -133,32 +147,34 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
             resource = service.normalize_resource(origin, q.get("resource"))
             rid, secret = await service.create_request(
                 db, client=client, redirect_uri=redirect_uri, state=state, scope=q.get("scope", ""),
-                resource=resource, code_challenge=q.get("code_challenge", ""),
+                resource=resource, code_challenge=q.get("code_challenge", ""), ip=client_ip(request),
             )  # fmt: skip
         except service.OAuthError as e:
             return back(e.error, e.description)
         nonce = secrets.token_urlsafe(16)
         body = (
-            f"<h1>Connect {html.escape(client['client_name'])}</h1>"
-            f"<p>Requested by <b>{html.escape(client_id.split('/')[2])}</b>. This needs the owner's approval "
+            f"<h1>Connect {html.escape(client_id.split('/')[2])}</h1>"
+            f"<p>Client name (self-declared): {html.escape(client['client_name'])}. This needs the owner's approval "
             "in the private hub dashboard (Connections).</p>"
             f"<p>Approval code: <code>{html.escape(rid[-6:])}</code></p>"
             "<p>Only approve if this code is the one the dashboard shows for you.</p>"
             f'<p id=s>Waiting for approval…</p><div id=d data-id="{html.escape(rid)}" '
             f'data-secret="{html.escape(secret)}" data-every="{POLL_SECONDS}"></div>'
             f"<script nonce={nonce}>"
-            "const d=document.getElementById('d').dataset,s=document.getElementById('s');"
-            "async function t(){try{const r=await fetch('/oauth/poll',{method:'POST',headers:{'content-type':"
-            "'application/json'},body:JSON.stringify({id:d.id,secret:d.secret})});const j=await r.json();"
+            "const d=document.getElementById('d').dataset,s=document.getElementById('s');let n=Number(d.every);"
+            "async function t(){let again=true;try{const r=await fetch('/oauth/poll',{method:'POST',headers:{"
+            "'content-type':'application/json'},body:JSON.stringify({id:d.id,secret:d.secret})});"
+            "if(r.status===429){n=Math.min(n*2,30)}else if(r.ok){n=Number(d.every);const j=await r.json();"
             "if(j.redirect){location.replace(j.redirect);return}"
-            "if(j.status!=='pending'&&j.status!=='approved'){s.textContent='This request is no longer valid.';return}"
-            "}catch(e){}setTimeout(t,d.every*1000)}t()</script>"
+            "if(j.status==='expired'||j.status==='unknown'||j.status==='redeemed'||j.status==='issued')"
+            "{s.textContent='This request is no longer valid.';again=false}}"
+            "}catch(e){n=Math.min(n*2,30)}if(again)setTimeout(t,n*1000)}t()</script>"
         )
         return page("Connect", body, nonce)
 
     async def poll(request: Request) -> Response:
-        if (blocked := limited(request)) is not None:
-            return blocked
+        if not gate.host_ok(request.scope):
+            return JSONResponse({"error": "not_found"}, 404)
         raw = await request.body()
         if len(raw) > 1024:
             return err(413, "invalid_request")
@@ -167,6 +183,10 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
             rid, secret = str(data["id"]), str(data["secret"])
         except (ValueError, KeyError, TypeError):
             return err(400, "invalid_request")
+        if (
+            blocked := limited(request, ("poll_ip", client_ip(request)), ("poll_id", rid[:40]))
+        ) is not None:
+            return blocked
         res = await service.poll(db, rid, secret)
         row = res.get("row") or {}
         out: dict[str, Any] = {"status": res["status"]}
@@ -191,7 +211,7 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
         return dict(parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True))
 
     async def token(request: Request) -> Response:
-        if (blocked := limited(request)) is not None:
+        if (blocked := limited(request, ("token", client_ip(request)))) is not None:
             return blocked
         f = await form(request)  # parameters come ONLY from the POST body, never the query string
         if f is None:
@@ -216,7 +236,7 @@ def oauth_routes(gate: PublicGate, fetch: Fetcher | None = None) -> list[Route]:
         return JSONResponse(out, headers=NO_STORE)
 
     async def revoke(request: Request) -> Response:
-        if (blocked := limited(request)) is not None:
+        if (blocked := limited(request, ("revoke", client_ip(request)))) is not None:
             return blocked
         f = await form(request)
         if f is None or not f.get("token"):

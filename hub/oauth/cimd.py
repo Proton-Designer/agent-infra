@@ -7,6 +7,7 @@ redirects, 5 s, 16 KB, JSON only, and the document's `client_id` must equal the 
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -19,6 +20,11 @@ from hub.delivery.wake import _public, resolve_host
 MAX_BYTES = 16 * 1024
 TIMEOUT_S = 5.0
 MAX_REDIRECT_URIS = 10
+DEADLINE_S = (
+    10.0  # the WHOLE fetch (httpx's timeout is per socket operation: a slow drip would pass)
+)
+MAX_INFLIGHT = 4
+_inflight = 0
 
 
 class ClientMetadataError(Exception):
@@ -77,9 +83,31 @@ async def fetch_client_metadata(
     *,
     resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
     client: httpx.AsyncClient | None = None,
+    connect_port: int | None = None,  # tests only: a local TLS server on a random port
 ) -> dict[str, Any]:
     """The validated metadata: {client_id, client_name, redirect_uris[, ...]}."""
+    global _inflight
     host, target = check_client_id(client_id)
+    if _inflight >= MAX_INFLIGHT:
+        raise ClientMetadataError("too many client lookups in progress, try again shortly")
+    _inflight += 1
+    try:
+        async with asyncio.timeout(DEADLINE_S):
+            return await _fetch(client_id, host, target, resolver, client, connect_port)
+    except TimeoutError:
+        raise ClientMetadataError("client metadata fetch timed out") from None
+    finally:
+        _inflight -= 1
+
+
+async def _fetch(
+    client_id: str,
+    host: str,
+    target: str,
+    resolver: Callable[[str], Awaitable[list[str]]],
+    client: httpx.AsyncClient | None,
+    connect_port: int | None,
+) -> dict[str, Any]:
     try:
         addrs = await resolver(host)
     except OSError:
@@ -87,7 +115,8 @@ async def fetch_client_metadata(
     if not addrs or not all(_public(a) for a in addrs):
         raise ClientMetadataError("client metadata host is not a public address")
     ip = addrs[0]
-    ip_url = f"https://[{ip}]{target}" if ":" in ip else f"https://{ip}{target}"
+    port = f":{connect_port}" if connect_port else ""
+    ip_url = f"https://[{ip}]{port}{target}" if ":" in ip else f"https://{ip}{port}{target}"
     own = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False)
     try:

@@ -364,6 +364,7 @@ async def oauth_approve(
     scope: list[str] = Form(default=[]),
     domains: str = Form(default="", max_length=300),
     kind: str = Form(default="claude_app", max_length=20),
+    confirm_changed: str = Form(default="", max_length=5),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -371,7 +372,9 @@ async def oauth_approve(
         f"brain:read:{d.strip().lower()}" for d in domains.split(",") if d.strip()
     ]
     try:
-        await oauth.approve(get_db(request), ctx.agent_id, request_id, wanted, kind)
+        await oauth.approve(
+            get_db(request), ctx.agent_id, request_id, wanted, kind, confirm_changed == "yes"
+        )
     except oauth.OAuthError as e:
         return await _oauth_panel(request, f"{e.error}: {e.description}")
     return await _oauth_panel(request)

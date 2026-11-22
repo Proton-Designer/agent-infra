@@ -73,3 +73,13 @@ dashboard (agent + all tokens + refresh) or by RFC 7009. Hashes only at rest; â‰
 Proposal for later: a WebAuthn passkey on the public consent page if approving from off-tailnet is needed.
 Known limits: the approval relies on the owner comparing the code and the client host; scopes granted are not narrowed
 per token (they belong to the connector's agent).
+
+### Rate limits and pending caps (review of 7e1b91a)
+Separate per-IP budgets: authorize 10/min, token 30/min, revoke 30/min; polling is limited per REQUEST id (40/min, the page
+polls every 2 s) plus 240/min per IP, and a 429 on poll is "slow down", never terminal (the page backs off and retries).
+Pending requests are capped per client (3) and per IP (5) with the OLDEST evicted, plus a global 50. The client-metadata fetch
+has a 10 s overall deadline, at most 4 in flight, and a local-TLS test proves the certificate is checked against the
+client_id host name while connecting to the pinned address. A client whose name or redirect URIs differ from what the owner
+approved shows "CHANGED" with old vs new redirect URIs and needs a confirmation tick. The consent card shows the client host
+first, the self-declared name second, and says the 6-character code is a confusion check, not authentication.
+Still to do on the Mini once NU-9 exists: one live check of a real client's metadata URL over the tunnel.

@@ -19,6 +19,9 @@ CREATE TABLE oauth_requests (           -- one authorization request, from /auth
   scope_requested TEXT NOT NULL,
   resource TEXT NOT NULL,
   code_challenge TEXT NOT NULL,
+  ip TEXT,                              -- requester address (per-IP pending cap)
+  doc_hash TEXT NOT NULL DEFAULT '',    -- hash of the client document this request was made against
+  changed INTEGER NOT NULL DEFAULT 0,   -- 1 = the document differs from the one the owner approved before
   status TEXT NOT NULL CHECK (status IN ('pending','approved','denied','issued','redeemed','expired')),
   scopes_granted TEXT,                  -- JSON array, set by the owner at approval
   agent_id TEXT REFERENCES agents(id),
@@ -34,6 +37,8 @@ CREATE TABLE oauth_grants (             -- one connector (client_id) = one publi
   client_id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES agents(id),
   client_name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL DEFAULT '[]',   -- what the owner approved (JSON)
+  doc_hash TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 
