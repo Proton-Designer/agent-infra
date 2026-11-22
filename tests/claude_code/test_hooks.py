@@ -457,13 +457,8 @@ async def test_session_start_registers_a_resume_wake_and_session_end_removes_the
         )
         agent_id = json.loads(out)["hookSpecificOutput"]["additionalContext"].split("`")[1]
         row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
-        if row["wake"] is None:
-            # this base has no PUT /v1/agents/me/wake yet (eng1's TASK-019): the attempt must be
-            # logged and must not have broken the hook
-            assert "wake registration refused" in (e.dir / "hook.log").read_text()
-        else:
-            wake = json.loads(row["wake"])
-            assert wake["type"] == "resume" and wake["target"] == {"session_id": sid}
+        wake = json.loads(row["wake"])
+        assert wake["type"] == "resume" and wake["target"] == {"session_id": sid}
         await e.run("session-end", {"session_id": sid, "reason": "prompt_input_exit"})
         assert not rec.exists() and not (e.dir / f"{sid}.token").exists()
         # in tmux: record carries agent_id + the pane, and the wake is type tmux with target {session_id}
@@ -477,10 +472,5 @@ async def test_session_start_registers_a_resume_wake_and_session_end_removes_the
         rec2 = json.loads((e.dir / f"{sid2}.session.json").read_text())
         assert rec2["agent_id"] == agent2 and rec2["tmux_pane"] == "%12"
         row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent2,))
-        if (
-            row["wake"] is None
-        ):  # the hub validator still wants {pane} for tmux (amendment 6 is eng1's)
-            assert "wake registration refused (422)" in (e.dir / "hook.log").read_text()
-        else:
-            wake = json.loads(row["wake"])
-            assert wake["type"] == "tmux" and wake["target"] == {"session_id": sid2}
+        wake = json.loads(row["wake"])
+        assert wake["type"] == "tmux" and wake["target"] == {"session_id": sid2}

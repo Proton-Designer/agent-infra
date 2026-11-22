@@ -15,6 +15,7 @@ from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.router import router as auth_router
+from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
 from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
@@ -63,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         wake_task: asyncio.Task[None] | None = (
             asyncio.create_task(wake.run()) if settings.wake_enabled else None
         )
+        email_task = start_email_bridge(app)
         reaper: asyncio.Task[None] | None = None
         if settings.reaper_interval_s > 0:
             reaper = asyncio.create_task(
@@ -93,6 +95,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            if email_task is not None:
+                email_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await email_task
             if reaper is not None:
                 reaper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
