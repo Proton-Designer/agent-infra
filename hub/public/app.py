@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI, HTTPException
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -101,7 +102,8 @@ class PublicGate:
         peer = (scope.get("client") or ("", 0))[0]
         proxied = is_proxied(headers.keys())
         return (
-            host in ("127.0.0.1", "localhost", "[::1]")
+            self.s.public_allow_loopback  # off in production: nothing local calls the public app
+            and host in ("127.0.0.1", "localhost", "[::1]")
             and peer in ("127.0.0.1", "::1")
             and not proxied
         )
@@ -282,6 +284,19 @@ class BrainProxyEndpoint:
                 await client.aclose()
 
 
+class _UntrustedLoopback:
+    """Marks every request so `hub.auth.limiter.client_ip` never reports a loopback peer here as a
+    trusted local caller (the failed-auth limiter then applies to it like to anyone)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope["hub_untrusted_loopback"] = True
+        await self.app(scope, receive, send)
+
+
 def create_public_app(
     hub_app: FastAPI,
     settings: Settings,
@@ -333,7 +348,8 @@ def create_public_app(
         from hub.oauth.server import oauth_routes
 
         routes += oauth_routes(gate, client_fetcher, *([oauth_clock] if oauth_clock else []))
-    app = Starlette(routes=routes)
+    middleware = [] if settings.public_allow_loopback else [Middleware(_UntrustedLoopback)]
+    app = Starlette(routes=routes, middleware=middleware)
     app.state = hub_app.state  # the same db, limits and notifier as the private app
     app.state.public_gate = gate
     with contextlib.suppress(AttributeError):

@@ -92,9 +92,10 @@ port **8443** (`/hub`, `/brain`); 8443 is never funnelled. Funnel ports are 443,
 Prerequisites (Ayman, NU-1): Tailscale installed and logged in on the Mini, MagicDNS + HTTPS certificates enabled, Funnel allowed for the
 node in the tailnet policy (`nodeAttrs` with `funnel`; the CLI prints the admin link if it is not).
 
+0. On the Mini tailscaled runs in USERSPACE mode as a LaunchAgent (`integrations/launchd/install-tailscaled.sh`, custom socket, no TUN interface, no sudo); its CLI is `~/.local/bin/ts`. `scripts/tailscale-expose.sh` (and `prod.sh status`, and the hub's periodic check) use `$TAILSCALE_BIN`, else `~/.local/bin/ts`, else `tailscale` on PATH. The script only needs `status --json`, `serve status --json` and funnel/serve to `http://127.0.0.1:<port>`, which userspace tailscaled serves itself.
 1. `scripts/tailscale-expose.sh apply` installs exactly: `tailscale funnel --bg --https=443 http://127.0.0.1:8720` and
    `tailscale serve --bg --https=8443 --set-path=/hub|/brain http://127.0.0.1:8700|8710`, then runs `check`, and prints the public base URL.
-   It is idempotent. `scripts/tailscale-expose.sh off` removes what it installed.
+   It is idempotent and CHECKS FIRST: if the current exposure already violates the rules (a foreign funnel, an extra path, a wrong target) it refuses and changes nothing, telling you to run `off` / remove it. `scripts/tailscale-expose.sh off` removes what it installed.
 2. `scripts/tailscale-expose.sh check` (also run by `scripts/prod.sh status`) exits 1 with `FAIL ...` if anything other than
    `<node>:443 -> http://127.0.0.1:8720` is funnelled: another port (8443, 10000), another path, another target (:8700, :8710, a
    directory), a TCP forward, or a funnel in a foreground session. `check --require` also fails (exit 3) when nothing is published.
@@ -112,6 +113,8 @@ tailscaled SETS `X-Forwarded-For` (the client address), `X-Forwarded-Host` and (
 for Funnel it also sets `Tailscale-Funnel-Request: ?1` and deletes client-supplied `Tailscale-User-*` headers. The hub therefore classifies a
 request as proxied if ANY proxy header is present, never as a trusted loopback caller (auth-failure limiter, Host rules), and uses the rightmost
 X-Forwarded-For entry only when it is a real non-loopback address (otherwise the source is `proxied-unknown`, rate limited like anyone).
+
+The public app has no legitimate direct local caller: with `HUB_PUBLIC_ALLOW_LOOPBACK=false` (default; true only in tests/dev) it refuses loopback Host names and does not exempt a direct loopback peer from the failed-auth limiter, so a Funnel relay that ever lost its proxy headers gains nothing. Every `HUB_EXPOSURE_CHECK_INTERVAL_S` (default 6 h, only when the public endpoint is on) the hub runs `scripts/tailscale-expose.sh check` and posts ONE generic system message to #ops on failure (repeated at most daily, plus a "recovered" message). brain-mcp's `/internal/cache/clear` answers 404 to any proxied request (only the hub calls it, directly). Live checks still owed (NU-1): with a real funnel and a curl that sends its own `X-Forwarded-For`, confirm the value, its position, `Tailscale-Funnel-Request`, and that client-supplied copies are replaced.
 
 Cloudflare Tunnel bits (`CF-Connecting-IP` handling) are kept as harmless extra proxy markers; nothing here needs cloudflared.
 Not verified live (Tailscale is not installed yet): the exact CLI output and the header set on a real Funnel request: re-check on first run.

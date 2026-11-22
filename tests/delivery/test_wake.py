@@ -614,6 +614,12 @@ async def test_admin_puts_a_wake_on_another_agent_with_the_same_policy_checks(hu
         "/v1/agents/chatgpt/wake", headers=hub.h(hub.admin), json={"wake": {"type": "none"}}
     )
     assert r.status_code == 200
+    denied = await hub.db.fetchall(
+        "SELECT agent_id, target, detail FROM audit_log WHERE action='agent.wake_denied' ORDER BY at"
+    )
+    assert [(d["agent_id"], d["target"]) for d in denied] == [("ayman", "chatgpt")]
+    assert json.loads(denied[0]["detail"])["code"] == "wake_forbidden"
+    assert "ntfy.sh" not in denied[0]["detail"]  # the type and the reason, not the target
     # unknown / revoked agent; an unlisted host still fails the allowlist; null clears
     assert (
         await hub.client.put(

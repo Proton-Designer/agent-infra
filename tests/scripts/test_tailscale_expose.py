@@ -179,24 +179,56 @@ def test_check_accepts_target_spellings_of_the_public_app(rig):
         assert rig.run("check").returncode == 0, spelling
 
 
-def test_a_funnelled_8443_is_turned_off_by_apply_not_left_behind(rig):
-    cfg = json.loads(json.dumps(GOOD))
-    cfg["AllowFunnel"][f"{DNS}:8443"] = True
-    cfg["Web"][f"{DNS}:8443"] = {"Handlers": {"/hub": {"Proxy": "http://127.0.0.1:8700"}}}
-    cfg["TCP"]["8443"] = {"HTTPS": True}
-    rig.put(cfg)
-    assert rig.run("check").returncode == 1
-    r = rig.run("apply")
+def test_apply_refuses_and_changes_nothing_when_a_violation_is_already_live(rig):
+    """Review S1: check first. A foreign funnel / extra path / wrong target stays public while apply
+    adds its own handler, so apply must refuse before running any funnel or serve command."""
+    for mutate in (
+        lambda c: c["AllowFunnel"].update({f"{DNS}:8443": True}),
+        lambda c: c["AllowFunnel"].update({f"{DNS}:10000": True}),
+        lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+            {"/x": {"Proxy": "http://127.0.0.1:8700"}}
+        ),
+        lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+            {"/": {"Proxy": "http://127.0.0.1:8700"}}
+        ),
+    ):
+        cfg = json.loads(json.dumps(GOOD))
+        mutate(cfg)
+        rig.put(cfg)
+        rig.log.write_text("")
+        r = rig.run("apply")
+        assert r.returncode == 1 and "refusing to apply" in r.stderr and "FAIL" in r.stderr
+        assert rig.config() == cfg  # untouched
+        assert not any(c.startswith(("funnel", "serve")) and "status" not in c for c in rig.calls())
+    # positive control: a clean (or our own) exposure applies fine
+    rig.put(GOOD)
+    assert rig.run("apply").returncode == 0
+
+
+def test_the_userspace_wrapper_is_found_and_tailscale_bin_wins(rig, tmp_path):
+    """The Mini runs a userspace tailscaled on a custom socket; its CLI is ~/.local/bin/ts."""
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    ts = home / ".local" / "bin" / "ts"
+    ts.write_text(rig.bin.read_text())  # the fake, standing in for the socket wrapper
+    ts.chmod(0o755)
+    env = {k: v for k, v in rig.env().items() if k != "TAILSCALE_BIN"}
+    env.update(HOME=str(home), PATH="/usr/bin:/bin")  # no `tailscale` on PATH at all
+    r = subprocess.run([str(SCRIPT), "apply"], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert f"{DNS}:8443" not in rig.config()["AllowFunnel"]
-
-
-def test_a_foreign_funnel_apply_cannot_remove_fails_the_run(rig):
-    cfg = json.loads(json.dumps(GOOD))
-    cfg["AllowFunnel"][f"{DNS}:10000"] = True
-    rig.put(cfg)
-    r = rig.run("apply")
-    assert r.returncode == 1 and "10000" in r.stderr
+    assert rig.config()["AllowFunnel"] == {f"{DNS}:443": True}
+    # TAILSCALE_BIN beats the wrapper: a broken binary there is what runs (and fails closed)
+    bad = tmp_path / "tailscale-bad"
+    bad.write_text('#!/bin/sh\necho "not json"\n')
+    bad.chmod(0o755)
+    r = subprocess.run(
+        [str(SCRIPT), "check"],
+        capture_output=True,
+        text=True,
+        env={**env, "TAILSCALE_BIN": str(bad)},
+        timeout=60,
+    )
+    assert r.returncode == 1 and "FAIL" in r.stderr
 
 
 def test_not_installed_and_not_running(rig, tmp_path):

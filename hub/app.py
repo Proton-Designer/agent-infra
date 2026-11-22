@@ -33,6 +33,7 @@ from hub.logging import configure_logging
 from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
 from hub.public.app import create_public_app, public_origin
+from hub.public.exposure import start_exposure_watch
 from hub.public.server import start as public_start
 from hub.public.server import stop as public_stop
 from hub.rooms.api import router as rooms_router
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             asyncio.create_task(wake.run()) if settings.wake_enabled else None
         )
         email_task = start_email_bridge(app)
+        exposure_task = start_exposure_watch(app)
         reaper: asyncio.Task[None] | None = None
         if settings.reaper_interval_s > 0:
             reaper = asyncio.create_task(
@@ -95,6 +97,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            if exposure_task is not None:
+                exposure_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await exposure_task
             if email_task is not None:
                 email_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

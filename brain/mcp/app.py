@@ -25,7 +25,7 @@ from brain.mcp import tools
 from brain.mcp.auth import AuthUnavailable, HubAuth
 from brain.mcp.reader import BrainReader
 from brain.mcp.source import NoteSource, NullReindexer, Reindexer
-from hub.auth.limiter import client_ip
+from hub.auth.limiter import client_ip, is_proxied
 from hub.limits.auth_failures import AuthFailureLimiter
 from hub.limits.ratelimit import RateLimiter
 
@@ -174,6 +174,8 @@ def create_app(
     async def clear_cache(request: Request) -> JSONResponse:
         """POST /internal/cache/clear with the brain SERVICE token (the hub calls this when a
         token is revoked). Everyone else gets 401; the cache is bounded to 60 s regardless."""
+        if is_proxied(request.headers.keys()):  # only the hub calls this, directly on loopback
+            return JSONResponse({"detail": "not found"}, 404)
         header = request.headers.get("authorization", "")
         _, _, tok = header.partition(" ")
         ip = client_ip(request)

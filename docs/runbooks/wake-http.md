@@ -1,6 +1,6 @@
 # Runbook: ntfy and routine wakes (TASK-025)
 
-Both are HTTP wakes: ADMIN-configured only (`PUT /v1/agents/{id}/wake` with an admin token; agents cannot set them on themselves), hosts on `HUB_WAKE_HTTP_HOSTS`, Keychain items on `HUB_WAKE_SECRET_ITEMS`, both default empty. Text is always counts-only (ADR 0008).
+Both are HTTP wakes: ADMIN-configured only (`PUT /v1/agents/{id}/wake` with an admin token; agents cannot set them on themselves), hosts on `HUB_WAKE_HTTP_HOSTS`, Keychain items on `HUB_WAKE_SECRET_ITEMS`, both default empty. Text is always counts-only (ADR 0008). An admin can also set `tmux`/`resume` wakes on another agent (local session targets; hub_node still re-validates them against what the session recorded). Every change is audited as `agent.wake` (actor, target agent, type); a refused attempt as `agent.wake_denied` (type and reason code, never the URL or token item).
 
 ## ntfy for Ayman
 Verified 2026-11-21 against docs.ntfy.sh/publish and /config: publish = HTTP POST/PUT of the message body to the topic URL with optional headers (Title, Priority, Tags); the topic name is effectively a password on a public server (pick a long random one); protected topics take `Authorization: Bearer tk_…` (access token; tokens currently grant the whole account, so use a dedicated publish-only user on a self-hosted server).

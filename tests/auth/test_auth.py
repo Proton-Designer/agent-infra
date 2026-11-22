@@ -462,6 +462,39 @@ def test_a_funnelled_caller_is_not_exempt_from_the_failed_auth_limiter():
     assert lim.check(funnelled) > 0  # a funnelled one is not: it is rate limited like anyone
 
 
+async def test_a_tailscale_serve_request_to_the_private_app_still_works_and_is_limited_per_tailnet_ip(
+    hub,
+):
+    """Review §3: Serve (tailnet 8443 -> :8700) now sets X-Forwarded-* on every MacBook request.
+    Pin the private path: peer 127.0.0.1 + XFF 100.64.x + X-Forwarded-Proto + Tailscale-User-Login."""
+    serve = {
+        "X-Forwarded-For": "100.64.0.7",
+        "X-Forwarded-Host": "mini.tail1234.ts.net:8443",
+        "X-Forwarded-Proto": "https",
+        "Tailscale-User-Login": "ayman@example.com",
+    }
+    tok = await hub.make("worker", scopes=["hub:read"])
+    r = await hub.client.get("/v1/agents", headers={**hub.h(tok), **serve})
+    assert (
+        r.status_code == 200
+    )  # bearer auth works through Serve; no peer-based rule gets in the way
+    # a burst of failed attempts with ONE bad token from that tailnet address is throttled...
+    bad = {"Authorization": "Bearer ahk_nope", **serve}
+    codes = [(await hub.client.get("/v1/agents", headers=bad)).status_code for _ in range(15)]
+    assert 429 in codes, codes
+    # ...but another tailnet address and the direct local callers are unaffected
+    other = {**serve, "X-Forwarded-For": "100.64.0.8"}
+    assert (await hub.client.get("/v1/agents", headers={**hub.h(tok), **other})).status_code == 200
+    assert (await hub.client.get("/v1/agents", headers=hub.h(tok))).status_code == 200
+    local_bad = [
+        (
+            await hub.client.get("/v1/agents", headers={"Authorization": "Bearer ahk_nope"})
+        ).status_code
+        for _ in range(15)
+    ]
+    assert 429 not in local_bad  # direct loopback callers (hub-node, CLI) are never locked out
+
+
 async def test_limiter_hook(hub):
     class Block:
         calls: list[str] = []

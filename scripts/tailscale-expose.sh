@@ -10,7 +10,7 @@
 # CLI syntax checked 2026-11-22 against tailscale.com/docs/reference/tailscale-cli/{funnel,serve} and
 # cmd/tailscale/cli/serve_v2.go: `tailscale funnel --bg --https=443 <target>`, `tailscale serve --bg
 # --https=8443 --set-path=/hub <target>`, `... off`, `status --json`. Funnel ports: 443, 8443, 10000 only.
-# TAILSCALE_BIN overrides the binary (tests use a fake). NOT verified against a real tailscaled yet (NU-1).
+# TAILSCALE_BIN overrides the binary (tests use a fake); default ~/.local/bin/ts (userspace tailscaled wrapper), then `tailscale`. NOT verified against a real tailscaled yet (NU-1).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 CHECK="$HERE/tailscale_expose_check.py"
@@ -21,8 +21,14 @@ cmd="${1:-}"; [ $# -gt 0 ] && shift || true
 
 die() { echo "tailscale-expose: $*" >&2; exit 1; }
 
+# Which CLI: TAILSCALE_BIN, else ~/.local/bin/ts (the wrapper installed by
+# integrations/launchd/install-tailscaled.sh: the Mini runs a USERSPACE tailscaled on a custom socket, which
+# the plain `tailscale` command cannot reach), else `tailscale` on PATH, else the macOS app's CLI.
+# Nothing here needs a TUN interface: only `status --json`, `serve status --json` and funnel/serve to
+# http://127.0.0.1:<port> (tailscaled proxies those itself, in userspace mode too).
 find_ts() {
   if [ -n "${TAILSCALE_BIN:-}" ]; then echo "$TAILSCALE_BIN"; return 0; fi
+  if [ -x "$HOME/.local/bin/ts" ]; then echo "$HOME/.local/bin/ts"; return 0; fi
   command -v tailscale 2>/dev/null && return 0
   [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && { echo /Applications/Tailscale.app/Contents/MacOS/Tailscale; return 0; }
   return 1
@@ -58,15 +64,11 @@ case "$cmd" in
     python3 "$CHECK" dns "$TMP/status.json" >"$TMP/dns" || exit 1
     DNS="$(cat "$TMP/dns")"
     grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' "$TMP/status.json" || die "tailscale is not Running (log in first)"
-    # the private port must never be funnelled: drop a stray funnel flag before (re)installing serve
-    if python3 - "$TMP/serve.json" "$DNS" <<'PY'
-import json, sys
-c = json.load(open(sys.argv[1])) or {}
-sys.exit(0 if (c.get("AllowFunnel") or {}).get(f"{sys.argv[2]}:8443") else 1)
-PY
-    then
-      echo ">> 8443 was funnelled: turning that off"
-      "$TS" funnel --https=8443 off </dev/null || true
+    # Check BEFORE changing anything (review S1): a foreign funnel, an extra path or a wrong target that is
+    # already live would stay public while apply adds its own handler. Refuse, change nothing.
+    if ! run_check >"$TMP/pre.out" 2>"$TMP/pre.err"; then
+      cat "$TMP/pre.out" "$TMP/pre.err" >&2
+      die "refusing to apply: the CURRENT exposure already violates ADR 0010 (see FAIL lines). Nothing was changed. Run '$0 off', remove what is left yourself (tailscale funnel --https=<port> off, or 'tailscale serve reset' which clears ALL serve/funnel config), then apply again."
     fi
     echo ">> Funnel 443 -> $PUBLIC_URL_TARGET (public app only)"
     "$TS" funnel --bg --https=443 "$PUBLIC_URL_TARGET" </dev/null

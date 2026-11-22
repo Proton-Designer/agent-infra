@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     ] = []  # default: the base URL itself
     public_oauth_enabled: bool = False  # TASK-023: the hub's own authorization server
     public_rate_per_min: int = 60  # per agent, requests to the public endpoint
+    # The public app has no legitimate direct local caller in production (only Funnel reaches it).
+    # Off: loopback Host names are refused and a direct loopback peer is NOT exempt from the
+    # failed-auth limiter, so a Funnel relay that ever lost its proxy headers gains nothing. Tests/dev only.
+    public_allow_loopback: bool = False
+    exposure_check_interval_s: int = (
+        21600  # scripts/tailscale-expose.sh check, 0 = off (public endpoint only)
+    )
     public_max_body_bytes: int = 65_536
     public_brain_url: str = (
         "http://127.0.0.1:8710/mcp"  # brain-mcp, proxied at /brain/mcp ("" = off)

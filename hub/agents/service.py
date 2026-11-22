@@ -156,7 +156,17 @@ async def set_wake_for(
     )
     if row is None:
         raise AgentError(404, "not_found", "no such active agent")
-    clean = checked_wake(wake, tier=row["trust_tier"], admin=True, policy=policy)
+    try:
+        clean = checked_wake(wake, tier=row["trust_tier"], admin=True, policy=policy)
+    except AgentError as e:
+        # a refused attempt is audited too: type and reason code, never the target URL
+        wtype = wake.get("type") if isinstance(wake, dict) else None
+        async with db.write() as c:
+            await audit(
+                c, actor, "agent.wake_denied", target_id,
+                {"type": wtype if isinstance(wtype, str) else None, "code": e.code, "ok": False},
+            )  # fmt: skip
+        raise
     async with db.write() as c:
         await c.execute(
             "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",

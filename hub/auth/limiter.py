@@ -93,7 +93,9 @@ def client_ip(request: HTTPConnection) -> str:
     if not _is_loopback(peer):
         return peer
     if not is_proxied(request.headers.keys()):
-        return peer
+        # the public app has no legitimate direct local caller: no loopback exemption there (it
+        # marks its requests; see hub.public.app)
+        return PROXIED_UNKNOWN if request.scope.get("hub_untrusted_loopback") else peer
     xff = request.headers.get("x-forwarded-for", "")
     last = xff.split(",")[-1].strip() if xff else ""
     try:

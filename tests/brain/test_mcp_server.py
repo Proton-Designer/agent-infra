@@ -480,6 +480,23 @@ async def test_failed_auth_limiter_protects_the_hub_and_spares_valid_tokens(st: 
 
 
 @stacked()
+async def test_cache_clear_is_local_only_a_proxied_request_gets_404_even_with_the_service_token(
+    st: Stack,
+):
+    svc = {"authorization": f"Bearer {st.service_token}"}
+    async with raw(st) as http:
+        for hdr in (
+            {"X-Forwarded-For": "100.64.0.7"},  # tailscale Serve (the /brain mount on the tailnet)
+            {"Tailscale-Funnel-Request": "?1"},
+            {"X-Forwarded-Host": "mini.tail1234.ts.net"},
+        ):
+            r = await http.post("/internal/cache/clear", headers={**svc, **hdr})
+            assert r.status_code == 404, hdr
+        r = await http.post("/internal/cache/clear", headers=svc)  # the hub, directly on loopback
+        assert r.status_code == 200
+
+
+@stacked()
 async def test_cache_clear_endpoint_is_limited_and_never_logs_the_token(st: Stack):
     cap = capture()
     async with raw(st, "203.0.113.50") as http:

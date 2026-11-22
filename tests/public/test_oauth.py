@@ -96,7 +96,7 @@ class Rig:
 
 @pytest.fixture
 async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
-    settings = Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0, public_enabled=True, public_port=0,
+    settings = Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0, public_enabled=True, public_allow_loopback=True, public_port=0,
                         public_base_url=ORIGIN, public_oauth_enabled=True, public_rate_per_min=1000)  # fmt: skip
     app = create_app(settings)
     fetched: list[str] = []
@@ -615,6 +615,7 @@ async def test_the_oauth_routes_exist_only_when_enabled_and_use_the_public_host(
         db_path=str(tmp_path / "off.db"),
         reaper_interval_s=0,
         public_enabled=True,
+        public_allow_loopback=True,
         public_port=0,
         public_base_url=ORIGIN,
     )

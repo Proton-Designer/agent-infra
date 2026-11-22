@@ -63,6 +63,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
         db_path=str(tmp_path / "hub.db"),
         reaper_interval_s=0,
         public_enabled=True,
+        public_allow_loopback=True,
         public_port=0,
         public_base_url=ORIGIN,
         public_rate_per_min=1000,
@@ -144,7 +145,7 @@ async def test_protected_resource_metadata_documents(rig):
 
 
 async def test_the_hubs_own_authorization_server_is_advertised_only_when_enabled(tmp_path):
-    settings = Settings(db_path=str(tmp_path / "a.db"), reaper_interval_s=0, public_enabled=True, public_port=0,
+    settings = Settings(db_path=str(tmp_path / "a.db"), reaper_interval_s=0, public_enabled=True, public_allow_loopback=True, public_port=0,
                         public_base_url=ORIGIN, public_oauth_enabled=True)  # fmt: skip
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -345,6 +346,51 @@ async def test_the_public_host_is_required_for_tunnel_traffic_loopback_names_onl
         assert (await remote.get(PRM_PATH)).status_code == 404
 
 
+async def test_production_default_has_no_trusted_loopback_caller_on_the_public_app(tmp_path):
+    """Review S3: trust by absence of headers is not enough. With HUB_PUBLIC_ALLOW_LOOPBACK off (the
+    default) the public app refuses loopback Host names and does not exempt a direct loopback peer from
+    the failed-auth limiter, so a Funnel relay that lost its proxy headers gains nothing."""
+    settings = Settings(
+        db_path=str(tmp_path / "p.db"), reaper_interval_s=0, public_enabled=True, public_port=0,
+        public_base_url=ORIGIN,
+    )  # fmt: skip
+    assert settings.public_allow_loopback is False
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        public = create_public_app(app, settings, app.state.public_mcp)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=public), base_url=ORIGIN
+        ) as c:
+            for host in ("127.0.0.1:8720", "localhost:8720", "[::1]:8720"):
+                assert (await c.get(PRM_PATH, headers={"Host": host})).status_code == 404, host
+            assert (await c.get(PRM_PATH)).status_code == 200  # the public host still works
+            # a burst of bad tokens from a loopback peer WITHOUT proxy headers is limited, not exempt
+            codes = [
+                (
+                    await c.post("/mcp", json={}, headers={"Authorization": f"Bearer ahk_bad{i}"})
+                ).status_code
+                for i in range(15)
+            ]
+            assert set(codes) == {401}  # per-token keys: each bad token is its own budget...
+            same = [
+                (
+                    await c.post("/mcp", json={}, headers={"Authorization": "Bearer ahk_samebad"})
+                ).status_code
+                for _ in range(15)
+            ]
+            assert 429 in same, same  # ...but one token repeated is throttled even from loopback
+
+
+async def test_with_loopback_allowed_a_local_caller_is_exempt_as_before(rig):
+    same = [
+        (
+            await rig.client.post("/mcp", json={}, headers={"Authorization": "Bearer ahk_samebad"})
+        ).status_code
+        for _ in range(15)
+    ]
+    assert 429 not in same  # positive control: the exemption is what the production default removes
+
+
 async def test_each_resource_challenges_with_its_own_scope(rig):
     r = await rig.client.post("/mcp", json={})
     assert 'scope="hub:read"' in r.headers["www-authenticate"]
@@ -380,6 +426,7 @@ async def test_brain_unreachable_is_a_502_without_detail(tmp_path):
         db_path=str(tmp_path / "h.db"),
         reaper_interval_s=0,
         public_enabled=True,
+        public_allow_loopback=True,
         public_port=0,
         public_base_url=ORIGIN,
     )
@@ -415,7 +462,7 @@ async def test_the_hub_starts_the_public_app_on_its_own_loopback_port(tmp_path):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    settings = Settings(db_path=str(tmp_path / "h.db"), reaper_interval_s=0, public_enabled=True,
+    settings = Settings(db_path=str(tmp_path / "h.db"), reaper_interval_s=0, public_enabled=True, public_allow_loopback=True,
                         public_base_url=ORIGIN, public_port=port)  # fmt: skip
     app = create_app(settings)
     async with app.router.lifespan_context(app):
