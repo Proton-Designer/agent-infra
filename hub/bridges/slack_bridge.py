@@ -95,6 +95,9 @@ class SlackBridgeSettings:
     max_per_hour: int = 60
     default_room: str = ""  # "" = the DM with `ayman`
     min_interval_s: float = 0.0
+    peer_app_id: str = ""  # when set, a peer message must ALSO carry this app_id (and a bot_id)
+    peer_bot_id: str = ""  # when set, ...and exactly this bot_id
+    owner_user: str = ""  # Ayman's Slack member id: refused as the peer
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> SlackBridgeSettings:
@@ -108,9 +111,24 @@ class SlackBridgeSettings:
             raise SlackConfigError(
                 "HUB_SLACK_BRIDGE_PEER_USER must be the Slack member id of the bridged app (U...)"
             )
-        mention = env.get("HUB_SLACK_DOORBELL_MENTION", "").strip()
+        mention = (
+            env.get("HUB_SLACK_BRIDGE_MENTION") or env.get("HUB_SLACK_DOORBELL_MENTION", "")
+        ).strip()
         if mention and not USER_RE.match(mention):
-            raise SlackConfigError("HUB_SLACK_DOORBELL_MENTION must be a Slack user id")
+            raise SlackConfigError("HUB_SLACK_BRIDGE_MENTION must be a Slack user id")
+        app_id = env.get("HUB_SLACK_BRIDGE_PEER_APP_ID", "").strip()
+        if app_id and not re.match(r"^A[A-Z0-9]+$", app_id):
+            raise SlackConfigError("HUB_SLACK_BRIDGE_PEER_APP_ID must be a Slack app id (A...)")
+        bot_id = env.get("HUB_SLACK_BRIDGE_PEER_BOT_ID", "").strip()
+        if bot_id and not re.match(r"^B[A-Z0-9]+$", bot_id):
+            raise SlackConfigError("HUB_SLACK_BRIDGE_PEER_BOT_ID must be a Slack bot id (B...)")
+        owner = env.get("HUB_SLACK_BRIDGE_OWNER_USER", "").strip()
+        if owner and not USER_RE.match(owner):
+            raise SlackConfigError("HUB_SLACK_BRIDGE_OWNER_USER must be a Slack member id")
+        if owner and owner == peer:
+            raise SlackConfigError(
+                "HUB_SLACK_BRIDGE_PEER_USER is the owner's own Slack id: the peer must be the bridged app"
+            )
         try:
             max_chars = int(env.get("HUB_SLACK_BRIDGE_MAX_CHARS", "3000"))
             poll = float(env.get("HUB_SLACK_BRIDGE_POLL_S", "10"))
@@ -131,7 +149,7 @@ class SlackBridgeSettings:
         ).strip()
         return cls(
             agent, channel, peer, Path(token).expanduser(), mention, rooms, max_chars, poll,
-            per_hour, env.get("HUB_SLACK_BRIDGE_DEFAULT_ROOM", "").strip(),
+            per_hour, env.get("HUB_SLACK_BRIDGE_DEFAULT_ROOM", "").strip(), 0.0, app_id, bot_id, owner,
         )  # fmt: skip
 
 
@@ -189,6 +207,9 @@ class SlackBridge(DoorbellCore):
         self._poll_failures = 0
         self._attempts: dict[str, int] = {}
         self._seen: set[str] = set()
+        self._sent_mem: dict[str, float] = {}  # posted to Slack, db write possibly not done yet
+        self._refused = False
+        self.bot_user_id = ""
 
     # ------------------------------------------------------------------ plumbing
     async def _state(self, key: str) -> str | None:
@@ -287,13 +308,15 @@ class SlackBridge(DoorbellCore):
         label = mailtext.room_label(m["room_id"], m["rkind"], m["rname"], SYSTEM_ROOMS)
         sender = mailtext.SUBJECT_PART.sub("", m["sender_id"])[:64]
         body = escape_out(m["body"])
+        note = ""
         if len(body) > self.s.max_chars:
-            body = (
-                body[: self.s.max_chars].rstrip()
-                + f"\n… [truncated: {len(body) - self.s.max_chars} more characters]"
-            )
+            note = f"\n… [truncated: {len(body) - self.s.max_chars} more characters]"
+            body = body[: self.s.max_chars].rstrip()
         mention = f" <@{self.s.mention}>" if self.s.mention else ""
-        return f"[hub] from:{sender} room:{label}{mention}\n{body}"
+        # EVERY body line is quoted with "| ": a body can never start a line with our own `[hub] from:`
+        # header (the only unquoted lines are ours), so one hub agent cannot forge another sender.
+        quoted = "\n".join(f"| {ln}".rstrip() for ln in body.split("\n"))
+        return f"[hub] from:{sender} room:{label}{mention}\n{quoted}{note}"
 
     async def flush(self) -> bool:
         """Send the oldest queued message if allowed: one per call (Slack's ~1/s), in hub order."""
@@ -301,22 +324,34 @@ class SlackBridge(DoorbellCore):
         now = self._clock().timestamp()
         if now < p.due:
             return False
-        row = await self.db.fetchone(
-            "SELECT hub_message_id FROM slack_out WHERE state='pending' ORDER BY seq LIMIT 1"
+        for k in [k for k, t in self._sent_mem.items() if now - t > 3600]:
+            del self._sent_mem[k]
+        rows = await self.db.fetchall(
+            "SELECT hub_message_id FROM slack_out WHERE state='pending' ORDER BY seq LIMIT 50"
         )
+        row = next((r for r in rows if r["hub_message_id"] not in self._sent_mem), None)
         if row is None:
+            return False
+        if not await self._eligible():
+            await self._suppress("agent_tier")
             return False
         if (why := await self._gate()) is not None:
             await self._suppress(why)
             return False
         since = self._ts(self._clock() - timedelta(hours=1))
-        sent = await self.db.fetchall(
-            "SELECT sent_at FROM slack_out WHERE state='sent' AND sent_at > ? ORDER BY sent_at",
+        sent_rows = await self.db.fetchall(
+            "SELECT hub_message_id, sent_at FROM slack_out WHERE state='sent' AND sent_at > ?",
             (since,),
         )
-        if len(sent) >= self.s.max_per_hour:
-            oldest = datetime.fromisoformat(sent[0]["sent_at"].replace("Z", "+00:00"))
-            p.due = max(now + 30, (oldest + timedelta(hours=1)).timestamp())
+        times = {
+            r["hub_message_id"]: datetime.fromisoformat(
+                r["sent_at"].replace("Z", "+00:00")
+            ).timestamp()
+            for r in sent_rows
+        }
+        times.update({k: t for k, t in self._sent_mem.items() if k not in times})
+        if len(times) >= self.s.max_per_hour:
+            p.due = max(now + 30, min(times.values()) + 3600)
             await self._suppress("hourly_cap")
             return False
         hid = row["hub_message_id"]
@@ -343,16 +378,47 @@ class SlackBridge(DoorbellCore):
         except httpx.HTTPError as e:
             log.warning("slack bridge send failed: %s", type(e).__name__)
             return await self._out_failed(hid, "network", now)
-        ts = str(data.get("ts") or "")
-        async with self.db.write() as c:
-            await c.execute(
-                "UPDATE slack_out SET state='sent', slack_ts=?, sent_at=?, last_reply_ts=? WHERE hub_message_id=?",
-                (ts or None, self._ts(), ts or None, hid),
-            )
-        await self._audit("bridge.slack.out", hid, {}, True)
+        # Settle the in-memory state BEFORE any db write: if the write below fails, the message is still
+        # known as sent (no re-post storm, the cap still counts it). A crash right between the post and the
+        # write can duplicate ONE message: Slack has no idempotency key for chat.postMessage.
+        self._sent_mem[hid] = now
         self._out_failures, self._audited = 0, None
         p.due = now + SEND_GAP_S
+        await self._persist_sent(hid, str(data.get("ts") or ""))
         return True
+
+    async def _persist_sent(self, hid: str, ts: str) -> None:
+        try:
+            async with self.db.write() as c:
+                await c.execute(
+                    "UPDATE slack_out SET state='sent', slack_ts=?, sent_at=?, last_reply_ts=? WHERE hub_message_id=?",
+                    (ts or None, self._ts(), ts or None, hid),
+                )
+            await self._audit("bridge.slack.out", hid, {}, True)
+        except Exception as e:  # never re-post because bookkeeping failed
+            log.warning("slack bridge bookkeeping failed after a send: %s", type(e).__name__)
+
+    async def _eligible(self) -> bool:
+        """The bridged agent must be a public/external-tier agent and never ayman/system: Slack text is
+        untrusted peer content and must never gain an owner's or a local agent's identity."""
+        a = await self.db.fetchone(
+            "SELECT trust_tier FROM agents WHERE id=? AND revoked_at IS NULL", (self.agent_id,)
+        )
+        ok = (
+            a is not None
+            and a["trust_tier"] in ("public", "external")
+            and self.agent_id not in ("ayman", "system")
+        )
+        if not ok and not self._refused:
+            self._refused = True
+            log.error("slack bridge refused: the bridged agent must be an external-tier agent")
+            with contextlib.suppress(Exception):
+                await self._audit(
+                    "bridge.slack.refused", self.s.channel, {"reason": "agent_tier"}, False
+                )
+        if ok:
+            self._refused = False
+        return ok
 
     async def _mark(self, hid: str, state: str) -> None:
         async with self.db.write() as c:
@@ -374,6 +440,8 @@ class SlackBridge(DoorbellCore):
 
     # ------------------------------------------------------------------ inbound
     async def _ctx(self) -> AuthContext | None:
+        if not await self._eligible():
+            return None
         a = await self.db.fetchone(
             "SELECT id, kind, trust_tier, lifecycle, parent_id, scopes FROM agents"
             " WHERE id = ? AND revoked_at IS NULL",
@@ -506,6 +574,17 @@ class SlackBridge(DoorbellCore):
                 cands.append((ts, m, parent))
         return cands
 
+    def _is_peer(self, m: dict) -> bool:
+        """The configured member id, and when set the app id (+ a bot id): a user-id typo or another app
+        that ends up with the same id is not enough."""
+        if str(m.get("user") or "") != self.s.peer_user:
+            return False
+        if self.s.peer_app_id and (
+            str(m.get("app_id") or "") != self.s.peer_app_id or not m.get("bot_id")
+        ):
+            return False
+        return not (self.s.peer_bot_id and str(m.get("bot_id") or "") != self.s.peer_bot_id)
+
     async def _handle(
         self, ctx: AuthContext, ts: str, m: dict, parent: Any, start: str, summary: dict
     ) -> str:
@@ -514,11 +593,11 @@ class SlackBridge(DoorbellCore):
         def count(reason: str) -> None:
             summary[reason] = summary.get(reason, 0) + 1
 
-        if str(m.get("user") or "") != self.s.peer_user:
+        if not self._is_peer(m):
             await self._mark_seen(ts, "dropped:not_peer")  # Ayman, our own bot, other apps, joins
             count("not_peer")
             return "dropped"
-        if m.get("subtype") not in (None, "thread_broadcast"):
+        if m.get("subtype") not in (None, "thread_broadcast", "file_share"):
             await self._mark_seen(ts, "dropped:subtype")
             count("subtype")
             return "dropped"
@@ -597,6 +676,24 @@ class SlackBridge(DoorbellCore):
         return "posted" if sent is not None else "dropped"
 
     # ------------------------------------------------------------------ loops
+    async def _identify(self) -> bool:
+        """auth.test once: remember the bot's own ids and refuse to start if the configured peer IS the bot."""
+        token = self._token()
+        if token is not None:
+            try:
+                d = await self._api("auth.test", token, params={})
+                self.bot_user_id = str(d.get("user_id") or "")
+            except (_SlackError, _RateLimited, httpx.HTTPError) as e:
+                log.warning("slack bridge: auth.test failed (%s); continuing", type(e).__name__)
+        if self.bot_user_id and self.bot_user_id == self.s.peer_user:
+            log.error(
+                "slack bridge not started: HUB_SLACK_BRIDGE_PEER_USER is the bridge bot itself"
+            )
+            return False
+        log.info("slack bridge on: channel=%s peer=%s app=%s agent=%s", self.s.channel, self.s.peer_user,
+                 self.s.peer_app_id or "any", self.agent_id)  # ids only  # fmt: skip
+        return True
+
     async def _catch_up(self) -> None:
         """Queue qualifying hub messages that arrived while the bridge was down (last day, at most 200)."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
@@ -617,6 +714,11 @@ class SlackBridge(DoorbellCore):
 
     async def run(self, notifier: Any) -> None:
         self.notifier = notifier
+        if not await self._eligible():
+            log.error("slack bridge not started: the bridged agent must be an external-tier agent")
+            return
+        if not await self._identify():
+            return
         a = await self._wake_cfg()
         if a.get("type") not in (None, "none"):
             log.warning(

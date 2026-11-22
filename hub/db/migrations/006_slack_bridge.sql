@@ -24,3 +24,5 @@ CREATE TABLE slack_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- inbound dedupe asks "did we already post this Slack ts?" for every message: indexed, not a scan
+CREATE INDEX idx_messages_bridge_slack ON messages(json_extract(data, '$.bridge.slack_ts'));
