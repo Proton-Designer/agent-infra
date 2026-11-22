@@ -12,6 +12,7 @@ from typing import Any
 
 from workers.mini_worker.config import Settings
 from workers.mini_worker.hubapi import HubApi, HubError
+from workers.mini_worker.ledger import RunLedger
 from workers.mini_worker.options import build_prompt, sdk_kwargs
 from workers.mini_worker.runner import AgentRunner, Outcome, run_with_timeout
 
@@ -38,6 +39,7 @@ class Worker:
         token_source: Callable[[], str | None],
         api_env: dict[str, str] | None = None,
         *,
+        ledger: RunLedger | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -49,6 +51,7 @@ class Worker:
             api_env or {},
         )
         self.clock, self.sleep = clock, sleep
+        self.ledger = ledger  # persisted daily run cap; None = no run cap (tests that do not care)
         self._started: deque[float] = deque()
         self._spent: deque[tuple[float, float]] = deque()  # (finished at, usd) for the daily cap
         self.handled = 0
@@ -63,6 +66,7 @@ class Worker:
         # a task may cost up to max_budget_usd: do not start one that could break the daily cap
         return (
             len(self._started) < self.s.max_tasks_per_hour
+            and (self.ledger is None or self.ledger.allowed())
             and spent + self.s.max_budget_usd <= self.s.max_usd_per_day
         )
 
@@ -84,6 +88,8 @@ class Worker:
             log.info("not claimed", extra={"task_id": task_id, "status": e.status, "code": e.code})
             return "lost_race"
         self._started.append(self.clock())
+        if self.ledger is not None:
+            self.ledger.record()  # counted when it starts: a crash mid-run still counts against the day
         self.handled += 1
         log.info("claimed", extra={"task_id": task_id, "from": sender})
         outcome = Outcome(False, code="worker_error")

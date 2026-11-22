@@ -11,8 +11,15 @@ from typing import Any
 
 import httpx
 
-from workers.mini_worker.config import CachedToken, ConfigError, from_env, resolve_api_env
+from workers.mini_worker.config import (
+    CachedToken,
+    ConfigError,
+    from_env,
+    ledger_path,
+    resolve_api_env,
+)
 from workers.mini_worker.hubapi import HubApi
+from workers.mini_worker.ledger import RunLedger
 from workers.mini_worker.runner import SdkRunner
 from workers.mini_worker.worker import Worker
 
@@ -43,6 +50,9 @@ async def amain() -> int:
                 "no worker token (HUB_WORKER_TOKEN_FILE or Keychain item agent-hub-worker)"
             )
         api_env = resolve_api_env(settings)
+        logging.getLogger("mini_worker").info(
+            "auth mode: %s, runs/day cap %d", settings.auth_mode, settings.max_runs_per_day
+        )
     except ConfigError as e:
         logging.getLogger("mini_worker").error("bad configuration: %s", e)
         return 2
@@ -56,6 +66,7 @@ async def amain() -> int:
             SdkRunner(),
             cached.get,
             api_env,
+            ledger=RunLedger(ledger_path(settings), settings.max_runs_per_day),
         )
         task = asyncio.create_task(worker.run())
         stop = asyncio.Event()

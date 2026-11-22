@@ -5,7 +5,9 @@
 # Before the first start (see docs/runbooks/mini-worker.md):
 #   scripts/hub-dev.sh agent mini-worker --kind sdk_worker --scopes hub:read,hub:send,hub:tasks,brain:read
 #   security add-generic-password -a mini-worker -s agent-hub-worker -w '<hub token>'
-#   security add-generic-password -a mini-worker -s agent-hub-worker-anthropic -w '<Anthropic API key>'
+#   (no API key: the worker uses the Claude Code login of THIS user, the subscription's Agent SDK credit.
+#    Check once, interactively: `claude` must be logged in as the account whose credit it should use.)
+#   for an API key instead: HUB_WORKER_AUTH=api_key + security add-generic-password -a mini-worker -s agent-hub-worker-anthropic -w '<key>'
 set -euo pipefail
 LABEL=com.agent-infra.mini-worker
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"

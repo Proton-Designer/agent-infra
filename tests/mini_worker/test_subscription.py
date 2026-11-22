@@ -1,0 +1,106 @@
+"""TASK-040: the no-API-key (subscription Agent SDK credit) path and the persisted daily run cap."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+
+import pytest
+
+from tests.mini_worker.test_worker import FakeRunner, open_stack
+from workers.mini_worker.config import ConfigError, Settings, from_env, ledger_path, resolve_api_env
+from workers.mini_worker.ledger import DAY_S, RunLedger
+from workers.mini_worker.worker import Worker
+
+
+def test_subscription_is_the_default_and_the_child_never_gets_an_api_key(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-parent-key-should-not-leak")
+    monkeypatch.setattr("workers.mini_worker.config.keychain", lambda *a: "sk-ant-keychain-key")
+    s = from_env({})
+    assert s.auth_mode == "subscription" and s.max_runs_per_day == 30
+    env = resolve_api_env(s)
+    # blanked (so the CLI cannot fall back to API billing even if the parent has a key), hub token blanked too
+    assert env["ANTHROPIC_API_KEY"] == "" and env["ANTHROPIC_AUTH_TOKEN"] == ""
+    assert env["HUB_WORKER_TOKEN"] == "" and "CLAUDE_CONFIG_DIR" not in env
+    assert "sk-ant" not in json.dumps(env)
+
+
+def test_the_config_dir_is_passed_when_set_and_api_key_mode_still_works(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("workers.mini_worker.config.keychain", lambda *a: "sk-ant-keychain-key")
+    sub = resolve_api_env(from_env({"HUB_WORKER_CLAUDE_CONFIG_DIR": "~/.claude"}))
+    assert sub["CLAUDE_CONFIG_DIR"] == os.path.expanduser("~/.claude")
+    api = resolve_api_env(from_env({"HUB_WORKER_AUTH": "api_key"}))
+    assert api["ANTHROPIC_API_KEY"] == "sk-ant-keychain-key"
+    with pytest.raises(ConfigError):
+        from_env({"HUB_WORKER_AUTH": "oauth-token-please"})
+
+
+def test_ledger_counts_persists_and_ages_out(tmp_path):
+    t = [1_000_000.0]
+    path = tmp_path / "state" / "runs.json"
+    led = RunLedger(path, 3, wall=lambda: t[0])
+    assert led.allowed()
+    for _ in range(3):
+        led.record()
+        t[0] += 60
+    assert not led.allowed() and led.count() == 3
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not RunLedger(path, 3, wall=lambda: t[0]).allowed()  # a restart does not reset the day
+    t[0] += DAY_S  # the oldest runs age out
+    assert RunLedger(path, 3, wall=lambda: t[0]).allowed()
+
+
+def test_a_corrupt_ledger_fails_closed_and_an_unwritable_one_does_not_crash(tmp_path):
+    bad = tmp_path / "runs.json"
+    bad.write_text("{not json")
+    assert not RunLedger(bad, 5).allowed()
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    try:
+        led = RunLedger(ro / "sub" / "runs.json", 2)
+        led.record()  # cannot write: must not raise
+        assert led.count() == 1
+    finally:
+        ro.chmod(0o700)
+
+
+def test_ledger_path_defaults_next_to_the_scratch_dir(tmp_path):
+    s = Settings(cwd=tmp_path / "worker-cwd")
+    assert ledger_path(s) == tmp_path / "worker-runs.json"
+    assert ledger_path(Settings(state_file=str(tmp_path / "x.json"))) == tmp_path / "x.json"
+
+
+async def test_daily_run_cap_leaves_extra_tasks_unclaimed_and_survives_a_restart(tmp_path):
+    async with open_stack(tmp_path) as st:
+        ids = [(await st.post_task(title=f"t{i}"))["id"] for i in range(3)]
+        path = tmp_path / "runs.json"
+
+        def worker() -> tuple[Worker, FakeRunner]:
+            runner = FakeRunner()
+            w, _ = st.worker(runner)
+            w.ledger = RunLedger(path, 2)
+            return w, runner
+
+        w, runner = worker()
+        assert await w.handle(await st.envelope(ids[0])) == "completed"
+        assert await w.handle(await st.envelope(ids[1])) == "completed"
+        assert await w.handle(await st.envelope(ids[2])) == "rate_limited"
+        assert (await st.task_row(ids[2]))["state"] == "submitted"  # still claimable elsewhere
+        w2, runner2 = worker()  # the worker restarts: the day's count is still 2
+        assert await w2.handle(await st.envelope(ids[2])) == "rate_limited"
+        assert runner2.calls == [] and len(runner.calls) == 2
+
+
+async def test_a_failed_run_still_counts_against_the_day(tmp_path):
+    from workers.mini_worker.runner import Outcome
+
+    async with open_stack(tmp_path) as st:
+        a = (await st.post_task(title="a"))["id"]
+        b = (await st.post_task(title="b"))["id"]
+        w, _ = st.worker(FakeRunner(Outcome(False, code="agent_error")))
+        w.ledger = RunLedger(tmp_path / "r.json", 1)
+        assert await w.handle(await st.envelope(a)) == "failed"
+        assert await w.handle(await st.envelope(b)) == "rate_limited"

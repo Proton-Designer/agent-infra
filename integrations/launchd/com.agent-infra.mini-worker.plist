@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- mini-worker: always-on Claude Agent SDK worker for #work-queue. Placeholders (__REPO__, __HOME__,
      __UV__, __HUB_URL__) are filled by install-mini-worker.sh. No secret lives here: the hub token comes
-     from the Keychain item agent-hub-worker (account mini-worker) and the Anthropic API key from
-     agent-hub-worker-anthropic. -->
+     from the Keychain item agent-hub-worker (account mini-worker). Default auth is the SUBSCRIPTION: the
+     agent uses the logged-in Claude Code config (Agent SDK credit), no API key; HUB_WORKER_MAX_RUNS_PER_DAY
+     caps the runs. For an API key instead set HUB_WORKER_AUTH=api_key and the Keychain item
+     agent-hub-worker-anthropic. See docs/runbooks/mini-worker.md. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -24,6 +26,10 @@
   <dict>
     <key>HUB_URL</key>
     <string>__HUB_URL__</string>
+    <key>HUB_WORKER_AUTH</key>
+    <string>subscription</string>
+    <key>HUB_WORKER_MAX_RUNS_PER_DAY</key>
+    <string>30</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>

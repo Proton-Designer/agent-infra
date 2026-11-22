@@ -51,6 +51,13 @@ class Settings:
     task_timeout_s: float = 900.0
     max_tasks_per_hour: int = 20
     max_usd_per_day: float = 5.0
+    max_runs_per_day: int = (
+        30  # agent runs in the last 24 h, persisted (the subscription credit's brake)
+    )
+    auth_mode: str = (
+        "subscription"  # subscription = the logged-in Claude Code config; api_key = a Console key
+    )
+    state_file: str = ""  # run ledger; default <cwd parent>/worker-runs.json
     max_spec_chars: int = 8000
     wait_s: float = 45.0
     allow_read_note: bool = (
@@ -65,12 +72,23 @@ class Settings:
     )  # ANTHROPIC_API_KEY etc. for the child only
 
 
+def ledger_path(s: Settings) -> Path:
+    return Path(s.state_file).expanduser() if s.state_file else s.cwd.parent / "worker-runs.json"
+
+
 def _ids(raw: str) -> tuple[str, ...]:
     items = tuple(x.strip() for x in raw.split(",") if x.strip())
     for x in items:
         if not AGENT_ID.match(x):
             raise ConfigError("domain/agent lists must be comma separated ids")
     return items
+
+
+def _auth_mode(raw: str) -> str:
+    mode = raw.strip().lower()
+    if mode not in ("subscription", "api_key"):
+        raise ConfigError("HUB_WORKER_AUTH must be subscription or api_key")
+    return mode
 
 
 def from_env(env: Mapping[str, str] | None = None) -> Settings:
@@ -91,6 +109,9 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         task_timeout_s=float(e.get("HUB_WORKER_TASK_TIMEOUT_S", "900")),
         max_tasks_per_hour=int(e.get("HUB_WORKER_MAX_TASKS_PER_HOUR", "20")),
         max_usd_per_day=float(e.get("HUB_WORKER_MAX_USD_PER_DAY", "5.0")),
+        max_runs_per_day=int(e.get("HUB_WORKER_MAX_RUNS_PER_DAY", "30")),
+        auth_mode=_auth_mode(e.get("HUB_WORKER_AUTH", "subscription")),
+        state_file=e.get("HUB_WORKER_STATE_FILE", ""),
         brain_domains=_ids(e.get("HUB_WORKER_BRAIN_DOMAINS", "")),
         allowed_senders=_ids(e.get("HUB_WORKER_ALLOWED_SENDERS", "")),
         allow_read_note=e.get("HUB_WORKER_ALLOW_READ_NOTE", "") in ("1", "true"),
@@ -144,14 +165,22 @@ def resolve_token(s: Settings) -> str | None:
 
 
 def resolve_api_env(s: Settings) -> dict[str, str]:
-    """Env for the agent child ONLY: the Anthropic API key (never the hub token), from
-    ANTHROPIC_API_KEY or the Keychain item agent-hub-worker-anthropic; plus CLAUDE_CONFIG_DIR."""
+    """Env for the agent child ONLY. Never the hub token.
+
+    subscription (default): NO API key. The child must use the logged-in Claude Code config (the subscription's
+    Agent SDK credit), so ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN are blanked even if the parent has them, and a
+    Keychain key is not even read. CLAUDE_CONFIG_DIR is set only when HUB_WORKER_CLAUDE_CONFIG_DIR is.
+    api_key: ANTHROPIC_API_KEY from the environment or the Keychain item agent-hub-worker-anthropic."""
     out: dict[str, str] = {"HUB_WORKER_TOKEN": ""}  # the CLI child must not inherit the hub token
-    key = os.environ.get("ANTHROPIC_API_KEY") or keychain(KEYCHAIN_API_SERVICE, s.agent_id)
-    if key:
-        out["ANTHROPIC_API_KEY"] = key
+    if s.auth_mode == "subscription":
+        out["ANTHROPIC_API_KEY"] = ""
+        out["ANTHROPIC_AUTH_TOKEN"] = ""
+    else:
+        key = os.environ.get("ANTHROPIC_API_KEY") or keychain(KEYCHAIN_API_SERVICE, s.agent_id)
+        if key:
+            out["ANTHROPIC_API_KEY"] = key
     if s.config_dir:
-        out["CLAUDE_CONFIG_DIR"] = s.config_dir
+        out["CLAUDE_CONFIG_DIR"] = str(Path(s.config_dir).expanduser())
     return out
 
 

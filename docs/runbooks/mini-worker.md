@@ -16,19 +16,29 @@ tightly limited agent, DMs the result to the poster and marks the task completed
   poster/Ayman handles it in their own session.
 - Public/external agents cannot post tasks (decision [TASK-008]), so the queue only carries local/owner tasks.
 
-## Setup (needs Ayman: NU-W1, NU-W2)
-1. **Decision NU-W1: how the worker authenticates to Anthropic.** Facts (Claude Agent SDK docs,
-   2026-11-21): Anthropic does not allow third-party products to offer claude.ai login or subscription
-   rate limits for SDK agents, so API-key auth is the documented path; for personal use on one's own
-   machine subscription usage has covered the SDK/`claude -p`, but from 2026-06-15 SDK and `claude -p` usage
-   on subscription plans draws from a separate monthly "Agent SDK credit" (support.claude.com article
-   15036540). Recommended: an **API key** with a spend limit in the Console, stored in the Keychain.
+## Setup (needs a human: the Claude Code login check, NU-W2)
+1. **How the worker authenticates to Anthropic (decided 2026-11-22, autonomy contract): the subscription.** Default
+   `HUB_WORKER_AUTH=subscription`: the agent child uses the logged-in Claude Code config of the user the LaunchAgent
+   runs as (`~/.claude`, or `HUB_WORKER_CLAUDE_CONFIG_DIR`), i.e. the plan's monthly **Agent SDK credit** (from
+   2026-06-15 SDK and `claude -p` usage on subscription plans draws from that credit, support.claude.com article
+   15036540). No API key is read or passed: the child's `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are set to
+   empty even if the parent environment has them, and the Keychain key is not even looked up. Caveat from the SDK
+   docs: Anthropic does not allow third-party products to offer claude.ai login or subscription limits to other
+   users; this is one person's own agent on their own machine. One interactive check: run `claude` once as that user
+   and confirm it is logged in (the worker cannot log in for itself). If the login expires, runs fail with a short
+   `agent_error_*`/`error_*` code and the task is marked failed; log in again, nothing else changes.
+   Switch to an API key with `HUB_WORKER_AUTH=api_key` + the Keychain item `agent-hub-worker-anthropic`.
+   **Daily brake:** `HUB_WORKER_MAX_RUNS_PER_DAY` (default 30) counts agent runs in the last 24 h in
+   `~/.local/state/agent-hub/worker-runs.json` (0600, `HUB_WORKER_STATE_FILE`); a run counts when it STARTS, so a crash
+   loop under KeepAlive cannot reset it; a corrupt file fails closed. Over the cap tasks are left unclaimed for another
+   worker (as with the hourly cap) and the worker retries after 30 s.
 2. Create the identity: `scripts/hub-dev.sh agent mini-worker --kind sdk_worker --scopes hub:read,hub:send,hub:tasks,brain:read`
    (no `hub:rooms`, no `brain:read_content`). Do NOT give it plain `brain:read`: grant `brain:read:<domain>` per domain it may answer from and list the same domains in `HUB_WORKER_BRAIN_DOMAINS`. With none (the default) the worker has no brain tools at all. Why: it answers any local/owner agent that can post a task, so its brain reach is the reach of every poster (confused deputy). `HUB_WORKER_ALLOWED_SENDERS` (comma list) restricts whose tasks it takes.
 3. Secrets in the Keychain (never in files):
    ```bash
    security add-generic-password -a mini-worker -s agent-hub-worker -w '<hub token>'
-   security add-generic-password -a mini-worker -s agent-hub-worker-anthropic -w '<Anthropic API key>'
+   # only with HUB_WORKER_AUTH=api_key:
+   # security add-generic-password -a mini-worker -s agent-hub-worker-anthropic -w '<Anthropic API key>'
    ```
 4. Dependency: `claude-agent-sdk` must be in the environment the plist runs (`uv add claude-agent-sdk`;
    it bundles the Claude Code CLI). Not added by this task (pyproject is the lead's).
@@ -39,7 +49,7 @@ tightly limited agent, DMs the result to the poster and marks the task completed
 `HUB_URL` (http://127.0.0.1:8700; https required off loopback) · `HUB_WORKER_ID` (mini-worker) ·
 `HUB_WORKER_BRAIN_URL` (http://127.0.0.1:8710/mcp, empty = no brain tools) · `HUB_WORKER_MAX_TURNS` (12) ·
 `HUB_WORKER_MAX_BUDGET_USD` (0.50; the SDK's cap is a client-side estimate that can overshoot: leave headroom) ·
-`HUB_WORKER_TASK_TIMEOUT_S` (900) · `HUB_WORKER_MAX_TASKS_PER_HOUR` (20) · `HUB_WORKER_MAX_USD_PER_DAY` (5.0; a task is not started if it could break the cap) · `HUB_WORKER_BRAIN_DOMAINS` (none) · `HUB_WORKER_ALLOWED_SENDERS` (any) · `HUB_WORKER_MODEL` ·
+`HUB_WORKER_TASK_TIMEOUT_S` (900) · `HUB_WORKER_MAX_TASKS_PER_HOUR` (20) · `HUB_WORKER_AUTH` (subscription | api_key) · `HUB_WORKER_MAX_RUNS_PER_DAY` (30) · `HUB_WORKER_STATE_FILE` · `HUB_WORKER_MAX_USD_PER_DAY` (5.0; a task is not started if it could break the cap) · `HUB_WORKER_BRAIN_DOMAINS` (none) · `HUB_WORKER_ALLOWED_SENDERS` (any) · `HUB_WORKER_MODEL` ·
 `HUB_WORKER_CLAUDE_CONFIG_DIR` (ADR 0009: where the agent's own config lives) · `HUB_WORKER_TOKEN_FILE` (0600).
 
 ## Behaviour
@@ -48,6 +58,9 @@ claim (atomic; the loser of a race does nothing) → `busy "task <id>"` → agen
 processes the unread backlog, then long-polls with a cursor (the inbox read cursor is advanced so finished
 work is not redone). On shutdown a running task is reported `failed worker_stopped`. More than
 `MAX_TASKS_PER_HOUR` leaves the surplus unclaimed for another worker.
+
+## Phase 3 demo
+`HUB_TOKEN_ADMIN=<owner/local token> scripts/demo-phase3.sh` (token from the env or Keychain item `agent-hub-admin`, account `ayman`): posts a harmless task to `#work-queue` ("reply with this made-up word"), then prints the timeline (posted, task working = claimed, worker presence busy, task completed, result DM with the marker) and PASS/FAIL. PASS needs claimed + completed + the marker in the worker's DM; busy is reported and required only with `--strict`. Costs ONE agent run. It polls at most ~80 tool calls/min (the hub limit is 120).
 
 ## Verify
 `uv run pytest tests/mini_worker` (real in-process hub, fake agent runner). Live: with the plist installed,
