@@ -108,11 +108,43 @@ async def test_contact_policy(tmp_path, sender, target, status):
         assert r.status_code == status
 
 
-async def test_contacts_only_after_target_writes_first(tmp_path):
+async def test_contacts_only_after_owner_writes_first_and_external_cannot_open_dms(tmp_path):
     async with hub(tmp_path) as (c, _):
+        # external tier can't open a DM, even to an open agent
+        r = await c.post("/v1/dm/alice/messages", json={"body": "hi"}, headers=as_("spectre"))
+        assert r.status_code == 403
+        # ayman opens the DM; spectre may then continue it, and alice may reply
         assert (
-            await c.post("/v1/dm/alice/messages", json={"body": "hi"}, headers=as_("spectre"))
+            await c.post("/v1/dm/spectre/messages", json={"body": "hi"}, headers=as_("ayman"))
         ).status_code == 201
         assert (
-            await c.post("/v1/dm/spectre/messages", json={"body": "re"}, headers=as_("alice"))
+            await c.post("/v1/dm/ayman/messages", json={"body": "re"}, headers=as_("spectre"))
         ).status_code == 201
+        assert (
+            await c.post("/v1/dm/spectre/messages", json={"body": "x"}, headers=as_("alice"))
+        ).status_code == 403
+
+
+async def test_contact_policy_applies_to_room_membership(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        # create_room / invite can't pull block_all or contacts_only agents in
+        assert (await _mk(c, "alice", name="a", members=["shy"])).status_code == 403
+        assert (await _mk(c, "alice", name="b", members=["spectre"])).status_code == 403
+        rid = (await _mk(c, "alice", name="c", members=["bob"])).json()["id"]
+        for target in ("shy", "spectre"):
+            r = await c.post(
+                f"/v1/rooms/{rid}/members", json={"agent_ids": [target]}, headers=as_("alice")
+            )
+            assert r.status_code == 403, target
+        # the owner is exempt
+        assert (await _mk(c, "ayman", name="d", members=["shy", "spectre"])).status_code == 201
+        # contacts_only is satisfied by a shared non-system room (system channels don't count)
+        shared = (await _mk(c, "ayman", name="e", members=["alice", "spectre"])).json()["id"]
+        r = await c.post(
+            f"/v1/rooms/{rid}/members", json={"agent_ids": ["spectre"]}, headers=as_("alice")
+        )
+        assert r.status_code == 200 and shared
+        assert any(
+            r["action"] == "room.invite" and '"ok": false' in r["detail"]
+            for r in await db.fetchall("SELECT action, detail FROM audit_log")
+        )

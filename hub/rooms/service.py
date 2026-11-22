@@ -52,16 +52,34 @@ def _is_system_room(room: Any) -> bool:
     return room["created_by"] == "system"
 
 
+async def check_addable(
+    db: Database, ctx: AuthContext, agent: Any, action: str, target: str
+) -> None:
+    """Contact policy for rooms: owner exempt; block_all refused; contacts_only needs a shared
+    non-system room (system channels are shared by everyone, so they prove nothing)."""
+    shared = await db.fetchone(
+        "SELECT 1 FROM members a JOIN members b ON a.room_id=b.room_id "
+        "JOIN rooms r ON r.id=a.room_id "
+        "WHERE a.agent_id=? AND b.agent_id=? AND COALESCE(r.created_by,'') != 'system' "
+        "AND r.archived_at IS NULL LIMIT 1",
+        (ctx.agent_id, agent["id"]),
+    )
+    d = perms.can_add_member(ctx.tier, agent["contact_policy"], shared is not None)
+    if d:
+        await deny(db, ctx, action, target, d)
+
+
 async def list_rooms(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     """Rooms I'm in plus public channels, with my unread count."""
     rows = await db.fetchall(
         "SELECT r.*, m.role AS my_role, m.last_read_seq AS cursor, "
         "(SELECT COUNT(*) FROM messages x WHERE x.room_id=r.id "
-        "AND x.seq > COALESCE(m.last_read_seq,0) AND m.agent_id IS NOT NULL) AS unread "
+        "AND x.seq > COALESCE(m.last_read_seq,0) AND m.agent_id IS NOT NULL "
+        "AND x.sender_id != m.agent_id AND (x.expires_at IS NULL OR x.expires_at > ?)) AS unread "
         "FROM rooms r LEFT JOIN members m ON m.room_id=r.id AND m.agent_id=? "
         "WHERE r.archived_at IS NULL AND (m.agent_id IS NOT NULL OR r.kind='channel') "
         "ORDER BY r.created_at, r.id",
-        (ctx.agent_id,),
+        (now(), ctx.agent_id),
     )
     return [
         {
@@ -99,7 +117,7 @@ async def create_room(
     if len(members) > MAX_INITIAL_MEMBERS:
         raise HubError(422, "too many initial members")
     for m in members:
-        await get_live_agent(db, m)
+        await check_addable(db, ctx, await get_live_agent(db, m), "room.create", name or "")
     room_id, ts = new_id(), now()
     try:
         async with db.write() as c:
@@ -138,7 +156,8 @@ async def invite(db: Database, ctx: AuthContext, ref: str, agent_ids: list[str])
     if not agent_ids or len(agent_ids) > MAX_INITIAL_MEMBERS:
         raise HubError(422, "agent_ids must have 1-50 entries")
     for a in agent_ids:
-        await get_live_agent(db, a)
+        if await get_member(db, room["id"], a) is None:  # already-members need no check
+            await check_addable(db, ctx, await get_live_agent(db, a), "room.invite", room["id"])
     ts = now()
     async with db.write() as c:
         for a in agent_ids:
@@ -219,9 +238,17 @@ async def ensure_dm(db: Database, ctx: AuthContext, to_agent: str) -> Any:
     contacted = await db.fetchone(
         "SELECT 1 FROM messages WHERE room_id=? AND sender_id=? LIMIT 1", (room_id, to_agent)
     )
-    d = perms.can_dm(
-        ctx.tier, target["trust_tier"], target["contact_policy"], contacted is not None
+    existing = (
+        await get_member(db, room_id, ctx.agent_id)
+        if await db.fetchone("SELECT 1 FROM rooms WHERE id=?", (room_id,))
+        else None
     )
+    # Already a member of this DM: continuing it is posting, not opening (external tier may reply).
+    d = None
+    if existing is None:
+        d = perms.can_dm(
+            ctx.tier, target["trust_tier"], target["contact_policy"], contacted is not None
+        )
     if d:
         await deny(db, ctx, "dm.open", to_agent, d)
     ts = now()

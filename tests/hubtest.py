@@ -40,6 +40,7 @@ AGENTS = [
     A("spectre", "spectre", "external", ALL, "permanent", "contacts_only"),
     A("shy", "sdk_worker", "local", ALL, "session", "block_all"),
     A("ro", "claude_code", "local", frozenset({"hub:read"})),
+    A("dave", "sdk_worker", "local"),
 ]
 
 

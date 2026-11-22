@@ -63,15 +63,15 @@ async def test_per_agent_30_per_min_429_json_and_audit(tmp_path):
 
 async def test_per_room_120_per_min(tmp_path):
     async with hub(tmp_path) as (c, db):
-        rid = await _mkroom(c, members=("bob", "carol", "ayman", "pub", "spectre"))
+        rid = await _mkroom(c, members=("bob", "carol", "ayman", "pub", "dave"))
         senders = ["alice", "bob", "carol", "ayman", "pub"]  # 5 x 24 = 120, each under 30
         for i in range(120):
             assert (await _send(c, rid, senders[i % 5])).status_code == 201
-        r = await _send(c, rid, "spectre")
+        r = await _send(c, rid, "dave")
         assert r.status_code == 429 and "room" in r.json()["detail"]["message"]
         # the refused send did not consume the agent's own budget
-        other = await c.post("/v1/dm/bob/messages", json={"body": "hi"}, headers=as_("spectre"))
-        assert other.status_code in (201, 403)  # not 429
+        other = await c.post("/v1/dm/bob/messages", json={"body": "hi"}, headers=as_("dave"))
+        assert other.status_code == 201  # dave's own budget untouched by the refusal
 
 
 async def test_hop_breaker_blocks_and_alerts_once(tmp_path):
@@ -173,3 +173,33 @@ async def test_real_app_failed_auth_limiter_end_to_end(tmp_path):
         )
         actions = [x["action"] for x in rows]
         assert actions.count("auth.deny") == 9 and actions.count("auth.deny_suppressed") == 1
+
+
+async def test_unthreaded_dm_ping_pong_trips_breaker_and_alerts_once(tmp_path):
+    """No thread_root: the chain is the room (DM). 7 alternating agent messages -> hop 6 refused."""
+    async with hub(tmp_path) as (c, db):
+        results = []
+        for i in range(10):
+            who, other = ("alice", "bob") if i % 2 == 0 else ("bob", "alice")
+            r = await c.post(f"/v1/dm/{other}/messages", json={"body": f"m{i}"}, headers=as_(who))
+            results.append((r.status_code, r.json().get("hop")))
+        assert [h for s, h in results if s == 201] == [0, 1, 2, 3, 4, 5]
+        assert all(s == 409 for s, _ in results[6:])
+        alerts = await db.fetchall("SELECT body FROM messages WHERE room_id='room-ops'")
+        assert len(alerts) == 1 and "hop 6" in alerts[0]["body"]
+        # a human/owner message in the chain resets it (owner can post in any non-DM room, so use
+        # a group): re-tripping later is a new chain and alerts again
+        rid = (
+            await c.post(
+                "/v1/rooms", json={"name": "g", "members": ["bob", "ayman"]}, headers=as_("alice")
+            )
+        ).json()["id"]
+        u = f"/v1/rooms/{rid}/messages"
+        for i in range(8):
+            await c.post(u, json={"body": f"x{i}"}, headers=as_(("alice", "bob")[i % 2]))
+        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 2
+        await c.post(u, json={"body": "human"}, headers=as_("ayman"))
+        assert (await c.post(u, json={"body": "ok"}, headers=as_("alice"))).json()["hop"] == 0
+        for i in range(8):
+            await c.post(u, json={"body": f"y{i}"}, headers=as_(("bob", "alice")[i % 2]))
+        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'")) == 3

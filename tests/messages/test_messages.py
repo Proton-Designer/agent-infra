@@ -150,8 +150,10 @@ async def test_thread_root_and_hop(tmp_path):
         # thread_root must exist in this room
         r = await c.post(u, json={"body": "z", "thread_root": "nope"}, headers=as_("alice"))
         assert r.status_code == 422
-        # not a thread: hop 0
-        assert (await say("bob", "plain"))["hop"] == 0
+        # not a thread: the chain is the room, previous message was alice's (an agent) -> 1
+        assert (await say("bob", "plain"))["hop"] == 1
+        assert (await say("ayman", "human"))["hop"] == 0  # human resets the room chain
+        assert (await say("bob", "after human"))["hop"] == 0
         h = (await c.get(u, headers=as_("alice"))).json()["messages"]
         assert {m["thread_root"] for m in h if m["content"] in ("a1", "b1")} == {top["id"]}
 
@@ -175,3 +177,68 @@ async def test_notifier_called_after_commit_with_recipients_except_sender(tmp_pa
         # denied send does not notify
         await c.post(f"/v1/rooms/{rid}/messages", json={"body": "x"}, headers=as_("shy"))
         assert len(calls) == 2
+
+
+async def test_mentions_validated(tmp_path):
+    async with hub(tmp_path) as (c, _):
+        rid = await _room(c)
+        u = f"/v1/rooms/{rid}/messages"
+        ok = await c.post(u, json={"body": "x", "mentions": ["bob"]}, headers=as_("alice"))
+        assert ok.status_code == 201
+        for bad in (["BOB"], ["a" * 65], ["x y"], [f"a{i}" for i in range(21)], [""]):
+            r = await c.post(u, json={"body": "x", "mentions": bad}, headers=as_("alice"))
+            assert r.status_code == 422, bad
+
+
+async def test_notify_failure_does_not_fail_committed_send(tmp_path):
+    class Boom:
+        async def publish(self, *a):
+            raise RuntimeError("notifier down")
+
+    async with hub(tmp_path) as (c, db):
+        c._transport.app.state.notifier = Boom()  # type: ignore[attr-defined]
+        rid = await _room(c)
+        r = await c.post(f"/v1/rooms/{rid}/messages", json={"body": "hi"}, headers=as_("alice"))
+        assert r.status_code == 201 and r.json()["seq"] > 0
+        assert (
+            await db.fetchone("SELECT 1 FROM messages WHERE id=?", (r.json()["id"],))
+        ) is not None
+
+
+async def test_membership_rechecked_inside_the_transaction(tmp_path, monkeypatch):
+    """A removal landing between the permission check and the insert must not let the send through."""
+    from hub.rooms import service as rooms
+
+    async with hub(tmp_path) as (c, db):
+        rid = await _room(c)
+        stale = await rooms.get_member(db, rid, "bob")
+
+        async def stale_member(_db, room_id, agent_id):
+            return stale  # first check sees bob as a member...
+
+        monkeypatch.setattr(rooms, "get_member", stale_member)
+        await c.delete(f"/v1/rooms/{rid}/members/bob", headers=as_("ayman"))  # ...but he is gone
+        r = await c.post(f"/v1/rooms/{rid}/messages", json={"body": "x"}, headers=as_("bob"))
+        assert r.status_code == 403
+
+
+async def test_unread_excludes_own_messages(tmp_path):
+    async with hub(tmp_path) as (c, _):
+        rid = await _room(c)
+        for who in ("alice", "alice", "bob"):
+            await c.post(f"/v1/rooms/{rid}/messages", json={"body": "x"}, headers=as_(who))
+        rooms = {
+            r["id"]: r for r in (await c.get("/v1/rooms", headers=as_("alice"))).json()["rooms"]
+        }
+        assert rooms[rid]["unread"] == 1  # only bob's
+
+
+async def test_owner_reading_foreign_room_is_audited(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        await c.post("/v1/dm/bob/messages", json={"body": "private"}, headers=as_("alice"))
+        r = await c.get("/v1/rooms/dm:alice:bob/messages", headers=as_("ayman"))
+        assert r.status_code == 200
+        row = await db.fetchone(
+            "SELECT agent_id FROM audit_log WHERE action='message.history.owner'"
+        )
+        assert row is not None and row["agent_id"] == "ayman"

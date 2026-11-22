@@ -55,6 +55,7 @@ REMOVE = [
     ("group", "owner", "public", "member", False),
     ("group", "owner", "local", None, False),
     ("dm", "member", "owner", "member", False),
+    ("group", "member", "local", None, False),  # unauthorized actor gets 403, not a 404 oracle
 ]
 
 
@@ -90,6 +91,9 @@ DM = [
     ("public", "local", "open", False, True),
     ("public", "public", "open", False, False),
     ("public", "external", "open", False, False),
+    ("external", "local", "open", False, False),  # external can't open DMs (docs/50 §3)
+    ("external", "local", "open", True, False),
+    ("owner", "local", "open", False, True),
 ]
 
 
@@ -102,3 +106,28 @@ def test_create_needs_scope():
     assert perms.can_create_room(frozenset(), "group") == (403, "missing scope hub:rooms")
     assert perms.can_create_room(frozenset({"hub:rooms"}), "group") is None
     assert perms.can_create_room(frozenset({"hub:rooms"}), "dm") is not None
+
+
+def test_remove_denial_codes_do_not_leak_membership():
+    assert perms.can_remove("group", "member", "local", None) == (
+        403,
+        "only owner/admin may remove members",
+    )
+    assert perms.can_remove("group", "owner", "local", None) == (404, "target is not a member")
+
+
+# (inviter_tier, target_policy, shares_room) -> allowed?
+ADD = [
+    ("local", "open", False, True),
+    ("local", "block_all", True, False),
+    ("local", "contacts_only", False, False),
+    ("local", "contacts_only", True, True),
+    ("owner", "block_all", False, True),
+    ("owner", "contacts_only", False, True),
+    ("public", "contacts_only", False, False),
+]
+
+
+@pytest.mark.parametrize("tier,policy,shared,ok", ADD)
+def test_add_member(tier, policy, shared, ok):
+    assert (perms.can_add_member(tier, policy, shared) is None) is ok

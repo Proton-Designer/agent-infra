@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,31 +22,53 @@ from hub.rooms.errors import HubError
 MAX_BODY_BYTES = 16 * 1024
 MAX_DATA_BYTES = 64 * 1024
 MAX_MENTIONS = 20
+_MENTION = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 API_KINDS = ("text", "status", "handoff")  # task kinds arrive via the task tools, system via hub
-HUMAN_KINDS = ("human",)
+log = logging.getLogger("hub.messages")
 
 
-def _is_agent(kind: str) -> bool:
-    return kind not in HUMAN_KINDS
+NON_AGENT_KINDS = ("human", "system")  # a message from one of these resets the chain
 
 
-async def _compute_hop(conn: Any, root: str | None, sender_id: str, sender_kind: str) -> int:
-    """Reply depth in agent-only chains: previous message's hop + 1 when an agent replies to a
-    different agent; a human message resets it; consecutive posts by one agent don't increment."""
-    if root is None or not _is_agent(sender_kind):
+def _is_agent(kind: str, tier: str | None = None) -> bool:
+    return kind not in NON_AGENT_KINDS and tier != "owner"
+
+
+async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
+    """Previous message in the chain: the thread if thread_root is set, else the room."""
+    if root is not None:
+        sql = (
+            "SELECT m.seq, m.sender_id, m.hop, a.kind, a.trust_tier FROM messages m "
+            "JOIN agents a ON a.id=m.sender_id WHERE m.id=? OR m.thread_root=? "
+            "ORDER BY m.seq DESC LIMIT 1"
+        )
+        params: tuple = (root, root)
+    else:
+        sql = (
+            "SELECT m.seq, m.sender_id, m.hop, a.kind, a.trust_tier FROM messages m "
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? ORDER BY m.seq DESC LIMIT 1"
+        )
+        params = (room_id,)
+    async with conn.execute(sql, params) as cur:
+        return await cur.fetchone()
+
+
+async def _compute_hop(
+    conn: Any, room_id: str, root: str | None, sender_id: str, sender_kind: str, tier: str
+) -> int:
+    """Reply depth in agent-only chains (lead decision): the chain is the thread when
+    thread_root is set, else the room. hop = previous hop + 1 when the previous message came from
+    a non-human agent other than the sender; 0 when the sender is human/owner tier or the previous
+    message was human/system. One agent posting twice in a row doesn't deepen the chain."""
+    if not _is_agent(sender_kind, tier):
         return 0
-    async with conn.execute(
-        "SELECT m.sender_id, m.hop, a.kind FROM messages m JOIN agents a ON a.id=m.sender_id "
-        "WHERE m.id=? OR m.thread_root=? ORDER BY m.seq DESC LIMIT 1",
-        (root, root),
-    ) as cur:
-        last = await cur.fetchone()
-    if last is None or not _is_agent(last["kind"]):
+    last = await _chain_prev(conn, room_id, root)
+    if last is None or not _is_agent(last["kind"], last["trust_tier"]):
         return 0
     if last["sender_id"] != sender_id:
         return last["hop"] + 1
-    # Same agent posting again doesn't deepen the chain, but once the chain sits at the limit
-    # it must not slip past the breaker by monologuing: only a human reply reopens the thread.
+    # Same agent again: no deeper, but at the limit it must not slip past the breaker by
+    # monologuing; only a human reply reopens the chain.
     return last["hop"] if last["hop"] < HOP_LIMIT - 1 else HOP_LIMIT
 
 
@@ -79,8 +103,8 @@ async def send_message(
     if data_json is not None and len(data_json.encode()) > MAX_DATA_BYTES:
         raise HubError(413, "data exceeds 64 KB")
     mentions = list(dict.fromkeys(mentions or []))
-    if len(mentions) > MAX_MENTIONS:
-        raise HubError(422, "too many mentions")
+    if len(mentions) > MAX_MENTIONS or not all(_MENTION.match(m) for m in mentions):
+        raise HubError(422, "mentions: at most 20 agent ids (a-z0-9._-, up to 64 chars)")
     agent = await db.fetchone("SELECT kind FROM agents WHERE id=?", (ctx.agent_id,))
     sender_kind = agent["kind"] if agent else ctx.kind
 
@@ -102,39 +126,58 @@ async def send_message(
             409,
             {
                 "code": "hop_limit",
-                "message": f"thread reached hop {HOP_LIMIT}; further agent replies are blocked",
+                "message": f"chain reached hop {HOP_LIMIT}; further agent messages are blocked",
             },
         ) from None
 
 
 class _HopLimit(Exception):
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str | None) -> None:
         self.root = root
 
 
-async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str) -> None:
-    """Post to #ops exactly once per thread, and audit every refused reply."""
+async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None) -> None:
+    """Post to #ops exactly once per tripped chain (a human reply reopens it, so a later trip is a
+    new alert), and audit every refused send."""
+    chain = root or room["id"]
+    where, params = (
+        ("(m.id=? OR m.thread_root=?)", (root, root)) if root else ("m.room_id=?", (room["id"],))
+    )
     async with db.write() as c:
         async with c.execute(
+            "SELECT COALESCE(MAX(m.seq), 0) AS s FROM messages m JOIN agents a ON a.id=m.sender_id "
+            f"WHERE {where} AND (a.kind IN ('human','system') OR a.trust_tier='owner')",
+            params,
+        ) as cur:
+            row = await cur.fetchone()
+        key = f"{chain}@{row['s'] if row else 0}"
+        async with c.execute(
             "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system' "
-            "AND json_extract(data, '$.thread_root') = ?",
-            (root,),
+            "AND json_extract(data, '$.chain_key') = ?",
+            (key,),
         ) as cur:
             already = await cur.fetchone() is not None
         if not already:
-            data = json.dumps({"alert": "hop_limit", "thread_root": root, "room_id": room["id"]})
+            data = json.dumps(
+                {"alert": "hop_limit", "chain_key": key, "thread_root": root, "room_id": room["id"]}
+            )
+            where_txt = (
+                f"thread {root} in {room['name'] or room['id']}"
+                if root
+                else (f"room {room['name'] or room['id']}")
+            )
             await c.execute(
                 "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) "
                 "VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
                 (
                     new_id(),
-                    f"Loop breaker: thread {root} in {room['name'] or room['id']} reached hop "
-                    f"{HOP_LIMIT}; agent replies in it are blocked until a human replies.",
+                    f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
+                    "are blocked until a human replies.",
                     data,
                     now(),
                 ),
             )
-        await audit(c, ctx.agent_id, "limit.hop", room["id"], {"thread_root": root}, ok=False)
+        await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
 
 
 async def _insert(
@@ -153,6 +196,23 @@ async def _insert(
     requires_ack: bool,
 ) -> dict[str, Any]:
     async with db.write() as c:
+        # Re-check inside the transaction: a removal/archive may have landed since the first check.
+        async with c.execute(
+            "SELECT m.role, r.archived_at FROM rooms r LEFT JOIN members m "
+            "ON m.room_id=r.id AND m.agent_id=? WHERE r.id=?",
+            (ctx.agent_id, room["id"]),
+        ) as cur:
+            cur_state = await cur.fetchone()
+        again = perms.can_post(
+            room["kind"],
+            room["post_policy"],
+            cur_state["role"] if cur_state else None,
+            ctx.tier,
+        )
+        if again is None and (cur_state is None or cur_state["archived_at"]):
+            again = (409, "room is archived")
+        if again:
+            raise HubError(*again)
         root = None
         if thread_root is not None:
             async with c.execute(
@@ -162,8 +222,8 @@ async def _insert(
             if parent is None or parent["room_id"] != room["id"]:
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
-        hop = await _compute_hop(c, root, ctx.agent_id, sender_kind)
-        if root is not None and hop >= HOP_LIMIT:
+        hop = await _compute_hop(c, room["id"], root, ctx.agent_id, sender_kind, ctx.tier)
+        if hop >= HOP_LIMIT:
             raise _HopLimit(root)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
@@ -202,11 +262,14 @@ async def notify_committed(app_state: Any, db: Database, sent: dict[str, Any], s
     notifier = getattr(app_state, "notifier", None)
     if notifier is None:
         return
-    rows = await db.fetchall(
-        "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
-        (sent["room_id"], sender),
-    )
-    await notifier.publish(sent["room_id"], sent["seq"], [r["agent_id"] for r in rows])
+    try:
+        rows = await db.fetchall(
+            "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
+            (sent["room_id"], sender),
+        )
+        await notifier.publish(sent["room_id"], sent["seq"], [r["agent_id"] for r in rows])
+    except Exception:  # the message is already durable; never turn it into a client error
+        log.exception("notify failed after commit", extra={"seq": sent["seq"]})
 
 
 def _fts_phrase(q: str) -> str:
@@ -228,6 +291,9 @@ async def history(
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     if me is None and ctx.tier != "owner":
         await rooms.deny(db, ctx, "message.history", room["id"], (403, "not a member"))
+    if me is None:  # owner reading a room they are not in: leave a trace
+        async with db.write() as c:
+            await audit(c, ctx.agent_id, "message.history.owner", room["id"], {"q": bool(q)})
     limit = max(1, min(limit, 100))
     sql = (
         ENVELOPE_SELECT + " WHERE m.room_id=:room AND (m.expires_at IS NULL OR m.expires_at > :now)"
