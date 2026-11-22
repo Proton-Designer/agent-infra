@@ -544,8 +544,23 @@ def wait_for_messages(
             time.sleep(min(30.0, 2.0 * errors))
 
 
+def non_interactive() -> bool:
+    """True for `claude -p` and Agent SDK runs: nobody is there to be woken, and an asyncRewake hook
+    that long-polls keeps the process alive until its timeout (observed 2026-11-22: `claude -p`
+    printed its answer and did not exit for 120 s). Claude Code sets these in the hook environment:
+    interactive = CLAUDE_CODE_ENTRYPOINT=cli + CLAUDE_CODE_SESSION_ATTENDED=1; `claude -p` =
+    sdk-cli + 0 (measured on 2.1.330). Neither variable is in the public docs, so a run that sets
+    neither is treated as interactive (the previous behaviour) rather than silencing the doorbell."""
+    return env("CLAUDE_CODE_SESSION_ATTENDED") == "0" or env("CLAUDE_CODE_ENTRYPOINT").startswith(
+        "sdk"
+    )
+
+
 def cmd_doorbell(data: dict[str, Any]) -> int:
-    """asyncRewake: exit 2 wakes Claude with stderr as a system reminder. Counts only (ADR 0008)."""
+    """asyncRewake: exit 2 wakes Claude with stderr as a system reminder. Counts only (ADR 0008).
+    Skipped in non-interactive runs (`claude -p`, SDK): see non_interactive()."""
+    if non_interactive():
+        return 0
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
         return 0

@@ -204,6 +204,40 @@ async def test_doorbell_rings_with_a_count_only_and_respects_stop_hook_active(tm
         assert not (e.dir / "pid-4242.rewakes").exists()  # a human turn resets the cap
 
 
+async def test_the_doorbell_does_not_run_in_claude_p_or_sdk_sessions(tmp_path):
+    """TASK-031: `claude -p` hung because the Stop doorbell long-polls. -p/SDK sessions are marked
+    CLAUDE_CODE_SESSION_ATTENDED=0 / CLAUDE_CODE_ENTRYPOINT=sdk-cli (measured on 2.1.330)."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        await started(e)
+        for kw in (
+            {"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+            {"CLAUDE_CODE_SESSION_ATTENDED": "0"},
+            {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"},
+        ):
+            t0 = asyncio.get_event_loop().time()
+            code, out, err = await e.run(
+                "doorbell",
+                {"session_id": "sess-aaa", "stop_hook_active": False},
+                env=e.env(HUB_DOORBELL_MAX_S="30", **kw),
+                wait_s=10,
+            )
+            assert (code, out, err) == (0, "", "") and asyncio.get_event_loop().time() - t0 < 3, kw
+            assert not (e.dir / "pid-4242.doorbell").exists()  # it never even took the lock
+        # positive control: an interactive session (attended=1, entrypoint=cli) does long-poll
+        t0 = asyncio.get_event_loop().time()
+        code, _, _ = await e.run(
+            "doorbell",
+            {"session_id": "sess-aaa", "stop_hook_active": False},
+            env=e.env(
+                HUB_DOORBELL_MAX_S="3",
+                CLAUDE_CODE_SESSION_ATTENDED="1",
+                CLAUDE_CODE_ENTRYPOINT="cli",
+            ),
+        )
+        assert code == 0 and asyncio.get_event_loop().time() - t0 >= 2.5
+
+
 async def test_only_one_doorbell_per_claude_process(tmp_path):
     async with live_hub(tmp_path) as hub:
         e = await setup(tmp_path, hub)
