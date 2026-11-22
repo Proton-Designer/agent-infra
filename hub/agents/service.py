@@ -354,3 +354,17 @@ def _row(r: aiosqlite.Row) -> dict[str, Any]:
     }
     d.pop("revoked_at", None)
     return d
+
+
+async def issue_extra_token(db: Database, actor: str | None, agent_id: str, ttl_s: int) -> Created:
+    """Additional short-lived token for an agent (dashboard login); existing tokens stay valid."""
+    exp = in_seconds(ttl_s)
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+        ) as cur:
+            if await cur.fetchone() is None:
+                raise AgentError(404, "not_found", "no such active agent")
+        _, token = await issue_token(c, agent_id, exp)
+        await audit(c, actor, "token.issue", agent_id, {"ttl_s": ttl_s})
+    return Created(id=agent_id, token=token, expires_at=exp)

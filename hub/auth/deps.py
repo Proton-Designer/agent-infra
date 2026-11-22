@@ -68,6 +68,7 @@ async def _deny(
 
 
 async def current_agent(request: HTTPConnection, db: Database = Depends(get_db)) -> AuthContext:
+    """Bearer token from the Authorization header."""
     retry_after = get_limiter(request).check(client_ip(request))
     if retry_after > 0:  # blocked: no lookup, no audit row (the limiter summarises)
         raise HTTPException(
@@ -80,12 +81,17 @@ async def current_agent(request: HTTPConnection, db: Database = Depends(get_db))
     if scheme.lower() != "bearer" or not token.strip():
         await _deny(db, request, "missing_or_malformed_header")
         raise _unauthorized("missing bearer token")
+    return await authenticate_token(request, db, token.strip())
+
+
+async def authenticate_token(request: HTTPConnection, db: Database, token: str) -> AuthContext:
+    """Validate a presented token (header bearer, dashboard cookie, ...): audited, limited."""
     row = await db.fetchone(
         "SELECT t.id AS token_id, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
         " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
         " a.expires_at AS a_exp, a.revoked_at AS a_rev"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
-        (hash_token(token.strip()),),
+        (hash_token(token),),
     )
     if row is None:
         await _deny(db, request, "unknown_token")

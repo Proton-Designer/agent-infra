@@ -136,6 +136,18 @@ def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
     typer.echo("revoked: " + ", ".join(_run(db, fn)))
 
 
+@app.command("dashboard-login")
+def dashboard_login(hours: int = 12, db: str | None = DbOption) -> None:
+    """Print a short-lived `ayman` token to paste at /dashboard/login (shown once)."""
+
+    async def fn(d: Database) -> None:
+        c = await service.issue_extra_token(d, "cli", "ayman", hours * 3600)
+        _show_token(c.id, c.token, c.expires_at)
+        typer.echo("Open http://127.0.0.1:8700/dashboard/login (or your Tailscale Serve URL).")
+
+    _run(db, fn)
+
+
 @token_app.command("rotate")
 def token_rotate(agent_id: str, db: str | None = DbOption) -> None:
     """Revoke the agent's live tokens and print a fresh one once."""

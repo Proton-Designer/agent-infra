@@ -1,0 +1,11 @@
+<span id="pause" hx-target="this" hx-swap="outerHTML">
+{% if paused is none %}
+<span class="badge muted">pause unavailable</span>
+{% elif paused %}
+<span class="badge paused">PAUSED</span>
+<button class="danger" hx-post="/dashboard/resume">Resume sends</button>
+{% else %}
+<span class="badge">running</span>
+<button class="danger" hx-post="/dashboard/pause" hx-confirm="Pause all sends except ayman's?">Pause all sends</button>
+{% endif %}
+</span>

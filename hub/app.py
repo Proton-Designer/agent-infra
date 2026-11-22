@@ -8,11 +8,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.router import router as auth_router
 from hub.config import Settings, get_settings
+from hub.dashboard.router import HERE as DASHBOARD_DIR
+from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery.inbox import router as inbox_router
@@ -72,6 +75,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(inbox_router)
     app.include_router(tasks_router)
     app.include_router(stream_router)
+    app.include_router(dashboard_router)
+    app.mount(
+        "/dashboard/static",
+        StaticFiles(directory=DASHBOARD_DIR / "static"),
+        name="dashboard-static",
+    )
     # Other lanes: add include_router lines here (ask eng1/lead).
 
     @app.get("/healthz")

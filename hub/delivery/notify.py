@@ -21,6 +21,7 @@ class Notifier:
         self._latest: dict[str, int] = {}
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
         self._subs: dict[str, set[asyncio.Queue[Event]]] = defaultdict(set)
+        self._taps: set[asyncio.Queue[tuple[str, int]]] = set()
 
     def latest(self, agent_id: str) -> int:
         """Highest seq published to this agent since process start (0 if none)."""
@@ -32,6 +33,9 @@ class Notifier:
                 self._latest[agent_id] = seq
             for ev in self._waiters.get(agent_id, ()):
                 ev.set()
+        for tap in self._taps:
+            with contextlib.suppress(asyncio.QueueFull):
+                tap.put_nowait((room_id, seq))
         await self.emit("message", {"room_id": room_id, "seq": seq}, recipient_ids)
 
     async def emit(self, type_: str, data: dict[str, Any], recipient_ids: list[str] | None) -> None:
@@ -45,6 +49,15 @@ class Notifier:
             for q in self._subs.get(agent_id, ()):
                 with contextlib.suppress(asyncio.QueueFull):
                     q.put_nowait((type_, data))
+
+    def tap(self, maxsize: int = 1000) -> asyncio.Queue[tuple[str, int]]:
+        """Every committed message (room, seq), regardless of recipients. Owner dashboard only."""
+        q: asyncio.Queue[tuple[str, int]] = asyncio.Queue(maxsize)
+        self._taps.add(q)
+        return q
+
+    def untap(self, q: asyncio.Queue[tuple[str, int]]) -> None:
+        self._taps.discard(q)
 
     async def wait(self, agent_id: str, after_seq: int, timeout: float) -> bool:  # noqa: ASYNC109
         """True as soon as something newer than `after_seq` was published to the agent."""

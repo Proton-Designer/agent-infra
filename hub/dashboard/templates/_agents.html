@@ -1,0 +1,17 @@
+{% for machine, items in groups %}
+<h3>{{ machine }} <span class="muted">({{ items|length }})</span></h3>
+<table>
+{% for a in items %}
+<tr>
+<td><span class="dot {{ a.presence.status }}"></span>{{ a.id }}</td>
+<td>{{ a.kind }}</td>
+<td>{{ a.lifecycle }}/{{ a.trust_tier }}</td>
+<td>{{ a.presence.status }}{% if a.presence.task %} · {{ a.presence.task }}{% endif %}</td>
+<td class="muted">{{ a.presence.heartbeat_at or "never" }}</td>
+<td class="muted">{% if a.expires_at %}exp {{ a.expires_at }}{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">No agents.</p>
+{% endfor %}

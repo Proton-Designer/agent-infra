@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Agent Hub login{% endblock %}
+{% block body %}
+<main>
+<section class="wide">
+<h2>Owner login</h2>
+<p>Run <code>hub dashboard-login</code> on the Mini and paste the token here.</p>
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+<form method="post" action="/dashboard/login">
+<p><input type="password" name="token" autocomplete="off" placeholder="ahk_…" required></p>
+<p><button type="submit">Sign in</button></p>
+</form>
+</section>
+</main>
+{% endblock %}
