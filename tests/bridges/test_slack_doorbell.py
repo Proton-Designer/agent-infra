@@ -181,6 +181,27 @@ async def test_the_cap_survives_a_restart(hub, tmp_path):
     assert len(slack.requests) == 1
 
 
+async def test_a_failing_audit_write_after_a_send_neither_resends_nor_lifts_the_cap(hub, tmp_path):
+    bell, slack, clock = await setup(hub, tmp_path, min_interval_s=0, max_per_day=1)
+
+    async def dead_audit(*a, **k):
+        raise RuntimeError("database is locked")
+
+    bell._audit = dead_audit  # type: ignore[method-assign]  # noqa: SLF001
+    await ring(hub, bell)
+    for _ in range(5):  # the pump flushes every second
+        clock.advance(1)
+        await bell.flush()
+    assert len(slack.requests) == 1  # one message, not one per second
+    await ring(hub, bell)  # a new message inside 24 h: the cap still holds with no audit rows
+    clock.advance(1)
+    await bell.flush()
+    assert len(slack.requests) == 1
+    assert await audits(hub, "slack_doorbell_sent") == []  # (and nothing was written)
+    clock.advance(86400)
+    assert await bell.flush() is True and len(slack.requests) == 2  # the window moved on
+
+
 async def test_global_pause_and_quiet_hours_hold_the_ring(hub, tmp_path):
     bell, slack, clock = await setup(hub, tmp_path, min_interval_s=0)
     async with hub.db.write() as c:

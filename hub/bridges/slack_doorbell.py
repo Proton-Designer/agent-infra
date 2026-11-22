@@ -101,6 +101,8 @@ class SlackDoorbell(DoorbellCore):
         self._http = http
         self._failures = 0
         self._audited: str | None = None  # last suppression reason audited for this pending ring
+        self._sent_mem: list[float] = []  # send times (epoch s) kept in memory: the cap must hold
+        # even when the audit table cannot be written
 
     # ------------------------------------------------------------------ trigger
     async def on_message(self, seq: int) -> None:
@@ -129,16 +131,25 @@ class SlackDoorbell(DoorbellCore):
         if self._audited == reason:
             return
         self._audited = reason
-        await self._audit("slack_doorbell_suppressed", {"reason": reason}, False)
+        try:
+            await self._audit("slack_doorbell_suppressed", {"reason": reason}, False)
+        except Exception as e:  # best effort: a dead audit table must not stop the hold logic
+            log.warning("slack doorbell suppression not audited: %s", type(e).__name__)
 
-    async def _sent_last_day(self) -> list[str]:
-        since = self._ts(self._clock() - timedelta(days=1))
+    async def _sent_last_day(self) -> list[float]:
+        """Send times (epoch s) in the last 24 h: the audit log (survives a restart) or this
+        process's own list, whichever counts more, so a dead audit table cannot lift the cap."""
+        now = self._clock()
+        since = self._ts(now - timedelta(days=1))
         rows = await self.db.fetchall(
             "SELECT at FROM audit_log WHERE action = 'slack_doorbell_sent' AND agent_id = ?"
             " AND at > ? ORDER BY at",
             (self.s.agent_id, since),
         )
-        return [r["at"] for r in rows]
+        audited = [datetime.fromisoformat(r["at"].replace("Z", "+00:00")).timestamp() for r in rows]
+        cutoff = (now - timedelta(days=1)).timestamp()
+        self._sent_mem = [t for t in self._sent_mem if t > cutoff]
+        return audited if len(audited) >= len(self._sent_mem) else list(self._sent_mem)
 
     # ------------------------------------------------------------------ send
     async def flush(self) -> bool:
@@ -151,8 +162,7 @@ class SlackDoorbell(DoorbellCore):
             return False
         sent = await self._sent_last_day()
         if len(sent) >= self.s.max_per_day:
-            oldest = datetime.fromisoformat(sent[0].replace("Z", "+00:00"))
-            p.due = max(now + 60, (oldest + timedelta(days=1)).timestamp())
+            p.due = max(now + 60, min(sent) + 86400)
             await self._suppress("cap")
             return False
         try:
@@ -169,9 +179,15 @@ class SlackDoorbell(DoorbellCore):
             return False
         if error is not None:
             return await self._failed(f"slack_{error}", error, now)
-        await self._audit("slack_doorbell_sent", {}, True)
+        # The message is out: settle the in-memory state FIRST, so that nothing below (a failing audit
+        # write) can leave the ring pending and re-send it every second.
         self._pending = type(p)()
         self._last_sent, self._failures, self._audited = now, 0, None
+        self._sent_mem.append(now)
+        try:
+            await self._audit("slack_doorbell_sent", {}, True)
+        except Exception as e:  # the audit is best effort here; the cap also counts _sent_mem
+            log.warning("slack doorbell sent but not audited: %s", type(e).__name__)
         return True
 
     async def _failed(self, reason: str, detail: str, now: float) -> bool:
