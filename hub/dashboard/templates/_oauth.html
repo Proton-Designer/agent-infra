@@ -1,0 +1,35 @@
+<div id="oauth-panel">
+{% if oauth.pending %}
+<h3>Waiting for approval</h3>
+{% for p in oauth.pending %}
+<form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve" hx-target="#oauth-panel" hx-swap="outerHTML">
+<div><b>{{ p.client_name }}</b> <span class="muted">{{ p.host }}</span></div>
+<div>Approval code <code>{{ p.code }}</code> <span class="muted">(must match the code on the page the connector opened)</span></div>
+<div class="muted">redirects to {{ p.redirect_uri }} · asked for: {{ p.scope_requested or "(nothing specific)" }} · resource {{ p.resource }}</div>
+<div>
+{% for s in ["hub:read", "hub:send", "hub:tasks", "brain:read"] %}
+<label><input type="checkbox" name="scope" value="{{ s }}"{% if s == "hub:read" %} checked{% endif %}> {{ s }}</label>
+{% endfor %}
+</div>
+<div><label>Brain domains (comma separated, optional) <input name="domains" placeholder="projects,reference"></label>
+<label>Kind <select name="kind">{% for k in oauth.kinds %}<option>{{ k }}</option>{% endfor %}</select></label></div>
+<button>Approve as public agent</button>
+<button class="danger" type="button" hx-post="/dashboard/oauth/{{ p.id }}/deny" hx-target="#oauth-panel" hx-swap="outerHTML">Deny</button>
+</form>
+{% endfor %}
+{% else %}
+<p class="muted">No connector is waiting for approval.</p>
+{% endif %}
+{% if oauth.error %}<p class="danger">{{ oauth.error }}</p>{% endif %}
+<h3>Connected</h3>
+{% for c in oauth.connections %}
+<div class="card">
+<b>{{ c.client_name }}</b> <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
+{% if c.active %}· {{ c.scopes|join(", ") }} · {{ c.live_tokens }} live token(s)
+<button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}?" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
+{% else %}<span class="badge">revoked</span>{% endif %}
+</div>
+{% else %}
+<p class="muted">No OAuth connectors yet.</p>
+{% endfor %}
+</div>

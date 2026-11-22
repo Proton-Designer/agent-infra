@@ -1,0 +1,392 @@
+"""Authorization-server logic: requests, owner approval, codes, access/refresh tokens, revocation.
+
+Flow (docs: runbooks/phase4-public-endpoint.md): the client's browser lands on /oauth/authorize; the
+hub validates the client (CIMD) and parks a PENDING request; the OWNER approves it from the private
+dashboard (picking scopes), which maps the connector to a public-tier agent; the waiting browser page
+then receives the authorization code and is redirected to the client. Everything secret is stored as
+a SHA-256 hash. Access tokens are `tokens` rows bound to the public resource (RFC 8707 audience)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from typing import Any
+from urllib.parse import urlsplit
+
+from hub.agents import service as agents
+from hub.auth import scopes as sc
+from hub.auth.audit import audit
+from hub.auth.tokens import hash_token, in_seconds, issue_token
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+
+ACCESS_TTL_S = 3600
+REFRESH_TTL_S = 30 * 24 * 3600
+REQUEST_TTL_S = 600
+CODE_TTL_S = 60
+MAX_PENDING = 20
+CLIENT_CACHE_S = 3600
+CLIENT_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity", "spectre", "voice")
+VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+DOMAIN_SCOPE = re.compile(r"^brain:read:[a-z0-9][a-z0-9-]{0,60}(/[a-z0-9][a-z0-9-]{0,60})*$")
+GRANTABLE = ("hub:read", "hub:send", "hub:tasks", "brain:read")
+
+
+class OAuthError(Exception):
+    def __init__(self, error: str, description: str = "") -> None:
+        super().__init__(error)
+        self.error, self.description = error, description
+
+
+def _h(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def normalize_resource(origin: str, value: str | None) -> str:
+    """The audience a token will carry. Clients may name the origin or the MCP URL (spec examples
+    allow both); only this hub's own resources are valid (RFC 8707 invalid_target otherwise)."""
+    if value is None:
+        return f"{origin}/mcp"
+    v = value.rstrip("/")
+    if v == origin:
+        return f"{origin}/mcp"
+    if v in (f"{origin}/mcp", f"{origin}/brain/mcp"):
+        return v
+    raise OAuthError("invalid_target", "unknown resource")
+
+
+async def expire(db: Database) -> None:
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE oauth_requests SET status='expired' WHERE status IN ('pending','approved','issued')"
+            " AND expires_at <= ?",
+            (ts,),
+        )
+
+
+# ---------------------------------------------------------------- client cache
+async def cached_client(db: Database, client_id: str) -> dict[str, Any] | None:
+    row = await db.fetchone(
+        "SELECT name, redirect_uris FROM oauth_clients WHERE client_id=? AND expires_at > ?",
+        (client_id, now()),
+    )
+    if row is None:
+        return None
+    return {
+        "client_id": client_id,
+        "client_name": row["name"],
+        "redirect_uris": json.loads(row["redirect_uris"]),
+    }
+
+
+async def store_client(db: Database, meta: dict[str, Any]) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO oauth_clients(client_id,name,redirect_uris,fetched_at,expires_at) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(client_id) DO UPDATE SET name=excluded.name, redirect_uris=excluded.redirect_uris,"
+            " fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
+            (meta["client_id"], meta["client_name"], json.dumps(meta["redirect_uris"]), now(),
+             in_seconds(CLIENT_CACHE_S)),
+        )  # fmt: skip
+
+
+# ---------------------------------------------------------------- authorization requests
+async def create_request(
+    db: Database,
+    *,
+    client: dict[str, Any],
+    redirect_uri: str,
+    state: str | None,
+    scope: str,
+    resource: str,
+    code_challenge: str,
+) -> tuple[str, str]:
+    """Park a pending request: (id, secret). The secret goes only to the waiting browser page."""
+    if redirect_uri not in client["redirect_uris"]:
+        raise OAuthError("invalid_request", "redirect_uri is not registered for this client")
+    if not CHALLENGE.fullmatch(code_challenge):
+        raise OAuthError("invalid_request", "bad code_challenge")
+    await expire(db)
+    pending = await db.fetchone("SELECT COUNT(*) AS n FROM oauth_requests WHERE status='pending'")
+    if pending and pending["n"] >= MAX_PENDING:
+        raise OAuthError("temporarily_unavailable", "too many pending authorizations")
+    rid, secret = new_id(), secrets.token_urlsafe(32)
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO oauth_requests(id,secret_hash,client_id,client_name,redirect_uri,state,"
+            "scope_requested,resource,code_challenge,status,created_at,expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+            (rid, _h(secret), client["client_id"], client["client_name"], redirect_uri, state,
+             scope[:500], resource, code_challenge, now(), in_seconds(REQUEST_TTL_S)),
+        )  # fmt: skip
+        await audit(c, None, "oauth.authorize", rid, {"client_id": client["client_id"]})
+    return rid, secret
+
+
+async def poll(db: Database, rid: str, secret: str) -> dict[str, Any]:
+    """Status for the waiting page. When approved, hands out the code exactly once."""
+    await expire(db)
+    row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=?", (rid,))
+    if row is None or not hmac.compare_digest(row["secret_hash"], _h(secret)):
+        return {"status": "unknown"}
+    status = row["status"]
+    if status == "approved":
+        code = secrets.token_urlsafe(32)
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE oauth_requests SET status='issued', code_hash=?, code_expires_at=?"
+                " WHERE id=? AND status='approved'",
+                (_h(code), in_seconds(CODE_TTL_S), rid),
+            )
+            won = cur.rowcount == 1
+        if won:
+            return {"status": "approved", "code": code, "row": dict(row)}
+        status = "issued"
+    return {"status": status, "row": dict(row)}
+
+
+# ---------------------------------------------------------------- owner side
+def checked_grant(scopes: list[str]) -> list[str]:
+    ok = [s for s in scopes if s in GRANTABLE or DOMAIN_SCOPE.fullmatch(s)]
+    if len(ok) != len(scopes) or not ok:
+        raise OAuthError(
+            "invalid_scope", "scopes must be hub:read/send/tasks, brain:read or brain:read:<domain>"
+        )
+    try:
+        return sc.normalize(ok)
+    except sc.ScopeError as e:
+        raise OAuthError("invalid_scope", str(e)) from None
+
+
+async def approve(db: Database, owner_id: str, rid: str, scopes: list[str], kind: str) -> str:
+    """Owner approves a pending request: the connector becomes (or stays) a public-tier agent."""
+    if kind not in CLIENT_KINDS:
+        raise OAuthError("invalid_request", "unknown connector kind")
+    granted = checked_grant(scopes)
+    await expire(db)
+    row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
+    if row is None:
+        raise OAuthError("invalid_request", "no such pending request")
+    grant = await db.fetchone(
+        "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
+        " WHERE g.client_id=? AND a.revoked_at IS NULL",
+        (row["client_id"],),
+    )
+    if grant:
+        agent_id = grant["agent_id"]
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id)
+            )
+    else:
+        agent_id = await _create_agent(db, owner_id, row, granted, kind)
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=?"
+            " WHERE id=? AND status='pending'",
+            (json.dumps(granted), agent_id, now(), rid),
+        )
+        await audit(c, owner_id, "oauth.approve", rid, {"agent_id": agent_id, "scopes": granted})
+    return agent_id
+
+
+async def _create_agent(db: Database, owner_id: str, row: Any, scopes: list[str], kind: str) -> str:
+    host = re.sub(
+        r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()
+    ).strip("-")
+    for _ in range(5):
+        agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
+        if not await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
+            break
+    created = await agents.create_permanent(
+        db, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes,
+        display_name=row["client_name"],
+    )  # fmt: skip
+    async with db.write() as c:  # the static token create_permanent minted is never handed out
+        await c.execute(
+            "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NULL",
+            (now(), agent_id),
+        )
+        await c.execute(
+            "INSERT INTO oauth_grants(client_id,agent_id,client_name,created_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(client_id) DO UPDATE SET agent_id=excluded.agent_id,"
+            " client_name=excluded.client_name, created_at=excluded.created_at",
+            (row["client_id"], agent_id, row["client_name"], now()),
+        )
+    assert created
+    return agent_id
+
+
+async def deny(db: Database, owner_id: str, rid: str) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE oauth_requests SET status='denied', decided_at=? WHERE id=? AND status='pending'",
+            (now(), rid),
+        )
+        await audit(c, owner_id, "oauth.deny", rid)
+
+
+async def pending(db: Database) -> list[dict[str, Any]]:
+    await expire(db)
+    rows = await db.fetchall(
+        "SELECT id, client_id, client_name, redirect_uri, scope_requested, resource, created_at"
+        " FROM oauth_requests WHERE status='pending' ORDER BY created_at"
+    )
+    return [
+        {**dict(r), "code": r["id"][-6:], "host": urlsplit(r["client_id"]).hostname} for r in rows
+    ]
+
+
+async def connections(db: Database) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT g.client_id, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at,"
+        " (SELECT COUNT(*) FROM tokens t WHERE t.agent_id=a.id AND t.audience IS NOT NULL"
+        "   AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)) AS live_tokens"
+        " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC",
+        (now(),),
+    )
+    return [
+        {**dict(r), "scopes": json.loads(r["scopes"]), "active": r["revoked_at"] is None}
+        for r in rows
+    ]
+
+
+async def revoke_connection(db: Database, owner_id: str, agent_id: str) -> None:
+    if not await db.fetchone("SELECT 1 FROM oauth_grants WHERE agent_id=?", (agent_id,)):
+        raise OAuthError("invalid_request", "not an OAuth connection")
+    await agents.revoke(db, owner_id, agent_id)  # the agent, its tokens (and so every refresh)
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE oauth_refresh SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL",
+            (now(), agent_id),
+        )
+        await audit(c, owner_id, "oauth.revoke", agent_id)
+
+
+# ---------------------------------------------------------------- tokens
+async def _mint(
+    db: Database, agent_id: str, client_id: str, resource: str, family: str
+) -> dict[str, Any]:
+    refresh = secrets.token_urlsafe(48)
+    async with db.write() as c:
+        tid, access = await issue_token(c, agent_id, in_seconds(ACCESS_TTL_S))
+        await c.execute("UPDATE tokens SET audience=? WHERE id=?", (resource, tid))
+        await c.execute(
+            "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (new_id(), _h(refresh), family, agent_id, client_id, resource, now(), in_seconds(REFRESH_TTL_S)),
+        )  # fmt: skip
+        async with c.execute("SELECT scopes FROM agents WHERE id=?", (agent_id,)) as cur:
+            row = await cur.fetchone()
+        granted = json.loads(row["scopes"]) if row else []
+    return {
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": ACCESS_TTL_S,
+        "refresh_token": refresh,
+        "scope": " ".join(granted),
+    }
+
+
+async def _revoke_chain(db: Database, agent_id: str, family: str | None) -> None:
+    """Replay/reuse detected: kill the refresh chain and every OAuth access token of the agent."""
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE oauth_refresh SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL",
+            (ts, agent_id),
+        )
+        await c.execute(
+            "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NOT NULL AND revoked_at IS NULL",
+            (ts, agent_id),
+        )
+        await audit(c, None, "oauth.replay", agent_id, {"family": family})
+
+
+async def _live_agent(db: Database, agent_id: str) -> bool:
+    return bool(
+        await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,))
+    )
+
+
+async def redeem_code(
+    db: Database, *, code: str, client_id: str, redirect_uri: str, verifier: str, resource: str | None,
+    origin: str,
+) -> dict[str, Any]:  # fmt: skip
+    row = await db.fetchone("SELECT * FROM oauth_requests WHERE code_hash=?", (_h(code),))
+    if row is None:
+        raise OAuthError("invalid_grant", "unknown or expired code")
+    if row["status"] == "redeemed":  # a second redemption: assume the code leaked
+        await _revoke_chain(db, row["agent_id"], row["id"])
+        raise OAuthError("invalid_grant", "code already used")
+    async with db.write() as c:  # consume first: any failure below leaves the code burnt
+        cur = await c.execute(
+            "UPDATE oauth_requests SET status='redeemed' WHERE id=? AND status='issued'"
+            " AND code_expires_at > ?",
+            (row["id"], now()),
+        )
+        won = cur.rowcount == 1
+    if not won:
+        raise OAuthError("invalid_grant", "unknown or expired code")
+    expected = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    if not hmac.compare_digest(expected, row["code_challenge"]):
+        raise OAuthError("invalid_grant", "code_verifier does not match")
+    if client_id != row["client_id"] or redirect_uri != row["redirect_uri"]:
+        raise OAuthError("invalid_grant", "client_id or redirect_uri does not match the request")
+    if resource is not None and normalize_resource(origin, resource) != row["resource"]:
+        raise OAuthError("invalid_target", "resource does not match the request")
+    if not await _live_agent(db, row["agent_id"]):
+        raise OAuthError("invalid_grant", "connection was revoked")
+    return await _mint(db, row["agent_id"], client_id, row["resource"], row["id"])
+
+
+async def refresh(
+    db: Database, *, token: str, client_id: str, resource: str | None, origin: str
+) -> dict[str, Any]:
+    row = await db.fetchone("SELECT * FROM oauth_refresh WHERE hash=?", (_h(token),))
+    if row is None or row["client_id"] != client_id:
+        raise OAuthError("invalid_grant", "unknown refresh token")
+    if row["revoked_at"] or row["used_at"]:  # reuse of a rotated token: the chain is compromised
+        await _revoke_chain(db, row["agent_id"], row["family"])
+        raise OAuthError("invalid_grant", "refresh token already used or revoked")
+    if row["expires_at"] <= now() or not await _live_agent(db, row["agent_id"]):
+        raise OAuthError("invalid_grant", "refresh token expired or connection revoked")
+    if resource is not None and normalize_resource(origin, resource) != row["resource"]:
+        raise OAuthError("invalid_target", "resource does not match the grant")
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE oauth_refresh SET used_at=? WHERE id=? AND used_at IS NULL AND revoked_at IS NULL",
+            (now(), row["id"]),
+        )
+        won = cur.rowcount == 1
+    if not won:
+        await _revoke_chain(db, row["agent_id"], row["family"])
+        raise OAuthError("invalid_grant", "refresh token already used")
+    return await _mint(db, row["agent_id"], client_id, row["resource"], row["family"])
+
+
+async def revoke_token(db: Database, token: str) -> None:
+    """RFC 7009: revoke an access or refresh token we issued; unknown tokens are not an error."""
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE tokens SET revoked_at=? WHERE hash=? AND audience IS NOT NULL AND revoked_at IS NULL",
+            (ts, hash_token(token)),
+        )
+        async with c.execute(
+            "SELECT agent_id, family FROM oauth_refresh WHERE hash=?", (_h(token),)
+        ) as cur:
+            row = await cur.fetchone()
+        if row:
+            await c.execute(
+                "UPDATE oauth_refresh SET revoked_at=? WHERE family=? AND revoked_at IS NULL",
+                (ts, row["family"]),
+            )

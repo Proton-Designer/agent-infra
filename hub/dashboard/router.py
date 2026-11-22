@@ -30,6 +30,7 @@ from hub.delivery.stream import RECHECK_S, _still_valid
 from hub.limits import Limits, get_limits
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
+from hub.oauth import service as oauth
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
@@ -216,6 +217,8 @@ async def page(request: Request) -> Response:
         messages=list(reversed(await recent_messages(db))),
         paused=await _paused(request),
         now=now(),
+        oauth_enabled=request.app.state.settings.public_oauth_enabled,
+        oauth=await _oauth_view(db),
     )
 
 
@@ -333,3 +336,63 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
             notifier.untap(tap)
 
     return EventSourceResponse(events(), ping=15, headers=SECURITY_HEADERS)
+
+
+# ---------------------------------------------------------------- OAuth connections (TASK-023)
+async def _oauth_view(db: Database, error: str | None = None) -> dict[str, Any]:
+    return {
+        "pending": await oauth.pending(db),
+        "connections": await oauth.connections(db),
+        "kinds": oauth.CLIENT_KINDS,
+        "error": error,
+    }
+
+
+async def _oauth_panel(request: Request, error: str | None = None) -> HTMLResponse:
+    return render(request, "_oauth.html", oauth=await _oauth_view(get_db(request), error))
+
+
+@router.get("/fragments/oauth", response_class=HTMLResponse)
+async def oauth_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/{request_id}/approve", response_class=HTMLResponse)
+async def oauth_approve(
+    request_id: str,
+    request: Request,
+    scope: list[str] = Form(default=[]),
+    domains: str = Form(default="", max_length=300),
+    kind: str = Form(default="claude_app", max_length=20),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    wanted = list(scope) + [
+        f"brain:read:{d.strip().lower()}" for d in domains.split(",") if d.strip()
+    ]
+    try:
+        await oauth.approve(get_db(request), ctx.agent_id, request_id, wanted, kind)
+    except oauth.OAuthError as e:
+        return await _oauth_panel(request, f"{e.error}: {e.description}")
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/{request_id}/deny", response_class=HTMLResponse)
+async def oauth_deny(
+    request_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    await oauth.deny(get_db(request), ctx.agent_id, request_id)
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/connections/{agent_id}/revoke", response_class=HTMLResponse)
+async def oauth_revoke(
+    agent_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    try:
+        await oauth.revoke_connection(get_db(request), ctx.agent_id, agent_id)
+    except oauth.OAuthError as e:
+        return await _oauth_panel(request, f"{e.error}: {e.description}")
+    return await _oauth_panel(request)

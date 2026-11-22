@@ -63,6 +63,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
         db_path=str(tmp_path / "hub.db"),
         reaper_interval_s=0,
         public_enabled=True,
+        public_port=0,
         public_base_url=ORIGIN,
         public_rate_per_min=1000,
     )
@@ -143,7 +144,7 @@ async def test_protected_resource_metadata_documents(rig):
 
 
 async def test_the_hubs_own_authorization_server_is_advertised_only_when_enabled(tmp_path):
-    settings = Settings(db_path=str(tmp_path / "a.db"), reaper_interval_s=0, public_enabled=True,
+    settings = Settings(db_path=str(tmp_path / "a.db"), reaper_interval_s=0, public_enabled=True, public_port=0,
                         public_base_url=ORIGIN, public_oauth_enabled=True)  # fmt: skip
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -366,6 +367,7 @@ async def test_brain_unreachable_is_a_502_without_detail(tmp_path):
         db_path=str(tmp_path / "h.db"),
         reaper_interval_s=0,
         public_enabled=True,
+        public_port=0,
         public_base_url=ORIGIN,
     )
     app = create_app(settings)

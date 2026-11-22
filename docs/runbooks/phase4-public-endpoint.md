@@ -42,8 +42,8 @@ to an audience is active ONLY for that resource; audience-less (static) tokens s
 private listener asks with no resource (audience-bound tokens are refused there); the hub's public proxy adds
 `X-Hub-Resource: <origin>/brain/mcp` plus `X-Hub-Proxy-Key` (the brain service token, from
 `HUB_BRAIN_SERVICE_TOKEN_FILE`), and brain-mcp believes the resource header only with that key (tailscaled and
-cloudflared both connect from loopback, so the peer address proves nothing). Without the key file the proxy adds no
-assertion and audience-bound tokens fail closed at brain-mcp.
+cloudflared both connect from loopback, so the peer address proves nothing). Without `HUB_BRAIN_SERVICE_TOKEN_FILE` (or
+with a loose-mode file) the proxy adds no assertion, so **audience-bound brain tokens fail closed** at brain-mcp.
 
 ## Until the authorization server is on (TASK-023, `HUB_PUBLIC_OAUTH_ENABLED`)
 `authorization_servers` is `[]` and connectors that need the OAuth discovery flow (claude.ai/ChatGPT custom
@@ -51,3 +51,25 @@ connectors) cannot connect: only clients that let you set a static `Authorizatio
 work (hub: `hub agent create <id> --kind <kind> --tier public`). Bare `/.well-known/oauth-protected-resource`
 describes the origin (RFC 9728); `/mcp` and `/brain/mcp` have their own documents. Loopback Host names are accepted
 only from loopback peers that did not come through the tunnel (no X-Forwarded-For / CF-Connecting-IP).
+
+## The authorization server (TASK-023, `HUB_PUBLIC_OAUTH_ENABLED=true`)
+Spec: MCP authorization 2026-07-28 (authorization, authorization-server-discovery and client-registration pages).
+OAuth 2.1 authorization code + **PKCE S256 only**; public clients only (no secrets); clients register with a **Client ID
+Metadata Document** (`client_id` = an https URL, fetched SSRF-safely: https/443 only, no IP literals, the host must
+resolve ONLY to public addresses and the connection is pinned to that address, no redirects, 5 s, 16 KB, JSON, the
+document's `client_id` must equal the URL, `redirect_uris` must be https or loopback http, `redirect_uri` must match
+exactly). Dynamic Client Registration is deliberately not offered (deprecated in this spec). Endpoints on the public host:
+`/.well-known/oauth-authorization-server` (RFC 8414), `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` (RFC 7009),
+`/oauth/poll`. `resource` (RFC 8707) may be the origin, `<origin>/mcp` or `<origin>/brain/mcp`; the token's audience is
+the canonical resource. `iss` is returned on authorization responses (RFC 9207).
+
+**Consent is out of band (what is feasible without an IdP):** the owner never types credentials on the public host.
+`/oauth/authorize` shows the connector a waiting page with a 6-character approval code; the owner approves in the
+PRIVATE dashboard (Connections panel: matches the code, picks scopes `hub:read/send/tasks`, `brain:read`, per-domain
+`brain:read:<domain>`, and the connector kind), which creates (or re-uses) one `public`-tier agent per client (ADR 0009);
+the waiting page then receives the code. Access tokens last 1 h, bound to the public resource; refresh tokens last 30 days
+and ROTATE (reuse of a rotated token, or replay of a code, revokes the chain and the agent's OAuth tokens). Revoke from the
+dashboard (agent + all tokens + refresh) or by RFC 7009. Hashes only at rest; ≤20 pending requests; per-IP limits.
+Proposal for later: a WebAuthn passkey on the public consent page if approving from off-tailnet is needed.
+Known limits: the approval relies on the owner comparing the code and the client host; scopes granted are not narrowed
+per token (they belong to the connector's agent).

@@ -1,0 +1,558 @@
+"""The OAuth 2.1 authorization server on the public app (TASK-023)."""
+
+import base64
+import hashlib
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from hub.app import create_app
+from hub.config import Settings
+from hub.oauth import cimd, service
+from hub.public.app import create_public_app
+from tests.auth.conftest import Hub
+
+ORIGIN = "https://hub-public.example.com"
+CLIENT = "https://claude.example.org/oauth/client.json"
+CB = "https://claude.example.org/callback"
+VERIFIER = "v" * 50
+CHALLENGE = (
+    base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
+)
+INIT = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+MCP_HDR = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+class Rig:
+    public: object
+
+    def __init__(self, hub, client, private, fetched):
+        self.hub, self.client, self.private, self.fetched = hub, client, private, fetched
+
+    def params(self, **over):
+        p = {"response_type": "code", "client_id": CLIENT, "redirect_uri": CB, "state": "st4te",
+             "code_challenge": CHALLENGE, "code_challenge_method": "S256", "scope": "hub:read",
+             "resource": f"{ORIGIN}/mcp"}  # fmt: skip
+        p.update(over)
+        return {k: v for k, v in p.items() if v is not None}
+
+    async def start(self, **over):
+        """GET /oauth/authorize -> (request id, page secret)."""
+        r = await self.client.get("/oauth/authorize", params=self.params(**over))
+        assert r.status_code == 200, r.text
+        row = await self.hub.db.fetchone(
+            "SELECT id FROM oauth_requests ORDER BY created_at DESC, id DESC LIMIT 1"
+        )
+        text = r.text
+        secret = text.split('data-secret="')[1].split('"')[0]
+        return row["id"], secret, text
+
+    async def poll(self, rid, secret):
+        r = await self.client.post("/oauth/poll", json={"id": rid, "secret": secret})
+        return r.json()
+
+    async def approve(self, rid, scopes=("hub:read", "hub:send"), kind="claude_app"):
+        return await service.approve(self.hub.db, "ayman", rid, list(scopes), kind)
+
+    async def code(self, rid, secret):
+        out = await self.poll(rid, secret)
+        return parse_qs(urlsplit(out["redirect"]).query)["code"][0]
+
+    async def exchange(self, code, **over):
+        f = {"grant_type": "authorization_code", "code": code, "client_id": CLIENT, "redirect_uri": CB,
+             "code_verifier": VERIFIER, "resource": f"{ORIGIN}/mcp"}  # fmt: skip
+        f.update(over)
+        return await self.client.post(
+            "/oauth/token", data={k: v for k, v in f.items() if v is not None}
+        )
+
+    async def tokens(self, **over):
+        rid, secret, _ = await self.start(**over)
+        await self.approve(rid)
+        r = await self.exchange(await self.code(rid, secret))
+        assert r.status_code == 200, r.text
+        return r.json()
+
+
+@pytest.fixture
+async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
+    settings = Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0, public_enabled=True, public_port=0,
+                        public_base_url=ORIGIN, public_oauth_enabled=True, public_rate_per_min=1000)  # fmt: skip
+    app = create_app(settings)
+    fetched: list[str] = []
+
+    async def fetch(client_id):
+        fetched.append(client_id)
+        if client_id != CLIENT:
+            raise cimd.ClientMetadataError("unknown client")
+        return {"client_id": CLIENT, "client_name": "Example <b>Client</b>", "redirect_uris": [CB]}
+
+    async with app.router.lifespan_context(app):
+        from hub.agents import service as agents
+        from hub.auth import scopes as sc
+
+        owner = await agents.create_permanent(app.state.db, None, id="ayman", kind="human", tier="owner",
+                                              scopes=sorted(sc.ALL_SCOPES), allow_owner=True)  # fmt: skip
+        public = create_public_app(app, settings, app.state.public_mcp, client_fetcher=fetch)
+        private = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=public), base_url=ORIGIN)
+        async with client, private:
+            r = Rig(Hub(private, app.state.db, owner.token, app), client, private, fetched)
+            r.public = public
+            yield r
+
+
+# ---------------------------------------------------------------- metadata
+async def test_authorization_server_metadata(rig):
+    r = await rig.client.get("/.well-known/oauth-authorization-server")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["issuer"] == ORIGIN and d["authorization_endpoint"] == f"{ORIGIN}/oauth/authorize"
+    assert (
+        d["token_endpoint"] == f"{ORIGIN}/oauth/token"
+        and d["revocation_endpoint"] == f"{ORIGIN}/oauth/revoke"
+    )
+    assert d["code_challenge_methods_supported"] == ["S256"] and d["response_types_supported"] == [
+        "code"
+    ]
+    assert d["client_id_metadata_document_supported"] is True and "registration_endpoint" not in d
+    assert d["token_endpoint_auth_methods_supported"] == ["none"]
+    assert d["authorization_response_iss_parameter_supported"] is True
+    prm = (await rig.client.get("/.well-known/oauth-protected-resource/mcp")).json()
+    assert prm["authorization_servers"] == [ORIGIN]
+    paths = {r.path for r in rig.public.routes}  # type: ignore[attr-defined]
+    assert {"/oauth/authorize", "/oauth/token", "/oauth/poll", "/oauth/revoke"} <= paths
+
+
+# ---------------------------------------------------------------- the full flow
+async def test_full_code_flow_with_pkce_owner_approval_audience_and_refresh_rotation(rig):
+    rid, secret, page = await rig.start()
+    assert (
+        "Example &lt;b&gt;Client&lt;/b&gt;" in page and rid[-6:] in page
+    )  # escaped, with the approval code
+    assert (await rig.poll(rid, secret))[
+        "status"
+    ] == "pending"  # no owner yet: no code, no redirect
+    assert rig.fetched == [CLIENT]
+    agent_id = await rig.approve(rid)
+    done = await rig.poll(rid, secret)
+    redirect = urlsplit(done["redirect"])
+    q = parse_qs(redirect.query)
+    assert f"{redirect.scheme}://{redirect.netloc}{redirect.path}" == CB
+    assert q["state"] == ["st4te"] and q["iss"] == [ORIGIN] and "code" in q
+    assert (await rig.poll(rid, secret)).get("redirect") is None  # the code is handed out once
+    r = await rig.exchange(q["code"][0])
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    tok = r.json()
+    assert (
+        tok["token_type"] == "Bearer"
+        and tok["expires_in"] == 3600
+        and tok["scope"] == "hub:read hub:send"
+    )
+    # the connector is a public-tier agent; its access token is bound to the public resource
+    row = await rig.hub.db.fetchone(
+        "SELECT trust_tier, kind, display_name FROM agents WHERE id=?", (agent_id,)
+    )
+    assert row["trust_tier"] == "public" and agent_id.startswith("oauth-claude-example-org-")
+    aud = await rig.hub.db.fetchone(
+        "SELECT audience FROM tokens WHERE agent_id=? AND audience IS NOT NULL", (agent_id,)
+    )
+    assert aud["audience"] == f"{ORIGIN}/mcp"
+    hdr = {"Authorization": f"Bearer {tok['access_token']}", **MCP_HDR}
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 200
+    assert (
+        await rig.client.post("/brain/mcp", json=INIT, headers=hdr)
+    ).status_code == 401  # wrong resource
+    assert (
+        await rig.private.get(
+            "/v1/agents", headers={"Authorization": f"Bearer {tok['access_token']}"}
+        )
+    ).status_code == 401
+    # no secrets at rest
+    dump = json.dumps([dict(r) for r in await rig.hub.db.fetchall("SELECT * FROM oauth_requests")] +
+                      [dict(r) for r in await rig.hub.db.fetchall("SELECT * FROM oauth_refresh")])  # fmt: skip
+    for secret_value in (q["code"][0], tok["refresh_token"], secret, tok["access_token"]):
+        assert secret_value not in dump
+    # refresh rotates: the new pair works, the old refresh token is dead and its reuse kills the chain
+    r2 = await rig.client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tok["refresh_token"],
+            "client_id": CLIENT,
+        },
+    )
+    assert r2.status_code == 200
+    tok2 = r2.json()
+    assert (
+        tok2["refresh_token"] != tok["refresh_token"]
+        and tok2["access_token"] != tok["access_token"]
+    )
+    hdr2 = {"Authorization": f"Bearer {tok2['access_token']}", **MCP_HDR}
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr2)).status_code == 200
+    reuse = await rig.client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tok["refresh_token"],
+            "client_id": CLIENT,
+        },
+    )
+    assert reuse.status_code == 400 and reuse.json()["error"] == "invalid_grant"
+    assert (
+        await rig.client.post("/mcp", json=INIT, headers=hdr2)
+    ).status_code == 401  # chain revoked
+    again = await rig.client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tok2["refresh_token"],
+            "client_id": CLIENT,
+        },
+    )
+    assert again.status_code == 400
+
+
+# ---------------------------------------------------------------- refusals at the token endpoint
+async def issued(rig, **over):
+    rid, secret, _ = await rig.start(**over)
+    await rig.approve(rid)
+    return await rig.code(rid, secret)
+
+
+async def test_wrong_verifier_redirect_client_resource_and_replay_are_refused(rig):
+    cases = [
+        ({"code_verifier": "w" * 50}, "invalid_grant"),
+        ({"code_verifier": "short"}, "invalid_grant"),
+        ({"redirect_uri": "https://claude.example.org/other"}, "invalid_grant"),
+        ({"client_id": "https://evil.example.org/client.json"}, "invalid_grant"),
+        ({"resource": "https://elsewhere.example.com/mcp"}, "invalid_target"),
+    ]
+    for over, error in cases:
+        code = await issued(rig)
+        r = await rig.exchange(code, **over)
+        assert r.status_code == 400 and r.json()["error"] == error, over
+        assert (await rig.exchange(code)).status_code == 400, (
+            over
+        )  # the failed attempt burnt the code
+    assert (await rig.exchange("not-a-code")).json()["error"] == "invalid_grant"
+    # replay of a redeemed code revokes what it produced
+    code = await issued(rig)
+    first = await rig.exchange(code)
+    assert first.status_code == 200
+    hdr = {"Authorization": f"Bearer {first.json()['access_token']}", **MCP_HDR}
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 200
+    assert (await rig.exchange(code)).status_code == 400
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 401
+
+
+async def test_codes_expire_and_unsupported_grants_and_query_strings_are_refused(rig):
+    code = await issued(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE oauth_requests SET code_expires_at='2000-01-01T00:00:00.000Z'")
+    assert (await rig.exchange(code)).json()["error"] == "invalid_grant"
+    r = await rig.client.post(
+        "/oauth/token", data={"grant_type": "password", "username": "a", "password": "b"}
+    )
+    assert r.json()["error"] == "unsupported_grant_type"
+    code = await issued(rig)
+    q = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": CLIENT,
+        "redirect_uri": CB,
+        "code_verifier": VERIFIER,
+    }
+    assert (
+        await rig.client.post("/oauth/token", params=q)
+    ).status_code == 400  # parameters only in the body
+    assert (await rig.client.get("/oauth/token", params=q)).status_code == 405
+    assert (await rig.client.post("/oauth/token", json=q)).status_code == 400  # not form-encoded
+
+
+# ---------------------------------------------------------------- refusals at /authorize
+async def test_authorize_validates_client_redirect_pkce_and_resource(rig):
+    # untrusted redirect: shown, never redirected
+    for over in ({"redirect_uri": "https://evil.example.org/cb"}, {"redirect_uri": None}, {"client_id": "http://x.example.org/c.json"},
+                 {"client_id": "https://unknown.example.org/c.json"}, {"client_id": None}):  # fmt: skip
+        r = await rig.client.get(
+            "/oauth/authorize", params=rig.params(**over), follow_redirects=False
+        )
+        assert r.status_code == 400 and "location" not in r.headers, over
+    # once the redirect is trusted, problems come back as OAuth errors on it
+    for over, error in (({"code_challenge": None}, "invalid_request"), ({"code_challenge_method": "plain"}, "invalid_request"),
+                        ({"code_challenge_method": None}, "invalid_request"), ({"response_type": "token"}, "unsupported_response_type"),
+                        ({"resource": "https://elsewhere.example.com/mcp"}, "invalid_target"), ({"code_challenge": "short"}, "invalid_request")):  # fmt: skip
+        r = await rig.client.get(
+            "/oauth/authorize", params=rig.params(**over), follow_redirects=False
+        )
+        assert r.status_code == 302, over
+        q = parse_qs(urlsplit(r.headers["location"]).query)
+        assert q["error"] == [error] and q["state"] == ["st4te"] and q["iss"] == [ORIGIN], over
+    # the origin and the brain URL are acceptable resources (spec examples); the audience is canonical
+    await rig.start(resource=ORIGIN)
+    row = await rig.hub.db.fetchone(
+        "SELECT resource FROM oauth_requests ORDER BY created_at DESC LIMIT 1"
+    )
+    assert row["resource"] == f"{ORIGIN}/mcp"
+    await rig.start(resource=f"{ORIGIN}/brain/mcp")
+    row = await rig.hub.db.fetchone(
+        "SELECT resource FROM oauth_requests ORDER BY created_at DESC, id DESC LIMIT 1"
+    )
+    assert row["resource"] == f"{ORIGIN}/brain/mcp"
+
+
+async def test_pending_requests_are_capped(rig):
+    for _ in range(service.MAX_PENDING):
+        await rig.start()
+    r = await rig.client.get("/oauth/authorize", params=rig.params(), follow_redirects=False)
+    assert r.status_code == 302 and parse_qs(urlsplit(r.headers["location"]).query)["error"] == [
+        "temporarily_unavailable"
+    ]
+
+
+# ---------------------------------------------------------------- owner consent
+async def test_consent_needs_the_owner_session_and_a_wrong_secret_gets_nothing(rig):
+    rid, secret, _ = await rig.start()
+    h = {"HX-Request": "true"}
+    # no cookie, a non-owner token, and a cross-origin request cannot approve
+    assert (
+        await rig.private.post(
+            f"/dashboard/oauth/{rid}/approve", data={"scope": "hub:read"}, headers=h
+        )
+    ).status_code == 401
+    worker = await rig.hub.make("worker", scopes=["hub:read"])
+    rig.private.cookies.set("hub_session", worker, path="/dashboard")
+    assert (
+        await rig.private.post(
+            f"/dashboard/oauth/{rid}/approve", data={"scope": "hub:read"}, headers=h
+        )
+    ).status_code == 403
+    rig.private.cookies.clear()
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    assert (
+        await rig.private.post(f"/dashboard/oauth/{rid}/approve", data={"scope": "hub:read"})
+    ).status_code == 403  # no HX header
+    assert (
+        await rig.private.post(
+            f"/dashboard/oauth/{rid}/approve",
+            data={"scope": "hub:read"},
+            headers={**h, "Origin": "https://evil.example"},
+        )
+    ).status_code == 403
+    assert (await rig.poll(rid, secret))["status"] == "pending"
+    assert (await rig.poll(rid, "wrong"))["status"] == "unknown"
+    # the owner approves through the dashboard, choosing scopes and a brain domain
+    page = await rig.private.get("/dashboard/fragments/oauth")
+    assert rid[-6:] in page.text and "Example &lt;b&gt;Client&lt;/b&gt;" in page.text
+    r = await rig.private.post(f"/dashboard/oauth/{rid}/approve", headers=h,
+                               data={"scope": ["hub:read", "brain:read"], "domains": "Projects, reference", "kind": "chatgpt"})  # fmt: skip
+    assert r.status_code == 200
+    tok = (await rig.exchange(await rig.code(rid, secret))).json()
+    assert set(tok["scope"].split()) == {
+        "hub:read",
+        "brain:read",
+        "brain:read:projects",
+        "brain:read:reference",
+    }
+    row = await rig.hub.db.fetchone(
+        "SELECT kind, trust_tier FROM agents WHERE display_name LIKE 'Example%'"
+    )
+    assert (row["kind"], row["trust_tier"]) == ("chatgpt", "public")
+
+
+async def test_scopes_the_owner_may_grant_are_limited_and_deny_redirects_access_denied(rig):
+    rid, secret, _ = await rig.start()
+    for bad in (
+        ["admin"],
+        ["hub:rooms"],
+        ["brain:read_content"],
+        ["agents:spawn"],
+        ["brain:read:../x"],
+        [],
+    ):
+        with pytest.raises(service.OAuthError):
+            await rig.approve(rid, scopes=bad)
+    with pytest.raises(service.OAuthError):
+        await rig.approve(rid, kind="owner")
+    await service.deny(rig.hub.db, "ayman", rid)
+    out = await rig.poll(rid, secret)
+    q = parse_qs(urlsplit(out["redirect"]).query)
+    assert q["error"] == ["access_denied"] and q["state"] == ["st4te"] and "code" not in q
+
+
+async def test_reconnecting_the_same_client_reuses_its_agent_and_updates_scopes(rig):
+    a1 = await rig.tokens()
+    rid, secret, _ = await rig.start()
+    a2 = await rig.approve(rid, scopes=("hub:read",))
+    agent = await rig.hub.db.fetchone("SELECT COUNT(*) AS n FROM oauth_grants")
+    assert agent["n"] == 1 and a1 and a2
+    row = await rig.hub.db.fetchone("SELECT scopes FROM agents WHERE id=?", (a2,))
+    assert json.loads(row["scopes"]) == ["hub:read"]
+
+
+# ---------------------------------------------------------------- revocation
+async def test_owner_revocation_and_rfc7009_revocation_work(rig):
+    tok = await rig.tokens()
+    hdr = {"Authorization": f"Bearer {tok['access_token']}", **MCP_HDR}
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 200
+    # RFC 7009: revoking the access token kills just that token
+    assert (
+        await rig.client.post("/oauth/revoke", data={"token": tok["access_token"]})
+    ).status_code == 200
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 401
+    assert (
+        await rig.client.post("/oauth/revoke", data={"token": "ahk_unknown"})
+    ).status_code == 200  # no oracle
+    # revoking the refresh token kills the chain
+    assert (
+        await rig.client.post("/oauth/revoke", data={"token": tok["refresh_token"]})
+    ).status_code == 200
+    r = await rig.client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tok["refresh_token"],
+            "client_id": CLIENT,
+        },
+    )
+    assert r.status_code == 400
+    # the owner revokes the whole connection from the dashboard: fresh tokens stop, refresh fails
+    tok = await rig.tokens()
+    hdr = {"Authorization": f"Bearer {tok['access_token']}", **MCP_HDR}
+    agent = (await rig.hub.db.fetchone("SELECT agent_id FROM oauth_grants"))["agent_id"]
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    r = await rig.private.post(
+        f"/dashboard/oauth/connections/{agent}/revoke", headers={"HX-Request": "true"}
+    )
+    assert r.status_code == 200 and "revoked" in r.text
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 401
+    r = await rig.client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tok["refresh_token"],
+            "client_id": CLIENT,
+        },
+    )
+    assert r.status_code == 400
+    rid, secret, _ = await rig.start()  # and a re-connect makes a NEW agent after owner approval
+    assert await rig.approve(rid) != agent
+
+
+async def test_the_oauth_routes_exist_only_when_enabled_and_use_the_public_host(rig, tmp_path):
+    for path in (
+        "/oauth/authorize",
+        "/oauth/poll",
+        "/oauth/token",
+        "/oauth/revoke",
+        "/.well-known/oauth-authorization-server",
+    ):
+        post = path in ("/oauth/poll", "/oauth/token", "/oauth/revoke")
+        r = await rig.client.request(
+            "POST" if post else "GET", path, headers={"Host": "evil.example.com"}
+        )
+        assert r.status_code == 404, path
+    settings = Settings(
+        db_path=str(tmp_path / "off.db"),
+        reaper_interval_s=0,
+        public_enabled=True,
+        public_port=0,
+        public_base_url=ORIGIN,
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        off = create_public_app(app, settings, app.state.public_mcp)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=off), base_url=ORIGIN) as c:
+            for path in (
+                "/oauth/authorize",
+                "/oauth/token",
+                "/.well-known/oauth-authorization-server",
+            ):
+                assert (await c.get(path)).status_code == 404
+
+
+# ---------------------------------------------------------------- client metadata documents (SSRF-safe)
+def doc(**over):
+    d = {"client_id": CLIENT, "client_name": "Ex", "redirect_uris": [CB]}
+    d.update(over)
+    return json.dumps(d).encode()
+
+
+@pytest.mark.parametrize("bad", [
+    "http://claude.example.org/c.json", "https://claude.example.org", "https://claude.example.org/", "https://127.0.0.1/c.json",
+    "https://[::1]/c.json", "https://10.0.0.5/c.json", "https://localhost/c.json", "https://nas.local/c.json", "https://svc.internal/c.json",
+    "https://u:p@claude.example.org/c.json", "https://claude.example.org:8443/c.json", "https://claude.example.org/c.json#f",
+    "https://claude.example.org/../c.json", "", "x" * 500, None, 5,
+])  # fmt: skip
+def test_client_id_urls_must_be_plain_public_https(bad):
+    with pytest.raises(cimd.ClientMetadataError):
+        cimd.check_client_id(bad)
+
+
+async def test_cimd_fetch_pins_the_address_and_refuses_private_hosts_redirects_and_bad_documents():
+    seen: list[httpx.Request] = []
+
+    def handler(status=200, body=None, ctype="application/json", headers=None):
+        def h(req):
+            seen.append(req)
+            return httpx.Response(status, stream=httpx.ByteStream(body if body is not None else doc()),
+                                  headers={"content-type": ctype, **(headers or {})})  # fmt: skip
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(h))
+
+    async def public(host):
+        return ["93.184.216.34"]
+
+    got = await cimd.fetch_client_metadata(CLIENT, resolver=public, client=handler())
+    assert got["client_name"] == "Ex" and got["redirect_uris"] == [CB]
+    req = seen[-1]  # the connection goes to the resolved address; the name rides in Host and SNI
+    assert req.url.host == "93.184.216.34" and req.headers["host"] == "claude.example.org"
+    assert req.extensions["sni_hostname"] == "claude.example.org"
+
+    for addrs in (
+        ["127.0.0.1"],
+        ["169.254.169.254"],
+        ["10.0.0.9"],
+        ["93.184.216.34", "192.168.1.1"],
+        ["::1"],
+        [],
+    ):
+
+        async def res(host, a=addrs):
+            return a
+
+        before = len(seen)
+        with pytest.raises(cimd.ClientMetadataError):
+            await cimd.fetch_client_metadata(CLIENT, resolver=res, client=handler())
+        assert len(seen) == before, addrs  # never connected
+
+    async def boom(host):
+        raise OSError("nxdomain")
+
+    with pytest.raises(cimd.ClientMetadataError):
+        await cimd.fetch_client_metadata(CLIENT, resolver=boom, client=handler())
+    bad = [
+        handler(302, b"", headers={"location": "https://169.254.169.254/"}),  # redirects are not followed
+        handler(404), handler(body=b"x" * 20000), handler(ctype="text/html"), handler(body=b"{not json"),
+        handler(body=doc(client_id="https://other.example.org/c.json")),  # must match the URL exactly
+        handler(body=doc(client_name="")), handler(body=doc(redirect_uris=[])), handler(body=doc(redirect_uris=["http://evil.example.org/cb"])),
+        handler(body=doc(redirect_uris=["https://a.example.org/cb#frag"])), handler(body=doc(redirect_uris=["javascript:alert(1)"])),
+        handler(body=doc(token_endpoint_auth_method="client_secret_basic")), handler(body=doc(client_secret="s")),
+        handler(body=doc(redirect_uris=[CB] * 11)),
+    ]  # fmt: skip
+    for client in bad:
+        with pytest.raises(cimd.ClientMetadataError):
+            await cimd.fetch_client_metadata(CLIENT, resolver=public, client=client)
+    ok = await cimd.fetch_client_metadata(
+        CLIENT,
+        resolver=public,
+        client=handler(
+            body=doc(redirect_uris=["http://127.0.0.1:3000/cb", "http://localhost/cb", CB])
+        ),
+    )
+    assert len(ok["redirect_uris"]) == 3  # loopback http is fine for native clients
