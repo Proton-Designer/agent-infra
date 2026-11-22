@@ -36,7 +36,7 @@ ensure_token() { # service  create-command-for-the-Mini
   local svc="$1" cmd="$2" tok=""
   if have_key "$svc"; then echo "ok      Keychain $svc/$MACHINE already set"; return 0; fi
   echo
-  echo "Keychain item '$svc' (account '$MACHINE') is missing. On the MINI (ssh mini) run:"
+  echo "Keychain item '$svc' (account '$MACHINE') is missing. On the MINI (ssh aymanmohammed@$MINI_HOST) run:"
   echo "    $cmd"
   echo "It prints a token ONCE."
   if [ "$DRY" = 1 ]; then echo "[dry-run] would prompt for the token and store it"; return 0; fi
