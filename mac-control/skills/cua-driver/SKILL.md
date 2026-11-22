@@ -45,7 +45,9 @@ Use the FIRST rung that can do the job. Each step down costs more time and conte
    - `macctl find APP 'Seven|Equals'` only the matching rows with tokens (50 B; a full read is 3-60 KB)
    - `macctl do APP click:button:7 click:button:9 click:button:Equals` ONE batch, then only what changed (250 B; the same 5 steps as separate call + full read were 316 KB / 15 calls)
    - `macctl do APP set:textfield:Email:ada@x.com type:textarea:hello key:return --fg`
-   - Browser (isolated Edge profile, never Ayman's): `macctl web open URL`, `web find Q`, `web fill 'Name=Ada' 'Colour=green' 'I agree=on'`, `web click Q`, `web type Q TEXT`, `web select Q LABEL`, `web scroll down|bottom`, `web expect TEXT`. Each call re-finds the element itself and verifies what it typed (~0.5 s/field). Not for Ayman's own Edge windows.
+   - Menus/scroll/popups in `do`: `menu:File>Save As...` (runs between batches), `scroll:down:5[:ROLE:NAME]`, `pick:popup:Size:Large`. Output is trimmed to added/changed rows.
+   - Browser (driver-owned isolated Edge, never Ayman's profile): `macctl web open URL`, `web find Q`, `web fill 'Name=Ada' 'Colour=green' 'I agree=on'`, `web click Q --expect TEXT`, `web type|select|scroll|expect|close`. Typed values are read back (UNVERIFIED = failure); secret-looking fields print only a length; URLs print without the query; a click without `--expect` says "sent, NOT verified". Default profile is throwaway; `open --persist` keeps logins for this label until `close --wipe`.
+   - Safari: no CDP route; use `macctl do Safari set:textfield:NAME:v click:button:NAME expect:TEXT`. Its first read of a page may be empty (macctl retries once).
    - `macctl look APP` diff since your last look; `macctl shot APP /tmp/a.jpg` screenshot to a FILE (never into context)
 4. **Raw MCP tools** only when macctl cannot: always `run_steps` with `observe:{}` (never action + separate read), `get_window_state` always with `query` / `since:"latest"` / `include_screenshot:false`.
 5. **Screenshot / pixel clicks** last (canvas, video, custom-drawn surfaces missing from the tree). Use `screenshot_format:"jpeg", max_dimension:800` (21 KB vs 60 KB PNG) or `screenshot_out_file`.

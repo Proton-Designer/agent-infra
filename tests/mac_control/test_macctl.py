@@ -157,8 +157,13 @@ def _web_stub(m, monkeypatch, *, email_replace_works: bool, checked: str = "fals
             return {"status": "ok", "refs": rows}
         if tool == "browser_type":
             state["typed"].append(a["replace"])
-            if a["replace"] and not email_replace_works:
-                return {"status": "ok"}  # silently ignored: the measured type=email behaviour
+            if (
+                a["replace"] and not email_replace_works
+            ):  # the measured type=email behaviour: a refusal
+                return {
+                    "status": "refused",
+                    "refusal": {"code": "browser_action_unavailable", "hint": "no"},
+                }
             state["email"] = a["text"] if a["replace"] else state["email"] + a["text"]
             return {"status": "ok"}
         if tool == "browser_click":
@@ -187,7 +192,7 @@ def test_web_type_fails_loudly_when_the_value_never_lands(monkeypatch):
     monkeypatch.setattr(
         m, "_read_back", lambda st, r: {"role": "textbox", "name": "Email", "value": "wrong"}
     )
-    with pytest.raises(SystemExit, match="reads 'wrong'"):
+    with pytest.raises(SystemExit, match="reads back 'wrong'"):
         m.web_set_text(ST, {"ref": "p1:0", "role": "textbox", "name": "Email"}, "a@b.c")
 
 
@@ -211,3 +216,204 @@ def test_web_resolve_reports_ambiguity_with_candidates(monkeypatch):
     with pytest.raises(SystemExit, match="3 matches"):
         m.web_resolve(ST, "Save")
     assert m.web_resolve(ST, "p9:1")["ref"] == "p9:1"  # a literal ref passes through
+
+
+# ---- review fixes (eng2 r1): B1 refusals fail, B2 masking, S1 unverified, S2 isolation, S3 wipe -------
+
+REFUSALS = [
+    {"status": "refused", "refusal": {"code": "window_not_key", "hint": "front the window"}},
+    {"status": "refused", "code": "browser_consent_required"},
+    {"effect": "refused", "error": {"code": "browser_ref_stale", "hint": "re-snapshot"}},
+]
+
+
+@pytest.mark.parametrize("resp", REFUSALS)
+def test_refused_driver_calls_fail_with_code_not_success(monkeypatch, resp):
+    m = load()
+    monkeypatch.setattr(m, "call", lambda *a, **k: resp)
+    with pytest.raises(SystemExit) as e:
+        m.wcall("browser_click", {"ref": "p1:0"})
+    msg = str(e.value)
+    assert "refused" in msg and len(msg) < 260
+
+
+def test_click_refusal_is_not_printed_as_ok(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "web_state", lambda fresh=False, persist=False: ST)
+    rows = [{"ref": "p1:0", "role": "button", "name": "Send", "visibility": "in_viewport"}]
+
+    def fake(tool, args=None, timeout=90):
+        if tool == "get_browser_state":
+            return {"status": "ok", "refs": rows}
+        return REFUSALS[0]
+
+    monkeypatch.setattr(m, "call", fake)
+    with pytest.raises(SystemExit):
+        m.cmd_web(["click", "Send"])
+    assert "ok click" not in capsys.readouterr().out
+
+
+def test_click_without_expect_says_not_verified_and_expect_proves_effect(monkeypatch, capsys):
+    m = load()
+    monkeypatch.setattr(m, "web_state", lambda fresh=False, persist=False: ST)
+    page = {"text": "before"}
+
+    def fake(tool, args=None, timeout=90):
+        if tool == "get_browser_state":
+            q = (args or {}).get("query", "")
+            if q == "Send":
+                return {"status": "ok", "refs": [{"ref": "p1:0", "role": "button", "name": "Send"}]}
+            return {
+                "status": "ok",
+                "refs": [],
+                "content_refs": [{"ref": "p1:1", "role": "statictext", "name": page["text"]}],
+            }
+        if tool == "browser_click":
+            page["text"] = "done"
+            return {"status": "ok"}
+        raise AssertionError(tool)
+
+    monkeypatch.setattr(m, "call", fake)
+    m.cmd_web(["click", "Send"])
+    assert "NOT verified" in capsys.readouterr().out
+    page["text"] = "before"
+    m.cmd_web(["click", "Send", "--expect", "done"])
+    assert "ok click" in capsys.readouterr().out
+    page["text"] = "before"
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    monkeypatch.setattr(m.time, "time", iter(range(0, 1000, 2)).__next__)  # no waiting
+    # a click whose effect never shows must FAIL when --expect is given
+    monkeypatch.setattr(
+        m,
+        "call",
+        lambda t, a=None, timeout=90: (
+            {"status": "ok", "refs": [{"ref": "p1:0", "role": "button", "name": "Send"}]}
+            if (a or {}).get("query") == "Send"
+            else {"status": "ok", "refs": [], "content_refs": []}
+        ),
+    )
+    with pytest.raises(SystemExit, match="not on page"):
+        m.cmd_web(["click", "Send", "--expect", "done"])
+
+
+def test_secret_fields_are_masked_everywhere_they_are_printed(monkeypatch, capsys):
+    m = load()
+    state = {"v": None}
+
+    def fake(tool, args=None, timeout=90):
+        if tool == "get_browser_state":
+            return {
+                "status": "ok",
+                "refs": [
+                    {"ref": "p1:0", "role": "textbox", "name": "Password", "value": state["v"]}
+                ],
+            }
+        if tool == "browser_type":
+            state["v"] = (args or {})["text"]
+            return {"status": "ok"}
+        raise AssertionError(tool)
+
+    monkeypatch.setattr(m, "call", fake)
+    monkeypatch.setattr(m, "web_state", lambda fresh=False, persist=False: ST)
+    m.cmd_web(["type", "Password", "hunter2"])
+    m.cmd_web(["fill", "Password=hunter2"])
+    m.cmd_web(["find", "Password"])
+    out = capsys.readouterr().out
+    assert "hunter2" not in out and "7 chars" in out
+
+
+def test_long_values_masked_when_unsure_and_plain_fields_shown():
+    m = load()
+    assert m._shown("Name", "Ada") == "Ada"
+    assert "chars" in m._shown("Name", "x" * 100)
+    for n in ("Password", "API key", "One-time code", "Card number", "CVV", "Auth token"):
+        assert "chars" in m._shown(n, "abc"), n
+
+
+def test_urls_print_without_query_or_fragment():
+    m = load()
+    assert m._safe_url("https://a.example/p/x?token=SECRET&otp=1#frag") == "https://a.example/p/x"
+    assert "SECRET" not in m._safe_url("https://a.example/?token=SECRET")
+
+
+def test_unreadable_value_is_a_failure_unless_explicitly_accepted(monkeypatch):
+    m = load()
+    monkeypatch.setattr(m, "wcall", lambda *a, **k: {"status": "ok"})
+    monkeypatch.setattr(m, "_read_back", lambda st, r: None)
+    r = {"ref": "p1:0", "role": "textbox", "name": "Email"}
+    with pytest.raises(SystemExit, match="UNVERIFIED"):
+        m.web_set_text(ST, r, "a@b.c")
+    assert m.web_set_text(ST, r, "a@b.c", verify=False) == "(unverified)"
+
+
+def test_select_that_cannot_be_read_back_is_unverified(monkeypatch):
+    m = load()
+    monkeypatch.setattr(m, "_read_back", lambda st, r: {"value": "red"})
+    with pytest.raises(SystemExit, match="reads 'red'"):
+        m._web_verify_value(ST, {"role": "combobox", "name": "Colour"}, "green")
+    monkeypatch.setattr(m, "_read_back", lambda st, r: None)
+    with pytest.raises(SystemExit, match="UNVERIFIED"):
+        m._web_verify_value(ST, {"role": "combobox", "name": "Colour"}, "green")
+
+
+def test_prepare_args_are_isolated_only(monkeypatch):
+    m = load()
+    for persist, mode in ((False, "isolated_new"), (True, "isolated_named")):
+        a = m.prepare_args(persist)
+        assert a["allow_launch"] is True and a["profile"]["mode"] == mode
+        assert "strategy" not in a and "pid" not in a and "existing_profile" not in str(a)
+    assert m.prepare_args(True)["profile"]["name"] == m.profile_name()
+
+
+def test_web_state_refuses_a_prepare_that_is_not_a_driver_owned_isolated_launch(
+    monkeypatch, tmp_path
+):
+    m = load()
+    monkeypatch.setattr(m, "WEB_STATE", tmp_path / "s.json")
+    monkeypatch.setattr(m, "LOCK_DIR", tmp_path)
+    for bad in (
+        {"prepared": True, "prepared_pid": 5, "action": "attached_existing_profile"},
+        {
+            "prepared": True,
+            "prepared_pid": 5,
+            "action": "launched_isolated_browser",
+        },  # no lifecycle owner
+    ):
+        monkeypatch.setattr(
+            m, "call", lambda t, a=None, timeout=90, bad=bad: bad if t == "browser_prepare" else {}
+        )
+        with pytest.raises(SystemExit, match="isolated launch|refused"):
+            m.web_state(fresh=True)
+
+
+def test_wipe_only_deletes_inside_the_driver_profile_folder(monkeypatch, tmp_path):
+    m = load()
+    monkeypatch.setattr(m, "PROFILES", tmp_path / "profiles")
+    (tmp_path / "profiles" / m.profile_name()).mkdir(parents=True)
+    (tmp_path / "profiles" / "someone-else").mkdir()
+    m._wipe_profile()
+    assert not (tmp_path / "profiles" / m.profile_name()).exists()
+    assert (tmp_path / "profiles" / "someone-else").exists()
+
+
+def test_profile_name_rejects_dots_only(monkeypatch):
+    m = load()
+    monkeypatch.setattr(m, "WEB_SESSION", "...")
+    with pytest.raises(SystemExit, match="unsafe"):
+        m.profile_name()
+
+
+def test_menu_scroll_pick_steps_and_diff_noise_trim():
+    m = load()
+    assert m.parse_step("menu:File > Save As...") == {
+        "invoke_menu": {"path": ["File", "Save As..."]}
+    }
+    assert m.parse_step("scroll:down:5") == {
+        "scroll": {"direction": "down", "amount": 5, "post_action_wait": "none"}
+    }
+    steps = m.expand_step("pick:popup:Size:Large")
+    assert [next(iter(s)) for s in steps] == ["click", "click"] and steps[1]["click"][
+        "name"
+    ] == "Large"
+    noisy = 'since s1: 1 added, 2 changed, 3 removed. Use tokens\n+ [1] AXButton "OK"\n~ [23] AXMenuBarItem "Help"\n⚠️ PARTIAL TREE: x\n- [11] AXButton (6)\nreindexed: [1-2]'
+    assert m.compact_diff(noisy) == 'diff +1 ~2 -3\n+ [1] AXButton "OK"'

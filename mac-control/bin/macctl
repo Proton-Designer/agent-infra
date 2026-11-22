@@ -40,13 +40,21 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
-WEB_HELP = """macctl web open [URL] | find [Q] | click Q|ref | type Q TEXT [--append] | select Q LABEL |\n  fill 'Label=value' ... | scroll down|up|top|bottom|Q | text | wait Q [--s N] | expect TEXT | close\nQ = role/name/text substring of the element (or a pN:M ref). Each action re-finds Q itself and verifies typed values."""
+WEB_HELP = """macctl web open [URL] [--persist] | find [Q] | click Q|ref [--expect TEXT] | type Q TEXT [--append] |
+  select Q LABEL | fill 'Label=value' ... | scroll down|up|top|bottom|Q | text | wait Q [--s N] | expect TEXT [--s N] |
+  close [--wipe]
+Q = role/name/text substring of the element (or a pN:M ref). Each action re-finds Q itself. Typed values are read
+back (UNVERIFIED = failure); secret-looking fields print only a length; URLs print without query/fragment; a click
+without --expect prints "sent ... NOT verified". Default profile is throwaway (isolated_new); --persist keeps
+cookies/logins for this session label until `web close --wipe`."""
 
 CLI = "cua-driver"
 LOCK_DIR = Path(os.environ.get("MACCTL_STATE_DIR", "~/.cache/macctl")).expanduser()
@@ -164,7 +172,53 @@ def parse_step(s: str) -> dict:
         return {"wait_for": {**role(r), **({"name": name} if name else {})}}
     if kind == "expect":
         return {"expect": {"text": rest}}
+    if (
+        kind == "menu"
+    ):  # menu:File>Save As...   (not batchable in the driver: cmd_do runs it between batches)
+        return {"invoke_menu": {"path": [x.strip() for x in rest.split(">") if x.strip()]}}
+    if (
+        kind == "scroll"
+    ):  # scroll:down[:N[:ROLE:NAME]]  wheel notches on the window or on an element
+        parts = rest.split(":", 3)
+        a: dict = {"direction": parts[0] or "down", "post_action_wait": "none"}
+        if len(parts) > 1 and parts[1]:
+            a["amount"] = int(parts[1])
+        if len(parts) > 3:
+            a.update(role(parts[2]))
+            a["name"] = parts[3]
+        return {"scroll": a}
     raise SystemExit(f"unknown step: {s!r} (see macctl --help)")
+
+
+def expand_step(s: str) -> list[dict]:
+    """pick:ROLE:NAME:OPTION = open a popup/list and choose an item (two driver steps)."""
+    if s.lower().startswith("pick:"):
+        r, _, rest = s[5:].partition(":")
+        name, _, option = rest.partition(":")
+        return [parse_step(f"click:{r}:{name}"), parse_step(f"click:menuitem:{option}")]
+    return [parse_step(s)]
+
+
+_NOISE = ("⚠️ PARTIAL TREE", "reindexed:")
+
+
+def compact_diff(text: str) -> str:
+    """Keep what an agent needs: added/changed rows. Drop menu-bar churn, removed rows ('- '), the
+    PARTIAL TREE warning, reindex notes and the verbose 'since ...' header (measured: ~60% of a diff)."""
+    out = []
+    for line in text.splitlines():
+        if (
+            line.startswith(_NOISE)
+            or line.startswith("- ")
+            or "AXMenuBarItem" in line
+            or "AXMenuBar " in line
+        ):
+            continue
+        if line.startswith("since "):
+            m = re.match(r"since \S+: (\d+) added, (\d+) changed, (\d+) removed", line)
+            line = f"diff +{m[1]} ~{m[2]} -{m[3]}" if m else line
+        out.append(line)
+    return "\n".join(out)
 
 
 def window_args(app: str) -> dict:
@@ -179,18 +233,23 @@ def cmd_apps(argv: list[str]) -> None:
 
 
 def cmd_windows(argv: list[str]) -> None:
-    for w in call("list_windows", {"app": argv[0]}).get("windows", []):
-        if w.get("title") and w.get("is_on_screen"):
-            print(f"{w['window_id']} pid={w['pid']} {w['title']!r}")
+    for w in _titled(argv[0]):
+        print(f"{w['window_id']} pid={w['pid']} {w['title']!r}")
 
 
 def cmd_find(argv: list[str]) -> None:
     app, query = argv[0], argv[1]
     mx = int(argv[argv.index("--max") + 1]) if "--max" in argv else 25
     w = _window(app)
-    d = call("get_window_state", {**w, "include_screenshot": False, "query": query,
-                                  "tree_format": "elements", "max_elements": 400})  # fmt: skip
-    rows = [e for e in d.get("elements", []) if e.get("role") != "AXWindow"][:mx]
+    for attempt in (0, 1):
+        d = call("get_window_state", {**w, "include_screenshot": False, "query": query,
+                                      "tree_format": "elements", "max_elements": 400})  # fmt: skip
+        rows = [e for e in d.get("elements", []) if e.get("role") != "AXWindow"][:mx]
+        # web content in Safari/WebKit windows is exposed lazily: the FIRST read of a fresh page is
+        # nearly empty (measured: 16 rows, then the whole form). One short retry when nothing matched.
+        if rows or attempt or (d.get("total_element_count") or 0) > 60:
+            break
+        time.sleep(0.6)
     for e in rows:
         v = f" ={e['value']}" if e.get("value") not in (None, "") else ""
         print(f"{e['element_token']} {e['role']} {e.get('label') or ''}{v}")
@@ -198,38 +257,80 @@ def cmd_find(argv: list[str]) -> None:
         print(f"no match for {query!r} ({d.get('total_element_count', '?')} rows in window)")
 
 
+def _titled(app: str) -> list[dict]:
+    """Titled windows, on-screen ones first; a window of a background-launched app (Safari) reports
+    is_on_screen=false but is on the current Space and fully drivable, so fall back to those."""
+    allw = [w for w in call("list_windows", {"app": app}).get("windows", []) if w.get("title")]
+    on = [w for w in allw if w.get("is_on_screen")]
+    return on or [w for w in allw if w.get("on_current_space")]
+
+
 def _window(app: str) -> dict:
-    ws = [
-        w
-        for w in call("list_windows", {"app": app}).get("windows", [])
-        if w.get("title") and w.get("is_on_screen")
-    ]
+    ws = _titled(app)
     if not ws:
-        raise SystemExit(f"no on-screen window for {app}")
+        raise SystemExit(f"no window for {app} on this Space (is it running, and not minimised?)")
     w = max(ws, key=lambda w: w["window_id"])
     return {"pid": w["pid"], "window_id": w["window_id"]}
+
+
+def _print_steps(d: dict, offset: int = 0) -> None:
+    for st in d.get("steps", []):
+        mark = "ok " if st.get("ok") else "FAIL"
+        msg = str(st.get("message", ""))[:140]
+        print(
+            f"{mark} {st.get('index', 0) + offset} {st.get('tool')} {msg if not st.get('ok') else ''}".rstrip()
+        )
 
 
 def cmd_do(argv: list[str]) -> None:
     app, rest = argv[0], argv[1:]
     look = "--look" in rest
     fg = "--fg" in rest  # brief foreground delivery: for typing/keys into a window that is not key
-    steps = [parse_step(s) for s in rest if not s.startswith("--")]
-    d = call("run_steps", {"app": app, "steps": steps,
-                           "observe": {"include_screenshot": look, "max_elements": 60},
-                           **({"delivery_mode": "foreground"} if fg else {})})  # fmt: skip
-    for st in d.get("steps", []):
-        mark = "ok " if st.get("ok") else "FAIL"
-        msg = str(st.get("message", ""))[:140]
-        print(
-            f"{mark} {st.get('index')} {st.get('tool')} {msg if not st.get('ok') else ''}".rstrip()
-        )
-    if not d.get("ok"):
-        print(f"failed_step={d.get('failed_step')}")
+    steps = [x for s in rest if not s.startswith("--") for x in expand_step(s)]
+    # invoke_menu cannot run inside a driver batch: split into batches around menu steps
+    groups: list[list[dict]] = []
+    for st in steps:
+        if "invoke_menu" in st:
+            groups.append([st])
+        elif groups and "invoke_menu" not in groups[-1][0]:
+            groups[-1].append(st)
+        else:
+            groups.append([st])
+    done = 0
+    d: dict = {}
+    for g in groups:
+        if "invoke_menu" in g[0]:
+            r = call(
+                "invoke_menu",
+                {
+                    **_window(app),
+                    **g[0]["invoke_menu"],
+                    **({"delivery_mode": "foreground"} if fg else {}),
+                },
+            )
+            ok = r.get("status", "ok") == "ok" and "refusal" not in r and "error" not in r
+            print(
+                ("ok " if ok else "FAIL")
+                + f" {done} invoke_menu "
+                + ("" if ok else json.dumps(r)[:200])
+            )
+            if not ok:
+                print(f"failed_step={done}")
+                return
+            done += 1
+            continue
+        d = call("run_steps", {"app": app, "steps": g,
+                               "observe": {"include_screenshot": look, "max_elements": 60},
+                               **({"delivery_mode": "foreground"} if fg else {})})  # fmt: skip
+        _print_steps(d, done)
+        if not d.get("ok"):
+            print(f"failed_step={(d.get('failed_step') or 0) + done}")
+            return
+        done += len(g)
     state = (d.get("observation") or {}).get("state") or {}
     text = state.get("tree_diff") or state.get("tree_markdown") or ""
     if text:
-        print(text[:CAP])
+        print(compact_diff(text)[:CAP])
 
 
 def cmd_look(argv: list[str]) -> None:
@@ -239,7 +340,7 @@ def cmd_look(argv: list[str]) -> None:
     if png:
         args.update(screenshot_out_file=png, screenshot_format="jpeg", max_dimension=900)
     d = call("get_window_state", args)
-    print((d.get("tree_diff") or d.get("tree_markdown") or json.dumps(d)[:300])[:CAP])
+    print(compact_diff(d.get("tree_diff") or d.get("tree_markdown") or json.dumps(d)[:300])[:CAP])
 
 
 def cmd_tree(argv: list[str]) -> None:
@@ -259,38 +360,108 @@ def cmd_shot(argv: list[str]) -> None:
 
 
 # ---------------------------------------------------------------- browser (Cua typed browser tools)
-# One driver-owned isolated Edge profile ("macctl"); never Ayman's profile. State (pid, window, target,
-# tab) is cached per session label so a later `macctl web ...` call needs no setup. Every action does
-# find-then-act in ONE invocation (refs die on navigation/new snapshot, so we never hand refs around
-# unless you pass one). Element query = role/name/text substring, same as `find`.
+# A driver-owned isolated Edge profile per session label; never Ayman's profile (no existing_profile, no
+# caller pid). State (pid, window, target, tab) is cached per label so a later `macctl web ...` call
+# needs no setup. Every action does find-then-act in ONE invocation (refs die on navigation / any newer
+# snapshot, so refs are never handed around unless you pass one). Query = role/name/text substring.
+# Output rules: refusals FAIL (code + hint only); values of secret-looking fields are masked; URLs are
+# printed as origin+path; a click is "sent, NOT verified" unless --expect TEXT proves an effect.
 WEB_SESSION = f"{SESSION}-web"
 WEB_STATE = LOCK_DIR / f"{WEB_SESSION}.json"
 REF = re.compile(r"^p\d+:\d+$")
+SECRET = re.compile(r"pass|pwd|secret|token|key|otp|code|card|cvv|cvc|ssn|pin\b|auth", re.I)
+MASK_OVER = 64  # when unsure: any value longer than this is masked too
+PROFILES = Path.home() / "Library/Application Support/CuaDriver/BrowserProfiles"
+
+
+def _secretish(name: str | None, value: str = "") -> bool:
+    return bool(SECRET.search(name or "")) or len(value) > MASK_OVER
+
+
+def _shown(name: str | None, value) -> str:
+    """What may be echoed into the agent's context: masked for secret-looking fields."""
+    v = "" if value is None else str(value)
+    return f"({len(v)} chars, verified)" if _secretish(name, v) else v
+
+
+def _safe_url(u: str) -> str:
+    """origin + path only: query strings and fragments carry tokens, OTPs and session ids."""
+    try:
+        p = urlsplit(u)
+        return f"{p.scheme}://{p.netloc}{p.path}" if p.scheme else u.split("?")[0].split("#")[0]
+    except ValueError:
+        return "(url)"
+
+
+def _refused(d: dict) -> str | None:
+    """None if the driver accepted the call; else 'code: hint' (never raw JSON: it can hold URLs/values)."""
+    ref = d.get("refusal") or d.get("error")
+    if d.get("status") in (None, "ok") and not ref and d.get("effect") != "refused":
+        return None
+    if isinstance(ref, dict):
+        code, msg = ref.get("code", "refused"), ref.get("hint") or ref.get("message") or ""
+    else:
+        code, msg = d.get("code") or d.get("status") or "refused", str(ref or "")
+    return f"{code}: {str(d.get('hint') or msg)[:160]}"
+
+
+class Refused(SystemExit):
+    """A driver refusal: exits non-zero with 'tool refused: code: hint'; .code lets callers recover."""
+
+    def __init__(self, tool: str, why: str) -> None:
+        super().__init__(f"{tool} refused: {why}")
+        self.why = why
 
 
 def wcall(tool: str, args: dict | None = None) -> dict:
     d = call(tool, {"session": WEB_SESSION, **(args or {})})
-    if d.get("status") not in (None, "ok") and "error" in json.dumps(d)[:200].lower():
-        raise SystemExit(f"{tool}: {json.dumps(d)[:300]}")
+    why = _refused(d)
+    if why:
+        raise Refused(tool, why)
     return d
 
 
-def web_state(fresh: bool = False) -> dict:
+def profile_name() -> str:
+    name = re.sub(r"[^A-Za-z0-9_.-]", "", WEB_SESSION)[:60]
+    if not name.strip("."):
+        raise SystemExit("web: unsafe profile name")
+    return name
+
+
+def prepare_args(persist: bool) -> dict:
+    """browser_prepare arguments: ONLY a driver-owned isolated profile; never a caller pid or existing_profile.
+    isolated_new is throwaway; `open --persist` keeps cookies/logins under this label's named profile."""
+    prof = (
+        {"mode": "isolated_named", "name": profile_name()} if persist else {"mode": "isolated_new"}
+    )
+    return {"session": WEB_SESSION, "allow_launch": True, "profile": prof}
+
+
+def web_state(fresh: bool = False, persist: bool = False) -> dict:
     """Bound browser target; re-prepares (launch isolated profile, bind window) when missing or dead."""
     LOCK_DIR.mkdir(parents=True, exist_ok=True)
     if not fresh and WEB_STATE.exists():
-        st = json.loads(WEB_STATE.read_text())
-        d = call(
-            "get_browser_state",
-            {"session": WEB_SESSION, "target_id": st["target_id"], "tab_id": st["tab_id"]},
-        )
-        if d.get("status") == "ok":
-            return st
+        try:
+            st = json.loads(WEB_STATE.read_text())
+            d = call(
+                "get_browser_state",
+                {"session": WEB_SESSION, "target_id": st["target_id"], "tab_id": st["tab_id"]},
+            )
+            if d.get("status") == "ok":
+                return st
+        except (ValueError, KeyError):
+            pass
     call("start_session", {"session": WEB_SESSION})  # an ended/idle-expired label must be restarted
-    p = call("browser_prepare", {"session": WEB_SESSION, "allow_launch": True,
-                                 "profile": {"mode": "isolated_named", "name": WEB_SESSION[:60]}})  # fmt: skip
-    if not p.get("prepared"):
-        raise SystemExit(f"browser_prepare failed: {json.dumps(p)[:300]}")
+    p = call("browser_prepare", prepare_args(persist))
+    why = _refused(p)
+    if why or not p.get("prepared"):
+        raise SystemExit(f"browser_prepare refused: {why or 'not prepared'}")
+    if p.get("action") != "launched_isolated_browser" or not (p.get("lifecycle") or {}).get(
+        "owner"
+    ):
+        raise SystemExit(
+            "browser_prepare did not report a driver-owned isolated launch; refusing to use it"
+        )
     pid = p["prepared_pid"]
     ws: list[dict] = []
     for _ in range(
@@ -309,16 +480,19 @@ def web_state(fresh: bool = False) -> dict:
     w = max(ws, key=lambda w: (bool(w["title"]), -w["window_id"]))
     b = call("get_browser_state", {"session": WEB_SESSION, "pid": pid, "window_id": w["window_id"]})
     tabs = b.get("tabs") or []
-    if b.get("status") != "ok" or not tabs:
-        raise SystemExit(f"cannot bind browser: {json.dumps(b)[:300]}")
+    if _refused(b) or not tabs:
+        raise SystemExit(f"cannot bind browser: {_refused(b) or 'no tabs'}")
     tab = next((t for t in tabs if t.get("active")), tabs[0])
     st = {
         "pid": pid,
         "window_id": w["window_id"],
         "target_id": b["target_id"],
         "tab_id": tab["tab_id"],
+        "persist": persist,
     }
-    WEB_STATE.write_text(json.dumps(st))
+    tmp = WEB_STATE.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(st))
+    os.replace(tmp, WEB_STATE)  # atomic: a concurrent reader never sees half a file
     return st
 
 
@@ -335,7 +509,7 @@ def web_snapshot(st: dict, query: str | None = None, **kw) -> dict:
 
 
 def _fmt_ref(r: dict) -> str:
-    v = f" ={r['value']}" if r.get("value") not in (None, "") else ""
+    v = f" ={_shown(r.get('name'), r['value'])}" if r.get("value") not in (None, "") else ""
     flags = ",".join(
         (k if x is True else f"{k}={x}")
         for k, x in (r.get("states") or {}).items()
@@ -361,11 +535,17 @@ def _read_back(st: dict, r: dict) -> dict | None:
     )
 
 
-def web_set_text(st: dict, r: dict, text: str, append: bool = False) -> str:
+def web_set_text(st: dict, r: dict, text: str, append: bool = False, verify: bool = True) -> str:
     """Type into a field and VERIFY by reading it back. type=email/number inputs ignore select-all, so
-    `replace` can silently do nothing (measured): then fall back to a plain insert and re-verify."""
+    `replace` can silently do nothing (measured): then fall back to a plain insert and re-verify.
+    Unreadable value = UNVERIFIED = failure (unless verify=False)."""
     tid = {"target_id": st["target_id"], "tab_id": st["tab_id"]}
-    wcall("browser_type", {**tid, "ref": r["ref"], "text": text, "replace": not append})
+    try:
+        wcall("browser_type", {**tid, "ref": r["ref"], "text": text, "replace": not append})
+    except Refused as e:
+        # type=email/number inputs REFUSE replace (browser_action_unavailable; measured). Anything else is real.
+        if append or "browser_action_unavailable" not in e.why:
+            raise
     row = _read_back(st, r)
     got = (row or {}).get("value")
     if row is not None and (got == text or (append and text in str(got))):
@@ -374,12 +554,17 @@ def web_set_text(st: dict, r: dict, text: str, append: bool = False) -> str:
     wcall("browser_type", {**tid, "ref": r2.get("ref", r["ref"]), "text": text, "replace": False})
     row = _read_back(st, r)
     got = (row or {}).get("value")
-    if row is None:
-        return "(unverifiable)"
+    if row is None or got is None:
+        if verify:
+            raise SystemExit(
+                f"web: UNVERIFIED {r.get('name')!r}: could not read the value back (--unverified accepts)"
+            )
+        return "(unverified)"
     if got == text or (append and text in str(got)):
         return str(got)
     raise SystemExit(
-        f"web: wrote {text!r} into {r.get('name')!r} but it reads {got!r} (field may need clearing first)"
+        f"web: wrote into {r.get('name')!r} but it reads back {_shown(r.get('name'), got)!r}"
+        " (field may need clearing first)"
     )
 
 
@@ -395,7 +580,6 @@ def web_resolve(st: dict, q: str) -> dict:
     exact = [r for r in rows if (r.get("name") or "").strip().lower() == q.strip().lower()]
     pick = exact or rows
     if len(pick) > 1:
-        # prefer in-viewport interactive rows; still ambiguous -> say so
         vis = [r for r in pick if r.get("visibility") in (None, "in_viewport")]
         pick = vis or pick
     if len(pick) > 1:
@@ -406,148 +590,57 @@ def web_resolve(st: dict, q: str) -> dict:
     return pick[0]
 
 
-def cmd_web(argv: list[str]) -> None:
-    if not argv or argv[0] in ("-h", "--help"):
-        print(WEB_HELP)
-        return
-    sub, a = argv[0], argv[1:]
-    if sub == "open":
-        st = web_state()
-        if a:
-            wcall(
-                "browser_navigate",
-                {"target_id": st["target_id"], "tab_id": st["tab_id"], "url": a[0]},
-            )
-            _web_wait_load(st)
-        _web_status(st)
-        return
-    st = web_state()
-    tid = {"target_id": st["target_id"], "tab_id": st["tab_id"]}
-    if sub == "find":
-        mx = int(a[a.index("--max") + 1]) if "--max" in a else 20
-        q = a[0] if a and not a[0].startswith("--") else None
-        d = web_snapshot(st, q)
-        rows = d.get("refs", []) + [
-            c
-            for c in d.get("content_refs", [])
-            if c.get("name") and c.get("role") not in ("rootwebarea", "generic")
-        ]
-        for r in rows[:mx]:
-            print(_fmt_ref(r))
-        if len(rows) > mx:
-            print(f"... {len(rows) - mx} more (narrow the query)")
-        if not rows:
-            print(f"no match for {q!r}")
-        return
-    if sub == "click":
-        r = web_resolve(st, a[0])
-        d = wcall("browser_click", {**tid, "ref": r["ref"]})
-        print(
-            f"ok click {r.get('role')} {r.get('name') or ''} {d.get('message', '')[:80]}".rstrip()
-        )
-        return
-    if sub == "type":
-        r = web_resolve(st, a[0])
-        got = web_set_text(st, r, a[1] if len(a) > 1 else "", append="--append" in a)
-        print(f"ok {r.get('name') or r['ref']} ={got}")
-        return
-    if sub == "select":
-        r = web_resolve(st, a[0])
-        wcall("browser_select", {**tid, "ref": r["ref"], "label": a[1]})
-        _web_verify_value(st, r, a[1])
-        return
-    if sub == "fill":
-        _web_fill(st, a)
-        return
-    if sub == "scroll":
-        where = a[0] if a else "down"
-        dy = {"down": 600, "up": -600, "top": -100000, "bottom": 100000}.get(where)
-        if dy is None:
-            r = web_resolve(st, where)  # scroll an element into view: use its own scroll region
-            wcall("browser_pointer", {**tid, "action": "scroll", "ref": r["ref"], "delta_y": 400})
-            print(f"ok scroll {where}")
-            return
-        wcall("browser_pointer", {**tid, "action": "scroll", "x": 300, "y": 300, "delta_y": dy})
-        print(f"ok scroll {where}")
-        return
-    if sub == "text":
-        d = web_snapshot(st, None)
-        names = [
-            c["name"]
-            for c in d.get("content_refs", [])
-            if c.get("name") and c.get("role") in ("statictext", "heading", "link", "paragraph")
-        ]
-        mx = int(a[a.index("--max") + 1]) if "--max" in a else 1500
-        print(
-            "\n".join(dict.fromkeys(names))[:mx]
-        )  # AX-derived page text; works while another Edge is running
-        return
-    if sub == "wait":
-        end = time.time() + (float(a[a.index("--s") + 1]) if "--s" in a else 5)
-        while time.time() < end:
-            if web_snapshot(st, a[0]).get("refs"):
-                print(f"ok found {a[0]!r}")
-                return
-            time.sleep(0.25)
-        raise SystemExit(f"web wait: {a[0]!r} did not appear")
-    if sub == "expect":
-        d = web_snapshot(st, a[0])
+def _web_expect(st: dict, text: str, wait_s: float = 0) -> str:
+    end = time.time() + wait_s
+    while True:
+        d = web_snapshot(st, text)
         hit = [
             c
             for c in d.get("content_refs", []) + d.get("refs", [])
-            if a[0].lower() in f"{c.get('name')} {c.get('value')}".lower()
+            if text.lower() in f"{c.get('name')} {c.get('value')}".lower()
         ]
         if hit:
-            print(f"ok page has {_fmt_ref(hit[0])}")
-            return
-        raise SystemExit(f"web expect: {a[0]!r} not on page")
-    if sub == "close":
-        WEB_STATE.unlink(missing_ok=True)
-        call("end_session", {"session": WEB_SESSION})
-        print("ok closed")
-        return
-    raise SystemExit(f"unknown web verb {sub!r}\n{WEB_HELP}")
+            return _fmt_ref(hit[0])
+        if time.time() >= end:
+            raise SystemExit(f"web expect: {text!r} not on page")
+        time.sleep(0.25)
+
+
+def _wipe_profile() -> None:
+    """Delete THIS label's persisted browser profile (cookies/logins), only inside the driver's folder."""
+    target = PROFILES / profile_name()
+    if target.parent == PROFILES and target.is_dir():
+        shutil.rmtree(target)
 
 
 def _web_wait_load(st: dict) -> None:
-    for _ in range(20):
-        d = (
-            web_snapshot(st, None, node_budget=1)
-            if False
-            else call(
-                "get_browser_state",
-                {"session": WEB_SESSION, "target_id": st["target_id"], "tab_id": st["tab_id"]},
-            )
+    for _ in range(30):
+        d = call(
+            "get_browser_state",
+            {"session": WEB_SESSION, "target_id": st["target_id"], "tab_id": st["tab_id"]},
         )
         if d.get("status") == "ok" and d.get("url", "about:blank") != "about:blank":
             return
         time.sleep(0.1)
+    raise SystemExit("web open: the page did not load (still about:blank)")
 
 
 def _web_status(st: dict) -> None:
     d = web_snapshot(st, "zzzz-nothing")  # cheap: page title/url without rows
     pg = d.get("page") or {}
-    print(f"ok {pg.get('url', '?')} {pg.get('title', '')!r}")
+    print(f"ok {_safe_url(pg.get('url', '?'))} {str(pg.get('title', ''))[:60]!r}")
 
 
 def _web_verify_value(st: dict, r: dict, want: str) -> None:
     """Re-read the element and confirm the value took (accuracy: no blind success)."""
     q = r.get("name") or ""
-    rows = web_snapshot(st, q).get("refs", []) if q and not REF.match(q) else []
-    got = next(
-        (
-            x.get("value")
-            for x in rows
-            if x.get("role") == r.get("role") and (x.get("name") or "") == q
-        ),
-        None,
-    )
+    row = _read_back(st, r)
+    got = (row or {}).get("value")
     if got is None:
-        print(f"ok set {q or r['ref']} (value not readable; verify with `web find`)")
-    elif want.lower() in str(got).lower():
-        print(f"ok {q} ={got}")
-    else:
+        raise SystemExit(f"web: UNVERIFIED {q or r['ref']}: value not readable after select")
+    if want.lower() not in str(got).lower():
         raise SystemExit(f"web: wrote {want!r} into {q!r} but it reads {got!r}")
+    print(f"ok {q} ={_shown(q, got)}")
 
 
 def _web_fill(st: dict, pairs: list[str]) -> None:
@@ -572,7 +665,115 @@ def _web_fill(st: dict, pairs: list[str]) -> None:
             print(f"ok {label} = {'on' if now else 'off'}")
         else:
             got = web_set_text(st, r, val)
-            print(f"ok {label} ={got}")
+            print(f"ok {label} ={_shown(r.get('name') or label, got)}")
+
+
+def cmd_web(argv: list[str]) -> None:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(WEB_HELP)
+        return
+    sub, a = argv[0], argv[1:]
+    pos = [x for x in a if not x.startswith("--")]
+    if sub == "open":
+        st = web_state(persist="--persist" in a)
+        if pos:
+            wcall(
+                "browser_navigate",
+                {"target_id": st["target_id"], "tab_id": st["tab_id"], "url": pos[0]},
+            )
+            _web_wait_load(st)
+        _web_status(st)
+        return
+    if sub == "close":
+        WEB_STATE.unlink(missing_ok=True)
+        call("end_session", {"session": WEB_SESSION})
+        if "--wipe" in a:
+            _wipe_profile()
+        print("ok closed" + (" (profile wiped)" if "--wipe" in a else ""))
+        return
+    st = web_state()
+    tid = {"target_id": st["target_id"], "tab_id": st["tab_id"]}
+    if sub == "find":
+        mx = int(a[a.index("--max") + 1]) if "--max" in a else 20
+        q = pos[0] if pos else None
+        d = web_snapshot(st, q)
+        rows = d.get("refs", []) + [
+            c
+            for c in d.get("content_refs", [])
+            if c.get("name") and c.get("role") not in ("rootwebarea", "generic")
+        ]
+        for r in rows[:mx]:
+            print(_fmt_ref(r))
+        if len(rows) > mx:
+            print(f"... {len(rows) - mx} more (narrow the query)")
+        if not rows:
+            print(f"no match for {q!r}")
+        return
+    if sub == "click":
+        r = web_resolve(st, pos[0])
+        wcall("browser_click", {**tid, "ref": r["ref"]})
+        label = f"{r.get('role')} {r.get('name') or ''}".strip()
+        if "--expect" in a:
+            _web_expect(st, a[a.index("--expect") + 1], 3.0)
+            print(f"ok click {label}; page shows the expected text")
+        else:
+            print(f"sent click {label}; NOT verified (add --expect TEXT, or run `web expect`)")
+        return
+    if sub == "type":
+        r = web_resolve(st, pos[0])
+        got = web_set_text(
+            st,
+            r,
+            pos[1] if len(pos) > 1 else "",
+            append="--append" in a,
+            verify="--unverified" not in a,
+        )
+        print(f"ok {r.get('name') or r['ref']} ={_shown(r.get('name'), got)}")
+        return
+    if sub == "select":
+        r = web_resolve(st, pos[0])
+        wcall("browser_select", {**tid, "ref": r["ref"], "label": pos[1]})
+        _web_verify_value(st, r, pos[1])
+        return
+    if sub == "fill":
+        _web_fill(st, pos)
+        return
+    if sub == "scroll":
+        where = pos[0] if pos else "down"
+        dy = {"down": 600, "up": -600, "top": -100000, "bottom": 100000}.get(where)
+        if dy is None:
+            r = web_resolve(st, where)  # scroll that element's own region
+            wcall("browser_pointer", {**tid, "action": "scroll", "ref": r["ref"], "delta_y": 400})
+        else:
+            wcall("browser_pointer", {**tid, "action": "scroll", "x": 300, "y": 300, "delta_y": dy})
+        print(f"sent scroll {where}")
+        return
+    if sub == "text":
+        d = web_snapshot(st, None)
+        names = [
+            c["name"]
+            for c in d.get("content_refs", [])
+            if c.get("name") and c.get("role") in ("statictext", "heading", "link", "paragraph")
+        ]
+        mx = int(a[a.index("--max") + 1]) if "--max" in a else 1500
+        print(
+            "\n".join(dict.fromkeys(names))[:mx]
+        )  # AX-derived page text; works beside Ayman's Edge
+        return
+    if sub == "wait":
+        end = time.time() + (float(a[a.index("--s") + 1]) if "--s" in a else 5)
+        while time.time() < end:
+            if web_snapshot(st, pos[0]).get("refs"):
+                print(f"ok found {pos[0]!r}")
+                return
+            time.sleep(0.25)
+        raise SystemExit(f"web wait: {pos[0]!r} did not appear")
+    if sub == "expect":
+        print(
+            f"ok page has {_web_expect(st, pos[0], float(a[a.index('--s') + 1]) if '--s' in a else 0)}"
+        )
+        return
+    raise SystemExit(f"unknown web verb {sub!r}\n{WEB_HELP}")
 
 
 COMMANDS = {"apps": cmd_apps, "windows": cmd_windows, "find": cmd_find, "do": cmd_do, "look": cmd_look,
@@ -583,7 +784,13 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in COMMANDS:
         print(__doc__)
         return 0 if len(argv) < 2 or argv[1] in ("-h", "--help") else 2
-    if argv[1] in ("do", "find", "look"):  # reads too: they hand out / consume session tokens
+    if argv[1] == "web" and argv[2:3] in (
+        ["open"],
+        ["close"],
+    ):  # state-changing: serialise the bind
+        with Desktop():
+            COMMANDS["web"](argv[2:])
+    elif argv[1] in ("do", "find", "look"):  # reads too: they hand out / consume session tokens
         with Desktop():
             COMMANDS[argv[1]](argv[2:])
     else:
