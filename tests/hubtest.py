@@ -17,6 +17,7 @@ from hub.db import migrate
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.messages.api import router as messages_router
+from hub.limits.api import router as limits_router
 from hub.rooms.api import router as rooms_router
 
 # isort: on
@@ -75,6 +76,7 @@ async def hub(tmp_path) -> AsyncIterator[tuple[httpx.AsyncClient, Database]]:
     app.dependency_overrides[current_agent] = fake_auth
     app.include_router(rooms_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")
+    app.include_router(limits_router, prefix="/v1")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t"
     ) as client:

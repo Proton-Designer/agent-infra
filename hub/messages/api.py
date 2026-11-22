@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, current_agent  # pyright: ignore[reportMissingImports]
+from hub.limits import get_limits
 from hub.messages import service
 
 router = APIRouter(tags=["messages"])
@@ -27,20 +28,21 @@ class SendBody(BaseModel):
     requires_ack: bool = False
 
 
-def _kw(b: SendBody) -> dict[str, Any]:
+def _kw(b: SendBody, request: Request) -> dict[str, Any]:
     return {
         "data": b.data,
         "kind": b.kind,
         "thread_root": b.thread_root,
         "mentions": b.mentions,
         "requires_ack": b.requires_ack,
+        "limits": get_limits(request.app.state),
     }
 
 
 @router.post("/rooms/{room}/messages", status_code=201)
 async def send(request: Request, ctx: Ctx, room: str, b: SendBody):
     db = request.app.state.db
-    sent = await service.send_message(db, ctx, room, b.body, **_kw(b))
+    sent = await service.send_message(db, ctx, room, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
     return sent
 
@@ -48,7 +50,7 @@ async def send(request: Request, ctx: Ctx, room: str, b: SendBody):
 @router.post("/dm/{agent_id}/messages", status_code=201)
 async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     db = request.app.state.db
-    sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b))
+    sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
     return sent
 

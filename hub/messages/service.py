@@ -10,6 +10,8 @@ from hub.auth.deps import AuthContext  # pyright: ignore[reportMissingImports]
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.limits import Limits
+from hub.limits.manager import HOP_LIMIT
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -39,7 +41,11 @@ async def _compute_hop(conn: Any, root: str | None, sender_id: str, sender_kind:
         last = await cur.fetchone()
     if last is None or not _is_agent(last["kind"]):
         return 0
-    return last["hop"] if last["sender_id"] == sender_id else last["hop"] + 1
+    if last["sender_id"] != sender_id:
+        return last["hop"] + 1
+    # Same agent posting again doesn't deepen the chain, but once the chain sits at the limit
+    # it must not slip past the breaker by monologuing: only a human reply reopens the thread.
+    return last["hop"] if last["hop"] < HOP_LIMIT - 1 else HOP_LIMIT
 
 
 async def send_message(
@@ -53,6 +59,7 @@ async def send_message(
     thread_root: str | None = None,
     mentions: list[str] | None = None,
     requires_ack: bool = False,
+    limits: Limits,  # required: no silent unlimited path
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -63,6 +70,7 @@ async def send_message(
         d = (409, "room is archived")
     if d:
         await rooms.deny(db, ctx, "message.send", room["id"], d)
+    await limits.guard_paused(db, ctx)
     if not body.strip():
         raise HubError(422, "body must not be empty")
     if len(body.encode()) > MAX_BODY_BYTES:
@@ -76,12 +84,74 @@ async def send_message(
     agent = await db.fetchone("SELECT kind FROM agents WHERE id=?", (ctx.agent_id,))
     sender_kind = agent["kind"] if agent else ctx.kind
 
+    await limits.check_send(db, ctx.agent_id, room["id"])
     msg_id, ts = new_id(), now()
     expires = (
         (datetime.now(UTC) + timedelta(days=room["retention_days"]))
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
+    try:
+        return await _insert(
+            db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
+            thread_root, mentions, requires_ack,
+        )  # fmt: skip
+    except _HopLimit as e:
+        await _hop_alert(db, ctx, room, e.root)
+        raise HubError(
+            409,
+            {
+                "code": "hop_limit",
+                "message": f"thread reached hop {HOP_LIMIT}; further agent replies are blocked",
+            },
+        ) from None
+
+
+class _HopLimit(Exception):
+    def __init__(self, root: str) -> None:
+        self.root = root
+
+
+async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str) -> None:
+    """Post to #ops exactly once per thread, and audit every refused reply."""
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system' "
+            "AND json_extract(data, '$.thread_root') = ?",
+            (root,),
+        ) as cur:
+            already = await cur.fetchone() is not None
+        if not already:
+            data = json.dumps({"alert": "hop_limit", "thread_root": root, "room_id": room["id"]})
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) "
+                "VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+                (
+                    new_id(),
+                    f"Loop breaker: thread {root} in {room['name'] or room['id']} reached hop "
+                    f"{HOP_LIMIT}; agent replies in it are blocked until a human replies.",
+                    data,
+                    now(),
+                ),
+            )
+        await audit(c, ctx.agent_id, "limit.hop", room["id"], {"thread_root": root}, ok=False)
+
+
+async def _insert(
+    db: Database,
+    ctx: AuthContext,
+    room: Any,
+    msg_id: str,
+    ts: str,
+    expires: str,
+    sender_kind: str,
+    body: str,
+    data_json: str | None,
+    kind: str,
+    thread_root: str | None,
+    mentions: list[str],
+    requires_ack: bool,
+) -> dict[str, Any]:
     async with db.write() as c:
         root = None
         if thread_root is not None:
@@ -93,6 +163,8 @@ async def send_message(
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
         hop = await _compute_hop(c, root, ctx.agent_id, sender_kind)
+        if root is not None and hop >= HOP_LIMIT:
+            raise _HopLimit(root)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
             "requires_ack, hop, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -119,6 +191,7 @@ async def send_message(
 async def send_dm(
     db: Database, ctx: AuthContext, to_agent: str, body: str, **kw: Any
 ) -> dict[str, Any]:
+    await kw["limits"].guard_paused(db, ctx)  # before a DM room is created
     room = await rooms.ensure_dm(db, ctx, to_agent)
     return await send_message(db, ctx, room["id"], body, **kw)
 

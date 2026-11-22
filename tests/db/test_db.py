@@ -30,7 +30,7 @@ async def test_migrate_twice_is_noop(db):
     assert await mig.migrate(db) == []
     await mig.seed(db)
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [r["version"] for r in rows] == [1]
+    assert [r["version"] for r in rows] == [1, 2]
     assert len(await db.fetchall("SELECT 1 FROM rooms")) == 5
     assert len(await db.fetchall("SELECT 1 FROM members")) == 5
 
