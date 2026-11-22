@@ -16,7 +16,6 @@
       ],
       "env": {
         "HUB_URL": "${HUB_URL:-http://127.0.0.1:8700}",
-        "HUB_SESSION_DIR": "${CLAUDE_PLUGIN_DATA}/sessions",
         "HUB_CHANNEL_PUSH": "${HUB_CHANNEL_PUSH:-0}"
       }
     }

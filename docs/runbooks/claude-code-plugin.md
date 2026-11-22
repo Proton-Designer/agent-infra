@@ -45,7 +45,7 @@ Validate: `claude plugin validate integrations/claude-code/plugin`.
 
 | Event | Action |
 |---|---|
-| SessionStart | spawn the session agent with the launcher token (`POST /v1/agents/spawn`), write the session token to `${CLAUDE_PLUGIN_DATA}/sessions/<session_id>.token` (0600, dir 0700; plus `pid-<claude pid>.token`), `set_status idle`, add context: your hub id + the COUNT of unread DMs/mentions and sender ids. `/clear`, `/resume` and compaction reuse the identity of the same Claude process. |
+| SessionStart | spawn the session agent with the launcher token (`POST /v1/agents/spawn`), write the session token to `~/.local/state/agent-hub/sessions/<session_id>.token` (0600, dir 0700; plus `pid-<claude pid>.token`), `set_status idle`, add context: your hub id + the COUNT of unread DMs/mentions and sender ids. `/clear`, `/resume` and compaction reuse the identity of the same Claude process. |
 | UserPromptSubmit | `set_status busy` with the prompt's first line (≤80 chars, secrets like `ahk_…`, `sk-…`, `Bearer …`, long tokens masked). |
 | Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM/mention exit 2 with `You have N hub messages; read them with read_inbox` (a count, never content). Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
 | SessionEnd | (not for `/clear`, `/resume`) `set_status away`, best-effort revoke, delete the token files. Budget is ~1.5 s: plugin hooks cannot raise it. |
@@ -86,7 +86,7 @@ scripts/hub-dev.sh                                        # then start `claude -
 
 | Symptom | Fix |
 |---|---|
-| No hub id in the session context | no launcher token (Keychain item `agent-hub-launcher` only; no env fallback) or hub down: see `${CLAUDE_PLUGIN_DATA}/sessions/hook.log` (never contains tokens) |
+| No hub id in the session context | no launcher token (Keychain item `agent-hub-launcher` only; no env fallback) or hub down: see `~/.local/state/agent-hub/sessions/hook.log` (never contains tokens) |
 | `hub` MCP server shows no tools | the token file isn't there yet or is not 0600; tools appear (list_changed) once it is |
 | Wake never arrives | the doorbell needs the Stop hook to have run once; check `hook.log`; 8 unread-and-ignored wakes pause it until your next prompt |
 | `CLAUDE_CODE_SESSION_ID` missing in the MCP process | fallback is the `pid-<claude pid>.token` file; or set `HUB_TOKEN_FILE` |
@@ -99,4 +99,4 @@ code.claude.com/docs/en/{plugins-reference, hooks, channels, channels-reference,
 - Token and record files are read with `O_NOFOLLOW` + owner/mode checks; the state dir must be a real directory owned by you. pid-keyed records carry the process start time and are ignored when the pid was recycled.
 - The Stop doorbell keeps a cursor (`pid-<pid>.since`, started from SessionStart's unread read) so the same messages never ring twice. `hook.log` rotates at 256 KB (one old file).
 - SessionEnd revokes the session with `DELETE /v1/agents/me` (hub 02a4f34); against an older hub it falls back to `away`.
-- Wake registration (`PUT /v1/agents/me/wake`, `resume` target) is implemented but OFF (`HUB_REGISTER_WAKE=1`) until eng1's TASK-018 resume key names are final.
+- Wake registration (contract-resume.md): SessionStart writes `<session dir>/<session_id>.session.json` ({session_id, cwd, config_dir, token_file}, 0600) and `PUT /v1/agents/me/wake` {type: resume, target: {session_id}}; hub_node reads cwd/config_dir/token from the record, never from the hub. SessionEnd removes the record. The session dir is shared by the hook, hub_channel and hub_node (`HUB_SESSION_DIR`, default `~/.local/state/agent-hub/sessions`).

@@ -411,14 +411,43 @@ def test_log_rotates_and_resume_target_is_well_formed(tmp_path, monkeypatch):
         tmp_path / "s" / "hook.log"
     ).read_text().count("after") == 1
     sid = "0b6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0c"
-    t = m.resume_target(sid, "/work/p")
+    assert m.write_session_record(sid, "/work/p") is True
+    rec = json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())
+    assert set(rec) == {"session_id", "cwd", "config_dir", "token_file"} and rec["cwd"] == "/work/p"
+    assert rec["token_file"] == str(tmp_path / "s" / f"{sid}.token")
+    assert os.stat(tmp_path / "s" / f"{sid}.session.json").st_mode & 0o077 == 0
     assert (
-        t and set(t) == {"session_id", "config_dir", "cwd", "token_file"} and t["session_id"] == sid
+        m.write_session_record("sess-aaa", "/work/p") is False
+        and m.write_session_record(sid, "rel") is False
     )
-    assert m.resume_target("sess-aaa", "/work/p") is None and m.resume_target(sid, "rel") is None
     lock = tmp_path / "s" / "l"
     assert m.take_lock(lock) is True
     lock.write_text(str(os.getppid()))  # held by another live process
     assert m.take_lock(lock) is False
     lock.write_text("999999999")  # a dead holder is replaced
     assert m.take_lock(lock) is True
+
+
+async def test_session_start_registers_a_resume_wake_and_session_end_removes_the_record(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        sid = "0b6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0c"
+        code, out, _ = await e.run(
+            "session-start", {"session_id": sid, "source": "startup", "cwd": "/work/p"}
+        )
+        assert code == 0 and "hub agent" in out
+        rec = e.dir / f"{sid}.session.json"
+        assert rec.exists() and json.loads(rec.read_text())["token_file"] == str(
+            e.dir / f"{sid}.token"
+        )
+        agent_id = json.loads(out)["hookSpecificOutput"]["additionalContext"].split("`")[1]
+        row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+        if row["wake"] is None:
+            # this base has no PUT /v1/agents/me/wake yet (eng1's TASK-019): the attempt must be
+            # logged and must not have broken the hook
+            assert "wake registration refused" in (e.dir / "hook.log").read_text()
+        else:
+            wake = json.loads(row["wake"])
+            assert wake["type"] == "resume" and wake["target"] == {"session_id": sid}
+        await e.run("session-end", {"session_id": sid, "reason": "prompt_input_exit"})
+        assert not rec.exists() and not (e.dir / f"{sid}.token").exists()

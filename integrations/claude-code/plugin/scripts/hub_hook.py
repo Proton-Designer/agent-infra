@@ -60,10 +60,8 @@ def machine() -> str:
 
 
 def state_dir() -> Path:
-    base = env("HUB_SESSION_DIR")
-    if not base:
-        data = env("CLAUDE_PLUGIN_DATA")
-        base = str(Path(data) / "sessions") if data else "~/.local/state/agent-hub/sessions"
+    # One shared directory for hook, hub_channel and hub_node (the node reads <id>.session.json here).
+    base = env("HUB_SESSION_DIR") or "~/.local/state/agent-hub/sessions"
     p = Path(base).expanduser()
     p.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = os.lstat(p)
@@ -320,32 +318,39 @@ def since_path() -> Path:
     return state_dir() / f"pid-{claude_pid()}.since"
 
 
-def resume_target(session_id: str, cwd: str) -> dict[str, str] | None:
-    """The hub wake target for hub_node (TASK-018): resume THIS session when it is idle and not
-    listening. Key names follow hub_node.actions RESUME_KEYS: the node builds the MCP config itself
-    from `token_file`, so no token and no config path are sent. Returns None if anything is missing."""
-    cfg = env("CLAUDE_CONFIG_DIR") or str(Path("~/.claude").expanduser())
+def write_session_record(session_id: str, cwd: str) -> bool:
+    """`<session dir>/<session_id>.session.json` for hub_node (contract-resume.md): the node learns
+    cwd, config_dir and the token file from THIS record, never from the hub. Atomic, 0600, in the
+    0700 session dir (HUB_SESSION_DIR / HUB_NODE_SESSION_DIR, default ~/.local/state/agent-hub/sessions)."""
     if not UUID_RE.match(session_id) or not cwd.startswith("/"):
-        return None
-    return {
+        return False
+    rec = {
         "session_id": session_id,
-        "config_dir": cfg,
         "cwd": cwd,
+        "config_dir": env("CLAUDE_CONFIG_DIR") or str(Path("~/.claude").expanduser()),
         "token_file": str(token_path(session_id)),
     }
+    write_private(session_record_path(session_id), json.dumps(rec))
+    return True
+
+
+def session_record_path(session_id: str) -> Path:
+    return state_dir() / f"{session_id}.session.json"
 
 
 def register_wake(token: str, session_id: str, cwd: str) -> None:
-    """PUT /v1/agents/me/wake. The hub's dispatcher skips a wake while the doorbell is long-polling
-    (that is the stop_hook mechanism, client side); this is for when no doorbell is running."""
-    if env("HUB_REGISTER_WAKE") != "1":
-        return  # off until the resume key names are final (TASK-018 fixes); then default on
-    target = resume_target(session_id, cwd)
-    if target is None:
+    """Record the session for the node, then `PUT /v1/agents/me/wake` {type: resume, target:
+    {session_id}} (self-set, local/owner tier). The hub target names only the session; while the
+    doorbell is long-polling the hub skips the wake (that is the stop_hook mechanism)."""
+    if not write_session_record(session_id, cwd):
         return
     try:
         call(
-            "PUT", "/v1/agents/me/wake", token, {"wake": {"type": "resume", "target": target}}, 3.0
+            "PUT",
+            "/v1/agents/me/wake",
+            token,
+            {"wake": {"type": "resume", "target": {"session_id": session_id}}},
+            3.0,
         )
     except HubError as e:
         log(f"session-start: wake registration refused ({e.status})")  # not fatal
@@ -609,7 +614,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         _rewakes_path(),
         since_path(),
         state_dir() / f"pid-{claude_pid()}.doorbell",
-    ] + ([token_path(sid)] if sid else []):
+    ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
 
