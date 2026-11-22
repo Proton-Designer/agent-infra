@@ -244,7 +244,9 @@ async def test_audit_viewer_shows_fixed_fields_only_and_filters_safely(hub):
     await audit_row(hub, "w1", "oauth.approve", "client<script>", ok=True, kind="claude_app")
     c = await login(hub)
     html = (await c.get("/dashboard/security")).text
-    assert "message.send" in html and "reason=bad_token" in html and "ip=10.0.0.9" in html
+    assert (
+        "message.send" in html and "reason=bad_token" in html and "10.0.0.9" not in html
+    )  # ip is not shown
     for leak in ("ahk_SECRETVALUE", "K7P2QX", "xoxb-LEAK", "TEXT", "<script>"):
         assert leak not in html, leak  # detail keys are allow-listed; target is escaped
     assert "client&lt;script&gt;" in html
@@ -445,3 +447,39 @@ async def test_ring_off_holds_the_ring_and_keeps_it_pending(hub, tmp_path):
     clock2.advance(2)
     await bridge2.flush()
     assert len(web.reqs) == 1  # the pending ring was kept and goes out now
+
+
+async def test_bridge_off_also_holds_a_pending_ring(hub, tmp_path):
+    from tests.bridges.test_slack_bridge import ring
+    from tests.bridges.test_slack_ring import ringer
+
+    bridge, slack, clock, web = await ringer(hub, tmp_path)
+    await ring(hub, bridge, body="first")  # one post, so a ring is pending
+    clock.advance(2)
+    await bridge.flush()
+    assert len(web.reqs) == 1
+    await ring(hub, bridge, body="second")  # posted while on; its ring is now pending
+    await security.set_toggle(hub.db, "bridge", True)
+    clock.advance(600)
+    await bridge.flush()
+    assert len(web.reqs) == 1  # bridge off: the ring is held too
+    await security.set_toggle(hub.db, "bridge", False)
+    clock.advance(600)
+    await bridge.flush()
+    assert len(web.reqs) == 2  # and goes out after switch-on (kept, not dropped)
+
+
+async def test_audit_ok_filter_survives_a_non_json_detail_row(hub):
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO audit_log(id, at, agent_id, action, target, detail)"
+            " VALUES ('01ZZZZZZZZZZ','2026-11-22T00:00:00.000Z','x','a.bad',NULL,'not json')"
+        )
+        await c.execute(
+            "INSERT INTO audit_log(id, at, agent_id, action, target, detail)"
+            " VALUES ('01YYYYYYYYYY','2026-11-22T00:00:00.000Z','x','a.fail',NULL,?)",
+            (json.dumps({"ok": False}),),
+        )
+    for ok, want in (("no", ["a.fail"]), ("yes", [])):
+        v = await security.audit_view(hub.db, security.audit_filters("", "", ok, ""))
+        assert [r["action"] for r in v["rows"]] == want

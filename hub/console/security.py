@@ -23,7 +23,6 @@ DETAIL_KEYS = (
     "reason",
     "kind",
     "scope",
-    "ip",
     "action",
     "room",
     "state",
@@ -114,7 +113,11 @@ async def audit_view(
         where.append("action LIKE ? ESCAPE '\\'")
         args.append(_like(f["action"]))
     if f["ok"]:
-        where.append("json_extract(detail, '$.ok') IS " + ("1" if f["ok"] == "yes" else "0"))
+        # json_valid guard: one non-JSON detail row must not turn the whole viewer into a 500
+        where.append(
+            "CASE WHEN json_valid(detail) THEN json_extract(detail, '$.ok') END IS "
+            + ("1" if f["ok"] == "yes" else "0")
+        )
     if f["before"]:
         where.append("id < ?")
         args.append(f["before"])
