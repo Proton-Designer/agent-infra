@@ -93,6 +93,7 @@ async def send_message(
     thread_root: str | None = None,
     mentions: list[str] | None = None,
     requires_ack: bool = False,
+    task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
@@ -128,7 +129,7 @@ async def send_message(
     try:
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
-            thread_root, mentions, requires_ack,
+            thread_root, mentions, requires_ack, task,
         )  # fmt: skip
     except _HopLimit as e:
         await _hop_alert(db, ctx, room, e.root)
@@ -214,6 +215,7 @@ async def _insert(
     thread_root: str | None,
     mentions: list[str],
     requires_ack: bool,
+    task: bool,
 ) -> dict[str, Any]:
     async with db.write() as c:
         # Re-check inside the transaction: a removal/archive may have landed since the first check.
@@ -264,6 +266,8 @@ async def _insert(
             ),
         )
         seq = cur.lastrowid
+        if task:
+            await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts}
 
