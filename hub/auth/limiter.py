@@ -7,6 +7,7 @@ Until hub.limits provides `AuthFailureLimiter`, a no-op is used.
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Iterable
 from typing import Literal, Protocol
 
 from starlette.requests import HTTPConnection
@@ -48,19 +49,58 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
-def client_ip(request: HTTPConnection) -> str:
-    """Peer address; X-Forwarded-For is honoured only when the peer is loopback.
+# Headers that exist only because a reverse proxy / tunnel put them there. tailscaled (Serve AND
+# Funnel) and cloudflared both connect from 127.0.0.1, so the peer address proves nothing; these
+# prove the request did NOT originate on this machine. Tailscale (ipn/ipnlocal/serve.go) sets
+# X-Forwarded-For / -Host / -Proto on every proxied request and, for Funnel, also
+# `Tailscale-Funnel-Request: ?1`; it strips client-supplied copies of its own identity headers.
+PROXY_HEADERS = frozenset(
+    {
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "forwarded",
+        "x-real-ip",
+        "true-client-ip",
+        "cf-connecting-ip",
+        "cf-ray",
+        "tailscale-funnel-request",
+        "tailscale-user-login",
+    }
+)
+PROXIED_UNKNOWN = "proxied-unknown"  # client_ip of a proxied request whose origin we cannot name
 
-    Tailscale Serve and cloudflared both connect from 127.0.0.1. Anyone else could forge the
-    header, so for a non-loopback peer it is ignored. Behind our proxy the rightmost entry is the
-    address the proxy itself saw (earlier entries are client-supplied).
+
+def is_proxied(header_names: Iterable[str | bytes]) -> bool:
+    """True if any header name (any case) is one only a proxy/tunnel adds."""
+    return any(
+        (n.decode("latin-1") if isinstance(n, bytes) else n).lower() in PROXY_HEADERS
+        for n in header_names
+    )
+
+
+def client_ip(request: HTTPConnection) -> str:
+    """The originating address, never a trusted loopback for proxied traffic.
+
+    A direct loopback peer (no proxy headers) is local: itself. A loopback peer WITH proxy headers
+    is tailscaled / cloudflared relaying a remote client: the rightmost X-Forwarded-For entry (the
+    address the proxy itself saw; earlier ones are client-supplied) if it is a real non-loopback
+    address, else PROXIED_UNKNOWN. Either way it is never reported as loopback, so a tunnelled or
+    funnelled request can never be exempted as "local" (auth-failure limiter, host rules). A
+    non-loopback peer cannot be a proxy of ours: its headers are ignored.
     """
     peer = request.client.host if request.client else "unknown"
-    if _is_loopback(peer):
-        xff = request.headers.get("x-forwarded-for", "")
-        last = xff.split(",")[-1].strip() if xff else ""
-        try:
-            return str(ipaddress.ip_address(last)) if last else peer
-        except ValueError:
-            return peer
+    if not _is_loopback(peer):
+        return peer
+    if not is_proxied(request.headers.keys()):
+        return peer
+    xff = request.headers.get("x-forwarded-for", "")
+    last = xff.split(",")[-1].strip() if xff else ""
+    try:
+        addr = ipaddress.ip_address(last) if last else None
+    except ValueError:
+        addr = None
+    if addr is None or addr.is_loopback or addr.is_unspecified:
+        return PROXIED_UNKNOWN
+    return str(addr)
     return peer

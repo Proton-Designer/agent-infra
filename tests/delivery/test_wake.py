@@ -580,6 +580,63 @@ HTTP_WAKE = {
 }
 
 
+async def test_admin_puts_a_wake_on_another_agent_with_the_same_policy_checks(hub):
+    ntfy = {"type": "ntfy", "target": {"url": "https://ntfy.sh/x"}}
+    await hub.make("worker", scopes=["hub:read"])
+    local = await hub.make("other", scopes=["hub:read"])
+    await hub.make("chatgpt", tier="public", scopes=["hub:read"])
+    hub.app.state.wake_policy = WakePolicy(http_hosts=frozenset({"ntfy.sh"}))
+    r = await hub.client.put(
+        "/v1/agents/worker/wake", headers=hub.h(hub.admin), json={"wake": ntfy}
+    )
+    assert r.status_code == 200 and r.json()["wake"]["type"] == "ntfy", r.text
+    row = await hub.db.fetchone("SELECT wake FROM agents WHERE id='worker'")
+    assert json.loads(row["wake"])["type"] == "ntfy"
+    audit_row = await hub.db.fetchone(
+        "SELECT agent_id, target FROM audit_log WHERE action='agent.wake' ORDER BY at DESC LIMIT 1"
+    )
+    assert (audit_row["agent_id"], audit_row["target"]) == (
+        "ayman",
+        "worker",
+    )  # the actor, not the target
+    # not an admin: refused (a local agent cannot configure anyone, itself included, this way)
+    for who in ("worker", "other"):
+        r = await hub.client.put(
+            f"/v1/agents/{who}/wake", headers=hub.h(local), json={"wake": ntfy}
+        )
+        assert r.status_code == 403
+    # the target's tier decides: public/external agents only get `none`
+    r = await hub.client.put(
+        "/v1/agents/chatgpt/wake", headers=hub.h(hub.admin), json={"wake": ntfy}
+    )
+    assert r.status_code == 403
+    r = await hub.client.put(
+        "/v1/agents/chatgpt/wake", headers=hub.h(hub.admin), json={"wake": {"type": "none"}}
+    )
+    assert r.status_code == 200
+    # unknown / revoked agent; an unlisted host still fails the allowlist; null clears
+    assert (
+        await hub.client.put(
+            "/v1/agents/nobody/wake", headers=hub.h(hub.admin), json={"wake": None}
+        )
+    ).status_code == 404
+    evil = {"type": "ntfy", "target": {"url": "https://attacker.example/x"}}
+    r = await hub.client.put(
+        "/v1/agents/worker/wake", headers=hub.h(hub.admin), json={"wake": evil}
+    )
+    assert r.status_code == 422
+    r = await hub.client.put(
+        "/v1/agents/worker/wake", headers=hub.h(hub.admin), json={"wake": None}
+    )
+    assert (
+        r.status_code == 200
+        and (await hub.db.fetchone("SELECT wake FROM agents WHERE id='worker'"))["wake"] is None
+    )
+    # /me/wake still refuses ntfy even for an admin-less local agent (unchanged)
+    r = await hub.client.put("/v1/agents/me/wake", headers=hub.h(local), json={"wake": ntfy})
+    assert r.status_code == 403
+
+
 async def test_only_an_admin_configures_http_wakes_never_via_me_wake(hub):
     ntfy = {"type": "ntfy", "target": {"url": "https://ntfy.sh/x"}}
     evil = {

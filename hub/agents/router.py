@@ -169,6 +169,26 @@ async def set_my_wake(
         raise _http(e) from e
 
 
+@router.put("/{agent_id}/wake")
+async def set_agent_wake(
+    agent_id: str,
+    body: SetWake,
+    request: Request,
+    ctx: AuthContext = Depends(require_scope("admin")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """ADMIN: configure how ANOTHER agent is woken (ntfy, routine, ... and the allowlist-checked
+    HTTP types). Agents cannot set these on themselves (PUT /me/wake refuses them)."""
+    try:
+        return {
+            "wake": await service.set_wake_for(
+                db, ctx.agent_id, agent_id, body.wake, policy=request.app.state.wake_policy
+            )
+        }
+    except AgentError as e:
+        raise _http(e) from e
+
+
 @router.get("")
 async def list_agents(
     kind: str | None = None,

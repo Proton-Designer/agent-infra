@@ -7,7 +7,7 @@ services:
     image: agent-infra-hub:0.1.0
     container_name: agent-hub
     restart: unless-stopped
-    # Host side is loopback only: Tailscale Serve (and, in phase 4, Cloudflare Tunnel) are the
+    # Host side is loopback only: Tailscale Serve (and, in phase 4, Tailscale Funnel for the public app only, ADR 0010) are the
     # only ways in. The container itself listens on 0.0.0.0 inside its own network namespace.
     ports:
       - "127.0.0.1:8700:8700"

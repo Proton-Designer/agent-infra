@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Publish the PUBLIC MCP endpoint over Tailscale Funnel and keep everything else tailnet-only (ADR 0010).
+#   scripts/tailscale-expose.sh apply     Funnel 443 -> http://127.0.0.1:8720 (public app ONLY);
+#                                         private Serve on 8443 (tailnet only): /hub -> :8700, /brain -> :8710
+#   scripts/tailscale-expose.sh check     FAILS (exit 1, loud) if anything but 127.0.0.1:8720 is funnelled,
+#                                         if 8443 is funnelled, or if the funnel has any other path/target
+#                                         (--require: exit 3 when nothing is funnelled)
+#   scripts/tailscale-expose.sh off       remove what apply installed (funnel 443 and the 8443 paths)
+# Idempotent. Prints the public base URL (HUB_PUBLIC_BASE_URL) from `tailscale status --json` DNSName.
+# CLI syntax checked 2026-11-22 against tailscale.com/docs/reference/tailscale-cli/{funnel,serve} and
+# cmd/tailscale/cli/serve_v2.go: `tailscale funnel --bg --https=443 <target>`, `tailscale serve --bg
+# --https=8443 --set-path=/hub <target>`, `... off`, `status --json`. Funnel ports: 443, 8443, 10000 only.
+# TAILSCALE_BIN overrides the binary (tests use a fake). NOT verified against a real tailscaled yet (NU-1).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+CHECK="$HERE/tailscale_expose_check.py"
+PUBLIC_URL_TARGET="http://127.0.0.1:8720"
+HUB_URL_TARGET="http://127.0.0.1:8700"
+BRAIN_URL_TARGET="http://127.0.0.1:8710"
+cmd="${1:-}"; [ $# -gt 0 ] && shift || true
+
+die() { echo "tailscale-expose: $*" >&2; exit 1; }
+
+find_ts() {
+  if [ -n "${TAILSCALE_BIN:-}" ]; then echo "$TAILSCALE_BIN"; return 0; fi
+  command -v tailscale 2>/dev/null && return 0
+  [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && { echo /Applications/Tailscale.app/Contents/MacOS/Tailscale; return 0; }
+  return 1
+}
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/ts-expose.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+snapshot() {  # writes $TMP/serve.json and $TMP/status.json; fails loudly if the CLI does
+  "$TS" status --json >"$TMP/status.json" </dev/null || die "'tailscale status --json' failed (is tailscaled running and logged in?)"
+  "$TS" serve status --json >"$TMP/serve.json" </dev/null || die "'tailscale serve status --json' failed"
+  [ -s "$TMP/serve.json" ] || echo '{}' >"$TMP/serve.json"
+}
+
+run_check() { python3 "$CHECK" check "$TMP/serve.json" "$TMP/status.json" "$@"; }
+
+if ! TS="$(find_ts)"; then
+  if [ "$cmd" = "check" ]; then
+    echo "tailscale: not installed (the public endpoint cannot be published; nothing is exposed)"
+    [[ " $* " == *" --require "* ]] && exit 3
+    exit 0
+  fi
+  die "tailscale is not installed (Ayman installs it: NU-1). Set TAILSCALE_BIN if it is elsewhere."
+fi
+
+case "$cmd" in
+  check)
+    snapshot
+    run_check "$@"
+    ;;
+  apply)
+    snapshot
+    python3 "$CHECK" dns "$TMP/status.json" >"$TMP/dns" || exit 1
+    DNS="$(cat "$TMP/dns")"
+    grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' "$TMP/status.json" || die "tailscale is not Running (log in first)"
+    # the private port must never be funnelled: drop a stray funnel flag before (re)installing serve
+    if python3 - "$TMP/serve.json" "$DNS" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])) or {}
+sys.exit(0 if (c.get("AllowFunnel") or {}).get(f"{sys.argv[2]}:8443") else 1)
+PY
+    then
+      echo ">> 8443 was funnelled: turning that off"
+      "$TS" funnel --https=8443 off </dev/null || true
+    fi
+    echo ">> Funnel 443 -> $PUBLIC_URL_TARGET (public app only)"
+    "$TS" funnel --bg --https=443 "$PUBLIC_URL_TARGET" </dev/null
+    echo ">> Serve (tailnet only) 8443: /hub -> $HUB_URL_TARGET, /brain -> $BRAIN_URL_TARGET"
+    "$TS" serve --bg --yes --https=8443 --set-path=/hub "$HUB_URL_TARGET" </dev/null
+    "$TS" serve --bg --yes --https=8443 --set-path=/brain "$BRAIN_URL_TARGET" </dev/null
+    snapshot
+    run_check --require || { echo "tailscale-expose: apply finished but the check FAILED: see above" >&2; exit 1; }
+    echo
+    echo "public base URL (set HUB_PUBLIC_BASE_URL to this):  https://$DNS"
+    echo "private, tailnet only:  https://$DNS:8443/hub   https://$DNS:8443/brain"
+    ;;
+  off)
+    snapshot
+    echo ">> removing the Funnel on 443 and the Serve paths on 8443"
+    "$TS" funnel --https=443 off </dev/null || echo "   (no funnel on 443)"
+    "$TS" serve --https=8443 --set-path=/hub off </dev/null || echo "   (no /hub on 8443)"
+    "$TS" serve --https=8443 --set-path=/brain off </dev/null || echo "   (no /brain on 8443)"
+    snapshot
+    run_check || { echo "tailscale-expose: something else is still funnelled (not ours): remove it with 'tailscale funnel --https=<port> off'" >&2; exit 1; }
+    ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 64
+    ;;
+esac

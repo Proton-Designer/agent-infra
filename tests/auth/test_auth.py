@@ -393,7 +393,8 @@ async def test_client_ip_trust_and_deny_audit(hub):
         return Request({"type": "http", "client": (peer, 1234), "headers": headers})
 
     assert client_ip(Req("127.0.0.1", "1.2.3.4, 9.9.9.9")) == "9.9.9.9"  # rightmost = proxy-seen
-    assert client_ip(Req("127.0.0.1", "garbage")) == "127.0.0.1"
+    # proxied (a forwarding header is present) but no usable address: never reported as loopback
+    assert client_ip(Req("127.0.0.1", "garbage")) == "proxied-unknown"
     assert client_ip(Req("203.0.113.5", "1.2.3.4")) == "203.0.113.5"  # forged header ignored
     assert client_ip(Req("127.0.0.1")) == "127.0.0.1"
     await hub.client.get(
@@ -401,6 +402,64 @@ async def test_client_ip_trust_and_deny_audit(hub):
     )
     row = await hub.db.fetchone("SELECT detail FROM audit_log WHERE action='auth.deny'")
     assert json.loads(row["detail"])["ip"]  # ip recorded
+
+
+def _req(peer, **headers):
+    from starlette.requests import Request
+
+    raw = [(k.lower().replace("_", "-").encode(), v.encode()) for k, v in headers.items()]
+    return Request({"type": "http", "client": (peer, 1234), "headers": raw})
+
+
+def test_funnelled_requests_are_never_loopback_callers():
+    """ADR 0010: tailscaled (Serve and Funnel) connects from 127.0.0.1, so the peer proves nothing.
+    Tailscale sets X-Forwarded-For/-Host/-Proto on everything it proxies and Funnel adds
+    Tailscale-Funnel-Request: ?1 (ipn/ipnlocal/serve.go, addProxyForwardedHeaders +
+    addTailscaleIdentityHeaders)."""
+    from hub.auth.limiter import PROXIED_UNKNOWN, client_ip
+
+    funnel = {
+        "X_Forwarded_For": "198.51.100.77",
+        "X_Forwarded_Host": "mini.tail1234.ts.net",
+        "X_Forwarded_Proto": "https",
+        "Tailscale_Funnel_Request": "?1",
+    }
+    assert client_ip(_req("127.0.0.1", **funnel)) == "198.51.100.77"  # the real client
+    # a spoofed XFF chain: only the rightmost (what tailscaled itself saw) counts
+    assert (
+        client_ip(_req("127.0.0.1", **{**funnel, "X_Forwarded_For": "127.0.0.1, 203.0.113.5"}))
+        == "203.0.113.5"
+    )
+    # every shape that would otherwise look local is not loopback
+    for hdrs in (
+        {**funnel, "X_Forwarded_For": "127.0.0.1"},  # loopback origin claimed
+        {**funnel, "X_Forwarded_For": "::1"},
+        {**funnel, "X_Forwarded_For": "0.0.0.0"},
+        {"Tailscale_Funnel_Request": "?1"},  # marker only, no usable address
+        {"X_Forwarded_Host": "mini.tail1234.ts.net"},  # forwarding header only
+        {"Forwarded": "for=198.51.100.9"},
+        {"X_Forwarded_For": "not-an-ip"},
+        {"X_Forwarded_For": ""},
+    ):
+        assert client_ip(_req("127.0.0.1", **hdrs)) == PROXIED_UNKNOWN, hdrs
+    assert client_ip(_req("127.0.0.1")) == "127.0.0.1"  # a genuinely local caller is unchanged
+    assert (
+        client_ip(_req("203.0.113.5", **funnel)) == "203.0.113.5"
+    )  # non-loopback peer: headers ignored
+
+
+def test_a_funnelled_caller_is_not_exempt_from_the_failed_auth_limiter():
+    from hub.auth.limiter import client_ip
+    from hub.limits.auth_failures import AuthFailureLimiter
+
+    lim = AuthFailureLimiter()
+    local = client_ip(_req("127.0.0.1"))
+    funnelled = client_ip(_req("127.0.0.1", Tailscale_Funnel_Request="?1"))  # no usable address
+    for _ in range(150):
+        lim.fail(local)
+        lim.fail(funnelled)
+    assert lim.check(local) == 0  # loopback callers (hub-node, brain-mcp, the CLI) are exempt
+    assert lim.check(funnelled) > 0  # a funnelled one is not: it is rate limited like anyone
 
 
 async def test_limiter_hook(hub):

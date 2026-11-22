@@ -141,6 +141,31 @@ async def set_wake(
     return clean
 
 
+async def set_wake_for(
+    db: Database,
+    actor: str,
+    target_id: str,
+    wake: dict[str, Any] | None,
+    *,
+    policy: WakePolicy | None = None,
+) -> dict[str, Any] | None:
+    """An ADMIN replaces another agent's wake (None clears it). Checked against the TARGET's tier
+    (public/external agents can only have `none`) with the admin rules; audited as the actor."""
+    row = await db.fetchone(
+        "SELECT trust_tier FROM agents WHERE id=? AND revoked_at IS NULL", (target_id,)
+    )
+    if row is None:
+        raise AgentError(404, "not_found", "no such active agent")
+    clean = checked_wake(wake, tier=row["trust_tier"], admin=True, policy=policy)
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",
+            (json.dumps(clean) if clean else None, target_id),
+        )
+        await audit(c, actor, "agent.wake", target_id, {"type": (clean or {}).get("type")})
+    return clean
+
+
 def _checked_scopes(tier: str, scopes: list[str]) -> list[str]:
     try:
         out = sc.normalize(scopes)

@@ -3,7 +3,7 @@
 # and the nightly backup. Neo4j runs via `brew services` (not managed here).
 #   scripts/prod.sh install [--dry-run]   dirs 0700, render plists, load services whose secrets exist
 #   scripts/prod.sh uninstall             unload and remove the plists (data and logs are kept)
-#   scripts/prod.sh status                launchd state + every /healthz + Neo4j + RAM vs budget
+#   scripts/prod.sh status                launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     kickstart one service (hub|brain-mcp|brain-indexer) or all
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
@@ -102,6 +102,8 @@ case "$cmd" in
     done
     ops health || rc=$?
     ops ram || true
+    # public exposure (ADR 0010): fails the status if anything but 127.0.0.1:8720 is funnelled
+    scripts/tailscale-expose.sh check || rc=$?
     exit "${rc:-0}"
     ;;
   restart)

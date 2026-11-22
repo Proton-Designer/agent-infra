@@ -318,7 +318,20 @@ async def test_the_public_host_is_required_for_tunnel_traffic_loopback_names_onl
     for host in ("127.0.0.1:8720", "localhost:8720", "[::1]:8720"):
         assert (await rig.client.get(PRM_PATH, headers={"Host": host})).status_code == 200, host
     # ...but not when the request came through the tunnel (forwarded headers present)
-    for hdr in ({"X-Forwarded-For": "203.0.113.9"}, {"CF-Connecting-IP": "203.0.113.9"}):
+    for hdr in (
+        {"X-Forwarded-For": "203.0.113.9"},
+        {"CF-Connecting-IP": "203.0.113.9"},
+        # Tailscale Funnel (ADR 0010): any one of the headers tailscaled sets is enough
+        {"Tailscale-Funnel-Request": "?1"},
+        {"X-Forwarded-Host": "mini.tail1234.ts.net"},
+        {"X-Forwarded-Proto": "https"},
+        {
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Host": "mini.tail1234.ts.net",
+            "X-Forwarded-Proto": "https",
+            "Tailscale-Funnel-Request": "?1",
+        },
+    ):
         r = await rig.client.get(PRM_PATH, headers={"Host": "127.0.0.1:8720", **hdr})
         assert r.status_code == 404, hdr
         r = await rig.client.get(PRM_PATH, headers={"Host": "hub-public.example.com", **hdr})

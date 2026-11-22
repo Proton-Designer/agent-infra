@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     brain_service_token_file: str = ""
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = []
     # The PUBLIC endpoint (TASK-022): a separate ASGI app on its own loopback port, the only thing the
-    # Cloudflare tunnel forwards. Off by default. `public_base_url` is the https origin clients see
+    # Tailscale Funnel forwards. Off by default. `public_base_url` is the https origin clients see
     # (no trailing slash); the MCP resource is `<base>/mcp`.
     public_enabled: bool = False
     public_port: int = 8720

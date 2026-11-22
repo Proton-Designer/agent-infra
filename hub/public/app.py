@@ -1,4 +1,4 @@
-"""The PUBLIC ASGI app: the only thing the Cloudflare tunnel forwards (docs/30 §3-4, docs/50 §7).
+"""The PUBLIC ASGI app: the only thing Tailscale Funnel forwards (ADR 0010) (docs/30 §3-4, docs/50 §7).
 
 It serves exactly four paths and 404s everything else (no dashboard, no admin, no REST /v1, no
 /internal, no /healthz):
@@ -34,6 +34,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from hub.auth.deps import AuthContext, _deny, authenticate_token
+from hub.auth.limiter import is_proxied
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.config import Settings
 from hub.limits.ratelimit import RateLimiter
@@ -90,15 +91,15 @@ class PublicGate:
 
     def host_ok(self, scope: MutableMapping[str, Any]) -> bool:
         """The public host always; loopback host names only for a loopback peer that is NOT behind
-        the tunnel (no X-Forwarded-For / CF-Connecting-IP): local tests and the tailnet. Traffic
-        that came through cloudflared must carry the public host."""
+        the tunnel (no proxy header at all, see hub.auth.limiter.PROXY_HEADERS): local tests. Traffic
+        that came through Tailscale Funnel (or any proxy) must carry the public host."""
         headers = dict(scope.get("headers") or [])
         raw = headers.get(b"host", b"").decode("latin-1").lower()
         host = raw[: raw.index("]") + 1] if raw.startswith("[") else raw.split(":")[0]
         if raw in self.hosts or host in self.hosts:
             return True
         peer = (scope.get("client") or ("", 0))[0]
-        proxied = b"x-forwarded-for" in headers or b"cf-connecting-ip" in headers
+        proxied = is_proxied(headers.keys())
         return (
             host in ("127.0.0.1", "localhost", "[::1]")
             and peer in ("127.0.0.1", "::1")

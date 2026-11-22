@@ -1,0 +1,229 @@
+"""scripts/tailscale-expose.sh against a fake `tailscale` (never touches a real tailnet): what apply
+installs, idempotence, and `check` failing loudly on every exposure ADR 0010 forbids."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "tailscale-expose.sh"
+FAKE = Path(__file__).with_name("fake_tailscale.py")
+DNS = "mini.tail1234.ts.net"
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.state, self.log = tmp / "state.json", tmp / "calls.log"
+        wrapper = tmp / "tailscale"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+        wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+        self.bin = wrapper
+        self.log.write_text("")
+
+    def env(self, **kw: str) -> dict[str, str]:
+        e = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.state.parent),
+            "TAILSCALE_BIN": str(self.bin),
+            "FAKE_TS_STATE": str(self.state),
+            "FAKE_TS_LOG": str(self.log),
+        }
+        e.update(kw)
+        return e
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(SCRIPT), *args], capture_output=True, text=True, env=self.env(**env), timeout=60
+        )
+
+    def config(self) -> dict:
+        return json.loads(self.state.read_text() or "{}")
+
+    def put(self, cfg: dict) -> None:
+        self.state.write_text(json.dumps(cfg))
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines()
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+GOOD = {
+    "TCP": {"443": {"HTTPS": True}},
+    "Web": {f"{DNS}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8720"}}}},
+    "AllowFunnel": {f"{DNS}:443": True},
+}
+
+
+def test_apply_funnels_only_the_public_app_and_serves_the_rest_privately(rig):
+    r = rig.run("apply")
+    assert r.returncode == 0, r.stderr
+    cfg = rig.config()
+    assert cfg["AllowFunnel"] == {f"{DNS}:443": True}  # ONLY 443 is funnelled
+    assert cfg["Web"][f"{DNS}:443"]["Handlers"] == {"/": {"Proxy": "http://127.0.0.1:8720"}}
+    private = cfg["Web"][f"{DNS}:8443"]["Handlers"]
+    assert private == {
+        "/hub": {"Proxy": "http://127.0.0.1:8700"},
+        "/brain": {"Proxy": "http://127.0.0.1:8710"},
+    }
+    assert (
+        f"https://{DNS}\n" in r.stdout + "\n" and "HUB_PUBLIC_BASE_URL=https://" + DNS in r.stdout
+    )
+    assert not any("0.0.0.0" in c for c in rig.calls())  # nothing is ever pointed at a wildcard
+    assert not any(c.startswith("funnel") and "8443" in c and "off" not in c for c in rig.calls())
+
+
+def test_apply_is_idempotent_and_check_passes_after(rig):
+    assert rig.run("apply").returncode == 0
+    first = rig.config()
+    assert rig.run("apply").returncode == 0
+    assert rig.config() == first
+    c = rig.run("check", "--require")
+    assert c.returncode == 0 and f"HUB_PUBLIC_BASE_URL=https://{DNS}" in c.stdout
+
+
+def test_off_removes_what_apply_installed(rig):
+    rig.run("apply")
+    r = rig.run("off")
+    assert r.returncode == 0, r.stderr
+    assert not rig.config().get("AllowFunnel") and not rig.config().get("Web")
+    assert rig.run("check").returncode == 0
+    assert rig.run("check", "--require").returncode == 3  # nothing published
+
+
+def _funnel_good_handler_on(port):
+    def mutate(c):
+        hp = f"{DNS}:{port}"
+        c["AllowFunnel"][hp] = True
+        c["Web"][hp] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8720"}}}
+        c["TCP"][port] = {"HTTPS": True}
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "mutate,needle",
+    [
+        (_funnel_good_handler_on("8443"), "8443"),  # a perfect handler, but on the private port
+        (_funnel_good_handler_on("10000"), "10000"),  # ... or on any other funnel port
+        (
+            lambda c: c["AllowFunnel"].update({f"{DNS}:8443": True}),
+            "8443",
+        ),  # the private port funnelled
+        (
+            lambda c: c["AllowFunnel"].update({f"{DNS}:10000": True}),
+            "10000",
+        ),  # any other funnel port
+        (lambda c: c["AllowFunnel"].update({"other.tail1234.ts.net:443": True}), "other.tail1234"),
+        (
+            lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+                {"/hub": {"Proxy": "http://127.0.0.1:8700"}}
+            ),
+            "/hub",
+        ),
+        (
+            lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+                {"/": {"Proxy": "http://127.0.0.1:8700"}}
+            ),
+            "8720",
+        ),  # the PRIVATE app funnelled
+        (
+            lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+                {"/": {"Proxy": "http://127.0.0.1:8710"}}
+            ),
+            "8720",
+        ),  # brain-mcp
+        (
+            lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update(
+                {"/": {"Proxy": "http://0.0.0.0:8720"}}
+            ),
+            "8720",
+        ),
+        (
+            lambda c: c["Web"][f"{DNS}:443"]["Handlers"].update({"/": {"Path": "/Users/ayman"}}),
+            "Path",
+        ),  # a directory
+        (lambda c: c["TCP"].update({"443": {"TCPForward": "127.0.0.1:22"}}), "TCP forward"),
+        (
+            lambda c: c.update({"Foreground": {"sess": {"AllowFunnel": {f"{DNS}:8443": True}}}}),
+            "foreground",
+        ),
+    ],
+)
+def test_check_fails_loudly_on_every_forbidden_exposure(rig, mutate, needle):
+    cfg = json.loads(json.dumps(GOOD))
+    mutate(cfg)
+    rig.put(cfg)
+    r = rig.run("check")
+    assert r.returncode == 1 and "FAIL" in r.stderr and needle in r.stderr, (r.stdout, r.stderr)
+    # positive control: the unmodified good config passes
+    rig.put(GOOD)
+    assert rig.run("check").returncode == 0
+
+
+def test_check_accepts_target_spellings_of_the_public_app(rig):
+    for spelling in ("http://127.0.0.1:8720", "http://127.0.0.1:8720/", "127.0.0.1:8720"):
+        cfg = json.loads(json.dumps(GOOD))
+        cfg["Web"][f"{DNS}:443"]["Handlers"]["/"]["Proxy"] = spelling
+        rig.put(cfg)
+        assert rig.run("check").returncode == 0, spelling
+
+
+def test_a_funnelled_8443_is_turned_off_by_apply_not_left_behind(rig):
+    cfg = json.loads(json.dumps(GOOD))
+    cfg["AllowFunnel"][f"{DNS}:8443"] = True
+    cfg["Web"][f"{DNS}:8443"] = {"Handlers": {"/hub": {"Proxy": "http://127.0.0.1:8700"}}}
+    cfg["TCP"]["8443"] = {"HTTPS": True}
+    rig.put(cfg)
+    assert rig.run("check").returncode == 1
+    r = rig.run("apply")
+    assert r.returncode == 0, r.stderr
+    assert f"{DNS}:8443" not in rig.config()["AllowFunnel"]
+
+
+def test_a_foreign_funnel_apply_cannot_remove_fails_the_run(rig):
+    cfg = json.loads(json.dumps(GOOD))
+    cfg["AllowFunnel"][f"{DNS}:10000"] = True
+    rig.put(cfg)
+    r = rig.run("apply")
+    assert r.returncode == 1 and "10000" in r.stderr
+
+
+def test_not_installed_and_not_running(rig, tmp_path):
+    r = subprocess.run(
+        [str(SCRIPT), "check"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},  # no tailscale anywhere
+    )
+    assert r.returncode == 0 and "not installed" in r.stdout
+    r = subprocess.run(
+        [str(SCRIPT), "apply"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert r.returncode == 1 and "not installed" in r.stderr
+    stopped = rig.run("apply", FAKE_TS_BACKEND="Stopped")
+    assert stopped.returncode == 1 and "Running" in stopped.stderr
+    assert not rig.calls() or not any(
+        c.startswith(("funnel", "serve")) and "status" not in c for c in rig.calls()
+    )
+
+
+def test_unreadable_json_fails_closed(rig, tmp_path):
+    bad = tmp_path / "tailscale-bad"
+    bad.write_text('#!/bin/sh\necho "not json"\n')
+    bad.chmod(0o755)
+    r = rig.run("check", TAILSCALE_BIN=str(bad))
+    assert r.returncode == 1 and "FAIL" in r.stderr
