@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- mini-worker: always-on Claude Agent SDK worker for #work-queue. Placeholders (__REPO__, __HOME__,
+     __UV__, __HUB_URL__) are filled by install-mini-worker.sh. No secret lives here: the hub token comes
+     from the Keychain item agent-hub-worker (account mini-worker) and the Anthropic API key from
+     agent-hub-worker-anthropic. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-infra.mini-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>workers.mini_worker</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_URL</key>
+    <string>__HUB_URL__</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/mini-worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/mini-worker.err.log</string>
+</dict>
+</plist>
