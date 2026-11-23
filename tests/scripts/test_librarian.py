@@ -150,7 +150,7 @@ def test_ensure_starts_the_session_once_with_a_complete_environment_and_is_idemp
         and env["HUB_FIXED_TOKEN_ITEM"] == "agent-hub-librarian"
     )
     assert "CLAUDE_CONFIG_DIR" not in line  # setting it loses the Keychain login
-    assert f"{rig.claude} --model opus -- " in line  # `--` before the positional brief
+    assert f"{rig.claude} --model sonnet -- " in line  # `--` before the positional brief
     assert "ahk_" not in line and "token" not in line.replace("HUB_FIXED_TOKEN_ITEM", "")
     again = rig.lib("ensure")
     assert again.returncode == 0 and len(rig.starts()) == 1  # idempotent
@@ -176,7 +176,7 @@ def test_a_previous_conversation_is_continued_and_a_fresh_one_gets_the_brief(rig
     (rig.projects / enc / "abc.jsonl").write_text("{}\n")
     assert rig.lib("ensure").returncode == 0
     (line,) = rig.starts()
-    assert line.endswith("--model opus --continue") and "--" not in line.split("--continue")[1]
+    assert line.endswith("--model sonnet --continue") and "--" not in line.split("--continue")[1]
     assert "will --continue" in rig.lib("status").stdout
 
 
@@ -377,7 +377,7 @@ def test_a_crash_restart_the_same_day_continues_but_the_first_start_after_four_a
     r = rig.lib(
         "ensure", LIBRARIAN_NOW=_local(2026, 11, 22, 15)
     )  # crashed, restarted at 15:00: same day
-    assert r.returncode == 0 and rig.starts()[-1].endswith("--model opus --continue")
+    assert r.returncode == 0 and rig.starts()[-1].endswith("--model sonnet --continue")
     assert stamp.read_text().strip() == _local(
         2026, 11, 22, 5
     )  # a continued conversation keeps its start time

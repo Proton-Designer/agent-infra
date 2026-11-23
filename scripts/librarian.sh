@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Brain librarian: an always-on Opus Claude Code session in tmux, running as the fixed hub identity `librarian` (TASK-097).
+# The Brain librarian: an always-on Sonnet Claude Code session (Opus until 2026-11-23) in tmux, running as the fixed hub identity `librarian` (TASK-097).
 #   scripts/librarian.sh start      start the tmux session (no-op if it is already running)
 #   scripts/librarian.sh stop       end the tmux session (Claude exits; its hub presence goes away)
 #   scripts/librarian.sh status     running or not (exit 0 / 1), conversation, Keychain token
@@ -19,7 +19,7 @@ DIR="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}"
 MACHINE="${HUB_MACHINE:-mini}"
 URL="${HUB_URL:-http://127.0.0.1:8700}"
 ITEM="agent-hub-librarian"
-MODEL="${LIBRARIAN_MODEL:-opus}"
+MODEL="${LIBRARIAN_MODEL:-sonnet}"
 SECURITY="${SECURITY:-security}"
 BRIEF="You are the Brain librarian. Read CLAUDE.md in this folder and follow its startup checklist."
 
