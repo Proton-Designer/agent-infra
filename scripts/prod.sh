@@ -114,10 +114,15 @@ case "$cmd" in
     ;;
   restart)
     t="${1:-}"
-    if [ "$t" = neo4j ]; then  # TASK-052: atomic restart of our KeepAlive Neo4j agent (never `brew services restart`)
+    if [ "$t" = neo4j ]; then  # our KeepAlive Neo4j agent (TASK-052; never `brew services restart`)
+      # TASK-089 (087 S2): the same ordering as the other services, no `kickstart -k`: bootout, wait until the job AND its
+      # loopback ports (bolt 7687, http 7474, https 7473) are gone, bootstrap, wait for the http endpoint (Neo4j needs 20-40 s).
       launchctl print "gui/$UID_/com.agent-infra.neo4j" >/dev/null 2>&1 || die "Neo4j is not under com.agent-infra.neo4j: run integrations/launchd/install-neo4j-agent.sh"
-      launchctl kickstart -k "gui/$UID_/com.agent-infra.neo4j"
-      echo ">> neo4j: restarted (bolt takes ~20-40 s to answer)"
+      plist="$AGENTS/com.agent-infra.neo4j.plist"
+      [ -f "$plist" ] || die "neo4j: NOT restarted: $plist is missing (integrations/launchd/install-neo4j-agent.sh)"
+      LAUNCHD_FREE_PORTS="7687 7474 7473" launchd_reload com.agent-infra.neo4j "$plist" || { echo ">> neo4j: NOT restarted: it was booted out and is NOT running (see above)"; exit 1; }
+      LAUNCHD_HEALTHY_S="${LAUNCHD_HEALTHY_S:-90}" launchd_wait_healthy com.agent-infra.neo4j http://127.0.0.1:7474/ || { echo ">> neo4j: restarted but NOT healthy (see above)"; exit 1; }
+      echo ">> neo4j: restarted, http://127.0.0.1:7474/ answers"
       exit 0
     fi
     if [ -n "$t" ]; then
@@ -129,7 +134,7 @@ case "$cmd" in
     # TASK-087: never `launchctl kickstart -k` (it starts the new process while the old one still holds its ports: Errno 48,
     # a crash loop of ~1 min on 2026-11-22). bootout, wait until the job AND its ports are gone, bootstrap, wait for /healthz.
     for s in "${list[@]}"; do
-      if ! ops check "$s"; then echo ">> $s: not restarted (problems above)"; continue; fi
+      if ! ops check "$s"; then echo ">> $s: NOT restarted (problems above)"; rc=1; continue; fi
       plist="$AGENTS/com.agent-infra.$s.plist"
       [ -f "$plist" ] || { echo ">> $s: NOT restarted: $plist is missing (scripts/prod.sh install)"; rc=1; continue; }
       ports="$(ops ports "$s")" || { echo ">> $s: NOT restarted: cannot work out its ports"; rc=1; continue; }

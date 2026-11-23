@@ -32,7 +32,7 @@ class Rig:
             'args=("$@"); i=0\n'
             'for a in "${args[@]}"; do [ "$a" = ops ] && break; i=$((i+1)); done\n'
             'rest=("${args[@]:$((i+1))}")\n'
-            '[ "${rest[0]}" = check ] && exit 0\n'
+            f'[ "${{rest[0]}}" = check ] && {{ [ -f "{tmp}/check_fails" ] && {{ echo "a secret is missing" >&2; exit 1; }}; exit 0; }}\n'
             f'PYTHONPATH={ROOT} exec {sys.executable} -m ops "${{rest[@]}}"\n'
         )
         (
@@ -123,12 +123,10 @@ def test_a_missing_plist_is_a_clear_refusal_and_nothing_is_booted_out(rig):
     assert r.returncode == 1 and "is missing" in r.stdout and rig.verbs() == []
 
 
-def test_the_restart_section_never_uses_kickstart_for_the_services():
+def test_the_restart_section_never_uses_kickstart_not_even_for_neo4j():
     s = PROD.read_text()
     section = s[s.index("  restart)") : s.index("  logs)")]
-    lines = section.splitlines()
-    start = next(n for n, x in enumerate(lines) if "TASK-087" in x)
-    body = "\n".join(x for x in lines[start:] if not x.lstrip().startswith("#"))
+    body = "\n".join(x for x in section.splitlines() if not x.lstrip().startswith("#"))
     assert "kickstart" not in body and "launchd_reload" in body and "launchd_wait_healthy" in body
 
 
@@ -141,3 +139,61 @@ def test_ports_and_urls_come_from_ops(monkeypatch):
     ]  # a bad value never widens or empties the wait
     assert hl.service_ports("brain-mcp") == [8710] and hl.service_ports("brain-indexer") == [8711]
     assert hl.service_url("hub") == "http://127.0.0.1:8700/healthz"
+
+
+# ------------------------------------------------------------------ TASK-089 (087 S1 / S2)
+def test_a_failing_check_means_not_restarted_and_exit_1(rig):
+    (rig.tmp / "check_fails").write_text("")
+    r = rig.run("hub")
+    assert r.returncode == 1 and "NOT restarted (problems above)" in r.stdout
+    assert rig.verbs() == []  # nothing was booted out
+    # positive control: with the check passing the same call succeeds
+    (rig.tmp / "check_fails").unlink()
+    assert rig.run("hub").returncode == 0
+
+
+def neo4j(rig: Rig) -> None:
+    (rig.agents / "com.agent-infra.neo4j.plist").write_text("<plist/>")
+    (rig.state / "loaded" / "com.agent-infra.neo4j").write_text("")
+
+
+def test_neo4j_restart_waits_for_its_three_ports_and_the_http_endpoint_without_kickstart(rig):
+    neo4j(rig)
+    for port in (7687, 7474, 7473):
+        rig.busy(port, 3)  # the old JVM still holds all three for a few polls
+    r = rig.run("neo4j")
+    assert r.returncode == 0, r.stdout + r.stderr
+    v = rig.verbs()
+    assert "kickstart" not in v and v.index("bootout") < v.index("bootstrap")
+    assert rig.probed() >= {"7687", "7474", "7473"}
+    assert "http://127.0.0.1:7474/" in (rig.tmp / "curled").read_text()
+    assert "neo4j: restarted, http://127.0.0.1:7474/ answers" in r.stdout
+
+
+def test_neo4j_with_a_port_that_never_frees_or_no_answer_fails_clearly(rig):
+    neo4j(rig)
+    rig.busy(7687, 999999)
+    r = rig.run("neo4j")
+    assert r.returncode == 1 and "bootstrap" not in rig.verbs()
+    assert "7687" in r.stderr and "booted out and is NOT running" in r.stdout
+    (rig.tmp / "busy_7687").unlink()
+    (rig.tmp / "unhealthy").write_text("")
+    neo4j(
+        rig
+    )  # the failed run left it booted out (as the message says): load it again for the second case
+    r = rig.run("neo4j")
+    assert (
+        r.returncode == 1 and "restarted but NOT healthy" in r.stdout and "NOT serving" in r.stderr
+    )
+
+
+def test_neo4j_not_under_our_agent_or_without_a_plist_is_refused_untouched(rig):
+    r = rig.run("neo4j")  # nothing loaded for neo4j in the rig
+    assert (
+        r.returncode != 0 and "install-neo4j-agent.sh" in r.stderr and "bootout" not in rig.verbs()
+    )
+    (rig.state / "loaded" / "com.agent-infra.neo4j").write_text(
+        ""
+    )  # loaded but the plist file is gone
+    r = rig.run("neo4j")
+    assert r.returncode != 0 and "is missing" in r.stderr and "bootout" not in rig.verbs()
