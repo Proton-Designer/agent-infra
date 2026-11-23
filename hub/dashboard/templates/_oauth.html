@@ -4,7 +4,7 @@
 <h3>Waiting for approval</h3>
 {% for p in oauth.pending %}
 <form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve" hx-target="#oauth-panel" hx-swap="outerHTML">
-<div><b>{{ p.host }}</b> wants to connect <span class="muted">(redirects to <b>{{ p.redirect_host }}</b>)</span></div>
+<div><b>{{ p.host or p.client_name }}</b> wants to connect <span class="muted">(redirects to <b>{{ p.redirect_host }}</b>)</span>{% if p.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %}</div>
 <div>Name it claims: {{ p.client_name }} <span class="muted">(self-declared: not proof of who it is)</span></div>
 <div>Approval code <code>{{ p.code }}</code> <span class="muted">a confusion check against the page the connector opened, NOT authentication</span></div>
 {% if p.changed %}
@@ -31,7 +31,7 @@ Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_
 <h3>Connected</h3>
 {% for c in oauth.connections %}
 <div class="card">
-<b>{{ c.client_name }}</b> <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
+<b>{{ c.client_name }}</b>{% if c.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %} <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
 {% if c.active %}· {{ c.scopes|join(", ") }} · {{ c.live_tokens }} live token(s)
 <button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}?" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
 {% if c.auto_listed %}<div class="muted">auto-approved app: to block it, remove it from HUB_OAUTH_AUTO_APPROVE (revoking only ends its current tokens: it is approved again the next time it connects)</div>{% endif %}

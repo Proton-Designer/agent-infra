@@ -1115,3 +1115,15 @@ def test_declared_length_parses_digits_only():
     assert declared_length(req("123")) == 123
     for bad in ("abc", "-1", "1e3", "１２", "1_0", "12 34", "9" * 20):
         assert declared_length(req(bad)) is None, bad
+
+
+async def test_self_registered_clients_are_labelled_on_the_pending_card_and_in_needs_you(rig):
+    reg = (await register(rig)).json()
+    await rig.start(client_id=reg["client_id"], redirect_uri=GEMINI_CB)  # a DCR client (no host)
+    await rig.start()  # a CIMD client
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    page = (await rig.private.get("/dashboard/fragments/oauth")).text
+    assert page.count("self-registered (unverified)") == 1
+    assert "<b>None</b>" not in page
+    pend = await service.pending(rig.hub.db)
+    assert sorted(p["registered"] for p in pend) == [False, True]

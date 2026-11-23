@@ -234,7 +234,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         )
     if s.public_oauth_enabled:
         for p in await oauth.pending(db):
-            items.append({"kind": "oauth", "text": f"{p['host']} wants to connect (code {p['code']})",
+            items.append({"kind": "oauth", "text": f"{p['host'] or p['client_name']}{' (self-registered, unverified)' if p.get('registered') else ''} wants to connect (code {p['code']})",
                           "ref": None, "href": "/dashboard/classic#oauth-section"})  # fmt: skip
     for r in await db.fetchall(
         "SELECT t.message_id, t.assignee_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"

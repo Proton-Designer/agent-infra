@@ -462,6 +462,9 @@ async def pending(db: Database) -> list[dict[str, Any]]:
                 **dict(r),
                 "code": r["id"][-6:],
                 "host": urlsplit(r["client_id"]).hostname,
+                "registered": bool(
+                    client and client.get("registered")
+                ),  # RFC 7591: the client wrote its own name
                 "redirect_host": urlsplit(r["redirect_uri"]).hostname,
                 "new_uris": client["redirect_uris"] if client else [r["redirect_uri"]],
                 "old_uris": json.loads(r["old_uris"]) if r["old_uris"] else [],
@@ -479,8 +482,17 @@ async def connections(db: Database) -> list[dict[str, Any]]:
         " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC",
         (now(),),
     )
+    registered = {
+        r["client_id"]
+        for r in await db.fetchall("SELECT client_id FROM oauth_clients WHERE registered=1")
+    }
     return [
-        {**dict(r), "scopes": json.loads(r["scopes"]), "active": r["revoked_at"] is None}
+        {
+            **dict(r),
+            "scopes": json.loads(r["scopes"]),
+            "active": r["revoked_at"] is None,
+            "registered": r["client_id"] in registered,
+        }
         for r in rows
     ]
 
