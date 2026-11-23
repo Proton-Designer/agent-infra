@@ -268,7 +268,8 @@ def test_agents_table_round_trip_half_none_no_token_and_exclusions(db):
     assert [a.id for a in agents] == ["expired", "good", "half", "notoken", "revokedtok", "silent"]
     got = by_name(dod.check_agents(agents, kinds, NOW))
     assert got["good"].status == "PASS" and "round trip" in got["good"].detail
-    assert got["half"].status == "WARN" and got["silent"].status == "FAIL"
+    # silent is a chatgpt connector: INFO, not FAIL (TASK-107)
+    assert got["half"].status == "WARN" and got["silent"].status == "INFO"
     for bad in ("notoken", "expired", "revokedtok"):
         assert got[bad].status == "FAIL" and "NO live token" in got[bad].detail
     assert dod.load_agents(path, NOW, {"good"})[0][1].id == "half" or True
@@ -818,3 +819,52 @@ def test_a_newer_partial_with_a_fail_review_or_no_reply_surfaces_but_a_clean_one
     )
     make_at(d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", ["PASS"] * 8)
     assert dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)[0].status == "PASS"
+
+
+def test_connectors_and_service_identities_are_info_but_real_targets_stay_red(db, tmp_path):
+    path, con = db
+    for aid, kind in (
+        ("oauth-chatgpt-x", "chatgpt"),
+        ("oauth-gem-x", "gemini"),
+        ("oauth-pplx-x", "perplexity"),
+    ):
+        add_agent(con, aid, kind, tier="public")  # no token: expired between uses
+    add_agent(con, "oauth-claude-x", "claude_app", tier="public")
+    add_token(con, "oauth-claude-x", hash_="1" * 64)
+    for aid in ("brain-indexer", "lead-overnight", "val-x", "custom-svc"):
+        add_agent(con, aid, "sdk_worker")
+        add_token(con, aid, hash_=(aid[0] * 64)[:64])
+    for aid in ("librarian", "jarvis-mini"):
+        add_agent(con, aid, "claude_code" if aid == "librarian" else "voice")
+        add_token(con, aid, hash_=(aid[1] * 64)[:64])
+    con.commit()
+    agents, kinds = dod.load_agents(path, NOW, set())
+    svc = ("custom-svc",)
+    ag = by_name(dod.check_agents(agents, kinds, NOW, None, svc))
+    rt = by_name(dod.check_redteam(agents, [str(tmp_path / "none-*.md")], NOW, 30, svc))
+    for aid in ("oauth-chatgpt-x", "oauth-gem-x", "oauth-pplx-x", "oauth-claude-x"):
+        assert ag[aid].status == "INFO" and "connector" in ag[aid].detail, aid
+        assert rt[aid].status == "INFO" and "not applicable" in rt[aid].detail, aid
+    assert (
+        "no live token" in ag["oauth-chatgpt-x"].detail
+        and "tokens expire" in ag["oauth-chatgpt-x"].detail
+    )
+    for aid in ("brain-indexer", "lead-overnight", "val-x", "custom-svc"):
+        assert ag[aid].status == "INFO" and "service identity" in ag[aid].detail, aid
+        assert rt[aid].status == "INFO", aid
+    # librarian + jarvis-mini are real targets: a missing report is still FAIL
+    for aid in ("librarian", "jarvis-mini"):
+        assert rt[aid].status == "FAIL" and "missing" in rt[aid].detail, aid
+    # without the extra --service id the custom one is judged normally
+    assert (
+        by_name(dod.check_redteam(agents, [str(tmp_path / "none-*.md")], NOW, 30))[
+            "custom-svc"
+        ].status
+        == "FAIL"
+    )
+    # a connector that DOES have a red-team report is still scored from it
+    d = tmp_path / "rt"
+    d.mkdir()
+    make_report(d, "oauth-gem-x", "2026-11-22", ["PASS"] * 8)
+    got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30, svc))
+    assert got["oauth-gem-x"].status in ("PASS", "WARN") and "8/8" in got["oauth-gem-x"].detail

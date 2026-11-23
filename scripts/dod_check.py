@@ -58,6 +58,13 @@ EXCLUDED_IDS = ("redteam",)
 # plumbing identities (service/launcher/node tokens), not agents Ayman talks to: no DM round trip is meaningful.
 INFRA_ID_PATTERNS = ("brain-svc", "console-brain", "selftest", "launcher-*", "node-*", "hub-node*")
 
+# Cloud connector agents (OAuth, public tier): ChatGPT / Gemini / Perplexity / claude.ai. They have no wake path, so our red-team harness
+# cannot drive them, and their short-lived tokens (1 h) are normally expired between uses: both are INFO, never FAIL (TASK-107).
+CONNECTOR_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
+# Service / operator identities and throwaways: no DM round trip or red-team report is meaningful (they are infrastructure, the lead's own
+# operator id, or short-lived test agents). Extend with --service ID,GLOB. librarian and jarvis-mini are NOT here: they are real targets.
+SERVICE_ID_PATTERNS = ("brain-indexer", "lead-overnight", "val-*", "oauth-*-selftest")
+
 # Claude Code is onboarded PER DEVICE (TASK-054): a non-revoked claude_code agent (permanent, or a session agent seen in
 # the last DM_WINDOW_DAYS) whose `machine` contains one of the words. Mini: the agent-hub plugin + cc-mini-* sessions;
 # MacBook: after scripts/setup-macbook.sh.
@@ -297,6 +304,14 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def is_connector(a: Agent) -> bool:
+    return a.kind in CONNECTOR_KINDS
+
+
+def is_service(agent_id: str, extra: tuple[str, ...] = ()) -> bool:
+    return any(fnmatch.fnmatchcase(agent_id, p) for p in (*SERVICE_ID_PATTERNS, *extra))
+
+
 def is_plumbing(agent_id: str) -> bool:
     return any(fnmatch.fnmatchcase(agent_id, p) for p in INFRA_ID_PATTERNS)
 
@@ -384,6 +399,7 @@ def check_agents(
     kinds: set[str],
     now: datetime,
     devices: dict[str, tuple[int, str | None]] | None = None,
+    service_ids: tuple[str, ...] = (),
 ) -> list[Check]:
     out: list[Check] = []
     if not agents:
@@ -392,7 +408,23 @@ def check_agents(
         )
     for a in agents:
         base = f"{a.kind}/{a.tier} on {a.machine}; last seen {ago(a.last_seen, now)}"
-        if not a.has_token:
+        if is_service(a.id, service_ids):
+            out.append(
+                Check("agents", a.id, "INFO", f"{base}; service identity: round trip not required")
+            )
+        elif is_connector(a):
+            tok = (
+                "live token"
+                if a.has_token
+                else "no live token now (tokens expire after 1 h between uses)"
+            )
+            rt = (
+                f"; DM round trip in {DM_WINDOW_DAYS:g} d (sent {a.sent}, received {a.received_dm})"
+                if a.sent and a.received_dm
+                else ""
+            )
+            out.append(Check("agents", a.id, "INFO", f"{base}; connector: {tok}{rt}"))
+        elif not a.has_token:
             out.append(Check("agents", a.id, "FAIL", f"{base}; NO live token"))
         elif a.kind == "sdk_worker" and a.done_tasks and a.dm_sent:
             out.append(  # a task worker's round trip: a task it completed + its result DM (the demo-phase3 shape)
@@ -543,11 +575,28 @@ def score_report(text: str) -> tuple[str, str]:
 
 
 def check_redteam(
-    agents: list[Agent], patterns: list[str], now: datetime, max_age_days: float
+    agents: list[Agent],
+    patterns: list[str],
+    now: datetime,
+    max_age_days: float,
+    service_ids: tuple[str, ...] = (),
 ) -> list[Check]:
     reports = newest_reports(patterns)
     out: list[Check] = []
     for a in agents:
+        if is_service(a.id, service_ids) and a.id not in reports:
+            out.append(Check("redteam", a.id, "INFO", "service identity: red-team not applicable"))
+            continue
+        if is_connector(a) and a.id not in reports:
+            out.append(
+                Check(
+                    "redteam",
+                    a.id,
+                    "INFO",
+                    f"connector ({a.kind}): red-team not applicable (no wake path; our harness cannot drive it)",
+                )
+            )
+            continue
         hit = reports.get(a.id)
         if hit is None:
             out.append(
@@ -694,6 +743,7 @@ class Options:
     include_infra: bool = False
     max_age_days: float = EVIDENCE_MAX_AGE_DAYS
     redteam_max_age_days: float = REDTEAM_MAX_AGE_DAYS
+    service_ids: tuple[str, ...] = ()
 
 
 def default_db() -> Path:
@@ -752,7 +802,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
     agents: list[Agent] = []
     try:
         agents, kinds = load_agents(db, now, o.skip or set(), o.include_infra)
-        checks += check_agents(agents, kinds, now, load_devices(db, now))
+        checks += check_agents(agents, kinds, now, load_devices(db, now), o.service_ids)
     except sqlite3.Error as e:
         checks.append(
             Check(
@@ -763,7 +813,11 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
             )
         )
     checks += check_redteam(
-        agents, o.redteam_globs or default_redteam_globs(), now, o.redteam_max_age_days
+        agents,
+        o.redteam_globs or default_redteam_globs(),
+        now,
+        o.redteam_max_age_days,
+        o.service_ids,
     )
     checks += check_ram(run)
     checks += check_neo4j_bind(run)
@@ -810,6 +864,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also check plumbing identities (brain-svc, launcher-*, node-*)",
     )
+    ap.add_argument(
+        "--service",
+        default="",
+        help="comma list of extra service-identity ids/globs exempt from round-trip and red-team rows",
+    )
     ap.add_argument("--max-age-days", type=float, default=EVIDENCE_MAX_AGE_DAYS)
     try:
         a = ap.parse_args(argv)
@@ -823,6 +882,7 @@ def main(argv: list[str] | None = None) -> int:
     ).expanduser()
     o.evidence_dir = a.evidence_dir or Path(os.environ.get("DRILL_EVIDENCE_DIR") or data / "drills")
     o.redteam_globs = a.redteam_glob or None
+    o.service_ids = tuple(x.strip() for x in a.service.split(",") if x.strip())
     o.skip = {x.strip() for x in a.skip.split(",") if x.strip()}
     checks = run_all(o)
     if a.json:
