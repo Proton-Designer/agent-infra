@@ -12,6 +12,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.agents import passport as passports
 from hub.agents import service as agents
 from hub.console.service import ago
 from hub.console.text import reveal
@@ -143,6 +144,7 @@ async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, An
                 if task
                 else None
             ),
+            "pp": await passports.passport(db, aid),
             "seen": ago(a["presence"]["heartbeat_at"], now),
             "seen_at": a["presence"]["heartbeat_at"],
             "wake": _wake_type(wake_raw.get(aid)) or "none",
@@ -203,6 +205,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
     )
     return {
         "id": agent_id,
+        "pp": await passports.passport(db, agent_id),
         "name": trunc(a.get("display_name") or agent_id, 40),
         "kind": a["kind"],
         "tier": a["trust_tier"],

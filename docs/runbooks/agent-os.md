@@ -49,3 +49,10 @@ Design notes: `$SD/wip/os-design.md` (Linear's restraint, Vercel's navigation, T
   what wakes an agent (wakes carry no content); the result line says whether the agent has a wake configured.
 - **Status pills** now carry their probe reason as a tooltip and retry a failed probe once (a service busy for a moment is not
   "down"). They are computed from the hub DB and loopback probes, never from launchd.
+
+## v2.2 additions (TASK-114)
+
+- Peer/system text is clamped everywhere (Needs, #ops, bubbles, live activity): any unbroken string wraps instead of making a
+  one-character column; collapsed long blocks show 3 lines with "show all". `os_demo.py` has a 2000-character check at 390 px.
+- Agent cards show the passport (verification number with Copy, lifetime, the agent's own purpose, escaped); the Details sheet has the
+  full passport. Live (SSE) chat bubbles quote the message they answer without a reload.

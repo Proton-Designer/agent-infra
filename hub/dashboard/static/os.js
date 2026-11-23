@@ -142,6 +142,14 @@
     else if (t.hasAttribute("data-mention")) { var m = $("#post-form input[name=mentions]"), id = t.getAttribute("data-mention"); if (m) { var have = m.value.split(/[ ,]+/).filter(Boolean); if (have.indexOf(id) < 0) have.push(id); m.value = have.join(", "); } var ta2 = $("#post-form textarea"); if (ta2) { ta2.value += (ta2.value && !/\s$/.test(ta2.value) ? " " : "") + "@" + id + " "; ta2.focus(); } }
     else if (t.matches("#agents-top .seg button")) { $$("#agents-top .seg button").forEach(function (b) { b.classList.toggle("on", b === t); }); applyAgentFilter(); }
   });
+  doc.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-copy]") : null; if (!b) return;
+    var text = b.getAttribute("data-copy");
+    function done(ok) { toast(ok ? "copied " + text : "copy failed: select it by hand"); }
+    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); return; }
+    var ta = doc.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"; doc.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = doc.execCommand("copy"); } catch (x) {} doc.body.removeChild(ta); done(ok);
+  });
   function applyAgentFilter() {
     var q = $("#agent-q"); if (!q) return;
     var want = q.value.trim().toLowerCase(), f = ($("#agents-top .seg .on") || {getAttribute: function () { return ""; }}).getAttribute("data-f"), shown = 0, total = 0;

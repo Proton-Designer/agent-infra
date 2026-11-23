@@ -177,3 +177,22 @@ async def test_a_long_message_is_collapsed_with_an_expand(hub):
     c = await login(hub)
     page = (await c.get("/dashboard/channels/room-general")).text
     assert '<details class="long">' in page and "show all" in page and "x" * 300 in page
+
+
+async def test_passport_on_the_agent_card_and_in_the_detail_drawer(hub):
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("w1")
+    row = await hub.db.fetchone("SELECT passport_no FROM agents WHERE id='w1'")
+    number = row["passport_no"]
+    assert number and number.startswith("AH-")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET purpose=? WHERE id='w1'", ("<b>hi</b> be nice",))
+    c = await login(hub)
+    page = (await c.get("/dashboard/agents")).text
+    card = page.split('data-name="w1')[1].split("</article>")[0]
+    assert number in card and f'data-copy="{number}"' in card
+    assert (
+        "&lt;b&gt;hi&lt;/b&gt; be nice" in card and "<b>hi</b>" not in card
+    )  # peer-authored: escaped
+    drawer = (await c.get("/dashboard/agents/w1/drawer")).text
+    assert number in drawer and f'data-copy="{number}"' in drawer and "self-declared" in drawer

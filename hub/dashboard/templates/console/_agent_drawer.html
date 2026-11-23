@@ -1,6 +1,7 @@
 <div class="drawer-body" id="drawer-body">
 <header><h3>{{ d.name }} <span class="muted">{{ d.id }}</span></h3><button hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML" title="refresh">Refresh</button> <button class="close" type="button" data-close="drawer">Close</button></header>
 <p class="muted">{{ d.kind }} · {{ d.tier }} · {{ d.lifecycle }}</p>
+{% set pp = d.pp %}{% include "console/_passport.html" %}
 <h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
 {% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}
 <h4>Received (DMs and mentions)</h4>

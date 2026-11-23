@@ -265,6 +265,22 @@ def run(out: Path, browser: str) -> int:
 
             s.run(f"{size}: agent search + ping", filter_and_ping, f"agents-filter-{size}.png")
 
+            def passport_sheet() -> str:
+                page.goto(base + "/dashboard/agents", 0.8)
+                assert page.js("document.querySelectorAll('.agent-card .pp-no').length") > 0, (
+                    "no passport"
+                )
+                n = str(page.js("document.querySelector('.agent-card .pp-no').innerText"))
+                assert n.startswith("AH-"), n
+                page.js("document.querySelector('.agent-card button[hx-get$=drawer]').click()")
+                page.pump(1.0)
+                assert page.js("document.querySelectorAll('#drawer .passport').length") == 1, (
+                    "no passport in the sheet"
+                )
+                return f"card shows {n} with a Copy button; the detail sheet has the full passport"
+
+            s.run(f"{size}: passport on card + sheet", passport_sheet, f"passport-{size}.png")
+
             def long_text(size=size) -> str:
                 page.goto(base + "/dashboard/channels/room-general", 0.8)
                 page.type_text("#post-form textarea", "Q" * 2000)
