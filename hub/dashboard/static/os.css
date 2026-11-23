@@ -140,7 +140,10 @@ details > summary { cursor:pointer; color:var(--muted); padding:6px 0; } details
 .bubbles li.me { align-self:flex-end; background:var(--accent-soft); border-color:color-mix(in srgb,var(--accent) 35%,transparent); border-radius:14px 14px 4px 14px; }
 .bubbles li.sys { align-self:center; background:none; border:0; color:var(--muted); font-size:12px; max-width:100%; text-align:center; }
 .bubbles .meta { font-size:11.5px; color:var(--muted); margin-bottom:2px; white-space:normal; } .bubbles li.me .meta { text-align:right; }
-.post { display:grid; gap:8px; position:sticky; bottom:calc(var(--tab) + env(safe-area-inset-bottom,0px) + 8px); background:var(--s1); padding-top:8px; }
+.post { display:grid; gap:8px; background:var(--s1); padding-top:8px; }  /* TASK-129: in the flow, never sticky over the feed */
+.chat { display:flex; flex-direction:column; gap:8px; height:calc(100dvh - 300px); min-height:380px; }
+.chat > #feed.bubbles { flex:1 1 auto; min-height:0; max-height:none; overflow-y:auto; overscroll-behavior:contain; }
+.chat > .post { flex:none; }
 .post .send-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .post .send-row input { flex:1; min-width:120px; }
 
 /* ---- work ---- */
@@ -188,6 +191,7 @@ input.pin { text-align:center; font-size:28px; letter-spacing:.45em; padding:14p
   .tabbar .ic { width:22px; height:22px; } .tabbar a.on { color:var(--accent); background:var(--accent-soft); } .tabbar .badge-n { position:absolute; top:2px; right:calc(50% - 22px); background:var(--bad); color:#fff; border-radius:9px; font-size:10px; padding:0 5px; line-height:16px; }
   .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; } .kpi .n { font-size:26px; } .status { flex-wrap:nowrap; } .pause button { white-space:nowrap; min-height:36px; padding:0 10px; font-size:12.5px; } .top h1 { flex:1; } .grid { grid-template-columns:minmax(0,1fr); }
   .page > section { padding:14px; border-radius:var(--r); } button, .btn { min-height:44px; } input, select, textarea { font-size:16px; min-height:44px; } form.inline { width:100%; } form.inline input, form.inline select { flex:1; width:100%; }
+  .chat { height:calc(100dvh - 250px - var(--tab) - env(safe-area-inset-bottom,0px)); min-height:340px; }
   .bubbles { max-height:none; min-height:0; } .bubbles li { max-width:92%; } .cols { grid-template-columns:minmax(0,1fr); } .drawer { width:100%; } h2 { font-size:16px; }
   .chatrow { min-height:60px; } table.list, table.rooms { font-size:13px; }
 }

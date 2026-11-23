@@ -196,3 +196,21 @@ async def test_passport_on_the_agent_card_and_in_the_detail_drawer(hub):
     )  # peer-authored: escaped
     drawer = (await c.get("/dashboard/agents/w1/drawer")).text
     assert number in drawer and f'data-copy="{number}"' in drawer and "self-declared" in drawer
+
+
+def _static(name: str) -> str:
+    return (Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static" / name).read_text()
+
+
+async def test_chat_composer_stacks_under_a_scrolling_feed_and_enter_sends(hub):
+    """TASK-129: the feed and the composer share one flex column (no sticky composer over the feed), and the one
+    composer script sends on Enter, not on Shift+Enter or during IME composition or when blank."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    page = (await c.get("/dashboard/channels/room-general")).text
+    chat = page.split('<div class="chat">')[1]
+    assert chat.index('id="feed"') < chat.index('id="post-form"') < chat.index("</div></section>")
+    css, js = _static("os.css"), _static("os.js")
+    assert "position:sticky; bottom" not in css and ".chat > #feed.bubbles" in css
+    assert 'e.key !== "Enter"' in js and "e.shiftKey" in js and "e.isComposing" in js
+    assert "t.value.trim()" in js and "requestSubmit" in js and "nearBottom()" in js

@@ -5,13 +5,14 @@
 <details class="members-box"><summary>{{ room.members|length }} member{{ "s" if room.members|length != 1 }}</summary><div class="members">{% for m in room.members %}<span class="chip off" title="{{ m.kind }} · {{ m.trust_tier }}">{{ m.agent_id }}{% if m.role != "member" %} ({{ m.role }}){% endif %}</span> {% endfor %}</div></details>
 </section>
 <section class="wide"><h2>Live feed <span id="feed-state" class="muted">connecting…</span> <span class="muted">untrusted peer content, plain text</span></h2>
+<div class="chat">
 <ul id="feed" class="bubbles" data-room="{{ room.id }}">
 {% for m in room.messages %}<li class="{{ 'me' if m.from == 'ayman' else ('sys' if m.kind in ('system', 'status') else '') }}" data-id="{{ m.id }}"><div class="meta" title="{{ m.sent_at }}">#{{ m.seq }} · {{ m.from }} · {{ m.kind }}</div>{% if m.reply_to %}<div class="quote"><b>{{ m.reply_to.from }}</b> {{ m.reply_to.snippet }}</div>{% elif m.thread_root %}<div class="quote muted">reply in a thread</div>{% endif %}
 {% if m.content|length > 240 %}<details class="long"><summary>{{ m.content[:140] }}… <span class="muted">show all</span></summary><div>{{ m.content }}</div></details>{% else %}<div>{{ m.content }}</div>{% endif %}
 {% if room.i_am_member and m.kind not in ('system', 'status') %}<button type="button" class="reply" data-reply="{{ m.id }}" data-from="{{ m.from }}" aria-label="Reply to {{ m.from }}">Reply</button>{% endif %}</li>{% else %}<li class="empty sys">No messages yet. Say something below, or mention an agent to wake it.</li>{% endfor %}
 </ul>
 {% include "console/_post.html" %}
-</section>
+</div></section>
 {% if room.i_am_member and room.kind == "channel" and room.invitable %}<section class="wide"><details class="newroom"><summary class="btn">+ Invite an agent</summary>
 <form class="stack" hx-post="/dashboard/channels/{{ room.id }}/invite" hx-target="next .res" hx-swap="innerHTML">
 <input type="text" name="agents" list="invitable" placeholder="agent id" maxlength="400" required autocomplete="off"><datalist id="invitable">{% for a in room.invitable %}<option value="{{ a }}">{% endfor %}</datalist>

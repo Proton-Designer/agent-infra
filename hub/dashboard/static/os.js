@@ -111,6 +111,7 @@
   }
   var feed = $("#feed"), state = $("#feed-state");
   function toBottom() { if (feed) feed.scrollTop = feed.scrollHeight; }
+  function nearBottom() { return !feed || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; }
   if (feed && window.EventSource) {
     var room = feed.getAttribute("data-room");
     var es = new EventSource("/dashboard/stream");
@@ -118,10 +119,11 @@
     es.addEventListener("message", function (e) {
       var m; try { m = JSON.parse(e.data); } catch (x) { return; }
       if (room && m.room_id !== room) return;
+      var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
       var li = bubble(m, m.from === "ayman");
       if (!room) { var meta = li.firstChild; meta.textContent = (m.room || "") + " · " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
       while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
-      if (room) toBottom();
+      if (room && stick) toBottom();
     });
     es.addEventListener("lagging", function () { if (state) state.textContent = "lagging: reload the page"; es.close(); });
     es.onerror = function () { if (state) state.textContent = "reconnecting…"; };
@@ -129,7 +131,14 @@
   }
   // the composer: keep the focus and scroll after a send; Cmd/Ctrl-Enter sends
   doc.body.addEventListener("htmx:afterSwap", function (e) { if (e.target && e.target.id === "post-form") { var t = $("#post-form textarea"); if (t) t.focus(); toBottom(); if ($(".ok", e.target)) toast("sent"); } });
-  doc.addEventListener("keydown", function (e) { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && e.target.matches && e.target.matches("#post-form textarea")) { var b = $("#post-form button.primary"); if (b) b.click(); } });
+  // Enter sends, Shift+Enter is a newline; never mid-IME composition; blank text does not send. Every message composer (rooms, DMs, replies) is #post-form.
+  doc.addEventListener("keydown", function (e) {
+    var t = e.target; if (e.key !== "Enter" || !t || !t.matches || !t.matches("#post-form textarea")) return;
+    if (e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    if (!t.value.trim()) return;
+    var f = t.form; if (f && f.requestSubmit) f.requestSubmit(); else { var b = $("button.primary", f); if (b) b.click(); }
+  });
   // agents drawer close (kept from the old agents.js)
   doc.addEventListener("click", function (e) { var b = e.target.closest ? e.target.closest("[data-close]") : null; if (!b) return; var el = doc.getElementById(b.getAttribute("data-close")); if (el) el.replaceChildren(); });
 

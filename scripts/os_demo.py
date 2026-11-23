@@ -285,6 +285,65 @@ def run(out: Path, browser: str) -> int:
 
             s.run(f"{size}: thread reply", reply, f"reply-{size}.png")
 
+            def composer(size=size) -> str:
+                def key(k: str, code: int, mods: int = 0, text: str = "") -> None:
+                    for typ in ("keyDown", "keyUp"):
+                        page.send(
+                            "Input.dispatchKeyEvent",
+                            type=typ,
+                            key=k,
+                            code=k,
+                            windowsVirtualKeyCode=code,
+                            modifiers=mods,
+                            **({"text": text} if text and typ == "keyDown" else {}),
+                        )
+
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                n0 = page.js("document.querySelectorAll('.bubbles li[data-id]').length")
+                page.click("#post-form textarea")
+                key("Enter", 13, 0, "\r")  # empty: nothing is sent
+                page.pump(0.6)
+                assert page.js("document.querySelectorAll('.bubbles li[data-id]').length") == n0, (
+                    "empty Enter sent"
+                )
+                page.type_text("#post-form textarea", "line one")
+                key("Enter", 13, 8, "\r")  # Shift+Enter: a newline, not a send
+                page.send("Input.insertText", text="line two")
+                page.pump(0.4)
+                v = str(page.js("document.querySelector('#post-form textarea').value"))
+                assert "line one" in v and "\n" in v and "line two" in v, f"shift-enter: {v!r}"
+                key("Enter", 13, 0, "\r")  # Enter: sends both lines
+                page.pump(1.2)
+                for i in range(10):  # fill the feed so it has to scroll
+                    page.type_text("#post-form textarea", f"filler {i}: " + "text " * 25)
+                    key("Enter", 13, 0, "\r")
+                    page.pump(0.5)
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                page.pump(0.5)
+                page.type_text("#post-form textarea", f"the newest message from the {size} demo")
+                key("Enter", 13, 0, "\r")
+                page.pump(1.5)
+                geo = page.js(
+                    "(() => { const f = document.getElementById('feed'), p = document.getElementById('post-form'),"
+                    " l = f.lastElementChild, fb = f.getBoundingClientRect(), pb = p.getBoundingClientRect(), lb = l.getBoundingClientRect();"
+                    " return {feed_bottom: fb.bottom, post_top: pb.top, last_bottom: lb.bottom, last_text: l.innerText,"
+                    " scrollable: f.scrollHeight > f.clientHeight, at_bottom: f.scrollHeight - f.scrollTop - f.clientHeight < 4,"
+                    " page_x: document.documentElement.scrollWidth > innerWidth}; })()"
+                )
+                assert geo["feed_bottom"] <= geo["post_top"] + 1, (
+                    f"composer overlaps the feed: {geo}"
+                )
+                assert geo["last_bottom"] <= geo["feed_bottom"] + 1, (
+                    f"newest message is cut off: {geo}"
+                )
+                assert (
+                    "newest message" in geo["last_text"] and geo["scrollable"] and geo["at_bottom"]
+                ), geo
+                assert not geo["page_x"], "horizontal page scroll"
+                return "Enter sends, Shift+Enter is a newline, blank Enter does nothing; feed scrolls in its own area, composer sits below it, newest message fully visible"
+
+            s.run(f"{size}: composer + feed", composer, f"composer-{size}.png")
+
             def filter_and_ping() -> str:
                 page.goto(base + "/dashboard/agents", 0.8)
                 page.type_text("#agent-q", "mini")
