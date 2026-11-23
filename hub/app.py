@@ -21,6 +21,7 @@ from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
 from hub.console.agents_router import router as console_agents_router
 from hub.console.cc6_router import router as console_cc6_router
+from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
 from hub.console.setup_router import router as console_setup_router
 from hub.console.work_router import router as console_work_router
@@ -171,6 +172,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(goals_router)
     app.include_router(stream_router)
+    app.include_router(console_rooms_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

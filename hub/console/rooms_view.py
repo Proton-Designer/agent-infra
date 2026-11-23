@@ -1,0 +1,260 @@
+"""The console's "Rooms and DMs" list (TASK-130): structured, human-first. Read model only.
+
+Sections, in order: Agents (agents-direct, spectre-desk, other channels, and the owner's DMs with live agents) · System (the feeds:
+#ops, #work-queue, ...) · Agent-to-agent DMs (the owner is not in them) · Archive (collapsed). A room lands in the Archive by rule
+(a member is revoked or expired, a member is a test agent, nothing said for 7 days) or because the owner archived it; the owner can
+always pull one back out (`console_state`). Nothing is ever deleted. Names are what a person reads: an alias or display name,
+never `oauth-claude-ai-cb7f`."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.agents import alias as alias_mod
+from hub.console.service import ago
+from hub.db.conn import Database
+from hub.db.util import now as now_iso
+
+QUIET_DAYS = 7
+SEARCH_MEMBERS_MAX = 8
+# agents that exist only for tests / probes: any room they are in is clutter (automatic Archive)
+TEST_AGENT = re.compile(
+    r"^(redteam|rt-.*|val-.*|.*-peer-test|jarvis-e2e-.*|oauth-oauth-smoke.*|selftest.*)$"
+)
+# the feeds, in the order a person wants them
+SYSTEM_ORDER = (
+    "#ops",
+    "#work-queue",
+    "#brain-updates",
+    "#brain-inbox",
+    "#general",
+    "#announcements",
+)
+KIND_LABEL = {
+    "claude_app": "Claude app",
+    "claude_code": "Claude Code",
+    "claude_routine": "Routine",
+    "subagent": "Sub-agent",
+    "sdk_worker": "Worker",
+    "spectre": "Slack bridge",
+    "chatgpt": "ChatGPT",
+    "gemini": "Gemini",
+    "perplexity": "Perplexity",
+    "voice": "Voice",
+    "human": "You",
+    "system": "System",
+}
+
+
+def is_test_agent(agent_id: str) -> bool:
+    return bool(TEST_AGENT.match(agent_id))
+
+
+def _parse(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _pretty(alias: str) -> str:
+    return alias[:1].upper() + alias[1:]
+
+
+def initials(label: str) -> str:
+    words = [w for w in re.split(r"[\s#_./-]+", label) if w]
+    if len(words) >= 2:
+        return (words[0][0] + words[1][0]).upper()
+    return (words[0][:2] if words else "?").upper()
+
+
+class Who:
+    """How one agent is shown: alias or display name, a kind chip, and whether it is gone / a test agent."""
+
+    def __init__(self, row: Any, aliases: list[str], owner_id: str) -> None:
+        self.id: str = row["agent_id"]
+        self.kind: str = row["kind"]
+        self.owner = self.id == owner_id
+        dn = (row["display_name"] or "").strip()
+        if self.owner:
+            self.name = "You"
+        elif aliases:
+            self.name = _pretty(aliases[0])
+        elif dn and dn != self.id:
+            self.name = dn[:40]
+        else:
+            self.name = self.id
+        self.aliases = aliases
+        self.chip: str = KIND_LABEL.get(self.kind) or self.kind
+        self.revoked = bool(row["revoked_at"])
+        exp = _parse(row["expires_at"])
+        self.expired = exp is not None and exp <= datetime.now(UTC)
+        self.test = is_test_agent(self.id)
+
+    @property
+    def gone(self) -> bool:
+        return self.revoked or self.expired
+
+
+def _kind_of(r: Any, owner_id: str, members: list[Who]) -> str:
+    if r["kind"] == "dm":
+        return "agents" if any(m.owner for m in members) else "a2a"
+    if r["created_by"] == "system" and r["kind"] == "channel":
+        return "system"
+    return "agents"
+
+
+def _archive_reason(
+    r: Any, members: list[Who], unread: int, last: datetime | None, now: datetime, section: str
+) -> str | None:
+    state = r["console_state"]
+    if state == "archived":
+        return "archived by you"
+    if state == "visible":
+        return None
+    if section == "system":
+        return None  # the feeds are never filed away by a rule
+    others = [m for m in members if not m.owner]
+    if any(m.gone for m in others):
+        return "a member is revoked or expired"
+    if any(m.test for m in others):
+        return "test agent"
+    if unread:
+        return None  # something unread is never hidden by the quiet rule
+    created = _parse(r["created_at"])
+    newest = max([t for t in (last, created) if t is not None], default=None)
+    if newest is not None and now - newest > timedelta(days=QUIET_DAYS):
+        return f"quiet for {QUIET_DAYS}+ days"
+    return None
+
+
+async def build(db: Database, owner_id: str, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    rooms = await db.fetchall(
+        "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state,"
+        " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
+        " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = :me) AS my_read,"
+        " (SELECT COUNT(*) FROM messages u WHERE u.room_id = r.id AND u.sender_id != :me AND u.seq >"
+        "   COALESCE((SELECT last_read_seq FROM members o2 WHERE o2.room_id = r.id AND o2.agent_id = :me), 2147483647)) AS unread"
+        " FROM rooms r WHERE r.archived_at IS NULL",
+        {"me": owner_id},
+    )
+    member_rows = await db.fetchall(
+        "SELECT m.room_id, m.agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at"
+        " FROM members m JOIN agents a ON a.id = m.agent_id ORDER BY m.agent_id"
+    )
+    aliases = await alias_mod.aliases_of(db)
+    by_room: dict[str, list[Who]] = {}
+    for m in member_rows:
+        by_room.setdefault(m["room_id"], []).append(
+            Who(m, aliases.get(m["agent_id"], []), owner_id)
+        )
+
+    sections: dict[str, list[dict[str, Any]]] = {
+        "agents": [],
+        "system": [],
+        "a2a": [],
+        "archive": [],
+    }
+    for r in rooms:
+        members = by_room.get(r["id"], [])
+        others = [m for m in members if not m.owner]
+        section = _kind_of(r, owner_id, members)
+        unread = r["unread"] if r["my_read"] is not None else 0
+        last = _parse(r["last_activity"])
+        reason = _archive_reason(r, members, unread, last, now, section)
+        if r["kind"] == "dm":
+            names = (
+                [m.name for m in members]
+                if section == "a2a"
+                else ["You", *[m.name for m in others]]
+            )
+            label = " ↔ ".join(names) or r["id"]
+            chips = sorted({m.chip for m in others})
+            avatar = initials(others[0].name if others else label)
+            q_names = [m.name for m in members] + [x for m in members for x in (m.id, *m.aliases)]
+        else:
+            label = r["name"] or r["id"]
+            chips = []
+            avatar = "#"
+            # members are searchable only in small rooms: in a 60-member feed every name would match every search
+            q_names = (
+                [x for m in members for x in (m.name, m.id, *m.aliases)]
+                if len(members) <= SEARCH_MEMBERS_MAX
+                else []
+            )
+        row = {
+            "id": r["id"], "label": label, "avatar": avatar, "dm": r["kind"] == "dm", "chips": chips,
+            "members": len(members), "unread": unread, "last": ago(r["last_activity"], now) if r["last_activity"] else "never",
+            "last_ts": r["last_activity"] or "", "topic": r["topic"] or "", "section": section, "reason": reason,
+            "state": r["console_state"], "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
+            "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),
+        }  # fmt: skip
+        sections["archive" if reason else section].append(row)
+
+    for key in (
+        "agents",
+        "a2a",
+        "archive",
+    ):  # unread first, then newest first (stable sorts, last key applied first)
+        sections[key].sort(key=lambda x: x["label"].lower())
+        sections[key].sort(key=lambda x: x["last_ts"], reverse=True)
+        sections[key].sort(key=lambda x: x["unread"] == 0)
+    sections["system"].sort(key=lambda x: (x["pin"], x["label"].lower()))
+    order = (
+        ("agents", "Agents", "Channels with agents and your direct messages"),
+        ("system", "System", "Feeds the hub writes to"),
+        ("a2a", "Agent-to-agent DMs", "Conversations between agents (you are not in them)"),
+        ("archive", "Archive", "Finished, expired or test conversations; nothing is deleted"),
+    )
+    out = [
+        {"key": k, "title": t, "hint": h, "rows": sections[k], "unread": sum(r["unread"] for r in sections[k]), "count": len(sections[k])}
+        for k, t, h in order
+    ]  # fmt: skip
+    return {"sections": out, "unread": sum(s["unread"] for s in out if s["key"] != "archive")}
+
+
+async def set_state(db: Database, actor: str, room_id: str, state: str) -> bool:
+    """Owner action: 'archived' files the room away, 'visible' pulls it out of the (automatic) Archive. Audited; False = no such room."""
+    from hub.auth.audit import audit
+
+    if state not in ("archived", "visible"):
+        raise ValueError("state")
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE rooms SET console_state=?, console_state_at=? WHERE id=?",
+            (state, now_iso(), room_id),
+        )
+        if cur.rowcount != 1:
+            return False
+        await audit(
+            c,
+            actor,
+            "console.room.archive" if state == "archived" else "console.room.unarchive",
+            room_id,
+        )
+    return True
+
+
+async def agent_picker(db: Database, owner_id: str) -> list[dict[str, Any]]:
+    """Live agents the owner can start a DM with, for the New DM page: readable names, kind chip, whether a DM exists."""
+    aliases = await alias_mod.aliases_of(db)
+    rows = await db.fetchall(
+        "SELECT a.id AS agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at FROM agents a"
+        " WHERE a.revoked_at IS NULL AND a.kind NOT IN ('system','human') AND a.id != ?"
+        " AND (a.expires_at IS NULL OR a.expires_at > ?) ORDER BY a.id LIMIT 300",
+        (owner_id, now_iso()),
+    )
+    out = []
+    for r in rows:
+        w = Who(r, aliases.get(r["agent_id"], []), owner_id)
+        if w.test:
+            continue
+        out.append({"id": w.id, "name": w.name, "chip": w.chip, "aliases": w.aliases, "avatar": initials(w.name),
+                    "q": " ".join([w.name, w.id, *w.aliases, w.chip]).lower()})  # fmt: skip
+    out.sort(key=lambda x: x["name"].lower())
+    return out

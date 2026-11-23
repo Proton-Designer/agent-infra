@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import channels, service
+from hub.console import channels, rooms_view, service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -125,7 +125,7 @@ async def channels_page(request: Request) -> Response:
     return render(
         request,
         "console/channels.html",
-        rooms=await channels.rooms_list(db, got.agent_id),
+        view=await rooms_view.build(db, got.agent_id),
         panels=panels,
         **await _chrome(request, got, "channels"),
     )

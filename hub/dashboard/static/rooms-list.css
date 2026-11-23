@@ -1,0 +1,32 @@
+/* TASK-130: the Rooms and DMs list: sections, compact one-line rows, filter. */
+.rl-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.rl-top h2 { margin:0; display:flex; align-items:center; gap:8px; }
+.rl-actions { display:flex; flex-wrap:wrap; align-items:flex-start; gap:8px; }
+.rl-filter { width:100%; margin:12px 0 4px; min-height:40px; }
+.rl-sec { margin-top:14px; }
+.rl-head, .rl-archive > summary { display:flex; align-items:center; gap:8px; margin:0 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); cursor:default; }
+.rl-archive > summary { cursor:pointer; list-style:none; } .rl-archive > summary::-webkit-details-marker { display:none; }
+.rl-archive > summary::before { content:"▸"; } .rl-archive[open] > summary::before { content:"▾"; }
+.rl-count { font-size:12px; background:var(--s2); border:1px solid var(--line); border-radius:999px; padding:0 8px; text-transform:none; letter-spacing:0; }
+.rl-hint { margin-left:auto; font-size:12px; text-transform:none; letter-spacing:0; font-weight:400; }
+.rl-head .unread, .rl-top .unread, .rl-row .unread { background:var(--accent); color:var(--accent-fg); border-radius:999px; min-width:20px; text-align:center; font-size:11px; padding:0 6px; line-height:20px; font-weight:650; }
+.rl-list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:var(--r); background:var(--s1); overflow:hidden; }
+.rl-row { display:flex; align-items:center; border-top:1px solid var(--line); } .rl-row:first-child { border-top:0; }
+.rl-row[hidden], .rl-sec[hidden] { display:none; }
+.rl-link { display:flex; align-items:center; gap:10px; flex:1; min-width:0; padding:6px 12px; min-height:44px; color:var(--fg); text-decoration:none; }
+.rl-list.compact .rl-link { min-height:36px; }
+.rl-row:hover, .rl-row.sel { background:var(--s2); } .rl-row.sel { box-shadow:inset 3px 0 0 var(--accent); }
+.rl-link:hover { text-decoration:none; }
+.rl-av { width:28px; height:28px; font-size:11px; } .rl-av::after { display:none; } .rl-av.dm { background:var(--s3); color:var(--fg); }
+.rl-t { flex:1; min-width:0; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .rl-t b { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.rl-row.has-unread .rl-t b { font-weight:750; }
+.rl-chip { font-size:11px; color:var(--muted); border:1px solid var(--line2); border-radius:999px; padding:0 7px; white-space:nowrap; }
+.rl-why { font-size:11px; color:var(--warn); white-space:nowrap; }
+.rl-meta { color:var(--muted); font-size:12px; white-space:nowrap; }
+.rl-act { margin-right:8px; min-height:28px; padding:0 10px; font-size:12px; opacity:.55; } .rl-row:hover .rl-act, .rl-row.sel .rl-act, .rl-act:focus { opacity:1; }
+@media (max-width: 700px) {
+  .rl-meta { display:none; } .rl-hint { display:none; } .rl-act { opacity:1; }
+  .rl-link { min-height:52px; }
+}
+/* the agent picker (New DM) */
+.rl-picker .rl-t small { color:var(--muted); font-size:12px; }

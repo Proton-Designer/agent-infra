@@ -1,17 +1,36 @@
 {% extends "console/base_console.html" %}
-{% block title %}Channels · Agent Hub{% endblock %}
+{% block title %}Chat · Agent Hub{% endblock %}
 {% block content %}
-<section class="wide"><h2>Rooms and DMs</h2>
+<link rel="stylesheet" href="/dashboard/static/rooms-list.css">
+<section class="wide rl" id="rooms">
+<div class="rl-top">
+<h2>Rooms and DMs{% if view.unread %} <span class="unread" title="unread in total">{{ view.unread }}</span>{% endif %}</h2>
+<div class="rl-actions">
+<a class="btn" href="/dashboard/dm" id="new-dm">+ New DM</a>
 <details class="newroom"><summary class="btn">+ New channel</summary>
 <form class="stack" hx-post="/dashboard/channels" hx-target="next .res" hx-swap="innerHTML">
 <input type="text" name="name" placeholder="#channel-name" maxlength="64" required pattern="#?[a-z0-9][a-z0-9_-]*" title="lowercase letters, digits, - and _">
 <input type="text" name="topic" placeholder="topic (optional)" maxlength="200">
-<input type="text" name="members" placeholder="members to add (agent ids, comma separated; optional)" maxlength="400">
+<input type="text" name="members" placeholder="members to add (agent ids or aliases, comma separated; optional)" maxlength="400">
 <button class="primary">Create channel</button><span class="res" aria-live="polite"></span></form></details>
-<div class="chatlist">
-{% for r in rooms %}
-<a class="chatrow" href="/dashboard/channels/{{ r.id }}"><span class="avatar" aria-hidden="true">{{ ("#" if r.kind != "dm" else r.label[:2]|upper) }}</span><span class="t"><b>{{ r.label }}</b><span class="sub">{{ r.kind }} · {{ r.members }} member{{ "s" if r.members != 1 }} · {{ r.rate }} msgs/h · last {{ r.last }}</span></span>{% if r.unread %}<span class="unread">{{ r.unread }}</span>{% endif %}</a>
-{% else %}<p class="empty">No rooms yet. Create a channel above, or open an agent card and press Message.</p>{% endfor %}
-</div></section>
+</div>
+</div>
+<input type="search" id="rl-filter" class="rl-filter" placeholder="Filter by name or member…" title="↑ ↓ move · Enter open · / focus · Esc clear" autocomplete="off" aria-label="Filter rooms and DMs">
+{% for s in view.sections %}
+{% if s.key == "archive" %}
+<details class="rl-sec rl-archive" data-sec="archive"{% if not s.count %} hidden{% endif %}><summary><span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span><span class="rl-hint">{{ s.hint }}</span></summary>
+<ul class="rl-list">{% for r in s.rows %}{% include "console/_room_row.html" %}{% endfor %}</ul>
+</details>
+{% else %}
+<div class="rl-sec" data-sec="{{ s.key }}"{% if not s.count %} hidden{% endif %}>
+<h3 class="rl-head"><span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span>{% if s.unread %}<span class="unread" title="unread">{{ s.unread }}</span>{% endif %}<span class="rl-hint">{{ s.hint }}</span></h3>
+<ul class="rl-list{% if s.key == "system" %} compact{% endif %}">{% for r in s.rows %}{% include "console/_room_row.html" %}{% endfor %}</ul>
+</div>
+{% endif %}
+{% endfor %}
+{% if not view.sections|selectattr("count")|list %}<p class="empty">No rooms yet. Create a channel above, or press New DM.</p>{% endif %}
+<p class="empty rl-none" hidden>Nothing matches that filter.</p>
+</section>
 <section class="wide"><h2>Bridges</h2>{% include "console/_bridges.html" %}</section>
 {% endblock %}
+{% block scripts %}<script src="/dashboard/static/rooms-list.js"></script>{% endblock %}

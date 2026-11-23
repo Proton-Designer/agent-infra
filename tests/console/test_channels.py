@@ -36,9 +36,9 @@ async def test_rooms_list_shows_dms_unread_and_rate(hub):
     await add_message(hub, "w1", body="dm for you", room=room)
     c = await login(hub)
     html = (await c.get("/dashboard/channels")).text
-    assert "#general" in html and "ayman ↔ w1" in html
+    assert "#general" in html and "You ↔ w1" in html
     assert f"/dashboard/channels/{room}" in html
-    row = next(x for x in html.split('<a class="chatrow"') if "ayman ↔ w1" in x)
+    row = next(x for x in html.split('<li class="rl-row') if "You ↔ w1" in x)
     assert '<span class="unread">1</span>' in row  # one unread DM for ayman
 
 
