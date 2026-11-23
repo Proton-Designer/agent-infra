@@ -20,6 +20,7 @@ from typing import Any
 
 import aiosqlite
 
+from hub.agents import alias
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
@@ -237,6 +238,7 @@ def check_verify_rate(caller: str) -> None:
 async def verify(db: Database, agent_id: str, number: Any) -> dict[str, Any]:
     """{valid, state}: valid is True only when `number` is the number issued to this agent AND the agent is still active (a
     revoked or expired agent is never "valid"; `state` says which, so a caller cannot take it for trusted). Constant-time compare."""
+    agent_id = await alias.resolve(db, agent_id)
     row = await db.fetchone(
         "SELECT passport_no, revoked_at, expires_at FROM agents WHERE id=?", (agent_id,)
     )
@@ -277,6 +279,7 @@ def _reachability(r: Any) -> str | None:
 
 
 async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
+    agent_id = await alias.resolve(db, agent_id)
     r = await db.fetchone(
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier, a.created_at, a.expires_at,"
         " a.revoked_at, a.passport_no, a.agent_type, a.purpose, a.lifetime, a.owner, a.wake, p.heartbeat_at,"

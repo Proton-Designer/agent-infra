@@ -163,8 +163,11 @@ async def spectre_case(env: Env, mode: str, dm: bool = False):
         await c.execute(
             "INSERT OR IGNORE INTO members(room_id, agent_id, role, notify, joined_at) VALUES ('room-general','spectre','member','all','2026-01-01T00:00:00.000Z')"
         )
-        if dm:  # an open contact policy: the DM itself is allowed
-            await c.execute("UPDATE agents SET contact_policy='open' WHERE id='spectre'")
+        # spectre now starts open (TASK-121): state the policy under test explicitly
+        await c.execute(
+            "UPDATE agents SET contact_policy=? WHERE id='spectre'",
+            ("open" if dm else "contacts_only",),  # open: the DM itself is allowed
+        )
     call, cm = await make_call(env, "me")
     t = [0.0]
 

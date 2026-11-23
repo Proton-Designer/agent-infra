@@ -248,6 +248,8 @@ async def list_agents(
         }
         if r["presence"].get("reachability"):  # offline, but there is a way to reach it
             item["reachability"] = r["presence"]["reachability"]
+        if r.get("aliases"):  # short names that also reach this agent (dm, mentions, whois)
+            item["aliases"] = r["aliases"]
         if full:
             card = r.get("agent_card") or {}
             item.update(

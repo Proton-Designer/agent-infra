@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from hub.agents import brain_defaults
 from hub.app import create_app
 from hub.config import Settings
 from hub.oauth import cimd, service
@@ -1127,3 +1128,80 @@ async def test_self_registered_clients_are_labelled_on_the_pending_card_and_in_n
     assert "<b>None</b>" not in page
     pend = await service.pending(rig.hub.db)
     assert sorted(p["registered"] for p in pend) == [False, True]
+
+
+# ---------------------------------------------------------------- TASK-121: durable Brain + contact defaults on approval
+BRAIN = ("hub:read", "hub:send", "brain:read")
+
+
+async def agent_row(rig, agent_id):
+    row = await rig.hub.db.fetchone(
+        "SELECT scopes, contact_policy FROM agents WHERE id=?", (agent_id,)
+    )
+    return json.loads(row["scopes"]), row["contact_policy"]
+
+
+async def test_approval_grants_content_and_every_domain_but_deen_and_opens_contact(rig):
+    rid, _, _ = await rig.start()
+    agent_id = await rig.approve(rid, scopes=("hub:read", "hub:send", "brain:read"))
+    scopes, contact = await agent_row(rig, agent_id)
+    assert (
+        "brain:read_content" in scopes
+        and "brain:read:business" in scopes
+        and "brain:read:research" in scopes
+    )
+    assert "brain:read:deen" not in scopes and {"hub:read", "hub:send", "brain:read"} <= set(scopes)
+    assert contact == "open"  # claude_app is an open kind
+    row = await rig.hub.db.fetchone("SELECT scopes_granted FROM oauth_requests WHERE id=?", (rid,))
+    assert "brain:read_content" in json.loads(
+        row["scopes_granted"]
+    )  # the record shows what was really granted
+    # an owner who ticks deen by hand does not get it for an agent that is not on the allow-list
+    rid2, _, _ = await rig.start()
+    again = await rig.approve(rid2, scopes=("hub:read", "brain:read", "brain:read:deen"))
+    assert again == agent_id and "brain:read:deen" not in (await agent_row(rig, again))[0]
+
+
+async def test_deen_goes_only_to_the_allow_listed_agent_and_a_reconnect_keeps_it(rig, monkeypatch):
+    rid, _, _ = await rig.start()
+    first = await rig.approve(rid, scopes=BRAIN)
+    monkeypatch.setenv("HUB_BRAIN_DEEN_AGENTS", first)
+    rid2, _, _ = await rig.start()
+    again = await rig.approve(rid2, scopes=BRAIN)  # the same connector re-approved
+    scopes, _ = await agent_row(rig, again)
+    assert again == first and "brain:read:deen" in scopes and "brain:read_content" in scopes
+    # the allow-list is by agent id: another connector never gets deen
+    assert "brain:read:deen" not in brain_defaults.target(["brain:read"], "oauth-other-1111")
+
+
+async def test_auto_approve_of_a_connector_that_already_holds_content_still_works(rig):
+    from hub.oauth.service import auto_approve
+
+    rid, _, _ = await rig.start()
+    agent_id = await rig.approve(
+        rid, scopes=BRAIN
+    )  # now holds brain:read_content (the tier ceiling does not list it)
+    rid2, _, _ = await rig.start()
+    res = await auto_approve(
+        rig.hub.db, rid2, "claude_app"
+    )  # used to fail checked_grant on the content scope
+    assert res["agent_id"] == agent_id and "brain:read_content" in res["scopes"]
+
+
+async def test_the_owners_choice_is_respected_no_brain_means_no_brain_and_explicit_domains_stay(
+    rig,
+):
+    rid, _, _ = await rig.start()
+    agent_id = await rig.approve(rid, scopes=("hub:read",))  # the owner declined the Brain
+    assert (await agent_row(rig, agent_id))[0] == ["hub:read"]
+    rid2, _, _ = await rig.start()
+    await rig.approve(
+        rid2, scopes=("hub:read", "brain:read", "brain:read:projects", "brain:read:deen")
+    )
+    scopes = (await agent_row(rig, agent_id))[0]
+    assert (
+        "brain:read:projects" in scopes and "brain:read:business" not in scopes
+    )  # typed domains kept as typed
+    assert (
+        "brain:read:deen" not in scopes and "brain:read_content" not in scopes
+    )  # deen only for the allow-list

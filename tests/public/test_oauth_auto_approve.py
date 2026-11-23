@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from hub.agents import brain_defaults
 from hub.app import create_app
 from hub.config import Settings
 from hub.dashboard.router import oauth_signature
@@ -27,7 +28,9 @@ STRANGER = "https://stranger.example.org/oauth/client.json"
 STRANGER_CB = "https://stranger.example.org/cb"
 UNMAPPED = "https://unmapped.example.net/oauth/client.json"  # allow-listed, but no connector kind for the host
 UNMAPPED_CB = "https://unmapped.example.net/cb"
-FULL = ["brain:read", "hub:read", "hub:send", "hub:tasks"]
+FULL = brain_defaults.target(
+    ["brain:read", "hub:read", "hub:send", "hub:tasks"], "an-agent"
+)  # + content + every domain but deen (TASK-121)
 
 
 class AutoRig(Rig):

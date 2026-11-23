@@ -139,9 +139,9 @@ async def test_admin_create_validations(hub):
         json={"id": "u", "kind": "voice", "scopes": ["bogus"]},
     )
     assert r.status_code == 422
-    # public default contact policy
+    # public default contact policy: an open KIND (a cloud connector, spectre; HUB_OPEN_CONTACT_KINDS) starts open (TASK-121)
     row = await hub.db.fetchone("SELECT contact_policy FROM agents WHERE id='duet'")
-    assert row["contact_policy"] == "contacts_only"
+    assert row["contact_policy"] == "open"
     joined = await hub.db.fetchall("SELECT room_id FROM members WHERE agent_id='duet'")
     assert {r["room_id"] for r in joined} == {
         "room-general",

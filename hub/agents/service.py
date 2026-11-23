@@ -9,10 +9,11 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import passport
+from hub.agents import alias, passport
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
+from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.wake import WakePolicy, validate_wake
@@ -39,6 +40,14 @@ class Created:
     expires_at: str | None
 
 
+def default_contact_policy(kind: str, tier: str) -> str:
+    """Public/external agents start `contacts_only`, EXCEPT the kinds in HUB_OPEN_CONTACT_KINDS (the owner-approved cloud connectors
+    and spectre: they are meant to be reachable by the other agents; TASK-121). An explicit contact_policy always wins."""
+    if kind in get_settings().open_contact_kinds:
+        return "open"
+    return "contacts_only" if tier in ("public", "external") else "open"
+
+
 async def _exists(conn: aiosqlite.Connection, agent_id: str) -> bool:
     async with conn.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)) as cur:
         return await cur.fetchone() is not None
@@ -63,8 +72,13 @@ async def _insert_agent(
 ) -> Created:
     if await _exists(conn, id):
         raise AgentError(409, "conflict", f"agent {id} already exists")
+    async with conn.execute("SELECT 1 FROM agent_aliases WHERE alias=?", (id,)) as cur:
+        if (
+            await cur.fetchone() is not None
+        ):  # one namespace: an agent id never equals an alias (TASK-121)
+            raise AgentError(409, "conflict", f"{id} is an alias of another agent")
     if contact_policy is None:
-        contact_policy = "contacts_only" if tier in ("public", "external") else "open"
+        contact_policy = default_contact_policy(kind, tier)
     ts = now()
     try:
         await conn.execute(
@@ -476,11 +490,16 @@ async def list_agents(
             sql += f" AND {col} = :{name}"
             params[name] = val
     rows = await db.fetchall(sql + " ORDER BY a.id", params)
-    return [_row(r) for r in rows]
+    names = await alias.aliases_of(db)
+    out = [_row(r) for r in rows]
+    for d in out:
+        if d["id"] in names:
+            d["aliases"] = names[d["id"]]
+    return out
 
 
 async def get_agent(db: Database, agent_id: str) -> dict[str, Any] | None:
-    rows = await list_agents(db, agent_id=agent_id)
+    rows = await list_agents(db, agent_id=await alias.resolve(db, agent_id))
     return rows[0] if rows else None
 
 

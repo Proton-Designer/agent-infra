@@ -53,6 +53,30 @@ class Settings(BaseSettings):
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",
     ]
+    # TASK-121 (durable versions of last night's prod DB edits). Agent KINDS that start with contact_policy='open' instead of
+    # contacts_only: the owner-approved cloud connectors and spectre (HUB_OPEN_CONTACT_KINDS, comma list; an explicit
+    # contact_policy on create always wins; `hub agent sync-brain-scopes --contacts` aligns existing agents).
+    open_contact_kinds: Annotated[list[str], NoDecode] = [
+        "claude_app",
+        "chatgpt",
+        "gemini",
+        "perplexity",
+        "spectre",
+    ]
+    # Brain domains a public-tier agent is granted (brain:read_content + brain:read:<domain>) when an OAuth grant is approved and by
+    # `hub agent sync-brain-scopes`: HUB_BRAIN_DOMAINS (comma list of top-level domains), minus `deen` unless the agent id is in
+    # HUB_BRAIN_DEEN_AGENTS (prod: oauth-claude-ai-cb7f,spectre). Default empty allow-list = nobody gets deen.
+    brain_domains: Annotated[list[str], NoDecode] = [
+        "business",
+        "build",
+        "deen",
+        "inbox",
+        "people",
+        "personal",
+        "projects",
+        "research",
+    ]
+    brain_deen_agents: Annotated[list[str], NoDecode] = []
     # TASK-104: the console (/dashboard) and its PIN login (/os) are reachable on the PUBLIC host too (Ayman's request: a link
     # that works on any device). Nothing is served until a PIN is set (`hub os-pin set`); False = the public host never forwards it.
     os_public_enabled: bool = True
@@ -79,6 +103,9 @@ class Settings(BaseSettings):
         "wake_secret_items",
         "public_authorization_servers",
         "oauth_auto_approve",
+        "open_contact_kinds",
+        "brain_domains",
+        "brain_deen_agents",
         mode="before",
     )
     @classmethod

@@ -12,7 +12,8 @@ from typing import Any
 
 import typer
 
-from hub.agents import service
+from hub.agents import alias as alias_mod
+from hub.agents import brain_defaults, service
 from hub.agents.service import AgentError
 from hub.auth import scopes as sc
 from hub.config import get_settings
@@ -192,6 +193,60 @@ def agent_revoke_scope(
 ) -> None:
     """Remove scopes from an agent."""
     _scope_cmd(agent_id, scopes, db, grant=False)
+
+
+@agent_app.command("alias")
+def agent_alias(
+    alias_name: str = typer.Argument(..., metavar="ALIAS", help="the short name"),
+    agent_id: str | None = typer.Argument(None, help="the agent id it names (not with --remove)"),
+    remove: bool = typer.Option(False, "--remove", help="delete the alias"),
+    db: str | None = DbOption,
+) -> None:
+    """Give an agent a short name that works wherever an agent is named (dm, mentions, whois). `--remove` deletes it."""
+    if remove == (agent_id is not None):
+        typer.echo("error: give an agent id, or --remove (not both)", err=True)
+        raise typer.Exit(2)
+
+    async def fn(d: Database) -> dict[str, Any]:
+        try:
+            if remove:
+                return await alias_mod.remove_alias(d, "cli", alias_name)
+            assert agent_id is not None
+            return await alias_mod.set_alias(d, "cli", alias_name, agent_id)
+        except alias_mod.AliasError as e:
+            raise AgentError(e.status, e.code, e.message) from e
+
+    r = _run(db, fn)
+    typer.echo(("removed: " if remove else "alias: ") + f"{r['alias']} -> {r['agent_id']}")
+
+
+@agent_app.command("sync-brain-scopes")
+def agent_sync_brain_scopes(
+    contacts: bool = typer.Option(
+        False, "--contacts", help="also set contact_policy=open on agents of an open kind"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="print the diff, change nothing"),
+    db: str | None = DbOption,
+) -> None:
+    """Bring every active public-tier agent in line with the Brain defaults (content + all domains except deen; deen only for
+    HUB_BRAIN_DEEN_AGENTS). Idempotent; prints the diff."""
+
+    async def fn(d: Database) -> list[dict[str, Any]]:
+        return await brain_defaults.sync(d, "cli", contacts=contacts, dry_run=dry_run)
+
+    rows = _run(db, fn)
+    for r in rows:
+        typer.echo(
+            f"{r['agent']}: +[{', '.join(r['added'])}] -[{', '.join(r['removed'])}]"
+            + (f" contact {r['contact']}" if "contact" in r else "")
+        )
+    typer.echo(
+        f"{len(rows)} agent(s) {'would change' if dry_run else 'changed'}"
+        if rows
+        else "already in line"
+    )
+    if rows and not dry_run:
+        _clear_brain_cache()
 
 
 @app.command("dashboard-login")

@@ -17,6 +17,7 @@ import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
+from hub.agents import brain_defaults
 from hub.agents import service as agents
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
@@ -337,11 +338,15 @@ async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
         (row["client_id"],),
     )
     existing = json.loads(grant["scopes"]) if grant else []
+    existing = [
+        s for s in existing if s != brain_defaults.CONTENT
+    ]  # added again on approval (the tier ceiling would refuse it here)
     granted = checked_grant(existing or list(AUTO_SCOPES))
     agent_id = await _approve_row(db, None, row, granted, kind, "oauth.auto_approve")
+    final = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent_id,))
     return {
         "agent_id": agent_id,
-        "scopes": granted,
+        "scopes": json.loads(final["scopes"]) if final else granted,
         "client_name": row["client_name"],
         "client_id": row["client_id"],
         "changed": bool(row["changed"]),
@@ -370,6 +375,10 @@ async def _approve_row(
             )
     else:
         agent_id = await _create_agent(db, actor, row, granted, kind, uris)
+    # TASK-121: the Brain defaults (content + every domain except deen, deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
+    granted = brain_defaults.approve_scopes(granted, agent_id, auto=action == "oauth.auto_approve")
+    async with db.write() as c:
+        await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
     async with db.write() as c:
         await c.execute(
             "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=?"
@@ -400,8 +409,14 @@ def ops_text(
     """'connected: <client> as <agent> ...': printable characters only, clipped (the name is self-declared by the client)."""
     name = "".join(ch for ch in client_name if ch.isprintable())[:60].strip() or "(no name)"
     host = (urlsplit(client_id).hostname or "?")[:60]
+    domains = [s.rsplit(":", 1)[-1] for s in scopes if s.startswith("brain:read:")]
+    shown = [s for s in scopes if not s.startswith("brain:read:")]
+    if domains:  # keep the #ops line short: the domain list is in the audit entry and the console
+        shown.append(
+            f"brain domains ({len(domains)}{'' if 'deen' not in domains else ', incl. deen'})"
+        )
     return (
-        f"connected: {name} ({host}) as {agent_id} \u00b7 scopes {', '.join(scopes)} \u00b7 auto-approved (allow-listed app)"
+        f"connected: {name} ({host}) as {agent_id} \u00b7 scopes {', '.join(shown)} \u00b7 auto-approved (allow-listed app)"
         + (" \u00b7 its metadata CHANGED since the last grant" if changed else "")
         + ". Revoke it in the console Connections panel."
     )

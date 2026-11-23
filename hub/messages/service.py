@@ -8,6 +8,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.agents import alias
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -116,6 +117,9 @@ async def send_message(
     mentions = list(dict.fromkeys(mentions or []))
     if len(mentions) > MAX_MENTIONS or not all(_MENTION.match(m) for m in mentions):
         raise HubError(422, "mentions: at most 20 agent ids (a-z0-9._-, up to 64 chars)")
+    mentions = await alias.resolve_many(
+        db, mentions
+    )  # an alias mentions the agent it names (TASK-121)
     agent = await db.fetchone("SELECT kind FROM agents WHERE id=?", (ctx.agent_id,))
     sender_kind = agent["kind"] if agent else ctx.kind
 
@@ -278,6 +282,9 @@ async def send_dm(
     limits: Limits = kw["limits"]
     await limits.guard_paused(db, ctx)  # pause and send budget both apply BEFORE a room exists
     await limits.peek_send(db, ctx)
+    to_agent = await alias.resolve(
+        db, to_agent
+    )  # `duet` -> its agent id (TASK-121); the policy checks below see the real agent
     room = await rooms.ensure_dm(db, ctx, to_agent, limits)
     return await send_message(db, ctx, room["id"], body, **kw)
 
