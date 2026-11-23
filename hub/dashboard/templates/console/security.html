@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/dashboard/static/cc6.css">
 <section class="wide"><h2>Global pause <span class="muted">stops every send except ayman's</span></h2>{% include "_pause.html" %}</section>
 {% if oauth_enabled %}<section class="wide" id="oauth-section"><h2>Connections <span class="muted">cloud agents asking to connect to the public endpoint</span></h2>
-<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-swap="innerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></section>{% endif %}
+<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></section>{% endif %}
 <section class="wide" id="dod"><h2>Definition of done <span class="muted">does the system still meet docs/60?</span></h2>{% include "console/_dod.html" %}</section>
 <section class="wide"><h2>Public exposure</h2>{% include "console/_exposure.html" %}</section>
 <section class="wide"><h2>Ring and bridge switches <span class="muted">runtime kill switches: they can only turn a configured piece off and on again</span></h2>{% include "console/_toggles.html" %}</section>

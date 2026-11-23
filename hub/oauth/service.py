@@ -42,6 +42,32 @@ MAX_REGISTERED = 300  # global cap of registered clients
 MAX_REGISTERED_PER_IP = 20
 AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 CLIENT_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity", "spectre", "voice")
+# TASK-095: what an allow-listed app is granted, and the connector kind per client host (suffix match on the host name)
+AUTO_SCOPES = ("hub:read", "hub:send", "hub:tasks", "brain:read")
+AUTO_KINDS = (
+    ("claude.ai", "claude_app"),
+    ("anthropic.com", "claude_app"),
+    ("chatgpt.com", "chatgpt"),
+    ("openai.com", "chatgpt"),
+    ("gemini.google.com", "gemini"),
+    ("perplexity.ai", "perplexity"),
+)
+
+
+def auto_kind(client_id: str, allow: list[str] | tuple[str, ...]) -> str | None:
+    """The connector kind when `client_id` is on the allow-list (exact URL, https) and its host maps to a known app; else None."""
+    if client_id not in allow:
+        return None
+    u = urlsplit(client_id)
+    host = (u.hostname or "").lower()
+    if u.scheme != "https" or not host:
+        return None
+    for suffix, kind in AUTO_KINDS:
+        if host == suffix or host.endswith("." + suffix):
+            return kind
+    return None
+
+
 VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 DOMAIN_SCOPE = re.compile(r"^brain:read:[a-z0-9][a-z0-9-]{0,60}(/[a-z0-9][a-z0-9-]{0,60})*$")
@@ -291,6 +317,40 @@ async def approve(
             "confirm_required",
             "the client's name or redirect URIs CHANGED since you approved it: tick the confirmation",
         )
+    return await _approve_row(db, owner_id, row, granted, kind, "oauth.approve")
+
+
+async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
+    """TASK-095: approve a pending request of an ALLOW-LISTED client without the owner. The caller has checked the allow-list
+    (`auto_kind`). A client with an active grant keeps the scopes it has now (an owner who narrowed them is not overridden);
+    a first connection gets AUTO_SCOPES. Audited as oauth.auto_approve (actor: none/system), including whether the client's
+    metadata CHANGED since the last grant. Returns {agent_id, scopes, client_name, changed} for the #ops line."""
+    if kind not in CLIENT_KINDS:
+        raise OAuthError("invalid_request", "unknown connector kind")
+    await expire(db)
+    row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
+    if row is None:
+        raise OAuthError("invalid_request", "no such pending request")
+    grant = await db.fetchone(
+        "SELECT a.scopes FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
+        " WHERE g.client_id=? AND a.revoked_at IS NULL",
+        (row["client_id"],),
+    )
+    existing = json.loads(grant["scopes"]) if grant else []
+    granted = checked_grant(existing or list(AUTO_SCOPES))
+    agent_id = await _approve_row(db, None, row, granted, kind, "oauth.auto_approve")
+    return {
+        "agent_id": agent_id,
+        "scopes": granted,
+        "client_name": row["client_name"],
+        "client_id": row["client_id"],
+        "changed": bool(row["changed"]),
+    }
+
+
+async def _approve_row(
+    db: Database, actor: str | None, row: Any, granted: list[str], kind: str, action: str
+) -> str:
     grant = await db.fetchone(
         "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND a.revoked_at IS NULL",
@@ -309,19 +369,46 @@ async def approve(
                 (row["client_name"], uris, row["doc_hash"], row["client_id"]),
             )
     else:
-        agent_id = await _create_agent(db, owner_id, row, granted, kind, uris)
+        agent_id = await _create_agent(db, actor, row, granted, kind, uris)
     async with db.write() as c:
         await c.execute(
             "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=?"
             " WHERE id=? AND status='pending'",
-            (json.dumps(granted), agent_id, now(), rid),
+            (json.dumps(granted), agent_id, now(), row["id"]),
         )
-        await audit(c, owner_id, "oauth.approve", rid, {"agent_id": agent_id, "scopes": granted})
+        detail: dict[str, Any] = {"agent_id": agent_id, "scopes": granted}
+        if action == "oauth.auto_approve":
+            detail |= {"client_id": row["client_id"], "kind": kind, "changed": bool(row["changed"])}
+        await audit(c, actor, action, row["id"], detail)
     return agent_id
 
 
+async def post_ops_line(db: Database, text: str, alert: str) -> int | None:
+    """One system line in #ops (no secrets: the caller passes fixed fields only). Returns its seq for the notifier."""
+    async with db.write() as c:
+        cur = await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
+            " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+            (new_id(), text, json.dumps({"alert": alert}), now()),
+        )
+        return cur.lastrowid
+
+
+def ops_text(
+    client_name: str, client_id: str, agent_id: str, scopes: list[str], changed: bool
+) -> str:
+    """'connected: <client> as <agent> ...': printable characters only, clipped (the name is self-declared by the client)."""
+    name = "".join(ch for ch in client_name if ch.isprintable())[:60].strip() or "(no name)"
+    host = (urlsplit(client_id).hostname or "?")[:60]
+    return (
+        f"connected: {name} ({host}) as {agent_id} \u00b7 scopes {', '.join(scopes)} \u00b7 auto-approved (allow-listed app)"
+        + (" \u00b7 its metadata CHANGED since the last grant" if changed else "")
+        + ". Revoke it in the console Connections panel."
+    )
+
+
 async def _create_agent(
-    db: Database, owner_id: str, row: Any, scopes: list[str], kind: str, uris_json: str
+    db: Database, owner_id: str | None, row: Any, scopes: list[str], kind: str, uris_json: str
 ) -> str:
     host = re.sub(
         r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()

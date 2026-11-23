@@ -1,4 +1,5 @@
 <div id="oauth-panel">
+<input type="hidden" id="oauth-sig" name="sig" value="{{ oauth.sig }}">
 {% if oauth.pending %}
 <h3>Waiting for approval</h3>
 {% for p in oauth.pending %}

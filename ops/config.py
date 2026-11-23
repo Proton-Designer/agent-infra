@@ -15,7 +15,9 @@ KEY = re.compile(r"^(HUB|BRAIN|NEO4J)_[A-Z0-9_]+$")
 SECRETISH = re.compile(r"(TOKEN|PASSWORD|PASSWD|PASS|SECRET|KEY|AUTH|CRED)")
 EX_CONFIG = 78
 REPO = Path(__file__).resolve().parent.parent
-NOT_SECRETS = frozenset({"HUB_WAKE_SECRET_ITEMS"})  # Keychain item NAMES, not secrets
+NOT_SECRETS = frozenset(
+    {"HUB_WAKE_SECRET_ITEMS", "HUB_OAUTH_AUTO_APPROVE"}
+)  # Keychain item NAMES / public client-metadata URLs, not secrets ("OAUTH" contains "AUTH")
 # keys with these endings hold flags/paths/addresses, never a secret value (HUB_PUBLIC_OAUTH_ENABLED...)
 SAFE_SUFFIXES = ("_FILE", "_ENABLED", "_ITEMS", "_HOSTS", "_URL", "_ADDRESS", "_TIMEZONE", "_PORT")
 

@@ -8,6 +8,7 @@ the feed script writes it with textContent. Never mount this on the public endpo
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator
@@ -345,12 +346,28 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
 
 
 # ---------------------------------------------------------------- OAuth connections (TASK-023)
+def oauth_signature(pending: list[dict[str, Any]], connections: list[dict[str, Any]]) -> str:
+    """What the owner SEES in the panel, as a short hash: the pending requests (id, changed) and the connections (agent,
+    active, scopes). Not live_tokens (it moves with every token refresh) and not ages. The 5 s poll sends the signature it
+    last rendered; an unchanged panel is answered 204 and NOT swapped, so ticked boxes and typed domains survive (TASK-095)."""
+    basis = json.dumps(
+        [
+            [(p["id"], bool(p["changed"])) for p in pending],
+            [(c["agent_id"], bool(c["active"]), c["scopes"]) for c in connections],
+        ],
+        sort_keys=True,
+    )
+    return hashlib.sha256(basis.encode()).hexdigest()[:16]
+
+
 async def _oauth_view(db: Database, error: str | None = None) -> dict[str, Any]:
+    pending, connections = await oauth.pending(db), await oauth.connections(db)
     return {
-        "pending": await oauth.pending(db),
-        "connections": await oauth.connections(db),
+        "pending": pending,
+        "connections": connections,
         "kinds": oauth.CLIENT_KINDS,
         "error": error,
+        "sig": oauth_signature(pending, connections),
     }
 
 
@@ -359,8 +376,15 @@ async def _oauth_panel(request: Request, error: str | None = None) -> HTMLRespon
 
 
 @router.get("/fragments/oauth", response_class=HTMLResponse)
-async def oauth_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return await _oauth_panel(request)
+async def oauth_fragment(
+    request: Request, sig: str | None = None, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    view = await _oauth_view(get_db(request))
+    if sig and sig == view["sig"]:
+        return Response(
+            status_code=204
+        )  # htmx does not swap a 204: the form being filled in stays as it is
+    return render(request, "_oauth.html", oauth=view)
 
 
 @router.post("/oauth/{request_id}/approve", response_class=HTMLResponse)

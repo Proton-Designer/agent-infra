@@ -38,6 +38,14 @@ class Settings(BaseSettings):
         list[str], NoDecode
     ] = []  # default: the base URL itself
     public_oauth_enabled: bool = False  # TASK-023: the hub's own authorization server
+    # TASK-095: Client ID Metadata Document URLs whose authorization requests are approved WITHOUT the owner (apps Ayman uses:
+    # claude.ai, ChatGPT; Gemini/Perplexity ids are added when seen). Comma list in HUB_OAUTH_AUTO_APPROVE; set it EMPTY to
+    # get the old behaviour (every connection waits in the Connections panel). Each one is audited (oauth.auto_approve)
+    # and announced in #ops. Only https URLs; a host the hub cannot map to a connector kind is never auto-approved.
+    oauth_auto_approve: Annotated[list[str], NoDecode] = [
+        "https://claude.ai/oauth/mcp-oauth-client-metadata",
+        "https://chatgpt.com/oauth/client.json",
+    ]
     public_rate_per_min: int = 60  # per agent, requests to the public endpoint
     # The public app has no legitimate direct local caller in production (only Funnel reaches it).
     # Off: loopback Host names are refused and a direct loopback peer is NOT exempt from the
@@ -60,6 +68,7 @@ class Settings(BaseSettings):
         "wake_http_hosts",
         "wake_secret_items",
         "public_authorization_servers",
+        "oauth_auto_approve",
         mode="before",
     )
     @classmethod

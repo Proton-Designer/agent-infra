@@ -21,7 +21,7 @@
 {% if oauth_enabled %}
 <section class="wide" id="oauth-section">
 <h2>Connections <span class="muted">cloud agents (claude.ai, ChatGPT…) asking to connect to the public endpoint</span></h2>
-<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-swap="innerHTML" hx-target="#oauth-panel" id="oauth-poll">
+<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">
 {% include "_oauth.html" %}
 </div>
 </section>

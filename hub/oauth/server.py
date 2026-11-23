@@ -13,6 +13,7 @@ import base64
 import binascii
 import html
 import json
+import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,7 @@ from hub.oauth import service
 from hub.oauth.cimd import ClientMetadataError, fetch_client_metadata, valid_redirect_uri
 from hub.public.app import SCOPES_SUPPORTED, PublicGate
 
+log = logging.getLogger("hub.oauth")
 MAX_FORM_BYTES = 8192
 MAX_REGISTER_BYTES = 8192
 MAX_REDIRECT_URIS = 5
@@ -122,6 +124,35 @@ def oauth_routes(
         }
         return JSONResponse(doc, headers={"Cache-Control": "public, max-age=300"})
 
+    async def auto_approve(rid: str, client_id: str) -> bool:
+        """TASK-095: approve the parked request when the client is on the allow-list (HUB_OAUTH_AUTO_APPROVE). One audit row
+        (oauth.auto_approve, written by the service) and one #ops line per approval. Any failure falls back to the panel."""
+        kind = service.auto_kind(client_id, gate.s.oauth_auto_approve)
+        if kind is None:
+            return False
+        try:
+            res = await service.auto_approve(db, rid, kind)
+        except service.OAuthError:
+            return False  # the request stays pending for the owner
+        try:
+            seq = await service.post_ops_line(
+                db,
+                service.ops_text(
+                    res["client_name"],
+                    res["client_id"],
+                    res["agent_id"],
+                    res["scopes"],
+                    res["changed"],
+                ),
+                "oauth_auto_approve",
+            )
+            notifier = getattr(gate.hub_app.state, "notifier", None)
+            if notifier is not None and seq is not None:
+                await notifier.publish("room-ops", seq, [])
+        except Exception:  # the approval stands; a missing #ops line must not break a connection
+            log.exception("oauth auto-approve: could not post the #ops line")
+        return True
+
     async def authorize(request: Request) -> Response:
         if (blocked := limited(request, ("authorize", client_ip(request)))) is not None:
             return blocked
@@ -163,14 +194,25 @@ def oauth_routes(
             )  # fmt: skip
         except service.OAuthError as e:
             return back(e.error, e.description)
+        auto = await auto_approve(rid, client_id)
         nonce = secrets.token_urlsafe(16)
+        if auto:  # an allow-listed app (TASK-095): no dashboard step; the first poll below returns the code
+            intro = (
+                f"<h1>Connect {html.escape(urlsplit(client_id).hostname or 'a registered client')}</h1>"
+                f"<p>Client name (self-declared): {html.escape(client['client_name'])}. This app is on the hub's "
+                "allow-list: connecting…</p>"
+            )
+        else:
+            intro = (
+                f"<h1>Connect {html.escape(urlsplit(client_id).hostname or 'a registered client')}</h1>"
+                f"<p>Client name (self-declared): {html.escape(client['client_name'])}. This needs the owner's approval "
+                "in the private hub dashboard (Connections).</p>"
+                f"<p>Approval code: <code>{html.escape(rid[-6:])}</code></p>"
+                "<p>Only approve if this code is the one the dashboard shows for you.</p>"
+            )
         body = (
-            f"<h1>Connect {html.escape(urlsplit(client_id).hostname or 'a registered client')}</h1>"
-            f"<p>Client name (self-declared): {html.escape(client['client_name'])}. This needs the owner's approval "
-            "in the private hub dashboard (Connections).</p>"
-            f"<p>Approval code: <code>{html.escape(rid[-6:])}</code></p>"
-            "<p>Only approve if this code is the one the dashboard shows for you.</p>"
-            f'<p id=s>Waiting for approval…</p><div id=d data-id="{html.escape(rid)}" '
+            intro
+            + f'<p id=s>{"Connecting…" if auto else "Waiting for approval…"}</p><div id=d data-id="{html.escape(rid)}" '
             f'data-secret="{html.escape(secret)}" data-every="{POLL_SECONDS}"></div>'
             f"<script nonce={nonce}>"
             "const d=document.getElementById('d').dataset,s=document.getElementById('s');let n=Number(d.every);"
