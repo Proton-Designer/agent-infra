@@ -160,7 +160,7 @@ class FakeReader:
         return {  # NO summary: the real query does not select it, so the fake must not either
             "id": n.drive_id, "title": n.title, "type": n.type, "domain": n.domain, "tags": n.tags,
             "modified": n.modified_time, "url": f"https://d/{n.drive_id}",
-            "status": "superseded" if n.superseded else None,
+            "status": "superseded" if n.superseded else None, "path": n.path,
         }  # fmt: skip
 
     async def graph_nodes(self, a, limit):

@@ -20,17 +20,62 @@ MAX_CHANGES = 500
 STUB_PREFIX = "stub:"
 STUB_REFERRERS = 5  # note ids listed per stub
 
-NODE_FIELDS = ("id", "title", "type", "domain", "tags", "modified", "url", "status")
+NODE_FIELDS = ("id", "title", "type", "domain", "tags", "modified", "url", "status", "path")
+HUB_TYPES = (
+    "area",
+    "concept",
+    "person",
+    "company",
+)  # a note of these types is a hub candidate (docs/brain-structure.md)
+ENTITY_TYPES = (
+    "concept",
+    "person",
+    "company",
+)  # concept / entity hubs (layer 3); `area` is a domain or subdomain hub
+INDEX_SUFFIX = " - Index"
+MAX_PATH_PARTS = 6
+
+
+def folder_path(path: Any) -> list[str]:
+    """The Drive folder chain of a note, names only, WITHOUT the file name (`Business/Advisory/X.md` -> [Business, Advisory])."""
+    if not isinstance(path, str):
+        return []
+    parts = [p.strip() for p in path.replace("\\", "/").split("/") if p.strip()]
+    return [p[:80] for p in parts[:-1][:MAX_PATH_PARTS]]
+
+
+def hub_info(title: str, type_: str, domain: str, folders: list[str]) -> tuple[bool, str | None]:
+    """(is_hub, hub_level): a hub is a note of type area/concept/person/company or one titled `<X> - Index`. Level: `concept` for
+    concept/person/company, else `domain` / `subdomain` by how deep the note's domain (or, without one, its folder) goes."""
+    is_hub = type_ in HUB_TYPES or title.endswith(INDEX_SUFFIX)
+    if not is_hub:
+        return False, None
+    if type_ in ENTITY_TYPES:
+        return True, "concept"
+    depth = (
+        len([s for s in domain.split("/") if s])
+        if domain and not domain.startswith("system:")
+        else len(folders)
+    )
+    return True, "domain" if depth <= 1 else "subdomain"
 
 
 def node(row: dict[str, Any]) -> dict[str, Any]:
     """One note as a pointer. Only the allow-listed fields are read from the row."""
     tags = row.get("tags")
+    title = str(row.get("title") or "(untitled)")[:200]
+    type_ = str(row.get("type") or "note")[:40]
+    domain = str(row.get("domain") or "")[:80]
+    folders = folder_path(row.get("path"))
+    is_hub, level = hub_info(title, type_, domain, folders)
     return {
         "id": str(row["id"]),
-        "title": str(row.get("title") or "(untitled)")[:200],
-        "type": str(row.get("type") or "note")[:40],
-        "domain": str(row.get("domain") or "")[:80],
+        "title": title,
+        "type": type_,
+        "domain": domain,
+        "folder_path": folders,
+        "is_hub": is_hub,
+        "hub_level": level,
         "tags": [str(t)[:60] for t in tags[:20]] if isinstance(tags, list) else [],
         "modified": row.get("modified") if isinstance(row.get("modified"), str) else None,
         "url": row.get("url") if isinstance(row.get("url"), str) else None,

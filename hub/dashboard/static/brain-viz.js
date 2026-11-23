@@ -1,6 +1,9 @@
-/* TASK-131: the Brain tab's live knowledge graph (3D / 2D). Vanilla JS, no build step; 3d-force-graph and force-graph are vendored in
-   ./vendor (see VENDOR.md). Everything shown is a POINTER (title, type, domain, tags, modified time, Drive link): note text never
-   reaches this page. All text is rendered with textContent (or escaped for the library's tooltip); no inline styles (CSP). */
+/* TASK-131/134: the Brain tab's live knowledge graph, laid out like a brain: domain hubs -> subdomain hubs -> notes (docs/brain-structure.md).
+   Vanilla JS, no build step; 3d-force-graph and force-graph are vendored in ./vendor (see VENDOR.md). The hub builds the hierarchy
+   (hub/console/brain_tree.py: real hub notes, virtual hubs for folders without one, structural edges, counts); this file draws it,
+   lays it out (hierarchical link distances, mass-scaled charge, collisions, spacing that grows with the clusters), collapses and
+   expands hubs, and applies live deltas. Everything shown is a POINTER (title, type, domain, tags, modified time, Drive link): note text
+   never reaches this page. All text is rendered with textContent (or escaped for the library's tooltip); no inline styles (CSP). */
 (function () {
   "use strict";
   var root = document.getElementById("bv");
@@ -11,21 +14,25 @@
   var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
   var phone = window.matchMedia && matchMedia("(max-width: 900px)").matches;
   var store = { get: function (k) { try { return localStorage.getItem("bv." + k); } catch (e) { return null; } },
-    set: function (k, v) { try { localStorage.setItem("bv." + k, v); } catch (e) { /* private mode */ } } };
+    set: function (k, v) { try { localStorage.setItem("bv." + k, v); } catch (e) { /* private mode */ } },
+    del: function (k) { try { localStorage.removeItem("bv." + k); } catch (e) { /* private mode */ } } };
+  var OPEN_ALL_UNDER = 220;   // up to this many notes every hub starts expanded; bigger brains start as clusters (hubs only)
+  var POS_KEY = "pos2", POS_MAX = 4000;
 
   var S = {
     mode: store.get("mode") || (phone ? "2d" : "3d"), colorBy: store.get("color") || "domain", sizeByLinks: true, hideOrphans: false, showStubs: true,
-    off: { domain: {}, type: {} }, nodes: [], byId: {}, edges: [], adj: {}, sel: null, hits: null, glow: {}, ghosts: [], view: null,
-    truncated: null, counts: null, updatedAt: null, fitted: false, centroids: [], labelNodes: [], rotateTimer: null,
+    showStruct: store.get("struct") !== "0", off: { domain: {}, type: {} }, nodes: [], byId: {}, edges: [], adj: {}, kids: {}, open: {}, links: [],
+    sel: null, hits: null, glow: {}, ghosts: [], view: null, truncated: null, counts: null, updatedAt: null, fitted: false, labelNodes: [],
+    rotateTimer: null, pos: {}, posTimer: null, dist0: 0, settled: false, visIds: {}, lastClick: null, clickTimer: null, seeded: false,
   };
   if (S.mode !== "2d" && S.mode !== "3d") S.mode = "3d";
   if (S.colorBy !== "type") S.colorBy = "domain";
+  try { S.pos = JSON.parse(store.get(POS_KEY) || "{}") || {}; } catch (e) { S.pos = {}; }
 
   // ------------------------------------------------------------------ small helpers
   function h(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function css(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-  function top(d) { var s = (d || "").split("/")[0]; return s || "inbox"; }
   function ago(iso) {
     if (!iso) return "";
     var s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
@@ -52,89 +59,230 @@
     }
     return palCache[ck];
   }
-  function primeColors() {   // biggest domains and types first, so they get the first (most distinct) colours
-    [function (n) { return top(n.domain); }, function (n) { return n.type || "note"; }].forEach(function (kf) { counts(kf).forEach(function (kv) { pal(kv[0]); }); });
-  }
   function rgb(a, alpha) { return alpha == null || alpha >= 1 ? "rgb(" + a[0] + "," + a[1] + "," + a[2] + ")" : "rgba(" + a[0] + "," + a[1] + "," + a[2] + "," + alpha + ")"; }
   function hex2rgb(c) { c = (c || "").trim(); if (c[0] === "#" && c.length === 7) { var v = parseInt(c.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; } return [200, 160, 60]; }
-  function keyOf(n) { return S.colorBy === "type" ? n.type || "note" : top(n.domain); }
+  function dkOf(n) { return n.dk || "unfiled"; }
+  function keyOf(n) { return S.colorBy === "type" && !n.hub ? n.type || "note" : dkOf(n); }
   function baseRGB(n) { return n.stub ? hex2rgb(css("--warn")) : pal(keyOf(n)); }
   function setVar(node, v) { node.style.setProperty("--c", v); }
+  function isNote(n) { return !n.stub && !n.virtual; }
+  function isHub(n) { return !!n.hub; }
+  function hubLabel(n) { return n.hub ? String(n.title).replace(/ - Index$/, "") : n.title; }   // "Business - Index" reads as "Business"
+  function isConcept(n) { return !n.hub && n.is_hub && n.hub_level === "concept"; }
 
-  // ------------------------------------------------------------------ data
-  function edgeKey(e) { return e.s + "\u0001" + e.t + "\u0001" + e.rel + "\u0001" + (e.kind || ""); }
-  function degrees() {
-    S.nodes.forEach(function (n) { n.deg = 0; }); S.adj = {};
+  // ------------------------------------------------------------------ data: nodes, structure, expansion state
+  function realDegrees() {
+    S.nodes.forEach(function (n) { n.deg = 0; }); S.adj = {}; S.kids = {};
     S.edges.forEach(function (e) {
+      if (e.struct) return;
       var a = S.byId[e.s], b = S.byId[e.t]; if (!a || !b) return;
       a.deg++; b.deg++;
       (S.adj[e.s] = S.adj[e.s] || { out: [], in: [] }).out.push(e.t);
       (S.adj[e.t] = S.adj[e.t] || { out: [], in: [] }).in.push(e.s);
     });
+    S.nodes.forEach(function (n) { if (n.home && S.byId[n.home]) (S.kids[n.home] = S.kids[n.home] || []).push(n.id); });
   }
+  function brainScale() { return Math.min(1, Math.sqrt(noteCount()) / 25); }   // ~0 for a tiny brain, 1 from about 600 notes: how far apart the domains may push
+  function noteCount() { var c = 0; S.nodes.forEach(function (n) { if (isNote(n) && !n.hub) c++; }); return c; }
+  function defaultOpen(n) { return noteCount() <= OPEN_ALL_UNDER ? true : n.hub === "domain"; }
+  function syncOpen() { S.nodes.forEach(function (n) { if (n.hub && S.open[n.id] == null) S.open[n.id] = defaultOpen(n); }); }
+  function isOpen(n) { return !!S.open[n.id]; }
   function ingest(g) {
     var old = S.byId, byId = {}, nodes = [];
     g.nodes.forEach(function (n) { var o = old[n.id]; var node = o ? Object.assign(o, n) : Object.assign({}, n); byId[n.id] = node; nodes.push(node); });
     S.byId = byId; S.nodes = nodes; S.edges = g.edges.slice(); S.truncated = g.truncated; S.counts = g.counts;
-    degrees(); primeColors();
+    realDegrees(); syncOpen(); primeColors(); seedAll();
   }
+  function ancestors(n) { var out = [], cur = n, guard = 0; while (cur && cur.home && guard++ < 6) { cur = S.byId[cur.home]; if (cur) out.push(cur); } return out; }
   function visible(n) {
-    if (n.stub) return S.showStubs && (S.adj[n.id] ? S.adj[n.id].in.some(function (i) { var m = S.byId[i]; return m && visible(m); }) : false);
-    if (S.off.domain[top(n.domain)] || S.off.type[n.type || "note"]) return false;
+    if (n.stub) {
+      if (!S.showStubs) return false;
+      var a = S.adj[n.id]; return !!a && a.in.some(function (i) { var m = S.byId[i]; return m && visible(m); });
+    }
+    if (S.off.domain[dkOf(n)]) return false;
+    var anc = ancestors(n);
+    for (var i = 0; i < anc.length; i++) if (!isOpen(anc[i])) return false;   // a collapsed hub hides everything under it
+    if (n.hub) return true;
+    if (S.off.type[n.type || "note"]) return false;
     if (S.hideOrphans && n.deg === 0) return false;
     return true;
   }
+  function rep(id) { var n = S.byId[id]; var guard = 0; while (n && !S.visIds[n.id] && guard++ < 6) n = n.home ? S.byId[n.home] : null; return n && S.visIds[n.id] ? n : null; }
   function graphData() {
-    var vis = {}, nodes = S.nodes.filter(function (n) { var v = n.stub ? false : visible(n); if (v) vis[n.id] = 1; return v; });
-    S.nodes.forEach(function (n) { if (n.stub && visible(n)) { vis[n.id] = 1; nodes.push(n); } });
-    var links = [];
-    S.edges.forEach(function (e) { if (vis[e.s] && vis[e.t]) links.push({ source: e.s, target: e.t, rel: e.rel }); });
+    var vis = {}, nodes = [];
+    S.nodes.forEach(function (n) { if (!n.stub && visible(n)) { vis[n.id] = 1; nodes.push(n); } });
     S.visIds = vis;
+    S.nodes.forEach(function (n) { if (n.stub && visible(n)) { vis[n.id] = 1; nodes.push(n); } });
+    var links = [], agg = {};
+    if (S.showStruct) S.edges.forEach(function (e) { if (e.struct && vis[e.s] && vis[e.t]) links.push({ source: e.s, target: e.t, kind: "struct", rel: "STRUCT", w: 1 }); });
+    S.edges.forEach(function (e) {
+      if (e.struct) return;
+      var a = vis[e.s] ? S.byId[e.s] : rep(e.s), b = vis[e.t] ? S.byId[e.t] : rep(e.t);
+      if (!a || !b || a === b) return;
+      var key = a.id < b.id ? a.id + "\u0001" + b.id : b.id + "\u0001" + a.id, cross = dkOf(a) !== dkOf(b) && a.dk && b.dk;
+      var l = agg[key];
+      if (l) { l.w++; return; }
+      l = agg[key] = { source: a.id, target: b.id, kind: cross ? "cross" : (e.rel === "PART_OF" ? "part" : "real"), rel: e.rel, w: 1, folded: !(a.id === e.s && b.id === e.t) && !(a.id === e.t && b.id === e.s) };
+      links.push(l);
+    });
+    S.links = links;
     return { nodes: nodes, links: links };
   }
-  function nbrs(id) { var a = S.adj[id]; return a ? a.out.concat(a.in) : []; }
+  function nbrIds(id) {
+    var a = S.adj[id], out = a ? a.out.concat(a.in) : [], n = S.byId[id];
+    if (n && n.home) out.push(n.home);
+    if (n && n.hub && S.kids[id]) out = out.concat(S.kids[id]);
+    return out;
+  }
+  function mass(n) {
+    if (n.hub === "domain") return 12 + Math.sqrt(n.count || 0) * 2.2;
+    if (n.hub === "subdomain") return 5 + Math.sqrt(n.count || 0) * 1.3;
+    if (n.stub) return 0.4;
+    return 1 + Math.sqrt(n.deg || 0) * 0.25 + (isConcept(n) ? 1.5 : 0);
+  }
 
   // ------------------------------------------------------------------ colors / sizes (functions given to the library)
   function dimmed() { return S.sel || (S.hits && Object.keys(S.hits).length); }
   function inFocus(n) {
-    if (S.sel) { if (n.id === S.sel) return true; return nbrs(S.sel).indexOf(n.id) >= 0; }
+    if (S.sel) { if (n.id === S.sel) return true; return nbrIds(S.sel).indexOf(n.id) >= 0; }
     if (S.hits && Object.keys(S.hits).length) return !!S.hits[n.id];
     return true;
   }
-  function nodeColor(n) { var c = baseRGB(n); return dimmed() && !inFocus(n) ? rgb(c, 0.16) : rgb(c); }
+  function nodeColor(n) {
+    var c = baseRGB(n), a = 1;
+    if (n.virtual) a = 0.78;
+    if (dkOf(n) === "system" && !n.stub) a *= 0.4;   // the System hub and its notes are dimmed by default
+    if (dimmed() && !inFocus(n)) a = Math.min(a, 0.16);
+    return rgb(c, a);
+  }
   function nodeVal(n) {
-    var d = S.sizeByLinks ? 1 + Math.sqrt(n.deg || 0) * 1.5 : 2.2;
-    if (n.stub) d = 1.1;
+    var d;
+    if (n.hub === "domain") d = 10 + Math.sqrt(n.count || 0) * 2.4;
+    else if (n.hub === "subdomain") d = 4 + Math.sqrt(n.count || 0) * 1.3;
+    else if (n.stub) d = 1.1;
+    else if (isConcept(n)) d = 3 + Math.sqrt(n.deg || 0) * 0.9;
+    else d = S.sizeByLinks ? 1 + Math.sqrt(n.deg || 0) * 1.2 : 1.8;
     if (S.hits && S.hits[n.id]) d += 2.5; if (S.sel === n.id) d += 2;
     return d;
   }
+  function worldRadius(n) { return S.mode === "3d" ? Math.cbrt(nodeVal(n)) * 4 : Math.sqrt(nodeVal(n)) * 1.8; }
+  function endId(x) { return typeof x === "object" ? x.id : x; }
   function linkColor(l) {
-    var s = typeof l.source === "object" ? l.source.id : l.source, t = typeof l.target === "object" ? l.target.id : l.target;
-    var light = isLight(), focus = S.sel && (s === S.sel || t === S.sel);
+    var s = endId(l.source), t = endId(l.target), light = isLight(), focus = S.sel && (s === S.sel || t === S.sel);
     if (focus) return rgb(hex2rgb(css("--accent")), 0.95);
     if (dimmed()) return light ? "rgba(20,25,40,0.05)" : "rgba(255,255,255,0.04)";
-    var typed = l.rel && l.rel !== "LINKS_TO";
-    if (typed) return rgb(hex2rgb(css("--accent")), light ? 0.45 : 0.5);
-    return light ? "rgba(20,25,40,0.20)" : "rgba(190,200,230,0.20)";
+    if (l.kind === "struct") return light ? "rgba(20,25,40,0.10)" : "rgba(190,200,230,0.085)";
+    if (l.kind === "cross") {   // a real link between domains: tinted with both domain colours
+      var a = S.byId[s], b = S.byId[t], ca = a ? pal(dkOf(a)) : [160, 160, 160], cb = b ? pal(dkOf(b)) : [160, 160, 160];
+      return rgb([(ca[0] + cb[0]) >> 1, (ca[1] + cb[1]) >> 1, (ca[2] + cb[2]) >> 1], light ? 0.5 : 0.55);
+    }
+    if (l.kind === "part") return rgb(hex2rgb(css("--accent")), light ? 0.45 : 0.5);
+    return light ? "rgba(20,25,40,0.22)" : "rgba(190,200,230,0.22)";
   }
-  function linkWidth(l) { var s = typeof l.source === "object" ? l.source.id : l.source, t = typeof l.target === "object" ? l.target.id : l.target; return S.sel && (s === S.sel || t === S.sel) ? 1.6 : (l.rel && l.rel !== "LINKS_TO" ? 0.9 : 0.35); }
+  function linkWidth(l) {
+    var s = endId(l.source), t = endId(l.target);
+    if (S.sel && (s === S.sel || t === S.sel)) return 1.6;
+    if (l.kind === "struct") return 0.25;
+    if (l.kind === "cross") return Math.min(1.4, 0.35 + Math.log2(1 + (l.w || 1)) * 0.25);
+    return l.kind === "part" ? 0.9 : Math.min(1.5, 0.35 + Math.log2(1 + (l.w || 1)) * 0.2);
+  }
   function tip(n) {
-    var meta = n.stub ? "unresolved link · " + (n.referrers || 0) + " note" + (n.referrers === 1 ? "" : "s") : esc(n.type) + (n.domain ? " · " + esc(n.domain) : "");
-    return '<div class="bv-tip"><b>' + esc(n.title) + "</b><small>" + meta + (n.deg ? " · " + n.deg + " link" + (n.deg === 1 ? "" : "s") : "") + "</small></div>";
+    var meta;
+    if (n.hub) meta = (n.hub === "domain" ? "domain" : "subdomain") + " hub" + (n.virtual ? " (virtual: the folder)" : "") + " · " + (n.count || 0) + " note" + (n.count === 1 ? "" : "s");
+    else if (n.stub) meta = "unresolved link · " + (n.referrers || 0) + " note" + (n.referrers === 1 ? "" : "s");
+    else meta = esc(n.type) + (n.domain ? " · " + esc(n.domain) : "");
+    return '<div class="bv-tip"><b>' + esc(hubLabel(n)) + "</b><small>" + meta + (n.deg ? " · " + n.deg + " link" + (n.deg === 1 ? "" : "s") : "") + "</small></div>";
+  }
+
+  // ------------------------------------------------------------------ seeding and saved positions
+  function ringCenter(i, count, R) {
+    if (S.mode === "3d" && count > 2) { var y = 1 - 2 * (i + 0.5) / count, r = Math.sqrt(Math.max(0, 1 - y * y)), phi = i * 2.399963; return { x: R * r * Math.cos(phi), y: R * y, z: R * r * Math.sin(phi) }; }
+    var a = (2 * Math.PI * i) / Math.max(1, count); return { x: R * Math.cos(a), y: R * Math.sin(a), z: 0 };
+  }
+  function jitter(n, base, spread) {
+    n.x = base.x + (Math.random() - 0.5) * spread; n.y = base.y + (Math.random() - 0.5) * spread; n.z = S.mode === "3d" ? (base.z || 0) + (Math.random() - 0.5) * spread : 0;
+  }
+  function seedAll() {   // positions before the first layout: domain hubs on a small ring/sphere (sized by the brain), the rest beside their hub
+    var doms = S.nodes.filter(function (n) { return n.hub === "domain"; }).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+    var R = (S.mode === "3d" ? 8 : 6) * Math.sqrt(Math.max(1, noteCount())) + 30, saved = 0, total = 0;
+    doms.forEach(function (n, i) { if (n.x == null) { var p = S.pos[n.id]; if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; } else { var c = ringCenter(i, doms.length, R); n.x = c.x; n.y = c.y; n.z = c.z; } } });
+    var order = S.nodes.filter(function (n) { return n.hub !== "domain"; }).sort(function (a, b) { return (b.hub ? 1 : 0) - (a.hub ? 1 : 0); });   // subdomain hubs before notes
+    order.forEach(function (n) {
+      total++;
+      if (n.x != null) { saved++; return; }
+      var p = S.pos[n.id];
+      if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; saved++; return; }
+      var home = n.home ? S.byId[n.home] : null, nb = home && home.x != null ? home : null;
+      if (!nb) { var a = S.adj[n.id], ids = a ? a.out.concat(a.in) : []; for (var i = 0; i < ids.length && !nb; i++) { var m = S.byId[ids[i]]; if (m && m.x != null) nb = m; } }
+      if (nb) jitter(n, nb, n.hub ? 48 : 14); else jitter(n, { x: 0, y: 0, z: 0 }, R);
+    });
+    S.settled = total > 0 && saved / total >= 0.85;   // a layout we already know: it only needs to relax, not to unfold again
+  }
+  function savePositions() {
+    clearTimeout(S.posTimer);
+    S.posTimer = setTimeout(function () {
+      var o = S.pos, c = 0;
+      S.nodes.forEach(function (n) { if (n.x != null && isFinite(n.x)) { o[n.id] = [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10, Math.round((n.z || 0) * 10) / 10]; c++; } });
+      var keys = Object.keys(o); if (keys.length > POS_MAX) keys.slice(0, keys.length - POS_MAX).forEach(function (k) { delete o[k]; });
+      store.set(POS_KEY, JSON.stringify(o));
+    }, 900);
   }
 
   // ------------------------------------------------------------------ the two viewers
-  var clusterNodes = [];
-  function clusterForce(strength) {
-    function f(alpha) {
-      var c = {}, i, n, k;
-      for (i = 0; i < clusterNodes.length; i++) { n = clusterNodes[i]; if (n.x == null) continue; k = n.stub ? "\u0000" : top(n.domain);
-        var a = c[k] || (c[k] = { x: 0, y: 0, z: 0, n: 0 }); a.x += n.x; a.y += n.y; a.z += n.z || 0; a.n++; }
-      for (i = 0; i < clusterNodes.length; i++) { n = clusterNodes[i]; if (n.x == null || n.stub) continue; var m = c[top(n.domain)]; if (!m || m.n < 3) continue;
-        var s = strength * alpha; n.vx += (m.x / m.n - n.x) * s; n.vy += (m.y / m.n - n.y) * s; if (S.mode === "3d") n.vz += (m.z / m.n - (n.z || 0)) * s; }
+  function collideForce() {
+    var nodes = [];
+    function f() {
+      var grid = {}, i, n, k, three = S.mode === "3d", maxR = 0;
+      for (i = 0; i < nodes.length; i++) { n = nodes[i]; n.__r = worldRadius(n) + 1.5 + (n.hub === "domain" ? Math.sqrt(n.count || 0) * 2.6 : n.hub === "subdomain" ? Math.sqrt(n.count || 0) * 1.4 : 0); if (n.__r > maxR) maxR = n.__r; }   // a hub keeps its whole cluster clear of the others
+      var cell = Math.max(40, maxR * 2);
+      for (i = 0; i < nodes.length; i++) { n = nodes[i]; if (n.x == null) continue;
+        k = Math.floor(n.x / cell) + "," + Math.floor(n.y / cell) + (three ? "," + Math.floor((n.z || 0) / cell) : ""); (grid[k] = grid[k] || []).push(i); }
+      for (i = 0; i < nodes.length; i++) {
+        n = nodes[i]; if (n.x == null) continue;
+        var cx = Math.floor(n.x / cell), cy = Math.floor(n.y / cell), cz = three ? Math.floor((n.z || 0) / cell) : 0;
+        for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++) for (var dz = three ? -1 : 0; dz <= (three ? 1 : 0); dz++) {
+          var bucket = grid[(cx + dx) + "," + (cy + dy) + (three ? "," + (cz + dz) : "")]; if (!bucket) continue;
+          for (var b = 0; b < bucket.length; b++) {
+            var j = bucket[b]; if (j <= i) continue; var m = nodes[j];
+            var ddx = n.x - m.x, ddy = n.y - m.y, ddz = three ? (n.z || 0) - (m.z || 0) : 0, d2 = ddx * ddx + ddy * ddy + ddz * ddz, r = n.__r + m.__r;
+            if (d2 >= r * r) continue;
+            var d = Math.sqrt(d2) || 0.01, push = ((r - d) / d) * 0.35;
+            n.vx += ddx * push; n.vy += ddy * push; if (three) n.vz += ddz * push; m.vx -= ddx * push; m.vy -= ddy * push; if (three) m.vz -= ddz * push;
+          }
+        }
+      }
     }
-    f.initialize = function (ns) { clusterNodes = ns; };
+    f.initialize = function (ns) { nodes = ns; };
     return f;
+  }
+  function domainPull(strength) {   // a weak pull of the domain hubs to the middle: a small brain stays compact, a big one spreads as its clusters grow
+    var nodes = [];
+    function f(alpha) { var three = S.mode === "3d"; for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n.hub !== "domain" || n.x == null) continue; var k = strength * alpha; n.vx -= n.x * k; n.vy -= n.y * k; if (three) n.vz -= (n.z || 0) * k; } }
+    f.initialize = function (ns) { nodes = ns; };
+    return f;
+  }
+  function linkDist(l) {
+    var s = typeof l.source === "object" ? l.source : S.byId[l.source], t = typeof l.target === "object" ? l.target : S.byId[l.target];
+    if (l.kind === "struct") {
+      var hub = t.hub ? t : s, other = hub === t ? s : t;
+      if (other.hub) return 52 + Math.sqrt(hub.count || 0) * 2.6;           // subdomain hub -> domain hub: medium
+      // note -> its hub: short, growing with the hub's size; better connected notes sit nearer, and a stable per-note spread
+      // makes the cluster a disc around its hub instead of a perfect ring
+      var spread = 0.75 + (hash(other.id) % 1000) / 1000 * 0.9, pull = 1.25 - Math.min(other.deg || 0, 6) / 6 * 0.5;
+      return (12 + Math.sqrt(hub.count || 0) * (hub.hub === "domain" ? 1.1 : 0.9)) * spread * pull;
+    }
+    if (s.stub || t.stub) return 26;   // an unresolved link hangs close to the notes that point at it
+    if (l.kind === "cross") return 50 + Math.min(100, Math.sqrt(noteCount()) * 3.5) + Math.min(60, (s.count || 0) * 0.15 + (t.count || 0) * 0.15);
+    if (l.kind === "part") return 34;
+    return 40;
+  }
+  function linkStr(l) {
+    if (l.kind === "struct") { var s = typeof l.source === "object" ? l.source : S.byId[l.source], t = typeof l.target === "object" ? l.target : S.byId[l.target]; return s.hub && t.hub ? 0.5 : 0.7; }
+    var a = typeof l.source === "object" ? l.source : S.byId[l.source], b = typeof l.target === "object" ? l.target : S.byId[l.target];
+    if (a.stub || b.stub) return 0.35;
+    if (l.kind === "cross") return Math.min(0.15, 0.05 + (l.w || 1) * 0.012);   // weak: it shows the relation without collapsing the clusters
+    if (l.kind === "part") return 0.25;
+    return 0.1;
   }
   function size() { var r = el.stage.getBoundingClientRect(); return { w: Math.max(200, Math.round(r.width)), h: Math.max(200, Math.round(r.height)) }; }
   function destroyView() {
@@ -147,19 +295,23 @@
     if (mode === "3d") {
       if (!window.ForceGraph3D) throw new Error("3D library missing");
       g = new window.ForceGraph3D(el.canvas, { controlType: "orbit", rendererConfig: { antialias: true, alpha: true, powerPreference: "high-performance" } })
-        .backgroundColor("rgba(0,0,0,0)").showNavInfo(false).nodeResolution(8).nodeOpacity(0.95).linkOpacity(1).linkDirectionalParticles(0);
-      g.warmupTicks(25).cooldownTicks(220).d3VelocityDecay(0.32);
+        .backgroundColor("rgba(0,0,0,0)").showNavInfo(false).nodeResolution(10).nodeOpacity(0.95).linkOpacity(1).linkDirectionalParticles(0);
     } else {
       if (!window.ForceGraph) throw new Error("2D library missing");
       g = new window.ForceGraph(el.canvas).backgroundColor("rgba(0,0,0,0)").nodeRelSize(1.8).linkDirectionalParticles(0);
-      g.warmupTicks(25).cooldownTicks(260).d3VelocityDecay(0.3);
     }
+    g.warmupTicks(S.settled ? 0 : 40).cooldownTicks(S.settled ? 50 : 260).d3VelocityDecay(S.settled ? 0.55 : 0.3);
     g.width(d.w).height(d.h).nodeId("id").nodeLabel(tip).nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth)
-      .onNodeClick(function (n) { select(n.id, true); })
+      .onNodeClick(onNode)
       .onBackgroundClick(function () { select(null); })
-      .onEngineStop(function () { if (!S.fitted) { S.fitted = true; fit(700); } });
-    try { g.d3Force("charge").strength(mode === "3d" ? -26 : -22); g.d3Force("link").distance(function (l) { return l.rel && l.rel !== "LINKS_TO" ? 22 : 34; }); } catch (e) { /* defaults */ }
-    g.d3Force("cluster", clusterForce(0.09));
+      .onEngineStop(function () { savePositions(); if (!S.fitted) { S.fitted = true; fit(700); } });
+    try {
+      var three = mode === "3d", base = three ? 15 : 11;
+      g.d3Force("link").distance(linkDist).strength(linkStr);
+      g.d3Force("charge").strength(function (n) { var sc = brainScale(); return -base * mass(n) * (n.hub === "domain" ? 1 + 1.4 * sc : n.hub === "subdomain" ? 1 + 0.6 * sc : 1) - 2; }).distanceMax(three ? 380 : 340);   // hubs and big clusters repel more
+    } catch (e) { /* library defaults */ }
+    g.d3Force("collide", collideForce());
+    g.d3Force("domainpull", domainPull(0.05 + 0.1 * (1 - brainScale())));   // a small brain is held compact; a big one spreads as its clusters grow
     S.view = g;
     if (mode === "3d") setupRotate();
     return g;
@@ -174,48 +326,89 @@
     if (!S.view) return;
     var data = graphData();
     S.view.graphData(data);
-    S.labelNodes = data.nodes.slice().filter(function (n) { return !n.stub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0); }).slice(0, phone ? 14 : (S.mode === "3d" ? 22 : 30));
-    chips(); legend(); status();
+    S.labelNodes = data.nodes.filter(function (n) { return isNote(n) && !n.hub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0); }).slice(0, phone ? 6 : 12);
+    chips(); legend(); status(); syncButtons();
   }
   function refreshStyle() { if (!S.view) return; S.view.nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth); }
-  function fit(ms) { if (!S.view) return; try { S.view.zoomToFit(ms || 600, phone ? 24 : 36, function (n) { return n.deg > 0; }); } catch (e) { /* not ready */ } }
-  function flyTo(n) {
+  function fit(ms) { if (!S.view) return; try { S.view.zoomToFit(ms || 600, phone ? 24 : 36, function (n) { return n.hub || (n.deg > 0 && !n.stub); }); } catch (e) { /* not ready */ } setTimeout(measure, (ms || 600) + 120); }
+  function measure() {   // the framing right after "fit" is zoom level 1
+    if (!S.view) return;
+    if (S.mode === "3d" && S.view.camera) { var p = S.view.camera().position; S.dist0 = Math.hypot(p.x, p.y, p.z) || S.dist0; } else if (S.mode === "2d") S.z0 = S.view.zoom();
+  }
+  function zoomLevel() {   // 1 = the framing after "fit"; grows as the camera comes in
+    if (!S.view) return 1;
+    if (S.mode === "2d") return Math.max(0.05, S.view.zoom() / (S.z0 || 1));
+    var p = S.view.camera().position, d = Math.hypot(p.x, p.y, p.z); return S.dist0 && d ? S.dist0 / d : 1;
+  }
+  function flyTo(n, closer) {
     if (!S.view || n.x == null) return;
     if (S.mode === "3d") {
-      var dist = 230, m = Math.hypot(n.x, n.y, n.z || 0) || 1, r = 1 + dist / m;
+      var dist = closer ? 120 : 230, m = Math.hypot(n.x, n.y, n.z || 0) || 1, r = 1 + dist / m;
       S.view.cameraPosition(m < 1 ? { x: 0, y: 0, z: dist } : { x: n.x * r, y: n.y * r, z: (n.z || 0) * r }, n, 900);
       var c = S.view.controls && S.view.controls(); if (c) c.autoRotate = false;
-    } else { S.view.centerAt(n.x, n.y, 600); S.view.zoom(Math.max(S.view.zoom(), 2.4), 600); }
+    } else { S.view.centerAt(n.x, n.y, 600); S.view.zoom(Math.max(S.view.zoom(), closer ? 4 : 2.4), 600); }
   }
   function setMode(mode) {
     if (mode === S.mode && S.view) return;
     S.mode = mode; store.set("mode", mode); S.fitted = false;
     $("bv-3d").setAttribute("aria-pressed", mode === "3d"); $("bv-2d").setAttribute("aria-pressed", mode === "2d");
     try { makeView(mode); } catch (e) { S.mode = mode === "3d" ? "2d" : "3d"; fail("The " + mode.toUpperCase() + " view is not available here (WebGL?). Showing " + S.mode.toUpperCase() + "."); makeView(S.mode); $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d"); }
-    push(); setTimeout(function () { if (!S.fitted) { S.fitted = true; fit(500); } }, 1800);
+    push(); S.userMoved = false;
+    [1800, 4200, 8000].forEach(function (ms) { setTimeout(function () { if (!S.userMoved && S.view) fit(500); }, ms); });   // frame the brain as it settles, until the user takes the camera
+  }
+
+  // ------------------------------------------------------------------ expand / collapse (levels of detail)
+  function hasKids(n) { return !!(n.hub && S.kids[n.id] && S.kids[n.id].length); }
+  function setOpen(n, on) { S.open[n.id] = !!on; }
+  function toggle(n) { if (!hasKids(n)) return; setOpen(n, !isOpen(n)); push(); refreshStyle(); if (S.sel === n.id) card(n); }
+  function expandChain(n) { ancestors(n).forEach(function (a) { setOpen(a, true); }); }
+  function clustersMode(on) {   // clusters: only domain + subdomain hubs, sized by note count; full: everything expanded
+    S.nodes.forEach(function (n) { if (n.hub) S.open[n.id] = on ? n.hub === "domain" : true; });
+    push(); refreshStyle(); setTimeout(function () { fit(600); }, 900);
+  }
+  function syncButtons() {
+    var allSubsClosed = !S.nodes.some(function (n) { return n.hub === "subdomain" && isOpen(n); }) && S.nodes.some(function (n) { return n.hub === "subdomain"; });
+    var b = $("bv-clusters"); if (b) b.setAttribute("aria-pressed", allSubsClosed ? "true" : "false");
+  }
+  var clickTimer = null;
+  function onNode(n) {
+    var now = Date.now();
+    if (S.lastClick && S.lastClick.id === n.id && now - S.lastClick.t < 380) {   // double-click: fly in (expanding the hub)
+      clearTimeout(clickTimer); S.lastClick = null;
+      if (hasKids(n) && !isOpen(n)) { setOpen(n, true); push(); }
+      select(n.id, false); setTimeout(function () { flyTo(S.byId[n.id], true); }, 80); return;
+    }
+    S.lastClick = { id: n.id, t: now };
+    if (!n.hub) { select(n.id, false); return; }
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () { toggle(n); select(n.id, false); }, 300);   // a single click on a hub opens / closes it
   }
 
   // ------------------------------------------------------------------ chips, legend, status
-  function counts(keyFn, filt) { var c = {}; S.nodes.forEach(function (n) { if (n.stub) return; var k = keyFn(n); c[k] = (c[k] || 0) + 1; }); return Object.keys(c).sort(function (a, b) { return c[b] - c[a] || (a < b ? -1 : 1); }).map(function (k) { return [k, c[k]]; }); }
+  function domainHubs() { return S.nodes.filter(function (n) { return n.hub === "domain"; }).sort(function (a, b) { return (b.count || 0) - (a.count || 0) || (a.title < b.title ? -1 : 1); }); }
+  function primeColors() { domainHubs().forEach(function (n) { pal(dkOf(n)); }); typeCounts().forEach(function (kv) { pal(kv[0]); }); }
+  function typeCounts() { var c = {}; S.nodes.forEach(function (n) { if (isNote(n) && !n.hub) { var k = n.type || "note"; c[k] = (c[k] || 0) + 1; } }); return Object.keys(c).sort(function (a, b) { return c[b] - c[a] || (a < b ? -1 : 1); }).map(function (k) { return [k, c[k]]; }); }
   function chips() {
     el.chips.textContent = "";
-    counts(function (n) { return top(n.domain); }).slice(0, 14).forEach(function (kv) {
-      var b = h("button", "bv-chip"); b.type = "button"; b.setAttribute("aria-pressed", S.off.domain[kv[0]] ? "false" : "true"); b.title = "Show or hide the " + kv[0] + " domain";
-      var i = h("i"); setVar(i, rgb(pal(kv[0]))); b.appendChild(i); b.appendChild(document.createTextNode(kv[0] + " ")); b.appendChild(h("small", "", String(kv[1])));
-      b.addEventListener("click", function () { S.off.domain[kv[0]] = !S.off.domain[kv[0]]; push(); refreshStyle(); });
+    domainHubs().slice(0, 14).forEach(function (hub) {
+      var dk = dkOf(hub), b = h("button", "bv-chip"); b.type = "button"; b.setAttribute("aria-pressed", S.off.domain[dk] ? "false" : "true"); b.title = "Show or hide the " + hubLabel(hub) + " domain";
+      var i = h("i"); setVar(i, rgb(pal(dk))); b.appendChild(i); b.appendChild(document.createTextNode(hubLabel(hub) + " ")); b.appendChild(h("small", "", String(hub.count || 0)));
+      b.addEventListener("click", function () { S.off.domain[dk] = !S.off.domain[dk]; push(); refreshStyle(); });
       el.chips.appendChild(b);
     });
   }
+  function hubName(dk) { var d = S.nodes.filter(function (n) { return n.hub === "domain" && dkOf(n) === dk; })[0]; return d ? hubLabel(d) : dk; }
   function legend() {
     el.legend.textContent = "";
-    var items = S.colorBy === "type" ? counts(function (n) { return n.type || "note"; }) : counts(function (n) { return top(n.domain); });
-    items.slice(0, 9).forEach(function (kv) { var s = h("span"); var i = h("i"); setVar(i, rgb(pal(kv[0]))); s.appendChild(i); s.appendChild(document.createTextNode(kv[0])); el.legend.appendChild(s); });
-    if (S.nodes.some(function (n) { return n.stub; })) { var s = h("span"); var i = h("i"); setVar(i, rgb(hex2rgb(css("--warn")))); s.appendChild(i); s.appendChild(document.createTextNode("unresolved link")); el.legend.appendChild(s); }
+    var items = S.colorBy === "type" ? typeCounts() : domainHubs().map(function (n) { return [dkOf(n), n.count]; });
+    items.slice(0, 9).forEach(function (kv) { var s = h("span"); var i = h("i"); setVar(i, rgb(pal(kv[0]))); s.appendChild(i); s.appendChild(document.createTextNode(S.colorBy === "type" ? kv[0] : (hubName(kv[0])))); el.legend.appendChild(s); });
+    if (S.nodes.some(function (n) { return n.stub; })) { var s2 = h("span"); var i2 = h("i"); setVar(i2, rgb(hex2rgb(css("--warn")))); s2.appendChild(i2); s2.appendChild(document.createTextNode("unresolved link")); el.legend.appendChild(s2); }
+    if (S.nodes.some(function (n) { return n.virtual; })) { var s3 = h("span", "bv-virt"); s3.appendChild(document.createTextNode("◌ dashed ring = virtual hub (a folder with no hub note yet)")); el.legend.appendChild(s3); }
   }
   function status() {
-    var c = S.counts || {}, t = (c.notes != null ? c.notes : S.nodes.filter(function (n) { return !n.stub; }).length) + " notes · " + (c.edges != null ? c.edges : S.edges.length) + " links";
+    var c = S.counts || {}, t = (c.notes != null ? c.notes : noteCount()) + " notes · " + (c.edges != null ? c.edges : S.edges.filter(function (e) { return !e.struct; }).length) + " links";
     if (c.stubs) t += " · " + c.stubs + " unresolved";
-    if (S.truncated && S.truncated.nodes) t += " · first " + S.nodes.filter(function (n) { return !n.stub; }).length + " shown (capped)";
+    if (S.truncated && S.truncated.nodes) t += " · first " + noteCount() + " shown (capped)";
     if (S.updatedAt) t += " · updated " + (ago(S.updatedAt) || "now") + " ago";
     el.status.textContent = t;
   }
@@ -230,14 +423,18 @@
   function reveal(n) {
     var changed = false;
     if (n.stub) { if (!S.showStubs) { S.showStubs = true; $("bv-stubs").setAttribute("aria-pressed", "true"); changed = true; } }
-    else { if (S.off.domain[top(n.domain)]) { S.off.domain[top(n.domain)] = false; changed = true; } if (S.off.type[n.type || "note"]) { S.off.type[n.type || "note"] = false; changed = true; } if (S.hideOrphans && n.deg === 0) { S.hideOrphans = false; $("bv-orphans").setAttribute("aria-pressed", "false"); changed = true; } }
+    else {
+      ancestors(n).forEach(function (a) { if (!isOpen(a)) { setOpen(a, true); changed = true; } });
+      if (S.off.domain[dkOf(n)]) { S.off.domain[dkOf(n)] = false; changed = true; }
+      if (!n.hub) { if (S.off.type[n.type || "note"]) { S.off.type[n.type || "note"] = false; changed = true; } if (S.hideOrphans && n.deg === 0) { S.hideOrphans = false; $("bv-orphans").setAttribute("aria-pressed", "false"); changed = true; } }
+    }
     if (changed) push();
   }
-  function linkList(title, ids) {
+  function linkList(title, ids, hint) {
     var wrap = h("div"); wrap.appendChild(h("h4", "", title + " (" + ids.length + ")"));
     var ul = h("ul");
-    ids.slice(0, 40).forEach(function (id) { var m = S.byId[id]; if (!m) return; var li = h("li"), b = h("button", "", (m.stub ? "⚠ " : "") + m.title); b.type = "button"; b.addEventListener("click", function () { select(id, true); }); li.appendChild(b); ul.appendChild(li); });
-    if (!ids.length) { var e = h("p", "muted", "none"); wrap.appendChild(e); } else wrap.appendChild(ul);
+    ids.slice(0, 40).forEach(function (id) { var m = S.byId[id]; if (!m) return; var li = h("li"), b = h("button", "", (m.stub ? "⚠ " : "") + (m.hub ? "◎ " : "") + m.title); b.type = "button"; b.addEventListener("click", function () { select(id, true); }); li.appendChild(b); ul.appendChild(li); });
+    if (!ids.length) { wrap.appendChild(h("p", "muted", hint || "none")); } else wrap.appendChild(ul);
     return wrap;
   }
   function uniq(a) { return a.filter(function (x, i) { return a.indexOf(x) === i; }); }
@@ -245,37 +442,55 @@
     el.card.textContent = "";
     var x = h("button", "x", "×"); x.type = "button"; x.setAttribute("aria-label", "Close"); x.addEventListener("click", function () { select(null); }); el.card.appendChild(x);
     el.card.appendChild(h("h3", "", n.title));
-    if (!n.stub && n.url) { var o = h("a", "open btn", "Open in Drive ↗"); o.href = n.url; o.target = "_blank"; o.rel = "noopener noreferrer"; el.card.appendChild(o); }
+    if (!n.stub && !n.virtual && n.url) { var o = h("a", "open btn", "Open in Drive ↗"); o.href = n.url; o.target = "_blank"; o.rel = "noopener noreferrer"; el.card.appendChild(o); }
     var meta = h("div", "meta");
     if (n.stub) meta.appendChild(h("span", "bv-pill", "unresolved link"));
-    else { var t = h("span", "bv-pill c", n.type); setVar(t, rgb(baseRGB(n))); meta.appendChild(t); if (n.domain) { var d = h("span", "bv-pill c", n.domain); setVar(d, rgb(pal(top(n.domain)))); meta.appendChild(d); }
-      if (n.superseded) meta.appendChild(h("span", "bv-pill", "superseded")); if (n.modified) meta.appendChild(h("span", "bv-pill", "modified " + ago(n.modified) + " ago")); }
-    meta.appendChild(h("span", "bv-pill", (n.deg || 0) + " link" + (n.deg === 1 ? "" : "s")));
+    else if (n.hub) {
+      var lv = h("span", "bv-pill c", (n.hub === "domain" ? "Domain hub" : "Subdomain hub") + (n.virtual ? " · virtual" : "")); setVar(lv, rgb(pal(dkOf(n)))); meta.appendChild(lv);
+      meta.appendChild(h("span", "bv-pill", (n.count || 0) + " note" + (n.count === 1 ? "" : "s") + (n.subs ? " · " + n.subs + " sub-area" + (n.subs === 1 ? "" : "s") : "")));
+    } else {
+      var t = h("span", "bv-pill c", n.type); setVar(t, rgb(baseRGB(n))); meta.appendChild(t); if (n.domain) { var d = h("span", "bv-pill c", n.domain); setVar(d, rgb(pal(dkOf(n)))); meta.appendChild(d); }
+      if (isConcept(n)) meta.appendChild(h("span", "bv-pill", "concept hub"));
+      if (n.superseded) meta.appendChild(h("span", "bv-pill", "superseded")); if (n.modified) meta.appendChild(h("span", "bv-pill", "modified " + ago(n.modified) + " ago"));
+      meta.appendChild(h("span", "bv-pill", (n.deg || 0) + " link" + (n.deg === 1 ? "" : "s")));
+    }
     el.card.appendChild(meta);
-    if (n.tags && n.tags.length) { var tg = h("div", "bv-tags"); n.tags.forEach(function (x) { tg.appendChild(h("span", "", "#" + x)); }); el.card.appendChild(tg); }
-    if (n.stub) { el.card.appendChild(h("p", "muted", "No note with this name exists yet. These notes link to it:")); el.card.appendChild(linkList("Linked from", uniq(nbrs(n.id)))); }
+    if (n.hub) {
+      el.card.appendChild(h("p", "muted", n.virtual ? "This folder has no hub note yet, so the graph draws one. The librarian creates the real hub." : "A hub note: its links bring the notes of this area together."));
+      if (hasKids(n)) { var tb = h("button", "primary", isOpen(n) ? "Collapse" : "Expand"); tb.type = "button"; tb.addEventListener("click", function () { toggle(n); card(S.byId[n.id]); }); el.card.appendChild(tb); }
+      var kids = (S.kids[n.id] || []).map(function (i) { return S.byId[i]; }).filter(Boolean).sort(function (a, b) { return (b.hub ? 1 : 0) - (a.hub ? 1 : 0) || (b.count || b.deg || 0) - (a.count || a.deg || 0); }).map(function (m) { return m.id; });
+      el.card.appendChild(linkList("Inside", kids, "nothing here yet"));
+    } else if (n.stub) { el.card.appendChild(h("p", "muted", "No note with this name exists yet. These notes link to it:")); el.card.appendChild(linkList("Linked from", uniq(nbrIds(n.id)))); }
     else {
       var a = S.adj[n.id] || { out: [], in: [] };
+      if (n.home && S.byId[n.home]) el.card.appendChild(linkList("Part of", [n.home]));
       el.card.appendChild(linkList("Links to", uniq(a.out))); el.card.appendChild(linkList("Linked from", uniq(a.in)));
     }
     el.card.hidden = false;
   }
 
   // ------------------------------------------------------------------ the right panel
-  function bars(rows, total, colorFn) {
+  function bars(rows, total, colorFn, indent) {
     var wrap = h("div");
-    rows.forEach(function (kv) { var r = h("div", "bv-bar"); r.appendChild(h("span", "", kv[0])); r.appendChild(h("span", "muted", String(kv[1]))); var b = h("div", "b"), i = h("i"); i.style.width = Math.max(2, Math.round(100 * kv[1] / total)) + "%"; setVar(i, colorFn(kv[0])); b.appendChild(i); r.appendChild(b); wrap.appendChild(r); });
+    rows.forEach(function (kv) { var r = h("div", "bv-bar" + (indent && kv[2] ? " sub" : "")); r.appendChild(h("span", "", kv[0])); r.appendChild(h("span", "muted", String(kv[1]))); var b = h("div", "b"), i = h("i"); i.style.width = Math.max(2, Math.round(100 * kv[1] / Math.max(1, total))) + "%"; setVar(i, colorFn(kv[0], kv[3])); b.appendChild(i); r.appendChild(b); wrap.appendChild(r); });
     return wrap;
   }
   function info() {
     var box = $("bv-info"); box.textContent = "";
-    var notes = S.nodes.filter(function (n) { return !n.stub; }), stubs = S.nodes.length - notes.length;
+    var notes = S.nodes.filter(function (n) { return isNote(n); }), stubs = S.nodes.filter(function (n) { return n.stub; }).length, real = S.edges.filter(function (e) { return !e.struct; }).length;
     var st = h("div", "bv-stats");
-    [["notes", notes.length], ["links", S.edges.length], ["unresolved", stubs]].forEach(function (kv) { var d = h("div"); d.appendChild(h("b", "", String(kv[1]))); d.appendChild(h("span", "", kv[0])); st.appendChild(d); });
+    [["notes", notes.length], ["links", real], ["unresolved", stubs]].forEach(function (kv) { var d = h("div"); d.appendChild(h("b", "", String(kv[1]))); d.appendChild(h("span", "", kv[0])); st.appendChild(d); });
     box.appendChild(st);
     if (!notes.length) return;
-    box.appendChild(h("h4", "", "Domains")); box.appendChild(bars(counts(function (n) { return top(n.domain); }).slice(0, 12), notes.length, function (k) { return rgb(pal(k)); }));
-    box.appendChild(h("h4", "", "Types")); box.appendChild(bars(counts(function (n) { return n.type || "note"; }).slice(0, 10), notes.length, function (k) { return S.colorBy === "type" ? rgb(pal(k)) : css("--accent"); }));
+    box.appendChild(h("h4", "", "Structure"));
+    var rows = [];
+    domainHubs().forEach(function (d) {
+      rows.push([hubLabel(d) + (d.virtual ? " ◌" : ""), d.count || 0, false, dkOf(d)]);
+      S.nodes.filter(function (m) { return m.hub === "subdomain" && m.home === d.id; }).sort(function (a, b) { return (b.count || 0) - (a.count || 0); }).slice(0, 6).forEach(function (m) { rows.push(["↳ " + hubLabel(m) + (m.virtual ? " ◌" : ""), m.count || 0, true, dkOf(m)]); });
+    });
+    var maxc = Math.max.apply(null, rows.map(function (r) { return r[1]; }).concat([1]));
+    box.appendChild(bars(rows, maxc, function (k, dk) { return rgb(pal(dk || k)); }, true));
+    box.appendChild(h("h4", "", "Types")); box.appendChild(bars(typeCounts().slice(0, 10), notes.length, function (k) { return S.colorBy === "type" ? rgb(pal(k)) : css("--accent"); }));
     var tags = {}; notes.forEach(function (n) { (n.tags || []).forEach(function (t) { tags[t] = (tags[t] || 0) + 1; }); });
     var tk = Object.keys(tags).sort(function (a, b) { return tags[b] - tags[a]; }).slice(0, 24);
     if (tk.length) { box.appendChild(h("h4", "", "Top tags")); var tw = h("div", "bv-tags"); tk.forEach(function (t) { tw.appendChild(h("span", "", "#" + t + " " + tags[t])); }); box.appendChild(tw); }
@@ -289,8 +504,8 @@
   }
   function lists() {
     var rec = $("bv-recent"), un = $("bv-unres"); rec.textContent = ""; un.textContent = "";
-    var recent = S.nodes.filter(function (n) { return !n.stub && n.modified; }).sort(function (a, b) { return a.modified < b.modified ? 1 : -1; }).slice(0, 40);
-    recent.forEach(function (n) { var li = noteList([n], function (m) { return (ago(m.modified) || "?") + " ago · " + top(m.domain); }).firstChild; rec.appendChild(li); });
+    var recent = S.nodes.filter(function (n) { return isNote(n) && n.modified; }).sort(function (a, b) { return a.modified < b.modified ? 1 : -1; }).slice(0, 40);
+    recent.forEach(function (n) { var li = noteList([n], function (m) { return (ago(m.modified) || "?") + " ago · " + (m.dname || ""); }).firstChild; rec.appendChild(li); });
     if (!recent.length) rec.appendChild(h("li", "muted", "No notes yet."));
     var stubs = S.nodes.filter(function (n) { return n.stub; }).sort(function (a, b) { return (b.referrers || 0) - (a.referrers || 0); }).slice(0, 80);
     stubs.forEach(function (n) { var li = noteList([n], function (m) { return (m.referrers || 0) + " note" + (m.referrers === 1 ? "" : "s"); }).firstChild; un.appendChild(li); });
@@ -310,8 +525,8 @@
     tab(b.getAttribute("data-tab")); }); });
   $("bv-collapse").addEventListener("click", function () { setCollapsed(!el.body.classList.contains("collapsed")); });
 
-  // ------------------------------------------------------------------ the overlay: labels, cluster names, live-update rings
-  var ctx = el.labels.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), last = 0, centroidAt = 0;
+  // ------------------------------------------------------------------ the overlay: hub rings and labels, note labels, live-update rings
+  var ctx = el.labels.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), last = 0;
   function resizeOverlay() { var d = size(); el.labels.width = d.w * dpr; el.labels.height = d.h * dpr; }
   function resize() { var d = size(); resizeOverlay(); if (S.view) S.view.width(d.w).height(d.h); }
   function project(n) {
@@ -319,34 +534,46 @@
     var p = S.mode === "3d" ? S.view.graph2ScreenCoords(n.x, n.y, n.z || 0) : S.view.graph2ScreenCoords(n.x, n.y);
     return p && isFinite(p.x) ? p : null;
   }
-  function projectXYZ(x, y, z) { return project({ x: x, y: y, z: z }); }
-  function computeCentroids() {
-    var c = {}; S.nodes.forEach(function (n) { if (n.stub || n.x == null || !S.visIds || !S.visIds[n.id]) return; var k = top(n.domain), a = c[k] || (c[k] = { x: 0, y: 0, z: 0, n: 0 }); a.x += n.x; a.y += n.y; a.z += n.z || 0; a.n++; });
-    S.centroids = Object.keys(c).filter(function (k) { return c[k].n >= 4; }).map(function (k) { return { k: k, x: c[k].x / c[k].n, y: c[k].y / c[k].n, z: c[k].z / c[k].n, n: c[k].n }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 12);
+  function pxPerUnit(p, n) {   // screen pixels per world unit around a node
+    if (S.mode === "2d") return S.view.zoom();
+    var a = S.view.graph2ScreenCoords(n.x + 1, n.y, n.z || 0), b = S.view.graph2ScreenCoords(n.x, n.y + 1, n.z || 0), c = S.view.graph2ScreenCoords(n.x, n.y, (n.z || 0) + 1);
+    return (Math.hypot(a.x - p.x, a.y - p.y) + Math.hypot(b.x - p.x, b.y - p.y) + Math.hypot(c.x - p.x, c.y - p.y)) / 3 || 1;
   }
   function overlap(rects, r) { for (var i = 0; i < rects.length; i++) { var q = rects[i]; if (r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y) return true; } return false; }
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden || !S.view || now - last < 32) return; last = now;
     var d = size(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, d.w, d.h);
-    var light = isLight(), fg = css("--fg"), halo = light ? "rgba(255,255,255,0.85)" : "rgba(11,13,18,0.8)", rects = [], i, p;
-    if (now - centroidAt > 700) { centroidAt = now; computeCentroids(); }
+    var light = isLight(), fg = css("--fg"), halo = light ? "rgba(255,255,255,0.88)" : "rgba(11,13,18,0.82)", rects = [], i, p, z = zoomLevel(), dim = dimmed();
     ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.lineJoin = "round";
-    if (!dimmed()) for (i = 0; i < S.centroids.length; i++) {   // cluster (domain) names
-      var cc = S.centroids[i]; p = projectXYZ(cc.x, cc.y, cc.z); if (!p || p.x < 0 || p.y < 0 || p.x > d.w || p.y > d.h) continue;
-      var txt = cc.k.toUpperCase(), w = txt.length * 11 + 14, r = { x: p.x - w / 2, y: p.y - 11, w: w, h: 22 };
-      if (overlap(rects, r)) continue; rects.push(r);
-      ctx.font = "700 14px -apple-system, Inter, system-ui, sans-serif"; ctx.lineWidth = 4; ctx.strokeStyle = halo; var sp = txt.split("").join("\u200a");
-      ctx.strokeText(sp, p.x, p.y); ctx.globalAlpha = 0.95; ctx.fillStyle = rgb(pal(cc.k)); ctx.fillText(sp, p.x, p.y); ctx.globalAlpha = 1; ctx.lineWidth = 3;
+    var shown = [], hubsDraw = [];
+    S.nodes.forEach(function (n) { if (S.visIds[n.id] && n.x != null) { if (n.hub) hubsDraw.push(n); } });
+    hubsDraw.sort(function (a, b) { return (a.hub === "domain" ? 0 : 1) - (b.hub === "domain" ? 0 : 1); });
+    for (i = 0; i < hubsDraw.length; i++) {   // hub rings (solid = a real hub note, dashed = virtual) and always-on hub labels
+      var hb = hubsDraw[i]; p = project(hb); if (!p || p.x < -80 || p.y < -40 || p.x > d.w + 80 || p.y > d.h + 40) continue;
+      var rad = worldRadius(hb) * pxPerUnit(p, hb) + 3, col = pal(dkOf(hb)), fade = dkOf(hb) === "system" ? 0.45 : 1;
+      if (dim && !inFocus(hb)) fade *= 0.25;
+      ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, 6.2832); ctx.lineWidth = hb.hub === "domain" ? 2 : 1.4; ctx.strokeStyle = rgb(col, 0.85 * fade);
+      if (hb.virtual) ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+      var big = hb.hub === "domain", txt = (big ? hubLabel(hb).toUpperCase() : hubLabel(hb)) + " · " + (hb.count || 0) + (isOpen(hb) || !hasKids(hb) ? "" : " ▸");
+      if (hb.hub === "subdomain" && z < 0.55) continue;
+      ctx.font = (big ? "700 14px" : "600 12px") + " -apple-system, Inter, system-ui, sans-serif";
+      var w = ctx.measureText(txt).width + 8, r = { x: p.x - w / 2, y: p.y + rad + 2, w: w, h: big ? 18 : 16 };
+      if (!big && overlap(rects, r)) continue; rects.push(r);
+      ctx.lineWidth = 4; ctx.strokeStyle = halo; ctx.strokeText(txt, p.x, p.y + rad + 11); ctx.globalAlpha = 0.95 * fade; ctx.fillStyle = big ? rgb(col) : fg; ctx.fillText(txt, p.x, p.y + rad + 11); ctx.globalAlpha = 1;
     }
     var want = [], seen = {};
-    function add(n) { if (n && !seen[n.id]) { seen[n.id] = 1; want.push(n); } }
-    if (S.sel) { add(S.byId[S.sel]); nbrs(S.sel).slice(0, 14).forEach(function (id) { add(S.byId[id]); }); }
+    function add(n) { if (n && !seen[n.id] && !n.hub) { seen[n.id] = 1; want.push(n); } }
+    if (S.sel) { add(S.byId[S.sel]); nbrIds(S.sel).slice(0, 14).forEach(function (id) { add(S.byId[id]); }); }
     if (S.hits) Object.keys(S.hits).slice(0, 12).forEach(function (id) { add(S.byId[id]); });
-    if (!S.sel) S.labelNodes.forEach(add);
+    if (!S.sel) {
+      S.nodes.forEach(function (n) { if (isConcept(n) && S.visIds[n.id] && z >= 1.35) add(n); });   // concept hubs at mid zoom
+      if (z >= 3) { var near = S.nodes.filter(function (n) { return S.visIds[n.id] && isNote(n) && !n.hub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0); }).slice(0, 80); near.forEach(add); }   // notes when zoomed in
+      S.labelNodes.forEach(add);
+    }
     ctx.font = "500 11.5px -apple-system, Inter, system-ui, sans-serif"; ctx.lineWidth = 3;
     for (i = 0; i < want.length; i++) {
-      var n = want[i]; if (!S.visIds || !S.visIds[n.id]) continue; p = project(n); if (!p || p.x < -20 || p.y < -10 || p.x > d.w + 20 || p.y > d.h + 10) continue;
+      var n = want[i]; if (!S.visIds[n.id]) continue; p = project(n); if (!p || p.x < -20 || p.y < -10 || p.x > d.w + 20 || p.y > d.h + 10) continue;
       var t = n.title.length > 34 ? n.title.slice(0, 33) + "…" : n.title, w2 = ctx.measureText(t).width + 6, r2 = { x: p.x - w2 / 2, y: p.y + 7, w: w2, h: 15 };
       if (n.id !== S.sel && overlap(rects, r2)) continue; rects.push(r2);
       ctx.strokeStyle = halo; ctx.strokeText(t, p.x, p.y + 14); ctx.fillStyle = fg; ctx.fillText(t, p.x, p.y + 14);
@@ -355,31 +582,33 @@
     var ids = Object.keys(S.glow);
     for (i = 0; i < ids.length; i++) {
       var g = S.glow[ids[i]], k = (now - g.t0) / 2600; if (k >= 1) { delete S.glow[ids[i]]; continue; }
-      var gn = S.byId[ids[i]]; p = gn && project(gn); if (!p) continue;
+      var gn = S.byId[ids[i]]; p = gn && S.visIds[gn.id] ? project(gn) : null; if (!p) continue;
       var e = reduced ? 0.35 : 1 - Math.pow(1 - k, 3); ctx.beginPath(); ctx.arc(p.x, p.y, 6 + 30 * e, 0, 6.2832); ctx.lineWidth = 2.2 * (1 - k) + 0.4; ctx.strokeStyle = rgb(g.c, 0.9 * (1 - k)); ctx.stroke();
       ctx.beginPath(); ctx.arc(p.x, p.y, 4 + 3 * (1 - k), 0, 6.2832); ctx.fillStyle = rgb(g.c, 0.85 * (1 - k)); ctx.fill();
     }
-    S.ghosts = S.ghosts.filter(function (gh) { var k2 = (now - gh.t0) / 1400; if (k2 >= 1) return false; p = projectXYZ(gh.x, gh.y, gh.z); if (!p) return true;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 22 * (1 - k2) + 2, 0, 6.2832); ctx.lineWidth = 2; ctx.strokeStyle = rgb(gh.c, 0.8 * (1 - k2)); ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]); return true; });
+    S.ghosts = S.ghosts.filter(function (gh) { var k2 = (now - gh.t0) / 1400; if (k2 >= 1) return false; var q = project({ x: gh.x, y: gh.y, z: gh.z }); if (!q) return true;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 22 * (1 - k2) + 2, 0, 6.2832); ctx.lineWidth = 2; ctx.strokeStyle = rgb(gh.c, 0.8 * (1 - k2)); ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]); return true; });
   }
 
   // ------------------------------------------------------------------ live updates
-  function flash(ids, color) { var now = performance.now(); ids.forEach(function (id) { S.glow[id] = { t0: now, c: color }; }); }
+  function flash(ids, color) { var now = performance.now(); ids.forEach(function (id) { var n = S.byId[id]; if (n && !n.hub) S.glow[id] = { t0: now, c: color }; }); }
   function applyDelta(d) {
     var now = performance.now();
-    (d.nodes_removed || []).forEach(function (id) { var n = S.byId[id]; if (n && n.x != null) S.ghosts.push({ x: n.x, y: n.y, z: n.z || 0, t0: now, c: baseRGB(n) }); delete S.byId[id]; if (S.sel === id) { S.sel = null; el.card.hidden = true; } });
+    (d.nodes_removed || []).forEach(function (id) { var n = S.byId[id]; if (n && n.x != null && !n.virtual) S.ghosts.push({ x: n.x, y: n.y, z: n.z || 0, t0: now, c: baseRGB(n) }); delete S.byId[id]; delete S.pos[id]; if (S.sel === id) { S.sel = null; el.card.hidden = true; } });
     S.nodes = S.nodes.filter(function (n) { return S.byId[n.id]; });
-    var dead = {}; (d.edges_removed || []).forEach(function (e) { dead[edgeKey(e)] = 1; });
-    S.edges = S.edges.filter(function (e) { return !dead[edgeKey(e)] && S.byId[e.s] && S.byId[e.t]; });
-    var have = {}; S.edges.forEach(function (e) { have[edgeKey(e)] = 1; });
+    var ek = function (e) { return e.s + "\u0001" + e.t + "\u0001" + e.rel + "\u0001" + (e.kind || ""); };
+    var dead = {}; (d.edges_removed || []).forEach(function (e) { dead[ek(e)] = 1; });
+    S.edges = S.edges.filter(function (e) { return !dead[ek(e)] && S.byId[e.s] && S.byId[e.t]; });
+    var have = {}; S.edges.forEach(function (e) { have[ek(e)] = 1; });
     var addIds = [], chgIds = [];
     (d.nodes_added || []).forEach(function (n) { if (S.byId[n.id]) return; var o = Object.assign({}, n); S.byId[n.id] = o; S.nodes.push(o); addIds.push(n.id); });
     (d.nodes_changed || []).forEach(function (n) { var o = S.byId[n.id]; if (o) { Object.assign(o, n); chgIds.push(n.id); } });
-    (d.edges_added || []).forEach(function (e) { if (S.byId[e.s] && S.byId[e.t] && !have[edgeKey(e)]) { have[edgeKey(e)] = 1; S.edges.push(e); } });
-    degrees();
-    addIds.forEach(function (id) {   // a new node starts beside a neighbour, so it grows out of the graph instead of flying in from nowhere
-      var n = S.byId[id], nb = nbrs(id).map(function (i) { return S.byId[i]; }).filter(function (m) { return m && m.x != null; })[0];
-      if (nb) { n.x = nb.x + (Math.random() - 0.5) * 12; n.y = nb.y + (Math.random() - 0.5) * 12; if (S.mode === "3d") n.z = (nb.z || 0) + (Math.random() - 0.5) * 12; }
+    (d.edges_added || []).forEach(function (e) { if (S.byId[e.s] && S.byId[e.t] && !have[ek(e)]) { have[ek(e)] = 1; S.edges.push(e); } });
+    realDegrees(); syncOpen();
+    addIds.forEach(function (id) {   // a new node starts AT its parent hub, so it grows out of its cluster instead of flying in from nowhere
+      var n = S.byId[id], home = n.home ? S.byId[n.home] : null;
+      if (home && home.x != null) jitter(n, home, n.hub ? 40 : 6);
+      else { var nb = nbrIds(id).map(function (i) { return S.byId[i]; }).filter(function (m) { return m && m.x != null; })[0]; if (nb) jitter(n, nb, 12); else seedAll(); }
     });
     S.counts = d.counts || S.counts; S.truncated = d.truncated || S.truncated; S.updatedAt = new Date().toISOString();
     push(); panels(); if (S.sel && S.byId[S.sel]) card(S.byId[S.sel]);
@@ -419,7 +648,7 @@
   }
 
   // ------------------------------------------------------------------ toolbar, search, keys
-  function press(id, fn) { var b = $(id); b.addEventListener("click", function () { var on = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", on); fn(on); }); }
+  function press(id, fn) { var b = $(id); if (!b) return; b.addEventListener("click", function () { var on = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", on); fn(on); }); }
   $("bv-3d").addEventListener("click", function () { setMode("3d"); }); $("bv-2d").addEventListener("click", function () { setMode("2d"); });
   root.querySelectorAll("[data-color]").forEach(function (b) { b.addEventListener("click", function () {
     S.colorBy = b.getAttribute("data-color"); store.set("color", S.colorBy);
@@ -428,7 +657,15 @@
   press("bv-size", function (on) { S.sizeByLinks = on; refreshStyle(); });
   press("bv-orphans", function (on) { S.hideOrphans = on; push(); });
   press("bv-stubs", function (on) { S.showStubs = on; push(); });
+  press("bv-struct", function (on) { S.showStruct = on; store.set("struct", on ? "1" : "0"); push(); });
+  press("bv-clusters", function (on) { clustersMode(on); });
+  $("bv-struct").setAttribute("aria-pressed", S.showStruct ? "true" : "false");
   $("bv-fit").addEventListener("click", function () { fit(600); });
+  $("bv-relayout").addEventListener("click", function () {   // forget the saved layout and let the brain unfold again
+    store.del(POS_KEY); S.pos = {}; S.settled = false; S.fitted = false;
+    S.nodes.forEach(function (n) { delete n.x; delete n.y; delete n.z; delete n.vx; delete n.vy; delete n.vz; });
+    seedAll(); S.settled = false; if (S.view) { makeView(S.mode); push(); } setTimeout(function () { fit(700); }, 2500);
+  });
   $("bv-reset").addEventListener("click", function () { S.off = { domain: {}, type: {} }; S.hideOrphans = false; S.showStubs = true; S.hits = null; S.sel = null; el.card.hidden = true;
     $("bv-orphans").setAttribute("aria-pressed", "false"); $("bv-stubs").setAttribute("aria-pressed", "true"); push(); refreshStyle(); fit(600); });
   root.addEventListener("click", function (e) {
@@ -477,7 +714,8 @@
   // theme changes recolor everything
   new MutationObserver(function () { palCache = {}; refreshStyle(); legend(); chips(); info(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   if (window.ResizeObserver) new ResizeObserver(function () { resize(); }).observe(el.stage); else window.addEventListener("resize", resize);
-  window.__bv = { state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta };  // for the QA scripts
+  ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; }, { passive: true }); });
+  window.__bv = { state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
   resizeOverlay(); requestAnimationFrame(frame); setInterval(status, 5000);
   $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d");
   load(false).then(function () { stream(); libFeed(); });

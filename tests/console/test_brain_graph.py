@@ -69,7 +69,7 @@ async def test_shaping_is_an_allow_list_with_clean_text_safe_links_and_flagged_s
     )
     stub = next(n for n in g["nodes"] if n["id"] == "stub:missing note")
     assert stub["stub"] is True and stub["type"] == "unresolved" and stub["referrers"] == 2
-    assert {(e["s"], e["t"]) for e in g["edges"]} == {
+    assert {(e["s"], e["t"]) for e in g["edges"] if not e.get("struct")} == {
         ("a", "b"),
         ("a", "stub:missing note"),
     }  # an edge to an unknown node is dropped
@@ -86,9 +86,8 @@ async def test_diff_reports_added_changed_removed_nodes_and_edges():
     d = bg.diff(old, bg.shape_graph(new_raw))
     assert [n["id"] for n in d["nodes_added"]] == ["d"] and d["nodes_removed"] == ["c"]
     assert [n["id"] for n in d["nodes_changed"]] == ["b"]
-    assert [(e["s"], e["t"]) for e in d["edges_added"]] == [("a", "d")] and [
-        (e["s"], e["t"]) for e in d["edges_removed"]
-    ] == [("b", "c")]
+    real = lambda es: [(e["s"], e["t"]) for e in es if not e.get("struct")]  # noqa: E731
+    assert real(d["edges_added"]) == [("a", "d")] and real(d["edges_removed"]) == [("b", "c")]
     assert bg.is_empty(bg.diff(old, old))
 
 
@@ -118,7 +117,10 @@ async def test_the_snapshot_is_cached_and_failures_are_reason_codes_never_except
     f = Fake(raw())
     feed = bg.GraphFeed(f, clock=lambda: t[0])
     first = await feed.snapshot()
-    assert first["ok"] and len(first["graph"]["nodes"]) == 3
+    assert (
+        first["ok"]
+        and len([n for n in first["graph"]["nodes"] if not n["id"].startswith("hub:")]) == 3
+    )
     await feed.snapshot()
     assert [c[0] for c in f.calls] == ["graph_snapshot"]  # cached
     t[0] = 31
@@ -209,7 +211,9 @@ async def test_graph_json_is_owner_only_no_store_pointers_only_and_audited(hub):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     j = r.json()
     assert (
-        j["ok"] is True and len(j["graph"]["nodes"]) == 4 and j["graph"]["counts"]["stubs"] == 1
+        j["ok"] is True
+        and len([n for n in j["graph"]["nodes"] if not n["id"].startswith("hub:")]) == 4
+        and j["graph"]["counts"]["stubs"] == 1
     )  # 3 notes + 1 stub node
     assert "NOTE BODY TEXT" not in r.text and "summary" not in r.text
     assert await hub.db.fetchone("SELECT 1 FROM audit_log WHERE action='console.brain_graph'")
@@ -242,6 +246,12 @@ async def test_the_brain_page_has_the_graph_the_tabs_and_a_style_only_csp_relaxa
     for tab in ("Librarian", "Brain info", "Recent changes", "Unresolved links"):
         assert tab in html
     assert "Search the Brain" in html and "bv-3d" in html and "bv-2d" in html
+    for control in (
+        "bv-struct",
+        "bv-clusters",
+        "bv-relayout",
+    ):  # TASK-134: structure toggle, clusters / expand-all, forget the saved layout
+        assert f'id="{control}"' in html
     assert "<script>" not in html.split("<main")[1]  # no inline script
     csp = r.headers["content-security-policy"]
     assert (

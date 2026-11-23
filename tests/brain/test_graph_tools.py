@@ -4,13 +4,27 @@ domain scoping for scoped callers, unresolved-link stubs, caps, and cursor-based
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from brain.mcp import graph_view as gv
 from brain.mcp import reader as rd
 from tests.brain.test_mcp_access import FULL, RESTRICTED, RecDriver
 from tests.brain.test_mcp_server import LOCAL, Stack, parse, stacked
 
-NODE_KEYS = {"id", "title", "type", "domain", "tags", "modified", "url", "superseded", "degree"}
+NODE_KEYS = {
+    "id",
+    "title",
+    "type",
+    "domain",
+    "folder_path",
+    "is_hub",
+    "hub_level",
+    "tags",
+    "modified",
+    "url",
+    "superseded",
+    "degree",
+}
 
 
 @stacked()
@@ -112,8 +126,8 @@ async def test_caps_are_reported_and_cut_edges_are_dropped_not_dangling(st: Stac
 async def test_changes_since_a_cursor_totals_and_scoping(st: Stack):
     tok = await st.agent("alice", "local", LOCAL)
     pub = await st.agent("pub", "public", ["brain:read", "hub:read"], extra=["brain:read:business"])
-    st.reader.notes["b1"].indexed_at = "2026-11-02T10:00:00.000Z"
-    st.reader.notes["p1"].indexed_at = "2026-11-02T11:00:00.000Z"
+    st.reader.notes["b1"] = replace(st.reader.notes["b1"], indexed_at="2026-11-02T10:00:00.000Z")
+    st.reader.notes["p1"] = replace(st.reader.notes["p1"], indexed_at="2026-11-02T11:00:00.000Z")
     async with st.session(tok) as s:
         snap = parse(await s.call_tool("graph_snapshot", {}))
         assert (
@@ -130,7 +144,9 @@ async def test_changes_since_a_cursor_totals_and_scoping(st: Stack):
         assert first["cursor"] == "2026-11-02T11:00:00.000Z" and set(
             first["changed"][0]
         ) == NODE_KEYS - {"degree"} | {"indexed_at"}
-        st.reader.notes["b2"].indexed_at = "2026-11-03T00:00:00.000Z"
+        st.reader.notes["b2"] = replace(
+            st.reader.notes["b2"], indexed_at="2026-11-03T00:00:00.000Z"
+        )
         nxt = parse(await s.call_tool("graph_changes", {"since": first["cursor"]}))
         assert [n["id"] for n in nxt["changed"]] == ["b2"] and nxt[
             "cursor"
@@ -220,3 +236,62 @@ async def test_every_graph_query_is_domain_scoped_parameterised_and_selects_no_t
                 if isinstance(v, str):
                     assert v not in query
     assert all(isinstance(rt, str) for rt in rd.NOTE_TYPES)
+
+
+@stacked()
+async def test_nodes_carry_the_folder_chain_and_hub_flags_but_never_the_file_name_or_path(
+    st: Stack,
+):
+    st.reader.notes["b1"] = replace(
+        st.reader.notes["b1"], type="area", title="Acme - Index"
+    )  # a copy: the NOTES fixtures are shared
+    tok = await st.agent("alice", "local", LOCAL)
+    async with st.session(tok) as s:
+        res = parse(await s.call_tool("graph_snapshot", {}))
+    nodes = {n["id"]: n for n in res["nodes"]}
+    assert nodes["b1"]["folder_path"] == ["Business", "MHB"]  # the Drive folder chain, names only
+    assert (
+        nodes["b1"]["is_hub"] is True and nodes["b1"]["hub_level"] == "subdomain"
+    )  # domain business/mhb: two levels
+    assert (
+        nodes["b2"]["hub_level"] == "concept"
+    )  # type person: an entity hub (docs/brain-structure.md)
+    assert nodes["b3"]["is_hub"] is False and nodes["b3"]["hub_level"] is None
+    blob = json.dumps(res)
+    assert (
+        "Acme.md" not in blob and "Business/MHB" not in blob and '"path"' not in blob
+    )  # no file name, no raw path
+
+
+def test_hub_rules_follow_docs_brain_structure():
+    hi = gv.hub_info
+    assert hi("Business - Index", "area", "business", ["Business"]) == (True, "domain")
+    assert hi(
+        "Business Advisory Playbook - Index",
+        "area",
+        "business/business-advisory-playbook",
+        ["Business", "Business Advisory Playbook"],
+    ) == (True, "subdomain")
+    assert hi("Offer design", "concept", "business/x", ["Business", "X"]) == (True, "concept")
+    assert hi("Sabri Suby", "person", "business/x", []) == (True, "concept") and hi(
+        "Acme", "company", "", []
+    ) == (True, "concept")
+    assert hi("Anything - Index", "note", "business/x", ["Business", "X"]) == (
+        True,
+        "subdomain",
+    )  # the title convention alone is enough
+    assert hi("Anything - Index", "note", "", ["Business"]) == (
+        True,
+        "domain",
+    )  # no domain: the folder depth decides
+    assert hi("Plain note", "note", "business/x", ["Business", "X"]) == (False, None)
+    assert hi("Index of things", "note", "x", []) == (False, None)  # not the "<X> - Index" form
+    assert (
+        gv.folder_path("Business/Advisory/Plan.md") == ["Business", "Advisory"]
+        and gv.folder_path("Plan.md") == []
+    )
+    assert (
+        gv.folder_path(None) == []
+        and gv.folder_path("a\\b\\c.md") == ["a", "b"]
+        and len(gv.folder_path("/".join("abcdefghij") + ".md")) == gv.MAX_PATH_PARTS
+    )

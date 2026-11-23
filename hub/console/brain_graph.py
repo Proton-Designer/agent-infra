@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from hub.auth.secretfile import SecretFileError, read_secret_file
-from hub.console import brain
+from hub.console import brain, brain_tree
 from hub.console.brain import BrainFetchError, _drive_link
 from hub.console.text import clean
 
@@ -82,12 +82,16 @@ def _node(n: dict[str, Any]) -> dict[str, Any] | None:
         return None
     tags = n.get("tags")
     mod = n.get("modified")
+    fp, lvl = n.get("folder_path"), n.get("hub_level")
     return {
         "id": nid,
         "title": clean(n.get("title"), 120) or "(untitled)",
         "type": clean(n.get("type"), 30) or "note",
         "domain": clean(n.get("domain"), 60),
         "tags": [clean(t, 40) for t in tags[:12]] if isinstance(tags, list) else [],
+        "folder_path": [clean(f, 60) for f in fp[:6]] if isinstance(fp, list) else [],
+        "is_hub": bool(n.get("is_hub")),
+        "hub_level": lvl if lvl in ("domain", "subdomain", "concept") else None,
         "modified": mod if isinstance(mod, str) and len(mod) <= 40 else None,
         "url": _drive_link(n.get("url")),
         "superseded": bool(n.get("superseded")),
@@ -122,11 +126,14 @@ def shape_graph(raw: dict[str, Any]) -> dict[str, Any]:
             if isinstance(e.get("kind"), str):
                 item["kind"] = clean(e["kind"], 40)
             edges.append(item)
+    node_list, edges = brain_tree.apply(
+        list(nodes.values()), edges
+    )  # domain -> subdomain hubs (real or virtual) and structural edges
     cnt_raw, trunc_raw = raw.get("counts"), raw.get("truncated")
     cnt: dict[str, Any] = cnt_raw if isinstance(cnt_raw, dict) else {}
     trunc: dict[str, Any] = trunc_raw if isinstance(trunc_raw, dict) else {}
     return {
-        "nodes": list(nodes.values()),
+        "nodes": node_list,
         "edges": edges,
         "counts": {k: int(cnt[k]) for k in ("notes", "edges", "stubs", "domains") if isinstance(cnt.get(k), int)},
         "truncated": {k: bool(trunc.get(k)) for k in ("nodes", "edges", "stubs")},
