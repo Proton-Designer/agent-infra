@@ -20,5 +20,6 @@
 | [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
 | [slack-ring.md](slack-ring.md) | Spectre ring (Slack web session) |
 | [wake-http.md](wake-http.md) | ntfy and routine wakes |
+| [voice.md](voice.md) | Voice agents (ElevenLabs, Vapi, LiveKit, OpenAI Realtime): three-tool subset |
 | [red-team.md](red-team.md) | Red-team checklist (planted injections) |
 | [red-team-spectre.md](red-team-spectre.md) | Live red-team of Spectre and other agents; `--target`, `--as-task`, `--rescore` |

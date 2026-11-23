@@ -10,7 +10,7 @@ scripts/setup-macbook.sh --dry-run     # shows every change, makes none
 scripts/setup-macbook.sh               # does it
 ```
 
-It checks Tailscale and `https://…:8443/healthz`, asks for two tokens (hidden prompt, stored in Keychain, never in a file or the repo), sets `HUB_URL`, `HUB_MACHINE=macbook` and `HUB_REPO` in `~/.zshenv`, installs the `agent-hub` plugin from `integrations/claude-code`, installs the hub-node LaunchAgent (`--skip-node` to leave it out), and registers brain-mcp for Claude Code with the launcher token as a bearer header.
+It checks Tailscale and `https://…:8443/healthz`, asks for two tokens at a hidden prompt (you need a real terminal), checks each one against the hub BEFORE storing it (a wrong or old token is refused and nothing is stored), stores it in the Keychain (never a file, never the repo, never a command line), sets `HUB_URL`, `HUB_MACHINE=macbook` and `HUB_REPO` in `~/.zshenv`, installs the `agent-hub` plugin from `integrations/claude-code`, installs the hub-node LaunchAgent (only when the node token is stored; `--skip-node` leaves it out), and registers brain-mcp for Claude Code. If you press Enter at a token prompt it skips that token: rerun the script after creating it. Needs `uv` on the MacBook for `scripts/outside-test.sh` (the script warns if it is missing).
 
 Create the tokens **on the Mini** (`ssh aymanmohammed@mini.tail497910.ts.net`, then `cd ~/dev/agent-infra`); each prints once. The script shows the exact commands, which are:
 
