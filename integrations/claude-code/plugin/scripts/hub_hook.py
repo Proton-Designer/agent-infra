@@ -414,11 +414,32 @@ def _resume_start(sid: str) -> int:
     return 0
 
 
+def hub_repo_problem() -> str:
+    """ "" when $HUB_REPO is the agent-infra checkout. The plugin's MCP server is `uv run --directory $HUB_REPO python -m
+    hub_channel` (TASK-093: from any other working folder the module is not importable), so without a usable HUB_REPO a
+    session has NO hub tools; say so in hook.log, where someone will look, instead of failing silently."""
+    repo = env("HUB_REPO")
+    if not repo:
+        return (
+            "HUB_REPO is not set: the hub MCP server (uv run --directory $HUB_REPO python -m hub_channel) cannot start, "
+            "so this session will have no hub tools; set HUB_REPO to the agent-infra checkout in ~/.zshenv"
+        )
+    if not (Path(repo).expanduser() / "hub_channel" / "__init__.py").is_file():
+        return (
+            f"HUB_REPO={repo[:120]} is not the agent-infra checkout (no hub_channel package): the hub MCP server cannot "
+            "start, so this session will have no hub tools"
+        )
+    return ""
+
+
 def cmd_session_start(data: dict[str, Any]) -> int:
     sid = safe_session_id(data.get("session_id"))
     if not sid:
         log("session-start: no usable session_id")
         return 0
+    problem = hub_repo_problem()
+    if problem:
+        log(f"session-start: {problem}")
     if node_resume():
         return _resume_start(sid)
     source = str(data.get("source") or "startup")
