@@ -436,8 +436,10 @@ async def test_the_brain_page_has_the_search_box_and_the_librarian_card_when_it_
     rig.app.state.console_brain = brain_mod.BrainView(lambda: _raise())
     async with await rig.logged_in() as c:
         page = (await c.get("/dashboard/brain")).text
+        # TASK-131: the Brain page is the graph; search on top, the Librarian is a tab of the side panel (chat + status)
+        assert 'hx-get="/dashboard/brain/search"' in page and 'data-tab="lib"' in page
         assert (
-            'hx-get="/dashboard/brain/search"' in page and "Librarian" not in page
+            "no <code>librarian</code> agent" in (await c.get("/dashboard/brain/librarian")).text
         )  # no such agent yet
         await service.create_permanent(
             rig.db,
@@ -447,8 +449,7 @@ async def test_the_brain_page_has_the_search_box_and_the_librarian_card_when_it_
             tier="local",
             scopes=["hub:read", "hub:send"],
         )
-        page = (await c.get("/dashboard/brain")).text
-        assert "Librarian" in page and "/dashboard/dm/librarian" in page
+        assert 'id="lib-form"' in (await c.get("/dashboard/brain/librarian")).text
 
 
 async def _raise():

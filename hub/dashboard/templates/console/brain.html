@@ -1,14 +1,44 @@
 {% extends "console/base_console.html" %}
 {% block title %}Brain · Agent Hub{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/dashboard/static/cc6.css">
-<section class="wide"><h2>Search the Brain <span class="muted">titles and Drive links only, never note text</span></h2>
-<form class="inline" hx-get="/dashboard/brain/search" hx-target="#brain-results" hx-swap="outerHTML" hx-trigger="submit, keyup changed delay:500ms from:find input">
-<input type="search" name="q" placeholder="Search notes…" maxlength="200" autocomplete="off" aria-label="Search the Brain"><button class="primary">Search</button></form>
-<div id="brain-results"></div></section>
-{% if librarian %}<section class="wide"><h2>Librarian <span class="muted">keeps the Brain consistent: a review pass every 4 hours</span></h2>
-<div class="row"><span class="dot {{ librarian.status }}"></span>{{ librarian.status }}<span class="muted"> · seen {{ librarian.seen }}{% if librarian.seen != "never" %} ago{% endif %}</span> <a class="btn" href="/dashboard/dm/librarian">Message the librarian</a></div></section>{% endif %}
-<section class="wide"><h2>Brain <span class="muted">pointers only: titles, types, counts, Drive links. Never note text.</span></h2>
-{% include "console/_brain.html" %}
+<link rel="stylesheet" href="/dashboard/static/brain-viz.css">
+<section class="bv" id="bv" data-graph="/dashboard/brain/graph.json" data-stream="/dashboard/brain/graph/stream">
+<div class="bv-search">
+<form class="inline" hx-get="/dashboard/brain/search" hx-target="#brain-results" hx-swap="outerHTML" hx-trigger="submit, keyup changed delay:400ms from:find input">
+<input type="search" name="q" placeholder="Search the Brain…  (titles and Drive links only, never note text)" maxlength="200" autocomplete="off" aria-label="Search the Brain"><button class="primary">Search</button></form>
+<div id="brain-results"></div>
+</div>
+<div class="bv-body">
+<div class="bv-stage" id="bv-stage">
+<div id="bv-canvas" class="bv-canvas" aria-label="Knowledge graph" role="img"></div>
+<canvas id="bv-labels" class="bv-labels" aria-hidden="true"></canvas>
+<div class="bv-toolbar" role="toolbar" aria-label="Graph controls">
+<div class="seg" role="group" aria-label="Dimensions"><button type="button" id="bv-3d" aria-pressed="true">3D</button><button type="button" id="bv-2d" aria-pressed="false">2D</button></div>
+<div class="seg" role="group" aria-label="Color by"><button type="button" data-color="domain" aria-pressed="true" title="Color by domain">Domain</button><button type="button" data-color="type" aria-pressed="false" title="Color by note type">Type</button></div>
+<button type="button" id="bv-size" aria-pressed="true" title="Node size follows the number of links">Size by links</button>
+<button type="button" id="bv-orphans" aria-pressed="false" title="Hide notes with no links">Hide orphans</button>
+<button type="button" id="bv-stubs" aria-pressed="true" title="Show unresolved links (names linked but with no note yet)">Unresolved</button>
+<button type="button" id="bv-fit" title="Zoom to fit (F)">Fit</button>
+<button type="button" id="bv-reset" title="Reset filters and view">Reset</button>
+</div>
+<div class="bv-chips" id="bv-chips" aria-label="Filter by domain"></div>
+<div class="bv-legend" id="bv-legend"></div>
+<div class="bv-status" id="bv-status" role="status"><span class="live-dot" id="bv-live" title="live updates"></span><span id="bv-status-text">loading…</span></div>
+<div class="bv-card" id="bv-card" hidden></div>
+<div class="bv-msg" id="bv-msg" role="status">Loading the graph…</div>
+</div>
+<aside class="bv-panel" id="bv-panel" aria-label="Brain panel">
+<div class="bv-tabs" role="tablist"><button type="button" role="tab" data-tab="lib" aria-selected="true">Librarian<span class="dot {{ librarian.status if librarian else 'offline' }}" id="bv-lib-dot"></span></button><button type="button" role="tab" data-tab="info" aria-selected="false">Brain info</button><button type="button" role="tab" data-tab="recent" aria-selected="false">Recent changes</button><button type="button" role="tab" data-tab="unres" aria-selected="false">Unresolved links</button><button type="button" class="bv-collapse" id="bv-collapse" title="Collapse the panel" aria-label="Collapse the panel">⟩</button></div>
+<div class="bv-pane" data-pane="lib" hx-get="/dashboard/brain/librarian" hx-trigger="load" hx-swap="innerHTML"><p class="muted">Loading…</p></div>
+<div class="bv-pane" data-pane="info" hidden><div id="bv-info"></div><div id="brain-info-server" hx-get="/dashboard/fragments/brain" hx-trigger="every 60s" hx-swap="innerHTML">{% include "console/_brain.html" %}</div></div>
+<div class="bv-pane" data-pane="recent" hidden><ul class="bv-list" id="bv-recent"></ul></div>
+<div class="bv-pane" data-pane="unres" hidden><ul class="bv-list" id="bv-unres"></ul></div>
+</aside>
+</div>
 </section>
+{% endblock %}
+{% block scripts %}
+<script src="/dashboard/static/vendor/3d-force-graph-1.79.1.min.js"></script>
+<script src="/dashboard/static/vendor/force-graph-1.51.5.min.js"></script>
+<script src="/dashboard/static/brain-viz.js"></script>
 {% endblock %}

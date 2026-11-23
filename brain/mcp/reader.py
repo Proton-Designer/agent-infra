@@ -51,6 +51,11 @@ def pointer_cols(alias: str = "n") -> str:
 
 
 POINTER = pointer_cols("n")
+# the graph view's node columns: pointer fields only (NO summary, NO text); the row shaping is an allow-list as well
+GRAPH_NODE_COLS = (
+    "n.drive_id AS id, n.title AS title, n.type AS type, n.domain AS domain, n.tags AS tags, "
+    "n.modified_time AS modified, n.web_url AS url, n.status AS status"
+)
 
 
 def clamp(limit: int | None, default: int = DEFAULT_LIMIT) -> int:
@@ -121,6 +126,15 @@ class BrainReader(Protocol):
     async def recent(self, a: Access, since: str | None, limit: int) -> list[dict[str, Any]]: ...
     async def unresolved(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
     async def stats(self, a: Access) -> dict[str, Any]: ...
+    async def graph_nodes(self, a: Access, limit: int) -> tuple[list[dict[str, Any]], bool]: ...
+    async def graph_edges(self, a: Access, limit: int) -> tuple[list[dict[str, Any]], bool]: ...
+    async def graph_stub_edges(
+        self, a: Access, limit: int
+    ) -> tuple[list[dict[str, Any]], bool]: ...
+    async def graph_totals(self, a: Access) -> dict[str, Any]: ...
+    async def graph_changed(
+        self, a: Access, since: str, limit: int
+    ) -> tuple[list[dict[str, Any]], bool]: ...
     async def cypher(
         self, query: str, params: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], bool]: ...
@@ -424,6 +438,70 @@ class Neo4jReader:
                 row = await self._rows(f"MATCH (x:{label}) RETURN count(x) AS c", {})
                 out[label.lower() + "s"] = row[0]["c"] if row else 0
         return out
+
+    # ---- the live graph view (TASK-131): pointer columns only, every query domain-scoped, rows capped
+    async def graph_nodes(self, a, limit):
+        dom, p = domain_clause(a, "n")
+        return await self._run(
+            f"MATCH (n:Note) WHERE {dom} RETURN {GRAPH_NODE_COLS} ORDER BY n.drive_id LIMIT $limit",
+            {**p, "limit": limit + 1},
+            limit=limit,
+        )
+
+    async def graph_edges(self, a, limit):
+        dom_a, p = domain_clause(a, "a")
+        dom_b, _ = domain_clause(a, "b")
+        return await self._run(
+            f"MATCH (a:Note)-[r]->(b:Note) WHERE {dom_a} AND {dom_b} AND type(r) IN $types "
+            "RETURN a.drive_id AS s, b.drive_id AS t, type(r) AS rel, r.kind AS kind "
+            "ORDER BY s, t, rel LIMIT $limit",
+            {**p, "types": list(NOTE_TYPES), "limit": limit + 1},
+            limit=limit,
+        )
+
+    async def graph_stub_edges(self, a, limit):
+        dom_a, p = domain_clause(a, "a")
+        dom_r, _ = domain_clause(
+            a, "r"
+        )  # a stub edge carries the LINKING note's domain: both must be visible
+        return await self._run(
+            f"MATCH (a:Note)-[r]->(s:Stub) WHERE {dom_a} AND {dom_r} AND type(r) IN $types "
+            "RETURN a.drive_id AS s, s.name AS key, coalesce(s.display, s.name) AS title, type(r) AS rel "
+            "ORDER BY key, s LIMIT $limit",
+            {**p, "types": list(NOTE_TYPES), "limit": limit + 1},
+            limit=limit,
+        )
+
+    async def graph_totals(self, a):
+        dom_n, p = domain_clause(a, "n")
+        dom_a, _ = domain_clause(a, "a")
+        dom_b, _ = domain_clause(a, "b")
+        dom_r, _ = domain_clause(a, "r")
+        notes = await self._rows(
+            f"MATCH (n:Note) WHERE {dom_n} RETURN count(n) AS c, max(n.indexed_at) AS cursor", p
+        )
+        edges = await self._rows(
+            f"MATCH (a:Note)-[r]->(b:Note) WHERE {dom_a} AND {dom_b} AND type(r) IN $types RETURN count(r) AS c",
+            {**p, "types": list(NOTE_TYPES)},
+        )
+        stubs = await self._rows(
+            f"MATCH (a:Note)-[r]->(s:Stub) WHERE {dom_a} AND {dom_r} AND type(r) IN $types "
+            "RETURN count(DISTINCT s) AS c",
+            {**p, "types": list(NOTE_TYPES)},
+        )
+        return {
+            "notes": notes[0]["c"] if notes else 0, "cursor": notes[0]["cursor"] if notes else None,
+            "edges": edges[0]["c"] if edges else 0, "stubs": stubs[0]["c"] if stubs else 0,
+        }  # fmt: skip
+
+    async def graph_changed(self, a, since, limit):
+        dom, p = domain_clause(a, "n")
+        return await self._run(
+            f"MATCH (n:Note) WHERE {dom} AND n.indexed_at > $since RETURN {GRAPH_NODE_COLS}, "
+            "n.indexed_at AS indexed_at ORDER BY n.indexed_at, n.drive_id LIMIT $limit",
+            {**p, "since": since, "limit": limit + 1},
+            limit=limit,
+        )
 
     async def cypher(self, query, params):
         ensure_read_only(query)

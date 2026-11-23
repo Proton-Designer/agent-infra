@@ -1,4 +1,4 @@
-<div id="brain" hx-get="/dashboard/fragments/brain" hx-trigger="every 60s" hx-swap="outerHTML">
+<div id="brain">
 {% if not snap.ok %}
 <div class="card warn"><b>Brain data unavailable.</b> {{ reason_text }}.
 <span class="muted">Setup: hub agent <code>console-brain</code> (tier local, scope <code>brain:read</code> only), its token in <code>secrets/console_brain_token</code> (0600). See docs/runbooks/control-center.md.</span></div>

@@ -28,6 +28,8 @@ class N:
     stubs: list[str] = field(default_factory=list)  # display names of unresolved links
     superseded: bool = False
     folder_id: str = ""
+    indexed_at: str = "2026-11-01T00:00:00.000Z"
+    rels: list[tuple[str, str]] = field(default_factory=list)  # (typed relation, target drive_id)
 
 
 class FakeReader:
@@ -152,6 +154,56 @@ class FakeReader:
         if a.all_domains:
             out["last_run"] = None
         return out
+
+    # ---- the live graph view (TASK-131): same domain rule as the Cypher, columns are pointer fields only
+    def _gcols(self, n: N) -> dict[str, Any]:
+        return {  # NO summary: the real query does not select it, so the fake must not either
+            "id": n.drive_id, "title": n.title, "type": n.type, "domain": n.domain, "tags": n.tags,
+            "modified": n.modified_time, "url": f"https://d/{n.drive_id}",
+            "status": "superseded" if n.superseded else None,
+        }  # fmt: skip
+
+    async def graph_nodes(self, a, limit):
+        rows = [self._gcols(n) for n in sorted(self._vis(a), key=lambda n: n.drive_id)]
+        return rows[:limit], len(rows) > limit
+
+    async def graph_edges(self, a, limit):
+        rows = []
+        for n in sorted(self._vis(a), key=lambda n: n.drive_id):
+            for t in n.links:
+                if t in self.notes and domain_visible(a, self.notes[t].domain):
+                    rows.append({"s": n.drive_id, "t": t, "rel": "LINKS_TO", "kind": None})
+            for rel, t in n.rels:
+                if t in self.notes and domain_visible(a, self.notes[t].domain):
+                    rows.append({"s": n.drive_id, "t": t, "rel": rel, "kind": None})
+        return rows[:limit], len(rows) > limit
+
+    async def graph_stub_edges(self, a, limit):
+        rows = [
+            {"s": n.drive_id, "key": s.casefold(), "title": s, "rel": "LINKS_TO"}
+            for n in sorted(self._vis(a), key=lambda n: n.drive_id)  # the LINKING note's domain
+            for s in n.stubs
+        ]
+        return rows[:limit], len(rows) > limit
+
+    async def graph_totals(self, a):
+        vis = self._vis(a)
+        edges = sum(
+            1
+            for n in vis
+            for t in n.links
+            if t in self.notes and domain_visible(a, self.notes[t].domain)
+        )
+        stubs = {s for n in vis for s in n.stubs}
+        return {"notes": len(vis), "edges": edges, "stubs": len(stubs), "cursor": max((n.indexed_at for n in vis), default=None)}  # fmt: skip
+
+    async def graph_changed(self, a, since, limit):
+        rows = sorted(
+            (n for n in self._vis(a) if n.indexed_at > since),
+            key=lambda n: (n.indexed_at, n.drive_id),
+        )
+        out = [{**self._gcols(n), "indexed_at": n.indexed_at} for n in rows]
+        return out[:limit], len(out) > limit
 
     async def cypher(self, query, params):
         ensure_read_only(query)

@@ -128,6 +128,7 @@ def shape_search(raw: dict[str, Any]) -> list[dict[str, Any]]:
     """Allow-list the search rows into display values (titles and pointers: never a note body)."""
     return [
         {
+            "id": r["drive_id"] if isinstance(r.get("drive_id"), str) and len(r["drive_id"]) <= 200 else None,
             "title": clean(r.get("title"), 90), "type": clean(r.get("type"), 20), "domain": clean(r.get("domain"), 30),
             "when": ago(r["modified_time"]) if isinstance(r.get("modified_time"), str) else "",
             "link": _drive_link(r.get("web_url")),

@@ -17,6 +17,10 @@ from hub.console import confirm as step2
 from hub.dashboard import auth
 from hub.dashboard.router import _oauth_view, _owner_or_redirect, render
 
+# The graph libraries (vendored 3d-force-graph / force-graph) position their own elements with style attributes, which the default
+# policy blocks. Only STYLES are relaxed, and only on this page: scripts stay `self` (no inline, no eval), as do connections and frames.
+BRAIN_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'"
+
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 
 
@@ -53,12 +57,14 @@ async def brain_page(request: Request) -> Response:
         return got
     async with get_db(request).write() as c:
         await audit(c, got.agent_id, "dashboard.view", "brain", {"ip": client_ip(request)})
-    return render(
+    resp = render(
         request,
         "console/brain.html",
         **await _brain_ctx(request),
         **await _chrome(request, got, "brain"),
     )
+    resp.headers["Content-Security-Policy"] = BRAIN_CSP
+    return resp
 
 
 @router.get("/brain/search", response_class=HTMLResponse)

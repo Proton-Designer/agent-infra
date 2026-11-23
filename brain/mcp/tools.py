@@ -25,6 +25,7 @@ from brain.docs import (
     normalize_export,
 )
 from brain.embed import EmbedError, ModelMismatch
+from brain.mcp import graph_view as gv
 from brain.mcp.access import Access, content_allowed, domain_visible
 from brain.mcp.reader import MAX_LIMIT, clamp, ensure_read_only
 from brain.parser import parse_note
@@ -313,6 +314,56 @@ async def unresolved_links(
 async def graph_stats(ctx: Context) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
     return wrap(stats=await state.reader.stats(access))
+
+
+@tool(
+    "The whole graph you can see as POINTERS for a visualization: nodes = notes {id (drive_id), title, type, domain, tags, "
+    "modified, url (Drive link), superseded, degree}, edges = wikilinks and typed relations {s, t, rel, kind?}, and stubs = "
+    "unresolved wikilinks (names with no note yet; their edges point at `stub:<key>`). NEVER note text. Scoped callers get only "
+    "their domains. Capped: max_nodes (default 2000, at most 3000), 12000 edges, 500 stubs; `truncated` says when something was "
+    "cut. `cursor` is what to pass to graph_changes."
+)
+async def graph_snapshot(
+    ctx: Context,
+    max_nodes: Annotated[int, Field(ge=1, le=gv.MAX_NODES)] = gv.DEFAULT_NODES,
+) -> dict[str, Any]:
+    access, state = ctx_parts(ctx)
+    rd = state.reader
+    node_rows, nodes_cut = await rd.graph_nodes(access, max_nodes)
+    edge_rows, edges_cut = await rd.graph_edges(access, gv.MAX_EDGES)
+    stub_rows, stubs_cut = await rd.graph_stub_edges(access, gv.MAX_EDGES)
+    totals = await rd.graph_totals(access)
+    return wrap(
+        **gv.snapshot(
+            node_rows,
+            edge_rows,
+            stub_rows,
+            cursor=totals.get("cursor"),
+            max_nodes=max_nodes,
+            nodes_cut=nodes_cut,
+            edges_cut=edges_cut,
+            stubs_cut=stubs_cut,
+        )
+    )
+
+
+@tool(
+    "What changed in the graph since `since` (the `cursor` of graph_snapshot or of the previous graph_changes call): the notes "
+    "(re)indexed after it (pointer fields only), the totals you can see now (a lower count than before means something was "
+    "removed: take a fresh graph_snapshot) and the next cursor. At most `limit` (default 200, max 500) changed notes."
+)
+async def graph_changes(
+    ctx: Context,
+    since: Annotated[
+        str, Field(min_length=1, max_length=40, description="ISO time, the previous cursor")
+    ],
+    limit: Annotated[int, Field(ge=1, le=gv.MAX_CHANGES)] = 200,
+) -> dict[str, Any]:
+    access, state = ctx_parts(ctx)
+    since = normalize_since(since) or since
+    rows, cut = await state.reader.graph_changed(access, since, limit)
+    totals = await state.reader.graph_totals(access)
+    return wrap(**gv.changes(rows, totals, since=since, limit=limit, cut=cut))
 
 
 async def _export_doc(source: Any, drive_id: str) -> bytes:
