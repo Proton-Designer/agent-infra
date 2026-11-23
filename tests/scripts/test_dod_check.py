@@ -100,7 +100,7 @@ def test_plists_all_good_then_each_defect_is_red(tmp_path):
     d = good_agents_dir(tmp_path)
     got = dod.check_plists(d)
     assert (
-        all(c.status in ("PASS", "SKIP") for c in got)
+        all(c.status in ("PASS", "SKIP", "INFO") for c in got)
         and by_name(got)["plist sh.brew.ollama"].status == "SKIP"
     )
     write_plist(d, "com.agent-infra.hub", RunAtLoad=True)  # no KeepAlive
@@ -868,3 +868,9 @@ def test_connectors_and_service_identities_are_info_but_real_targets_stay_red(db
     make_report(d, "oauth-gem-x", "2026-11-22", ["PASS"] * 8)
     got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30, svc))
     assert got["oauth-gem-x"].status in ("PASS", "WARN") and "8/8" in got["oauth-gem-x"].detail
+
+
+def test_task_133_a_retired_mini_worker_plist_is_info_never_fail(tmp_path):
+    got = by_name(dod.check_plists(good_agents_dir(tmp_path)))
+    c = got["plist mini-worker"]
+    assert c.status == "INFO" and "retired" in c.detail

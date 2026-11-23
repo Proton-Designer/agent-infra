@@ -360,3 +360,12 @@ def test_the_shell_wrapper_needs_a_token_and_has_no_token_on_a_command_line(tmp_
         timeout=30,
     )
     assert r.returncode == 2 and "setup-macbook.sh" in r.stderr
+
+
+async def test_task_133_a_retired_worker_is_skipped_not_failed():
+    async def call(name, args):
+        assert name == "list_agents"
+        return {"agents": [{"id": "someone-else"}]}
+
+    row = await ot.check_worker(call, "me", "mini-worker", 5.0)
+    assert row.status == "SKIP" and "retired" in row.detail

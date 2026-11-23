@@ -55,7 +55,7 @@ It prints a timeline per round trip and a PASS/FAIL/SKIP table; exit 0 = all pas
 | reachable | `<hub>/healthz` 200 and `<hub>/dashboard` answers 303 to the login (the private app) |
 | public | `https://mini…/dashboard` 404 and `/mcp` without a token 401 (the public app only) |
 | identity | MCP `whoami` over `<hub>/mcp`; must be a local or owner token |
-| worker | a harmless task in #work-queue is claimed and completed, and mini-worker's DM carries a random marker (about 3 s live; **spends one agent run** of the worker's credit) |
+| worker | a harmless task in #work-queue is claimed and completed, and the worker's DM carries a random marker (about 3 s live; spends one agent run; **SKIPped when the mini-worker is retired, TASK-133**) |
 | spectre | DM `ping OUTSIDE-xxxxxx: reply with the word received`; a NEW message from spectre containing `received` or the marker must arrive within 180 s. If the hub refuses the DM (an external agent's contact policy is usually `contacts_only` and the launcher is not the owner) it posts a mention in `#general` instead (`--spectre-room`), which the Slack bridge carries just the same; the table says which path was used |
 | node | (`--node`) a `node-*` agent of machine `mini` is online |
 

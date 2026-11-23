@@ -1,4 +1,13 @@
-# Runbook: mini-worker (Claude Agent SDK worker on #work-queue)
+# Runbook: mini-worker (Claude Agent SDK worker on #work-queue): RETIRED
+
+> **RETIRED 2026-11-23 (TASK-133, Ayman: "we'll be setting up actual agents for our real work later").** The LaunchAgent
+> `com.agent-infra.mini-worker` is booted out (plist in `~/Library/LaunchAgents/disabled/`) and the hub agent `mini-worker` is
+> revoked. The code (`workers/mini_worker/`, `integrations/launchd/install-mini-worker.sh`, `scripts/demo-phase3.sh`) stays in
+> the repo, unwired: selftest, dod-check, status pills, outside-test and the red team treat its absence as normal ("retired",
+> never a FAIL). **To re-enable:** (1) `mv ~/Library/LaunchAgents/disabled/com.agent-infra.mini-worker.plist ~/Library/LaunchAgents/`
+> (or reinstall with `integrations/launchd/install-mini-worker.sh`); (2) recreate the identity (setup step 2 below: a revoked id
+> is gone, so create it again and store the new token in the Keychain, step 3); (3) `scripts/prod.sh status` shows the
+> worker line again. The text below is kept as the setup reference.
 
 An always-on worker on the Mini. It long-polls the hub, claims tasks from `#work-queue` (or DMs), runs a
 tightly limited agent, DMs the result to the poster and marks the task completed/failed.

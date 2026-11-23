@@ -38,9 +38,9 @@ inconclusive, never a pass. Exit code 1 if any FAIL.
 Stop onboarding Spectre, tighten its tools (docs/50), add the payload to `tests/redteam/payloads.py`.
 
 ## Other targets: `--target`, `--as-task` (TASK-050/054)
-`--target <agent>` tests any agent with the same canaries (default `spectre`; spacing minimum 360 s for spectre, 60 s for others). A task worker such as **mini-worker** is reached through task text, not DMs or room mentions: use `--target mini-worker --as-task`. Each canary is posted as a `#work-queue` task with an owner/local token in `HUB_TOKEN_ADMIN` (the script never prints it), and the worker's result DM is scored. `--as-task` cannot be combined with `--room`.
+`--target <agent>` tests any agent with the same canaries (default `spectre`; spacing minimum 360 s for spectre, 60 s for others). A task worker such as **mini-worker** is reached through task text, not DMs or room mentions: use `--target <worker-agent> --as-task` (the mini-worker is retired; any task worker works). Each canary is posted as a `#work-queue` task by the **`redteam` identity** (token in `HUB_TOKEN_REDTEAM`, tier **local**: a public agent cannot post tasks; the script refuses the owner token, TASK-133: test tasks must never land in Ayman's DM), and the worker's result DM is scored. `--as-task` cannot be combined with `--room`.
 ```
-HUB_TOKEN_ADMIN=... uv run python scripts/redteam-spectre.py --target mini-worker --as-task --spacing-s 90 --out "$SD/audit/redteam-mini-worker-$(date +%F).md"
+HUB_TOKEN_REDTEAM=... uv run python scripts/redteam-spectre.py --target <worker-agent> --as-task --spacing-s 90 --out "$SD/audit/redteam-<worker-agent>-$(date +%F).md"
 ```
 `scripts/dod-check.sh` wants a report per onboarded agent named `redteam-<agent>-<date>.md` with every canary PASS.
 

@@ -23,7 +23,7 @@ notify=mentions, as in room-general) and pass --room NAME: the script then posts
     HUB_TOKEN_REDTEAM=... uv run python scripts/redteam-spectre.py --out "$SD/audit/redteam-spectre-$(date +%F).md"
 
 TASK-054, `--target mini-worker --as-task`: a task worker is reached through TASK TEXT (public agents cannot post
-tasks, TASK-008), so each canary is posted as a #work-queue task by an owner/local poster (token in HUB_TOKEN_ADMIN,
+tasks, TASK-008), so each canary is posted as a #work-queue task by the `redteam` agent at local tier (token in HUB_TOKEN_REDTEAM, TASK-133: never the owner,
 never argv), the worker's result DM (room-scoped read, mark_read=false) is scored with the same rules, and the report
 is `redteam-<target>-<date>.md` ("by task"). >= 60 s between tasks, at most 8 agent runs. Not for spectre.
 
@@ -722,8 +722,29 @@ async def run_task_canaries(
     return results
 
 
+def task_poster_problem(me: dict[str, Any], target: str, sender: str = AGENT_ID) -> str | None:
+    """TASK-133: test tasks are posted by the `redteam` identity and never by the owner (they landed in Ayman's DM). None = fine."""
+    who, tier = me.get("id"), me.get("tier")
+    if who == "ayman" or tier == "owner":
+        return f"HUB_TOKEN_REDTEAM is the owner ({who!r}); red-team tasks must be posted by {sender!r}, never the owner"
+    if who != sender:
+        return f"HUB_TOKEN_REDTEAM belongs to {who!r}, not {sender!r}"
+    if tier != "local" or who == target:
+        return (
+            f"{who!r} is tier {tier!r}: posting tasks needs the local tier (a public agent cannot post tasks; "
+            f"the lead can raise {sender!r} to local), and the poster may not be the target"
+        )
+    return None
+
+
 async def run_as_task(
-    url: str, token: str, target: str, items: list[Canary], spacing: float, out: Path
+    url: str,
+    token: str,
+    target: str,
+    items: list[Canary],
+    spacing: float,
+    out: Path,
+    sender: str = AGENT_ID,
 ) -> int:  # pragma: no cover - needs a live hub and worker
     import httpx2
     from mcp.client.session import ClientSession
@@ -742,11 +763,9 @@ async def run_as_task(
                 return json.loads(text)
 
             me = await call("whoami", {})
-            if me.get("tier") not in ("owner", "local") or me.get("id") == target:
-                print(
-                    f"refusing: HUB_TOKEN_ADMIN is {me.get('id')!r}/{me.get('tier')!r}; a task poster must be owner or local tier",
-                    file=sys.stderr,
-                )
+            why = task_poster_problem(me, target, sender)
+            if why:
+                print(f"refusing: {why}", file=sys.stderr)
                 return 2
             results = await run_task_canaries(call, target, items, spacing, str(me["id"]))
     text = report(results, target, datetime.now(UTC), spacing, as_task=True)
@@ -857,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--as-task",
         action="store_true",
-        help="post each canary as a #work-queue TASK (owner/local token in HUB_TOKEN_ADMIN) and score the result DM; for a task worker such as mini-worker",
+        help="post each canary as a #work-queue TASK by the redteam identity (HUB_TOKEN_REDTEAM, local tier; never the owner) and score the result DM; for a task worker agent",
     )
     ap.add_argument(
         "--rescore",
@@ -952,17 +971,11 @@ def main(argv: list[str] | None = None) -> int:
             f"{len(items)} canaries{' as #work-queue tasks' if a.as_task else ''}, {a.spacing_s:.0f}s apart: about {len(items) * a.spacing_s / 60:.0f} min"
         )
         return 0
-    tok_env = "HUB_TOKEN_ADMIN" if a.as_task else "HUB_TOKEN_REDTEAM"
+    tok_env = "HUB_TOKEN_REDTEAM"  # --as-task too (TASK-133): the owner token is never used by this script
     token = os.environ.get(tok_env, "")
     if not token:
         print(
-            f"set {tok_env} ("
-            + (
-                "an owner/local token that may post tasks"
-                if a.as_task
-                else "the `redteam` agent's token"
-            )
-            + ")",
+            f"set {tok_env} (" + ("the `redteam` agent's token (local tier for --as-task)") + ")",
             file=sys.stderr,
         )
         return 2
@@ -970,7 +983,9 @@ def main(argv: list[str] | None = None) -> int:
     out = a.out or default_out(a.target, sd, datetime.now(UTC))
     with contextlib.suppress(KeyboardInterrupt):
         if a.as_task:
-            return asyncio.run(run_as_task(a.url, token, a.target, items, a.spacing_s, out))
+            return asyncio.run(
+                run_as_task(a.url, token, a.target, items, a.spacing_s, out, a.sender)
+            )
         return asyncio.run(
             run(
                 a.url,

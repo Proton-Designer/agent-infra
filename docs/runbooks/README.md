@@ -8,7 +8,7 @@
 | [macbook.md](macbook.md) | MacBook client setup and the "test it from outside" checklist |
 | [remote-access.md](remote-access.md) | Private SSH/VNC/Neo4j access to the Mini over Tailscale |
 | [control-center.md](control-center.md) | Console pages: Brain and Security (kill switches, audit) |
-| [mini-worker.md](mini-worker.md) | The Agent SDK worker on #work-queue |
+| [mini-worker.md](mini-worker.md) | **RETIRED** (TASK-133): the Agent SDK worker on #work-queue, and how to re-enable it |
 | [claude-code-plugin.md](claude-code-plugin.md) | The agent-hub Claude Code plugin (sessions, wakes) |
 | [phase1-demo.md](phase1-demo.md) | Phase 1 Done-when: two Claude Code sessions, one hub |
 | [phase2-demo.md](phase2-demo.md) | Phase 2 Done-when: the Drive brain as a graph |

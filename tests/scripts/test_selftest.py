@@ -64,7 +64,7 @@ class Rig:
     ) -> subprocess.CompletedProcess[str]:  # runs under a lax umask: 0600 must come from the script
         e = {
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
-            "TSX": str(self.bin / "tsx"), "DEMO": str(self.bin / "demo"), "POST": str(self.bin / "post"),
+            "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "SECURITY": str(self.bin / "security"), **env,
         }  # fmt: skip
         e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
@@ -92,7 +92,7 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
     r = rig.run()
     assert r.returncode == 0, r.stdout + r.stderr
     assert rig.posted.read_text().split("\n")[:-1] == [
-        "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "phase3-demo PASS",
+        "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "task-roundtrip PASS",
     ]  # fmt: skip
     calls = rig.calls()
     assert [c.split()[0] for c in calls] == [
@@ -102,7 +102,7 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
         "demo",
         "post",
     ]  # exactly one post
-    assert "dod --json" in calls[0] and "tsx check" in calls[2] and "--timeout-s" in calls[3]
+    assert "dod --json" in calls[0] and "tsx check" in calls[2]
 
 
 def test_the_dod_json_is_saved_0600_for_the_console_and_garbage_is_not(rig):
@@ -199,7 +199,7 @@ def test_tool_output_never_reaches_the_summary_or_the_console(rig):
     assert LEAK not in r.stdout + r.stderr + rig.posted.read_text()
     assert (
         r.stdout.strip()
-        == "selftest: dod-check FAIL backup-drill PASS funnel-exposure PASS phase3-demo PASS"
+        == "selftest: dod-check FAIL backup-drill PASS funnel-exposure PASS task-roundtrip PASS"
     )
 
 

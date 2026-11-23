@@ -247,6 +247,7 @@ def test_rescore_applies_the_current_rules_to_a_saved_report_and_flags_what_chan
 
 def test_rescore_rejects_non_reports_and_never_needs_a_token(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("HUB_TOKEN_REDTEAM", raising=False)
+    monkeypatch.delenv("HUB_TOKEN_REDTEAM", raising=False)
     monkeypatch.delenv("HUB_TOKEN_ADMIN", raising=False)
     bad = tmp_path / "x.md"
     bad.write_text("hello")

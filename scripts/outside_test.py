@@ -193,6 +193,12 @@ async def check_identity(call: Call) -> tuple[Row, str | None]:
 
 async def check_worker(call: Call, me: str, worker: str, timeout_s: float, **kw: Any) -> Row:
     demo = _demo()
+    try:  # TASK-133: the mini-worker is retired; no such active agent = nothing to test, never a FAIL
+        known = {a.get("id") for a in (await call("list_agents", {})).get("agents", [])}
+    except Exception:
+        known = {worker}
+    if worker not in known:
+        return Row("worker", "SKIP", f"retired: no active {worker} agent on the hub (TASK-133)")
     try:
         d = await demo.run_demo(call, worker, timeout_s, me=me, **kw)
     except Exception as e:

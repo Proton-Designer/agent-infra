@@ -280,14 +280,14 @@ async def test_selftest_row_states(hub):
     assert row["state"] == "missing"
     await say(
         hub,
-        "selftest 2026-11-22 04:30 UTC: PASS (4/4) dod-check PASS · backup-drill PASS · funnel-exposure PASS · phase3-demo PASS",
+        "selftest 2026-11-22 04:30 UTC: PASS (4/4) dod-check PASS · backup-drill PASS · funnel-exposure PASS · task-roundtrip PASS",
         when=NOW - timedelta(hours=8),
     )
     row = await dod.selftest_row(hub.db, NOW)
     assert row["state"] == "ok" and "4/4" in row["detail"]
     await say(
         hub,
-        "selftest 2026-11-22 04:30 UTC: FAIL (3/4) dod-check PASS · backup-drill FAIL · funnel-exposure PASS · phase3-demo PASS",
+        "selftest 2026-11-22 04:30 UTC: FAIL (3/4) dod-check PASS · backup-drill FAIL · funnel-exposure PASS · task-roundtrip PASS",
         when=NOW - timedelta(hours=7),
     )
     row = await dod.selftest_row(hub.db, NOW)

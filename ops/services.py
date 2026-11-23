@@ -241,6 +241,8 @@ def worker_row(
     name = "mini-worker"
     stop = not_loaded(name, installed, loaded, known)
     if stop:
+        if stop.state == OFF:  # TASK-133: retired on purpose; absent is normal, never a failure
+            return Row(name, OFF, "retired (not installed)")
         return stop
     cap = int((ledger or {}).get("cap") or DEFAULT_CAP)
     if ledger and ledger.get("error"):

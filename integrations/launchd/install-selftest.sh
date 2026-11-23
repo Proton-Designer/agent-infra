@@ -23,7 +23,7 @@ Daily self-test: nothing was changed. The lead runs, once:
      security add-generic-password -a selftest -s agent-hub-selftest -w
 3. load the job (04:30 daily, no KeepAlive, log ~/Library/Logs/agent-infra/selftest.log):
      integrations/launchd/install-selftest.sh --load
-4. try it once now (posts one line to #ops; spends ONE mini-worker run):
+4. try it once now (posts one line to #ops; needs no worker, TASK-133):
      scripts/selftest.sh
 TXT
     ;;

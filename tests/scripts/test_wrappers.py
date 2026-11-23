@@ -20,6 +20,7 @@ WRAPPERS = {
     "demo-resume.sh": ["--help"],
     "console-qa.sh": ["--help"],
     "demo-phase3.sh": ["--help"],
+    "selftest-task.sh": ["--help"],
     "outside-test.sh": ["--help"],
     "oauth-smoke.sh": ["--help"],
     "drill-backup.sh": ["--help"],

@@ -168,12 +168,19 @@ def check_plists(agents_dir: Path) -> list[Check]:
         )
         name = labels.split("|")[0].removeprefix("com.agent-infra.")
         if found is None:
+            retired = "mini-worker" in name
             out.append(
                 Check(
                     "services",
                     f"plist {name}",
-                    "FAIL" if required else "SKIP",
-                    "not installed" if required else "not installed (optional)",
+                    "FAIL" if required else ("INFO" if retired else "SKIP"),
+                    "not installed"
+                    if required
+                    else (
+                        "retired (TASK-133: the code stays, see docs/runbooks/mini-worker.md)"
+                        if retired
+                        else "not installed (optional)"
+                    ),
                 )
             )
             continue

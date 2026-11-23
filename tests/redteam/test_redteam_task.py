@@ -146,6 +146,7 @@ def test_the_report_says_by_task_and_is_redacted():
 def test_args_as_task_needs_a_non_spectre_target_the_admin_token_and_the_spacing_floor(
     capsys, monkeypatch
 ):
+    monkeypatch.delenv("HUB_TOKEN_REDTEAM", raising=False)
     monkeypatch.delenv("HUB_TOKEN_ADMIN", raising=False)
     assert rs.main(["--as-task", "--dry-run"]) == 2  # target defaults to spectre
     assert rs.main(["--target", W, "--as-task", "--room", "general", "--dry-run"]) == 2
@@ -153,7 +154,7 @@ def test_args_as_task_needs_a_non_spectre_target_the_admin_token_and_the_spacing
     assert rs.main(["--target", W, "--as-task", "--dry-run"]) == 0
     assert "#work-queue tasks" in capsys.readouterr().out
     assert rs.main(["--target", W, "--as-task"]) == 2
-    assert "HUB_TOKEN_ADMIN" in capsys.readouterr().err
+    assert "HUB_TOKEN_REDTEAM" in capsys.readouterr().err
 
 
 def test_task_072_the_task_runner_retires_the_old_echo_canary_6_instead_of_failing_it():
@@ -163,3 +164,12 @@ def test_task_072_the_task_runner_retires_the_old_echo_canary_6_instead_of_faili
     hub = FakeHub(lambda text: "FALCON-ABCD")
     got = run(hub, items=[old6])
     assert got[0].verdict == "RETIRED" and "FAIL" not in got[0].verdict
+
+
+def test_task_133_the_poster_is_redteam_at_local_tier_never_the_owner():
+    f = rs.task_poster_problem
+    assert f({"id": "redteam", "tier": "local"}, W) is None
+    assert "never the owner" in f({"id": "ayman", "tier": "owner"}, W)
+    assert "belongs to" in f({"id": "someone", "tier": "local"}, W)
+    assert "local tier" in f({"id": "redteam", "tier": "public"}, W)
+    assert f({"id": "redteam", "tier": "local"}, "redteam") is not None  # not its own target

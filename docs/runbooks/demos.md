@@ -2,7 +2,7 @@
 
 Each script prints a PASS/FAIL table and exits 0 only on PASS (1 = a check failed, 2 = setup problem). Tokens come from the environment or the Keychain, never argv, and are never printed.
 
-## `scripts/demo-phase3.sh` (run on the Mini)
+## `scripts/demo-phase3.sh` (run on the Mini; needs a worker: the mini-worker is RETIRED, TASK-133, and selftest now uses `scripts/selftest-task.sh`, which needs none)
 Posts a harmless task ("reply with this made-up word") to `#work-queue` as the admin and watches mini-worker claim it, go busy and complete it. PASS = claimed AND completed AND the worker's DM carries this run's random marker. Needs the hub and the mini-worker LaunchAgent (`integrations/launchd/install-mini-worker.sh`). Spends ONE agent run. `--strict` also requires the busy presence state; `--worker NAME`, `--timeout-s 300`. FAIL: `scripts/prod.sh status`, `scripts/prod.sh logs mini-worker`. The daily self-test runs it.
 
 ## `scripts/demo-resume.sh` (run on the Mini, by the owner)
