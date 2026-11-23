@@ -229,7 +229,7 @@ def os_pin_set(
     ),
     db: str | None = DbOption,
 ) -> None:
-    """Set (or change) the owner PIN: 6 to 8 digits, asked twice at a hidden prompt, stored as a scrypt hash."""
+    """Set (or change) the owner PIN: 4 to 8 digits, asked twice at a hidden prompt, stored as a scrypt hash."""
     from hub.os import pin as osp
 
     chosen = pin or typer.prompt("New PIN (6-8 digits)", hide_input=True, confirmation_prompt=True)

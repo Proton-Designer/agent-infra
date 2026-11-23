@@ -76,8 +76,8 @@ async def rig_nopin(tmp_path: Path) -> AsyncIterator[Rig]:
 
 
 # ---------------------------------------------------------------- the PIN itself
-async def test_a_pin_is_6_to_8_digits_hashed_with_a_salt_and_never_stored_plain(rig):
-    for bad in ("12345", "123456789", "12345a", "", " 123456", "12 3456"):
+async def test_a_pin_is_4_to_8_digits_hashed_with_a_salt_and_never_stored_plain(rig):
+    for bad in ("123", "123456789", "12345a", "", " 123456", "12 3456"):
         with pytest.raises(osp.PinError):
             await osp.set_pin(rig.db, bad)
     row1 = await rig.db.fetchone("SELECT salt, hash FROM os_pin")
@@ -362,7 +362,7 @@ def test_the_cli_sets_clears_and_reports_the_pin(tmp_path):
     r = run.invoke(cli, ["os-pin", "status", "--db", db])
     assert "NOT set" in r.output
     r = run.invoke(cli, ["os-pin", "set", "--pin", "12ab56", "--db", db])
-    assert r.exit_code == 1 and "6 to 8 digits" in r.output
+    assert r.exit_code == 1 and "4 to 8 digits" in r.output
     r = run.invoke(cli, ["os-pin", "set", "--pin", "123456", "--db", db])
     assert (
         r.exit_code == 0 and "PIN set" in r.output and "123456" not in r.output

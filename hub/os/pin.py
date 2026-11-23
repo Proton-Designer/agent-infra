@@ -1,6 +1,6 @@
-"""The owner PIN: 6-8 digits, scrypt-hashed in `os_pin`, with a lockout on `os_attempts`.
+"""The owner PIN: 4-8 digits, scrypt-hashed in `os_pin`, with a lockout on `os_attempts`.
 
-A PIN is a weak secret by nature (10^6 .. 10^8 values), so the protection is the lockout: 10 failures in 10 minutes from
+A PIN is a weak secret by nature (10^4 .. 10^8 values; 4 digits by the owner's choice, 2026-11-23), so the protection is the lockout: 10 failures in 10 minutes from
 one source, or 40 from all sources together, refuse every further try (right or wrong) until the window passes. Security is
 deliberately modest tonight by the owner's own request (docs: OPEN_QUESTIONS); the admin API never accepts this PIN."""
 
@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 
-PIN_RE = re.compile(r"^\d{6,8}$")
+PIN_RE = re.compile(r"^\d{4,8}$")
 WINDOW_S = 600
 MAX_FAILS_PER_IP = 10
 MAX_FAILS_ALL = 40
@@ -33,7 +33,7 @@ def _hash(pin: str, salt: bytes) -> str:
 
 async def set_pin(db: Database, pin: str) -> None:
     if not PIN_RE.fullmatch(pin):
-        raise PinError("the PIN must be 6 to 8 digits")
+        raise PinError("the PIN must be 4 to 8 digits")
     salt = secrets.token_bytes(16)
     async with db.write() as c:
         await c.execute(
