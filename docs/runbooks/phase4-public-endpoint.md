@@ -74,6 +74,9 @@ Proposal for later: a WebAuthn passkey on the public consent page if approving f
 Known limits: the approval relies on the owner comparing the code and the client host; scopes granted are not narrowed
 per token (they belong to the connector's agent).
 
+### Live smoke test (TASK-066)
+`HUB_TOKEN_ADMIN=<owner token> scripts/oauth-smoke.sh [--base https://<host>] [--keep]`, run on the Mini, proves the connector path without Ayman connecting anything: discovery, a test client `oauth-smoke-<marker>`, authorize with PKCE, approval through the private dashboard route (what the Security page does), token, then over the PUBLIC `/mcp`: tools/list (public-tier tools only), whoami (tier public, only the approved scopes) and one DM to ayman, then revoke and a 401 check. There is no Dynamic Client Registration (clients are Client ID Metadata Documents): by default the script seeds the test client into the hub's client cache (`--db`, default the production hub.db), which skips only the document fetch; pass `--client-id https://host/client.json` with a document you host to exercise the real fetch. Exit 0 pass, 1 a check failed, 2 setup. Nothing secret is printed. Without `--keep` it revokes the connection and removes the seeded client.
+
 ### Rate limits and pending caps (review of 7e1b91a)
 Separate per-IP budgets: authorize 10/min, token 30/min, revoke 30/min; polling is limited per REQUEST id (40/min, the page
 polls every 2 s) plus 240/min per IP, and a 429 on poll is "slow down", never terminal (the page backs off and retries).
