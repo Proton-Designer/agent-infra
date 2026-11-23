@@ -15,7 +15,7 @@ from mcp_types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from hub.mcp import tools
+from hub.mcp import tools, voice
 from hub.mcp.auth import authenticate
 from hub.mcp.output import UNTRUSTED_NOTE
 
@@ -54,6 +54,21 @@ def _build(reduced: bool) -> MCPServer:
     return server
 
 
+def _build_voice() -> MCPServer:
+    """Voice agents: the three-tool subset in hub/mcp/voice.py (never the full registry)."""
+    server = MCPServer("agent-hub-voice", instructions=INSTRUCTIONS, version="1")
+    for name in voice.VOICE_TOOLS:
+        server.add_tool(
+            voice.FUNCS[name],
+            name=name,
+            description=voice.VOICE_DESCRIPTIONS[name],
+            annotations=ToolAnnotations(
+                read_only_hint=tools.REGISTRY[name].read_only, open_world_hint=False
+            ),
+        )
+    return server
+
+
 class McpHub:
     def __init__(self, allowed_hosts: str | Sequence[str] = "") -> None:
         """allowed_hosts: settings.mcp_allowed_hosts (a list, or a comma-separated string)."""
@@ -61,6 +76,7 @@ class McpHub:
             allowed_hosts = ",".join(allowed_hosts)
         self.full = _build(reduced=False)
         self.reduced = _build(reduced=True)
+        self.voice = _build_voice()
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -70,6 +86,7 @@ class McpHub:
             False: self.full.streamable_http_app(**kw),
             True: self.reduced.streamable_http_app(**kw),
         }
+        self._voice_app = self.voice.streamable_http_app(**kw)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -82,6 +99,9 @@ class McpHub:
             return
         scope["hub_auth"] = who  # identity from the token; tool arguments can't change it
         scope["hub_app"] = scope["app"]
+        if who.kind == voice.VOICE_KIND:  # any tier: the kind picks the small tool set
+            await self._voice_app(scope, receive, send)
+            return
         await self._apps[who.tier in REDUCED_TIERS](scope, receive, send)
 
     def mount(self, app: FastAPI) -> None:
@@ -98,7 +118,11 @@ class McpHub:
         ready, stop = asyncio.Event(), asyncio.Event()
 
         async def runner() -> None:
-            async with self.full.session_manager.run(), self.reduced.session_manager.run():
+            async with (
+                self.full.session_manager.run(),
+                self.reduced.session_manager.run(),
+                self.voice.session_manager.run(),
+            ):
                 ready.set()
                 await stop.wait()
 
