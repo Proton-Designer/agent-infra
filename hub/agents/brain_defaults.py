@@ -19,6 +19,13 @@ from hub.config import Settings, get_settings
 from hub.db.conn import Database
 
 CONTENT = "brain:read_content"
+# WHO sync touches: owner-approved cloud connectors (a public-tier agent with an OAuth grant) and spectre. Test and ops agents
+# (redteam, val-*, rt-*, workers, ...) are never widened, and nothing here ever creates a grant (TASK-127).
+ELIGIBLE = (
+    "SELECT id, kind, scopes, contact_policy FROM agents a WHERE revoked_at IS NULL AND ("
+    " (trust_tier='public' AND EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id)) OR id='spectre')"
+    " ORDER BY id"
+)
 DEEN = "deen"
 
 
@@ -71,13 +78,11 @@ async def sync(
     contacts: bool = False,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
-    """Bring every ACTIVE public-tier agent in line (idempotent). Returns one row per agent that changed (or would change):
+    """Bring every ACTIVE owner-approved connector (public tier with an OAuth grant) and spectre in line (idempotent). Returns one row per agent that changed (or would change):
     {agent, added, removed, contact?}; `dry_run` changes nothing. `contacts=True` also sets contact_policy=open on agents of an open kind."""
     st = settings or get_settings()
     out: list[dict[str, Any]] = []
-    rows = await db.fetchall(
-        "SELECT id, kind, scopes, contact_policy FROM agents WHERE trust_tier='public' AND revoked_at IS NULL ORDER BY id"
-    )
+    rows = await db.fetchall(ELIGIBLE)
     for r in rows:
         have = sorted(json.loads(r["scopes"]))
         want = target(have, r["id"], st)

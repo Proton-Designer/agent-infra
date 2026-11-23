@@ -177,7 +177,8 @@ case "$cmd" in
   hub)
     # the hub admin CLI against the PRODUCTION database, e.g.: scripts/prod.sh hub agent list
     [ -f "$DATA/hub/hub.db" ] || die "no production database yet: run init-hub first"
-    HUB_DB_PATH="$DATA/hub/hub.db" exec uv run --frozen --no-dev python -m hub "$@"
+    # through `ops hub`: the hub's own settings (prod.env: HUB_BRAIN_DEEN_AGENTS, HUB_OPEN_CONTACT_KINDS, ...) apply to the CLI too
+    ops hub "$@"
     ;;
   *)
     sed -n "2,15p" "$0" | sed 's/^# \{0,1\}//'

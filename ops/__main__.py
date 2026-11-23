@@ -143,6 +143,43 @@ def cmd_brain(a: argparse.Namespace) -> int:
     return 0  # unreachable
 
 
+def cmd_hub(a: argparse.Namespace) -> int:
+    """`python -m hub ARGS` (the admin CLI) on the PRODUCTION database with the production SETTINGS: the same minimal env the
+    hub service starts with (prod.env HUB_* keys + the fixed wiring), data dir as cwd (no dev .env). Without this the CLI ran with
+    default settings, so anything configured in prod.env (HUB_BRAIN_DEEN_AGENTS, HUB_OPEN_CONTACT_KINDS, the brain-mcp URL
+    for the cache clear) silently did not apply to `hub agent sync-brain-scopes` (TASK-127)."""
+    args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
+    lay = layout()
+    try:
+        site = load_prod_env(lay.prod_env)
+    except ConfigError as e:
+        print(f"hub: refusing to run: {e}", file=sys.stderr)
+        return EX_CONFIG
+    if not lay.hub_db.is_file():
+        print("hub: no production database yet: run init-hub first", file=sys.stderr)
+        return EX_CONFIG
+    if (lay.data / ".env").exists():
+        print(
+            f"hub: {lay.data / '.env'} exists: it would be loaded as settings; remove it",
+            file=sys.stderr,
+        )
+        return EX_CONFIG
+    env = service_env("hub", lay, site)
+    cmd = [
+        *argv("brain-indexer", _uv())[:-3],
+        "-m",
+        "hub",
+        *args,
+    ]  # the services' `uv run ... python` prefix
+    if a.dry_run:
+        print(" ".join(cmd))
+        print(f"cwd={lay.data}")
+        return 0
+    os.chdir(lay.data)
+    os.execve(cmd[0], cmd, env)  # noqa: S606 (fixed argv prefix, minimal env)
+    return 0  # unreachable
+
+
 def cmd_backup(a: argparse.Namespace) -> int:
     lay = layout()
     try:
@@ -229,6 +266,10 @@ def main(args: list[str] | None = None) -> int:
     br.add_argument("--dry-run", action="store_true")
     br.add_argument("args", nargs=argparse.REMAINDER)
     br.set_defaults(fn=cmd_brain)
+    hb = sub.add_parser("hub")
+    hb.add_argument("--dry-run", action="store_true")
+    hb.add_argument("args", nargs=argparse.REMAINDER)
+    hb.set_defaults(fn=cmd_hub)
     b = sub.add_parser("backup")
     b.add_argument("--keep", type=_keep, default=bk.KEEP)
     b.set_defaults(fn=cmd_backup)

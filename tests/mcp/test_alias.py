@@ -191,14 +191,24 @@ async def test_sync_brain_scopes_brings_public_agents_in_line_and_reports_the_di
     await env.agent("spectre", "spectre", "public")
     await env.agent("oauth-gemini-aaaa", "gemini", "public")
     await env.agent("localbot")  # local tier: untouched
+    await env.agent(
+        "redteam", "sdk_worker", "public"
+    )  # a TEST agent: never widened by sync (TASK-127)
+    await env.agent(
+        "val-g", "gemini", "public"
+    )  # public + a connector kind, but NOT owner-approved (no OAuth grant)
     async with db.write() as c:  # as if created before the defaults
         await c.execute("UPDATE agents SET contact_policy='contacts_only'")
+        await c.execute(  # the owner-approved connector: it has an OAuth grant
+            "INSERT INTO oauth_grants(client_id, agent_id, client_name, redirect_uris, doc_hash, created_at)"
+            " VALUES ('https://g.example/c.json', 'oauth-gemini-aaaa', 'G', '[]', 'h', '2026-01-01T00:00:00.000Z')"
+        )
         await c.execute(
             "UPDATE agents SET scopes=? WHERE id='oauth-gemini-aaaa'",
             (json.dumps(["brain:read", "brain:read:deen", "hub:read"]),),
         )
     dry = await brain_defaults.sync(db, "cli", st, contacts=True, dry_run=True)
-    assert {d["agent"] for d in dry} == {"spectre", "oauth-gemini-aaaa"}
+    assert {d["agent"] for d in dry} == {"spectre", "oauth-gemini-aaaa"}  # not redteam, not val-g
     row = await db.fetchone(
         "SELECT scopes, contact_policy FROM agents WHERE id='oauth-gemini-aaaa'"
     )

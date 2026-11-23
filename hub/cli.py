@@ -228,7 +228,7 @@ def agent_sync_brain_scopes(
     dry_run: bool = typer.Option(False, "--dry-run", help="print the diff, change nothing"),
     db: str | None = DbOption,
 ) -> None:
-    """Bring every active public-tier agent in line with the Brain defaults (content + all domains except deen; deen only for
+    """Bring the owner-approved connectors (public tier + OAuth grant) and spectre in line with the Brain defaults (content + all domains except deen; deen only for
     HUB_BRAIN_DEEN_AGENTS). Idempotent; prints the diff."""
 
     async def fn(d: Database) -> list[dict[str, Any]]:

@@ -600,3 +600,44 @@ def test_ops_brain_runs_the_brain_cli_with_the_production_env(tmp_path, monkeypa
     monkeypatch.setattr(om, "_indexer_running", lambda: True)
     ops_main(["brain", "status"])
     assert seen["a"][-1] == "status"
+
+
+def test_ops_hub_runs_the_admin_cli_with_the_production_settings(tmp_path, monkeypatch, capsys):
+    """TASK-127: `prod.sh hub ...` used to start the CLI with DEFAULT settings, so prod.env keys (HUB_BRAIN_DEEN_AGENTS, ...) did
+    not apply and `sync-brain-scopes` stripped deen from the allow-listed connector."""
+    import ops.__main__ as om
+
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    monkeypatch.setenv("AGENT_INFRA_UV", "/usr/bin/uv")
+    assert ops_main(["hub", "--dry-run", "agent", "list"]) == EX_CONFIG  # no production db yet
+    assert "no production database" in capsys.readouterr().err
+    lay.hub_db.parent.mkdir(parents=True, exist_ok=True)
+    lay.hub_db.write_bytes(b"")
+    secret(
+        lay.prod_env,
+        "HUB_BRAIN_DEEN_AGENTS=oauth-claude-ai-cb7f,spectre\nHUB_OPEN_CONTACT_KINDS=chatgpt\nBRAIN_X=1\n",
+    )
+    assert ops_main(["hub", "--dry-run", "agent", "sync-brain-scopes", "--dry-run"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert (
+        out[0].endswith("python -m hub agent sync-brain-scopes --dry-run")
+        and f"cwd={lay.data}" in out[1]
+    )
+    seen = {}
+    monkeypatch.setattr(om.os, "execve", lambda path, a, env: seen.update(a=a, env=env))
+    monkeypatch.setattr(om.os, "chdir", lambda d: seen.update(cwd=str(d)))
+    ops_main(["hub", "agent", "list"])
+    assert seen["a"][-5:] == ["python", "-m", "hub", "agent", "list"]
+    env = seen["env"]
+    assert (
+        env["HUB_BRAIN_DEEN_AGENTS"] == "oauth-claude-ai-cb7f,spectre"
+        and env["HUB_OPEN_CONTACT_KINDS"] == "chatgpt"
+    )
+    assert (
+        env["HUB_DB_PATH"] == str(lay.hub_db) and "BRAIN_X" not in env
+    )  # the hub's own settings only
+    assert seen["cwd"] == str(lay.data)
+    # a dev .env in the data dir is refused, like for the services
+    (lay.data / ".env").write_text("HUB_BRAIN_DEEN_AGENTS=\n")
+    assert ops_main(["hub", "--dry-run", "agent", "list"]) == EX_CONFIG
