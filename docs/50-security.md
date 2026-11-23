@@ -82,3 +82,10 @@ Following Meta's "Rule of Two" [INT-61]: no agent should combine untrusted input
 
 - An agent's own model can still be fooled by injected content; the hub reduces blast radius but can't make a model immune. The controls that actually hold are structural: provenance, scopes, side-effect gating, human approval.
 - Third-party agents (Spectre, ChatGPT, Gemini) enforce their own policies, which we can't inspect.
+
+## Overnight changes 2026-11-23 (Ayman: "ship it working, security later") — review list
+- **Agent OS console on the public host** behind a PIN (`/os`, scrypt hash, 10 tries/10 min lockout, 30-day cookie; `HUB_OS_PUBLIC_ENABLED=0` turns it off). The admin API (`/v1`) stays private. This overrides "dashboard never public" at Ayman's explicit request (TASK-104).
+- **Known cloud apps auto-approved** (`HUB_OAUTH_AUTO_APPROVE`: claude.ai, ChatGPT, Perplexity). The allow-list identifies the app, not the person (OPEN_QUESTIONS TASK-095).
+- **Contact policy opened** for spectre and the cloud connector agents; cloud agents granted `brain:read_content` + domains business/build/deen/inbox/people/personal/projects/research.
+- **Hop limit** raised to 30 (`HUB_HOP_LIMIT`).
+- **Spectre's Business and Deen libraries** moved into the Brain (readable by the indexer and the agents above); Spectre objected pending Ayman's explicit OK.
