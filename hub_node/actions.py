@@ -192,6 +192,13 @@ def _resolved(p: Path) -> Path:
         return Path(p)
 
 
+def exact_target(pane: str) -> str:
+    """The tmux `-t` value for a validated pane: `%id` as is; `name:w.p` with the session name
+    matched EXACTLY (`=name:w.p`). A bare `name` would prefix-match another session (`agent` ->
+    `agent-infra`) and type into the wrong window."""
+    return pane if pane.startswith("%") else "=" + pane
+
+
 def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
     if not bins.tmux:
         raise Rejected("tmux_not_found")
@@ -202,8 +209,8 @@ def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
         raise Rejected("bad_pane")
     env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}
     cmds = [
-        Command([bins.tmux, "send-keys", "-t", pane, "-l", TMUX_TEXT], env),
-        Command([bins.tmux, "send-keys", "-t", pane, "Enter"], env),
+        Command([bins.tmux, "send-keys", "-t", exact_target(pane), "-l", TMUX_TEXT], env),
+        Command([bins.tmux, "send-keys", "-t", exact_target(pane), "Enter"], env),
     ]
     return Plan(wake_id, "tmux", f"tmux:{pane}", cmds, precheck_pane=pane)
 

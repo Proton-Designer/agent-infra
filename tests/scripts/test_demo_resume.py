@@ -268,3 +268,29 @@ def test_cleanup_touches_only_this_runs_files(tmp_path, monkeypatch):
     assert sorted(p.name for p in tmp_path.iterdir()) == [f"{other}.session.json"]
     ops.cleanup("../evil", "not-a-uuid")  # invalid ids touch nothing
     assert [p.name for p in tmp_path.iterdir()] == [f"{other}.session.json"]
+
+
+def test_every_tmux_call_uses_an_exact_target(tmp_path, monkeypatch):
+    """A name like `rt` must never prefix-match another session (`rt-lead`): has-session/kill-session
+    take `=name`, capture-pane/list-panes take `=name:`."""
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "%1\n", "")
+
+    monkeypatch.setattr(dr.subprocess, "run", fake_run)
+    ops = dr.RealOps("http://127.0.0.1:1", "t", cwd=tmp_path, claude="c", tmux="/x/tmux",
+                     session_dir=tmp_path, db_path=None)  # fmt: skip
+    ops.pane_tail()
+    ops._pane_pid()
+    ops.close("window")
+    ops.pane_alive()
+    targets = {a[1]: a[a.index("-t") + 1] for a in seen}
+    n = ops.name
+    assert targets == {
+        "capture-pane": f"={n}:",
+        "list-panes": f"={n}:",
+        "kill-session": f"={n}",
+        "has-session": f"={n}",
+    }

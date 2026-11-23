@@ -1,4 +1,7 @@
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -210,7 +213,9 @@ def test_tmux_types_only_into_the_pane_recorded_for_the_session(bins, resolver):
     assert p.precheck_pane == "%12" and p.key == "tmux:%12"
     assert resolver.calls[-1][2] == "tmux"
     resolver.state["pane"] = "agents:0.2"
-    assert A.plan(tmux(), bins).commands[0].argv[3] == "agents:0.2"
+    plan = A.plan(tmux(), bins)
+    assert [c.argv[3] for c in plan.commands] == ["=agents:0.2", "=agents:0.2"]  # exact name
+    assert plan.precheck_pane == "agents:0.2"
 
 
 def test_the_hub_cannot_name_a_pane(bins):
@@ -346,3 +351,30 @@ def test_the_wake_text_sends_the_session_to_what_woke_it_first_and_carries_no_co
             c in text for c in "`$;|&<>'\"\\"
         )  # nothing a shell/prompt could misread
     assert "then anything else" in actions.PROMPT
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_a_session_name_never_prefix_matches_another_session(tmp_path):
+    """Positive control on a private tmux server: `agent:0.0` (what a bare -t would send) reaches
+    the session `agent-infra`; the exact `=agent:0.0` does not."""
+    sock = f"hubnode-test-{os.getpid()}"
+    tmux = ["tmux", "-L", sock]
+
+    def run(*a):
+        return subprocess.run([*tmux, *a], capture_output=True, text=True, timeout=10, check=False)
+
+    try:
+        assert (
+            run("new-session", "-d", "-s", "agent-infra", "-x", "80", "-y", "24", "cat").returncode
+            == 0
+        )
+        loose = run("display-message", "-p", "-t", "agent:0.0", "#{session_name}")
+        assert loose.stdout.strip() == "agent-infra"  # the hazard: a prefix hits another session
+        exact = actions.exact_target("agent:0.0")
+        assert exact == "=agent:0.0"
+        assert run("display-message", "-p", "-t", exact, "#{session_name}").stdout.strip() == ""
+        assert run("display-message", "-p", "-t", actions.exact_target("agent-infra:0.0"),
+                   "#{session_name}").stdout.strip() == "agent-infra"  # fmt: skip
+        assert actions.exact_target("%12") == "%12"
+    finally:
+        run("kill-server")

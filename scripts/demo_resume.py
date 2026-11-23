@@ -293,7 +293,7 @@ class RealOps:
             raise SetupError("tmux could not start the session: " + (r.stderr.strip()[:200] or "?"))
 
     def pane_tail(self) -> str:
-        r = subprocess.run([self.tmux, "capture-pane", "-p", "-t", self.name],  # noqa: S603
+        r = subprocess.run([self.tmux, "capture-pane", "-p", "-t", f"={self.name}:"],  # noqa: S603
                            capture_output=True, text=True, timeout=10, check=False)  # fmt: skip
         lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
         return " | ".join(lines[-6:])[:400] or "(pane gone)"
@@ -310,7 +310,7 @@ class RealOps:
         return self._api("GET", "/v1/agents/" + urllib.parse.quote(agent_id, safe=""))
 
     def _pane_pid(self) -> int | None:
-        r = subprocess.run([self.tmux, "list-panes", "-t", self.name, "-F", "#{pane_pid}"],  # noqa: S603
+        r = subprocess.run([self.tmux, "list-panes", "-t", f"={self.name}:", "-F", "#{pane_pid}"],  # noqa: S603
                            capture_output=True, text=True, timeout=10, check=False)  # fmt: skip
         try:
             return int(r.stdout.split()[0])
@@ -326,7 +326,7 @@ class RealOps:
                 )  # `env` exec'd claude: the pane process IS claude; SIGKILL = no SessionEnd hook
         else:
             subprocess.run(
-                [self.tmux, "kill-session", "-t", self.name],
+                [self.tmux, "kill-session", "-t", f"={self.name}"],
                 capture_output=True,
                 timeout=10,
                 check=False,
@@ -334,7 +334,7 @@ class RealOps:
 
     def pane_alive(self) -> bool:
         r = subprocess.run(
-            [self.tmux, "has-session", "-t", self.name],
+            [self.tmux, "has-session", "-t", f"={self.name}"],
             capture_output=True,
             timeout=10,
             check=False,
