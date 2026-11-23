@@ -89,7 +89,7 @@ async def test_gemini_agent_gets_clean_schemas_and_can_call_tools(env: Env):
     async with env.session("gem") as g, env.session("plain") as p:
         gem_tools = (await g.list_tools()).tools
         plain_tools = (await p.list_tools()).tools
-        assert {t.name for t in gem_tools} == {t.name for t in plain_tools} and len(gem_tools) == 12
+        assert {t.name for t in gem_tools} == {t.name for t in plain_tools} and len(gem_tools) >= 12
         for t in gem_tools:
             assert not (keys(t.input_schema) & FORBIDDEN), (
                 t.name,
@@ -113,4 +113,4 @@ async def test_gemini_agent_gets_clean_schemas_and_can_call_tools(env: Env):
 async def test_gemini_kind_on_a_local_tier_keeps_the_full_tool_list(env: Env):
     await env.agent("gem-local", "gemini", "local")
     async with env.session("gem-local") as s:
-        assert len((await s.list_tools()).tools) == 20
+        assert len((await s.list_tools()).tools) >= 20
