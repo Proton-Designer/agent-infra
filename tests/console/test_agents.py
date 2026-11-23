@@ -9,7 +9,7 @@ import re
 import httpx
 import pytest
 
-from tests.console.test_console import HX, client, fake_probe, login
+from tests.console.test_console import HX, client, ct_of, fake_probe, login
 from tests.delivery.conftest import add_message
 
 pytestmark = pytest.mark.asyncio
@@ -171,12 +171,13 @@ async def test_revoke_is_two_step_enforced_by_the_server_and_audited(hub):
     assert (
         r.status_code == 200 and "Revoke w1?" in r.text and 'name="confirm" value="yes"' in r.text
     )
+    ct = ct_of(r.text)
     r = await c.post("/dashboard/agents/w1/revoke", headers=HX, data={"confirm": "no"})
     assert "Revoke w1?" in r.text
     assert (
         await hub.client.get("/v1/agents", headers=hub.h(tok))
     ).status_code == 200  # still alive
-    r = await c.post("/dashboard/agents/w1/revoke", headers=HX, data={"confirm": "yes"})
+    r = await c.post("/dashboard/agents/w1/revoke", headers=HX, data={"confirm": "yes", "ct": ct})
     assert r.status_code == 200 and "w1 revoked" in r.text and "2 identities" in r.text
     assert (
         await hub.client.get("/v1/agents", headers=hub.h(tok))
@@ -195,10 +196,11 @@ async def test_rotate_shows_the_new_token_once_and_kills_the_old_one(hub):
     c = await agents_page(hub)
     r = await c.post("/dashboard/agents/w1/rotate", headers=HX)
     assert "Rotate the token of w1?" in r.text and "new-token" not in r.text
+    ct = ct_of(r.text)
     assert (
         await hub.client.get("/v1/agents", headers=hub.h(old))
     ).status_code == 200  # nothing changed yet
-    r = await c.post("/dashboard/agents/w1/rotate", headers=HX, data={"confirm": "yes"})
+    r = await c.post("/dashboard/agents/w1/rotate", headers=HX, data={"confirm": "yes", "ct": ct})
     m = re.search(r'id="new-token">([^<]+)<', r.text)
     assert m is not None
     new = m.group(1)

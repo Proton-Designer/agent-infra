@@ -213,3 +213,34 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "wake_log": [{"ago": ago(r["at"], now), "type": trunc(r["type"], 20), "ok": bool(r["ok"]), "error": trunc(r["error"], 60)} for r in wake],
         "audit": [{"ago": ago(r["at"], now), "action": trunc(r["action"], 40), "target": trunc(r["target"], 40)} for r in aud],
     }  # fmt: skip
+
+
+# What stops working when a PLUMBING identity (a service/device token, not an agent Ayman talks to) is revoked or rotated.
+# Shown in the confirm panel (TASK-065). Matching is by id; None for an ordinary agent.
+_PLUMBING: tuple[tuple[str, str, str], ...] = (
+    ("brain-svc", "brain-mcp can no longer check hub tokens: every Brain tool call from every agent fails",
+     "brain-mcp keeps failing token checks until its secrets/brain_service_token holds the new token and it is restarted"),
+    ("console-brain", "the console's Brain page goes blank (it reads the graph through this token)",
+     "the Brain page stays blank until secrets/console_brain_token holds the new token and the hub is restarted"),
+    ("selftest", "the daily self-test cannot post its summary to #ops",
+     "the self-test cannot post until the Keychain item agent-hub-selftest holds the new token"),
+    ("mini-worker", "the #work-queue worker stops: new tasks wait unclaimed",
+     "the worker is rejected until the Keychain item agent-hub-worker holds the new token and it restarts"),
+    ("launcher-", "that device's launcher cannot open Claude Code sessions: wakes for new sessions there stop",
+     "the launcher is rejected until its token file on that device is replaced and it restarts"),
+    ("node-", "that device's hub-node can no longer register or wake sessions: remote wakes there stop",
+     "the hub-node is rejected until its token on that device is replaced and it restarts"),
+    ("hub-node", "that device's hub-node can no longer register or wake sessions: remote wakes there stop",
+     "the hub-node is rejected until its token on that device is replaced and it restarts"),
+)  # fmt: skip
+
+
+def plumbing_effect(agent_id: str, action: str) -> str | None:
+    for prefix, revoked, rotated in _PLUMBING:
+        if (
+            agent_id == prefix
+            or (prefix.endswith("-") and agent_id.startswith(prefix))
+            or (prefix == "hub-node" and agent_id.startswith("hub-node"))
+        ):
+            return revoked if action == "revoke" else rotated
+    return None

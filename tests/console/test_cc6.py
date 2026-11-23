@@ -12,7 +12,7 @@ import pytest
 from hub.console import brain as brain_mod
 from hub.console import security
 from hub.db.util import new_id, now
-from tests.console.test_console import HX, client, fake_probe, login
+from tests.console.test_console import HX, client, ct_of, fake_probe, login
 
 pytestmark = pytest.mark.asyncio
 
@@ -339,9 +339,12 @@ async def test_toggles_are_two_step_audited_owner_only_and_only_for_configured_p
     hub.app.state.slack_bridge = FakeBridge()
     r = await c.post("/dashboard/security/toggle/ring", headers=HX, data={"state": "off"})
     assert "Switch off the Spectre ring?" in r.text  # step one: confirm panel only
+    ct = ct_of(r.text)
     assert not await hub.db.fetchone("SELECT 1 FROM slack_state WHERE key='ring_off' AND value='1'")
     r = await c.post(
-        "/dashboard/security/toggle/ring", headers=HX, data={"state": "off", "confirm": "yes"}
+        "/dashboard/security/toggle/ring",
+        headers=HX,
+        data={"state": "off", "confirm": "yes", "ct": ct},
     )
     assert r.status_code == 200 and "switched OFF" in r.text
     assert (await hub.db.fetchone("SELECT value FROM slack_state WHERE key='ring_off'"))[
@@ -376,7 +379,19 @@ async def test_toggles_are_two_step_audited_owner_only_and_only_for_configured_p
     ).status_code == 409
     assert (
         await c.post(
-            "/dashboard/security/toggle/bridge", headers=HX, data={"state": "off", "confirm": "yes"}
+            "/dashboard/security/toggle/bridge",
+            headers=HX,
+            data={
+                "state": "off",
+                "confirm": "yes",
+                "ct": ct_of(
+                    (
+                        await c.post(
+                            "/dashboard/security/toggle/bridge", headers=HX, data={"state": "off"}
+                        )
+                    ).text
+                ),
+            },
         )
     ).status_code == 200
 

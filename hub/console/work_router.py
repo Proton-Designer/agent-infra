@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
+from hub.console import confirm as step2
 from hub.console import service, work
 from hub.console.text import reveal
 from hub.dashboard import auth
@@ -107,10 +108,13 @@ async def goal_status(
     request: Request,
     status: str = Form(max_length=10),
     confirm: str = Form(default="", max_length=3),
+    ct: str = Form(default="", max_length=80),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     db = get_db(request)
-    if status in ("done", "dropped") and confirm != "yes":
+    if status in ("done", "dropped") and (
+        confirm != "yes" or not step2.check(ct, f"goal-{status}", goal_id, ctx.agent_id)
+    ):
         # Real two-step: the server renders a confirmation that names the goal and the new status; only the
         # confirm button inside it carries confirm=yes (the normal status form never does).
         auth.check_csrf(request)
@@ -118,7 +122,13 @@ async def goal_status(
         if g is None:
             return await _board(request, {"ok": False, "text": "not done: goal not found (404)"})
         return await _board(
-            request, confirm={"goal": g["id"], "title": reveal(g["title"]), "status": status}
+            request,
+            confirm={
+                "goal": g["id"],
+                "title": reveal(g["title"]),
+                "status": status,
+                "ct": step2.mint(f"goal-{status}", goal_id, ctx.agent_id),
+            },
         )
     return await _act(
         request, lambda: goals.update_goal(db, ctx, goal_id, status=status), f"goal {status}"

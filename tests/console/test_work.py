@@ -6,7 +6,7 @@ import pytest
 
 from hub.goals import service as goals
 from tests.console.test_channels import FakeBridge  # noqa: F401
-from tests.console.test_console import HX, _owner_ctx, client, fake_probe, login
+from tests.console.test_console import HX, _owner_ctx, client, ct_of, fake_probe, login
 from tests.delivery.conftest import add_message
 
 pytestmark = pytest.mark.asyncio
@@ -109,6 +109,7 @@ async def test_goal_status_changes_need_server_side_confirmation_for_done_and_dr
         "Mark goal <b>Ship v1</b> as <b>dropped</b>?" in r.text
         and 'name="confirm" value="yes"' in r.text
     )
+    ct = ct_of(r.text)
     assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (g1["id"],)))[
         "status"
     ] == "active"
@@ -118,7 +119,7 @@ async def test_goal_status_changes_need_server_side_confirmation_for_done_and_dr
     assert "goal paused" in r.text
     r = await c.post(
         f"/dashboard/work/goals/{g1['id']}/status",
-        data={"status": "dropped", "confirm": "yes"},
+        data={"status": "dropped", "confirm": "yes", "ct": ct},
         headers=HX,
     )
     assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (g1["id"],)))[

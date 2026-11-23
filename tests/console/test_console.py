@@ -396,3 +396,12 @@ async def test_the_template_scan_catches_single_quoted_attributes(tmp_path):
     (tmp_path / "b.html").write_text("<div hx-trigger='every 8s' hx-vals='{\"a\":1}'>")
     got = _htmx_eval_uses(tmp_path)
     assert {f for f, _ in got} == {"a.html"} and len(got) == 2
+
+
+def ct_of(html: str) -> str:
+    """The confirm token the server minted for a confirm panel (TASK-065)."""
+    import re
+
+    m = re.search(r'name="ct" value="([^"]+)"', html)
+    assert m is not None, html[:300]
+    return m.group(1)

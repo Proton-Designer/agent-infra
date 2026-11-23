@@ -16,6 +16,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
+from hub.console import confirm as step2
 from hub.console import service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -87,11 +88,23 @@ def _guard(agent_id: str, action: str) -> None:
         )
 
 
+def _confirm_panel(request: Request, action: str, agent_id: str, ctx: AuthContext) -> HTMLResponse:
+    return render(
+        request,
+        "console/_agent_confirm.html",
+        action=action,
+        agent_id=agent_id,
+        ct=step2.mint(action, agent_id, ctx.agent_id),
+        effect=view.plumbing_effect(agent_id, action),
+    )
+
+
 @router.post("/agents/{agent_id}/revoke", response_class=HTMLResponse)
 async def revoke(
     agent_id: str,
     request: Request,
     confirm: str = Form(default="", max_length=5),
+    ct: str = Form(default="", max_length=80),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -100,8 +113,9 @@ async def revoke(
     db = get_db(request)
     if await agents.get_agent(db, agent_id) is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
-    if confirm != "yes":  # step one: nothing changes
-        return render(request, "console/_agent_confirm.html", action="revoke", agent_id=agent_id)
+    if confirm != "yes" or not step2.check(ct, "revoke", agent_id, ctx.agent_id):
+        # step one (or a confirm without the token this server minted for THIS panel): nothing changes
+        return _confirm_panel(request, "revoke", agent_id, ctx)
     try:
         ids = await agents.revoke(db, ctx.agent_id, agent_id)
     except agents.AgentError as e:
@@ -114,6 +128,7 @@ async def rotate(
     agent_id: str,
     request: Request,
     confirm: str = Form(default="", max_length=5),
+    ct: str = Form(default="", max_length=80),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -124,8 +139,8 @@ async def rotate(
     db = get_db(request)
     if await agents.get_agent(db, agent_id) is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
-    if confirm != "yes":
-        return render(request, "console/_agent_confirm.html", action="rotate", agent_id=agent_id)
+    if confirm != "yes" or not step2.check(ct, "rotate", agent_id, ctx.agent_id):
+        return _confirm_panel(request, "rotate", agent_id, ctx)
     try:
         made = await agents.rotate_token(db, ctx.agent_id, agent_id)
     except agents.AgentError as e:

@@ -11,6 +11,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import brain, security, service
+from hub.console import confirm as step2
 from hub.dashboard import auth
 from hub.dashboard.router import _oauth_view, _owner_or_redirect, render
 
@@ -132,6 +133,7 @@ async def toggle(
     request: Request,
     state: str = Form(max_length=3),
     confirm: str = Form(default="", max_length=5),
+    ct: str = Form(default="", max_length=80),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -147,13 +149,20 @@ async def toggle(
                 "message": f"{row['label']} is not enabled in this hub (env)",
             },
         )
-    if state == "off" and confirm != "yes":  # step one: only the confirm panel, nothing changes
-        return render(request, "console/_toggle_confirm.html", t=row)
-    await security.set_toggle(db, name, state == "off")
-    async with db.write() as c:
-        await audit(
-            c, ctx.agent_id, "console.toggle", name, {"ip": client_ip(request), "state": state}
+    if (
+        state == "off"
+        and (confirm != "yes" or not step2.check(ct, "toggle-off", name, ctx.agent_id))
+    ):  # step one, or a confirm without the token minted for THIS panel: only the panel, nothing changes
+        return render(
+            request,
+            "console/_toggle_confirm.html",
+            t=row,
+            ct=step2.mint("toggle-off", name, ctx.agent_id),
         )
+    # the switch and its audit row commit together (TASK-065)
+    await security.set_toggle(
+        db, name, state == "off", (ctx.agent_id, {"ip": client_ip(request), "state": state})
+    )
     return render(
         request, "console/_toggles.html", toggles=await security.toggles_view(db, request.app.state)
     )

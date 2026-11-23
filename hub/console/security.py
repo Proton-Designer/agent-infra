@@ -170,10 +170,21 @@ async def toggles_view(db: Database, app_state: Any) -> list[dict[str, Any]]:
     return out
 
 
-async def set_toggle(db: Database, name: str, off: bool) -> None:
+async def set_toggle(
+    db: Database,
+    name: str,
+    off: bool,
+    audit_row: tuple[str, dict[str, Any]] | None = None,
+) -> None:
+    """Flip a kill switch. `audit_row` = (actor, detail): the audit row is written in the SAME transaction, so the switch
+    can never change without its audit record (and an audit failure leaves the switch where it was)."""
     key = TOGGLES[name][0]
     async with db.write() as c:
         await c.execute(
             "INSERT INTO slack_state(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, "1" if off else "0"),
         )
+        if audit_row is not None:
+            from hub.auth.audit import audit
+
+            await audit(c, audit_row[0], "console.toggle", name, audit_row[1])
