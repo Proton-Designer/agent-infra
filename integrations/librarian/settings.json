@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__hub",
+      "mcp__plugin_agent-hub_hub",
+      "mcp__brain",
+      "mcp__claude_ai_Google_Drive"
+    ],
+    "deny": ["Bash", "WebFetch", "WebSearch"]
+  }
+}

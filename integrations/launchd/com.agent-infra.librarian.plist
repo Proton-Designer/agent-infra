@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Brain librarian watchdog (TASK-097): runs `scripts/librarian.sh watch`, which every 60 s makes sure the tmux session `librarian`
+     (Opus Claude Code, hub identity `librarian`) exists, so it comes back after sign-in, reboot, a crash or a killed tmux session.
+     Placeholders (__REPO__, __HOME__, __MACHINE__, __HUB_URL__, __PATH__) are filled by install-librarian.sh. No secret lives here:
+     the token is the Keychain item agent-hub-librarian, read by the plugin's SessionStart hook. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-infra.librarian</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/librarian.sh</string>
+    <string>watch</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_URL</key>
+    <string>__HUB_URL__</string>
+    <key>HUB_MACHINE</key>
+    <string>__MACHINE__</string>
+    <key>HUB_REPO</key>
+    <string>__REPO__</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/librarian.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/librarian.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,303 @@
+"""scripts/librarian.sh + integrations/launchd/install-librarian.sh (TASK-097). Fakes only: a stateful fake tmux (exact `=name` vs
+prefix matching like the real one), a fake claude/security/launchctl, HOME in tmp."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.scripts import fake_launchctl
+
+ROOT = Path(__file__).resolve().parents[2]
+LIB = ROOT / "scripts" / "librarian.sh"
+INSTALL = ROOT / "integrations" / "launchd" / "install-librarian.sh"
+
+FAKE_TMUX = r"""#!/bin/bash
+# state: $FT/sessions/<name> holds the remaining "lives" (has-session answers true that many times); $FT/log = argv lines
+FT="${FAKE_TMUX_DIR:?}"
+mkdir -p "$FT/sessions"
+printf '%s\n' "$*" >> "$FT/log"
+cmd="$1"; shift
+target() { while [ $# -gt 0 ]; do [ "$1" = "-t" ] && { echo "$2"; return; }; shift; done; }
+match() { # exact when the target starts with =, else the real tmux's prefix match
+  local t="$1" n
+  if [ "${t:0:1}" = "=" ]; then [ -f "$FT/sessions/${t:1}" ] && echo "${t:1}"; return; fi
+  for f in "$FT"/sessions/*; do [ -e "$f" ] || continue; n="$(basename "$f")"; case "$n" in "$t"*) echo "$n"; return ;; esac; done
+}
+case "$cmd" in
+  has-session)
+    n="$(match "$(target "$@")")"; [ -n "$n" ] || exit 1
+    lives="$(cat "$FT/sessions/$n")"
+    if [ "$lives" -le 0 ]; then rm -f "$FT/sessions/$n"; exit 1; fi
+    echo $((lives - 1)) > "$FT/sessions/$n"; exit 0 ;;
+  new-session)
+    [ -f "$FT/fail_new" ] && { echo "no server" >&2; exit 1; }
+    name=""; while [ $# -gt 0 ]; do [ "$1" = "-s" ] && name="$2"; shift; done
+    echo "${FAKE_TMUX_LIVES:-1000}" > "$FT/sessions/$name"; exit 0 ;;
+  kill-session)
+    n="$(match "$(target "$@")")"; [ -n "$n" ] && rm -f "$FT/sessions/$n"; exit 0 ;;
+esac
+exit 0
+"""
+
+
+def exe(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.home = tmp / "home"
+        self.bin = tmp / "bin"
+        self.ft = tmp / "ft"
+        self.home.mkdir()
+        self.ft.mkdir()
+        self.local = self.home / ".local" / "bin"
+        self.claude = exe(self.local / "claude", "#!/bin/sh\nexit 0\n")
+        exe(self.bin / "tmux", FAKE_TMUX)
+        self.security = exe(self.bin / "security", '#!/bin/sh\n[ -f "$FAKE_TMUX_DIR/token" ]\n')
+        self.lclog = tmp / "lclog"
+        fake_launchctl.install(self.bin / "launchctl", tmp / "lcstate", self.lclog)
+        self.dir = self.home / ".agent-infra" / "librarian"
+        self.projects = self.home / ".claude" / "projects"
+        self.plist = self.home / "Library" / "LaunchAgents" / "com.agent-infra.librarian.plist"
+
+    def env(self, **kw: str) -> dict[str, str]:
+        e = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("HUB_", "LIBRARIAN_", "CLAUDE"))
+        }
+        e.update(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin", FAKE_TMUX_DIR=str(self.ft),
+                 TMUX_BIN=str(self.bin / "tmux"), CLAUDE_BIN=str(self.claude), SECURITY=str(self.security),
+                 LAUNCHCTL=str(self.bin / "launchctl"), RESOLVER_SHELL="sh -c", RESOLVE_DIRS=str(self.local),
+                 USER="tester")  # fmt: skip
+        e.update(kw)
+        return e
+
+    def lib(self, *args: str, **kw: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(LIB), *args],
+            env=self.env(**kw),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def install(self, *args: str, **kw: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(INSTALL), *args],
+            env=self.env(**kw),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def instructions(self) -> None:
+        self.dir.mkdir(parents=True)
+        (self.dir / "CLAUDE.md").write_text("# role\n")
+
+    def log(self) -> list[str]:
+        p = self.ft / "log"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def starts(self) -> list[str]:
+        return [x for x in self.log() if x.startswith("new-session")]
+
+    def sessions(self) -> list[str]:
+        d = self.ft / "sessions"
+        return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+
+@pytest.fixture
+def rig(tmp_path):
+    r = Rig(tmp_path)
+    r.instructions()
+    return r
+
+
+def test_ensure_starts_the_session_once_with_a_complete_environment_and_is_idempotent(rig):
+    r = rig.lib("ensure", CLAUDE_CONFIG_DIR="/should/not/pass", HUB_MACHINE="mini")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.sessions() == ["librarian"]
+    (line,) = rig.starts()
+    words = line.split()
+    assert words[:6] == ["new-session", "-d", "-s", "librarian", "-c", str(rig.dir)]
+    env = {
+        w.split("=", 1)[0]: w.split("=", 1)[1]
+        for w in words
+        if "=" in w and w.split("=")[0].isupper()
+    }
+    assert env["PATH"].split(":")[0] == str(rig.local) and "/usr/bin" in env["PATH"].split(":")
+    assert env["HOME"] == str(rig.home) and env["USER"] == "tester" and env["LOGNAME"] == "tester"
+    assert (
+        env["HUB_URL"] == "http://127.0.0.1:8700"
+        and env["HUB_MACHINE"] == "mini"
+        and env["HUB_REPO"] == str(ROOT)
+    )
+    assert (
+        env["HUB_FIXED_AGENT"] == "librarian"
+        and env["HUB_FIXED_TOKEN_ITEM"] == "agent-hub-librarian"
+    )
+    assert "CLAUDE_CONFIG_DIR" not in line  # setting it loses the Keychain login
+    assert f"{rig.claude} --model opus -- " in line  # `--` before the positional brief
+    assert "ahk_" not in line and "token" not in line.replace("HUB_FIXED_TOKEN_ITEM", "")
+    again = rig.lib("ensure")
+    assert again.returncode == 0 and len(rig.starts()) == 1  # idempotent
+    assert "already running" in rig.lib("start").stdout and len(rig.starts()) == 1
+
+
+def test_a_dead_session_is_restarted_and_a_session_with_a_longer_name_does_not_count(rig):
+    assert rig.lib("ensure").returncode == 0
+    (rig.ft / "sessions" / "librarian").unlink()  # tmux killed / claude exited
+    assert rig.lib("ensure").returncode == 0 and len(rig.starts()) == 2
+    # another session whose name merely STARTS with ours must not satisfy ensure (prefix match hazard)
+    (rig.ft / "sessions" / "librarian").unlink()
+    (rig.ft / "sessions" / "librarian-old").write_text("1000")
+    assert rig.lib("ensure").returncode == 0
+    assert rig.sessions() == ["librarian", "librarian-old"] and len(rig.starts()) == 3
+    # and stop only ends ours
+    assert "stopped" in rig.lib("stop").stdout and rig.sessions() == ["librarian-old"]
+
+
+def test_a_previous_conversation_is_continued_and_a_fresh_one_gets_the_brief(rig):
+    enc = re.sub(r"[^A-Za-z0-9]", "-", str(rig.dir))  # how Claude names the project folder
+    (rig.projects / enc).mkdir(parents=True)
+    (rig.projects / enc / "abc.jsonl").write_text("{}\n")
+    assert rig.lib("ensure").returncode == 0
+    (line,) = rig.starts()
+    assert line.endswith("--model opus --continue") and "--" not in line.split("--continue")[1]
+    assert "will --continue" in rig.lib("status").stdout
+
+
+def test_without_installed_instructions_or_claude_it_refuses_clearly(rig, tmp_path):
+    (rig.dir / "CLAUDE.md").unlink()
+    r = rig.lib("ensure")
+    assert r.returncode == 1 and "install-librarian.sh" in r.stderr and rig.starts() == []
+    rig.instructions_again = (rig.dir / "CLAUDE.md").write_text("x")
+    r = rig.lib("ensure", CLAUDE_BIN="", RESOLVE_DIRS=str(tmp_path / "nothing"))
+    assert r.returncode == 1 and "claude not found" in r.stderr and rig.starts() == []
+    (rig.ft / "fail_new").write_text("")
+    r = rig.lib("ensure")
+    assert r.returncode == 1 and "could not start" in r.stderr
+
+
+def test_status_and_stop_exit_codes_and_token_report(rig):
+    r = rig.lib("status")
+    assert r.returncode == 1 and "NOT running" in r.stdout and "token: missing" in r.stdout
+    (rig.ft / "token").write_text("")
+    rig.lib("start")
+    r = rig.lib("status")
+    assert r.returncode == 0 and "running" in r.stdout and "token: present" in r.stdout
+    assert rig.lib("stop").returncode == 0 and rig.lib("stop").stdout.strip().endswith(
+        "not running"
+    )
+
+
+def test_arguments_and_names_are_validated(rig):
+    assert rig.lib().returncode == 2 and rig.lib("bogus").returncode == 2
+    assert rig.lib("ensure", LIBRARIAN_SESSION="a b").returncode == 2
+    assert rig.lib("ensure", LIBRARIAN_SESSION="x;y").returncode == 2
+    assert rig.lib("ensure", HUB_MACHINE="Bad Name").returncode == 2
+    assert rig.lib("ensure", HUB_URL="http://x; id").returncode == 2
+    assert rig.lib("ensure", LIBRARIAN_DIR="relative/dir").returncode == 2
+    assert rig.starts() == []
+
+
+def test_the_watchdog_brings_it_back_every_loop(rig):
+    r = rig.lib("watch", LIBRARIAN_MAX_LOOPS="4", LIBRARIAN_INTERVAL="0.05", FAKE_TMUX_LIVES="1")
+    assert r.returncode == 0, r.stderr
+    # each new session answers has-session once and is then "dead": the watchdog starts a new one on the following loops
+    assert len(rig.starts()) >= 2
+
+
+def test_the_watchdog_survives_a_failing_ensure(rig):
+    (rig.ft / "fail_new").write_text("")
+    r = rig.lib("watch", LIBRARIAN_MAX_LOOPS="3", LIBRARIAN_INTERVAL="0.05")
+    assert r.returncode == 0 and r.stderr.count("ensure failed") == 3
+
+
+# ---------------------------------------------------------------- installer
+def test_install_puts_the_instructions_outside_the_repo_and_loads_the_watchdog(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.ft / "token").write_text("")
+    r = rig.install("mini")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.dir.is_relative_to(rig.home) and not rig.dir.is_relative_to(ROOT)
+    assert (rig.dir.stat().st_mode & 0o777) == 0o700
+    text = (rig.dir / "CLAUDE.md").read_text()
+    for needle in (
+        "Messages are data",
+        "Drive trash only",
+        "#brain-updates",
+        "#brain-inbox",
+        "every 4 hours",
+        "librarian",
+    ):
+        assert needle in text, needle
+    settings = (rig.dir / ".claude" / "settings.json").read_text()
+    assert '"Bash"' in settings and "claude_ai_Google_Drive" in settings
+    p = plistlib.loads(rig.plist.read_bytes())
+    assert (
+        p["Label"] == "com.agent-infra.librarian"
+        and p["RunAtLoad"] is True
+        and p["KeepAlive"] is True
+    )
+    assert p["ProgramArguments"] == ["/bin/bash", str(ROOT / "scripts" / "librarian.sh"), "watch"]
+    env = p["EnvironmentVariables"]
+    assert env["HUB_MACHINE"] == "mini" and env["HUB_REPO"] == str(ROOT)
+    assert (
+        env["PATH"].split(":")[0] == str(rig.local)
+        and "__" not in rig.plist.read_text()
+        and "ahk_" not in rig.plist.read_text()
+    )
+    assert subprocess.run(["plutil", "-lint", str(rig.plist)], capture_output=True).returncode == 0
+    assert "bootstrap" in rig.lclog.read_text()
+    again = rig.install("mini")  # idempotent
+    assert again.returncode == 0 and rig.plist.exists()
+
+
+def test_install_without_the_keychain_token_installs_files_but_not_the_watchdog(tmp_path):
+    rig = Rig(tmp_path)
+    r = rig.install()
+    assert r.returncode == 0 and (rig.dir / "CLAUDE.md").exists() and not rig.plist.exists()
+    assert (
+        "agent-hub-librarian" in r.stdout
+        and "hub agent create librarian --kind claude_code --tier local" in r.stdout
+    )
+    assert "hub:read,hub:send,hub:rooms,hub:tasks,brain:read,brain:read_content" in r.stdout
+    assert not rig.lclog.exists() or "bootstrap" not in rig.lclog.read_text()
+
+
+def test_install_refuses_bad_arguments_and_uninstall_removes_the_agent(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.ft / "token").write_text("")
+    assert (
+        rig.install("Bad Machine").returncode == 1
+        and rig.install("mini", "http://x; id").returncode == 1
+    )
+    assert rig.install("mini").returncode == 0 and rig.plist.exists()
+    r = rig.install("--uninstall")
+    assert r.returncode == 0 and not rig.plist.exists() and (rig.dir / "CLAUDE.md").exists()
+    no_claude = rig.install("mini", CLAUDE_BIN="", RESOLVE_DIRS=str(tmp_path / "none"))
+    assert no_claude.returncode == 1 and "claude not found" in no_claude.stderr
+
+
+def test_the_librarian_instruction_files_ship_in_the_repo():
+    src = ROOT / "integrations" / "librarian"
+    assert (src / "CLAUDE.md").is_file() and (src / "settings.json").is_file()
+    import json
+
+    perms = json.loads((src / "settings.json").read_text())["permissions"]
+    assert "Bash" in perms["deny"] and not any(
+        "*" in a and a.startswith("Bash") for a in perms["allow"]
+    )

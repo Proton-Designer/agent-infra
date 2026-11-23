@@ -727,3 +727,80 @@ async def test_a_garbage_poll_interval_does_not_leave_a_lock_behind(tmp_path):
                 wait_s=20,
             )
             assert code == 0 and not list(e.dir.glob("pid-*.doorbell")), bad
+
+
+# ---------------------------------------------------------------------------------------------
+# TASK-097: a FIXED hub identity (the Brain librarian): same agent across restarts, never spawned, never revoked
+# ---------------------------------------------------------------------------------------------
+async def fixed_env(e: Env, hub: HubFixture, **kw: str) -> tuple[Env, str]:
+    made = await create_permanent(
+        hub.db, None, id="librarian", kind="claude_code", tier="local",
+        scopes=["hub:read", "hub:send", "hub:tasks", "brain:read", "brain:read_content"],
+    )  # fmt: skip
+    kw = {"HUB_FIXED_AGENT": "librarian", "HUB_FIXED_TOKEN_ITEM": "agent-hub-librarian",
+          "HUB_TEST_FIXED_TOKEN": made.token, **kw}  # fmt: skip
+    e.fixed = kw  # type: ignore[attr-defined]
+    return e, made.token
+
+
+async def start_fixed(e: Env, sid: str, source: str = "startup", **kw: str):
+    env = e.env(**{**e.fixed, **kw})  # type: ignore[attr-defined]
+    return await e.run("session-start", {"session_id": sid, "source": source, "cwd": "/w"}, env=env)
+
+
+async def test_a_fixed_identity_is_reused_across_restarts_and_never_spawns_or_revokes(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        e, token = await fixed_env(e, hub)
+        before = set(await e.agents())
+        code, out, err = await start_fixed(
+            e, "3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f", TMUX_PANE="%7"
+        )
+        assert code == 0
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert ctx.split("`")[1] == "librarian"
+        assert set(await e.agents()) == before | set()  # nobody new was spawned
+        assert (
+            e.token_file("3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f").read_text() == token
+        )  # hub_channel reads this file
+        assert (await e.agents())["librarian"]["presence"]["status"] == "idle"
+        row = await hub.db.fetchone("SELECT wake FROM agents WHERE id='librarian'")
+        wake = json.loads(row["wake"])
+        assert wake["type"] == "tmux" and wake["target"] == {
+            "session_id": "3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f"
+        }
+        # the session ends (tmux killed, crash handled by the watchdog): marked away, NOT revoked
+        await e.run("session-end", {"session_id": "3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f", "reason": "prompt_input_exit"}, env=e.env(**e.fixed))  # type: ignore[attr-defined]  # fmt: skip
+        assert (await e.agents())["librarian"]["presence"]["status"] == "away"
+        assert not e.token_file("3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f").exists()
+        # a new Claude process (new pid, new session id) gets the SAME identity and the same token works
+        e2 = Env(hub, tmp_path, e.launcher, pid=31337)
+        e2.fixed = e.fixed  # type: ignore[attr-defined]
+        code, out, _ = await start_fixed(e2, "4f6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b10")
+        assert (
+            json.loads(out)["hookSpecificOutput"]["additionalContext"].split("`")[1] == "librarian"
+        )
+        assert set(await e.agents()) == before
+        assert (await e.agents())["librarian"]["presence"]["status"] == "idle"
+    # the pre-fix behaviour for contrast: without the fixed variables a spawn happens
+    async with live_hub(tmp_path / "b") as hub2:
+        e3 = await setup(tmp_path / "b", hub2)
+        agent_id, _ = await started(e3)
+        assert agent_id.startswith("cc-")
+
+
+async def test_a_fixed_identity_with_a_bad_token_or_config_never_falls_back_to_spawning(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        e, _ = await fixed_env(e, hub)
+        before = set(await e.agents())
+        for bad in (
+            {"HUB_TEST_FIXED_TOKEN": "ahk_not-a-real-token-at-all-xxxxxxxxxxxx"},  # hub refuses it
+            {"HUB_FIXED_TOKEN_ITEM": "login; rm"},  # malformed item
+            {"HUB_FIXED_AGENT": "Lib Rarian"},  # malformed id
+            {"HUB_FIXED_TOKEN_ITEM": ""},  # half set
+        ):
+            code, out, _ = await start_fixed(e, "sess-bad", **bad)
+            assert code == 0 and "hub agent" not in out, bad
+            assert set(await e.agents()) == before, bad  # no cc-* identity appeared
+            assert not e.token_file("sess-bad").exists(), bad

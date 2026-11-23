@@ -168,9 +168,31 @@ def call(
         raise HubError(0, type(e).__name__) from None
 
 
+FIXED_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+FIXED_ITEM_RE = re.compile(r"^agent-hub-[a-z0-9-]{1,40}$")
+
+
+def fixed_identity() -> tuple[str, str] | None:
+    """(agent id, Keychain item) when this session runs as a FIXED hub identity (the Brain librarian,
+    TASK-097): HUB_FIXED_AGENT=librarian + HUB_FIXED_TOKEN_ITEM=agent-hub-librarian. None = the normal
+    spawned `cc-*` identity. A half-set or malformed pair raises ValueError: the hook must never fall
+    back to spawning a random identity for a session that was meant to be a named one."""
+    aid, item = env("HUB_FIXED_AGENT"), env("HUB_FIXED_TOKEN_ITEM")
+    if not aid and not item:
+        return None
+    if not FIXED_ID_RE.match(aid) or not FIXED_ITEM_RE.match(item):
+        raise ValueError("HUB_FIXED_AGENT / HUB_FIXED_TOKEN_ITEM missing or malformed")
+    return aid, item
+
+
 def launcher_token() -> str | None:
     if env("HUB_TEST_MODE") == "1" and env("HUB_TEST_LAUNCHER_TOKEN").strip():
         return env("HUB_TEST_LAUNCHER_TOKEN").strip()  # test-only injection
+    return keychain_secret("agent-hub-launcher")
+
+
+def keychain_secret(item: str) -> str | None:
+    """The Keychain item `item` for this machine (account = machine), or None."""
     if sys.platform != "darwin":
         return None
     try:
@@ -181,7 +203,7 @@ def launcher_token() -> str | None:
                 "-a",
                 machine(),
                 "-s",
-                "agent-hub-launcher",
+                item,
                 "-w",
             ],
             capture_output=True,
@@ -457,7 +479,27 @@ def cmd_session_start(data: dict[str, Any]) -> int:
                 save_record(str(agent_id), sid)
             except HubError as e:
                 log(f"session-start: stored token not usable ({e.status}); spawning a new identity")
-    if token is None:
+    try:
+        fixed = fixed_identity()
+    except ValueError:
+        log("session-start: fixed identity misconfigured; no identity (never spawning instead)")
+        return 0
+    if token is None and fixed:
+        agent_id, item = fixed
+        secret = (
+            env("HUB_TEST_FIXED_TOKEN").strip() if env("HUB_TEST_MODE") == "1" else ""
+        ) or keychain_secret(item)
+        if not secret:
+            log(f"session-start: no Keychain item {item} for the fixed identity {agent_id}")
+            return 0
+        try:
+            _ = unread_summary(secret, timeout=5.0)  # is the token valid?
+        except HubError as e:
+            log(f"session-start: fixed identity {agent_id}: hub refused the token ({e.status})")
+            return 0
+        token = secret
+        save_session(agent_id, token, sid)
+    elif token is None:
         launcher = launcher_token()
         if not launcher:
             log("session-start: no launcher token (Keychain item agent-hub-launcher)")
@@ -762,7 +804,17 @@ def cmd_session_end(data: dict[str, Any]) -> int:
                 pass
         return 0
     token = session_token(sid)
-    if token:
+    try:
+        fixed = fixed_identity()
+    except ValueError:
+        fixed = None
+    if token and fixed:
+        # a named identity (the librarian) is never revoked: it just goes away and comes back at the next start
+        try:
+            set_status(token, "away", None, timeout=0.5)
+        except HubError:
+            pass
+    elif token:
         try:
             call("DELETE", "/v1/agents/me", token, None, timeout=1.0)  # revoke myself (hub 02a4f34)
         except HubError as e:

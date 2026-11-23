@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# The Brain librarian: an always-on Opus Claude Code session in tmux, running as the fixed hub identity `librarian` (TASK-097).
+#   scripts/librarian.sh start      start the tmux session (no-op if it is already running)
+#   scripts/librarian.sh stop       end the tmux session (Claude exits; its hub presence goes away)
+#   scripts/librarian.sh status     running or not (exit 0 / 1), conversation, Keychain token
+#   scripts/librarian.sh ensure     start it only when it is not running (quiet when it is); what the watchdog calls
+#   scripts/librarian.sh watch      forever: ensure, sleep LIBRARIAN_INTERVAL (60 s); the LaunchAgent runs this
+# The session runs in ~/.agent-infra/librarian (instructions installed there by integrations/launchd/install-librarian.sh, OUTSIDE
+# the repo so the build CLAUDE.md does not load). tmux starts claude WITHOUT a shell, so ~/.zshenv is not read: PATH (with ~/.local/bin),
+# HOME, USER, HUB_URL, HUB_MACHINE, HUB_REPO and the fixed identity (HUB_FIXED_AGENT / HUB_FIXED_TOKEN_ITEM, read by the agent-hub
+# plugin's SessionStart hook) are passed explicitly. CLAUDE_CONFIG_DIR is never set (it loses the Keychain login). A previous
+# conversation in that folder is continued (--continue); the first start gets a short brief. No token is ever on a command line.
+# Env overrides (tests): TMUX_BIN, CLAUDE_BIN, SECURITY, LIBRARIAN_DIR, LIBRARIAN_SESSION, LIBRARIAN_INTERVAL, LIBRARIAN_MAX_LOOPS,
+#   CLAUDE_PROJECTS_DIR, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SESSION="${LIBRARIAN_SESSION:-librarian}"
+DIR="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}"
+MACHINE="${HUB_MACHINE:-mini}"
+URL="${HUB_URL:-http://127.0.0.1:8700}"
+ITEM="agent-hub-librarian"
+SECURITY="${SECURITY:-security}"
+BRIEF="You are the Brain librarian. Read CLAUDE.md in this folder and follow its startup checklist."
+
+die() { echo "librarian.sh: $*" >&2; exit "${2:-1}"; }
+[[ "$SESSION" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || die "LIBRARIAN_SESSION must be a plain tmux session name" 2
+[[ "$MACHINE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "HUB_MACHINE must look like 'mini'" 2
+[[ "$URL" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "HUB_URL has characters that are not allowed" 2
+case "$DIR" in /*) ;; *) die "LIBRARIAN_DIR must be an absolute path" 2 ;; esac
+[[ "$DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "LIBRARIAN_DIR has characters that are not allowed" 2
+# shellcheck source=../integrations/launchd/resolve-bin.sh
+. "$REPO/integrations/launchd/resolve-bin.sh"
+
+tmx() { "$TMUX" "$@"; }
+resolve() { # resolve the binaries lazily: `status`/`stop` need only tmux
+  TMUX="$(resolve_bin tmux)" || die "tmux not found (brew install tmux)"
+  if [ "${1:-}" = claude ]; then CLAUDE="$(resolve_bin claude)" || die "claude not found in your login shell's PATH or ~/.local/bin"; fi
+}
+running() { tmx has-session -t "=$SESSION" >/dev/null 2>&1; } # `=` = exact name: a bare name prefix-matches other sessions
+has_token() { "$SECURITY" find-generic-password -a "$MACHINE" -s "$ITEM" >/dev/null 2>&1; }
+has_conversation() { # Claude keeps conversations in ~/.claude/projects/<path with every non-alphanumeric as ->/*.jsonl
+  local enc; enc="$(printf '%s' "$DIR" | sed 's/[^A-Za-z0-9]/-/g')"
+  compgen -G "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}/$enc/*.jsonl" >/dev/null 2>&1
+}
+
+start() {
+  resolve claude
+  if running; then echo "librarian: already running (tmux session $SESSION)"; return 0; fi
+  [ -f "$DIR/CLAUDE.md" ] || die "no instructions in $DIR: run integrations/launchd/install-librarian.sh first"
+  local user path; user="${USER:-$(id -un)}"
+  path="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  for b in "$CLAUDE" "$TMUX"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
+  local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
+              "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
+  if has_conversation; then
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model opus --continue \
+      || die "tmux could not start the session"
+    echo "librarian: started (continuing the previous conversation)"
+  else
+    # `--` before the positional prompt: flags such as --allowedTools are variadic
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model opus -- "$BRIEF" \
+      || die "tmux could not start the session"
+    echo "librarian: started (new conversation)"
+  fi
+}
+
+case "${1:-}" in
+  start) start ;;
+  ensure) resolve claude; if running; then exit 0; fi; start ;;
+  stop)
+    resolve
+    if running; then tmx kill-session -t "=$SESSION"; echo "librarian: stopped"; else echo "librarian: not running"; fi ;;
+  status)
+    resolve
+    tok="missing (Keychain item $ITEM / $MACHINE)"; has_token && tok="present"
+    conv="none yet"; has_conversation && conv="yes (will --continue)"
+    if running; then echo "librarian: running (tmux session $SESSION); conversation: $conv; token: $tok"
+    else echo "librarian: NOT running; conversation: $conv; token: $tok"; exit 1; fi ;;
+  watch)
+    n=0
+    trap 'exit 0' TERM INT
+    while :; do
+      "$0" ensure || echo "librarian.sh: ensure failed ($(date '+%H:%M:%S')); will retry" >&2
+      n=$((n + 1)); [ -n "${LIBRARIAN_MAX_LOOPS:-}" ] && [ "$n" -ge "$LIBRARIAN_MAX_LOOPS" ] && exit 0
+      sleep "${LIBRARIAN_INTERVAL:-60}" & wait $!
+    done ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac
