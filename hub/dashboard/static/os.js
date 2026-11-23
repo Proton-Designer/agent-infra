@@ -164,3 +164,14 @@
   var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); }
   doc.body.addEventListener("htmx:afterSwap", applyAgentFilter);
 })();
+// agent details drawer: Esc or a click outside it closes it
+(function () {
+  var doc = document;
+  function drawerOpen() { var d = doc.getElementById("drawer"); return d && d.firstElementChild ? d : null; }
+  doc.addEventListener("keydown", function (e) { var d = drawerOpen(); if (d && e.key === "Escape") d.replaceChildren(); });
+  doc.addEventListener("click", function (e) {
+    var d = drawerOpen(); if (!d || d.contains(e.target)) return;
+    if (e.target.closest && e.target.closest("[hx-get*='/drawer'],[hx-target='#drawer']")) return; // the button that opens it
+    d.replaceChildren();
+  });
+})();
