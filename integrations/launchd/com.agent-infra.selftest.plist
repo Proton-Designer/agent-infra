@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily self-test (TASK-064): runs scripts/selftest.sh at 04:30 (a Mac asleep then runs it at wake) and posts a PASS/FAIL
+     line to #ops as the local agent `selftest`. No KeepAlive: it is a job, not a service. No secret here: the token comes from
+     the Keychain item agent-hub-selftest (account selftest). Install: integrations/launchd/install-selftest.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.selftest</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/selftest.sh</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/selftest.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/selftest.log</string>
+</dict>
+</plist>

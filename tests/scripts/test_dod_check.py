@@ -668,3 +668,12 @@ def test_the_backup_row_is_in_the_full_run_and_flips_it_red_when_missing(tmp_pat
     for p in o.evidence_dir.glob("drill-backup-*.txt"):
         p.unlink()
     assert dod.exit_code(dod.run_all(o, run=ok, now=NOW)) == 1
+
+
+def test_selftest_agent_is_plumbing_not_an_onboarded_agent(db):
+    path, con = db
+    add_agent(con, "selftest", "sdk_worker")
+    add_token(con, "selftest", hash_="9" * 64)
+    con.commit()
+    assert "selftest" not in [a.id for a in dod.load_agents(path, NOW, set())[0]]
+    assert "selftest" in [a.id for a in dod.load_agents(path, NOW, set(), include_infra=True)[0]]

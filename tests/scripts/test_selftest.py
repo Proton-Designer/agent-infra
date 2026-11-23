@@ -1,0 +1,282 @@
+"""scripts/selftest.sh + selftest_post.py + install-selftest.sh (TASK-064) with fakes only: fake tool scripts, a fake
+poster, a fake security/launchctl. Nothing posts anywhere, nothing touches a real LaunchAgents dir."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import plistlib
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location(
+    "selftest_post", ROOT / "scripts" / "selftest_post.py"
+)
+assert SPEC is not None and SPEC.loader is not None
+sp = importlib.util.module_from_spec(SPEC)
+sys.modules["selftest_post"] = sp
+SPEC.loader.exec_module(sp)
+
+TOKEN = "ahk_TESTTOKEN_do_not_leak_123"
+LEAK = "xoxb-1234567890-LEAKYLEAKYLEAK"  # what a failing tool might print: must never reach the summary
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self.log = tmp / "log"
+        self.posted = tmp / "posted.txt"
+        for name in ("dod", "drill_backup", "tsx", "demo"):
+            self.tool(name)
+        (self.bin / "post").write_text(
+            f'#!/bin/sh\necho "post token=${{HUB_TOKEN_SELFTEST:+set}}" >> "{self.log}"\ncp "$1" "{self.posted}"\n[ -f "{tmp}/post_fails" ] && exit 1\nexit 0\n'
+        )
+        (self.bin / "security").write_text(
+            f'#!/bin/sh\n[ -f "{tmp}/no_keychain" ] && exit 44\necho "{TOKEN}"\n'
+        )
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+
+    def tool(self, name: str) -> None:
+        p = self.bin / name
+        p.write_text(
+            f'#!/bin/sh\necho "{name} $* admin=${{HUB_TOKEN_ADMIN:+set}}" >> "{self.log}"\n'
+            f'echo "detail {LEAK}"; echo "detail {LEAK}" >&2\n[ -f "{self.tmp}/fail_{name}" ] && exit 1\nexit 0\n'
+        )
+
+    def fail(self, name: str) -> None:
+        (self.tmp / f"fail_{name}").write_text("")
+
+    def run(self, **env: str) -> subprocess.CompletedProcess[str]:
+        e = {
+            **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
+            "TSX": str(self.bin / "tsx"), "DEMO": str(self.bin / "demo"), "POST": str(self.bin / "post"),
+            "SECURITY": str(self.bin / "security"), **env,
+        }  # fmt: skip
+        e.pop("HUB_TOKEN_SELFTEST", None)
+        e.update({k: v for k, v in env.items()})
+        return subprocess.run(
+            ["bash", str(ROOT / "scripts" / "selftest.sh")],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
+    r = rig.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.posted.read_text().split("\n")[:-1] == [
+        "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "phase3-demo PASS",
+    ]  # fmt: skip
+    calls = rig.calls()
+    assert [c.split()[0] for c in calls] == [
+        "dod",
+        "drill_backup",
+        "tsx",
+        "demo",
+        "post",
+    ]  # exactly one post
+    assert "dod --json" in calls[0] and "tsx check" in calls[2] and "--timeout-s" in calls[3]
+
+
+def test_a_failing_item_is_reported_but_the_rest_still_run_and_the_exit_is_1(rig):
+    rig.fail("tsx")
+    r = rig.run()
+    assert r.returncode == 1
+    assert (
+        "funnel-exposure FAIL" in rig.posted.read_text()
+        and rig.posted.read_text().count("FAIL") == 1
+    )
+    assert [c.split()[0] for c in rig.calls()] == [
+        "dod",
+        "drill_backup",
+        "tsx",
+        "demo",
+        "post",
+    ]  # no short-circuit
+    for n in ("dod", "drill_backup", "demo"):
+        rig.fail(n)
+    assert rig.run().returncode == 1 and rig.posted.read_text().count("FAIL") == 4
+
+
+def test_a_failed_post_is_exit_1_even_when_every_item_passed(rig):
+    (rig.tmp / "post_fails").write_text("")
+    r = rig.run()
+    assert r.returncode == 1 and "could not post" in r.stderr
+
+
+def test_no_token_means_exit_2_and_nothing_runs(rig):
+    (rig.tmp / "no_keychain").write_text("")
+    r = rig.run()
+    assert r.returncode == 2 and "install-selftest.sh" in r.stderr and rig.calls() == []
+
+
+def test_the_token_comes_from_the_environment_or_the_keychain_and_only_reaches_the_demo_and_the_poster_by_env(
+    rig,
+):
+    for env in ({}, {"HUB_TOKEN_SELFTEST": TOKEN}):
+        rig.log.unlink(missing_ok=True)
+        r = rig.run(**env)
+        assert r.returncode == 0
+        calls = rig.calls()
+        assert any(
+            c.startswith("demo") and c.endswith("admin=set") for c in calls
+        )  # the demo gets it as HUB_TOKEN_ADMIN
+        assert next(c for c in calls if c.startswith("dod")).endswith("admin=")  # nobody else does
+        assert "post token=set" in calls
+        assert TOKEN not in r.stdout + r.stderr + "".join(calls)  # never printed, never in argv
+
+
+def test_tool_output_never_reaches_the_summary_or_the_console(rig):
+    rig.fail("dod")
+    r = rig.run()
+    assert LEAK not in r.stdout + r.stderr + rig.posted.read_text()
+    assert (
+        r.stdout.strip()
+        == "selftest: dod-check FAIL backup-drill PASS funnel-exposure PASS phase3-demo PASS"
+    )
+
+
+def test_it_never_calls_a_destructive_drill():
+    text = (ROOT / "scripts" / "selftest.sh").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    for bad in ("drill-neo4j", "drill-restart", "brain wipe", "bootout", "kickstart", "kill"):
+        assert bad not in code, bad
+
+
+# ------------------------------------------------------------------ the poster
+ITEMS = [("dod-check", True), ("backup-drill", False)]
+
+
+def test_compose_is_names_and_verdicts_only_and_rejects_anything_else():
+    text = sp.compose(ITEMS, datetime(2026, 11, 23, 4, 30, tzinfo=UTC))
+    assert text == "selftest 2026-11-23 04:30 UTC: FAIL (1/2) dod-check PASS · backup-drill FAIL"
+    assert sp.compose([("a", True)], datetime(2026, 11, 23, tzinfo=UTC)).startswith(
+        "selftest 2026-11-23 00:00 UTC: PASS (1/1)"
+    )
+    for bad in (
+        "dod-check PASS extra",
+        f"dod-check {LEAK}",
+        "Bad_Name PASS",
+        "x" * 40 + " PASS",
+        "dod-check MAYBE",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            sp.parse_results(bad)
+    with pytest.raises(ValueError):
+        sp.parse_results("\n".join(f"i{n} PASS" for n in range(20)))
+
+
+def test_post_requires_the_selftest_agent_at_local_tier_and_sends_to_ops():
+    sent: list[tuple[str, dict]] = []
+
+    def caller(who):
+        async def call(name, args):
+            sent.append((name, args))
+            return who if name == "whoami" else {"id": "m1"}
+
+        return call
+
+    asyncio.run(sp.post(caller({"id": "selftest", "tier": "local"}), "hello"))
+    assert sent == [("whoami", {}), ("send", {"room": "#ops", "text": "hello"})]
+    for who in (
+        {"id": "ayman", "tier": "owner"},
+        {"id": "selftest", "tier": "public"},
+        {"id": "other", "tier": "local"},
+    ):
+        sent.clear()
+        with pytest.raises(PermissionError):
+            asyncio.run(sp.post(caller(who), "hello"))
+        assert [n for n, _ in sent] == ["whoami"]  # nothing was sent
+
+
+def test_post_main_dry_run_url_and_token_rules(tmp_path, monkeypatch, capsys):
+    f = tmp_path / "r"
+    f.write_text("dod-check PASS\n")
+    monkeypatch.delenv("HUB_TOKEN_SELFTEST", raising=False)
+    assert sp.main([str(f), "--dry-run"]) == 0 and "dod-check PASS" in capsys.readouterr().out
+    assert sp.main([str(f)]) == 2 and "HUB_TOKEN_SELFTEST" in capsys.readouterr().err
+    monkeypatch.setenv("HUB_TOKEN_SELFTEST", "t")
+    assert sp.main([str(f), "--url", "http://evil.example.com"]) == 2
+    f.write_text("garbage line here\n")
+    assert sp.main([str(f), "--dry-run"]) == 2
+
+
+# ------------------------------------------------------------------ the LaunchAgent + installer
+def installer(tmp_path, *args):
+    agents = tmp_path / "agents"
+    bin_ = tmp_path / "ibin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "launchctl").write_text(f'#!/bin/sh\necho "launchctl $*" >> "{tmp_path}/ilog"\n')
+    (bin_ / "security").write_text(f'#!/bin/sh\n[ -f "{tmp_path}/nokey" ] && exit 44\nexit 0\n')
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    env = {
+        **os.environ,
+        "AGENTS_DIR": str(agents),
+        "LAUNCHCTL": str(bin_ / "launchctl"),
+        "SECURITY": str(bin_ / "security"),
+        "HOME": str(tmp_path),
+    }
+    r = subprocess.run(
+        ["bash", str(ROOT / "integrations" / "launchd" / "install-selftest.sh"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return r, agents
+
+
+def test_installer_without_flags_prints_the_commands_and_changes_nothing(tmp_path):
+    r, agents = installer(tmp_path)
+    assert r.returncode == 0
+    assert (
+        "prod.sh hub agent create selftest" in r.stdout
+        and "--scopes hub:read,hub:send,hub:tasks" in r.stdout
+    )
+    assert (
+        "--tier local" in r.stdout
+        and "security add-generic-password -a selftest -s agent-hub-selftest" in r.stdout
+    )
+    assert not agents.exists() and not (tmp_path / "ilog").exists()  # no plist, no launchctl call
+    assert not (tmp_path / "Library").exists()
+
+
+def test_the_plist_runs_at_0430_with_no_keepalive_and_loads_and_unloads(tmp_path):
+    r, agents = installer(tmp_path, "--load")
+    assert r.returncode == 0, r.stderr
+    d = plistlib.loads((agents / "com.agent-infra.selftest.plist").read_bytes())
+    assert d["StartCalendarInterval"] == {"Hour": 4, "Minute": 30}
+    assert "KeepAlive" not in d and d["RunAtLoad"] is False
+    assert d["ProgramArguments"] == ["/bin/bash", str(ROOT / "scripts" / "selftest.sh")]
+    assert (
+        "ahk_" not in (agents / "com.agent-infra.selftest.plist").read_text()
+    )  # no secret in a plist
+    log = (tmp_path / "ilog").read_text()
+    assert "bootstrap" in log and "com.agent-infra.selftest.plist" in log
+    r, _ = installer(tmp_path, "--uninstall")
+    assert r.returncode == 0 and not (agents / "com.agent-infra.selftest.plist").exists()
+    (tmp_path / "nokey").write_text("")
+    r, _ = installer(tmp_path, "--load")
+    assert r.returncode == 0 and "no Keychain item" in r.stderr  # warns, still loads
+    assert installer(tmp_path, "--bogus")[0].returncode == 2

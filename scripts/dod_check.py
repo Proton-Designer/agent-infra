@@ -54,7 +54,7 @@ SECRET_SHAPES = re.compile(
 EXCLUDED_KINDS = ("human", "system", "subagent")
 EXCLUDED_IDS = ("redteam",)
 # plumbing identities (service/launcher/node tokens), not agents Ayman talks to: no DM round trip is meaningful.
-INFRA_ID_PATTERNS = ("brain-svc", "console-brain", "launcher-*", "node-*", "hub-node*")
+INFRA_ID_PATTERNS = ("brain-svc", "console-brain", "selftest", "launcher-*", "node-*", "hub-node*")
 
 # Claude Code is onboarded PER DEVICE (TASK-054): a non-revoked claude_code agent (permanent, or a session agent seen in
 # the last DM_WINDOW_DAYS) whose `machine` contains one of the words. Mini: the agent-hub plugin + cc-mini-* sessions;
