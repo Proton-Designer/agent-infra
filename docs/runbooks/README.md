@@ -19,6 +19,7 @@
 | [slack-bridge.md](slack-bridge.md) | Slack two-way bridge for Spectre |
 | [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
 | [slack-ring.md](slack-ring.md) | Spectre ring (Slack web session) |
+| [duet-doorbell.md](duet-doorbell.md) | Duet doorbell: `github_comment` wake (PR comment), lapse alert |
 | [wake-http.md](wake-http.md) | ntfy and routine wakes |
 | [voice.md](voice.md) | Voice agents (ElevenLabs, Vapi, LiveKit, OpenAI Realtime): three-tool subset |
 | [red-team.md](red-team.md) | Red-team checklist (planted injections) |

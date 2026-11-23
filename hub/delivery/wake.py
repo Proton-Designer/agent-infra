@@ -16,6 +16,14 @@ Types (agents.wake = {type, target, min_interval_s, quiet_hours}):
                    empty = no HTTP wakes); checked when configured AND again when sent, and hosts
                    that resolve to private/loopback/link-local addresses are refused.
 Who may configure what: see `WakePolicy.authorize`.
+  github_comment   (TASK-124) ONE comment on a GitHub pull request, `target = {repo: "owner/name", pr: N[, name]}`: how an agent that
+                   cannot be pushed to (claude.ai Duet) is rung, because a Duet session subscribed to that PR is woken by its comments.
+                   The text is `hub: N new message(s) for <name> - from <sender ids> in <room labels>. Read your hub inbox.` (ids and
+                   room labels, never content). At most one comment per 5 minutes per agent (later wakes fold into the next one). The
+                   token is `gh auth token` (the Mini's gh login), else the Keychain item `agent-hub-github`; never logged. A failure (no token, 4xx/5xx) is logged AND posted to
+                   #ops with the reason. Lapse detection: if the agent has not read after a ring for 20 minutes (no cursor advance, no
+                   heartbeat), ONE #ops alert says its doorbell may have lapsed; it resets when the agent reads. ADMIN-configured only,
+                   also for public-tier agents (this is the only wake type a public-tier agent may have besides `none`).
   email | sms | slack   accepted in configuration, not implemented yet: logged as unsupported
 """
 
@@ -26,6 +34,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -57,12 +66,20 @@ WAKE_TYPES = (
     "email",
     "sms",
     "slack",
+    "github_comment",
     "none",
 )
 NOOP_TYPES = frozenset({"connected", "channel", "stop_hook", "none"})
 NODE_TYPES = frozenset({"resume", "tmux"})
 HTTP_TYPES = frozenset({"routine", "ntfy"})
 UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
+GITHUB_TYPES = frozenset({"github_comment"})
+GITHUB_TOKEN_ITEM = "agent-hub-github"  # Keychain item (account `mini`); never in env files or logs
+GITHUB_MIN_INTERVAL_S = 300  # at most one PR comment per 5 minutes per agent
+LAPSE_AFTER_S = 20 * 60  # no read this long after a ring -> one #ops alert
+_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
+_NAME = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
+_AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
@@ -166,7 +183,7 @@ def validate_wake(wake: Any) -> dict[str, Any]:
                 raise ValueError("wake.quiet_hours.tz is not a known time zone") from None
         out["quiet_hours"] = {k: qh[k] for k in ("start", "end", "tz") if k in qh}
     target = wake.get("target")
-    if wtype in NODE_TYPES | HTTP_TYPES:
+    if wtype in NODE_TYPES | HTTP_TYPES | GITHUB_TYPES:
         if not isinstance(target, dict) or len(json.dumps(target)) > MAX_TARGET_BYTES:
             raise ValueError(f"wake.target is required for {wtype}")
         out["target"] = _validate_target(wtype, target)
@@ -177,7 +194,21 @@ def validate_wake(wake: Any) -> dict[str, Any]:
     return out
 
 
+def _validate_github_target(t: dict[str, Any]) -> dict[str, Any]:
+    if not {"repo", "pr"} <= set(t) <= {"repo", "pr", "name"}:
+        raise ValueError("wake.target for github_comment needs repo and pr (optional name)")
+    if not isinstance(t["repo"], str) or not _REPO.fullmatch(t["repo"]):
+        raise ValueError("target.repo must look like owner/name")
+    if isinstance(t["pr"], bool) or not isinstance(t["pr"], int) or not 0 < t["pr"] < 10**7:
+        raise ValueError("target.pr must be a pull request number")
+    if "name" in t and (not isinstance(t["name"], str) or not _NAME.fullmatch(t["name"])):
+        raise ValueError("target.name must be a short plain label")
+    return dict(t)
+
+
 def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
+    if wtype == "github_comment":
+        return _validate_github_target(t)
     keys = {
         "resume": {"session_id"},
         "tmux": {"session_id"},
@@ -252,6 +283,12 @@ class WakePolicy:
         """
         wtype = wake["type"]
         if wtype == "none":
+            return
+        if (
+            wtype in GITHUB_TYPES
+        ):  # the one doorbell a public-tier agent (a cloud connector) may have; admin only
+            if not admin:
+                raise PermissionError("github_comment wakes can only be configured by an admin")
             return
         if tier in ("public", "external"):
             raise PermissionError("public and external identities cannot have a wake type")
@@ -333,6 +370,24 @@ def keychain_secret(item: str, run: Callable[..., Any] = subprocess.run) -> str 
     return res.stdout.strip() or None if res.returncode == 0 else None
 
 
+def gh_cli_token(run: Callable[..., Any] = subprocess.run) -> str | None:
+    """`gh auth token` (the Mini's gh login), or None. Blocking (called through a thread); never logged."""
+    import shutil
+
+    exe = shutil.which("gh") or next(
+        (p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh") if os.path.exists(p)), None
+    )
+    if exe is None:
+        return None
+    try:
+        res = run(
+            [exe, "auth", "token"], capture_output=True, text=True, timeout=KEYCHAIN_TIMEOUT_S
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return res.stdout.strip() or None if res.returncode == 0 else None
+
+
 async def resolve_host(host: str) -> list[str]:
     infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     return [str(i[4][0]) for i in infos]
@@ -357,6 +412,18 @@ class _Pending:
     rooms: Counter[str] = field(default_factory=Counter)
     due: float = 0.0  # epoch seconds
     capped_logged_until: float = 0.0
+    senders: Counter[str] = field(
+        default_factory=Counter
+    )  # hub-verified sender ids (metadata, never content)
+    marks: dict[str, int] = field(
+        default_factory=dict
+    )  # room id -> newest triggering seq (lapse detection)
+
+
+@dataclass
+class _Ring:
+    at: float
+    marks: dict[str, int]
 
 
 @dataclass
@@ -375,6 +442,7 @@ class WakeDispatcher:
         default_tz: str = "UTC",
         http: httpx.AsyncClient | None = None,
         secret_reader: Callable[[str], str | None] = keychain_secret,
+        gh_token: Callable[[], str | None] = gh_cli_token,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_per_hour: int = MAX_PER_HOUR,
         policy: WakePolicy | None = None,
@@ -384,6 +452,7 @@ class WakeDispatcher:
         self._resolve = resolver
         self.db, self.notifier, self.default_tz = db, notifier, default_tz
         self._http, self._secret, self._clock = http, secret_reader, clock
+        self._gh_token = gh_token
         self.max_per_hour = max_per_hour
         self._pending: dict[str, _Pending] = {}
         self._last_fired: dict[str, float] = {}
@@ -391,6 +460,11 @@ class WakeDispatcher:
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
         self._ops_logged_until = 0.0
+        self._rings: dict[str, _Ring] = {}  # github rings not yet followed by a read
+        self._lapsed: dict[str, _Ring] = {}  # alerted; cleared when the agent reads
+        self._failed_logged: dict[
+            tuple[str, str], float
+        ] = {}  # (agent, error) -> next #ops post allowed
 
     def _now(self) -> float:
         return self._clock().timestamp()
@@ -440,7 +514,9 @@ class WakeDispatcher:
                 or (m["heartbeat_at"] or "") > grace
             ):
                 continue  # push is enough: it is listening
-            await self._note(m["agent_id"], label, wake, m["machine"])
+            await self._note(
+                m["agent_id"], label, wake, m["machine"], row["sender_id"], row["rid"], seq
+            )
         await self._owner_watch(seq, row, label)
 
     async def _owner_watch(self, seq: int, row: Any, label: str) -> None:
@@ -484,7 +560,7 @@ class WakeDispatcher:
             and not await self._ops_budget(OWNER_ID)
         ):
             return  # a flooded #ops cannot spend the budget real DMs and input_required need
-        await self._note(OWNER_ID, reason, wake, a["machine"])
+        await self._note(OWNER_ID, reason, wake, a["machine"], row["sender_id"], row["rid"], seq)
 
     async def _ops_budget(self, agent_id: str) -> bool:
         """At most OPS_PINGS_PER_HOUR #ops-triggered rings per hour; the first refusal in a window
@@ -503,14 +579,27 @@ class WakeDispatcher:
         return True
 
     async def _note(
-        self, agent_id: str, label: str, wake: dict[str, Any], machine: str | None
+        self,
+        agent_id: str,
+        label: str,
+        wake: dict[str, Any],
+        machine: str | None,
+        sender: str | None = None,
+        room_id: str | None = None,
+        seq: int | None = None,
     ) -> None:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
         st.count += 1
         st.rooms[label] += 1
+        if sender:
+            st.senders[sender] += 1
+        if room_id and seq:
+            st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
         if first:
             interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
+            if wake.get("type") in GITHUB_TYPES:
+                interval = max(interval, GITHUB_MIN_INTERVAL_S)
             last = self._last_fired.get(agent_id)
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
@@ -522,6 +611,10 @@ class WakeDispatcher:
         now = self._now()
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             await self._fire_due(agent_id)
+        try:
+            await self._check_lapses()
+        except Exception:
+            log.exception("doorbell lapse check failed")
         for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
             a = self._awaiting.pop(wid)
             await self._finish(wid, ok=False, error="no_result")
@@ -561,7 +654,7 @@ class WakeDispatcher:
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
         self._last_fired[agent_id] = self._now()
-        await self._send(agent_id, wake, a["machine"], count, rooms)
+        await self._send(agent_id, wake, a["machine"], count, rooms, st)
 
     async def _recent_wakes(self, agent_id: str) -> list[float]:
         since = (self._clock() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -579,10 +672,14 @@ class WakeDispatcher:
         machine: str | None,
         count: int,
         rooms: Counter[str],
+        st: _Pending | None = None,
     ) -> None:
         wtype = wake["type"]
         text = summary_text(count, rooms)
         wid = new_id()
+        if wtype in GITHUB_TYPES:
+            await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
+            return
         if wtype in UNSUPPORTED_TYPES:
             await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
             return
@@ -609,6 +706,174 @@ class WakeDispatcher:
             return
         ok, error = await self._http_wake(wtype, wake["target"], text)
         await self._log(agent_id, wtype, text, ok=ok, error=error, wid=wid)
+
+    # ---- github_comment (TASK-124) -----------------------------------------------------------
+    @staticmethod
+    def github_text(
+        name: str, count: int, rooms: Counter[str], senders: Counter[str] | None
+    ) -> str:
+        """The ENTIRE comment. Counts, hub-verified sender ids and room labels only; never message content (ADR 0008)."""
+        noun = "message" if count == 1 else "messages"
+        ids = [i for i, _ in (senders or Counter()).most_common() if _AGENT.fullmatch(i)]
+        who = (
+            ", ".join(ids[:5]) + (f" +{len(ids) - 5} more" if len(ids) > 5 else "")
+            if ids
+            else "an agent"
+        )
+        labels = sorted({r or "a direct message" for r in rooms})
+        where = ", ".join(labels[:4]) + (f" +{len(labels) - 4} more" if len(labels) > 4 else "")
+        return f"hub: {count} new {noun} for {name} - from {who} in {where}. Read your hub inbox."
+
+    async def _github_wake(
+        self,
+        agent_id: str,
+        target: dict[str, Any],
+        count: int,
+        rooms: Counter[str],
+        st: _Pending | None,
+        wid: str,
+    ) -> None:
+        name = str(target.get("name") or agent_id)
+        text = self.github_text(name, count, rooms, st.senders if st else None)
+        ok, error = False, None
+        try:
+            repo, pr = str(target["repo"]), int(target["pr"])
+            if not _REPO.fullmatch(repo) or pr <= 0:
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            ok, error = False, "bad_target"
+        else:
+            # `gh auth token` first (Ayman's gh login on the Mini), then the Keychain item agent-hub-github
+            token = await asyncio.to_thread(self._gh_token) or await asyncio.to_thread(
+                self._secret, GITHUB_TOKEN_ITEM
+            )
+            if not token:
+                ok, error = False, "no_token"
+            else:
+                client = self._http or httpx.AsyncClient(
+                    timeout=HTTP_TIMEOUT_S, follow_redirects=False
+                )
+                try:
+                    r = await client.post(
+                        f"https://api.github.com/repos/{repo}/issues/{pr}/comments",
+                        json={"body": text},
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                            "User-Agent": "agent-hub-doorbell",
+                        },
+                    )
+                    ok = r.status_code < 300
+                    error = None if ok else f"http_{r.status_code}"
+                except httpx.HTTPError:
+                    ok, error = False, "http_error"
+                finally:
+                    if self._http is None:
+                        await client.aclose()
+        await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
+        if ok:
+            if agent_id not in self._lapsed:  # one alert per lapse; a read clears it
+                marks = dict(st.marks) if st else {}
+                prev = self._rings.get(agent_id)
+                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
+                if prev:
+                    prev.marks.update(marks)
+        else:
+            await self._ops_alert(
+                f"Doorbell for {name} failed ({error}): the GitHub PR comment on "
+                f"{target.get('repo')}#{target.get('pr')} was not posted. "
+                + (
+                    "Store a GitHub token in the Keychain item agent-hub-github."
+                    if error == "no_token"
+                    else "Check the token, the repo and the PR number."
+                ),
+                "doorbell_failed",
+                (agent_id, str(error)),
+            )
+
+    async def _ops_alert(
+        self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
+    ) -> None:
+        """One system post in #ops (the console's Needs-you lists it); the same (agent, reason) at most once an hour."""
+        now = self._now()
+        if once_per_hour:
+            if self._failed_logged.get(key, 0) > now:
+                return
+            self._failed_logged[key] = now + 3600
+        ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        expires = (self._clock() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        async with self.db.write() as c:
+            cur = await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, expires_at)"
+                " VALUES (?, ?, 'system', 'system', ?, ?, ?, ?)",
+                (
+                    new_id(),
+                    OPS_ROOM_ID,
+                    text,
+                    json.dumps({"alert": alert, "agent": key[0]}),
+                    ts,
+                    expires,
+                ),
+            )
+            seq = cur.lastrowid
+        try:
+            members = await self.db.fetchall(
+                "SELECT agent_id FROM members WHERE room_id=?", (OPS_ROOM_ID,)
+            )
+            await self.notifier.publish(
+                OPS_ROOM_ID, int(seq or 0), [m["agent_id"] for m in members]
+            )
+        except Exception:  # the post is durable; never fail the wake loop over the push
+            log.exception("ops alert push failed")
+
+    async def _has_read(self, agent_id: str, ring: _Ring) -> bool:
+        """A read since the ring: a cursor at or past the triggering message in every room it rang for, or a heartbeat after the ring."""
+        at = datetime.fromtimestamp(ring.at, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        hb = await self.db.fetchone(
+            "SELECT heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
+        )
+        if hb and (hb["heartbeat_at"] or "") > at:
+            return True
+        if not ring.marks:
+            return False
+        for room_id, seq in ring.marks.items():
+            m = await self.db.fetchone(
+                "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
+                (room_id, agent_id),
+            )
+            if m is None or m["last_read_seq"] < seq:
+                return False
+        return True
+
+    async def _check_lapses(self) -> None:
+        now = self._now()
+        for agent_id, ring in list(self._lapsed.items()):
+            if await self._has_read(agent_id, ring):
+                del self._lapsed[agent_id]  # it read: the doorbell works again
+        for agent_id, ring in list(self._rings.items()):
+            if await self._has_read(agent_id, ring):
+                del self._rings[agent_id]
+            elif now - ring.at >= LAPSE_AFTER_S:
+                del self._rings[agent_id]
+                self._lapsed[agent_id] = ring
+                row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+                try:
+                    name = str(
+                        (json.loads(row["wake"]) if row and row["wake"] else {})
+                        .get("target", {})
+                        .get("name")
+                        or agent_id
+                    )
+                except ValueError:
+                    name = agent_id
+                await self._ops_alert(
+                    f"{name}'s doorbell may have lapsed: no read in 20 minutes after a ring. "
+                    f"Open {name} once so it re-subscribes.",
+                    "doorbell_lapsed",
+                    (agent_id, "lapsed"),
+                    once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse
+                )
 
     async def _http_wake(
         self, wtype: str, target: dict[str, Any], text: str
