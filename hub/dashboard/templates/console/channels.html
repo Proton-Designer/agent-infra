@@ -2,10 +2,16 @@
 {% block title %}Channels · Agent Hub{% endblock %}
 {% block content %}
 <section class="wide"><h2>Rooms and DMs</h2>
+<details class="newroom"><summary class="btn">+ New channel</summary>
+<form class="stack" hx-post="/dashboard/channels" hx-target="next .res" hx-swap="innerHTML">
+<input type="text" name="name" placeholder="#channel-name" maxlength="64" required pattern="#?[a-z0-9][a-z0-9_-]*" title="lowercase letters, digits, - and _">
+<input type="text" name="topic" placeholder="topic (optional)" maxlength="200">
+<input type="text" name="members" placeholder="members to add (agent ids, comma separated; optional)" maxlength="400">
+<button class="primary">Create channel</button><span class="res" aria-live="polite"></span></form></details>
 <div class="chatlist">
 {% for r in rooms %}
 <a class="chatrow" href="/dashboard/channels/{{ r.id }}"><span class="avatar" aria-hidden="true">{{ ("#" if r.kind != "dm" else r.label[:2]|upper) }}</span><span class="t"><b>{{ r.label }}</b><span class="sub">{{ r.kind }} · {{ r.members }} member{{ "s" if r.members != 1 }} · {{ r.rate }} msgs/h · last {{ r.last }}</span></span>{% if r.unread %}<span class="unread">{{ r.unread }}</span>{% endif %}</a>
-{% else %}<p class="muted">No rooms.</p>{% endfor %}
+{% else %}<p class="empty">No rooms yet. Create a channel above, or open an agent card and press Message.</p>{% endfor %}
 </div></section>
 <section class="wide"><h2>Bridges</h2>{% include "console/_bridges.html" %}</section>
 {% endblock %}

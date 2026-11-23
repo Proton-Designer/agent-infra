@@ -75,7 +75,7 @@ async def test_status_bar_colours_follow_the_probes_and_pause(hub):
     hub.app.state.console_probe = fake_probe(neo4j=False, **{"brain-indexer": True})
     c = await login(hub)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
-    assert re.search(r'chip bad" title="graph: down"', bar) and "indexer: ✓" in bar
+    assert re.search(r'chip bad" title="graph: down( · [^"]*)?"', bar) and "indexer: ✓" in bar
     await c.post("/dashboard/pause", headers=HX)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
     assert 'chip warn" title="hub: paused"' in bar and "Resume sends" in bar

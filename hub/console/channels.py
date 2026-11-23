@@ -142,9 +142,22 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         ENVELOPE_SELECT + " WHERE m.room_id=? ORDER BY m.seq DESC LIMIT ?", (room_id, FEED_LIMIT)
     )
     shown = [_short(r) for r in reversed(msgs)]
+    by_id = {m["id"]: m for m in shown}
+    for m in shown:  # a reply names what it answers (when that message is in the window)
+        root = by_id.get(m["thread_root"]) if m.get("thread_root") else None
+        m["reply_to"] = {"from": root["from"], "snippet": root["content"][:90]} if root else None
+    member_ids = {m["agent_id"] for m in members}
+    invitable = [
+        r["id"]
+        for r in await db.fetchall(
+            "SELECT id FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('system','human') AND id != 'ayman'"
+            " ORDER BY id LIMIT 200"
+        )
+        if r["id"] not in member_ids
+    ]
     return {
         "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
         "members": [dict(m) for m in members],
         "i_am_member": any(m["agent_id"] == viewer for m in members),
-        "messages": shown,
+        "messages": shown, "invitable": invitable,
     }  # fmt: skip

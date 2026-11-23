@@ -205,5 +205,5 @@ async def test_service_items_carry_a_tooltip_saying_launchd_was_not_asked(hub, a
 
     service = {"hub-node", "mini-worker", "selftest", "neo4j-agent", "tailscaled"}
     assert all(
-        bool(i.get("tip")) == (k in service) for k, i in items.items()
-    )  # only the service rows carry one
+        ("launchd not asked" in i.get("tip", "")) == (k in service) for k, i in items.items()
+    )  # only the service rows carry that tip (the probed pills carry their probe reason instead)

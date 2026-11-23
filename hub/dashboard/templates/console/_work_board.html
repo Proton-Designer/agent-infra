@@ -14,7 +14,7 @@
 <button>Set</button></form>
 {% with columns=g.columns %}{% include "console/_work_cols.html" %}{% endwith %}
 </section>
-{% else %}<p class="muted">No goals match.</p>{% endfor %}
+{% else %}<p class="empty">No goals match. Create a goal above, then add a task and file it under the goal; agents claim submitted tasks and the cards move across the columns.</p>{% endfor %}
 {% if view.unfiled %}
 <section class="goalbox wide" data-goal="none"><h2>Unfiled <span class="muted">tasks with no goal ({{ view.unfiled.total }})</span></h2>
 {% with columns=view.unfiled.columns %}{% include "console/_work_cols.html" %}{% endwith %}

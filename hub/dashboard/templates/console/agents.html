@@ -4,6 +4,8 @@
 <link rel="stylesheet" href="/dashboard/static/agents.css">
 {% include "console/_icons.html" %}
 <section class="wide" id="agents-top"><h2>Agents <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
+<div class="filterbar"><input type="search" id="agent-q" placeholder="Search agents (name, id, kind)…" autocomplete="off" aria-label="Search agents">
+<div class="seg" role="group" aria-label="Presence filter"><button type="button" data-f="" class="on">All</button><button type="button" data-f="online">Online</button><button type="button" data-f="offline">Offline</button></div><span id="agent-count" class="muted"></span></div>
 {% include "console/_agent_groups.html" %}
 </section>
 <aside id="drawer" class="drawer" aria-live="polite"></aside>

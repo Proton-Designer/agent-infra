@@ -21,6 +21,7 @@
 <input type="text" name="title" placeholder="Task title" maxlength="200" required>
 <textarea name="spec" rows="3" maxlength="15000" placeholder="What should be done" required></textarea>
 <select name="goal_id"><option value="">no goal (unfiled)</option>{% for g in view.goal_options %}<option value="{{ g.id }}">{{ g.title }}</option>{% endfor %}</select>
+<select name="assignee" aria-label="Assign to"><option value="">assign to nobody (an agent claims it)</option>{% for a in view.assignable %}<option>{{ a }}</option>{% endfor %}</select>
 <button>Create task</button></form></section>
 <div class="wide">{% include "console/_work_board.html" %}</div>
 {% endblock %}

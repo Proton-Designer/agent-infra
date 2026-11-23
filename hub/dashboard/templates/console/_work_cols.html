@@ -1,7 +1,7 @@
 <div class="cols">
 {% for state, cards, more in columns %}
 <div class="col{{ ' empty' if not cards }}" data-state="{{ state }}"><h3>{{ state }} <span class="muted">({{ cards|length + more }})</span></h3>
-{% for t in cards %}{% include "console/_work_card.html" %}{% else %}<p class="muted">none</p>{% endfor %}
+{% for t in cards %}{% include "console/_work_card.html" %}{% else %}<p class="muted empty-col">nothing here</p>{% endfor %}
 {% if more %}<p class="muted">+{{ more }} more</p>{% endif %}
 </div>
 {% endfor %}

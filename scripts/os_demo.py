@@ -209,6 +209,62 @@ def run(out: Path, browser: str) -> int:
 
             s.run(f"{size}: dm from an agent card", dm, f"dm-{size}.png")
 
+            def launcher() -> str:
+                page.goto(base + "/dashboard", 0.8)
+                assert page.js("document.querySelectorAll('.launcher .app').length") == 6
+                assert (
+                    "jarvis"
+                    in str(page.js("document.querySelector('.launcher').innerText")).lower()
+                )
+                return "home is an app launcher: 6 tiles incl. Jarvis status"
+
+            s.run(f"{size}: launcher home", launcher, f"launcher-{size}.png")
+
+            def task_buttons() -> str:
+                page.goto(base + "/dashboard/work", 0.8)
+                assert page.js("document.querySelectorAll('.task-actions').length") > 0, (
+                    "no task actions"
+                )
+                page.click(".task-actions button[value=working]")
+                page.pump(1.0)
+                txt = str(page.js("document.body.innerText")).lower()
+                assert "task working" in txt or "not done" in txt, "no result line after the click"
+                return "a task card's Claim button moves it (or says exactly why not)"
+
+            s.run(f"{size}: task state buttons", task_buttons, f"work-actions-{size}.png")
+
+            def reply(size=size) -> str:
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                page.js("document.querySelector('button.reply').click()")
+                page.pump(0.3)
+                assert page.js("!document.getElementById('reply-bar').hidden"), "reply bar hidden"
+                page.type_text("#post-form textarea", f"threaded reply from the {size} demo")
+                page.click("#post-form button.primary")
+                page.pump(1.2)
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                assert page.js("document.querySelectorAll('.bubbles .quote').length") > 0, (
+                    "no quote"
+                )
+                return "Reply -> sent in the thread -> the bubble quotes what it answers"
+
+            s.run(f"{size}: thread reply", reply, f"reply-{size}.png")
+
+            def filter_and_ping() -> str:
+                page.goto(base + "/dashboard/agents", 0.8)
+                page.type_text("#agent-q", "mini")
+                page.pump(0.4)
+                shown = str(page.js("document.getElementById('agent-count').innerText"))
+                assert " of " in shown and not shown.startswith("0 of"), shown
+                page.click(".agent-card:not([hidden]) form[hx-post$='/ping'] button")
+                page.pump(1.2)
+                assert (
+                    "pinged" in str(page.js("document.body.innerText")).lower()
+                    or "not pinged" in str(page.js("document.body.innerText")).lower()
+                )
+                return f"search filters the cards ({shown}); Ping reports its result"
+
+            s.run(f"{size}: agent search + ping", filter_and_ping, f"agents-filter-{size}.png")
+
             def light() -> str:
                 page.goto(base + "/dashboard", 0.6)
                 page.js("localStorage.setItem('os-theme','light')")

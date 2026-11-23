@@ -15,6 +15,7 @@ from hub.console import service, work
 from hub.console.text import reveal
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, do_assign, render
+from hub.delivery import tasks as task_svc
 from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.messages import service as messages
@@ -155,6 +156,7 @@ async def create_task(
     spec: str = Form(max_length=15000),
     room: str = Form(max_length=64),
     goal_id: str = Form(default="", max_length=64),
+    assignee: str = Form(default="", max_length=64),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     db = get_db(request)
@@ -181,14 +183,49 @@ async def create_task(
                 sent["id"],
                 {"room": room, "goal": goal_id or None, "ip": client_ip(request)},
             )
+        problems = []
         if goal_id:
             try:
                 await goals.link_task(db, ctx, sent["id"], goal_id)
             except HTTPException as e:
-                return f"task created but NOT filed under the goal: {_msg(e)} ({e.status_code})"
-        return None
+                problems.append(f"NOT filed under the goal: {_msg(e)} ({e.status_code})")
+        if (
+            assignee
+        ):  # the same owner action as the card's Assign: a fixed DM, the agent claims it itself
+            try:
+                await do_assign(request, ctx, sent["id"], assignee)
+            except HTTPException as e:
+                problems.append(f"NOT assigned to {assignee[:40]}: {_msg(e)} ({e.status_code})")
+        return ("task created but " + "; ".join(problems)) if problems else None
 
     return await _act(request, run, "task created")
+
+
+@router.post("/work/tasks/{message_id}/state", response_class=HTMLResponse)
+async def task_state(
+    message_id: str,
+    request: Request,
+    state: str = Form(max_length=20),
+    note: str = Form(default="", max_length=2000),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """Move a task along as the owner: claim (submitted -> working) or one of the hub's own transitions. The same
+    service the agents use, so the transition rules, pause, budget and the audit row apply; the update is announced."""
+    db = get_db(request)
+    st = request.app.state
+
+    async def run() -> None:
+        row = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (message_id,))
+        if row is None:
+            raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+        if row["state"] == "submitted" and state == "working":
+            await task_svc.claim_task(db, ctx, message_id, get_limits(st), st.notifier)
+        else:
+            await task_svc.update_task(
+                db, ctx, message_id, state, note.strip() or None, None, get_limits(st), st.notifier
+            )
+
+    return await _act(request, run, f"task {state.replace('_', ' ')}")
 
 
 @router.post("/work/tasks/{message_id}/goal", response_class=HTMLResponse)

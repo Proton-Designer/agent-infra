@@ -16,6 +16,7 @@ from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
 from hub.messages import service as messages
+from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
 
@@ -154,6 +155,7 @@ async def post_as_owner(
     request: Request,
     body: str = Form(max_length=16000),
     mentions: str = Form(default="", max_length=300),
+    thread_root: str = Form(default="", max_length=64),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Post as ayman through the normal message service: scope, room permission, size, hop and audit apply
@@ -174,8 +176,9 @@ async def post_as_owner(
         return render(request, "console/_post.html", room=room, result=result)
     try:
         sent = await messages.send_message(
-            db, ctx, room_id, body, mentions=wanted, limits=get_limits(request.app.state)
-        )
+            db, ctx, room_id, body, mentions=wanted, thread_root=thread_root or None,
+            limits=get_limits(request.app.state),
+        )  # fmt: skip
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
         async with db.write() as c:  # who/where/from-which-address, never the body
             await audit(
@@ -279,3 +282,98 @@ async def palette_data(request: Request, ctx: AuthContext = Depends(auth.owner))
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+# ---------------------------------------------------------------- TASK-109: rooms (create / invite) and a real ping
+def _refusal(e: HubError | HTTPException) -> str:
+    d = e.detail
+    return str(d if isinstance(d, str) else (d or {}).get("message", "refused"))[:160]
+
+
+def _ids(raw: str) -> list[str]:
+    return [m.strip().lstrip("@") for m in raw.replace(" ", ",").split(",") if m.strip()][:20]
+
+
+@router.post("/channels", response_class=HTMLResponse)
+async def create_room_page(
+    request: Request,
+    name: str = Form(max_length=64),
+    topic: str = Form(default="", max_length=200),
+    members: str = Form(default="", max_length=400),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Create a channel as the owner through the normal room service (scope, name rule, member checks, audit)."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    try:
+        room = await rooms.create_room(
+            db, ctx, name.strip(), "channel", topic.strip() or None, _ids(members),
+            get_limits(request.app.state),
+        )  # fmt: skip
+    except HubError as e:
+        return HTMLResponse(
+            f'<span class="err" role="status">not created: {_esc(_refusal(e))} ({e.status_code})</span>'
+        )
+    return Response(status_code=204, headers={"HX-Redirect": f"/dashboard/channels/{room['id']}"})
+
+
+@router.post("/channels/{room_id}/invite", response_class=HTMLResponse)
+async def invite_to_room(
+    room_id: str,
+    request: Request,
+    agents_: str = Form(alias="agents", max_length=400),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    db = get_db(request)
+    try:
+        await rooms.invite(db, ctx, room_id, _ids(agents_), get_limits(request.app.state))
+    except HubError as e:
+        return HTMLResponse(
+            f'<span class="err" role="status">not invited: {_esc(_refusal(e))} ({e.status_code})</span>'
+        )
+    return Response(status_code=204, headers={"HX-Redirect": f"/dashboard/channels/{room_id}"})
+
+
+@router.post("/agents/{agent_id}/ping", response_class=HTMLResponse)
+async def ping_agent(
+    agent_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """Ping = a one-line DM. The DM IS the wake trigger: the hub wakes the agent the way its own wake settings say
+    (wakes carry no content, ADR 0008). The result line says what happened to the DM and what the agent's wake is."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    agent = await _live_agent(db, agent_id)
+    if agent is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    try:
+        sent = await messages.send_dm(
+            db, ctx, agent_id, "ping from ayman (Agent OS console): are you there?",
+            limits=get_limits(request.app.state),
+        )  # fmt: skip
+        await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.ping",
+                agent_id,
+                {"message": sent["id"], "ip": client_ip(request)},
+            )
+    except HubError as e:
+        return HTMLResponse(
+            f'<span class="err" role="status">not pinged: {_esc(_refusal(e))} ({e.status_code})</span>'
+        )
+    wake = await db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+    how = (
+        "its wake setting will fire"
+        if wake and wake["wake"]
+        else "no wake configured: it sees the DM when it next reads"
+    )
+    return HTMLResponse(f'<span class="ok" role="status">pinged; {how}</span>')
+
+
+def _esc(text: str) -> str:
+    from html import escape
+
+    return escape(text, quote=True)

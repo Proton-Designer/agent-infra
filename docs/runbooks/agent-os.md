@@ -34,3 +34,18 @@ for the hardening options (longer secret, passkey, Tailscale identity, shorter s
 `uv run python scripts/os_demo.py` (headless browser, throwaway dev hub): PIN login with real typed input, every page at 1440 and 390 px, dark and
 light, the phone's More sheet, the palette and a DM from an agent card. `scripts/console_qa.py` still runs the old click-through (it passes on this design).
 Design notes: `$SD/wip/os-design.md` (Linear's restraint, Vercel's navigation, Tailscale's dark elevation; custom properties in `os.css`).
+
+## v2.1 additions (TASK-109)
+
+- **Home** is an app launcher (Chat, Agents, Work, Brain, Jarvis, Security). The Jarvis tile is read-only and reads only files
+  (the LaunchAgent plist and the tail of the daemon's log: "listening", "mic missing", "muted", "quiet"); launchd is never asked on
+  a request path, so it cannot say "loaded". `prod.sh status` does.
+- **Work**: each task card has the buttons the hub allows for its state (Claim, Needs input, Complete, Fail, Cancel, Resume) and an
+  optional note; they call the same `claim_task` / `update_task` as the agents (transition rules, pause, budget, audit). New task
+  can assign an idle agent (the same fixed DM as the card's Assign).
+- **Chat**: Reply (threads, `thread_root`; the bubble quotes what it answers), mention chips for the room's members, `+ New channel`,
+  `+ Invite an agent`. Long messages collapse with "show all".
+- **Agents**: search and an Online/Offline filter (client-side; survives the 5 s refresh); **Ping** sends a one-line DM, which is
+  what wakes an agent (wakes carry no content); the result line says whether the agent has a wake configured.
+- **Status pills** now carry their probe reason as a tooltip and retry a failed probe once (a service busy for a moment is not
+  "down"). They are computed from the hub DB and loopback probes, never from launchd.

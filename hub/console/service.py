@@ -43,12 +43,14 @@ def default_probe() -> dict[str, tuple[bool, str]]:
         return {}
     out: dict[str, tuple[bool, str]] = {}
     for name, url in health.CHECKS:
-        h = health.http_ok(url, 0.7)
+        h = health.http_ok(url, 1.5)
+        if not h.ok:  # one retry: a service busy for a moment (the indexer mid-pass) is not "down"
+            h = health.http_ok(url, 1.5)
         out[name] = (h.ok, h.detail)
     import socket
 
     try:
-        with socket.create_connection(health.NEO4J, timeout=0.7):
+        with socket.create_connection(health.NEO4J, timeout=1.5):
             out["neo4j"] = (True, "bolt accepting")
     except OSError as e:
         out["neo4j"] = (False, type(e).__name__)
@@ -316,8 +318,11 @@ async def status_bar(
     def h(name: str, label: str, href: str = "") -> dict[str, str]:
         if name not in health:
             return _item(name, label, OFF, "?", href)
-        ok, _detail = health[name]
-        return _item(name, label, OK if ok else BAD, "✓" if ok else "down", href)
+        ok, detail = health[name]
+        return _item(
+            name, label, OK if ok else BAD, "✓" if ok else "down", href,
+            tip=f"{detail[:120]} (probed on 127.0.0.1)",
+        )  # fmt: skip
 
     paused = await Limits.is_paused(db)
     items = [_item("hub", "hub", WARN if paused else OK, "paused" if paused else "✓")]
@@ -441,6 +446,7 @@ async def overview(db: Database, app_state: Any, ctx: AuthContext) -> dict[str, 
         "goals": await active_goals(db, ctx),
         "messages": (await recent_messages(db))[:10],
         "ops": await ops_alerts(db),
+        "jarvis": await jarvis_tile(app_state),
     }
 
 
@@ -453,3 +459,63 @@ async def ack(db: Database, ctx: AuthContext, kind: str, ref: str) -> None:
     if not await db.fetchone("SELECT 1 FROM messages WHERE id=? AND room_id='room-ops'", (ref,)):
         raise HubError(404, "no such #ops message")
     await goals.ack(db, ctx, kind, ref)
+
+
+# ---------------------------------------------------------------- Jarvis tile (TASK-109): read-only, files only
+JARVIS_LABEL = "com.jarvis.l1wakeword"
+JARVIS_FRESH_S = 15 * 60.0
+
+
+def jarvis_files(home: Path | None = None, now: float | None = None) -> dict[str, Any]:
+    """What can be known WITHOUT asking launchd (no subprocess on a request path): is the LaunchAgent installed, how recent
+    is the daemon's log, and what its last line says (mic missing / muted / listening). Only fixed words reach the page,
+    never a path or a log line."""
+    home = home or Path.home()
+    plist = home / "Library" / "LaunchAgents" / f"{JARVIS_LABEL}.plist"
+    out: dict[str, Any] = {
+        "installed": plist.exists(),
+        "state": "off",
+        "text": "not installed",
+        "detail": "",
+    }
+    if not out["installed"]:
+        return out
+    env_dir = ""
+    try:  # a regex, not plistlib: this plist is not always well-formed XML and launchd still loads it
+        m = re.search(r"<key>StandardOutPath</key>\s*<string>([^<]+)</string>", plist.read_text())
+        env_dir = m.group(1) if m else ""
+    except OSError:
+        pass
+    log = Path(env_dir) if env_dir else None
+    if log is None or not log.is_file():
+        return {
+            **out,
+            "state": "warn",
+            "text": "no log",
+            "detail": "installed; the daemon has not written a log",
+        }
+    age = (now if now is not None else time.time()) - log.stat().st_mtime
+    try:
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 4096))
+            tail = f.read().decode("utf-8", "replace").lower().strip().splitlines()[-6:]
+    except OSError:
+        tail = []
+    last = " ".join(tail)
+    if "waiting for the microphone" in last:
+        word, state = "mic missing", "warn"
+    elif tail and "muted" in tail[-1] and "unmuted" not in tail[-1]:
+        word, state = "muted", "warn"
+    elif age > JARVIS_FRESH_S:
+        word, state = "quiet", "warn"
+    else:
+        word, state = "listening", "ok"
+    return {
+        "installed": True, "state": state, "text": word,
+        "detail": f"log last written {int(age // 60)} min ago (read from its log; launchd not asked)",
+    }  # fmt: skip
+
+
+async def jarvis_tile(app_state: Any) -> dict[str, Any]:
+    tile = await _cache(app_state).get("jarvis", 15.0, jarvis_files)
+    return dict(tile)

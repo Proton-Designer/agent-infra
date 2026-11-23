@@ -103,7 +103,10 @@
     var li = doc.createElement("li"); if (mine) li.className = "me"; if (m.kind === "system" || m.kind === "status") li.className = "sys";
     var meta = doc.createElement("div"); meta.className = "meta"; meta.textContent = (m.from || "") + (m.kind ? " · " + m.kind : ""); meta.title = m.sent_at || "";
     var body = doc.createElement("div"); body.textContent = m.content;
-    li.appendChild(meta); li.appendChild(body); return li;
+    if ((m.content || "").length > 240) { var d = doc.createElement("details"); d.className = "long"; var sm = doc.createElement("summary"); sm.textContent = m.content.slice(0, 140) + "… show all"; d.appendChild(sm); d.appendChild(body); body = d; }
+    li.appendChild(meta); li.appendChild(body);
+    if (m.id && m.kind !== "system" && m.kind !== "status" && doc.getElementById("thread-root")) { var rb = doc.createElement("button"); rb.type = "button"; rb.className = "reply"; rb.textContent = "Reply"; rb.setAttribute("data-reply", m.id); rb.setAttribute("data-from", m.from || ""); li.appendChild(rb); }
+    return li;
   }
   var feed = $("#feed"), state = $("#feed-state");
   function toBottom() { if (feed) feed.scrollTop = feed.scrollHeight; }
@@ -128,4 +131,27 @@
   doc.addEventListener("keydown", function (e) { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && e.target.matches && e.target.matches("#post-form textarea")) { var b = $("#post-form button.primary"); if (b) b.click(); } });
   // agents drawer close (kept from the old agents.js)
   doc.addEventListener("click", function (e) { var b = e.target.closest ? e.target.closest("[data-close]") : null; if (!b) return; var el = doc.getElementById(b.getAttribute("data-close")); if (el) el.replaceChildren(); });
+
+  // ---- TASK-109: replies (thread_root), mention chips, agent filter, long-message expand ----
+  doc.addEventListener("click", function (e) {
+    var t = e.target.closest ? e.target.closest("[data-reply],[data-reply-clear],[data-mention],#agents-top .seg button") : null; if (!t) return;
+    var root = $("#thread-root"), bar = $("#reply-bar"), who = $("#reply-who");
+    if (t.hasAttribute("data-reply") && root) { root.value = t.getAttribute("data-reply"); who.textContent = t.getAttribute("data-from"); bar.hidden = false; var ta = $("#post-form textarea"); if (ta) ta.focus(); }
+    else if (t.hasAttribute("data-reply-clear") && root) { root.value = ""; bar.hidden = true; }
+    else if (t.hasAttribute("data-mention")) { var m = $("#post-form input[name=mentions]"), id = t.getAttribute("data-mention"); if (m) { var have = m.value.split(/[ ,]+/).filter(Boolean); if (have.indexOf(id) < 0) have.push(id); m.value = have.join(", "); } var ta2 = $("#post-form textarea"); if (ta2) { ta2.value += (ta2.value && !/\s$/.test(ta2.value) ? " " : "") + "@" + id + " "; ta2.focus(); } }
+    else if (t.matches("#agents-top .seg button")) { $$("#agents-top .seg button").forEach(function (b) { b.classList.toggle("on", b === t); }); applyAgentFilter(); }
+  });
+  function applyAgentFilter() {
+    var q = $("#agent-q"); if (!q) return;
+    var want = q.value.trim().toLowerCase(), f = ($("#agents-top .seg .on") || {getAttribute: function () { return ""; }}).getAttribute("data-f"), shown = 0, total = 0;
+    $$("#agent-groups .agent-card").forEach(function (c) {
+      total++; var online = c.getAttribute("data-status") !== "offline";
+      var ok = (!want || (c.getAttribute("data-name") || "").indexOf(want) >= 0) && (f === "" || (f === "online") === online);
+      c.hidden = !ok; if (ok) shown++;
+    });
+    $$("#agent-groups section.device").forEach(function (d) { d.hidden = !$$(".agent-card", d).some(function (c) { return !c.hidden; }); });
+    var n = $("#agent-count"); if (n) n.textContent = shown + " of " + total + " shown";
+  }
+  var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); }
+  doc.body.addEventListener("htmx:afterSwap", applyAgentFilter);
 })();

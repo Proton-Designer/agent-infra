@@ -17,6 +17,17 @@ DONE_COLUMNS = ("completed", "failed")
 SHOW_STATUSES = {"active": ("active", "paused"), "all": ("active", "paused", "done", "dropped")}
 ACTIVE_LIMIT, DONE_LIMIT, TASK_FETCH = 40, 8, 600
 GOAL_STATUSES = ("active", "paused", "done", "dropped")
+# (button label, target state) per task state: the hub's own TRANSITIONS (delivery/tasks.py); submitted -> working is the claim
+ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "submitted": (("Claim", "working"), ("Cancel", "canceled")),
+    "working": (
+        ("Needs input", "input_required"),
+        ("Complete", "completed"),
+        ("Fail", "failed"),
+        ("Cancel", "canceled"),
+    ),
+    "input_required": (("Resume", "working"), ("Fail", "failed"), ("Cancel", "canceled")),
+}
 
 
 class Filters:
@@ -84,6 +95,7 @@ async def work_view(db: Database, f: Filters) -> dict[str, Any]:
             "id": r["message_id"], "title": reveal(_task_title(r["body"], r["data"])),
             "assignee": r["assignee_id"], "device": _device(r["machine"], r["assignee_id"]),
             "ago": ago(r["updated_at"]), "state": r["state"], "goal_id": r["goal_id"],
+            "actions": ACTIONS.get(r["state"], ()),
         }  # fmt: skip
         by.setdefault(r["goal_id"], {c: [] for c in COLUMNS})[r["state"]].append(card)
     for g in await db.fetchall(
@@ -137,7 +149,7 @@ async def work_view(db: Database, f: Filters) -> dict[str, Any]:
     )
     return {
         "goals": goals, "unfiled": unfiled, "idle": idle, "filters": f, "query": f.query(),
-        "agents": [r["assignee_id"] for r in people], "devices": [r["machine"] for r in devices],
+        "agents": [r["assignee_id"] for r in people], "assignable": [a["id"] for a in idle], "devices": [r["machine"] for r in devices],
         "goal_options": [{"id": g["id"], "title": reveal(g["title"])} for g in all_goals],
         "rooms": [{"id": r["id"], "name": reveal(r["name"])} for r in my_rooms], "columns": COLUMNS, "statuses": GOAL_STATUSES,
     }  # fmt: skip

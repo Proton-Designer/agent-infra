@@ -1,9 +1,9 @@
 <div id="needs-list" hx-get="/dashboard/fragments/needs" hx-trigger="every 10s" hx-swap="outerHTML">
 {% for n in needs %}
 <div class="card need {{ n.kind }}">
-<span>{{ n.text }}</span>
+{% if n.text|length > 200 %}<details class="long"><summary>{{ n.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ n.text }}</span></details>{% else %}<span>{{ n.text }}</span>{% endif %}
 {% if n.href %}<a href="{{ n.href }}">Open</a>{% endif %}
 {% if n.ack %}<form class="inline" hx-post="/dashboard/ack" hx-target="#needs-list" hx-swap="outerHTML"><input type="hidden" name="kind" value="{{ n.ack }}"><input type="hidden" name="ref" value="{{ n.ref }}"><button>Seen</button></form>{% endif %}
 </div>
-{% else %}<p class="muted">Nothing needs you.</p>{% endfor %}
+{% else %}<p class="empty">Nothing needs you right now. Alerts, approvals and unread DMs show up here.</p>{% endfor %}
 </div>

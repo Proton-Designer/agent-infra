@@ -75,6 +75,7 @@ def _short(env_row: Any) -> dict[str, Any]:
         "room_id": env_row["room_id"],
         "from": env_row["sender_id"],
         "kind": env_row["kind"],
+        "thread_root": env_row["thread_root"],
         "sent_at": env_row["created_at"],
         "content": reveal(body if len(body) <= SNIPPET else body[:SNIPPET] + "…"),
     }
