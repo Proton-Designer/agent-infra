@@ -791,21 +791,37 @@ class SlackBridge(DoorbellCore):
             "SELECT id, name FROM rooms WHERE id=? OR name=?",
             (self.s.default_room, self.s.default_room),
         )
-        member = room is not None and await self.db.fetchone(
-            "SELECT 1 FROM members WHERE room_id=? AND agent_id=?", (room["id"], target)
-        )
-        body = text if member else (
-            f"[bridge: '{target}' is not in {self.s.default_room}, nobody was notified]\n{text}"
-        )  # fmt: skip
+        if room is not None:
+            await self._ensure_member(
+                room["id"], target
+            )  # not in the room yet: it is ADDED so the mention can reach it (TASK-126)
         return await messages.send_message(
             self.db,
             ctx,
             self.s.default_room,
-            body,
+            text,
             data=data,
             mentions=[target],
             limits=self.limits,
         )
+
+    async def _ensure_member(self, room_id: str, agent_id: str) -> None:
+        """Make `agent_id` a member of the bridge's default room (notify=mentions: only a mention rings its doorbell, the room's
+        traffic does not). The caller has already refused unknown / revoked / self / system targets and a recipient whose own
+        contact policy turns the bridge away. Audited; the read cursor starts at "now" so no history shows up as unread."""
+        ts = self._ts()
+        async with self.db.write() as c:
+            cur = await c.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq)"
+                " VALUES (?,?,'member',?,'mentions', COALESCE((SELECT MAX(seq) FROM messages), 0))",
+                (room_id, agent_id, ts),
+            )
+            added = cur.rowcount == 1
+            if added:
+                await c.execute(
+                    "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,?,?,?,?)",
+                    (new_id(), ts, self.agent_id, "bridge.slack.add_member", room_id, json.dumps({"agent": agent_id, "ok": True})),
+                )  # fmt: skip
 
     async def _send_plain(
         self, ctx: AuthContext, text: str, data: dict[str, Any]

@@ -157,17 +157,74 @@ async def test_s1_positive_control_open_policy_still_mentions_or_dms(hub, tmp_pa
     assert (await spectre_messages(hub))[-1]["room_id"] == dm_room_id("bob", "spectre")
 
 
-async def test_n1_a_target_outside_the_default_room_gets_a_note_line(hub, tmp_path):
+async def _members(hub, room: str, who: str):
+    return await hub.db.fetchone(
+        "SELECT notify, role FROM members WHERE room_id=? AND agent_id=?", (room, who)
+    )
+
+
+async def test_n1_a_target_outside_the_default_room_is_added_and_mentioned(hub, tmp_path):
+    """TASK-126: it used to get "nobody was notified" and no mention, so the message reached nobody."""
     bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
     await hub.make("carol")
     async with hub.db.write() as c:  # a hub agent that is NOT a member of room-general
         await c.execute("DELETE FROM members WHERE agent_id='carol' AND room_id='room-general'")
+    assert await _members(hub, "room-general", "carol") is None
     slack.add(PEER, "@carol are you there?")
     assert await bridge.poll_once() == 1
     (m,) = await spectre_messages(hub)
     assert (
-        m["body"]
-        == "[bridge: 'carol' is not in room-general, nobody was notified]\n@carol are you there?"
+        m["room_id"] == "room-general" and m["body"] == "@carol are you there?"
+    )  # no "nobody was notified" note
+    row = await hub.db.fetchone("SELECT mentions FROM messages WHERE id=?", (m["id"],))
+    assert json.loads(row["mentions"]) == ["carol"]
+    got = await _members(hub, "room-general", "carol")
+    assert (
+        got is not None and got["notify"] == "mentions" and got["role"] == "member"
+    )  # a mention rings, room traffic does not
+    audit = await hub.db.fetchall(
+        "SELECT agent_id, target, detail FROM audit_log WHERE action='bridge.slack.add_member'"
+    )
+    assert (
+        len(audit) == 1
+        and audit[0]["agent_id"] == "spectre"
+        and json.loads(audit[0]["detail"])["agent"] == "carol"
+    )
+    # the doorbell: carol's mentions-only inbox now holds the message
+    from hub.delivery.inbox import fetch_inbox
+
+    inbox = await fetch_inbox(hub.db, "carol", since=None, room=None, mentions_only=True, limit=10)
+    assert [x["content"] for x in inbox] == ["@carol are you there?"]
+    # a second message: already a member, no second add / audit
+    slack.add(PEER, "to:carol still there?")
+    assert await bridge.poll_once() == 1
+    assert (
+        len(await hub.db.fetchall("SELECT 1 FROM audit_log WHERE action='bridge.slack.add_member'"))
+        == 1
+    )
+
+
+async def test_n1_refused_targets_are_never_added_to_the_default_room(hub, tmp_path):
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    await hub.make("carol")
+    await hub.make("dave")
+    async with hub.db.write() as c:
+        await c.execute(
+            "DELETE FROM members WHERE agent_id IN ('carol','dave','bob') AND room_id='room-general'"
+        )
+        await c.execute("UPDATE agents SET revoked_at=? WHERE id='dave'", (now(),))
+    await _policy(hub, "carol", "block_all")
+    for t in ("@carol hi", "@dave hi", "@nobody hi", "@system hi", "@spectre hi"):
+        slack.add(PEER, t)
+    assert await bridge.poll_once() == 5
+    msgs = await spectre_messages(hub)
+    assert all(
+        m["body"].startswith("[bridge: '") for m in msgs
+    )  # every one refused with the note, no mention
+    for who in ("carol", "dave", "nobody"):
+        assert await _members(hub, "room-general", who) is None, who
+    assert not await hub.db.fetchall(
+        "SELECT 1 FROM audit_log WHERE action='bridge.slack.add_member'"
     )
 
 
