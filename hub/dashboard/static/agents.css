@@ -17,3 +17,4 @@
 .confirm { border:1px solid var(--blocked); border-radius:6px; padding:8px 10px; margin-top:8px; }
 .token { display:block; padding:6px; background:var(--card); border:1px solid var(--line); word-break:break-all; user-select:all; }
 @media (max-width:700px) { .drawer:not(:empty) { top:auto; height:75vh; width:100vw; border-left:0; border-top:1px solid var(--line); } }
+.badge.service { background:var(--surface-2, #eef0f4); color:var(--muted, #667); border-color:transparent; margin-right:4px; }

@@ -70,8 +70,9 @@ async def test_devices_cards_and_the_hub_node_card(hub):
     r = await c.get("/dashboard/agents")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     html = r.text
-    for dev in ("Mac Mini", "MacBook", "Cloud", "External"):
+    for dev in ("Mac Mini", "MacBook", "Cloud"):
         assert f"{dev} <span" in html, dev
+    assert "External <span" not in html  # Spectre and the vendor apps are all under Cloud
     assert re.search(r"hub-node idle", html) and "1/1 sessions online" in html  # the device card
     assert (
         "busy" in html
@@ -81,9 +82,9 @@ async def test_devices_cards_and_the_hub_node_card(hub):
     assert "<img src=x" not in html and "<b>One" not in html  # untrusted text is escaped
     assert 'href="/dashboard/agents"' in html and 'class="on"' in html  # nav marks the Agents page
     assert "viewport" in html and "agents.css" in html
-    # cloud/external devices are derived, never read from a machine column
+    # cloud devices (vendor apps and Spectre) are derived, never read from a machine column
     i = html.index("Cloud <span")
-    assert "cloud1" in html[i:] and "spectre" in html[html.index("External <span") :]
+    assert "cloud1" in html[i:] and "spectre" in html[i:]
     assert 'style="' not in html  # CSP is default-src 'self': inline styles would be blocked
 
 
@@ -310,4 +311,7 @@ async def test_sessions_are_collapsed_and_plumbing_is_marked(hub):
         )
     html = (await (await agents_page(hub)).get("/dashboard/agents")).text
     assert "<summary>3 sessions</summary>" in html and "1/3 sessions online" in html
-    assert 'class="card agent-card plumbing"' in html
+    # background services are not on the Agents page (no Message/Ping): they are listed on Security
+    assert "agent-card plumbing" not in html and "brain-svc" not in html
+    sec = (await (await agents_page(hub)).get("/dashboard/security")).text
+    assert 'id="services"' in sec and "brain-svc" in sec and "Brain search server" in sec

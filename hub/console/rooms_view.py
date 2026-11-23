@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import alias as alias_mod
+from hub.agents import services
 from hub.console.service import ago
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
@@ -89,7 +90,9 @@ class Who:
         else:
             self.name = self.id
         self.aliases = aliases
-        self.chip: str = KIND_LABEL.get(self.kind) or self.kind
+        self.chip: str = (
+            "Service" if services.is_service(self.id) else (KIND_LABEL.get(self.kind) or self.kind)
+        )
         self.revoked = bool(row["revoked_at"])
         exp = _parse(row["expires_at"])
         self.expired = exp is not None and exp <= datetime.now(UTC)
@@ -184,10 +187,10 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
             label = r["name"] or r["id"]
             chips = []
             avatar = "#"
-            # members are searchable only in small rooms: in a 60-member feed every name would match every search
+            # members are searchable only in small rooms, never in the system feeds: there every name would match every search
             q_names = (
                 [x for m in members for x in (m.name, m.id, *m.aliases)]
-                if len(members) <= SEARCH_MEMBERS_MAX
+                if len(members) <= SEARCH_MEMBERS_MAX and section != "system"
                 else []
             )
         row = {
@@ -255,7 +258,9 @@ async def agent_picker(db: Database, owner_id: str) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         w = Who(r, aliases.get(r["agent_id"], []), owner_id)
-        if w.test:
+        if w.test or services.is_service(
+            w.id
+        ):  # background services are programs: nothing to message
             continue
         out.append({"id": w.id, "name": w.name, "chip": w.chip, "aliases": w.aliases, "avatar": initials(w.name),
                     "q": " ".join([w.name, w.id, *w.aliases, w.chip]).lower()})  # fmt: skip

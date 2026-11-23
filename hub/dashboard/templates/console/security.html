@@ -8,6 +8,10 @@
 <section class="wide" id="dod"><h2>Definition of done <span class="muted">does the system still meet docs/60?</span></h2>{% include "console/_dod.html" %}</section>
 <section class="wide"><h2>Public exposure</h2>{% include "console/_exposure.html" %}</section>
 <section class="wide"><h2>Ring and bridge switches <span class="muted">runtime kill switches: they can only turn a configured piece off and on again</span></h2>{% include "console/_toggles.html" %}</section>
+<section class="wide" id="services"><h2>Background services <span class="muted">programs with a hub identity, not AI agents: you do not message them. Details has rotate and revoke.</span></h2>
+<table class="list"><tr><th>Service</th><th>What it does</th><th>Status</th><th>Token</th><th></th></tr>
+{% for c in services %}<tr><td><b>{{ c.name }}</b>{% if c.name != c.id %} <span class="muted">{{ c.id }}</span>{% endif %}<div class="muted">{{ c.device }}</div></td><td>{{ c.about }}</td><td><span class="dot {{ c.status }}"></span> {{ c.status }}<div class="muted">seen {{ c.seen }} ago</div></td><td class="muted">{% if c.token %}{{ c.token.age }} old · expires {{ c.token.expires }}{% else %}no live token{% endif %}</td><td><button hx-get="/dashboard/agents/{{ c.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML">Details</button></td></tr>
+{% else %}<tr><td colspan="5" class="muted">No background services.</td></tr>{% endfor %}</table></section>
 <section class="wide"><h2>Tokens <span class="muted">permanent agents; ages only, never a token. Rotate or revoke on the <a href="/dashboard/agents">Agents</a> page.</span></h2>
 <table class="list"><tr><th>Agent</th><th>Kind</th><th>Tier</th><th>Age</th><th>Last used</th><th>Expires</th><th></th></tr>
 {% for t in tokens %}<tr><td>{{ t.id }}</td><td class="muted">{{ t.kind }}</td><td>{{ t.tier }}</td><td>{{ t.age }}</td><td>{{ t.used }}{% if t.used != "never" %} ago{% endif %}</td><td>{{ t.expires }}</td><td>{% if t.flag %}<span class="chip warn">{{ t.flag }}</span>{% endif %}</td></tr>
@@ -17,4 +21,5 @@
 <input name="actor" placeholder="actor" maxlength="64"><input name="action" placeholder="action contains" maxlength="40">
 <select name="ok"><option value="">any result</option><option value="yes">ok</option><option value="no">failed</option></select><button>Filter</button></form>
 {% include "console/_audit.html" %}</section>
+<aside id="drawer" class="drawer" aria-live="polite"></aside>
 {% endblock %}

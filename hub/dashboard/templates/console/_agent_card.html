@@ -1,7 +1,7 @@
 <article class="card agent-card{% if c.plumbing %} plumbing{% endif %}" data-name="{{ (c.name ~ " " ~ c.id ~ " " ~ c.kind)|lower }}" data-status="{{ c.status }}">
 <header><span class="avatar {{ c.status }}" aria-hidden="true">{{ c.name[:2]|upper }}</span><span><svg class="ic" width="16" height="16" aria-hidden="true"><use href="#ic-{{ c.icon }}"/></svg>
 <b>{{ c.name }}</b>{% if c.name != c.id %} <span class="muted">{{ c.id }}</span>{% endif %}</span>
-<span class="badge tier-{{ c.tier }}">{{ c.tier }}</span></header>
+{% if c.plumbing %}<span class="badge service" title="a background program, not an AI agent">service</span>{% endif %}<span class="badge tier-{{ c.tier }}">{{ c.tier }}</span></header>
 <div class="row"><span class="dot {{ c.status }}"></span>{{ c.reach or c.status }}<span class="muted"> · seen {{ c.seen }} ago</span><span class="muted" title="{{ c.kind }}"> · {{ c.kind }}{% if c.lifecycle != "permanent" %}/{{ c.lifecycle }}{% endif %}</span></div>
 {% if c.task %}<div class="row">{{ c.task }}</div>{% endif %}
 {% if c.linked_task %}<div class="row muted">hub task ({{ c.linked_task.state }}): {{ c.linked_task.title }}</div>{% endif %}

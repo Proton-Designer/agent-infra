@@ -14,6 +14,7 @@ from typing import Any
 
 from hub.agents import passport as passports
 from hub.agents import service as agents
+from hub.agents import services
 from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
@@ -23,14 +24,13 @@ SNIPPET = 160
 TASK_TEXT = 80
 CHANNELS_MAX = 8
 DRAWER_ROWS = 10
-DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "External", "Other")
+DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
 KIND_ICON = {  # name of the inline SVG symbol (console/_icons.html)
     "claude_code": "terminal", "subagent": "terminal", "sdk_worker": "gear", "claude_routine": "cloud",
     "claude_app": "chat", "chatgpt": "chat", "gemini": "chat", "perplexity": "chat", "spectre": "chat",
     "voice": "mic", "human": "person", "system": "gear",
 }  # fmt: skip
-PLUMBING = ("brain-svc", "launcher-", "node-")
 
 
 def until(ts: str | None, now: datetime) -> str:
@@ -60,10 +60,10 @@ def trunc(s: Any, n: int) -> str:
 
 def device_of(a: dict[str, Any]) -> str:
     """docs/70 §5: the machine for local agents; derived from tier/kind for public and external ones."""
-    if a["trust_tier"] == "external" or a["id"] == "spectre":
-        return "External"
-    if a["trust_tier"] == "public":
-        return "Cloud"
+    if a["trust_tier"] in ("public", "external") or a["id"] == "spectre":
+        return (
+            "Cloud"  # vendor apps and Spectre all run in someone's cloud, not on Ayman's machines
+        )
     m = (a.get("machine") or "").lower()
     if m.startswith("mini") or "mac-mini" in m or "macmini" in m:
         return "Mac Mini"
@@ -73,7 +73,8 @@ def device_of(a: dict[str, Any]) -> str:
 
 
 def is_plumbing(agent_id: str) -> bool:
-    return any(agent_id == p or (p.endswith("-") and agent_id.startswith(p)) for p in PLUMBING)
+    """A background service (hub/agents/services.py): a program with a hub identity, not an AI agent."""
+    return services.is_service(agent_id)
 
 
 def _wake_type(raw: str | None) -> str | None:
@@ -92,7 +93,9 @@ async def _by_agent(db: Database, sql: str, params: tuple = ()) -> dict[str, lis
     return out
 
 
-async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, Any]:
+async def agent_cards(
+    db: Database, now: datetime | None = None, *, keep_services: bool = False
+) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     rows = await agents.list_agents(db)
     wake_raw = {
@@ -123,7 +126,8 @@ async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, An
         " ORDER BY t.updated_at DESC",
     )
     devices: dict[str, dict[str, Any]] = {
-        d: {"name": d, "agents": [], "sessions": [], "node": None} for d in DEVICE_ORDER
+        d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
+        for d in DEVICE_ORDER
     }
     for a in rows:
         aid = a["id"]
@@ -166,17 +170,32 @@ async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, An
             "machine": a.get("machine") or "",
         }  # fmt: skip
         dev = devices[device_of(a)]
-        (dev["sessions"] if a["lifecycle"] != "permanent" else dev["agents"]).append(card)
+        if card["plumbing"]:
+            dev["services"].append(card)
+        else:
+            (dev["sessions"] if a["lifecycle"] != "permanent" else dev["agents"]).append(card)
     # device card: the hub-node daemon (agent node-<machine>) and the live session count
     for d in devices.values():
-        for c in d["agents"]:
+        for c in d["services"]:
             if c["id"].startswith("node-"):
                 d["node"] = {"id": c["id"], "status": c["status"], "seen": c["seen"]}
         d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
-    shown = [d for d in devices.values() if d["agents"] or d["sessions"]]
+    shown = [d for d in devices.values() if d["agents"] or d["sessions"] or d["services"]]
     total = sum(len(d["agents"]) + len(d["sessions"]) for d in shown)
     online = sum(1 for d in shown for c in d["agents"] + d["sessions"] if c["status"] != "offline")
+    if not keep_services:  # services are listed on the Security page, not with the agents
+        shown = [d for d in shown if d["agents"] or d["sessions"]]
     return {"devices": shown, "total": total, "online": online}
+
+
+async def service_rows(db: Database, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Background services (programs, not AI agents) for the Security page: status, token age, what each does."""
+    cards = await agent_cards(db, now, keep_services=True)
+    return [
+        {**c, "device": d["name"], "about": services.about(c["id"])}
+        for d in cards["devices"]
+        for c in d["services"]
+    ]
 
 
 async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any] | None:

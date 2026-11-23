@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
+from hub.console import agents as agents_view
 from hub.console import brain, dod, security, service
 from hub.console import confirm as step2
 from hub.dashboard import auth
@@ -94,6 +95,7 @@ async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> di
     db, st = get_db(request), request.app.state
     return {
         "tokens": await security.tokens_view(db),
+        "services": await agents_view.service_rows(db),
         "audit": await security.audit_view(db, f or security.audit_filters("", "", "", "")),
         "exposure": security.exposure_view(st),
         "dod": await dod.dod_view(db, st),
