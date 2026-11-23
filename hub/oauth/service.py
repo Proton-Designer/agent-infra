@@ -32,6 +32,15 @@ MAX_PENDING = 50  # global backstop
 MAX_PENDING_PER_CLIENT = 3  # the oldest pending request of the same client is evicted
 MAX_PENDING_PER_IP = 5
 CLIENT_CACHE_S = 3600
+DCR_TTL_S = (
+    365 * 24 * 3600
+)  # a registered client stays valid this long (unused ones are pruned sooner)
+DCR_UNUSED_S = (
+    24 * 3600
+)  # a registration that never got a grant is dropped after a day once the cap is hit
+MAX_REGISTERED = 300  # global cap of registered clients
+MAX_REGISTERED_PER_IP = 20
+AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 CLIENT_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity", "spectre", "voice")
 VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -82,7 +91,8 @@ async def expire(db: Database) -> None:
 # ---------------------------------------------------------------- client cache
 async def cached_client(db: Database, client_id: str) -> dict[str, Any] | None:
     row = await db.fetchone(
-        "SELECT name, redirect_uris FROM oauth_clients WHERE client_id=? AND expires_at > ?",
+        "SELECT name, redirect_uris, registered, auth_method FROM oauth_clients"
+        " WHERE client_id=? AND expires_at > ?",
         (client_id, now()),
     )
     if row is None:
@@ -91,7 +101,65 @@ async def cached_client(db: Database, client_id: str) -> dict[str, Any] | None:
         "client_id": client_id,
         "client_name": row["name"],
         "redirect_uris": json.loads(row["redirect_uris"]),
+        "registered": bool(row["registered"]),
+        "auth_method": row["auth_method"],
     }
+
+
+async def register_client(
+    db: Database, *, name: str, redirect_uris: list[str], auth_method: str, ip: str
+) -> dict[str, Any]:
+    """RFC 7591: store a new client. Returns {client_id, client_secret?}: the secret (confidential
+    methods only) is shown once; only its SHA-256 is kept. Capped globally and per address."""
+    if auth_method not in AUTH_METHODS:
+        raise OAuthError("invalid_client_metadata", "unsupported token_endpoint_auth_method")
+    ts = now()
+    async with db.write() as c:
+        await c.execute("DELETE FROM oauth_clients WHERE registered=1 AND expires_at <= ?", (ts,))
+        for col, val, cap in (("ip", ip, MAX_REGISTERED_PER_IP), (None, None, MAX_REGISTERED)):
+            where = "registered=1" + (f" AND {col}=?" if col and val else "")
+            args: tuple[Any, ...] = (val,) if col and val else ()
+            async with c.execute(
+                f"SELECT COUNT(*) AS n FROM oauth_clients WHERE {where}", args
+            ) as cur:
+                n = (await cur.fetchone())["n"]  # type: ignore[index]
+            if n >= cap:  # first drop registrations that never connected (a day old), then refuse
+                await c.execute(
+                    f"DELETE FROM oauth_clients WHERE {where} AND fetched_at <= ? AND client_id NOT IN"
+                    " (SELECT client_id FROM oauth_grants)",
+                    (*args, in_seconds(-DCR_UNUSED_S)),
+                )
+                async with c.execute(
+                    f"SELECT COUNT(*) AS n FROM oauth_clients WHERE {where}", args
+                ) as cur:
+                    n = (await cur.fetchone())["n"]  # type: ignore[index]
+                if n >= cap:
+                    raise OAuthError("temporarily_unavailable", "too many registered clients")
+        client_id = "dcr-" + secrets.token_urlsafe(18)
+        secret = secrets.token_urlsafe(32) if auth_method != "none" else None
+        await c.execute(
+            "INSERT INTO oauth_clients(client_id,name,redirect_uris,fetched_at,expires_at,registered,"
+            "auth_method,secret_hash,ip) VALUES (?,?,?,?,?,1,?,?,?)",
+            (client_id, name, json.dumps(redirect_uris), ts, in_seconds(DCR_TTL_S), auth_method,
+             _h(secret) if secret else None, ip),
+        )  # fmt: skip
+        await audit(
+            c, None, "oauth.register", client_id, {"name": name[:100], "method": auth_method}
+        )
+    return {"client_id": client_id, **({"client_secret": secret} if secret else {})}
+
+
+async def authenticate_client(db: Database, client_id: str, secret: str | None) -> None:
+    """Token-endpoint client authentication. Only a REGISTERED client that was given a secret has
+    to present it; public (`none`) and metadata-document clients are identified by PKCE alone."""
+    row = await db.fetchone(
+        "SELECT auth_method, secret_hash FROM oauth_clients WHERE client_id=? AND registered=1",
+        (client_id,),
+    )
+    if row is None or row["auth_method"] == "none":
+        return
+    if not secret or not hmac.compare_digest(row["secret_hash"] or "", _h(secret)):
+        raise OAuthError("invalid_client", "client authentication failed")
 
 
 async def store_client(db: Database, meta: dict[str, Any]) -> None:

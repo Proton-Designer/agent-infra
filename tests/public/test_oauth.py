@@ -144,13 +144,22 @@ async def test_authorization_server_metadata(rig):
     assert d["code_challenge_methods_supported"] == ["S256"] and d["response_types_supported"] == [
         "code"
     ]
-    assert d["client_id_metadata_document_supported"] is True and "registration_endpoint" not in d
-    assert d["token_endpoint_auth_methods_supported"] == ["none"]
+    assert d["client_id_metadata_document_supported"] is True
+    assert d["registration_endpoint"] == f"{ORIGIN}/oauth/register"
+    assert d["token_endpoint_auth_methods_supported"] == [
+        "none", "client_secret_post", "client_secret_basic",
+    ]  # fmt: skip
     assert d["authorization_response_iss_parameter_supported"] is True
     prm = (await rig.client.get("/.well-known/oauth-protected-resource/mcp")).json()
     assert prm["authorization_servers"] == [ORIGIN]
     paths = {r.path for r in rig.public.routes}  # type: ignore[attr-defined]
-    assert {"/oauth/authorize", "/oauth/token", "/oauth/poll", "/oauth/revoke"} <= paths
+    assert {
+        "/oauth/authorize",
+        "/oauth/token",
+        "/oauth/poll",
+        "/oauth/revoke",
+        "/oauth/register",
+    } <= paths
 
 
 # ---------------------------------------------------------------- the full flow
@@ -604,9 +613,10 @@ async def test_the_oauth_routes_exist_only_when_enabled_and_use_the_public_host(
         "/oauth/poll",
         "/oauth/token",
         "/oauth/revoke",
+        "/oauth/register",
         "/.well-known/oauth-authorization-server",
     ):
-        post = path in ("/oauth/poll", "/oauth/token", "/oauth/revoke")
+        post = path in ("/oauth/poll", "/oauth/token", "/oauth/revoke", "/oauth/register")
         r = await rig.client.request(
             "POST" if post else "GET", path, headers={"Host": "evil.example.com"}
         )
@@ -629,6 +639,7 @@ async def test_the_oauth_routes_exist_only_when_enabled_and_use_the_public_host(
                 "/.well-known/oauth-authorization-server",
             ):
                 assert (await c.get(path)).status_code == 404
+            assert (await c.post("/oauth/register", json={})).status_code == 404
 
 
 # ---------------------------------------------------------------- client metadata documents (SSRF-safe)
@@ -845,3 +856,231 @@ async def test_cimd_tls_verification_uses_the_host_name_not_the_pinned_address(
             await cimd.fetch_client_metadata(
                 CLIENT, resolver=loopback, client=client, connect_port=port
             )
+
+
+# ---------------------------------------------------------------- RFC 7591 dynamic client registration (TASK-096)
+GEMINI_CB = "https://redirect.example-gemini.test/oauth/callback"
+
+
+async def register(rig, **over):
+    body = {"client_name": "Gemini <app>", "redirect_uris": [GEMINI_CB]}
+    body.update(over)
+    return await rig.client.post(
+        "/oauth/register", json={k: v for k, v in body.items() if v is not None}
+    )
+
+
+async def dcr_flow(rig, reg, **ex):
+    """authorize -> owner approval -> code for a registered client; returns the token request fields."""
+    cid = reg["client_id"]
+    rid, secret, page = await rig.start(client_id=cid, redirect_uri=GEMINI_CB)
+    await rig.approve(rid)
+    code = await rig.code(rid, secret)
+    return {"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": GEMINI_CB,
+            "code_verifier": VERIFIER, "resource": f"{ORIGIN}/mcp", **ex}, page  # fmt: skip
+
+
+async def test_register_public_client_then_full_flow_to_an_mcp_call(rig):
+    r = await register(rig)
+    assert r.status_code == 201 and r.headers["cache-control"] == "no-store"
+    reg = r.json()
+    assert reg["client_id"].startswith("dcr-") and "client_secret" not in reg
+    assert reg["token_endpoint_auth_method"] == "none" and reg["redirect_uris"] == [GEMINI_CB]
+    assert reg["grant_types"] == ["authorization_code"] and reg["response_types"] == ["code"]
+    fields, page = await dcr_flow(rig, reg)
+    assert (
+        "Gemini &lt;app&gt;" in page and rig.fetched == []
+    )  # escaped; never fetched as a CIMD URL
+    t = await rig.client.post("/oauth/token", data=fields)
+    assert t.status_code == 200, t.text
+    tok = t.json()
+    hdr = {"Authorization": f"Bearer {tok['access_token']}", **MCP_HDR}
+    assert (await rig.client.post("/mcp", json=INIT, headers=hdr)).status_code == 200
+    agent = await rig.hub.db.fetchone(
+        "SELECT a.id, a.trust_tier FROM oauth_grants g JOIN agents a ON a.id=g.agent_id WHERE g.client_id=?",
+        (reg["client_id"],),
+    )
+    assert agent["trust_tier"] == "public" and agent["id"].startswith("oauth-client-")
+    again = await rig.client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": reg["client_id"]},
+    )  # fmt: skip
+    assert again.status_code == 200
+
+
+@pytest.mark.parametrize("how", ["post", "basic"])
+async def test_confidential_registered_client_must_present_its_secret(rig, how):
+    method = f"client_secret_{how}"
+    reg = (await register(rig, token_endpoint_auth_method=method)).json()
+    assert reg["token_endpoint_auth_method"] == method and reg["client_secret_expires_at"] == 0
+    secret = reg["client_secret"]
+    stored = await rig.hub.db.fetchone(
+        "SELECT * FROM oauth_clients WHERE client_id=?", (reg["client_id"],)
+    )
+    assert secret not in json.dumps(dict(stored)) and stored["secret_hash"]
+    fields, _ = await dcr_flow(rig, reg)
+    # no secret / wrong secret: refused, with a challenge, and the code stays burnt
+    bad = await rig.client.post("/oauth/token", data=fields)
+    assert bad.status_code == 401 and bad.json()["error"] == "invalid_client"
+    assert bad.headers["www-authenticate"].startswith("Basic")
+    fields, _ = await dcr_flow(rig, reg)
+    wrong = await rig.client.post("/oauth/token", data={**fields, "client_secret": "nope"})
+    assert wrong.status_code == 401
+    fields, _ = await dcr_flow(rig, reg)
+    if how == "post":
+        ok = await rig.client.post("/oauth/token", data={**fields, "client_secret": secret})
+    else:  # client_id may be left out of the form: the Basic header carries it
+        cred = base64.b64encode(f"{reg['client_id']}:{secret}".encode()).decode()
+        form = {k: v for k, v in fields.items() if k != "client_id"}
+        ok = await rig.client.post(
+            "/oauth/token", data=form, headers={"Authorization": f"Basic {cred}"}
+        )
+    assert ok.status_code == 200, ok.text
+    refresh = {
+        "grant_type": "refresh_token",
+        "refresh_token": ok.json()["refresh_token"],
+        "client_id": reg["client_id"],
+    }
+    assert (
+        await rig.client.post("/oauth/token", data=refresh)
+    ).status_code == 401  # refresh needs it too
+    assert (
+        await rig.client.post("/oauth/token", data={**refresh, "client_secret": secret})
+    ).status_code == 200
+
+
+async def test_one_clients_secret_does_not_work_for_another_and_basic_must_match_client_id(rig):
+    a = (await register(rig, token_endpoint_auth_method="client_secret_post")).json()
+    b = (await register(rig, token_endpoint_auth_method="client_secret_post")).json()
+    fields, _ = await dcr_flow(rig, a)
+    r = await rig.client.post("/oauth/token", data={**fields, "client_secret": b["client_secret"]})
+    assert r.status_code == 401
+    cred = base64.b64encode(f"{b['client_id']}:{b['client_secret']}".encode()).decode()
+    r = await rig.client.post(
+        "/oauth/token", data=fields, headers={"Authorization": f"Basic {cred}"}
+    )
+    assert (
+        r.status_code == 400 and r.json()["error"] == "invalid_request"
+    )  # form says a, header says b
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"redirect_uris": None},
+        {"redirect_uris": []},
+        {"redirect_uris": "https://x.example/cb"},
+        {"redirect_uris": ["http://evil.example/cb"]},
+        {"redirect_uris": ["https://x.example/cb#frag"]},
+        {"redirect_uris": ["javascript:alert(1)"]},
+        {"redirect_uris": ["https://u:p@x.example/cb"]},
+        {"redirect_uris": [f"https://x.example/cb{i}" for i in range(6)]},
+        {"redirect_uris": [GEMINI_CB, GEMINI_CB]},
+        {"redirect_uris": [7]},
+        {"token_endpoint_auth_method": "private_key_jwt"},
+        {"token_endpoint_auth_method": 5},
+        {"grant_types": ["password"]},
+        {"grant_types": []},
+        {"response_types": ["token"]},
+        {"client_name": 123},
+    ],
+)
+async def test_bad_registrations_are_refused_and_store_nothing(rig, over):
+    r = await register(rig, **over)
+    assert r.status_code == 400 and r.json()["error"] in (
+        "invalid_redirect_uri",
+        "invalid_client_metadata",
+    )
+    assert (
+        await rig.hub.db.fetchone("SELECT COUNT(*) AS n FROM oauth_clients WHERE registered=1")
+    )["n"] == 0
+
+
+async def test_registration_body_must_be_a_small_json_object(rig):
+    for raw in (b"[]", b"not json", b'"x"', b"null"):
+        r = await rig.client.post(
+            "/oauth/register", content=raw, headers={"content-type": "application/json"}
+        )
+        assert r.status_code == 400, raw
+    big = json.dumps({"redirect_uris": [GEMINI_CB], "pad": "x" * 9000})
+    r = await rig.client.post(
+        "/oauth/register", content=big, headers={"content-type": "application/json"}
+    )
+    assert r.status_code == 413
+
+
+async def test_loopback_http_is_ok_and_names_are_cleaned_and_defaulted(rig):
+    r = await register(
+        rig, redirect_uris=["http://127.0.0.1:8123/cb"], client_name="  A\x00 \n  B  " + "x" * 200
+    )
+    assert r.status_code == 201
+    name = r.json()["client_name"]
+    assert name.startswith("A B x") and len(name) == 100 and "\x00" not in name
+    assert (await register(rig, client_name=None)).json()["client_name"] == "Unnamed client"
+
+
+async def test_registered_clients_are_limited_per_address_and_globally(rig, monkeypatch):
+    for _ in range(10):
+        assert (await register(rig)).status_code == 201
+    r = await register(rig)
+    assert r.status_code == 429 and "retry-after" in r.headers
+    rig.clock.advance(3700)  # the window passes
+    monkeypatch.setattr(service, "MAX_REGISTERED", 11)
+    monkeypatch.setattr(service, "MAX_REGISTERED_PER_IP", 100)
+    assert (await register(rig)).status_code == 201  # the 11th stored
+    r = await register(rig)
+    assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
+
+
+async def test_never_connected_registrations_are_pruned_when_the_cap_is_hit_but_connected_ones_stay(
+    rig, monkeypatch
+):
+    monkeypatch.setattr(service, "MAX_REGISTERED", 3)
+    ids = [(await register(rig)).json()["client_id"] for _ in range(3)]
+    fields, _ = await dcr_flow(rig, {"client_id": ids[0]})  # ids[0] gets a grant
+    assert (await register(rig)).status_code == 503  # nothing is old enough yet
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE oauth_clients SET fetched_at='2020-01-01T00:00:00.000Z' WHERE registered=1"
+        )
+    assert (await register(rig)).status_code == 201
+    left = {
+        r["client_id"]
+        for r in await rig.hub.db.fetchall("SELECT client_id FROM oauth_clients WHERE registered=1")
+    }
+    assert ids[0] in left and ids[1] not in left and ids[2] not in left
+
+
+async def test_unknown_or_mismatched_registered_clients_cannot_authorize(rig):
+    r = await rig.client.get(
+        "/oauth/authorize", params=rig.params(client_id="dcr-nope", redirect_uri=GEMINI_CB)
+    )
+    assert r.status_code == 400 and "register" in r.text and rig.fetched == []
+    reg = (await register(rig)).json()
+    r = await rig.client.get(
+        "/oauth/authorize",
+        params=rig.params(client_id=reg["client_id"], redirect_uri="https://evil.example/cb"),
+    )
+    assert r.status_code == 400 and "not registered" in r.text
+    # and the PKCE / resource rules are unchanged for registered clients
+    r = await rig.client.get(
+        "/oauth/authorize",
+        params=rig.params(
+            client_id=reg["client_id"], redirect_uri=GEMINI_CB, code_challenge_method="plain"
+        ),
+        follow_redirects=False,
+    )
+    assert r.status_code == 302 and "invalid_request" in r.headers["location"]
+
+
+async def test_an_expired_registration_stops_working(rig):
+    reg = (await register(rig)).json()
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE oauth_clients SET expires_at='2020-01-01T00:00:00.000Z' WHERE client_id=?",
+            (reg["client_id"],),
+        )
+    r = await rig.client.get(
+        "/oauth/authorize", params=rig.params(client_id=reg["client_id"], redirect_uri=GEMINI_CB)
+    )
+    assert r.status_code == 400
