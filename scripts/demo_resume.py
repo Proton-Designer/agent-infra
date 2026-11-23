@@ -51,6 +51,14 @@ SID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
+def hub_env() -> list[str]:
+    """tmux runs claude WITHOUT a shell, so ~/.zshenv (HUB_REPO, HUB_MACHINE) is not read: pass them through, or the
+    plugin's SessionStart hook looks up the launcher token under the wrong Keychain account and never registers."""
+    return [
+        f"{k}={os.environ[k]}" for k in ("HUB_REPO", "HUB_MACHINE", "HUB_URL") if os.environ.get(k)
+    ]
+
+
 class SetupError(Exception):
     """Something the demo needs is missing (exit 2)."""
 
@@ -278,7 +286,7 @@ class RealOps:
 
     def spawn(self, session_id: str) -> None:
         argv = [self.tmux, "new-session", "-d", "-s", self.name, "-c", str(self.cwd),
-                "env", "HUB_WAKE_TYPE=resume", self.claude, "--session-id", session_id,
+                "env", "HUB_WAKE_TYPE=resume", *hub_env(), self.claude, "--session-id", session_id,
                 "--allowedTools", ALLOWED_TOOLS, BRIEF]  # fmt: skip
         r = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)  # noqa: S603
         if r.returncode != 0:
