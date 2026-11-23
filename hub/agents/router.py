@@ -254,7 +254,11 @@ async def verify_passport(
     ctx: AuthContext = Depends(require_scope("hub:read")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    return {"agent_id": agent_id, "valid": await passport.verify(db, agent_id, body.verification)}
+    try:
+        passport.check_verify_rate(ctx.agent_id)
+    except passport.PassportError as e:
+        raise _pp_http(e) from e
+    return await passport.verify(db, agent_id, body.verification)
 
 
 @router.get("/{agent_id}")

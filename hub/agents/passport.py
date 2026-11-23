@@ -23,11 +23,14 @@ import aiosqlite
 from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.limits.ratelimit import RateLimiter
 
 LIFETIMES = ("ephemeral_session", "task_scoped", "persistent_service", "permanent")
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford: no I, L, O, U
 NUMBER = re.compile(r"^AH-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$")
 PURPOSE_MAX = 200
+VERIFY_PER_MIN = 30  # verify_agent / POST /verify per caller: the number is only 40 bits, so brute force must cost real time
+_verify_limit = RateLimiter(VERIFY_PER_MIN, 60.0)
 _LIFECYCLE_LIFETIME = {
     "session": "ephemeral_session",
     "ephemeral": "task_scoped",
@@ -221,13 +224,38 @@ def normalize_number(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).upper()
 
 
-async def verify(db: Database, agent_id: str, number: Any) -> bool:
-    """True when `number` is the verification number of this (live or revoked) agent. Constant-time compare."""
-    row = await db.fetchone("SELECT passport_no FROM agents WHERE id=?", (agent_id,))
+def check_verify_rate(caller: str) -> None:
+    """Raise a 429 PassportError when `caller` has used up its verification attempts for this minute."""
+    wait = _verify_limit.try_acquire(caller)
+    if wait > 0:
+        raise PassportError(
+            429, "rate_limited", f"too many verifications: retry in {int(wait) + 1}s"
+        )
+
+
+async def verify(db: Database, agent_id: str, number: Any) -> dict[str, Any]:
+    """{valid, state}: valid is True only when `number` is the number issued to this agent AND the agent is still active (a
+    revoked or expired agent is never "valid"; `state` says which, so a caller cannot take it for trusted). Constant-time compare."""
+    row = await db.fetchone(
+        "SELECT passport_no, revoked_at, expires_at FROM agents WHERE id=?", (agent_id,)
+    )
     stored = str(row["passport_no"]) if row and row["passport_no"] else ""
     given = normalize_number(number)
-    ok = bool(stored) and bool(NUMBER.match(given)) and hmac.compare_digest(stored, given)
-    return ok
+    match = bool(stored) and bool(NUMBER.match(given)) and hmac.compare_digest(stored, given)
+    if row is None:
+        state = "unknown"
+    elif row["revoked_at"]:
+        state = "revoked"
+    elif row["expires_at"] and str(row["expires_at"]) <= now():
+        state = "expired"
+    else:
+        state = "active"
+    return {
+        "agent_id": agent_id,
+        "valid": match and state == "active",
+        "number_matches": match,
+        "state": state,
+    }
 
 
 # ---------------------------------------------------------------- the card

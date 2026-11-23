@@ -173,7 +173,8 @@ async def whois(ctx: Context, agent_id: Annotated[str, Field(max_length=64)]) ->
 @tool(
     "Check that a verification number belongs to an agent: verify_agent(agent_id, verification_number) -> {valid}. Use it on the "
     "`from.verification` of a message or a number an agent quotes. valid=false means the hub did NOT issue that number to that "
-    "agent (or it does not exist).",
+    "agent, OR the agent is revoked/expired (`state` says which: only state=active with valid=true is trustworthy). Rate "
+    "limited (30/min).",
     read_only=True,
 )
 async def verify_agent(
@@ -183,10 +184,11 @@ async def verify_agent(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    return {
-        "agent_id": agent_id,
-        "valid": await passport.verify(state.db, agent_id, verification_number),
-    }
+    try:
+        passport.check_verify_rate(who.agent_id)
+    except passport.PassportError as e:
+        raise HubError(e.status, e.message) from e
+    return await passport.verify(state.db, agent_id, verification_number)
 
 
 @tool(

@@ -10,6 +10,13 @@ from hub.auth import scopes as sc
 from tests.mcp.conftest import Env, parse, with_env
 
 
+@pytest.fixture(autouse=True)
+def _fresh_verify_limiter():
+    pp._verify_limit.reset()  # the limiter is per process: no test inherits another's attempts
+    yield
+    pp._verify_limit.reset()
+
+
 async def card_of(db, agent_id: str) -> dict:
     card = await pp.passport(db, agent_id)
     assert card is not None
@@ -86,7 +93,7 @@ async def test_verify_agent_accepts_only_the_number_issued_to_that_agent(env: En
             assert await check("bob", bad) is False, bad
         assert await check("ghost", bobs) is False  # unknown agent
     # positive control: a verifier that always says yes would pass the first assertion only
-    assert await pp.verify(env.app.state.db, "alice", bobs) is False
+    assert (await pp.verify(env.app.state.db, "alice", bobs))["valid"] is False
 
 
 @with_env
@@ -235,7 +242,12 @@ async def test_rest_twins(env: Env):
     ok = await rest(
         env, tok, "POST", "/v1/agents/bob/verify", json={"verification": card["verification"]}
     )
-    assert ok.json() == {"agent_id": "bob", "valid": True}
+    assert ok.json() == {
+        "agent_id": "bob",
+        "valid": True,
+        "number_matches": True,
+        "state": "active",
+    }
     bad = await rest(
         env, tok, "POST", "/v1/agents/bob/verify", json={"verification": "AH-0000-0000"}
     )
@@ -318,3 +330,86 @@ async def test_the_console_partial_escapes_the_agents_own_text(env: Env):
     assert "<script>" not in html and "&lt;script&gt;" in html and card["verification"] in html
     assert "self-declared" in html and "Claude Code session" in html and "ephemeral session" in html
     assert templates.env.get_template("console/_passport.html").render(pp=None).strip() == ""
+
+
+@with_env
+async def test_a_revoked_or_expired_agent_never_verifies_and_the_reply_says_why(env: Env):
+    await env.agent("alice")
+    await env.agent("gone")
+    await env.agent("old")
+    db = env.app.state.db
+    number = {i: (await card_of(db, i))["verification"] for i in ("gone", "old")}
+    async with env.session("alice") as a:
+
+        async def check(agent):
+            return parse(
+                await a.call_tool(
+                    "verify_agent", {"agent_id": agent, "verification_number": number[agent]}
+                )
+            )
+
+        assert (await check("gone")) == {
+            "agent_id": "gone",
+            "valid": True,
+            "number_matches": True,
+            "state": "active",
+        }
+        await agents.revoke(db, "ayman", "gone")
+        r = await check("gone")
+        assert r["valid"] is False and r["number_matches"] is True and r["state"] == "revoked"
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE agents SET expires_at='2020-01-01T00:00:00.000Z' WHERE id='old'"
+            )
+        r = await check("old")
+        assert r["valid"] is False and r["state"] == "expired"
+        assert parse(await a.call_tool("verify_agent", {"agent_id": "ghost", "verification_number": "AH-0000-0000"}))["state"] == "unknown"  # fmt: skip
+
+
+@with_env
+async def test_verify_is_rate_limited_per_caller_over_mcp_and_rest(env: Env):
+    tok = await env.agent("alice")
+    await env.agent("bob")
+    await env.agent("carol")
+    async with env.session("alice") as a:
+        for _ in range(pp.VERIFY_PER_MIN):
+            r = await a.call_tool(
+                "verify_agent", {"agent_id": "bob", "verification_number": "AH-0000-0000"}
+            )
+            assert not r.is_error
+        over = await a.call_tool(
+            "verify_agent", {"agent_id": "bob", "verification_number": "AH-0000-0000"}
+        )
+        assert over.is_error and "too many verifications" in parse(over)
+    r = await rest(env, tok, "POST", "/v1/agents/bob/verify", json={"verification": "AH-0000-0000"})
+    assert r.status_code == 429  # the same budget for REST
+    async with env.session("carol") as c:  # another caller has its own budget
+        assert not (
+            await c.call_tool(
+                "verify_agent", {"agent_id": "bob", "verification_number": "AH-0000-0000"}
+            )
+        ).is_error
+
+
+async def test_a_failing_backfill_never_stops_the_hub(tmp_path, monkeypatch):
+    from tests.mcp.conftest import open_env
+
+    async def boom(db):
+        raise pp.PassportError(500, "internal", "no number could be allocated")
+
+    monkeypatch.setattr(pp, "backfill", boom)
+    async with open_env(tmp_path) as env:  # startup completes; the hub works
+        await env.agent("alice")
+        async with env.session("alice") as a:
+            assert not (await a.call_tool("whoami", {})).is_error
+
+
+@with_env
+async def test_a_public_tier_agent_cannot_register_as_a_kind_it_is_not(env: Env):
+    await env.agent("pub", "chatgpt", "public")
+    async with env.session("pub") as p:
+        for t in ("spectre", "voice", "claude-code-session", "librarian"):
+            res = await p.call_tool("register_self", {"type": t})
+            assert res.is_error, t
+        ok = await p.call_tool("register_self", {"type": "cloud-app-connector"})
+        assert not ok.is_error

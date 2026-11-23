@@ -62,9 +62,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db = await Database.open(settings.db_path)
         await migrate(db)
         await seed(db)
-        await passport.backfill(
-            db
-        )  # verification numbers for agents that predate the passport (TASK-105)
+        try:  # verification numbers for agents that predate the passport (TASK-105); a failure must never stop the hub
+            await passport.backfill(db)
+        except Exception:
+            log.exception("passport backfill failed: agents without a number show 'no number yet'")
         app.state.db = db
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
