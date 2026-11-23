@@ -24,6 +24,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -593,6 +594,34 @@ def non_interactive() -> bool:
     )
 
 
+def _parent_gone(parent: int) -> bool:
+    """Our REAL parent (Claude, spawning hooks in exec form) is dead: its pid is gone, or we were reparented (to
+    init/launchd) after a SIGKILL. Not claude_pid(): HUB_CLAUDE_PID may name a process other than our parent."""
+    return os.getppid() != parent or not _alive(parent)
+
+
+def watch_parent(lock: Path, poll_s: float = 1.0) -> threading.Thread:
+    """TASK-077: the doorbell outlives a crashed Claude (SIGKILL, closed lid, killed terminal run no hooks and close no
+    pipe it reads), keeps long-polling and heartbeating as a reparented orphan, and so the hub keeps counting the dead
+    session as LISTENING: its resume wake never rings. This watchdog ends the process within ~poll_s of the parent's
+    death: no further heartbeat, lock removed."""
+
+    parent = os.getppid()
+
+    def run() -> None:
+        while True:
+            time.sleep(poll_s)
+            if _parent_gone(parent):
+                if _read_count(lock) == os.getpid():
+                    lock.unlink(missing_ok=True)
+                log("doorbell: claude is gone, exiting")
+                os._exit(0)
+
+    th = threading.Thread(target=run, name="parent-watch", daemon=True)
+    th.start()
+    return th
+
+
 def cmd_doorbell(data: dict[str, Any]) -> int:
     """asyncRewake: exit 2 wakes Claude with stderr as a system reminder. Counts only (ADR 0008).
     Skipped in non-interactive runs (`claude -p`, SDK): see non_interactive()."""
@@ -607,6 +636,7 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
     lock = state_dir() / f"pid-{claude_pid()}.doorbell"
     if not take_lock(lock):
         return 0  # one doorbell per Claude process is enough
+    watch_parent(lock, float(env("HUB_DOORBELL_PARENT_POLL_S", "1.0")))
     try:
         raw = read_private(since_path())
         cursor = int(raw) if raw and raw.isdigit() else None

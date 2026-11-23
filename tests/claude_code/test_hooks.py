@@ -569,3 +569,56 @@ async def test_without_the_node_marker_a_resumed_process_would_spawn_and_revoke(
         assert len(set(await e.agents()) - before) == 1  # a new identity: the bug
         await e.run("session-end", {"session_id": SID73, "reason": "other"}, env=env)
         assert not (e.dir / f"{SID73}.session.json").exists()  # and the record is gone
+
+
+async def test_the_doorbell_exits_promptly_when_its_claude_parent_is_killed(tmp_path):
+    """TASK-077: SIGKILL of claude runs no hook. The doorbell (a child of claude) used to be reparented to launchd and keep
+    long-polling and heartbeating, so the hub kept counting the dead session as listening and never rang its resume wake."""
+    import signal
+    import subprocess
+
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        await started(e)
+        env = e.env(HUB_DOORBELL_MAX_S="120", CLAUDE_CODE_SESSION_ATTENDED="1", CLAUDE_CODE_ENTRYPOINT="cli",
+                    HUB_DOORBELL_PARENT_POLL_S="0.3")  # fmt: skip
+        env.pop("HUB_CLAUDE_PID")  # real life: the parent IS claude, whatever its pid
+        pidfile = tmp_path / "child.pid"
+        # a stand-in for claude: spawns the doorbell as its child (hook event JSON on stdin), then idles
+        fake_claude = (
+            "import subprocess, sys, time, json\n"
+            f"p = subprocess.Popen([sys.executable, {str(SCRIPT)!r}, 'doorbell'], stdin=subprocess.PIPE)\n"
+            "p.stdin.write(json.dumps({'session_id': 'sess-aaa'}).encode()); p.stdin.close()\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            "time.sleep(300)\n"
+        )
+        parent = subprocess.Popen([sys.executable, "-c", fake_claude], env=env)  # noqa: ASYNC220
+        try:
+            for _ in range(100):  # the doorbell is up and holds its lock
+                if pidfile.exists() and pidfile.read_text() and list(e.dir.glob("pid-*.doorbell")):
+                    break
+                await asyncio.sleep(0.1)
+            child = int(pidfile.read_text())
+            assert list(e.dir.glob(f"pid-{parent.pid}.doorbell")), "the doorbell never started"
+            os.kill(child, 0)  # alive while claude is alive
+            await asyncio.sleep(1.0)
+            os.kill(child, 0)
+            parent.send_signal(signal.SIGKILL)  # the crash: no hook, no goodbye
+            parent.wait()
+            t0 = asyncio.get_event_loop().time()
+            gone = False
+            while asyncio.get_event_loop().time() - t0 < 5:
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    gone = True
+                    break
+                await asyncio.sleep(0.1)
+            assert gone, "the orphaned doorbell is still running 5 s after its claude died"
+            assert not list(e.dir.glob("pid-*.doorbell"))  # its lock went with it
+        finally:
+            parent.kill()
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
