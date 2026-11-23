@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from collections.abc import MutableMapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -176,6 +177,62 @@ class PublicGate:
         return wrapped
 
 
+_TRACE_KINDS = frozenset(
+    k.strip() for k in os.environ.get("HUB_MCP_TRACE_KINDS", "").split(",") if k.strip()
+)  # debugging aid, off by default: e.g. HUB_MCP_TRACE_KINDS=gemini logs each /mcp exchange of those kinds
+_trace_log = logging.getLogger("hub.public.mcp_trace")
+
+
+def _trace(scope: Any, ctx: AuthContext, receive: Any, send: Any) -> tuple[Any, Any]:
+    """Wrap receive/send to log one line per request: JSON-RPC methods, MCP headers, status, size, and the start of the
+    response body. Never the Authorization header or a token."""
+    headers = {
+        k.decode().lower(): v.decode(errors="replace") for k, v in scope.get("headers") or []
+    }
+    req, resp, status = bytearray(), bytearray(), [0]
+
+    async def rx() -> Any:
+        msg = await receive()
+        if msg["type"] == "http.request" and len(req) < 65536:
+            req.extend(msg.get("body", b""))
+        return msg
+
+    async def tx(msg: Any) -> None:
+        if msg["type"] == "http.response.start":
+            status[0] = msg["status"]
+        elif msg["type"] == "http.response.body":
+            resp.extend(msg.get("body", b""))
+            if not msg.get("more_body"):
+                try:
+                    body = json.loads(req) if req else None
+                except ValueError:
+                    body = None
+                items = body if isinstance(body, list) else [body] if body else []
+                _trace_log.info(
+                    "mcp trace",
+                    extra={
+                        "agent": ctx.agent_id,
+                        "http_method": scope.get("method"),
+                        "rpc": [
+                            {k: i.get(k) for k in ("method", "id", "params") if k in i}
+                            for i in items
+                            if isinstance(i, dict)
+                        ],
+                        "accept": headers.get("accept"),
+                        "content_type": headers.get("content-type"),
+                        "protocol_version": headers.get("mcp-protocol-version"),
+                        "session_id": headers.get("mcp-session-id"),
+                        "user_agent": headers.get("user-agent"),
+                        "status": status[0],
+                        "resp_bytes": len(resp),
+                        "resp_head": resp[:1500].decode(errors="replace"),
+                    },
+                )
+        await send(msg)
+
+    return rx, tx
+
+
 class PublicMcpEndpoint:
     """/mcp: the hub's reduced tool set, mounted from the same tool implementations."""
 
@@ -207,8 +264,11 @@ class PublicMcpEndpoint:
         if g.declared_too_large(scope):
             await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
             return
+        rx, tx = g.limited_receive(receive), tracked_send
+        if _TRACE_KINDS and ctx.kind in _TRACE_KINDS:
+            rx, tx = _trace(scope, ctx, rx, tx)
         try:
-            await self.mcp._apps[True](scope, g.limited_receive(receive), tracked_send)  # reduced
+            await self.mcp.public_app(ctx)(scope, rx, tx)  # reduced
         except* _TooLarge:  # chunked bodies without a Content-Length (the SDK wraps in a group)
             if not started:
                 await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)

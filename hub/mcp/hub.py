@@ -61,7 +61,13 @@ def _build(reduced: bool) -> MCPServer:
             spec.fn,
             name=name,
             description=spec.description,
-            annotations=ToolAnnotations(read_only_hint=spec.read_only, open_world_hint=False),
+            annotations=ToolAnnotations(
+                read_only_hint=spec.read_only,
+                destructive_hint=False
+                if spec.read_only
+                else None,  # unset reads as destructive in Gemini's UI
+                open_world_hint=False,
+            ),
         )
     return server
 
@@ -100,7 +106,9 @@ class McpHub:
             True: self.reduced.streamable_http_app(**kw),
         }
         self._voice_app = self.voice.streamable_http_app(**kw)
-        self._gemini_app = self.gemini.streamable_http_app(**kw)
+        self._gemini_app = self.gemini.streamable_http_app(
+            **kw, json_response=True
+        )  # plain JSON bodies, no SSE framing
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -120,6 +128,13 @@ class McpHub:
             await self._gemini_app(scope, receive, send)
             return
         await self._apps[who.tier in REDUCED_TIERS](scope, receive, send)
+
+    def public_app(self, who: Any) -> Any:
+        """The ASGI app the PUBLIC endpoint serves this identity: Gemini-safe schemas for kind `gemini`, else the reduced
+        set. Gemini reaches the hub only through the public endpoint, so this is where its routing has to happen."""
+        if who.kind == GEMINI_KIND:
+            return self._gemini_app
+        return self._apps[True]
 
     def mount(self, app: FastAPI) -> None:
         """Serve at /mcp (and keep it out of the OpenAPI schema)."""

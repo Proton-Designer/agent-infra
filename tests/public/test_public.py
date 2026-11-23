@@ -38,7 +38,7 @@ class Rig:
     def h(self, token, **extra):
         return {"Authorization": f"Bearer {token}", **extra}
 
-    async def agent(self, id, tier, audience=None):
+    async def agent(self, id, tier, audience=None, kind=None):
         from hub.agents import service
         from hub.auth import scopes as sc
 
@@ -47,7 +47,7 @@ class Rig:
             self.hub.db,
             "test",
             id=id,
-            kind="chatgpt" if tier == "public" else "claude_code",
+            kind=kind or ("chatgpt" if tier == "public" else "claude_code"),
             tier=tier,
             scopes=scopes,
         )
@@ -266,6 +266,39 @@ async def session(rig, token):
         headers={"authorization": f"Bearer {token}"},
     )
     return http
+
+
+async def test_gemini_on_the_public_endpoint_gets_gemini_safe_schemas(rig):
+    """2026-11-23: the public /mcp served kind `gemini` the plain reduced schemas (anyOf, title, default...), so the Gemini app
+    bound none of the tools. Gemini only ever reaches the hub here, so the Gemini routing must apply on this endpoint."""
+    from tests.mcp.test_gemini import FORBIDDEN, keys
+
+    reduced = sorted(n for n, s in tools.REGISTRY.items() if s.public)
+    tok = await rig.agent("gem", "public", kind="gemini")
+    http = await session(rig, tok)
+    async with http:
+        async with streamable_http_client(RESOURCE, http_client=http) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                listed = await s.list_tools()
+                assert names(listed) == reduced
+                for t in listed.tools:
+                    assert not keys(t.input_schema) & FORBIDDEN, t.name
+                    assert t.output_schema is None
+                    if (
+                        t.annotations and t.annotations.read_only_hint
+                    ):  # else Gemini badges reads "Destructive"
+                        assert t.annotations.destructive_hint is False, t.name
+                who = await s.call_tool("whoami", {})
+                assert "gem" in str(who.content[0].model_dump())
+    pub = await rig.agent("pub2", "public")  # other public clients keep the exact schemas
+    http = await session(rig, pub)
+    async with http:
+        async with streamable_http_client(RESOURCE, http_client=http) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                listed = await s.list_tools()
+                assert any("anyOf" in json.dumps(t.input_schema) for t in listed.tools)
 
 
 async def test_public_and_external_tokens_see_the_reduced_tool_set_only(rig):
