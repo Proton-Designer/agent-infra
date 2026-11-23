@@ -33,9 +33,11 @@ case "$DIR" in /*) ;; *) die "LIBRARIAN_DIR must be an absolute path" 2 ;; esac
 # shellcheck source=../integrations/launchd/resolve-bin.sh
 . "$REPO/integrations/launchd/resolve-bin.sh"
 
-tmx() { "$TMUX" "$@"; }
+# NOT named TMUX: tmux itself reads $TMUX (its socket path) from the environment, so assigning it made every tmux call fail when this
+# script ran from inside a tmux pane (status/stop reported "NOT running" for a running session)
+tmx() { "$TMUX_CMD" "$@"; }
 resolve() { # resolve the binaries lazily: `status`/`stop` need only tmux
-  TMUX="$(resolve_bin tmux)" || die "tmux not found (brew install tmux)"
+  TMUX_CMD="$(resolve_bin tmux)" || die "tmux not found (brew install tmux)"
   if [ "${1:-}" = claude ]; then CLAUDE="$(resolve_bin claude)" || die "claude not found in your login shell's PATH or ~/.local/bin"; fi
 }
 running() { tmx has-session -t "=$SESSION" >/dev/null 2>&1; } # `=` = exact name: a bare name prefix-matches other sessions
@@ -69,7 +71,7 @@ start() {
   [ -f "$DIR/CLAUDE.md" ] || die "no instructions in $DIR: run integrations/launchd/install-librarian.sh first"
   local user path; user="${USER:-$(id -un)}"
   path="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-  for b in "$CLAUDE" "$TMUX"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
+  for b in "$CLAUDE" "$TMUX_CMD"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
   local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
               "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
   local rc=0; stamp_stale || rc=$?  # 0 stale, 1 fine, 2 no stamp (an older install: continue, do not guess)

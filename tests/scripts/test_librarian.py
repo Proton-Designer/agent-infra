@@ -20,6 +20,7 @@ INSTALL = ROOT / "integrations" / "launchd" / "install-librarian.sh"
 FAKE_TMUX = r"""#!/bin/bash
 # state: $FT/sessions/<name> holds the remaining "lives" (has-session answers true that many times); $FT/log = argv lines
 FT="${FAKE_TMUX_DIR:?}"
+case "${TMUX:-}" in */tmux|*/bin/*) echo "error connecting to $TMUX" >&2; exit 1 ;; esac  # real tmux treats $TMUX as its socket: a path to a binary cannot work
 mkdir -p "$FT/sessions"
 printf '%s\n' "$*" >> "$FT/log"
 cmd="$1"; shift
@@ -430,3 +431,16 @@ def test_a_running_session_from_before_the_refresh_is_replaced_but_a_current_one
 
 def test_the_refresh_hour_is_validated(rig):
     assert rig.lib("ensure", LIBRARIAN_FRESH_HOUR="x").returncode == 2
+
+
+def test_status_and_stop_work_when_run_from_inside_a_tmux_pane(rig):
+    """The script used to assign a variable named TMUX, which tmux reads as its socket path: from inside a tmux pane (where TMUX is
+    exported) every call then failed and status said "NOT running" for a running session, and stop did nothing."""
+    assert rig.lib("start").returncode == 0
+    inside = {"TMUX": "/private/tmp/tmux-501/default,12345,0", "TMUX_PANE": "%3"}
+    r = rig.lib("status", **inside)
+    assert r.returncode == 0 and "running (tmux session librarian)" in r.stdout, r.stdout
+    assert "already running" in rig.lib("start", **inside).stdout and len(rig.starts()) == 1
+    assert "stopped" in rig.lib("stop", **inside).stdout and rig.sessions() == []
+    # the fake tmux behaves like the real one: with a bogus $TMUX socket in ITS environment it finds nothing
+    assert rig.lib("status", **inside).returncode == 1
