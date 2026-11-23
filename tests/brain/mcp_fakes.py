@@ -134,7 +134,10 @@ class FakeReader:
         return [{"name": k, "count": v} for k, v in sorted(counts.items())]
 
     async def recent(self, a, since, limit):
-        return [self._ptr(n) for n in self._vis(a)][:limit]
+        rows = [self._ptr(n) for n in self._vis(a)]
+        if since:  # like the Cypher: text compare on modified_time
+            rows = [r for r in rows if (r.get("modified_time") or "") > since]
+        return rows[:limit]
 
     async def unresolved(self, a, limit):
         out: dict[str, list[str]] = {}

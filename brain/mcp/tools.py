@@ -261,12 +261,42 @@ async def list_types(ctx: Context) -> dict[str, Any]:
     return wrap(types=await state.reader.types(access))
 
 
+def normalize_since(since: str | None) -> str | None:
+    """`since` as the UTC `...mmmZ` text Drive stores in modified_time (compared as text), whatever
+    ISO form the caller sent: date only, `+00:00`, a local offset, no seconds. Unparseable text is
+    refused (a silent mismatch returns nothing)."""
+    if since is None or not since.strip():
+        return None
+    import datetime as _dt
+
+    text = since.strip().replace("Z", "+00:00").replace("z", "+00:00")
+    try:
+        t = _dt.datetime.fromisoformat(text)
+    except ValueError:
+        raise BrainError(400, "since must be an ISO time such as 2026-11-23T00:00:00Z") from None
+    t = t.replace(tzinfo=_dt.UTC) if t.tzinfo is None else t.astimezone(_dt.UTC)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
 @tool("Notes modified after `since` (ISO time), newest first.")
 async def recent_changes(
     ctx: Context, since: str | None = None, limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
-    return wrap(results=await state.reader.recent(access, since, limit))
+    results = await state.reader.recent(access, normalize_since(since), limit)
+    extra: dict[str, Any] = {}
+    if not access.all_domains:
+        # An empty answer for a scoped caller is ambiguous (nothing changed, or changed where it cannot
+        # look: system folders such as _Agents are never granted to public callers). Say which domains
+        # were searched; no counts or titles from outside them.
+        extra["domains_searched"] = list(access.domains)
+        if not results:
+            extra["hint"] = (
+                "No visible note changed since then. You only see the domains listed in "
+                "domains_searched; changes in other folders (including system folders such as _Agents) "
+                "are not shown to you."
+            )
+    return wrap(results=results, **extra)
 
 
 @tool("Dangling wikilinks: names that are linked but have no note yet, with who links to them.")

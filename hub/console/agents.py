@@ -138,6 +138,7 @@ async def agent_cards(db: Database, now: datetime | None = None) -> dict[str, An
             "tier": a["trust_tier"],
             "lifecycle": a["lifecycle"],
             "status": a["presence"]["status"] if a["presence"]["status"] in STATES else "offline",
+            "reach": a["presence"].get("reachability"),
             "task": trunc(a["presence"]["task"], TASK_TEXT),
             "linked_task": (
                 {"state": task["state"], "title": trunc(_task_title(task["body"], task["data"]), TASK_TEXT)}

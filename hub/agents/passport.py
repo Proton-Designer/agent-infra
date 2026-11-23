@@ -21,6 +21,7 @@ from typing import Any
 import aiosqlite
 
 from hub.auth.audit import audit
+from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.limits.ratelimit import RateLimiter
@@ -268,10 +269,18 @@ def _clean_purpose(text: Any) -> str:
     return out
 
 
+def _reachability(r: Any) -> str | None:
+    from hub.agents.service import reachability
+
+    live = bool(r["connected"]) or (r["heartbeat_at"] or "") > in_seconds(-120)
+    return reachability(r["kind"], r["wake"], (r["pstatus"] or "offline") if live else "offline")
+
+
 async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
     r = await db.fetchone(
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier, a.created_at, a.expires_at,"
-        " a.revoked_at, a.passport_no, a.agent_type, a.purpose, a.lifetime, a.owner, p.heartbeat_at"
+        " a.revoked_at, a.passport_no, a.agent_type, a.purpose, a.lifetime, a.owner, a.wake, p.heartbeat_at,"
+        " p.connected, p.status AS pstatus"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.id=?",
         (agent_id,),
     )
@@ -308,6 +317,7 @@ async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
         "created_at": r["created_at"],
         "last_seen": r["heartbeat_at"],
         "parent_id": r["parent_id"],
+        "reachability": _reachability(r),
     }
 
 

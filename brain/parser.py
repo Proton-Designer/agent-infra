@@ -73,6 +73,38 @@ class _NoAliasLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
+_TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(?:[ \t]+(.*))?$")
+
+
+def _lenient_meta(block: str) -> dict[str, Any]:
+    """Frontmatter that is not valid YAML as a whole (typically an unquoted `: ` inside a summary)
+    must not lose its good keys: parse each top-level key on its own, with its indented
+    continuation, and keep a value that still does not parse as plain text. Same safe loader."""
+    chunks: list[list[str]] = []
+    for line in block.split("\n"):
+        if _TOP_KEY.match(line.rstrip()):
+            chunks.append([line.rstrip()])
+        elif (
+            chunks and (line[:1] in (" ", "\t") or line.lstrip().startswith("- ")) and line.strip()
+        ):
+            chunks[-1].append(line.rstrip())
+    out: dict[str, Any] = {}
+    for chunk in chunks[:200]:
+        m = _TOP_KEY.match(chunk[0])
+        assert m
+        key, text = m.group(1), "\n".join(chunk)
+        try:
+            loaded = yaml.load(text, Loader=_NoAliasLoader)
+            out[key] = loaded[key] if isinstance(loaded, dict) and key in loaded else None
+        except Exception:
+            raw = (m.group(2) or "").strip()
+            plain = len(chunk) == 1 and raw and raw[0] not in "[{:|>&*!%@`\"'"
+            out[key] = (
+                raw if plain else None
+            )  # a half-written list or quote is dropped, not guessed
+    return {k: v for k, v in out.items() if v is not None}
+
+
 # --------------------------------------------------------------------------------------------
 # names
 # --------------------------------------------------------------------------------------------
@@ -432,6 +464,9 @@ def parse_note(
         except Exception as e:  # broken YAML, non-mapping, odd types: never block indexing
             note.parse_error = f"frontmatter: {type(e).__name__}: {str(e).splitlines()[0][:200]}"
             body = _FRONTMATTER_BLOCK.sub("", text, count=1)
+            m = _FRONTMATTER_BLOCK.match(text)
+            if m and len(m.group(0).encode("utf-8")) <= MAX_FRONTMATTER_BYTES:
+                meta = _lenient_meta(m.group(0).split("\n", 1)[1].rsplit("\n---", 1)[0])
 
     declared_title = _scalar(meta.get("title"))
     if declared_title:

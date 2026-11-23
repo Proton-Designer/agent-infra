@@ -461,7 +461,7 @@ async def list_agents(
     )
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
-        f" a.scopes, a.agent_card, a.created_at, a.expires_at, {eff} AS status,"
+        f" a.scopes, a.agent_card, a.wake, a.created_at, a.expires_at, {eff} AS status,"
         " p.task, p.eta, p.heartbeat_at, p.connected"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.revoked_at IS NULL"
     )
@@ -484,8 +484,43 @@ async def get_agent(db: Database, agent_id: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+ON_DEMAND_KINDS = (
+    "chatgpt",
+    "gemini",
+    "perplexity",
+    "claude_app",
+)  # OAuth connectors: Ayman opens them
+
+
+def reachability(kind: str, wake_raw: str | None, status: str) -> str | None:
+    """Why an agent that shows `offline` can still be reached (TASK-122). None when it is connected
+    (the real idle/busy/blocked/away is shown) or when nothing reaches it. Derived from the wake
+    registration and the kind only: no extra state, nothing probed."""
+    if status != "offline":
+        return None
+    try:
+        w = json.loads(wake_raw) if wake_raw else None
+    except ValueError:
+        w = None
+    wtype = w.get("type") if isinstance(w, dict) else None
+    if wtype in ("tmux", "channel", "stop_hook"):
+        return "reachable (doorbell)"
+    if wtype == "resume":
+        return "reachable (resume)"
+    if wtype == "ntfy":
+        return "reachable (phone notification)"
+    if wtype == "routine":
+        return "reachable (routine)"
+    if kind == "spectre":
+        return "reachable (bridge)"
+    if kind in ON_DEMAND_KINDS:
+        return "on demand (checks when Ayman talks to it)"
+    return None
+
+
 def _row(r: aiosqlite.Row) -> dict[str, Any]:
     d = dict(r)
+    wake_raw = d.pop("wake", None)
     d["scopes"] = json.loads(d["scopes"])
     d["agent_card"] = json.loads(d["agent_card"]) if d["agent_card"] else None
     d["presence"] = {
@@ -495,6 +530,7 @@ def _row(r: aiosqlite.Row) -> dict[str, Any]:
         "heartbeat_at": d.pop("heartbeat_at"),
         "connected": bool(d.pop("connected") or 0),
     }
+    d["presence"]["reachability"] = reachability(d["kind"], wake_raw, d["presence"]["status"])
     d.pop("revoked_at", None)
     return d
 

@@ -238,6 +238,9 @@ async def test_public_tier_sees_only_its_domains_by_prefix_in_every_tool(st: Sta
             "business/mhb",
             "business/other",
         }
+        empty = parse(await s.call_tool("recent_changes", {"since": "2999-01-01"}))
+        assert empty["results"] == [] and "hint" in empty  # TASK-122: say why it can be empty
+        assert empty["domains_searched"]  # the caller's own prefixes, nothing else
 
 
 @stacked()

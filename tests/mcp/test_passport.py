@@ -413,3 +413,39 @@ async def test_a_public_tier_agent_cannot_register_as_a_kind_it_is_not(env: Env)
             assert res.is_error, t
         ok = await p.call_tool("register_self", {"type": "cloud-app-connector"})
         assert not ok.is_error
+
+
+# ---- TASK-122: offline is not unreachable ------------------------------------------------------------------------------
+def test_reachability_labels_follow_wake_and_kind_and_vanish_when_connected():
+    from hub.agents.service import reachability as r
+
+    ON_DEMAND = "on demand (checks when Ayman talks to it)"
+
+    tmux = '{"type": "tmux", "target": {"session_id": "x"}}'
+    assert r("claude_code", tmux, "offline") == "reachable (doorbell)"
+    assert r("claude_code", tmux, "idle") is None  # connected: the real status is shown
+    assert r("spectre", None, "offline") == "reachable (bridge)"
+    assert (
+        r(
+            "chatgpt",
+            None,
+            "offline",
+        )
+        == ON_DEMAND
+    )
+    assert r("claude_app", "not json", "offline") == ON_DEMAND
+    assert r("sdk_worker", None, "offline") is None  # nothing reaches it: honestly offline
+
+
+@with_env
+async def test_list_agents_and_whois_say_how_an_offline_agent_can_be_reached(env: Env):
+    await env.agent("alice")
+    await env.agent("gpt", "chatgpt")
+    async with env.session("alice") as a:
+        rows = {x["id"]: x for x in parse(await a.call_tool("list_agents", {}))["agents"]}
+        assert rows["gpt"]["status"] == "offline" and rows["gpt"]["reachability"].startswith(
+            "on demand"
+        )
+        assert "reachability" not in rows["alice"]  # connected: no label
+        card = parse(await a.call_tool("whois", {"agent_id": "gpt"}))["passport"]
+        assert card["reachability"].startswith("on demand")
