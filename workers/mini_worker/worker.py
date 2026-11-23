@@ -13,7 +13,7 @@ from typing import Any
 from workers.mini_worker.config import Settings
 from workers.mini_worker.hubapi import HubApi, HubError
 from workers.mini_worker.ledger import RunLedger
-from workers.mini_worker.options import build_prompt, sdk_kwargs
+from workers.mini_worker.options import build_prompt, is_owner_task, sdk_kwargs
 from workers.mini_worker.runner import AgentRunner, Outcome, run_with_timeout
 
 log = logging.getLogger("mini_worker")
@@ -101,6 +101,7 @@ class Worker:
                 str(spec.get("title", ""))[:300],
                 str(spec.get("spec", ""))[: self.s.max_spec_chars],
                 spec.get("inputs"),
+                owner=is_owner_task(env),  # from the hub-stamped envelope, never the task text
             )
             outcome = await run_with_timeout(
                 self.runner,
