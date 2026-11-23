@@ -804,3 +804,58 @@ async def test_a_fixed_identity_with_a_bad_token_or_config_never_falls_back_to_s
             assert code == 0 and "hub agent" not in out, bad
             assert set(await e.agents()) == before, bad  # no cc-* identity appeared
             assert not e.token_file("sess-bad").exists(), bad
+
+
+async def test_the_fixed_identity_is_exclusive_to_one_live_process(tmp_path):
+    """TASK-097 review S2: a second session that merely inherits HUB_FIXED_* is refused, takes no wake record and does not
+    mark the real librarian away when it ends; a dead holder is taken over; the holder itself may restart/end normally."""
+    import subprocess
+
+    holder = subprocess.Popen(  # noqa: ASYNC220
+        ["sleep", "120"]
+    )  # a live stand-in for the real librarian's claude process
+    other = subprocess.Popen(["sleep", "120"])  # noqa: ASYNC220
+    try:
+        async with live_hub(tmp_path) as hub:
+            e = await setup(tmp_path, hub)
+            e, token = await fixed_env(e, hub)
+            e.pid = holder.pid
+            sid1, sid2 = (
+                "5a6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b11",
+                "6b6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b12",
+            )
+            code, out, _ = await start_fixed(e, sid1, TMUX_PANE="%7")
+            assert "librarian" in out
+            # an intruder with the same environment but another live pid
+            intruder = Env(hub, tmp_path, e.launcher, pid=other.pid)
+            intruder.fixed = e.fixed  # type: ignore[attr-defined]
+            code, out, _ = await start_fixed(intruder, sid2, TMUX_PANE="%8")
+            assert code == 0 and "hub agent" not in out and not intruder.token_file(sid2).exists()
+            wake = json.loads(
+                (await hub.db.fetchone("SELECT wake FROM agents WHERE id='librarian'"))["wake"]
+            )
+            assert wake["target"] == {
+                "session_id": sid1
+            }  # the real librarian's wake record is untouched
+            await intruder.run("session-end", {"session_id": sid2, "reason": "prompt_input_exit"}, env=intruder.env(**e.fixed))  # type: ignore[attr-defined]  # fmt: skip
+            assert (await e.agents())["librarian"]["presence"][
+                "status"
+            ] == "idle"  # NOT marked away by the intruder
+            # the holder itself can restart in the same process (/clear) and end normally
+            await e.run("session-end", {"session_id": sid1, "reason": "prompt_input_exit"}, env=e.env(**e.fixed))  # type: ignore[attr-defined]  # fmt: skip
+            assert (await e.agents())["librarian"]["presence"]["status"] == "away"
+            assert not (e.dir / "fixed-librarian.lock").exists()
+            # a dead holder's stale lock is taken over by the next live process
+            holder.kill()
+            holder.wait()
+            (e.dir / "fixed-librarian.lock").write_text(
+                json.dumps({"pid": holder.pid, "started": "Mon Jan  1 00:00:00 2001"})
+            )
+            os_mode = e.dir / "fixed-librarian.lock"
+            os_mode.chmod(0o600)
+            code, out, _ = await start_fixed(intruder, sid2, TMUX_PANE="%8")
+            assert "librarian" in out and intruder.token_file(sid2).exists()
+    finally:
+        for p in (holder, other):
+            p.kill()
+            p.wait()

@@ -1,11 +1,43 @@
 {
   "permissions": {
     "allow": [
-      "mcp__hub",
-      "mcp__plugin_agent-hub_hub",
-      "mcp__brain",
-      "mcp__claude_ai_Google_Drive"
+      "mcp__claude_ai_Google_Drive__search_files",
+      "mcp__claude_ai_Google_Drive__read_file_content",
+      "mcp__claude_ai_Google_Drive__download_file_content",
+      "mcp__claude_ai_Google_Drive__get_file_metadata",
+      "mcp__claude_ai_Google_Drive__list_recent_files",
+      "mcp__claude_ai_Google_Drive__create_file",
+      "mcp__claude_ai_Google_Drive__trash_file",
+      "mcp__claude_ai_Google_Drive__update_file",
+      "mcp__plugin_agent-hub_hub__whoami",
+      "mcp__plugin_agent-hub_hub__set_status",
+      "mcp__plugin_agent-hub_hub__list_rooms",
+      "mcp__plugin_agent-hub_hub__create_room",
+      "mcp__plugin_agent-hub_hub__send",
+      "mcp__plugin_agent-hub_hub__read_inbox",
+      "mcp__plugin_agent-hub_hub__wait_for_message",
+      "mcp__plugin_agent-hub_hub__get_history",
+      "mcp__plugin_agent-hub_hub__ack",
+      "mcp__plugin_agent-hub_hub__list_agents",
+      "mcp__hub__whoami",
+      "mcp__hub__set_status",
+      "mcp__hub__list_rooms",
+      "mcp__hub__create_room",
+      "mcp__hub__send",
+      "mcp__hub__read_inbox",
+      "mcp__hub__wait_for_message",
+      "mcp__hub__get_history",
+      "mcp__hub__ack",
+      "mcp__hub__list_agents",
+      "mcp__brain"
     ],
-    "deny": ["Bash", "WebFetch", "WebSearch"]
+    "deny": [
+      "Bash",
+      "WebFetch",
+      "WebSearch",
+      "mcp__claude_ai_Google_Drive__share_file",
+      "mcp__claude_ai_Google_Drive__request_access",
+      "mcp__claude_ai_Google_Drive__copy_file"
+    ]
   }
 }

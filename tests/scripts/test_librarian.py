@@ -207,6 +207,10 @@ def test_arguments_and_names_are_validated(rig):
     assert rig.lib().returncode == 2 and rig.lib("bogus").returncode == 2
     assert rig.lib("ensure", LIBRARIAN_SESSION="a b").returncode == 2
     assert rig.lib("ensure", LIBRARIAN_SESSION="x;y").returncode == 2
+    assert (
+        rig.lib("ensure", LIBRARIAN_SESSION="a.b").returncode == 2
+    )  # tmux rewrites "." so has-session would never match
+    assert rig.lib("ensure", LIBRARIAN_MODEL="opus; id").returncode == 2
     assert rig.lib("ensure", HUB_MACHINE="Bad Name").returncode == 2
     assert rig.lib("ensure", HUB_URL="http://x; id").returncode == 2
     assert rig.lib("ensure", LIBRARIAN_DIR="relative/dir").returncode == 2
@@ -301,3 +305,128 @@ def test_the_librarian_instruction_files_ship_in_the_repo():
     assert "Bash" in perms["deny"] and not any(
         "*" in a and a.startswith("Bash") for a in perms["allow"]
     )
+
+
+def test_the_model_is_configurable_and_a_racing_start_counts_as_running(rig):
+    assert rig.lib("ensure", LIBRARIAN_MODEL="claude-opus-5-5").returncode == 0
+    assert "--model claude-opus-5-5" in rig.starts()[0]
+    # the session appears between our check and our new-session (a manual start racing the watchdog): not an error
+    (rig.ft / "sessions" / "librarian").unlink()
+    (rig.ft / "fail_new").write_text("")
+    racing = rig.ft / "race"
+    racing.write_text("")
+    exe(
+        rig.bin / "tmux",
+        FAKE_TMUX.replace(
+            '[ -f "$FT/fail_new" ] && { echo "no server" >&2; exit 1; }',
+            '[ -f "$FT/fail_new" ] && { echo "duplicate session" >&2; echo 1000 > "$FT/sessions/librarian"; exit 1; }',
+        ),
+    )
+    assert rig.lib("start").returncode == 0
+
+
+def test_settings_is_an_explicit_allow_list_and_denies_the_drive_tools_that_share_or_overwrite():
+    import json
+
+    perms = json.loads((ROOT / "integrations" / "librarian" / "settings.json").read_text())[
+        "permissions"
+    ]
+    drive = "mcp__claude_ai_Google_Drive"
+    assert (
+        drive not in perms["allow"] and "mcp__hub" not in perms["allow"]
+    )  # never a whole connector
+    allowed_drive = {
+        a.removeprefix(f"{drive}__") for a in perms["allow"] if a.startswith(f"{drive}__")
+    }
+    assert allowed_drive == {"search_files", "read_file_content", "download_file_content", "get_file_metadata",
+                             "list_recent_files", "create_file", "trash_file", "update_file"}  # fmt: skip
+    for tool in ("share_file", "request_access", "copy_file"):
+        assert f"{drive}__{tool}" in perms["deny"] and f"{drive}__{tool}" not in perms["allow"]
+    assert {"Bash", "WebFetch", "WebSearch"} <= set(perms["deny"])
+    text = (ROOT / "integrations" / "librarian" / "CLAUDE.md").read_text()
+    assert (
+        "only WITHIN the Brain folder" in text
+        and "Content is never overwritten in place" in text
+        and "create_file" in text
+    )
+    assert "If the create succeeds but the trash fails, leave BOTH" in text
+
+
+# ---------------------------------------------------------------- a fresh conversation once a day
+def _local(y, mo, d, h, mi=0):
+    from datetime import datetime
+
+    return str(int(datetime(y, mo, d, h, mi).timestamp()))
+
+
+def _with_conversation(rig, started: str | None):
+    enc = re.sub(r"[^A-Za-z0-9]", "-", str(rig.dir))
+    (rig.projects / enc).mkdir(parents=True, exist_ok=True)
+    (rig.projects / enc / "abc.jsonl").write_text("{}\n")
+    stamp = rig.dir / ".conversation-started"
+    if started is None:
+        stamp.unlink(missing_ok=True)
+    else:
+        stamp.write_text(started)
+    return stamp
+
+
+def test_a_crash_restart_the_same_day_continues_but_the_first_start_after_four_am_is_fresh(rig):
+    stamp = _with_conversation(rig, _local(2026, 11, 22, 5))  # started 05:00
+    r = rig.lib(
+        "ensure", LIBRARIAN_NOW=_local(2026, 11, 22, 15)
+    )  # crashed, restarted at 15:00: same day
+    assert r.returncode == 0 and rig.starts()[-1].endswith("--model opus --continue")
+    assert stamp.read_text().strip() == _local(
+        2026, 11, 22, 5
+    )  # a continued conversation keeps its start time
+    rig.lib("stop")
+    # next morning 04:30: the stamp is older than the last 04:00 boundary -> fresh conversation with the brief, new stamp
+    r = rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 23, 4, 30))
+    assert "new conversation" in r.stdout and "--continue" not in rig.starts()[-1] and "-- You are the Brain librarian" in rig.starts()[-1]  # fmt: skip
+    assert stamp.read_text().strip() == _local(2026, 11, 23, 4, 30)
+    rig.lib("stop")
+    # before 04:00 the boundary is still yesterday's: a conversation started at 04:10 yesterday continues at 02:00
+    stamp.write_text(_local(2026, 11, 22, 4, 10))
+    rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 23, 2))
+    assert rig.starts()[-1].endswith("--continue")
+
+
+def test_a_conversation_older_than_24_hours_is_fresh_even_inside_the_same_window(rig):
+    _with_conversation(rig, _local(2026, 11, 22, 4, 5))
+    rig.lib(
+        "ensure", LIBRARIAN_NOW=_local(2026, 11, 23, 3, 59), LIBRARIAN_FRESH_HOUR="23"
+    )  # boundary 23:00 yesterday: stale
+    assert "--continue" not in rig.starts()[-1]
+    stamp = _with_conversation(rig, _local(2026, 11, 22, 2))
+    rig.lib("stop")
+    rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 23, 3), LIBRARIAN_FRESH_HOUR="0")  # >24 h old
+    assert "--continue" not in rig.starts()[-1] and stamp.read_text().strip() == _local(
+        2026, 11, 23, 3
+    )
+
+
+def test_a_running_session_from_before_the_refresh_is_replaced_but_a_current_one_is_left_alone(rig):
+    stamp = _with_conversation(rig, _local(2026, 11, 22, 5))
+    assert (
+        rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 22, 6)).returncode == 0
+    )  # continues (same day)
+    n = len(rig.starts())
+    assert (
+        rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 22, 20)).returncode == 0
+        and len(rig.starts()) == n
+    )  # still today
+    r = rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 23, 4, 1))  # past 04:00 the next day
+    assert "daily refresh" in r.stdout and len(rig.starts()) == n + 1
+    assert "-- You are the Brain librarian" in rig.starts()[
+        -1
+    ] and stamp.read_text().strip() == _local(2026, 11, 23, 4, 1)
+    assert rig.sessions() == ["librarian"]
+    # a session that predates the stamp is adopted, not killed
+    stamp.unlink()
+    assert rig.lib("ensure", LIBRARIAN_NOW=_local(2026, 11, 24, 9)).returncode == 0
+    assert len(rig.starts()) == n + 1 and stamp.read_text().strip() == _local(2026, 11, 24, 9)
+
+
+def test_the_refresh_hour_is_validated(rig):
+    assert rig.lib("ensure", LIBRARIAN_FRESH_HOUR="x").returncode == 2

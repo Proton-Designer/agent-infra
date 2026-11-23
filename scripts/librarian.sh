@@ -10,7 +10,7 @@
 # HOME, USER, HUB_URL, HUB_MACHINE, HUB_REPO and the fixed identity (HUB_FIXED_AGENT / HUB_FIXED_TOKEN_ITEM, read by the agent-hub
 # plugin's SessionStart hook) are passed explicitly. CLAUDE_CONFIG_DIR is never set (it loses the Keychain login). A previous
 # conversation in that folder is continued (--continue); the first start gets a short brief. No token is ever on a command line.
-# Env overrides (tests): TMUX_BIN, CLAUDE_BIN, SECURITY, LIBRARIAN_DIR, LIBRARIAN_SESSION, LIBRARIAN_INTERVAL, LIBRARIAN_MAX_LOOPS,
+# Env overrides (tests): TMUX_BIN, CLAUDE_BIN, SECURITY, LIBRARIAN_DIR, LIBRARIAN_SESSION, LIBRARIAN_MODEL, LIBRARIAN_INTERVAL, LIBRARIAN_MAX_LOOPS,
 #   CLAUDE_PROJECTS_DIR, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,11 +19,13 @@ DIR="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}"
 MACHINE="${HUB_MACHINE:-mini}"
 URL="${HUB_URL:-http://127.0.0.1:8700}"
 ITEM="agent-hub-librarian"
+MODEL="${LIBRARIAN_MODEL:-opus}"
 SECURITY="${SECURITY:-security}"
 BRIEF="You are the Brain librarian. Read CLAUDE.md in this folder and follow its startup checklist."
 
 die() { echo "librarian.sh: $*" >&2; exit "${2:-1}"; }
-[[ "$SESSION" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || die "LIBRARIAN_SESSION must be a plain tmux session name" 2
+[[ "$SESSION" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || die "LIBRARIAN_SESSION must be a plain tmux session name" 2
+[[ "$MODEL" =~ ^[A-Za-z0-9._:-]{1,60}$ ]] || die "LIBRARIAN_MODEL has characters that are not allowed" 2
 [[ "$MACHINE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "HUB_MACHINE must look like 'mini'" 2
 [[ "$URL" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "HUB_URL has characters that are not allowed" 2
 case "$DIR" in /*) ;; *) die "LIBRARIAN_DIR must be an absolute path" 2 ;; esac
@@ -43,6 +45,24 @@ has_conversation() { # Claude keeps conversations in ~/.claude/projects/<path wi
   compgen -G "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}/$enc/*.jsonl" >/dev/null 2>&1
 }
 
+# A FRESH conversation once a day (TASK-097): the Drive state note carries everything, so a conversation that lives for days only
+# accumulates drift. The stamp file records when the current conversation was started; it is stale when it is older than 24 h or older
+# than the most recent LIBRARIAN_FRESH_HOUR (default 04) o'clock local. A stale one is replaced at the next ensure (the running session
+# is ended and a new one started); a crash restart within the same day uses --continue. LIBRARIAN_NOW (epoch) is for tests.
+STAMP="$DIR/.conversation-started"
+FRESH_HOUR="${LIBRARIAN_FRESH_HOUR:-04}"
+[[ "$FRESH_HOUR" =~ ^[0-9]{1,2}$ ]] || die "LIBRARIAN_FRESH_HOUR must be an hour 0-23" 2
+now_s() { echo "${LIBRARIAN_NOW:-$(date +%s)}"; }
+stamp_stale() { # 0 = stale, 1 = fine, 2 = no stamp
+  local st now boundary; [ -f "$STAMP" ] || return 2
+  st="$(cat "$STAMP" 2>/dev/null)"; [[ "$st" =~ ^[0-9]+$ ]] || return 0
+  now="$(now_s)"
+  boundary="$(date -j -r "$now" -v"${FRESH_HOUR#0}"H -v0M -v0S +%s)"; [ "$boundary" -le "$now" ] || boundary=$((boundary - 86400))
+  { [ "$st" -lt "$boundary" ] || [ $((now - st)) -ge 86400 ]; } && return 0
+  return 1
+}
+mark_fresh() { now_s > "$STAMP"; }
+
 start() {
   resolve claude
   if running; then echo "librarian: already running (tmux session $SESSION)"; return 0; fi
@@ -52,21 +72,35 @@ start() {
   for b in "$CLAUDE" "$TMUX"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
   local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
               "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
-  if has_conversation; then
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model opus --continue \
-      || die "tmux could not start the session"
+  local rc=0; stamp_stale || rc=$?  # 0 stale, 1 fine, 2 no stamp (an older install: continue, do not guess)
+  if has_conversation && [ "$rc" != 0 ]; then
+    [ "$rc" = 2 ] && mark_fresh
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model "$MODEL" --continue \
+      || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
     echo "librarian: started (continuing the previous conversation)"
   else
     # `--` before the positional prompt: flags such as --allowedTools are variadic
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model opus -- "$BRIEF" \
-      || die "tmux could not start the session"
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model "$MODEL" -- "$BRIEF" \
+      || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
+    mark_fresh
     echo "librarian: started (new conversation)"
   fi
 }
 
 case "${1:-}" in
   start) start ;;
-  ensure) resolve claude; if running; then exit 0; fi; start ;;
+  ensure)
+    resolve claude
+    if running; then
+      stamp_stale && rc=0 || rc=$?
+      case "$rc" in
+        2) mark_fresh; exit 0 ;;  # a session that predates the stamp: adopt it as of now
+        0) echo "librarian: the conversation is from before the daily refresh: ending it for a fresh one"
+           tmx kill-session -t "=$SESSION" ;;
+        *) exit 0 ;;
+      esac
+    fi
+    start ;;
   stop)
     resolve
     if running; then tmx kill-session -t "=$SESSION"; echo "librarian: stopped"; else echo "librarian: not running"; fi ;;
@@ -74,6 +108,7 @@ case "${1:-}" in
     resolve
     tok="missing (Keychain item $ITEM / $MACHINE)"; has_token && tok="present"
     conv="none yet"; has_conversation && conv="yes (will --continue)"
+    stamp_stale && conv="stale (a fresh one starts at the next ensure)"
     if running; then echo "librarian: running (tmux session $SESSION); conversation: $conv; token: $tok"
     else echo "librarian: NOT running; conversation: $conv; token: $tok"; exit 1; fi ;;
   watch)

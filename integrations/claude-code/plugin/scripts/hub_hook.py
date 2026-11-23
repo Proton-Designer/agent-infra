@@ -185,6 +185,37 @@ def fixed_identity() -> tuple[str, str] | None:
     return aid, item
 
 
+def fixed_lock_path(agent_id: str) -> Path:
+    return state_dir() / f"fixed-{agent_id}.lock"
+
+
+def _lock_holder(agent_id: str) -> int | None:
+    """The pid that holds the fixed identity, if that process is still the same live process (pid AND start time match)."""
+    raw = read_private(fixed_lock_path(agent_id))
+    try:
+        rec = json.loads(raw) if raw else None
+        pid, started = int(rec["pid"]), str(rec["started"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    if not started or proc_start(pid) != started:
+        return None  # dead, or the pid was recycled by another process
+    return pid
+
+
+def take_fixed_identity(agent_id: str) -> bool:
+    """Claim the fixed identity for THIS Claude process. False when another live process holds it: a second session that
+    merely inherited HUB_FIXED_* (a `claude -p` run from a tool, a hand-started claude) must not become the librarian,
+    take over its wake record or mark it away when it ends (TASK-097 review S2)."""
+    holder = _lock_holder(agent_id)
+    if holder is not None and holder != claude_pid():
+        return False
+    write_private(
+        fixed_lock_path(agent_id),
+        json.dumps({"pid": claude_pid(), "started": proc_start(claude_pid())}),
+    )
+    return True
+
+
 def launcher_token() -> str | None:
     if env("HUB_TEST_MODE") == "1" and env("HUB_TEST_LAUNCHER_TOKEN").strip():
         return env("HUB_TEST_LAUNCHER_TOKEN").strip()  # test-only injection
@@ -496,6 +527,11 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             _ = unread_summary(secret, timeout=5.0)  # is the token valid?
         except HubError as e:
             log(f"session-start: fixed identity {agent_id}: hub refused the token ({e.status})")
+            return 0
+        if not take_fixed_identity(agent_id):
+            log(
+                f"session-start: fixed identity {agent_id} is held by another live process: not taking it"
+            )
             return 0
         token = secret
         save_session(agent_id, token, sid)
@@ -809,11 +845,15 @@ def cmd_session_end(data: dict[str, Any]) -> int:
     except ValueError:
         fixed = None
     if token and fixed:
-        # a named identity (the librarian) is never revoked: it just goes away and comes back at the next start
-        try:
-            set_status(token, "away", None, timeout=0.5)
-        except HubError:
-            pass
+        # a named identity (the librarian) is never revoked: it just goes away and comes back at the next start,
+        # and only the process that holds it may say so (a refused second session has no token and never gets here)
+        if _lock_holder(fixed[0]) in (None, claude_pid()):
+            try:
+                set_status(token, "away", None, timeout=0.5)
+            except HubError:
+                pass
+            if _lock_holder(fixed[0]) == claude_pid():
+                fixed_lock_path(fixed[0]).unlink(missing_ok=True)
     elif token:
         try:
             call("DELETE", "/v1/agents/me", token, None, timeout=1.0)  # revoke myself (hub 02a4f34)
