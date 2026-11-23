@@ -89,10 +89,13 @@ async def _insert_agent(
     except aiosqlite.IntegrityError as e:  # CHECK constraints (bad kind / lifecycle / policy)
         raise AgentError(422, "invalid", str(e)) from e
     await conn.execute("INSERT INTO presence(agent_id, status) VALUES (?, 'offline')", (id,))
-    # Same rule as eng2's join_system_rooms: every seeded system channel; only #general wakes.
+    # Same rule as eng2's join_system_rooms: every seeded system channel; only #general wakes. The read cursor starts
+    # at "now" (TASK-084): a new agent does not see the hub's history as unread (it stays readable with get_history);
+    # without this a woken session spent its whole turn paging through backlog from before it existed.
     await conn.execute(
-        "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) "
-        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END "
+        "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
+        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END, "
+        "COALESCE((SELECT MAX(seq) FROM messages), 0) "
         "FROM rooms WHERE created_by='system' AND kind='channel'",
         (id, ts),
     )

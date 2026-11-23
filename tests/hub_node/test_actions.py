@@ -118,7 +118,7 @@ def test_resume_builds_the_exact_locked_down_argv_with_no_shell(home, bins):
     cmd = p.commands[0]
     mcp = str(home / "state" / "mcp" / f"{SESSION}.json")
     assert cmd.argv == [
-        "/opt/homebrew/bin/claude", "-p", "Check your hub inbox.", "--resume", SESSION,
+        "/opt/homebrew/bin/claude", "-p", actions.PROMPT, "--resume", SESSION,
         "--strict-mcp-config", "--mcp-config", mcp,
         "--allowedTools", "mcp__hub__*",
         "--tools", "",
@@ -204,7 +204,7 @@ def test_session_ids_must_be_uuids(home, bins):
 def test_tmux_types_only_into_the_pane_recorded_for_the_session(bins, resolver):
     p = A.plan(tmux(), bins)
     assert [c.argv for c in p.commands] == [
-        ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "-l", "Check your hub inbox"],
+        ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "-l", actions.TMUX_TEXT],
         ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "Enter"],
     ]
     assert p.precheck_pane == "%12" and p.key == "tmux:%12"
@@ -335,3 +335,14 @@ def test_the_default_config_dir_is_not_passed_but_any_other_is(home, bins):
 def test_a_missing_claude_or_tmux_is_a_clear_code_not_an_os_error(bins):
     assert reject(resume(), with_env(bins, claude="")) == "claude_not_found"
     assert reject(tmux(), with_env(bins, tmux="")) == "tmux_not_found"
+
+
+def test_the_wake_text_sends_the_session_to_what_woke_it_first_and_carries_no_content():
+    """TASK-084: a woken run that called plain read_inbox got room backlog oldest-first and never reached the DM."""
+    for text in (actions.PROMPT, actions.TMUX_TEXT):
+        assert "read_inbox" in text and "mentions_only=true" in text
+        assert text.index("mentions_only") < 80 and len(text) < 200  # said first, kept short
+        assert "\n" not in text and not any(
+            c in text for c in "`$;|&<>'\"\\"
+        )  # nothing a shell/prompt could misread
+    assert "then anything else" in actions.PROMPT

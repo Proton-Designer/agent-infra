@@ -5,6 +5,7 @@ import asyncio
 import json
 
 from hub.agents import service
+from hub_node.actions import PROMPT
 from hub_node.client import HubNode
 from tests.delivery.conftest import live  # noqa: F401
 from tests.hub_node.test_client import FakeRunner, register_session, settings
@@ -61,7 +62,7 @@ async def test_a_dm_resumes_the_sleeping_session_through_hub_node(live, tmp_path
     assert argv[:5] == [
         "/opt/homebrew/bin/claude",
         "-p",
-        "Check your hub inbox.",
+        PROMPT,
         "--resume",
         SESSION,
     ]

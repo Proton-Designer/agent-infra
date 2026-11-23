@@ -160,3 +160,40 @@ async def test_inbox_requires_auth(hub):
     assert (await hub.client.get("/v1/inbox")).status_code == 401
     ext = await hub.make("x", tier="external", scopes=["hub:send"])
     assert (await hub.client.get("/v1/inbox", headers=hub.h(ext))).status_code == 403
+
+
+async def test_a_new_agent_does_not_see_the_hubs_backlog_as_unread_but_can_still_read_it(hub):
+    """TASK-084: a woken resume run paged through #general/#work-queue messages from before the agent existed (its read cursor
+    started at 0) and never reached the DM that woke it. The cursor of the auto-joined channels starts at 'now'; history is
+    still readable; later messages and DMs are unread as usual."""
+    await hub.make("old")
+    await add_message(hub, "old", body="backlog before you existed")
+    await add_message(hub, "old", room="room-ops", body="old ops alert")
+    _, newest = await add_message(hub, "old", room="room-work-queue", body="old task post")
+    new = await hub.make("newcomer")
+    rows = await hub.db.fetchall(
+        "SELECT room_id, last_read_seq FROM members WHERE agent_id='newcomer' AND room_id LIKE 'room-%'"
+    )
+    assert rows and all(r["last_read_seq"] == newest for r in rows), [dict(r) for r in rows]
+    got = (await hub.client.get("/v1/inbox", headers=hub.h(new))).json()["messages"]
+    assert got == []  # nothing from before it joined
+    # the history is not hidden: get_history of the room still returns the old message
+    hist = await hub.client.get("/v1/rooms/%23general/messages", headers=hub.h(new))
+    assert hist.status_code == 200 and "backlog before you existed" in hist.text
+    # what comes AFTER is unread, mentions_only finds the mention, and a DM (a room created later) is unread too
+    await add_message(hub, "old", body="hello newcomer", mentions=["newcomer"])
+    await add_message(hub, "old", body="not for you")
+    mine = (await hub.client.get("/v1/inbox?mentions_only=true", headers=hub.h(new))).json()[
+        "messages"
+    ]
+    assert [m["content"] for m in mine] == ["hello newcomer"]
+    r = await hub.client.post(
+        "/v1/dm/newcomer/messages",
+        json={"body": "RESUME-1"},
+        headers=hub.h(await hub.make("sender")),
+    )
+    assert r.status_code == 201
+    mine = (await hub.client.get("/v1/inbox?mentions_only=true", headers=hub.h(new))).json()[
+        "messages"
+    ]
+    assert [m["content"] for m in mine] == ["hello newcomer", "RESUME-1"]

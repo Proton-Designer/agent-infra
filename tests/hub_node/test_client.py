@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from websockets.asyncio.server import serve
 
+from hub_node.actions import PROMPT, TMUX_TEXT
 from hub_node.client import HubNode
 from hub_node.config import (
     ConfigError,
@@ -94,7 +95,7 @@ async def test_resume_runs_one_argv_with_the_session_environment(home):
     assert argv[:5] == [
         "/opt/homebrew/bin/claude",
         "-p",
-        "Check your hub inbox.",
+        PROMPT,
         "--resume",
         SESSION,
     ]
@@ -139,7 +140,7 @@ async def test_tmux_checks_the_pane_exists_then_sends_literal_text_and_enter(hom
     assert res["ok"] is True
     argvs = [c[0] for c in runner.calls]
     assert argvs[0][1] == "list-panes" and argvs[0][2] == "-a"
-    assert argvs[1][1:] == ["send-keys", "-t", "%12", "-l", "Check your hub inbox"]
+    assert argvs[1][1:] == ["send-keys", "-t", "%12", "-l", TMUX_TEXT]
     assert argvs[2][1:] == ["send-keys", "-t", "%12", "Enter"]
     # a pane that does not exist gets nothing sent to it
     runner2 = FakeRunner(panes=b"%1 a:0.0\n")  # the recorded pane %12 is gone

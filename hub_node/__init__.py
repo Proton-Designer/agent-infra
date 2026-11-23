@@ -3,9 +3,9 @@
 It holds one authenticated WebSocket to the hub as the machine's launcher agent and executes
 exactly two actions the hub can ask for:
 
-  resume  claude -p 'Check your hub inbox.' --resume <session-uuid> --mcp-config <file>
+  resume  claude -p '<actions.PROMPT: check the inbox, mentions_only=true first>' --resume <session-uuid> --mcp-config <file>
           --allowedTools 'mcp__hub__*'    (with the session's own CLAUDE_CONFIG_DIR: ADR 0009)
-  tmux    tmux send-keys -t <pane> -l 'Check your hub inbox'; tmux send-keys -t <pane> Enter
+  tmux    tmux send-keys -t <pane> -l '<actions.TMUX_TEXT>'; tmux send-keys -t <pane> Enter
 
 Nothing else is ever run. Both are built as argv lists (no shell), every target is validated
 against a strict pattern, the prompt text is a constant in this package (a wake carries no message

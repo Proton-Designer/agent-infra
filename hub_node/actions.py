@@ -18,8 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-PROMPT = "Check your hub inbox."  # the only text `claude -p` is ever given
-TMUX_TEXT = "Check your hub inbox"
+# The only text `claude -p` is ever given. Content-free (ADR 0008): it names the tool call, never what woke the session.
+# mentions_only first: a wake is a DM or an @mention, and a plain read_inbox returns room backlog oldest-first (TASK-084).
+PROMPT = "Check your hub inbox: call read_inbox with mentions_only=true first (direct messages and mentions are what woke you), then anything else."
+TMUX_TEXT = "Check your hub inbox: read_inbox with mentions_only=true first"
 ALLOWED_TOOLS = "mcp__hub__*"
 PERMISSION_MODE = "dontAsk"  # anything not pre-approved is denied, never prompted
 SETTING_SOURCES = "user"  # no project/local settings or hooks from the session's cwd
