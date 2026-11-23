@@ -39,6 +39,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+# `uv run python scripts/x.py` puts scripts/ (not the repo) on sys.path, so `import hub` needs the repo root added here
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 DEFAULT_BASE = "https://mini.tail497910.ts.net"
 DEFAULT_PRIVATE = "http://127.0.0.1:8700"
 CALLBACK = "http://127.0.0.1:8765/callback"  # loopback redirect: never contacted, the script reads the code itself

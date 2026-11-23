@@ -755,8 +755,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-age-days", type=float, default=EVIDENCE_MAX_AGE_DAYS)
     try:
         a = ap.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as e:  # --help exits 0, a usage error 2
+        return e.code if isinstance(e.code, int) else 2
     o = Options(live=a.live, db=a.db, max_age_days=a.max_age_days, include_infra=a.include_infra)
     if a.agents_dir:
         o.agents_dir = a.agents_dir

@@ -5,5 +5,6 @@
 # The owner token comes from the environment only (never argv); nothing secret is printed. Exit 0 pass, 1 a check failed, 2 setup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"  # `import hub` from scripts/*.py (uv run does not put the repo on sys.path)
 [ -n "${HUB_TOKEN_ADMIN:-}" ] || { echo "set HUB_TOKEN_ADMIN to the owner (ayman) token" >&2; exit 2; }
 exec uv run python scripts/oauth_smoke.py "$@"
