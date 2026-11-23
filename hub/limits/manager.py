@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,7 +17,9 @@ AGENT_SENDS_PER_MIN = 30
 ROOM_MSGS_PER_MIN = 120
 TOOL_CALLS_PER_MIN = 120  # MCP tool calls of any kind, per agent (owner exempt)
 ROOM_OPS_PER_MIN = 20  # create_room / invite / opening a new DM, per agent
-HOP_LIMIT = 6
+HOP_LIMIT = max(
+    2, int(os.environ.get("HUB_HOP_LIMIT", "6"))
+)  # loop breaker; Ayman 2026-11-23: agents must be able to converse
 
 
 class Limits:
