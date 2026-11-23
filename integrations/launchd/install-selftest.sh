@@ -7,6 +7,8 @@
 set -euo pipefail
 LABEL=com.agent-infra.selftest
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=lib.sh
+. "$REPO/integrations/launchd/lib.sh"
 AGENTS_DIR="${AGENTS_DIR:-$HOME/Library/LaunchAgents}"; LAUNCHCTL="${LAUNCHCTL:-launchctl}"; SECURITY="${SECURITY:-security}"
 DEST="$AGENTS_DIR/$LABEL.plist"; UID_="$(id -u)"
 
@@ -32,8 +34,7 @@ TXT
     sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" "$REPO/integrations/launchd/$LABEL.plist" > "$DEST"
     chmod 644 "$DEST"
     [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$DEST" >/dev/null
-    "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
-    "$LAUNCHCTL" bootstrap "gui/$UID_" "$DEST"
+    launchd_reload "$LABEL" "$DEST" --scheduled || exit 1
     echo "installed $LABEL (04:30 daily). Run once: scripts/selftest.sh"
     ;;
   --uninstall)

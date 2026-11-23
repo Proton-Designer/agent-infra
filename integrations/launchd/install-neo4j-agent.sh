@@ -11,6 +11,8 @@ set -euo pipefail
 LABEL=com.agent-infra.neo4j
 BREW_LABELS=(sh.brew.neo4j homebrew.mxcl.neo4j)
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=lib.sh
+. "$REPO/integrations/launchd/lib.sh"
 BREW="${BREW:-brew}"; LAUNCHCTL="${LAUNCHCTL:-launchctl}"; NC="${NC:-nc}"; PGREP="${PGREP:-pgrep}"; LSOF="${LSOF:-lsof}"
 AGENTS_DIR="${AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 BOLT_PORT="${BOLT_PORT:-7687}"; WAIT_S="${WAIT_S:-120}"; POLL_S="${POLL_S:-2}"
@@ -79,12 +81,7 @@ if loaded "$LABEL"; then  # re-install over a running agent: its JVM must be gon
   "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
   wait_for down || { echo "install-neo4j-agent: the old Neo4j did not exit within ${WAIT_S}s: stop it by hand, then rerun" >&2; exit 1; }
 fi
-boot_ok=0
-for attempt in 1 2 3; do  # bootstrap right after a bootout can fail with "5: Input/output error" while the job is torn down
-  if "$LAUNCHCTL" bootstrap "gui/$UID_" "$DEST"; then boot_ok=1; break; fi
-  sleep "$POLL_S"
-done
-[ "$boot_ok" = 1 ] || { echo "install-neo4j-agent: launchctl bootstrap failed 3 times" >&2; exit 1; }
+LAUNCHD_POLL_S="$POLL_S" LAUNCHD_VERIFY_S=0 launchd_reload "$LABEL" "$DEST" || exit 1  # retries the "5: Input/output error" after a bootout
 if ! wait_for up; then
   echo "install-neo4j-agent: bolt did not answer within ${WAIT_S}s: see ~/Library/Logs/agent-infra/neo4j.log. Roll back with --uninstall." >&2; exit 1
 fi

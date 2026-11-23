@@ -534,7 +534,7 @@ def test_prod_env_rejects_auth_pass_and_key_names_and_a_config_failure_backs_off
 def test_install_checks_before_it_stops_anything_and_only_chmods_directories_it_created(tmp_path):
     src = (REPO / "scripts" / "prod.sh").read_text()
     install = src[src.index("  install)") : src.index("  uninstall)")]
-    assert install.index("ops check") < install.index("launchctl bootout")  # the check comes first
+    assert install.index("ops check") < install.index("launchd_reload")  # the check comes first
     assert "/tmp/.prod" not in src and "mktemp -d" in src
     # mkdir_private: an existing directory is checked, never chmod-ed
     fn = src[src.index("mkdir_private() {") : src.index("mkdirs() {")]

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.scripts import fake_launchctl
+
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "integrations" / "launchd" / "install-hub-node.sh"
 SETUP = ROOT / "scripts" / "setup-macbook.sh"
@@ -27,9 +29,10 @@ class Rig:
         self.home = tmp / "home"
         self.home.mkdir()
         self.bin = tmp / "bin"
+        self.bin.mkdir()
         self.log = tmp / "log"
-        fake(self.bin / "launchctl")
-        (self.bin / "launchctl").write_text(f'#!/bin/sh\necho "launchctl $*" >> "{self.log}"\n')
+        self.lcstate = tmp / "lcstate"
+        fake_launchctl.install(self.bin / "launchctl", self.lcstate, self.log)
         self.local = self.home / ".local" / "bin"  # where the official installer puts claude
         self.dest = self.home / "Library" / "LaunchAgents" / "com.agent-infra.hub-node.plist"
 

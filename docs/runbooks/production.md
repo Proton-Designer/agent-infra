@@ -78,3 +78,7 @@ Resume gotchas (measured on claude 2.1.330): (1) `USER`/`LOGNAME` must be in the
 
 ## Backup in one line
 Nightly 03:15 backup: `scripts/prod.sh backup` (now), `scripts/drill-backup.sh` (prove it restores; read-only; also in the daily self-test), details above.
+
+## Reloading a LaunchAgent (all installers)
+
+Every installer (`install-hub-node.sh`, `install-mini-worker.sh`, `install-selftest.sh`, `install-tailscaled.sh`, `install-neo4j-agent.sh`, `scripts/prod.sh install|restart`) reloads through `launchd_reload` in `integrations/launchd/lib.sh`: bootout (not-loaded is fine), wait up to 10 s until `launchctl print` no longer knows the job, `bootstrap` with 3 tries 1 s apart (a bootstrap right after a bootout can fail with `Bootstrap failed: 5: Input/output error`; "already loaded" counts as success), then verify it is loaded and running. Loaded but not running only warns (e.g. a worker still missing its Keychain item); a final failure exits 1 and prints the exact `launchctl bootstrap gui/<uid> <plist>` to run by hand. Knobs: `LAUNCHD_GONE_S`, `LAUNCHD_TRIES`, `LAUNCHD_POLL_S`, `LAUNCHD_VERIFY_S`. The drill scripts keep their own retries.

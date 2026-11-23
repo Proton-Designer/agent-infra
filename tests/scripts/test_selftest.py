@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.scripts import fake_launchctl
+
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
     "selftest_post", ROOT / "scripts" / "selftest_post.py"
@@ -226,7 +228,7 @@ def installer(tmp_path, *args):
     agents = tmp_path / "agents"
     bin_ = tmp_path / "ibin"
     bin_.mkdir(exist_ok=True)
-    (bin_ / "launchctl").write_text(f'#!/bin/sh\necho "launchctl $*" >> "{tmp_path}/ilog"\n')
+    fake_launchctl.install(bin_ / "launchctl", tmp_path / "lcstate", tmp_path / "ilog")
     (bin_ / "security").write_text(f'#!/bin/sh\n[ -f "{tmp_path}/nokey" ] && exit 44\nexit 0\n')
     for f in bin_.iterdir():
         f.chmod(0o755)

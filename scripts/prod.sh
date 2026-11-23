@@ -18,6 +18,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$(pwd -P)"
 UID_="$(id -u)"
+# shellcheck source=../integrations/launchd/lib.sh
+. "$REPO/integrations/launchd/lib.sh"
 UNITS=(hub brain-mcp brain-indexer backup)
 SERVICES=(hub brain-mcp brain-indexer)
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
@@ -80,10 +82,11 @@ case "$cmd" in
         else echo ">> $u: installed but NOT started (fix the problems above, then: scripts/prod.sh restart $u)"; fi
         continue
       fi
-      launchctl bootout "gui/$UID_/com.agent-infra.$u" 2>/dev/null || true
-      launchctl bootstrap "gui/$UID_" "$plist"
+      if [ "$u" = backup ]; then scheduled=--scheduled; else scheduled=""; fi
+      launchd_reload "com.agent-infra.$u" "$plist" $scheduled || { echo ">> $u: NOT loaded (see above); the other units continue"; rc=1; continue; }
       echo ">> $u: loaded"
     done
+    exit "${rc:-0}"
     ;;
   uninstall)
     for u in "${UNITS[@]}"; do
@@ -128,7 +131,7 @@ case "$cmd" in
       if launchctl print "gui/$UID_/com.agent-infra.$s" >/dev/null 2>&1; then
         launchctl kickstart -k "gui/$UID_/com.agent-infra.$s"
       else
-        launchctl bootstrap "gui/$UID_" "$AGENTS/com.agent-infra.$s.plist"
+        launchd_reload "com.agent-infra.$s" "$AGENTS/com.agent-infra.$s.plist" || { echo ">> $s: NOT restarted (see above)"; continue; }
       fi
       echo ">> $s: restarted"
     done

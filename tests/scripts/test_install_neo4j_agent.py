@@ -257,7 +257,7 @@ def test_bootstrap_is_retried_after_an_input_output_error(rig):
     (rig.st / "bootstrap_eio").write_text("9")
     (rig.st / "loaded" / "com.agent-infra.neo4j").unlink()
     r = rig.run()
-    assert r.returncode == 1 and "bootstrap failed 3 times" in r.stderr
+    assert r.returncode == 1 and "bootstrap of com.agent-infra.neo4j failed 3 times" in r.stderr
 
 
 def test_paths_with_sed_special_characters_render_a_valid_plist(rig, tmp_path):

@@ -6,6 +6,8 @@
 set -euo pipefail
 LABEL=com.agent-infra.tailscaled
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=lib.sh
+. "$REPO/integrations/launchd/lib.sh"
 STATE="$HOME/Library/Application Support/agent-infra/tailscale"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 if [ "${1:-}" = "--uninstall" ]; then
@@ -19,6 +21,5 @@ cat > "$HOME/.local/bin/ts" <<WRAP
 exec /opt/homebrew/opt/tailscale/bin/tailscale --socket="$STATE/tailscaled.sock" "\$@"
 WRAP
 chmod 755 "$HOME/.local/bin/ts"
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$DEST"
+launchd_reload "$LABEL" "$DEST" || exit 1
 echo "installed $LABEL; CLI wrapper: ~/.local/bin/ts"
