@@ -114,3 +114,30 @@ async def test_gemini_kind_on_a_local_tier_keeps_the_full_tool_list(env: Env):
     await env.agent("gem-local", "gemini", "local")
     async with env.session("gem-local") as s:
         assert len((await s.list_tools()).tools) >= 20
+
+
+def test_open_nested_objects_are_not_advertised_to_gemini():
+    """2026-11-23: Gemini refused the whole tool list over `send.data` ({"type": "object"} without properties)."""
+    from hub.mcp.gemini_schema import clean_tool
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "data": {
+                "anyOf": [{"type": "object", "additionalProperties": True}, {"type": "null"}],
+                "default": None,
+            },
+            "list": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"meta": {"type": "object"}, "a": {"type": "string"}},
+                },
+            },
+        },
+        "required": ["text", "data"],
+    }
+    out = clean_tool(schema)
+    assert set(out["properties"]) == {"text", "list"} and out["required"] == ["text"]
+    assert set(out["properties"]["list"]["items"]["properties"]) == {"a"}

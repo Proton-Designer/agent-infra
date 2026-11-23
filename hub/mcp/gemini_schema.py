@@ -65,3 +65,31 @@ def clean(node: Any) -> Any:
     if "description" not in out and isinstance(node.get("description"), str):
         out["description"] = node["description"]
     return out
+
+
+def _drop_open_objects(node: Any) -> Any:
+    """Gemini refuses a nested `type: object` with no `properties` ("should be non-empty for OBJECT type"), which kills the
+    whole tool list (2026-11-23: `send.data`). Such free-form fields are optional extras; they are not advertised to Gemini
+    (the hub still accepts them if sent)."""
+    if not isinstance(node, dict):
+        return node
+    props = node.get("properties")
+    if isinstance(props, dict):
+        keep = {
+            name: _drop_open_objects(sub)
+            for name, sub in props.items()
+            if not (
+                isinstance(sub, dict) and sub.get("type") == "object" and not sub.get("properties")
+            )
+        }
+        node = {**node, "properties": keep}
+        if isinstance(node.get("required"), list):
+            node["required"] = [r for r in node["required"] if r in keep]
+    if isinstance(node.get("items"), dict):
+        node = {**node, "items": _drop_open_objects(node["items"])}
+    return node
+
+
+def clean_tool(schema: Any) -> Any:
+    """`clean` plus the Gemini-only removal of open nested objects: what tool parameters are advertised as."""
+    return _drop_open_objects(clean(schema))

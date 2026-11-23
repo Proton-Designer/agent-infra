@@ -17,7 +17,7 @@ from starlette.routing import Route
 
 from hub.mcp import tools, voice
 from hub.mcp.auth import authenticate
-from hub.mcp.gemini_schema import clean as gemini_clean
+from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
 
 INSTRUCTIONS = (
