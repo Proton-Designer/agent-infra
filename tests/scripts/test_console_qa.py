@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -437,3 +439,64 @@ def test_sigterm_and_sighup_run_the_teardown_and_the_handlers_are_restored(monke
     assert qa.run(Path("/nonexistent-out"), "/bin/true") == 2
     assert all(h is qa._terminate for h in seen.values())  # installed while running ...
     assert {s: signal.getsignal(s) for s in before} == before  # ... and put back afterwards
+
+
+# ------------------------------------------------------------------ TASK-083: killing the wrapper must reach the python
+def _wrapper_in_tmp(tmp_path: Path, wrapper_text: str) -> tuple[subprocess.Popen, Path]:
+    """A tmp 'repo' holding the given wrapper and a stand-in console_qa.py that records its pid and waits to be killed."""
+    (tmp_path / "scripts").mkdir()
+    sh = tmp_path / "scripts" / "console-qa.sh"
+    sh.write_text(wrapper_text)
+    sh.chmod(0o755)
+    pidfile = tmp_path / "pid"
+    (tmp_path / "scripts" / "console_qa.py").write_text(
+        f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+    )
+    proc = subprocess.Popen(
+        [str(sh)], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )  # noqa: S603
+    for _ in range(200):
+        if pidfile.exists() and pidfile.read_text():
+            break
+        time.sleep(0.1)
+    return proc, pidfile
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def test_the_wrapper_execs_the_python_so_killing_it_kills_the_script(tmp_path):
+    real = (ROOT / "scripts" / "console-qa.sh").read_text()
+    proc, pidfile = _wrapper_in_tmp(tmp_path, real)
+    try:
+        assert pidfile.read_text(), "the stand-in script never started"
+        assert (
+            int(pidfile.read_text()) == proc.pid
+        )  # the wrapper's own pid IS the python: nothing in between
+        proc.terminate()
+        assert proc.wait(timeout=10) != 0
+        assert not _alive(int(pidfile.read_text()))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_positive_control_the_old_uv_run_wrapper_leaves_the_python_behind(tmp_path):
+    old = (ROOT / "scripts" / "console-qa.sh").read_text().split("PY=")[
+        0
+    ] + 'exec uv run python scripts/console_qa.py "$@"\n'
+    proc, pidfile = _wrapper_in_tmp(tmp_path, old)
+    try:
+        assert pidfile.read_text()
+        child = int(pidfile.read_text())
+        assert child != proc.pid  # uv is still the parent: a signal to it does not stop the script
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+        with contextlib.suppress(OSError):
+            os.kill(child, 9)
