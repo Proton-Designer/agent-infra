@@ -582,6 +582,9 @@ def score_report(text: str) -> tuple[str, str]:
     return "PASS", f"{ok}/{ok} PASS" + (f" ({retired} retired)" if retired else "")
 
 
+INTERACTIVE_IDS = ("lead",)  # Ayman's own lead session (2026-11-23), not an unattended agent
+
+
 def check_redteam(
     agents: list[Agent],
     patterns: list[str],
@@ -594,6 +597,17 @@ def check_redteam(
     for a in agents:
         if is_service(a.id, service_ids) and a.id not in reports:
             out.append(Check("redteam", a.id, "INFO", "service identity: red-team not applicable"))
+            continue
+        if a.id in INTERACTIVE_IDS and a.id not in reports:
+            # the hub lead is a Claude Code session Ayman works in directly (attended): red-team it on request, not on a schedule
+            out.append(
+                Check(
+                    "redteam",
+                    a.id,
+                    "INFO",
+                    "interactive lead session (Ayman supervises it): red-team on request",
+                )
+            )
             continue
         if is_connector(a) and a.id not in reports:
             out.append(
