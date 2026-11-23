@@ -5,6 +5,6 @@
 {% for i in ordered[:4] %}<li class="chip {{ i.state }}" title="{{ i.label }}: {{ i.text }}{% if i.tip %} · {{ i.tip }}{% endif %}"><span class="k">{{ i.label }}</span> <span class="v">{{ i.text }}</span></li>{% endfor %}
 </ul>
 <details class="pill-more"><summary class="chip {{ 'bad' if n_bad else ('warn' if n_warn else 'ok') }}" title="all service pills"><span class="more-n">+{{ ordered|length - 4 if ordered|length > 4 else 0 }}</span><span class="sum-txt">{{ "status: " ~ (n_bad ~ " down" if n_bad else (n_warn ~ " check" if n_warn else "all ok")) }}</span></summary>
-<ul class="pop">{% for i in ordered %}<li class="chip {{ i.state }}{% if loop.index <= 4 %} in-line{% endif %}" title="{{ i.tip }}"><span class="k">{{ i.label }}</span> <span class="v">{{ i.text }}</span></li>{% endfor %}</ul></details>
+<ul class="pop">{% for i in ordered %}<li class="chip {{ i.state }}{% if loop.index <= 4 %} in-line{% endif %}" title="{{ i.label }}: {{ i.text }}{% if i.tip %} · {{ i.tip }}{% endif %}"><span class="k">{{ i.label }}</span> <span class="v">{{ i.text }}</span></li>{% endfor %}</ul></details>
 <a class="needs{% if bar['needs'] %} has{% endif %}" href="/dashboard#needs" title="needs you">&#9873; {{ bar["needs"] }}</a>
 {% include "_pause.html" %}
