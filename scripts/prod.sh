@@ -120,9 +120,11 @@ case "$cmd" in
       launchctl print "gui/$UID_/com.agent-infra.neo4j" >/dev/null 2>&1 || die "Neo4j is not under com.agent-infra.neo4j: run integrations/launchd/install-neo4j-agent.sh"
       plist="$AGENTS/com.agent-infra.neo4j.plist"
       [ -f "$plist" ] || die "neo4j: NOT restarted: $plist is missing (integrations/launchd/install-neo4j-agent.sh)"
-      LAUNCHD_FREE_PORTS="7687 7474 7473" launchd_reload com.agent-infra.neo4j "$plist" || { echo ">> neo4j: NOT restarted: it was booted out and is NOT running (see above)"; exit 1; }
+      # the JVM must be GONE too (it closes bolt before it releases the store lock: a start in between dies on the lock, TASK-099)
+      LAUNCHD_GONE_PATTERN='org\.neo4j\.server' LAUNCHD_FREE_PORTS="7687 7474 7473" launchd_reload com.agent-infra.neo4j "$plist" || { echo ">> neo4j: NOT restarted: it was booted out and is NOT running (see above)"; exit 1; }
       LAUNCHD_HEALTHY_S="${LAUNCHD_HEALTHY_S:-90}" launchd_wait_healthy com.agent-infra.neo4j http://127.0.0.1:7474/ || { echo ">> neo4j: restarted but NOT healthy (see above)"; exit 1; }
-      echo ">> neo4j: restarted, http://127.0.0.1:7474/ answers"
+      launchd_wait_listening com.agent-infra.neo4j 7687 "${LAUNCHD_HEALTHY_S:-90}" || { echo ">> neo4j: restarted but bolt 7687 is NOT answering (see above)"; exit 1; }
+      echo ">> neo4j: restarted, http://127.0.0.1:7474/ and bolt 7687 answer"
       exit 0
     fi
     if [ -n "$t" ]; then

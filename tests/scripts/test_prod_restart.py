@@ -38,7 +38,15 @@ class Rig:
         (
             self.bin / "probe"
         ).write_text(  # busy while the file busy_<port> holds a positive number; each probe uses one
-            f'#!/bin/sh\nf="{tmp}/busy_$1"\necho "$1" >> "{tmp}/probed"\n[ -f "$f" ] || exit 1\n'
+            f'#!/bin/sh\nf="{tmp}/busy_$1"\necho "$1" >> "{tmp}/probed"\n'
+            f'[ "$1" = 7687 ] && [ -f "{tmp}/bolt_up" ] && [ -f "{self.state}/loaded/com.agent-infra.neo4j" ] && exit 0\n'
+            '[ -f "$f" ] || exit 1\n'
+            'n=$(cat "$f"); [ "$n" -gt 0 ] || exit 1\n[ "$n" = 999999 ] || echo $((n-1)) > "$f"\nexit 0\n'
+        )
+        (
+            self.bin / "pgrep"
+        ).write_text(  # a Neo4j JVM that outlives its sockets: matches while jvm_linger holds a positive number
+            f'#!/bin/sh\necho "$*" >> "{tmp}/pgrep.log"\nf="{tmp}/jvm_linger"\n[ -f "$f" ] || exit 1\n'
             'n=$(cat "$f"); [ "$n" -gt 0 ] || exit 1\n[ "$n" = 999999 ] || echo $((n-1)) > "$f"\nexit 0\n'
         )
         (self.bin / "curl").write_text(
@@ -57,7 +65,7 @@ class Rig:
         e = {
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
             "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents),
-            "AGENT_INFRA_LOGS": str(self.tmp / "logs"), "LAUNCHD_PORT_PROBE": str(self.bin / "probe"),
+            "AGENT_INFRA_LOGS": str(self.tmp / "logs"), "LAUNCHD_PORT_PROBE": str(self.bin / "probe"), "PGREP": str(self.bin / "pgrep"),
             "CURL": str(self.bin / "curl"), "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2",
             "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0", **env,
         }  # fmt: skip
@@ -155,6 +163,7 @@ def test_a_failing_check_means_not_restarted_and_exit_1(rig):
 def neo4j(rig: Rig) -> None:
     (rig.agents / "com.agent-infra.neo4j.plist").write_text("<plist/>")
     (rig.state / "loaded" / "com.agent-infra.neo4j").write_text("")
+    (rig.tmp / "bolt_up").write_text("")  # bolt listens once the job is loaded again
 
 
 def test_neo4j_restart_waits_for_its_three_ports_and_the_http_endpoint_without_kickstart(rig):
@@ -167,7 +176,7 @@ def test_neo4j_restart_waits_for_its_three_ports_and_the_http_endpoint_without_k
     assert "kickstart" not in v and v.index("bootout") < v.index("bootstrap")
     assert rig.probed() >= {"7687", "7474", "7473"}
     assert "http://127.0.0.1:7474/" in (rig.tmp / "curled").read_text()
-    assert "neo4j: restarted, http://127.0.0.1:7474/ answers" in r.stdout
+    assert "neo4j: restarted, http://127.0.0.1:7474/ and bolt 7687 answer" in r.stdout
 
 
 def test_neo4j_with_a_port_that_never_frees_or_no_answer_fails_clearly(rig):
@@ -197,3 +206,46 @@ def test_neo4j_not_under_our_agent_or_without_a_plist_is_refused_untouched(rig):
     )  # loaded but the plist file is gone
     r = rig.run("neo4j")
     assert r.returncode != 0 and "is missing" in r.stderr and "bootout" not in rig.verbs()
+
+
+def test_neo4j_waits_for_the_jvm_to_exit_not_just_for_its_ports(rig):
+    """TASK-099 (S1): bolt/http close BEFORE the JVM releases the store lock; a bootstrap in that window dies on the lock."""
+    neo4j(rig)
+    (rig.tmp / "jvm_linger").write_text(
+        "4"
+    )  # the JVM is still there for 4 more polls, with every port already free
+    r = rig.run("neo4j")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (rig.tmp / "pgrep.log").read_text().count(
+        "org\\.neo4j\\.server"
+    ) >= 5  # polled until it was gone
+    assert (
+        rig.tmp / "jvm_linger"
+    ).read_text().strip() == "0"  # ... and bootstrap only came after that
+    # the other services do not wait for a process pattern (only neo4j sets it)
+    (rig.tmp / "pgrep.log").unlink()
+    assert rig.run("hub").returncode == 0 and not (rig.tmp / "pgrep.log").exists()
+
+
+def test_a_jvm_that_never_exits_fails_before_the_bootstrap_with_a_clear_message(rig):
+    neo4j(rig)
+    (rig.tmp / "jvm_linger").write_text("999999")
+    r = rig.run("neo4j", LAUNCHD_PROC_GONE_S="1")
+    assert r.returncode == 1 and "bootstrap" not in rig.verbs()
+    assert (
+        "org\\.neo4j\\.server" in r.stderr
+        and "NOT running" in r.stderr
+        and "launchctl bootstrap" in r.stderr
+    )
+    assert "booted out and is NOT running" in r.stdout
+
+
+def test_neo4j_is_only_restarted_when_bolt_answers_not_just_http(rig):
+    neo4j(rig)
+    (rig.tmp / "bolt_up").unlink()  # http answers (fake curl), bolt never listens
+    r = rig.run("neo4j", LAUNCHD_HEALTHY_S="1")
+    assert (
+        r.returncode == 1
+        and "bolt 7687 is NOT answering" in r.stdout
+        and "nothing listens on 127.0.0.1:7687" in r.stderr
+    )

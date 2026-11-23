@@ -68,6 +68,7 @@ DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86_400
 MAX_PER_HOUR = 30
+WAKE_PENDING = "pending"  # wake_log.error of a dispatched node wake until its result arrives (ops.services mirrors it; tested)
 LIVE_GRACE_S = 75.0  # a heartbeat this recent counts as listening (between long-poll windows)
 RESULT_TIMEOUT_S = 60.0
 HTTP_TIMEOUT_S = 10.0
@@ -602,7 +603,7 @@ class WakeDispatcher:
                     "count": count,
                     "room": top,
                 }
-                await self._log(agent_id, wtype, text, ok=False, error="pending", wid=wid)
+                await self._log(agent_id, wtype, text, ok=False, error=WAKE_PENDING, wid=wid)
                 self._awaiting[wid] = _Await(agent_id, node_id, self._now() + RESULT_TIMEOUT_S)
                 await self.notifier.emit("wake_request", data, [node_id])
             return

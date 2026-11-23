@@ -28,7 +28,7 @@ SELFTEST_STALE_H = 36.0
 BACKUP_WARN_H, BACKUP_DOWN_H = 30.0, 72.0
 DEFAULT_CAP = 30
 DAY_S = 86400.0
-WAKE_PENDING = "pending"  # hub/delivery/wake.py: wake_log.error of a dispatched node wake whose result has not arrived
+WAKE_PENDING = "pending"  # == hub.delivery.wake.WAKE_PENDING (not imported: ops stays light; tests/ops/test_services.py pins them equal)
 WAKE_PENDING_S = 120.0
 LABELS = {
     "hub-node": "com.agent-infra.hub-node",
@@ -251,6 +251,12 @@ def neo4j_agent_row(installed: bool, loaded: str | None, known: bool) -> Row:
     if known:
         if loaded == "running":
             return Row(name, OK, "com.agent-infra.neo4j loaded and running (KeepAlive)")
+        if loaded and loaded.startswith("crash loop"):
+            return Row(
+                name,
+                DOWN,
+                f"com.agent-infra.neo4j is {loaded}: see ~/Library/Logs/agent-infra/neo4j.log",
+            )
         if loaded:
             return restarting(name, loaded) or Row(
                 name, WARN, f"com.agent-infra.neo4j is loaded but launchd says it is '{loaded}'"
@@ -374,6 +380,11 @@ def launchd_state(label: str, uid: int, run: Runner = run_cmd) -> str | None:
         return "running"
     if re.search(r"^\s*pid = \d+", out, re.M):
         return "running"
+    if m and m.group(1) in RESTARTING:
+        # between exit and respawn a healthy job and a crash-looping one look the same; the last exit code tells them apart
+        e = re.search(r"^\s*last exit code = (\d+)", out, re.M)
+        if e and int(e.group(1)) != 0:
+            return f"crash loop (last exit {e.group(1)})"
     return "loaded" if not m else m.group(1)
 
 

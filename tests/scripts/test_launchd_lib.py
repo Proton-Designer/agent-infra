@@ -336,3 +336,81 @@ def test_wait_healthy_failure_says_not_serving_and_names_the_restart_command(rig
         and "scripts/prod.sh restart hub" in r.stderr
     )
     assert "http://127.0.0.1:8700/healthz" in r.stderr and "hub.err.log" in r.stderr
+
+
+def fake_pgrep(rig: Rig, linger: int) -> Path:
+    f = rig.tmp / "linger"
+    f.write_text(str(linger))
+    g = rig.tmp / "pgrep"
+    g.write_text(
+        f'#!/bin/sh\necho "$*" >> "{rig.tmp}/pgrep.log"\nn=$(cat "{f}"); [ "$n" -gt 0 ] || exit 1\n'
+        f'[ "$n" = 999999 ] || echo $((n-1)) > "{f}"\nexit 0\n'
+    )
+    g.chmod(0o755)
+    return g
+
+
+def test_a_lingering_process_is_waited_for_before_the_bootstrap(rig):
+    rig.load()
+    g = fake_pgrep(rig, 3)
+    r = rig.reload(
+        LAUNCHD_GONE_PATTERN="org\\.neo4j\\.server", PGREP=str(g), LAUNCHD_PROC_GONE_S="10"
+    )
+    assert r.returncode == 0, r.stderr
+    assert (rig.tmp / "pgrep.log").read_text().count("-f org") == 4 and len(
+        rig.lines("bootstrap")
+    ) == 1
+    assert (rig.tmp / "linger").read_text().strip() == "0"
+    # without the pattern pgrep is never asked (positive control: the other installers are unchanged)
+    (rig.tmp / "pgrep.log").unlink()
+    assert rig.reload(PGREP=str(g)).returncode == 0 and not (rig.tmp / "pgrep.log").exists()
+
+
+def test_a_process_that_never_exits_fails_without_bootstrapping(rig):
+    rig.load()
+    g = fake_pgrep(rig, 999999)
+    r = rig.reload(
+        LAUNCHD_GONE_PATTERN="org\\.neo4j\\.server", PGREP=str(g), LAUNCHD_PROC_GONE_S="1"
+    )
+    assert r.returncode == 1 and rig.lines("bootstrap") == []
+    assert (
+        "still running 1s after" in r.stderr
+        and "NOT running" in r.stderr
+        and f"launchctl bootstrap gui/{os.getuid()} {rig.plist}" in r.stderr
+    )
+
+
+def test_wait_listening_waits_for_the_port_and_names_the_restart_command(rig):
+    srv, port = listener()
+    srv.close()  # nothing listens yet
+    e = {**os.environ, "LAUNCHD_POLL_S": "0.1"}
+    r = subprocess.run(
+        ["bash", "-c", f'. "{LIB}"; launchd_wait_listening com.agent-infra.neo4j {port} 1'],
+        env=e,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (
+        r.returncode == 1
+        and "NOT serving" in r.stderr
+        and "scripts/prod.sh restart neo4j" in r.stderr
+    )
+    srv2 = socket.socket()
+    srv2.bind(("127.0.0.1", 0))
+    srv2.listen(512)
+    try:
+        r = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'. "{LIB}"; launchd_wait_listening com.agent-infra.neo4j {srv2.getsockname()[1]} 5',
+            ],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert r.returncode == 0  # positive control
+    finally:
+        srv2.close()

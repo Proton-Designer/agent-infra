@@ -3,7 +3,9 @@
 #   LAUNCHCTL (default launchctl), LAUNCHD_GONE_S (25: wait for the old job to disappear; launchd's own ExitTimeOut is 20 s), LAUNCHD_TRIES (3 bootstrap tries),
 #   LAUNCHD_POLL_S (1: pause between polls/tries), LAUNCHD_VERIFY_S (5: wait for state running / a pid),
 #   LAUNCHD_FREE_PORTS ("8700 8720": loopback ports that must be free before bootstrap), LAUNCHD_FREE_PORTS_S (30),
-#   LAUNCHD_PORT_PROBE (tests: a command that exits 0 when the port given as $1 is busy), CURL (curl).
+#   LAUNCHD_PORT_PROBE (tests: a command that exits 0 when the port given as $1 is busy), CURL (curl),
+#   LAUNCHD_GONE_PATTERN (a pgrep -f pattern, e.g. 'org\.neo4j\.server': the PROCESS must be gone too, not just the job and its
+#   ports) + LAUNCHD_PROC_GONE_S (60) + PGREP (pgrep).
 #
 #   launchd_reload <label> <plist> [--scheduled]
 #     1. bootout (a job that is not loaded is fine)
@@ -16,6 +18,9 @@
 #   With LAUNCHD_FREE_PORTS set, step 2b waits (<= LAUNCHD_FREE_PORTS_S) until nothing listens on those ports: the old process
 #   keeps its sockets for a moment after the job is gone, and a new hub that starts into them dies with Errno 48 and crash-loops
 #   under KeepAlive (2026-11-22 20:11, kickstart -k). It never kills anything: a port held by a stranger is a clear failure.
+#   With LAUNCHD_GONE_PATTERN set, step 2c also waits until no process matches it: a JVM closes its sockets BEFORE it releases
+#   its store lock and exits, and `launchctl bootout` returns before the process is gone, so a start in that window dies on the
+#   lock and respawns (the 2026-11-22 Neo4j outage; TASK-052b/099).
 #   Returns 0, or 1 with one clear line on stderr: the service has been booted out and is now NOT running (step 1 already
 #   happened), plus the exact manual command. ("already" in a bootstrap error counts as success because step 2 proved the old
 #   job was gone; the loaded check in step 4 still has to hold. A bootout that fails for any reason is ignored: step 2 decides.)
@@ -55,6 +60,32 @@ launchd_wait_healthy() {
   done
 }
 
+# launchd_wait_proc_gone <label> <plist> <pgrep -f pattern>: wait until no process matches. Returns 1 (message) on timeout.
+launchd_wait_proc_gone() {
+  local label="$1" plist="$2" pat="$3" dom="gui/$(id -u)" secs="${LAUNCHD_PROC_GONE_S:-60}" poll="${LAUNCHD_POLL_S:-1}" end
+  end=$((SECONDS + secs))
+  while "${PGREP:-pgrep}" -f "$pat" >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "launchd_reload: a process matching '$pat' is still running ${secs}s after $label was booted out: $label is NOT running. See what holds it: pgrep -fl '$pat' (a second copy started by something else?). Once it has exited: launchctl bootstrap $dom $plist" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
+# launchd_wait_listening <label> <port> [timeout_s]: wait until something listens on 127.0.0.1:<port> (default 90 s).
+launchd_wait_listening() {
+  local label="$1" port="$2" secs="${3:-${LAUNCHD_HEALTHY_S:-90}}" poll="${LAUNCHD_POLL_S:-1}" end svc="${1#com.agent-infra.}"
+  end=$((SECONDS + secs))
+  until launchd_port_busy "$port"; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "launchd_reload: nothing listens on 127.0.0.1:$port ${secs}s after $label started: it is NOT serving. See ~/Library/Logs/agent-infra/$svc.log, then: scripts/prod.sh restart $svc" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
@@ -68,6 +99,9 @@ launchd_reload() {
     fi
     sleep "$poll"
   done
+  if [ -n "${LAUNCHD_GONE_PATTERN:-}" ]; then
+    launchd_wait_proc_gone "$label" "$plist" "$LAUNCHD_GONE_PATTERN" || return 1
+  fi
   if [ -n "${LAUNCHD_FREE_PORTS:-}" ]; then
     # shellcheck disable=SC2086  # a space-separated list of ports
     launchd_wait_ports "$label" "$plist" $LAUNCHD_FREE_PORTS || return 1

@@ -424,3 +424,40 @@ def test_a_dispatched_wake_without_a_result_is_in_flight_not_failed():
 def test_the_neo4j_agent_text_does_not_repeat_itself():
     r = sv.neo4j_agent_row(True, "not running", True)
     assert r.state == "warn" and r.detail.count("not running") == 1
+
+
+def test_a_restarting_job_with_a_failing_last_exit_is_a_crash_loop_not_a_restart():
+    """TASK-099 (S2): between exit and respawn a healthy job and a crash-looping one look alike; `last exit code` tells them apart."""
+
+    def out(state, last):
+        return lambda argv, t: (0, f"\tstate = {state}\n\tlast exit code = {last}\n")
+
+    assert sv.launchd_state("a", 501, out("spawn scheduled", 78)) == "crash loop (last exit 78)"
+    assert sv.launchd_state("a", 501, out("waiting", 1)) == "crash loop (last exit 1)"
+    assert (
+        sv.launchd_state("a", 501, out("spawn scheduled", 0)) == "spawn scheduled"
+    )  # a clean exit: just restarting
+    assert sv.launchd_state("a", 501, out("spawn scheduled", "(never exited)")) == "spawn scheduled"
+    assert (
+        sv.launchd_state("a", 501, out("running", 78)) == "running"
+    )  # running now: the old exit is history
+    assert (
+        sv.launchd_state("a", 501, lambda a, t: (0, "\tstate = spawn scheduled\n"))
+        == "spawn scheduled"
+    )
+    node = {"id": "node-mini", "connected": 1, "heartbeat_at": iso(NOW)}
+    loop = "crash loop (last exit 78)"
+    assert sv.node_row(True, loop, True, [node], None, NOW).state == "down"
+    assert sv.worker_row(True, loop, True, {"runs": [], "cap": 30}, None, NOW).state == "down"
+    assert sv.tailscaled_row(True, loop, True, True).state == "down"
+    r = sv.neo4j_agent_row(True, loop, True)
+    assert r.state == "down" and "crash loop" in r.detail
+    # positive controls: the same states without a failing exit stay a WARN
+    assert sv.node_row(True, "spawn scheduled", True, [node], None, NOW).state == "warn"
+    assert sv.neo4j_agent_row(True, "spawn scheduled", True).state == "warn"
+
+
+def test_the_wake_pending_code_mirrors_the_dispatcher():
+    from hub.delivery import wake
+
+    assert sv.WAKE_PENDING == wake.WAKE_PENDING
