@@ -51,6 +51,7 @@ import httpx
 from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
+from hub.db.util import now as utc_now
 from hub.delivery.notify import Notifier
 
 log = logging.getLogger("hub.wake")
@@ -462,6 +463,7 @@ class WakeDispatcher:
         self._ops_logged_until = 0.0
         self._rings: dict[str, _Ring] = {}  # github rings not yet followed by a read
         self._lapsed: dict[str, _Ring] = {}  # alerted; cleared when the agent reads
+        self._lapse_loaded = False  # rings/lapses are persisted in hub_state (key wake_rings)
         self._failed_logged: dict[
             tuple[str, str], float
         ] = {}  # (agent, error) -> next #ops post allowed
@@ -773,12 +775,14 @@ class WakeDispatcher:
                         await client.aclose()
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
         if ok:
+            await self._load_lapses()
             if agent_id not in self._lapsed:  # one alert per lapse; a read clears it
                 marks = dict(st.marks) if st else {}
                 prev = self._rings.get(agent_id)
                 self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
                 if prev:
                     prev.marks.update(marks)
+                await self._save_lapses()
         else:
             await self._ops_alert(
                 f"Doorbell for {name} failed ({error}): the GitHub PR comment on "
@@ -846,7 +850,45 @@ class WakeDispatcher:
                 return False
         return True
 
+    async def _load_lapses(self) -> None:
+        """Restore rings and lapses a restart would otherwise forget (once per process)."""
+        if self._lapse_loaded:
+            return
+        self._lapse_loaded = True
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+        try:
+            data = json.loads(row["value"]) if row else {}
+            for name, into in (("rings", self._rings), ("lapsed", self._lapsed)):
+                for agent_id, r in (data.get(name) or {}).items():
+                    marks = {str(k): int(v) for k, v in (r.get("marks") or {}).items()}
+                    into.setdefault(agent_id, _Ring(float(r["at"]), marks))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass  # a damaged row is worth nothing: start clean
+
+    async def _save_lapses(self) -> None:
+        value = json.dumps(
+            {
+                name: {a: {"at": r.at, "marks": r.marks} for a, r in d.items()}
+                for name, d in (("rings", self._rings), ("lapsed", self._lapsed))
+            }
+        )
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES ('wake_rings', ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (value, utc_now()),
+            )
+
     async def _check_lapses(self) -> None:
+        await self._load_lapses()
+        before = (set(self._rings), set(self._lapsed))
+        try:
+            await self._check_lapses_inner()
+        finally:
+            if (set(self._rings), set(self._lapsed)) != before:
+                await self._save_lapses()
+
+    async def _check_lapses_inner(self) -> None:
         now = self._now()
         for agent_id, ring in list(self._lapsed.items()):
             if await self._has_read(agent_id, ring):

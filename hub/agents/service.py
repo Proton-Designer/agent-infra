@@ -511,7 +511,9 @@ ON_DEMAND_KINDS = (
 )  # OAuth connectors: Ayman opens them
 
 
-def reachability(kind: str, wake_raw: str | None, status: str) -> str | None:
+def reachability(
+    kind: str, wake_raw: str | None, status: str, agent_id: str | None = None
+) -> str | None:
     """Why an agent that shows `offline` can still be reached (TASK-122). None when it is connected
     (the real idle/busy/blocked/away is shown) or when nothing reaches it. Derived from the wake
     registration and the kind only: no extra state, nothing probed."""
@@ -532,6 +534,12 @@ def reachability(kind: str, wake_raw: str | None, status: str) -> str | None:
         return "reachable (routine)"
     if kind == "spectre":
         return "reachable (bridge)"
+    if (
+        kind == "voice"
+    ):  # Jarvis reads inbound DMs aloud; quiet hours default 23:00-07:00 (JARVIS_QUIET_HOURS)
+        return "reachable (voice listener, quiet hours 23-07 by default)"
+    if agent_id == "mini-worker":  # picks up tasks posted to #work-queue
+        return "reachable (task queue)"
     if kind in ON_DEMAND_KINDS:
         return "on demand (checks when Ayman talks to it)"
     return None
@@ -549,7 +557,9 @@ def _row(r: aiosqlite.Row) -> dict[str, Any]:
         "heartbeat_at": d.pop("heartbeat_at"),
         "connected": bool(d.pop("connected") or 0),
     }
-    d["presence"]["reachability"] = reachability(d["kind"], wake_raw, d["presence"]["status"])
+    d["presence"]["reachability"] = reachability(
+        d["kind"], wake_raw, d["presence"]["status"], d["id"]
+    )
     d.pop("revoked_at", None)
     return d
 

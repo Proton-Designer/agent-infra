@@ -275,7 +275,9 @@ def _reachability(r: Any) -> str | None:
     from hub.agents.service import reachability
 
     live = bool(r["connected"]) or (r["heartbeat_at"] or "") > in_seconds(-120)
-    return reachability(r["kind"], r["wake"], (r["pstatus"] or "offline") if live else "offline")
+    return reachability(
+        r["kind"], r["wake"], (r["pstatus"] or "offline") if live else "offline", r["id"]
+    )
 
 
 async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:

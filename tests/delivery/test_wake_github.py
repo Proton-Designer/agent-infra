@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from hub.agents import service
-from hub.delivery.wake import WakePolicy, validate_wake
+from hub.delivery.wake import WakeDispatcher, WakePolicy, validate_wake
 from tests.delivery.test_wake import SECRET, Rig, rig  # noqa: F401  (rig is a fixture)
 
 TARGET = {"repo": "ayman/duet-doorbell", "pr": 7, "name": "Duet"}
@@ -145,6 +145,38 @@ async def test_a_lapse_is_alerted_once_and_resets_when_duet_reads(gh):
     gh.clock.advance(21 * 60)
     await gh.d.tick()
     assert len(await _ops(gh, "doorbell_lapsed")) == 2
+
+
+def _restarted(gh):  # noqa: F811
+    """A new dispatcher on the same database and clock: what a hub restart gives."""
+    d = WakeDispatcher(
+        gh.hub.db, gh.hub.app.state.notifier, http=gh.d._http, clock=gh.clock, default_tz="UTC",
+        policy=gh.d.policy, resolver=gh.d._resolve,
+    )  # fmt: skip
+    d._gh_token = gh.d._gh_token
+    d._secret = gh.d._secret
+    return d
+
+
+async def test_a_pending_ring_and_a_lapse_survive_a_hub_restart(gh):
+    room = await _duet(gh)
+    await gh.say("sender", room)  # ring
+    gh.clock.advance(10 * 60)
+    gh.d = _restarted(gh)  # restart with the ring pending
+    gh.clock.advance(11 * 60)
+    await gh.d.tick()
+    assert (
+        len(await _ops(gh, "doorbell_lapsed")) == 1
+    )  # the 21 min since the ring were not forgotten
+    gh.d = _restarted(gh)  # restart again while lapsed
+    gh.clock.advance(400)
+    await gh.say("sender", room)
+    await gh.d.tick()
+    assert len(await _ops(gh, "doorbell_lapsed")) == 1  # still one alert per lapse
+    await _read(gh, room)
+    await gh.d.tick()
+    row = await gh.hub.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+    assert '"duet"' not in row["value"]  # a read cleared both, persisted
 
 
 async def test_no_alert_when_duet_reads_in_time(gh):

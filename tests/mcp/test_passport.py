@@ -434,6 +434,12 @@ def test_reachability_labels_follow_wake_and_kind_and_vanish_when_connected():
         == ON_DEMAND
     )
     assert r("claude_app", "not json", "offline") == ON_DEMAND
+    assert (
+        r("voice", None, "offline", "jarvis-mini")
+        == "reachable (voice listener, quiet hours 23-07 by default)"
+    )
+    assert r("sdk_worker", None, "offline", "mini-worker") == "reachable (task queue)"
+    assert r("voice", None, "idle", "jarvis-mini") is None
     assert r("sdk_worker", None, "offline") is None  # nothing reaches it: honestly offline
 
 
