@@ -2,7 +2,9 @@
 # One-shot setup of the Agent Hub client side ON THE MACBOOK. Idempotent; no secrets in the repo.
 #   scripts/setup-macbook.sh [--dry-run] [--skip-node]
 # --dry-run prints what would change and changes nothing (no Keychain, no files, no installs).
-# Tokens are created by Ayman on the Mini (the script prints the exact commands) and pasted at a hidden prompt.
+# Tokens are created by Ayman on the Mini (the script prints the exact commands) and pasted at a hidden prompt. Each one is
+# checked against the hub BEFORE it is stored, and reaches the Keychain through `security -i` on stdin, so it is never on a
+# command line (ps) and never printed. Env overrides (tests): MINI_HOST, HUB_MACHINE, ZSHENV_FILE.
 set -euo pipefail
 
 MINI_HOST="${MINI_HOST:-mini.tail497910.ts.net}"
@@ -17,7 +19,7 @@ for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --skip-node) SKIP_NODE=1 ;;
-    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -30,6 +32,12 @@ act() { # act "description" cmd...   (runs only when not --dry-run)
   if [ "$DRY" = 1 ]; then echo "[dry-run] $d"; else echo "$d"; "$@"; fi
 }
 have_key() { security find-generic-password -a "$MACHINE" -s "$1" >/dev/null 2>&1; }
+
+# HTTP status of GET /v1/agents (read-only, needs hub:read: both tokens have it) with the token as a bearer. The header goes to
+# curl on stdin (`-K -`), not argv, so the token is not visible in `ps`. Prints 000 when the hub cannot be reached.
+hub_status_with() { # token
+  printf 'header = "Authorization: Bearer %s"\n' "$1" | curl -sS -o /dev/null -m 8 -K - -w '%{http_code}' "$HUB_URL/v1/agents" 2>/dev/null || true
+}
 
 # Keychain item with a hidden paste prompt; never echoes or logs the token.
 ensure_token() { # service  create-command-for-the-Mini
@@ -44,8 +52,18 @@ ensure_token() { # service  create-command-for-the-Mini
   read -r -s -p "Paste the token (hidden), Enter to skip: " tok; echo
   if [ -z "$tok" ]; then echo "skipped $svc (rerun later)"; return 0; fi
   [[ "$tok" =~ ^[A-Za-z0-9._~+/=-]{16,}$ ]] || { echo "that does not look like a hub token" >&2; return 1; }
-  security add-generic-password -U -a "$MACHINE" -s "$svc" -w "$tok" >/dev/null
-  echo "stored  Keychain $svc/$MACHINE"
+  local code; code="$(hub_status_with "$tok")"
+  case "$code" in
+    200) ;;
+    401|403) echo "the hub REJECTED that token (HTTP $code): nothing stored. Was it created on the Mini for this hub ($HUB_URL) with the command above? Create a new one and rerun." >&2; return 1 ;;
+    *) echo "could not check the token against $HUB_URL (HTTP ${code:-none}): nothing stored. Is the Mini awake? Rerun." >&2; return 1 ;;
+  esac
+  # `security -i` reads the command from stdin: the token is not an argument of any process (the regex above rules out quoting tricks)
+  printf 'add-generic-password -U -a %s -s %s -w %s\n' "$MACHINE" "$svc" "$tok" | security -i >/dev/null 2>&1 \
+    || { echo "could not store the token in the Keychain (security -i failed): is the login keychain unlocked?" >&2; unset tok; return 1; }
+  unset tok
+  have_key "$svc" || { echo "the Keychain does not show $svc/$MACHINE after storing it" >&2; return 1; }
+  echo "stored  Keychain $svc/$MACHINE (checked against the hub: accepted)"
 }
 
 # 1. Tailscale up and the Mini reachable on 8443
@@ -55,6 +73,7 @@ TS="$(command -v tailscale || true)"
 if [ ! -x "$TS" ]; then echo "FAIL: Tailscale not found. Install it and sign in, then rerun." >&2; exit 1; fi
 if ! "$TS" status >/dev/null 2>&1; then echo "FAIL: Tailscale is not up (open the app, connect), then rerun." >&2; exit 1; fi
 echo "ok      Tailscale is up"
+command -v uv >/dev/null 2>&1 || echo "warn    uv not found: scripts/outside-test.sh needs it (brew install uv)"
 code="$(curl -sS -o /dev/null -m 8 -w '%{http_code}' "$HUB_URL/healthz" 2>/dev/null || true)"
 if [ "$code" = "200" ]; then echo "ok      $HUB_URL/healthz -> 200"
 else echo "FAIL: $HUB_URL/healthz answered '${code:-no reply}' (is the Mini awake and tailscale-expose.sh applied?)" >&2; exit 1; fi
@@ -86,14 +105,19 @@ setenv HUB_REPO "$REPO"
 # 4. Plugin
 say "4/6 Claude Code plugin agent-hub"
 if ! command -v claude >/dev/null 2>&1; then echo "FAIL: claude CLI not found" >&2; exit 1; fi
-if claude plugin marketplace list 2>/dev/null | grep -q agent-infra; then echo "ok      marketplace agent-infra"
+# capture first: `cmd | grep -q` under pipefail reports cmd's SIGPIPE as "not found" when grep quits early
+markets="$(claude plugin marketplace list 2>/dev/null || true)"; plugins="$(claude plugin list 2>/dev/null || true)"
+if grep -q agent-infra <<<"$markets"; then echo "ok      marketplace agent-infra"
 else act "add marketplace $REPO/integrations/claude-code" claude plugin marketplace add "$REPO/integrations/claude-code"; fi
-if claude plugin list 2>/dev/null | grep -q 'agent-hub@agent-infra'; then echo "ok      plugin agent-hub installed"
+if grep -q 'agent-hub@agent-infra' <<<"$plugins"; then echo "ok      plugin agent-hub installed"
 else act "install agent-hub@agent-infra" claude plugin install agent-hub@agent-infra; fi
 
 # 5. hub-node LaunchAgent
 say "5/6 hub-node LaunchAgent"
 if [ "$SKIP_NODE" = 1 ]; then echo "skipped (--skip-node)"
+elif ! have_key agent-hub-node; then
+  # without its token the node exits 2 at once and launchd would respawn it forever (KeepAlive)
+  echo "skipped: no Keychain item agent-hub-node yet. Create the node token on the Mini (step 2 shows the command), then rerun this script."
 else
   # the node's LaunchAgent PATH is minimal: the installer writes the ABSOLUTE paths of claude/tmux/uv into the plist (TASK-067)
   . "$REPO/integrations/launchd/resolve-bin.sh"

@@ -130,7 +130,7 @@ def test_setup_macbook_checks_claude_before_installing_the_node(rig, tmp_path):
     e = rig.env(HUB_MACHINE="macbook", ZSHENV_FILE=str(tmp_path / "zshenv"))
     # step 5 only: the earlier steps need Tailscale, so source the one block under test
     block = SETUP.read_text().split("# 5. hub-node LaunchAgent")[1].split("# 6. brain-mcp")[0]
-    script = f'set -euo pipefail\nREPO="{ROOT}"; MACHINE=macbook; HUB_URL=https://x:8443; DRY=1; SKIP_NODE=0\nsay() {{ echo "==> $*"; }}\n{block}'
+    script = f'set -euo pipefail\nREPO="{ROOT}"; MACHINE=macbook; HUB_URL=https://x:8443; DRY=1; SKIP_NODE=0\nsay() {{ echo "==> $*"; }}\nhave_key() {{ return 0; }}\n{block}'
     r = subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "claude not found" in r.stderr  # fails early, before any install
     fake(rig.local / "claude")

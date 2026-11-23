@@ -241,7 +241,7 @@ async def test_a_hung_probe_costs_a_page_at_most_the_overall_timeout(hub, monkey
 async def test_the_real_probes_run_in_parallel_with_a_short_timeout_and_are_killed(
     hub, monkeypatch, tmp_path
 ):
-    """Two fake scripts that hang: with a 0.4 s per-probe timeout, parallel = ~0.4 s (serial would be ~0.8 s), and the
+    """Two fake scripts that hang: with a 1.5 s per-probe timeout, parallel = ~1.5 s (serial would be ~3 s), and the
     hung processes are gone afterwards."""
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -256,17 +256,19 @@ async def test_the_real_probes_run_in_parallel_with_a_short_timeout_and_are_kill
         (scripts / name).write_text(body)
         (scripts / name).chmod(0o755)
     monkeypatch.setattr(setup, "SCRIPTS", scripts)
-    monkeypatch.setattr(setup, "PROBE_TIMEOUT_S", 0.4)
+    # 1.5 s, not 0.4: under a loaded machine (the full check) a python probe needs more than 0.4 s just to start and was killed
+    # before it wrote its pid (a flake seen 2026-11-22)
+    monkeypatch.setattr(setup, "PROBE_TIMEOUT_S", 1.5)
     hub.app.state._state.pop("setup_remote_state", None)
     hub.app.state._state.pop("setup_probe", None)
     t0 = time.monotonic()
     v = by(await setup.setup_view(hub.db, hub.app.state))
     took = time.monotonic() - t0
-    assert took < 0.75, took  # serial would be >= 0.8 s
+    assert took < 2.6, took  # serial would be >= 3.0 s
     assert v["ssh"]["state"] == "unknown" and v["vnc"]["state"] == "unknown"
     started = [int(x) for x in pids.read_text().split()]
     assert len(started) == 2  # both probes did start
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(0.5)
     for pid in started:
         try:
             os.kill(pid, 0)
