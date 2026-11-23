@@ -1,12 +1,14 @@
 """Repeatable browser QA of the Control Center console (TASK-075; the method of TASK-056).
 
-    uv run python scripts/console_qa.py [--out DIR] [--browser PATH] [--keep-going]    (or scripts/console-qa.sh, `make console-qa`)
+    uv run python scripts/console_qa.py [--out DIR] [--browser PATH] [--no-click]    (or scripts/console-qa.sh, `make console-qa`)
 
 Starts a DEV hub on a free loopback port with a throwaway database and a faked health probe, seeds fixtures (agents, rooms,
 DMs, #ops alerts, goals, tasks, hidden/bidi characters), launches a headless Chromium-family browser (Edge, Chrome, Chromium)
 on a throwaway profile over the DevTools protocol, logs in as the dev owner and visits every console page at 1440 and 390 px.
 Per page it asserts: HTTP 200, no console errors / CSP violations / failed same-origin requests, no horizontal overflow at 390 px
-and the key elements of that page; screenshots go to --out (default $SD/demo/console/qa-<time>/, else a temp dir). Tears
+and the key elements of that page; screenshots go to --out (default $SD/demo/console/qa-<time>/, else a temp dir). After the tour it clicks through the real flows with CDP mouse/keyboard input (TASK-078): Work (create goal and task, move it,
+goal done -> confirm -> Cancel / Confirm, double-click Confirm), Channels (post with a mention, see it arrive over SSE), Agents (rotate
+a token: shown once, gone on reload), Security (toggle off -> confirm -> on; the dev hub has none enabled). --no-click = tour only. Tears
 everything down (hub, browser, profile, database). Exit 0 = all checks passed (or SKIP: no browser found), 1 = a check
 failed, 2 = setup error. NEVER touches the production hub (:8700), its database or its tokens: it runs its own hub with an
 explicit minimal environment, refuses port 8700 and a database outside its temp dir. Not part of `make check` (heavy)."""
@@ -65,6 +67,27 @@ AGENTS = (  # id, kind, tier, machine
     ("spectre", "spectre", "public", None),
     ("cloud-claude", "claude_app", "public", None),
 )
+
+
+FIND_JS = """(() => {
+  const sel = %s, text = %s;
+  const e = [...document.querySelectorAll(sel)].find(
+    x => x.getClientRects().length && (!text || x.textContent.includes(text)));
+  if (!e) return null;
+  e.scrollIntoView({block: 'center'});
+  const r = e.getBoundingClientRect();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+})()"""
+SELECT_JS = """(() => {
+  const sel = %s, label = %s, within = %s;
+  const s = [...document.querySelectorAll(sel)].find(
+    x => !within || (x.parentElement && x.parentElement.textContent.includes(within)));
+  const o = s && [...s.options].find(x => x.text.trim() === label || x.value === label);
+  if (!o) return false;
+  s.value = o.value;
+  s.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})()"""
 
 
 class QaError(Exception):
@@ -360,6 +383,34 @@ class Page:
         r = self.send("Page.captureScreenshot", format="png", captureBeyondViewport=True)
         path.write_bytes(base64.b64decode(r["data"]))
 
+    def click(self, sel: str, text: str | None = None, count: int = 1) -> None:
+        """A REAL mouse click (CDP Input events) at the centre of the first visible element matching `sel`
+        (and containing `text`). count=2 sends a double-click (two press/release pairs, clickCount 1 then 2)."""
+        pos = self.js(FIND_JS % (json.dumps(sel), json.dumps(text)))
+        if not pos:
+            raise QaError(f"nothing to click: {sel}" + (f" with text {text!r}" if text else ""))
+        x, y = pos
+        self.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        for n in range(1, count + 1):
+            for kind in ("mousePressed", "mouseReleased"):
+                self.send(
+                    "Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=n
+                )
+
+    def type_text(self, sel: str, text: str) -> None:
+        """Focus the field with a real click, then insert the text as typed input (fires input events)."""
+        self.click(sel)
+        self.send("Input.insertText", text=text)
+
+    def select_option(self, sel: str, label: str, within: str | None = None) -> None:
+        """Choose the option labelled `label` of a <select>. The OS popup of a native <select> cannot be driven in a
+        headless browser, so this sets the value and dispatches the same `change` event the user's choice would."""
+        ok = self.js(SELECT_JS % (json.dumps(sel), json.dumps(label), json.dumps(within)))
+        if not ok:
+            raise QaError(
+                f"no <select> {sel} with option {label!r}" + (f" in {within!r}" if within else "")
+            )
+
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self.ws.close()
@@ -393,6 +444,7 @@ class Check:
     page: str
     size: str
     problems: list[str] = field(default_factory=list)
+    note: str = ""  # what was observed, for a PASS row ("second click swallowed")
 
     @property
     def ok(self) -> bool:
@@ -471,10 +523,15 @@ def tour(p: Any, base: str, token: str, out: Path | None, pages: tuple = PAGES) 
 
 
 def render(results: list[Check]) -> str:
-    lines = [f"{'page':<12}{'size':<9}result"]
+    lines = [f"{'page':<30}{'size':<9}result"]
     for r in results:
         lines.append(
-            f"{r.page:<12}{r.size:<9}" + ("ok" if r.ok else "FAIL: " + "; ".join(r.problems))
+            f"{r.page:<30}{r.size:<9}"
+            + (
+                ("ok" + (f" ({r.note})" if r.note else ""))
+                if r.ok
+                else "FAIL: " + "; ".join(r.problems)
+            )
         )
     bad = sum(not r.ok for r in results)
     lines.append("")
@@ -485,8 +542,263 @@ def render(results: list[Check]) -> str:
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------------------------------------ the click-through (TASK-078)
+def until(p: Any, expr: str, what: str, timeout: float = 8.0) -> Any:
+    """Wait for a JS expression to turn truthy (htmx swaps, SSE), then fail with what was being waited for."""
+    return wait_for(lambda: p.js(expr), timeout, what, every=0.15)
+
+
+def step(p: Any, name: str, fn: Callable[[], str | None], out: Path | None) -> Check:
+    """Run one interaction. Any exception or console/CSP/HTTP problem during it is a FAIL row; a screenshot is taken either way."""
+    res = Check(f"click:{name}", "desktop")
+    p.problems.clear()
+    try:
+        res.note = fn() or ""
+    except Exception as e:  # noqa: BLE001 - one broken step must not hide the rest
+        res.problems.append(f"{type(e).__name__}: {e}"[:300])
+    res.problems += list(dict.fromkeys(p.problems))
+    if out is not None:
+        with contextlib.suppress(Exception):
+            p.shot(out / f"click-{name}.png")
+    return res
+
+
+def _goal_box(title: str) -> str:
+    """JS expression: the .goalbox of the goal with this title (or undefined)."""
+    return f"[...document.querySelectorAll('.goalbox')].find(g => g.querySelector('h2').textContent.includes({json.dumps(title)}))"
+
+
+def _goal_sel(p: Any, title: str) -> str:
+    gid = p.js(f"({_goal_box(title)} || {{dataset: {{}}}}).dataset.goal")
+    if not gid:
+        raise QaError(f"goal {title!r} is not on the board")
+    return f'.goalbox[data-goal="{gid}"]'
+
+
+def _goal_status(p: Any, title: str) -> str:
+    return str(
+        p.js(
+            f"(({_goal_box(title)}) || {{querySelector: () => null}}).querySelector('.chip')?.textContent.trim()"
+        )
+        or ""
+    )
+
+
+def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
+    g1, g2, task = f"QA goal one {n}", f"QA goal two {n}", f"QA task {n}"
+    goal_form = 'form[hx-post*="/work/goals?"]'
+    task_form = 'form[hx-post*="/work/tasks?"]'
+    rows: list[Check] = []
+
+    def new_goal(title: str) -> None:
+        p.goto(base + "/dashboard/work", 0.6)
+        p.type_text(f"{goal_form} input[name=title]", title)
+        p.click(f"{goal_form} button", "Create goal")
+        until(p, _goal_box(title) + " ? true : false", f"goal {title!r} on the board")
+
+    def create_goal() -> str:
+        new_goal(g1)
+        return "goal created by a real click on 'Create goal'"
+
+    def create_task() -> None:
+        p.goto(
+            base + "/dashboard/work", 0.6
+        )  # reload: the task form's goal list is rendered with the page
+        p.type_text(f"{task_form} input[name=title]", task)
+        p.type_text(f"{task_form} textarea[name=spec]", "click-through check")
+        p.select_option(f"{task_form} select[name=goal_id]", g1)
+        p.click(f"{task_form} button", "Create task")
+        until(
+            p,
+            f"!!{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
+            "the new task inside its goal",
+        )
+
+    def move_task() -> str:
+        p.select_option(".card[data-task] select.move", "(unfile)", within=task)
+        until(
+            p,
+            f"!{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
+            "the task to leave the goal",
+        )
+        p.select_option(".card[data-task] select.move", g1, within=task)
+        until(
+            p,
+            f"{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
+            "the task to come back to the goal",
+        )
+        return "moved out (unfiled) and back; the choice is set by value+change, a native <select> popup cannot be clicked headless"
+
+    def ask_done(title: str) -> None:
+        sel = _goal_sel(p, title)
+        p.select_option(f"{sel} select[name=status]", "done")
+        p.click(f"{sel} form button", "Set")
+        until(p, "!!document.querySelector('#work .confirm')", "the confirm panel")
+        txt = str(p.js("document.querySelector('#work .confirm').textContent"))
+        if "Mark goal" not in txt or title not in txt:
+            raise QaError(f"confirm panel does not name the goal: {txt[:80]!r}")
+
+    def done_cancel() -> None:
+        ask_done(g1)
+        p.click("#work .confirm button", "Cancel")
+        until(p, "!document.querySelector('#work .confirm')", "the confirm panel to close")
+        if _goal_status(p, g1) != "active":
+            raise QaError(f"cancel changed the status to {_goal_status(p, g1)!r}")
+
+    def done_confirm() -> None:
+        ask_done(g1)
+        p.click("#work .confirm button.danger")
+        p.pump(0.8)
+        p.goto(base + "/dashboard/work?show=all", 0.6)
+        if _goal_status(p, g1) != "done":
+            raise QaError(f"status after Confirm is {_goal_status(p, g1)!r}, expected done")
+
+    def double_click() -> str:
+        new_goal(g2)
+        ask_done(g2)
+        p.click("#work .confirm button.danger", count=2)
+        seen = False
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            seen = seen or bool(p.js("document.body.innerText.includes('already used')"))
+            p.pump(0.15)
+        p.goto(base + "/dashboard/work?show=all", 0.6)
+        if _goal_status(p, g2) != "done":
+            raise QaError(
+                f"status after the double click is {_goal_status(p, g2)!r}, expected done"
+            )
+        return (
+            "second click reached the server: 'already used' note shown"
+            if seen
+            else "second click swallowed (button disabled / panel gone): no note, no error"
+        )
+
+    for name, fn in (
+        ("work-create-goal", create_goal),
+        ("work-create-task", create_task),
+        ("work-move-task", move_task),
+        ("work-goal-done-cancel", done_cancel),
+        ("work-goal-done-confirm", done_confirm),
+        ("work-double-click-confirm", double_click),
+    ):
+        rows.append(step(p, name, fn, out))
+        if not rows[-1].ok and name in ("work-create-goal", "work-create-task"):
+            break  # later steps need these
+    return rows
+
+
+def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
+    marker = f"click-through post {n}"
+
+    def post() -> str:
+        p.goto(base + "/dashboard/channels", 0.6)
+        p.click('a[href$="/room-general"]')
+        until(p, "location.pathname.endsWith('/room-general')", "the room page")
+        until(
+            p,
+            "!document.getElementById('feed-state').textContent.includes('connecting')",
+            "the live feed to connect",
+        )
+        state = p.js("document.getElementById('feed-state').textContent.trim()")
+        p.type_text("#post-form textarea[name=body]", marker)
+        p.type_text("#post-form input[name=mentions]", "cc-mini-dev")
+        p.click("#post-form button", "Send")
+        until(
+            p,
+            f"document.getElementById('feed').innerText.includes({json.dumps(marker)})",
+            "the post in the live feed",
+        )
+        until(p, "!!document.querySelector('#post-form .ok, #post-form .err')", "the post result")
+        if p.js("!!document.querySelector('#post-form .err')"):
+            raise QaError(
+                "post failed: "
+                + str(p.js("document.querySelector('#post-form .err').textContent"))[:100]
+            )
+        return f"posted with a mention; appeared in the feed (feed state: {state})"
+
+    return [step(p, "channels-post-mention", post, out)]
+
+
+def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    tok: dict[str, str] = {}
+    agent = "cc-mini-dev"
+
+    def open_drawer() -> None:
+        p.goto(base + "/dashboard/agents", 0.6)
+        p.click(f'button[hx-get*="{agent}"]', "Details")
+        until(p, "!!document.getElementById('drawer-actions')", "the agent drawer")
+
+    def rotate() -> str:
+        open_drawer()
+        p.click("#drawer-actions button", "Rotate token")
+        until(p, "!!document.querySelector('#drawer-actions .confirm')", "the rotate confirm")
+        p.click("#drawer-actions .confirm button.danger")
+        until(p, "!!document.getElementById('new-token')", "the new token")
+        t = str(p.js("document.getElementById('new-token').textContent")).strip()
+        if len(t) < 20:
+            raise QaError("the shown token looks too short")
+        tok["t"] = t
+        return "token shown once (dev hub only; not written to the report)"
+
+    def gone() -> None:
+        open_drawer()
+        if p.js("!!document.getElementById('new-token')"):
+            raise QaError("a token element is on the page after reload")
+        if tok.get("t") and tok["t"] in str(p.js("document.documentElement.outerHTML")):
+            raise QaError("the token is still in the page after reload")
+
+    rows = [step(p, "agents-rotate-token", rotate, out)]
+    rows.append(step(p, "agents-token-gone-on-reload", gone, out))
+    return rows
+
+
+def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    def toggle() -> str:
+        p.goto(base + "/dashboard/security", 0.6)
+        if not p.js("!!document.querySelector('#toggles button.danger')"):
+            chips = str(p.js("document.getElementById('toggles').innerText"))
+            if "not enabled" not in chips:
+                raise QaError("no toggle button and no 'not enabled' state: " + chips[:80])
+            return "no toggle is enabled in the dev hub (no Slack): state shown, nothing to switch"
+        p.click("#toggles button.danger", "Switch off")
+        until(p, "!!document.querySelector('#toggles .confirm')", "the switch-off confirm")
+        p.click("#toggles .confirm button", "Cancel")
+        until(p, "!document.querySelector('#toggles .confirm')", "the confirm to close")
+        if "switched OFF" in str(p.js("document.getElementById('toggles').innerText")):
+            raise QaError("cancel switched it off")
+        p.click("#toggles button.danger", "Switch off")
+        until(p, "!!document.querySelector('#toggles .confirm')", "the switch-off confirm (2nd)")
+        p.click("#toggles .confirm button.danger")
+        until(
+            p,
+            "document.getElementById('toggles').innerText.includes('switched OFF')",
+            "it to switch off",
+        )
+        p.click("#toggles button", "Switch on")
+        until(
+            p,
+            "!document.getElementById('toggles').innerText.includes('switched OFF')",
+            "it to switch on again",
+        )
+        return "off -> cancel (still on) -> confirm (off) -> on"
+
+    return [step(p, "security-toggle", toggle, out)]
+
+
+def interact(p: Any, base: str, out: Path | None, n: str | None = None) -> list[Check]:
+    """Drive real clicks and typing through the four flows of TASK-078 (the tour has already logged in)."""
+    n = n or str(int(time.time()))[-5:]
+    p.size(1440, 900, False)
+    return [
+        *work_steps(p, base, out, n),
+        *channel_steps(p, base, out, n),
+        *agent_steps(p, base, out),
+        *security_steps(p, base, out),
+    ]
+
+
 # ------------------------------------------------------------------------------------------------ orchestration
-def run(out: Path, browser: str) -> int:
+def run(out: Path, browser: str, click: bool = True) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="console-qa-")).resolve()
     hub = br = None
     page = None
@@ -532,6 +844,8 @@ def run(out: Path, browser: str) -> int:
         page.origin = base
         out.mkdir(parents=True, exist_ok=True)
         results = tour(page, base, owner, out)
+        if click:
+            results += interact(page, base, out)
     except QaError as e:
         print(f"setup error: {e}", file=sys.stderr)
         return 2
@@ -568,6 +882,9 @@ def main(argv: list[str] | None = None) -> int:
         "--browser",
         help="path to a Chromium-family browser (default: Edge, Chrome, Chromium, $CONSOLE_QA_BROWSER)",
     )
+    ap.add_argument(
+        "--no-click", action="store_true", help="page tour only (skip the click-through)"
+    )
     a = ap.parse_args(argv)
     try:
         import websockets.sync.client  # noqa: F401
@@ -580,7 +897,7 @@ def main(argv: list[str] | None = None) -> int:
             "SKIP: no Chromium-family browser found (Edge, Chrome or Chromium; or set CONSOLE_QA_BROWSER)"
         )
         return 0
-    return run(a.out or default_out(os.environ.get("SD"), datetime.now()), exe)
+    return run(a.out or default_out(os.environ.get("SD"), datetime.now()), exe, not a.no_click)
 
 
 if __name__ == "__main__":

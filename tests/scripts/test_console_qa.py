@@ -241,3 +241,84 @@ def test_live_tour(tmp_path):
         check=False,
     )
     assert r.returncode == 0, r.stdout[-800:] + r.stderr[-400:]
+
+
+# ------------------------------------------------------------------------------------------------ the click-through (TASK-078)
+class RecordingPage(qa.Page):
+    """A Page whose CDP channel is a list: records Input events, answers the element lookup with fixed coordinates."""
+
+    def __init__(self, pos=(10.0, 20.0), select_ok=True):  # no browser: skip Page.__init__
+        self.sent: list[tuple[str, dict]] = []
+        self.pos, self.select_ok = pos, select_ok
+        self.problems: list[str] = []
+
+    def send(self, method, **params):
+        self.sent.append((method, params))
+        return {}
+
+    def js(self, expr):
+        if "getBoundingClientRect" in expr:
+            return self.pos
+        if "dispatchEvent" in expr:
+            return self.select_ok
+        raise AssertionError(expr)
+
+
+def test_click_sends_a_real_mouse_move_press_release_at_the_element_centre():
+    p = RecordingPage()
+    p.click("button", "Go")
+    assert [(m, a.get("type"), a.get("clickCount")) for m, a in p.sent] == [
+        ("Input.dispatchMouseEvent", "mouseMoved", None),
+        ("Input.dispatchMouseEvent", "mousePressed", 1),
+        ("Input.dispatchMouseEvent", "mouseReleased", 1),
+    ]
+    assert all((a["x"], a["y"]) == (10.0, 20.0) for _, a in p.sent)
+
+
+def test_a_double_click_is_two_press_release_pairs_with_click_counts_1_then_2():
+    p = RecordingPage()
+    p.click("button", count=2)
+    counts = [a["clickCount"] for _, a in p.sent if a["type"] == "mousePressed"]
+    assert counts == [1, 2] and sum(a["type"] == "mouseReleased" for _, a in p.sent) == 2
+
+
+def test_clicking_or_choosing_something_that_is_not_there_is_an_error_not_a_silent_pass():
+    with pytest.raises(qa.QaError, match="nothing to click"):
+        RecordingPage(pos=None).click("#gone")
+    with pytest.raises(qa.QaError, match="no <select>"):
+        RecordingPage(select_ok=False).select_option("select", "x")
+
+
+def test_typing_clicks_the_field_first_then_inserts_text():
+    p = RecordingPage()
+    p.type_text("input", "hello")
+    assert p.sent[-1] == ("Input.insertText", {"text": "hello"})
+    assert any(a.get("type") == "mousePressed" for _, a in p.sent)
+
+
+def test_a_step_turns_an_exception_or_a_page_problem_into_a_fail_row_and_still_shoots(tmp_path):
+    p = FakePage()
+
+    def boom():
+        raise qa.QaError("timed out waiting for the confirm panel")
+
+    r = qa.step(p, "x", boom, tmp_path)
+    assert not r.ok and "timed out" in r.problems[0] and (tmp_path / "click-x.png").exists()
+
+    def noisy():
+        p.problems.append("http 500 /dashboard/work/goals")
+        return "did it"
+
+    r2 = qa.step(p, "y", noisy, tmp_path)
+    assert not r2.ok and r2.problems == [
+        "http 500 /dashboard/work/goals"
+    ]  # a server error in a step fails it
+    ok = qa.step(p, "z", lambda: "saw the note", tmp_path)
+    assert ok.ok and ok.note == "saw the note" and "ok (saw the note)" in qa.render([ok])
+
+
+def test_until_names_what_it_waited_for():
+    p = FakePage()
+    p.js = lambda expr: False  # type: ignore[method-assign]
+    with pytest.raises(qa.QaError, match="the confirm panel"):
+        qa.until(p, "false", "the confirm panel", timeout=0.3)
