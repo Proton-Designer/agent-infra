@@ -316,7 +316,7 @@
     if (mode === "3d") {
       if (!window.ForceGraph3D) throw new Error("3D library missing");
       g = new window.ForceGraph3D(el.canvas, { controlType: "orbit", rendererConfig: { antialias: true, alpha: true, powerPreference: "high-performance" } })
-        .backgroundColor("rgba(0,0,0,0)").showNavInfo(false).nodeResolution(10).nodeOpacity(0.95).linkOpacity(1).linkDirectionalParticles(0);
+        .backgroundColor("rgba(0,0,0,0)").showNavInfo(false).nodeResolution(10).nodeOpacity(1).linkOpacity(1).linkDirectionalParticles(0);
     } else {
       if (!window.ForceGraph) throw new Error("2D library missing");
       g = new window.ForceGraph(el.canvas).backgroundColor("rgba(0,0,0,0)").nodeRelSize(1.8).linkDirectionalParticles(0);
@@ -325,7 +325,7 @@
     g.width(d.w).height(d.h).nodeId("id").nodeLabel(tip).nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth)
       .onNodeClick(onNode)
       .onBackgroundClick(function () { select(null); })
-      .onEngineStop(function () { savePositions(); if (!S.fitted) { S.fitted = true; fit(700); } });
+      .onEngineStop(function () { savePositions(); if (!S.fitted && !S.userMoved) { S.fitted = true; fit(700); } });
     try {
       var three = mode === "3d", base = three ? 15 : 11;
       g.d3Force("link").distance(linkDist).strength(linkStr);
@@ -335,8 +335,31 @@
     g.d3Force("cohesion", domainCohesion(0.06));
     g.d3Force("domainpull", domainPull(0.05 + 0.1 * (1 - brainScale())));   // a small brain is held compact; a big one spreads as its clusters grow
     S.view = g;
-    if (mode === "3d") setupRotate();
+    hookRender(g, mode);
+    if (mode === "3d") { setupRotate(); tuneCamera(g); S.needSolid = 8; }
     return g;
+  }
+  function tuneCamera(g) {   // TASK-137: the library's default near 0.1 / far 125000 leaves almost no depth precision: nodes flickered and cut out
+    try {
+      var cam = g.camera(); cam.near = 2; cam.far = 12000; cam.updateProjectionMatrix();
+      var c = g.controls && g.controls(); if (c && "minDistance" in c) { c.minDistance = 14; c.maxDistance = 9000; }
+    } catch (e) { /* defaults */ }
+  }
+  function keepDepthRange(g) {   // the library re-applies its own near/far (0.1 / 125000); keep ours so depth precision holds
+    var cam = g.camera(); if (cam.near !== 2 || cam.far !== 12000) { cam.near = 2; cam.far = 12000; cam.updateProjectionMatrix(); }
+  }
+  function solidify() {   // opaque nodes must be drawn as opaque (depth-written), not as transparent: transparent meshes are sorted per frame and pop
+    if (!S.view || S.mode !== "3d") return;
+    try { S.view.scene().traverse(function (o) { var m = o.__graphObjType === "node" && o.material; if (m && m.transparent && m.opacity >= 0.999) { m.transparent = false; m.depthWrite = true; m.needsUpdate = true; } }); } catch (e) { /* ignore */ }
+  }
+  // while the user orbits, zooms or pans the layout is frozen: a simulation still running (a delta, the cooldown) moves nodes under the cursor
+  function interactStart() { S.interacting = true; clearTimeout(S.interTimer); if (S.view) { try { S.view.cooldownTicks(0); } catch (e) { /* ignore */ } } }
+  function interactEnd() {
+    clearTimeout(S.interTimer);
+    S.interTimer = setTimeout(function () {
+      S.interacting = false;
+      if (S.view) { try { S.view.cooldownTicks(S.settled ? 50 : 260); if (S.pendingReheat) { S.pendingReheat = false; S.view.d3ReheatSimulation(); } } catch (e) { /* ignore */ } }
+    }, 1200);
   }
   function setupRotate() {
     var c = S.view && S.view.controls && S.view.controls();
@@ -347,11 +370,11 @@
   function push() {
     if (!S.view) return;
     var data = graphData();
-    S.view.graphData(data);
+    S.view.graphData(data); S.needSolid = 8;
     S.labelNodes = data.nodes.filter(function (n) { return isNote(n) && !n.hub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0); }).slice(0, phone ? 6 : 12);
     chips(); legend(); status(); syncButtons();
   }
-  function refreshStyle() { if (!S.view) return; S.view.nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth); }
+  function refreshStyle() { if (!S.view) return; S.needSolid = 8; S.view.nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth); }
   function fit(ms) { if (!S.view) return; try { S.view.zoomToFit(ms || 600, phone ? 24 : 36, function (n) { return n.hub || (n.deg > 0 && !n.stub); }); } catch (e) { /* not ready */ } setTimeout(measure, (ms || 600) + 120); }
   function measure() {   // the framing right after "fit" is zoom level 1
     if (!S.view) return;
@@ -549,41 +572,57 @@
   $("bv-collapse").addEventListener("click", function () { setCollapsed(!el.body.classList.contains("collapsed")); });
 
   // ------------------------------------------------------------------ the overlay: hub rings and labels, note labels, live-update rings
-  var ctx = el.labels.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), last = 0;
+  // TASK-137: the overlay is drawn RIGHT AFTER every WebGL render (the renderer's render() is wrapped), using the camera's own matrices,
+  // so labels and rings sit exactly on the nodes of the frame the user sees (before, it ran on its own 30 fps clock and lagged).
+  var Core = window.BrainVizCore;
+  var ctx = el.labels.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), lastDraw = 0;
+  var fader = Core ? new Core.LabelFader({ fadeMs: 150 }) : null, prevView = null, fastUntil = 0;
   function resizeOverlay() { var d = size(); el.labels.width = d.w * dpr; el.labels.height = d.h * dpr; }
   function resize() { var d = size(); resizeOverlay(); if (S.view) S.view.width(d.w).height(d.h); }
+  var cam3 = null;   // {view, proj, w, h} for the current 3D frame
   function project(n) {
     if (!S.view || n.x == null) return null;
+    if (S.mode === "3d" && cam3 && Core) {   // refuses points behind the camera and clipped by near/far (a plain divide would mirror them)
+      var q = Core.projectPoint(cam3.view, cam3.proj, cam3.w, cam3.h, n.x, n.y, n.z || 0);
+      return q ? { x: q.x, y: q.y, w: q.w } : null;
+    }
     var p = S.mode === "3d" ? S.view.graph2ScreenCoords(n.x, n.y, n.z || 0) : S.view.graph2ScreenCoords(n.x, n.y);
     return p && isFinite(p.x) ? p : null;
   }
   function pxPerUnit(p, n) {   // screen pixels per world unit around a node
     if (S.mode === "2d") return S.view.zoom();
-    var a = S.view.graph2ScreenCoords(n.x + 1, n.y, n.z || 0), b = S.view.graph2ScreenCoords(n.x, n.y + 1, n.z || 0), c = S.view.graph2ScreenCoords(n.x, n.y, (n.z || 0) + 1);
-    return (Math.hypot(a.x - p.x, a.y - p.y) + Math.hypot(b.x - p.x, b.y - p.y) + Math.hypot(c.x - p.x, c.y - p.y)) / 3 || 1;
+    if (cam3 && Core && p.w) return Core.pxPerUnit(cam3.proj, cam3.h, p.w);
+    return 1;
   }
-  function overlap(rects, r) { for (var i = 0; i < rects.length; i++) { var q = rects[i]; if (r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y) return true; } return false; }
-  function frame(now) {
-    requestAnimationFrame(frame);
-    if (document.hidden || !S.view || now - last < 32) return; last = now;
+  function levelOf(n) { return n.hub === "root" ? "root" : n.hub === "domain" ? "domain" : n.hub === "subdomain" ? "subdomain" : isConcept(n) ? "concept" : "note"; }
+  function drawOverlay(now) {
+    if (!S.view) return; lastDraw = now;
     var d = size(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, d.w, d.h);
-    var light = isLight(), fg = css("--fg"), halo = light ? "rgba(255,255,255,0.88)" : "rgba(11,13,18,0.82)", rects = [], i, p, z = zoomLevel(), dim = dimmed();
+    cam3 = null; var fast = false;
+    if (S.mode === "3d") {
+      var cam = S.view.camera(), view = cam.matrixWorldInverse.elements, proj = cam.projectionMatrix.elements;
+      cam3 = { view: view, proj: proj, w: d.w, h: d.h };
+      var moved = prevView ? Core.cameraDelta(prevView.m, view) / Math.max(1, now - prevView.t) * 16.7 : 0;   // per 60 Hz frame
+      if (moved > 0.03) fastUntil = now + 140;   // the camera is moving fast: only hub labels, so notes' labels do not flicker
+      fast = now < fastUntil; prevView = { m: Array.prototype.slice.call(view), t: now };
+    }
+    var light = isLight(), fg = css("--fg"), halo = light ? "rgba(255,255,255,0.88)" : "rgba(11,13,18,0.82)", i, p, z = zoomLevel(), dim = dimmed();
     ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.lineJoin = "round";
-    var shown = [], hubsDraw = [];
-    S.nodes.forEach(function (n) { if (S.visIds[n.id] && n.x != null) { if (n.hub) hubsDraw.push(n); } });
-    hubsDraw.sort(function (a, b) { return (a.hub === "domain" ? 0 : 1) - (b.hub === "domain" ? 0 : 1); });
-    for (i = 0; i < hubsDraw.length; i++) {   // hub rings (solid = a real hub note, dashed = virtual) and always-on hub labels
+    var hubsDraw = [], cands = [], text = {};
+    S.nodes.forEach(function (n) { if (S.visIds[n.id] && n.x != null && n.hub) hubsDraw.push(n); });
+    hubsDraw.sort(function (a, b) { return a.id < b.id ? -1 : 1; });   // a fixed order: the draw never depends on array order
+    for (i = 0; i < hubsDraw.length; i++) {   // hub rings (solid = a real hub note, dashed = virtual); the labels go through the fader below
       var hb = hubsDraw[i]; p = project(hb); if (!p || p.x < -80 || p.y < -40 || p.x > d.w + 80 || p.y > d.h + 40) continue;
       var rad = worldRadius(hb) * pxPerUnit(p, hb) + 3, col = baseRGB(hb), fade = hb.sys ? 0.45 : 1;
       if (dim && !inFocus(hb)) fade *= 0.25;
       ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, 6.2832); ctx.lineWidth = hb.hub === "root" ? 2.6 : hb.hub === "domain" ? 2 : 1.4; ctx.strokeStyle = rgb(col, 0.85 * fade);
       if (hb.virtual) ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
-      var big = hb.hub === "domain" || hb.hub === "root", txt = (big ? hubLabel(hb).toUpperCase() : hubLabel(hb)) + " · " + (hb.count || 0) + (isOpen(hb) || !hasKids(hb) ? "" : " ▸");
       if (hb.hub === "subdomain" && z < 0.55) continue;
+      var big = hb.hub === "domain" || hb.hub === "root", txt = (big ? hubLabel(hb).toUpperCase() : hubLabel(hb)) + " · " + (hb.count || 0) + (isOpen(hb) || !hasKids(hb) ? "" : " ▸");
       ctx.font = (big ? "700 14px" : "600 12px") + " -apple-system, Inter, system-ui, sans-serif";
-      var w = ctx.measureText(txt).width + 8, r = { x: p.x - w / 2, y: p.y + rad + 2, w: w, h: big ? 18 : 16 };
-      if (!big && overlap(rects, r)) continue; rects.push(r);
-      ctx.lineWidth = 4; ctx.strokeStyle = halo; ctx.strokeText(txt, p.x, p.y + rad + 11); ctx.globalAlpha = 0.95 * fade; ctx.fillStyle = big ? rgb(col) : fg; ctx.fillText(txt, p.x, p.y + rad + 11); ctx.globalAlpha = 1;
+      var w = ctx.measureText(txt).width + 8;
+      cands.push({ id: hb.id, level: levelOf(hb), deg: hb.count || 0, rect: { x: p.x - w / 2, y: p.y + rad + 2, w: w, h: big ? 18 : 16 } });
+      text[hb.id] = { t: txt, x: p.x, y: p.y + rad + 11, big: big, col: col, fade: fade, font: ctx.font, hub: true };
     }
     var want = [], seen = {};
     function add(n) { if (n && !seen[n.id] && !n.hub) { seen[n.id] = 1; want.push(n); } }
@@ -591,16 +630,24 @@
     if (S.hits) Object.keys(S.hits).slice(0, 12).forEach(function (id) { add(S.byId[id]); });
     if (!S.sel) {
       S.nodes.forEach(function (n) { if (isConcept(n) && S.visIds[n.id] && z >= 1.35) add(n); });   // concept hubs at mid zoom
-      if (z >= 3) { var near = S.nodes.filter(function (n) { return S.visIds[n.id] && isNote(n) && !n.hub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0); }).slice(0, 80); near.forEach(add); }   // notes when zoomed in
+      if (z >= 3) { var near = S.nodes.filter(function (n) { return S.visIds[n.id] && isNote(n) && !n.hub; }).sort(function (a, b) { return (b.deg || 0) - (a.deg || 0) || (a.id < b.id ? -1 : 1); }).slice(0, 80); near.forEach(add); }   // notes when zoomed in
       S.labelNodes.forEach(add);
     }
-    ctx.font = "500 11.5px -apple-system, Inter, system-ui, sans-serif"; ctx.lineWidth = 3;
+    ctx.font = "500 11.5px -apple-system, Inter, system-ui, sans-serif";
     for (i = 0; i < want.length; i++) {
       var n = want[i]; if (!S.visIds[n.id]) continue; p = project(n); if (!p || p.x < -20 || p.y < -10 || p.x > d.w + 20 || p.y > d.h + 10) continue;
-      var t = n.title.length > 34 ? n.title.slice(0, 33) + "…" : n.title, w2 = ctx.measureText(t).width + 6, r2 = { x: p.x - w2 / 2, y: p.y + 7, w: w2, h: 15 };
-      if (n.id !== S.sel && overlap(rects, r2)) continue; rects.push(r2);
-      ctx.strokeStyle = halo; ctx.strokeText(t, p.x, p.y + 14); ctx.fillStyle = fg; ctx.fillText(t, p.x, p.y + 14);
+      var t = n.title.length > 34 ? n.title.slice(0, 33) + "…" : n.title, w2 = ctx.measureText(t).width + 6;
+      var lvl = n.id === S.sel ? "root" : levelOf(n);   // the selected note always keeps its label
+      cands.push({ id: n.id, level: lvl, deg: n.deg || 0, rect: { x: p.x - w2 / 2, y: p.y + 7, w: w2, h: 15 } });
+      text[n.id] = { t: t, x: p.x, y: p.y + 14, font: "500 11.5px -apple-system, Inter, system-ui, sans-serif" };
     }
+    var items = fader ? fader.update(cands, now, { fast: fast }) : cands.map(function (c) { return { id: c.id, alpha: 1, rect: c.rect }; });
+    ctx.lineWidth = 3;
+    items.forEach(function (it) {
+      var tx = text[it.id]; if (!tx) return;   // faded out: its node left the screen or the set; nothing to anchor the text to
+      ctx.font = tx.font; ctx.lineWidth = tx.big ? 4 : 3; ctx.strokeStyle = halo; ctx.globalAlpha = it.alpha; ctx.strokeText(tx.t, tx.x, tx.y);
+      ctx.globalAlpha = it.alpha * (tx.hub ? 0.95 * tx.fade : 1); ctx.fillStyle = tx.big ? rgb(tx.col) : fg; ctx.fillText(tx.t, tx.x, tx.y); ctx.globalAlpha = 1;
+    });
     // glow rings for what the indexer just changed, and fading ghosts for what it removed
     var ids = Object.keys(S.glow);
     for (i = 0; i < ids.length; i++) {
@@ -611,6 +658,20 @@
     }
     S.ghosts = S.ghosts.filter(function (gh) { var k2 = (now - gh.t0) / 1400; if (k2 >= 1) return false; var q = project({ x: gh.x, y: gh.y, z: gh.z }); if (!q) return true;
       ctx.beginPath(); ctx.arc(q.x, q.y, 22 * (1 - k2) + 2, 0, 6.2832); ctx.lineWidth = 2; ctx.strokeStyle = rgb(gh.c, 0.8 * (1 - k2)); ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]); return true; });
+  }
+  function frame(now) {   // the fallback clock: the renderer hooks draw the overlay in step with every render; this only fills the gaps (idle, hidden tabs)
+    requestAnimationFrame(frame);
+    if (document.hidden || !S.view) return;
+    var hooked = S.view.__bvHooked, idle = now - lastDraw;
+    if (hooked ? idle > 250 : true) drawOverlay(now);
+  }
+  function hookRender(g, mode) {   // draw the overlay immediately after each render of the viewer
+    try {
+      if (mode === "3d") {
+        var rd = g.renderer();
+        if (rd && !rd.__bvWrapped) { var orig = rd.render; rd.render = function () { var out = orig.apply(this, arguments); try { if (S.needSolid > 0) { S.needSolid--; solidify(); } keepDepthRange(g); drawOverlay(performance.now()); } catch (e) { /* never break rendering */ } return out; }; rd.__bvWrapped = true; g.__bvHooked = true; }
+      } else if (g.onRenderFramePost) { g.onRenderFramePost(function () { try { drawOverlay(performance.now()); } catch (e) { /* ignore */ } }); g.__bvHooked = true; }
+    } catch (e) { /* the rAF fallback still draws */ }
   }
 
   // ------------------------------------------------------------------ live updates
@@ -636,7 +697,7 @@
     S.counts = d.counts || S.counts; S.truncated = d.truncated || S.truncated; S.updatedAt = new Date().toISOString();
     push(); panels(); if (S.sel && S.byId[S.sel]) card(S.byId[S.sel]);
     flash(addIds, hex2rgb(css("--ok"))); flash(chgIds, hex2rgb(css("--accent")));
-    if (S.view && (addIds.length || (d.nodes_removed || []).length)) { try { S.view.d3ReheatSimulation(); } catch (e) { /* ignore */ } }
+    if (S.view && (addIds.length || (d.nodes_removed || []).length)) { try { if (S.interacting) S.pendingReheat = true; else S.view.d3ReheatSimulation(); } catch (e) { /* ignore */ } }
     document.dispatchEvent(new CustomEvent("bv:delta", { detail: { added: addIds.length, changed: chgIds.length, removed: (d.nodes_removed || []).length } }));
   }
   function stream() {
@@ -737,7 +798,8 @@
   // theme changes recolor everything
   new MutationObserver(function () { palCache = {}; refreshStyle(); legend(); chips(); info(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   if (window.ResizeObserver) new ResizeObserver(function () { resize(); }).observe(el.stage); else window.addEventListener("resize", resize);
-  ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; }, { passive: true }); });
+  ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; interactStart(); if (ev === "wheel") interactEnd(); }, { passive: true }); });
+  ["pointerup", "pointercancel", "touchend"].forEach(function (ev) { window.addEventListener(ev, function () { if (S.interacting) interactEnd(); }, { passive: true }); });
   window.__bv = { state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
   resizeOverlay(); requestAnimationFrame(frame); setInterval(status, 5000);
   $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d");

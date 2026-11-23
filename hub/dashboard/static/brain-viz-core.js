@@ -1,0 +1,95 @@
+/* TASK-137: the pure parts of the Brain graph's label overlay, kept apart so they can be tested (tests/console/test_brain_viz_core.py runs
+   them in a headless browser): projecting a world point with the camera's own matrices (and refusing points behind the camera or clipped by
+   the near/far planes), a stable label priority order, and label culling with hysteresis + fading, so labels do not pop in and out while
+   the camera moves. No DOM, no globals except the exported BrainVizCore. */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.BrainVizCore = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  /* Project a world point to screen pixels. `view` and `proj` are the camera's matrixWorldInverse and projectionMatrix (column-major
+     16-element arrays, three.js Matrix4.elements), w/h the canvas size in CSS pixels. Returns null when the point is behind the camera
+     (clip w <= 0, where a plain divide would MIRROR it onto the screen) or outside the near/far range; else {x, y, z (ndc depth), w}. */
+  function projectPoint(view, proj, w, h, x, y, z) {
+    var vx = view[0] * x + view[4] * y + view[8] * z + view[12];
+    var vy = view[1] * x + view[5] * y + view[9] * z + view[13];
+    var vz = view[2] * x + view[6] * y + view[10] * z + view[14];
+    var cw = proj[3] * vx + proj[7] * vy + proj[11] * vz + proj[15];
+    if (!(cw > 1e-6)) return null;
+    var cx = proj[0] * vx + proj[4] * vy + proj[8] * vz + proj[12];
+    var cy = proj[1] * vx + proj[5] * vy + proj[9] * vz + proj[13];
+    var cz = proj[2] * vx + proj[6] * vy + proj[10] * vz + proj[14];
+    var nz = cz / cw;
+    if (nz < -1 || nz > 1) return null;
+    return { x: (cx / cw + 1) * 0.5 * w, y: (1 - cy / cw) * 0.5 * h, z: nz, w: cw };
+  }
+
+  /* Screen pixels per world unit at clip depth cw (perspective): proj[5] is 1/tan(fov/2). */
+  function pxPerUnit(proj, h, cw) { return (proj[5] * h * 0.5) / cw; }
+
+  /* How much the camera moved between two frames: the summed absolute change of its view matrix elements. */
+  function cameraDelta(a, b) {
+    if (!a || !b) return 0;
+    var s = 0;
+    for (var i = 0; i < 16; i++) s += Math.abs(a[i] - b[i]);
+    return s;
+  }
+
+  var RANK = { root: 0, domain: 1, subdomain: 2, concept: 3, note: 4 };
+  /* Label priority: root, domain hub, subdomain hub, concept hub, then notes by degree; ties break on id, so the order never depends on
+     the order the nodes happen to be in (the same set always yields the same winners). */
+  function priority(c) {
+    var r = RANK[c.level]; if (r == null) r = 4;
+    return r;
+  }
+  function order(cands) {
+    return cands.slice().sort(function (a, b) {
+      var pa = priority(a), pb = priority(b);
+      if (pa !== pb) return pa - pb;
+      if ((b.deg || 0) !== (a.deg || 0)) return (b.deg || 0) - (a.deg || 0);
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+  }
+
+  function overlaps(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+  function grow(r, k) { return { x: r.x - k, y: r.y - k, w: r.w + 2 * k, h: r.h + 2 * k }; }
+
+  /* Label culling with hysteresis and fading. Keep ONE instance per overlay and call update() every frame with this frame's candidates
+     ({id, level, deg, rect:{x,y,w,h}}). A label that was visible last frame survives a marginal overlap (its box is shrunk before the
+     test); a new one needs clear space (its box is grown); both rules mean a label never flickers because a neighbour moved a pixel.
+     Visibility is a fade (alpha moves toward 0 or 1 at 1/fadeMs per ms). While the camera moves fast (opts.fast) only hubs
+     (levels root..subdomain) are candidates, and notes' labels fade out. Returns [{id, alpha, rect}] for everything still visible. */
+  function LabelFader(opts) {
+    opts = opts || {};
+    var fadeMs = opts.fadeMs || 150, shrink = opts.shrink == null ? 0.22 : opts.shrink, margin = opts.margin == null ? 4 : opts.margin;
+    var state = {}, lastT = null;
+    this.state = state;
+    this.update = function (cands, now, flags) {
+      flags = flags || {};
+      var dt = lastT == null ? fadeMs : Math.max(0, Math.min(250, now - lastT)); lastT = now;
+      var step = dt / fadeMs, accepted = [], want = {}, i, c;
+      var list = order(cands);
+      for (i = 0; i < list.length; i++) {
+        c = list[i];
+        if (flags.fast && priority(c) > RANK.subdomain) continue;      // fast camera motion: hub labels only
+        var st = state[c.id], was = !!(st && st.alpha > 0.05), r = c.rect, test = was ? grow(r, -Math.min(r.w, r.h) * shrink) : grow(r, margin), blocked = false;
+        for (var j = 0; j < accepted.length; j++) {
+          var other = accepted[j].was ? grow(accepted[j].rect, -Math.min(accepted[j].rect.w, accepted[j].rect.h) * shrink) : accepted[j].rect;
+          if (overlaps(test, other)) { blocked = true; break; }
+        }
+        if (!blocked) { accepted.push({ id: c.id, rect: r, was: was }); want[c.id] = c; }
+      }
+      var out = [];
+      Object.keys(state).forEach(function (id) { if (!want[id]) { state[id].alpha -= step; if (state[id].alpha <= 0.01) delete state[id]; } });
+      accepted.forEach(function (a) {
+        var st = state[a.id] || (state[a.id] = { alpha: 0 });
+        st.alpha = Math.min(1, st.alpha + step); st.rect = a.rect;
+      });
+      Object.keys(state).forEach(function (id) { out.push({ id: id, alpha: state[id].alpha, rect: state[id].rect }); });
+      return out;
+    };
+  }
+
+  return { projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
+});

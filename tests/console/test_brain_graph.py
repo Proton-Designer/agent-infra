@@ -238,6 +238,9 @@ async def test_the_brain_page_has_the_graph_the_tabs_and_a_style_only_csp_relaxa
     c = await login(hub)
     r = await c.get("/dashboard/brain")
     html = r.text
+    assert html.index("brain-viz-core.js") < html.index(
+        "brain-viz.js"
+    )  # TASK-137: the pure overlay helpers load first
     assert (
         'id="bv-canvas"' in html
         and "vendor/3d-force-graph-1.79.1.min.js" in html
