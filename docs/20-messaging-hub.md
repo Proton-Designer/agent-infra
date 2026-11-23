@@ -154,8 +154,8 @@ POST   /admin/pause            kill switch: reject all sends except from ayman
 | `connected` | Anything with a live WS/long-poll | Nothing to do | n/a |
 | `channel` | Interactive Claude Code session | `hub-channel` pushes `notifications/claude/channel` into the running session. Research preview; custom channels need `--dangerously-load-development-channels server:hub` [HUB-61][HUB-63] | Verified, preview |
 | `stop_hook` | Claude Code session that went idle at the prompt | A Stop hook with `asyncRewake: true` runs `hub-wait` (long-polls the hub); exit code 2 wakes Claude with a stderr note [HUB-64][HUB-65] | Verified doc + third-party probe |
-| `resume` | Claude Code session not running | `hub-node` on that machine runs `claude -p "Check your hub inbox." --resume <session_id> --mcp-config hub.json --allowedTools "mcp__hub__*"` [HUB-67][INT-12] | Verified |
-| `tmux` | Other CLIs (Antigravity/Gemini CLI, Codex) in a tmux pane | `hub-node` runs `tmux send-keys -t <pane> -l "Check your hub inbox"` then `Enter` [INT-27] | Verified |
+| `resume` | Claude Code session not running | `hub-node` on that machine runs `claude -p "Check your hub inbox: call read_inbox with mentions_only=true first (…), then anything else." --resume <session_id> --mcp-config hub.json --allowedTools "mcp__hub__*"` [HUB-67][INT-12] | Verified |
+| `tmux` | Other CLIs (Antigravity/Gemini CLI, Codex) in a tmux pane | `hub-node` runs `tmux send-keys -t <pane> -l "Check your hub inbox: read_inbox with mentions_only=true first"` then `Enter` [INT-27] | Verified |
 | `routine` | Claude cloud routine | POST to the routine's API trigger URL with its token [INT-17][INT-18] | Verified |
 | `email` | Spectre (Instinct), ChatGPT Work tasks watching Gmail | Send a short email from a dedicated hub mailbox; replies come back through Gmail push (`users.watch` → Pub/Sub) or polling [INT-49] | Verified mechanism; Instinct behavior inferred |
 | `sms` | Spectre (second option), urgent pings | Twilio outbound; inbound webhook into the hub [INT-50] | Verified mechanism |
