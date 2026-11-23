@@ -594,24 +594,58 @@ def non_interactive() -> bool:
     )
 
 
-def _parent_gone(parent: int) -> bool:
-    """Our REAL parent (Claude, spawning hooks in exec form) is dead: its pid is gone, or we were reparented (to
-    init/launchd) after a SIGKILL. Not claude_pid(): HUB_CLAUDE_PID may name a process other than our parent."""
-    return os.getppid() != parent or not _alive(parent)
+def _alive_not_zombie(pid: int) -> bool:
+    """kill(pid, 0) also succeeds for a killed process nobody has reaped yet (a zombie: Claude after SIGKILL stays one
+    until ITS parent waits for it), so ask ps for the state of a pid we cannot see the parentage of."""
+    if not _alive(pid):
+        return False
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True  # cannot tell: assume alive (never exit on a guess)
+    return bool(out) and not out.startswith("Z")
 
 
-def watch_parent(lock: Path, poll_s: float = 1.0) -> threading.Thread:
+def watch_targets(
+    parent: int, hub_claude_pid: str, alive: Callable[[int], bool] = _alive
+) -> tuple[int | None, int | None]:
+    """(parent, claude) pids the doorbell must outlive, TASK-082 (review of TASK-077).
+    parent: our real parent when it is a real process (pid 1 = we were already orphaned at start: nothing to watch).
+    claude: the pid HUB_CLAUDE_PID names when it is a DIFFERENT live process (Claude behind a wrapper shell, whose own
+    pid would survive the SIGKILL of Claude); a pid that is not alive at start (stale, or the fake one tests use) is ignored."""
+    claude = int(hub_claude_pid) if hub_claude_pid.isdigit() and int(hub_claude_pid) > 1 else None
+    if claude is not None and (claude == parent or not alive(claude)):
+        claude = None
+    return (parent if parent > 1 else None), claude
+
+
+def _gone(parent: int | None, claude: int | None) -> bool:
+    if parent is not None and (os.getppid() != parent or not _alive(parent)):
+        return True  # the reparent half also catches a killed parent that is still a zombie (its pid still 'exists')
+    return claude is not None and not _alive_not_zombie(claude)
+
+
+def watch_parent(lock: Path, poll_s: float = 1.0) -> threading.Thread | None:
     """TASK-077: the doorbell outlives a crashed Claude (SIGKILL, closed lid, killed terminal run no hooks and close no
     pipe it reads), keeps long-polling and heartbeating as a reparented orphan, and so the hub keeps counting the dead
-    session as LISTENING: its resume wake never rings. This watchdog ends the process within ~poll_s of the parent's
-    death: no further heartbeat, lock removed."""
-
-    parent = os.getppid()
+    session as LISTENING: its resume wake never rings. This watchdog ends the process within ~poll_s of the death of
+    the parent (and of the pid HUB_CLAUDE_PID names, when that is another live process): no further heartbeat, lock
+    removed. The pids watched are logged once (hook.log) so a wrong guess is visible."""
+    parent, claude = watch_targets(os.getppid(), env("HUB_CLAUDE_PID"))
+    log(f"doorbell: watching parent={parent} claude={claude}")
+    if parent is None and claude is None:
+        return None  # orphaned at start and no other pid known: nothing we could watch
 
     def run() -> None:
         while True:
             time.sleep(poll_s)
-            if _parent_gone(parent):
+            if _gone(parent, claude):
                 if _read_count(lock) == os.getpid():
                     lock.unlink(missing_ok=True)
                 log("doorbell: claude is gone, exiting")
@@ -633,10 +667,14 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
     count_file = _rewakes_path()
     if data.get("stop_hook_active") and _read_count(count_file) >= MAX_REWAKES:
         return 0  # the unread messages aren't being read: stop ringing until a human turn
+    try:
+        poll_s = min(60.0, max(0.1, float(env("HUB_DOORBELL_PARENT_POLL_S", "1.0"))))
+    except ValueError:
+        poll_s = 1.0  # parsed BEFORE the lock: a bad value must not leave a lock behind
     lock = state_dir() / f"pid-{claude_pid()}.doorbell"
     if not take_lock(lock):
         return 0  # one doorbell per Claude process is enough
-    watch_parent(lock, float(env("HUB_DOORBELL_PARENT_POLL_S", "1.0")))
+    watch_parent(lock, poll_s)
     try:
         raw = read_private(since_path())
         cursor = int(raw) if raw and raw.isdigit() else None

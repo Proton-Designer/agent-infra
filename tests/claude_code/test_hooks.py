@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from hub.agents.service import create_permanent
 from tests.hub_channel.test_live import HubFixture, live_hub
@@ -571,7 +572,8 @@ async def test_without_the_node_marker_a_resumed_process_would_spawn_and_revoke(
         assert not (e.dir / f"{SID73}.session.json").exists()  # and the record is gone
 
 
-async def test_the_doorbell_exits_promptly_when_its_claude_parent_is_killed(tmp_path):
+@pytest.mark.parametrize("reap", [True, False], ids=["parent reaped", "parent left a zombie"])
+async def test_the_doorbell_exits_promptly_when_its_claude_parent_is_killed(tmp_path, reap):
     """TASK-077: SIGKILL of claude runs no hook. The doorbell (a child of claude) used to be reparented to launchd and keep
     long-polling and heartbeating, so the hub kept counting the dead session as listening and never rang its resume wake."""
     import signal
@@ -604,7 +606,10 @@ async def test_the_doorbell_exits_promptly_when_its_claude_parent_is_killed(tmp_
             await asyncio.sleep(1.0)
             os.kill(child, 0)
             parent.send_signal(signal.SIGKILL)  # the crash: no hook, no goodbye
-            parent.wait()
+            if reap:
+                parent.wait()  # the pid vanishes: kill(pid, 0) fails
+            # else (TASK-082): a killed claude stays a ZOMBIE until ITS parent waits; kill(pid, 0) still succeeds, only
+            # the "I was reparented" half of the watchdog can notice
             t0 = asyncio.get_event_loop().time()
             gone = False
             while asyncio.get_event_loop().time() - t0 < 5:
@@ -618,7 +623,107 @@ async def test_the_doorbell_exits_promptly_when_its_claude_parent_is_killed(tmp_
             assert not list(e.dir.glob("pid-*.doorbell"))  # its lock went with it
         finally:
             parent.kill()
+            parent.wait()
             try:
                 os.kill(int(pidfile.read_text()), signal.SIGKILL)
             except (OSError, ValueError):
                 pass
+
+
+async def test_the_doorbell_also_watches_the_claude_pid_behind_a_wrapper_shell(tmp_path):
+    """TASK-082 (S1): if Claude Code ever ran hooks through a wrapper, the doorbell's parent is that wrapper, which survives the
+    SIGKILL of claude. HUB_CLAUDE_PID then names the pid to outlive; a killed (zombie) claude must end the doorbell too."""
+    import signal
+    import subprocess
+
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        await started(e)
+        claude = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])  # noqa: ASYNC220
+        env = e.env(HUB_DOORBELL_MAX_S="120", CLAUDE_CODE_SESSION_ATTENDED="1", CLAUDE_CODE_ENTRYPOINT="cli",
+                    HUB_DOORBELL_PARENT_POLL_S="0.3", HUB_CLAUDE_PID=str(claude.pid))  # fmt: skip
+        pidfile = tmp_path / "child.pid"
+        wrapper_src = (  # a shell-like wrapper: starts the doorbell, stays alive until the doorbell ends
+            "import subprocess, sys, json\n"
+            f"p = subprocess.Popen([sys.executable, {str(SCRIPT)!r}, 'doorbell'], stdin=subprocess.PIPE)\n"
+            "p.stdin.write(json.dumps({'session_id': 'sess-aaa'}).encode()); p.stdin.close()\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            "p.wait()\n"
+        )
+        wrapper = subprocess.Popen([sys.executable, "-c", wrapper_src], env=env)  # noqa: ASYNC220
+        try:
+            for _ in range(100):
+                if (
+                    pidfile.exists()
+                    and pidfile.read_text()
+                    and list(e.dir.glob(f"pid-{claude.pid}.doorbell"))
+                ):
+                    break
+                await asyncio.sleep(0.1)
+            child = int(pidfile.read_text())
+            assert list(e.dir.glob(f"pid-{claude.pid}.doorbell")), "the doorbell never started"
+            await asyncio.sleep(1.0)
+            os.kill(child, 0)  # claude and the wrapper both alive: still running
+            claude.send_signal(signal.SIGKILL)  # not waited: a zombie, like a real crashed claude
+            t0 = asyncio.get_event_loop().time()
+            while wrapper.poll() is None and asyncio.get_event_loop().time() - t0 < 5:  # noqa: ASYNC110
+                await asyncio.sleep(0.1)  # the wrapper ends when the doorbell does
+            assert wrapper.poll() is not None, (
+                "the doorbell kept running although the claude pid it was told about died"
+            )
+            assert not list(e.dir.glob("pid-*.doorbell"))
+        finally:
+            for pr in (wrapper, claude):
+                pr.kill()
+                pr.wait()
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+
+
+def test_watch_targets_pick_the_parent_and_a_different_live_claude_pid():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hub_hook_t082", SCRIPT)
+    assert spec and spec.loader
+    hh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hh)
+    live = lambda pid: pid != 777  # noqa: E731  (777 is "not running")
+    assert hh.watch_targets(500, "", live) == (500, None)  # the normal case: only the parent
+    assert hh.watch_targets(500, "500", live) == (500, None)  # the same pid is not watched twice
+    assert hh.watch_targets(500, "600", live) == (500, 600)  # claude behind a wrapper: both
+    assert hh.watch_targets(500, "777", live) == (
+        500,
+        None,
+    )  # stale/fake pid (tests use 4242): ignored, never kills
+    assert hh.watch_targets(500, "abc", live) == (500, None) and hh.watch_targets(
+        500, "1", live
+    ) == (500, None)
+    assert hh.watch_targets(1, "600", live) == (
+        None,
+        600,
+    )  # orphaned at start: fall back to the named claude pid
+    assert hh.watch_targets(1, "", live) == (
+        None,
+        None,
+    )  # nothing to watch: no watchdog (and it is logged)
+
+
+async def test_a_garbage_poll_interval_does_not_leave_a_lock_behind(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        await started(e)
+        for bad in ("garbage", "nan", "-5"):
+            code, _, _ = await e.run(
+                "doorbell",
+                {"session_id": "sess-aaa"},
+                env=e.env(
+                    HUB_DOORBELL_MAX_S="1",
+                    HUB_DOORBELL_PARENT_POLL_S=bad,
+                    CLAUDE_CODE_SESSION_ATTENDED="1",
+                    CLAUDE_CODE_ENTRYPOINT="cli",
+                ),  # fmt: skip
+                wait_s=20,
+            )
+            assert code == 0 and not list(e.dir.glob("pid-*.doorbell")), bad
