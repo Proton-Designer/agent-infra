@@ -162,6 +162,9 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
     }
     for r in rooms:
         members = by_room.get(r["id"], [])
+        live = [
+            m for m in members if not m.gone
+        ]  # revoked/expired agents keep their row for history, not the count
         others = [m for m in members if not m.owner]
         section = _kind_of(r, owner_id, members)
         unread = r["unread"] if r["my_read"] is not None else 0
@@ -189,7 +192,7 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
             )
         row = {
             "id": r["id"], "label": label, "avatar": avatar, "dm": r["kind"] == "dm", "chips": chips,
-            "members": len(members), "unread": unread, "last": ago(r["last_activity"], now) if r["last_activity"] else "never",
+            "members": len(live), "unread": unread, "last": ago(r["last_activity"], now) if r["last_activity"] else "never",
             "last_ts": r["last_activity"] or "", "topic": r["topic"] or "", "section": section, "reason": reason,
             "state": r["console_state"], "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
             "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),

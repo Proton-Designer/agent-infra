@@ -25,7 +25,7 @@ def _hour_ago() -> str:
 async def rooms_list(db: Database, owner_id: str) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT r.id, r.name, r.kind,"
-        " (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS members,"
+        " (SELECT COUNT(*) FROM members m JOIN agents a ON a.id = m.agent_id WHERE m.room_id = r.id AND a.revoked_at IS NULL) AS members,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
         " (SELECT COUNT(*) FROM messages x WHERE x.room_id = r.id AND x.created_at > ?) AS last_hour,"
         " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = ?) AS my_read"
@@ -135,7 +135,8 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         return None
     members = await db.fetchall(
         "SELECT m.agent_id, m.role, a.trust_tier, a.kind FROM members m JOIN agents a ON a.id=m.agent_id"
-        " WHERE m.room_id=? ORDER BY m.agent_id",
+        " WHERE m.room_id=? AND a.revoked_at IS NULL"
+        " AND (a.expires_at IS NULL OR a.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) ORDER BY m.agent_id",
         (room_id,),
     )
     msgs = await db.fetchall(
