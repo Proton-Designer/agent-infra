@@ -49,6 +49,9 @@ class Settings:
     action_timeout_s: float = 600.0  # a resumed claude run
     tmux_timeout_s: float = 10.0
     max_budget_usd: float = 0.50  # claude --max-budget-usd per resumed run
+    debug_output_file: str = (
+        ""  # HUB_NODE_DEBUG_OUTPUT_FILE: keep the tail of a FAILED resume's output here (off)
+    )
     max_pending: int = 20  # queued + running wakes; more are answered `busy` at once
     session_dir: Path = field(
         default_factory=lambda: Path.home() / ".local/state/agent-hub/sessions"
@@ -138,6 +141,8 @@ def validate(s: Settings) -> Settings:
         raise ConfigError("HUB_NODE_MAX_BUDGET_USD must be between 0.01 and 20")
     if s.max_pending < 1 or s.tmux_timeout_s <= 0 or s.action_timeout_s <= 0:
         raise ConfigError("pending cap and timeouts must be positive")
+    if s.debug_output_file and not os.path.isabs(s.debug_output_file):
+        raise ConfigError("HUB_NODE_DEBUG_OUTPUT_FILE must be an absolute path")
     for name, path in (("claude", s.claude), ("tmux", s.tmux)):
         if path and (not os.path.isabs(path) or not os.access(path, os.X_OK)):
             raise ConfigError(f"HUB_NODE_{name.upper()} must be an absolute path to an executable")
@@ -159,6 +164,7 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         action_timeout_s=float(e.get("HUB_NODE_ACTION_TIMEOUT_S", "600")),
         tmux_timeout_s=float(e.get("HUB_NODE_TMUX_TIMEOUT_S", "10")),
         max_budget_usd=float(e.get("HUB_NODE_MAX_BUDGET_USD", "0.50")),
+        debug_output_file=e.get("HUB_NODE_DEBUG_OUTPUT_FILE", ""),
         max_pending=int(e.get("HUB_NODE_MAX_PENDING", "20")),
         session_dir=Path(
             e.get("HUB_NODE_SESSION_DIR") or home / ".local/state/agent-hub/sessions"

@@ -178,6 +178,8 @@ def _plan_resume(wake_id: str, session: str, info: Resolved, bins: Binaries) -> 
         env["HUB_REPO"] = bins.repo
     if bins.machine:
         env["HUB_MACHINE"] = bins.machine
+    # tells the agent-hub plugin hooks (loaded inside this run too): reuse the session's identity, never revoke it
+    env["HUB_NODE_RESUME"] = "1"
     return Plan(wake_id, "resume", f"resume:{session}", [Command(argv, env, str(info.cwd))])
 
 

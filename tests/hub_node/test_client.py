@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ from hub_node.runner import RunResult
 
 SESSION = "3f2b8c1e-5a47-4d9e-8b6a-1c2d3e4f5a6b"
 AGENT = "cc-mini-proj-1a2b"
-W1, W2, W3 = ("01JABCDEFGHJKMNPQRSTVWXYZ" + c for c in "012")
+W1, W2, W3, W4 = ("01JABCDEFGHJKMNPQRSTVWXYZ" + c for c in "0123")
 
 
 class FakeRunner:
@@ -112,6 +113,7 @@ async def test_resume_runs_one_argv_with_the_session_environment(home):
             "TMPDIR",
             "HUB_REPO",
             "HUB_MACHINE",
+            "HUB_NODE_RESUME",
         }
     )
     # the MCP config is the node's own: one server `hub`, in its 0700 state dir, 0600
@@ -566,3 +568,67 @@ def test_claude_is_found_in_the_official_installer_location_and_user_is_always_s
         env["USER"] and env["LOGNAME"] == env["USER"]
     )  # from the passwd entry: launchd may not set USER
     assert b.repo == str(s.repo) and b.machine == "mini"
+
+
+# ------------------------------------------------------------------ TASK-073
+class OutRunner(FakeRunner):
+    """A resume that fails and prints something (what claude -p would write); records what it was asked to capture."""
+
+    def __init__(self, out=b"", code=1):
+        super().__init__()
+        self.out, self.code = out, code
+
+    async def run(self, cmd, *, timeout_s, capture=False, scan=None):
+        self.calls.append((cmd.argv, cmd.env, cmd.cwd, capture))
+        return RunResult(self.code, stdout=self.out if capture else b"")
+
+
+async def test_resume_children_are_marked_as_node_resumes(home):
+    runner = FakeRunner()
+    await HubNode(settings(home), lambda: "tok", runner).execute(resume_req(home))
+    assert (
+        runner.calls[0][1]["HUB_NODE_RESUME"] == "1"
+    )  # the plugin hooks key off this (hub_hook.node_resume)
+
+
+async def test_debug_output_file_is_off_by_default_and_keeps_only_a_failed_resumes_tail(
+    home, tmp_path
+):
+    out = b"x" * 20000 + b"THE-REAL-REASON"
+    off = OutRunner(out)
+    res = await HubNode(settings(home), lambda: "tok", off).execute(resume_req(home))
+    assert res["error"] == "exit_1" and off.calls[0][3] is False  # not even captured when off
+    dbg = tmp_path / "dbg.txt"
+    dbg.write_text("old")
+    on = OutRunner(out)
+    res = await HubNode(settings(home, debug_output_file=str(dbg)), lambda: "tok", on).execute(
+        resume_req(home, wid=W2)
+    )
+    assert res["error"] == "exit_1" and on.calls[0][3] is True
+    body = dbg.read_bytes()
+    assert body.startswith(f"wake {W2} exit 1\n".encode()) and body.endswith(b"THE-REAL-REASON")
+    assert len(body) < 9000 and stat.S_IMODE(dbg.stat().st_mode) == 0o600
+    # a successful resume leaves the file alone; a symlink at the path is refused (nothing written through it)
+    dbg.write_text("keep")
+    ok = OutRunner(b"fine", code=0)
+    await HubNode(settings(home, debug_output_file=str(dbg)), lambda: "tok", ok).execute(
+        resume_req(home, wid=W3)
+    )
+    assert dbg.read_text() == "keep"
+    target = tmp_path / "victim.txt"
+    target.write_text("victim")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    await HubNode(
+        settings(home, debug_output_file=str(link)), lambda: "tok", OutRunner(out)
+    ).execute(resume_req(home, wid=W4))
+    assert target.read_text() == "victim"
+
+
+def test_debug_output_file_must_be_absolute():
+    import pytest as _pt
+
+    from hub_node.config import ConfigError
+
+    with _pt.raises(ConfigError):
+        from_env({"HUB_NODE_MACHINE": "mini", "HUB_NODE_DEBUG_OUTPUT_FILE": "rel.txt"})

@@ -508,3 +508,64 @@ async def test_session_start_registers_a_resume_wake_and_session_end_removes_the
         row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent2,))
         wake = json.loads(row["wake"])
         assert wake["type"] == "tmux" and wake["target"] == {"session_id": sid2}
+
+
+SID73 = "2d6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0e"
+
+
+async def test_a_node_driven_resume_reuses_the_identity_and_never_tears_it_down(tmp_path):
+    """TASK-073: hub-node runs `claude -p --resume` and the user-scope plugin loads inside it. Without HUB_NODE_RESUME the
+    SessionStart hook spawns a SECOND identity (different pid, so the stored one is not 'ours') and SessionEnd revokes it
+    and deletes the session record: the session could be resumed once and never again."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        code, out, _ = await e.run(
+            "session-start", {"session_id": SID73, "source": "startup", "cwd": "/work/p"}
+        )
+        agent_id = json.loads(out)["hookSpecificOutput"]["additionalContext"].split("`")[1]
+        rec, tok = e.dir / f"{SID73}.session.json", e.token_file(SID73)
+        token_before = tok.read_text()
+        before = set(await e.agents())
+        # the interactive process dies abruptly; hub-node starts a resumed claude -p (another pid, node marker)
+        renv = e.env(HUB_NODE_RESUME="1", HUB_CLAUDE_PID="5555", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+        code, out, _ = await e.run(
+            "session-start", {"session_id": SID73, "source": "resume", "cwd": "/work/p"}, env=renv
+        )
+        assert code == 0
+        assert f"`{agent_id}`" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert set(await e.agents()) == before  # no second identity
+        assert tok.read_text() == token_before and rec.exists()
+        assert not (e.dir / "pid-5555.token").exists()  # nothing recorded for the throwaway process
+        code, _, _ = await e.run("session-end", {"session_id": SID73, "reason": "other"}, env=renv)
+        assert code == 0
+        assert rec.exists() and tok.read_text() == token_before  # still resumable next time
+        me = (await e.agents()).get(agent_id)
+        assert me is not None and not me.get("revoked_at")  # not revoked
+        row = await hub.db.fetchone("SELECT wake, revoked_at FROM agents WHERE id=?", (agent_id,))
+        assert row["revoked_at"] is None and json.loads(row["wake"])["type"] in ("resume", "tmux")
+        # a resumed run for a session that has no stored token does nothing (no spawn)
+        code, out, _ = await e.run(
+            "session-start",
+            {
+                "session_id": "3e6f7d0a-1c2e-4f3a-8b4c-5d6e7f8a9b0f",
+                "source": "resume",
+                "cwd": "/work/p",
+            },
+            env=renv,
+        )
+        assert code == 0 and out.strip() == "" and set(await e.agents()) == before
+
+
+async def test_without_the_node_marker_a_resumed_process_would_spawn_and_revoke(tmp_path):
+    """Positive control: the exact bug shape (same sequence, no HUB_NODE_RESUME)."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        await e.run("session-start", {"session_id": SID73, "source": "startup", "cwd": "/work/p"})
+        before = set(await e.agents())
+        env = e.env(HUB_CLAUDE_PID="5555")
+        await e.run(
+            "session-start", {"session_id": SID73, "source": "resume", "cwd": "/work/p"}, env=env
+        )
+        assert len(set(await e.agents()) - before) == 1  # a new identity: the bug
+        await e.run("session-end", {"session_id": SID73, "reason": "other"}, env=env)
+        assert not (e.dir / f"{SID73}.session.json").exists()  # and the record is gone

@@ -133,6 +133,7 @@ def test_resume_builds_the_exact_locked_down_argv_with_no_shell(home, bins):
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(home / ".claude-b"),
+        "HUB_NODE_RESUME": "1",
     }  # fmt: skip  (a NON-default config dir is passed)
 
 
@@ -306,6 +307,12 @@ def test_resume_always_passes_user_and_logname_and_the_hook_variables(home, bins
     assert (
         env["HUB_REPO"] == "/r/agent-infra" and env["HUB_MACHINE"] == "mini"
     )  # the plugin hook needs both
+    assert (
+        env["HUB_NODE_RESUME"] == "1"
+    )  # TASK-073: hooks reuse the session identity instead of spawning one
+    assert (
+        "HUB_NODE_RESUME" not in A.plan(tmux(), b).commands[0].env
+    )  # only a resumed claude -p is marked
 
 
 def test_the_default_config_dir_is_not_passed_but_any_other_is(home, bins):

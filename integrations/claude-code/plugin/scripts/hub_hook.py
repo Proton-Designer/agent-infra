@@ -378,11 +378,48 @@ def emit_context(text: str) -> None:
     )
 
 
+def node_resume() -> bool:
+    """True inside a `claude -p --resume` that hub-node started (it sets HUB_NODE_RESUME=1 in that child's
+    environment only). The session already has an identity and a wake record from its interactive life: a resumed
+    run must REUSE it and must not spawn a new one or tear the old one down when it ends (TASK-073: the plugin
+    loads in the resumed run too, spawned a second identity and its SessionEnd revoked it and deleted the record,
+    so the session could be resumed once and never again)."""
+    return env("HUB_NODE_RESUME") == "1"
+
+
+def _resume_start(sid: str) -> int:
+    token = (
+        read_private(token_path(sid)) or None
+    )  # the identity this session already has; no spawn, ever
+    if not token:
+        log(
+            "session-start: node resume without a stored token for this session; hub tools stay as they are"
+        )
+        return 0
+    agent_id = ""
+    raw = read_private(session_record_path(sid))
+    try:
+        agent_id = str((json.loads(raw) if raw else {}).get("agent_id") or "")
+    except ValueError:
+        pass
+    try:
+        set_status(token, "busy", None)
+    except HubError as e:
+        log(f"session-start: resume status failed ({e.status})")
+    if agent_id:
+        emit_context(
+            f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
+        )
+    return 0
+
+
 def cmd_session_start(data: dict[str, Any]) -> int:
     sid = safe_session_id(data.get("session_id"))
     if not sid:
         log("session-start: no usable session_id")
         return 0
+    if node_resume():
+        return _resume_start(sid)
     source = str(data.get("source") or "startup")
     token, agent_id = None, None
     rec = record()
@@ -626,6 +663,15 @@ def cmd_session_end(data: dict[str, Any]) -> int:
     if reason in ("clear", "resume"):
         return 0  # a SessionStart follows in the same process and reuses the identity
     sid = safe_session_id(data.get("session_id"))
+    if node_resume():
+        # the resumed run ends, the session stays resumable: keep the identity, the token and the wake record
+        token = session_token(sid)
+        if token:
+            try:
+                set_status(token, "idle", None, timeout=0.5)
+            except HubError:
+                pass
+        return 0
     token = session_token(sid)
     if token:
         try:

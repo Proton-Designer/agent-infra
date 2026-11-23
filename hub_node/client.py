@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -114,12 +115,18 @@ class HubNode:
                 return False, "pane_not_found"
             limit = self.s.action_timeout_s if plan.action == "resume" else self.s.tmux_timeout_s
             for cmd in plan.commands:
+                debug = plan.action == "resume" and bool(self.s.debug_output_file)
                 res = await self.runner.run(
-                    cmd, timeout_s=limit, scan=NOT_LOGGED_IN if plan.action == "resume" else None
+                    cmd,
+                    timeout_s=limit,
+                    scan=NOT_LOGGED_IN if plan.action == "resume" else None,
+                    capture=debug,
                 )
                 if res.timed_out:
                     return False, "timeout"
                 if res.returncode != 0:
+                    if debug:
+                        self._keep_failed_output(plan.wake_id, res.returncode, res.stdout)
                     if res.matched:  # claude said it has no login: a clear code instead of exit_1
                         return False, "claude_not_logged_in"
                     return False, f"exit_{res.returncode}"
@@ -128,6 +135,22 @@ class HubNode:
         except OSError:
             return False, "os_error"
         return True, None
+
+    def _keep_failed_output(self, wake_id: str, code: int | None, out: bytes) -> None:
+        """Opt-in diagnosis (HUB_NODE_DEBUG_OUTPUT_FILE, off by default): the last 8 KB of a FAILED resume's output in a
+        0600 file (replaced each time, never a symlink). It can contain the resumed session's text: keep it private and
+        delete it afterwards. Nothing from it reaches the log or the hub."""
+        try:
+            fd = os.open(
+                self.s.debug_output_file,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(f"wake {wake_id} exit {code}\n".encode() + out[-8192:])
+        except OSError:
+            log.warning("could not write the debug output file")
 
     async def _pane_exists(self, pane: str) -> bool:
         res = await self.runner.run(
