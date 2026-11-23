@@ -200,6 +200,12 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
                 "ack": "ops_alert",
             }
         )
+    from hub.console.dod import dod_view
+
+    n_dod = (await dod_view(db, app_state))["bad"]
+    if n_dod:
+        items.append({"kind": "dod", "text": f"Definition of done: {n_dod} item{'s' if n_dod != 1 else ''} stale or failing",
+                      "ref": None, "href": "/dashboard/security#dod"})  # fmt: skip
     ring = await _status_of(getattr(getattr(app_state, "slack_bridge", None), "ringer", None))
     if ring and ring.get("session") == "expired":
         items.append(

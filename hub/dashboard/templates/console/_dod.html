@@ -1,0 +1,5 @@
+{% if dod.error %}<p class="muted">The Definition-of-done view could not be read.</p>{% endif %}
+{% for s in dod.sections %}<h3>{{ s.title }}</h3>
+<table class="list">{% for r in s.rows %}<tr><td>{{ r.label }}</td><td><span class="chip {{ 'ok' if r.state == 'ok' else ('warn' if r.state in ('stale', 'optional') else 'bad') }}">{{ r.state }}</span></td><td class="muted">{{ r.detail }}</td></tr>{% endfor %}</table>
+{% endfor %}
+<p class="muted">Read from the drill evidence files, the newest red-team reports and the daily self-test line; refreshed every 5 minutes. Fix a red line with the runbook <code>docs/runbooks/drills.md</code>.</p>
