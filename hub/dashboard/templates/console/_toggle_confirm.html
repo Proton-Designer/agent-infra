@@ -1,3 +1,3 @@
 <div id="toggles"><div class="confirm" role="alertdialog"><p><b>Switch off the {{ t.label }}?</b> It stops {{ t.stops }}. Nothing is lost; switch it on again to resume.</p>
-<form class="inline" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-target="#toggles" hx-swap="outerHTML"><input type="hidden" name="state" value="off"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}"><button class="danger">Yes, switch off</button></form>
+<form class="inline" hx-disabled-elt="find button" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-target="#toggles" hx-swap="outerHTML"><input type="hidden" name="state" value="off"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}"><button class="danger">Yes, switch off</button></form>
 <button hx-get="/dashboard/fragments/toggles" hx-target="#toggles" hx-swap="outerHTML">Cancel</button></div></div>

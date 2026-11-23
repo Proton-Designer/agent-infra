@@ -113,8 +113,13 @@ async def revoke(
     db = get_db(request)
     if await agents.get_agent(db, agent_id) is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
-    if confirm != "yes" or not step2.check(ct, "revoke", agent_id, ctx.agent_id):
-        # step one (or a confirm without the token this server minted for THIS panel): nothing changes
+    if confirm != "yes":  # step one: nothing changes
+        return _confirm_panel(request, "revoke", agent_id, ctx)
+    v = step2.verdict(ct, "revoke", agent_id, ctx.agent_id)
+    if v != "ok":  # a confirm without the token this server minted for THIS panel: nothing changes
+        await step2.denied(db, request, ctx.agent_id, "revoke", agent_id, v)
+        if v == "used":
+            return render(request, "console/_confirm_used.html")
         return _confirm_panel(request, "revoke", agent_id, ctx)
     try:
         ids = await agents.revoke(db, ctx.agent_id, agent_id)
@@ -139,7 +144,17 @@ async def rotate(
     db = get_db(request)
     if await agents.get_agent(db, agent_id) is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
-    if confirm != "yes" or not step2.check(ct, "rotate", agent_id, ctx.agent_id):
+    if confirm != "yes":
+        return _confirm_panel(request, "rotate", agent_id, ctx)
+    v = step2.verdict(ct, "rotate", agent_id, ctx.agent_id)
+    if v != "ok":
+        await step2.denied(db, request, ctx.agent_id, "rotate", agent_id, v)
+        if (
+            v == "used"
+        ):  # a double submit: the first request already rotated and shows the token ONCE; never swap it away
+            r = render(request, "console/_confirm_used.html")
+            r.headers["HX-Reswap"] = "none"
+            return r
         return _confirm_panel(request, "rotate", agent_id, ctx)
     try:
         made = await agents.rotate_token(db, ctx.agent_id, agent_id)

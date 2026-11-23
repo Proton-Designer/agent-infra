@@ -202,3 +202,135 @@ async def test_a_kill_switch_and_its_audit_row_commit_together(hub, monkeypatch)
     assert not await hub.db.fetchone(
         "SELECT 1 FROM slack_state WHERE key='bridge_off' AND value='1'"
     )  # rolled back with it
+
+
+# ------------------------------------------------------------------ TASK-065b
+def test_attacker_controlled_token_text_never_raises_and_is_invalid():
+    now = 1_000_000.0
+    exp, nonce, mac = confirm.mint("revoke", "w1", "ayman", clock=lambda: now).split(".")
+    for bad in (
+        f"{exp}.{nonce}."
+        + "é" * 32,  # compare_digest refuses non-ASCII str (TypeError before 065b)
+        f"².{nonce}.{mac}",  # str.isdigit() is True for "²" but int() raises ValueError (before 065b)
+        f"１２３.{nonce}.{mac}",  # fullwidth digits
+        f"{exp}.{nonce}." + "z" * 32,  # right length, not hex
+        f"{exp}.{'g' * 12}.{mac}",
+        f"{'9' * 40}.{nonce}.{mac}",
+    ):
+        assert confirm.verdict(bad, "revoke", "w1", "ayman", clock=lambda: now) == "invalid", bad
+        assert confirm.check(bad, "revoke", "w1", "ayman", clock=lambda: now) is False
+
+
+def test_verdict_tells_a_spent_genuine_token_from_an_invalid_one():
+    now = 2_000_000.0
+    t = confirm.mint("revoke", "w1", "ayman", clock=lambda: now)
+    assert confirm.verdict(t, "revoke", "w1", "ayman", clock=lambda: now) == "ok"
+    assert confirm.verdict(t, "revoke", "w1", "ayman", clock=lambda: now) == "used"
+    assert (
+        confirm.verdict(t, "revoke", "w2", "ayman", clock=lambda: now) == "invalid"
+    )  # not "used" for another subject
+    exp, nonce, _ = t.split(".")
+    assert (
+        confirm.verdict(f"{exp}.{nonce}.{'0' * 32}", "revoke", "w1", "ayman", clock=lambda: now)
+        == "invalid"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_double_submitted_rotate_keeps_the_shown_token_and_says_already_used(hub):
+    await seed_agent(hub, "w1", kind="sdk_worker")
+    c = await login(hub)
+    ct = ct_of((await c.post("/dashboard/agents/w1/rotate", headers=HX)).text)
+    data = {"confirm": "yes", "ct": ct}
+    first = await c.post("/dashboard/agents/w1/rotate", headers=HX, data=data)
+    assert "ahk_" in first.text and "HX-Reswap" not in first.headers
+    n = (await hub.db.fetchone("SELECT COUNT(*) AS n FROM tokens WHERE agent_id='w1'"))["n"]
+    second = await c.post("/dashboard/agents/w1/rotate", headers=HX, data=data)
+    assert (
+        "already used" in second.text
+        and "ahk_" not in second.text
+        and 'name="ct"' not in second.text
+    )
+    assert (
+        second.headers.get("HX-Reswap") == "none"
+    )  # htmx must not swap the note over the shown token
+    assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM tokens WHERE agent_id='w1'"))[
+        "n"
+    ] == n  # no second rotation
+
+
+@pytest.mark.asyncio
+async def test_replayed_toggle_and_goal_confirms_say_already_used_and_change_nothing_more(hub):
+    owner, g1, g2, _ = await seed_work(hub)
+    hub.app.state.slack_bridge = FakeBridge()
+    c = await login(hub)
+    ct = ct_of(
+        (await c.post("/dashboard/security/toggle/ring", headers=HX, data={"state": "off"})).text
+    )
+    d = {"state": "off", "confirm": "yes", "ct": ct}
+    assert (
+        "switched OFF" in (await c.post("/dashboard/security/toggle/ring", headers=HX, data=d)).text
+    )
+    r = await c.post("/dashboard/security/toggle/ring", headers=HX, data=d)
+    assert (
+        "already used" in r.text
+        and "switched OFF" in r.text
+        and "Switch off the Spectre ring?" not in r.text
+    )
+    gid = g1["id"]
+    ct = ct_of(
+        (
+            await c.post(
+                f"/dashboard/work/goals/{gid}/status", data={"status": "dropped"}, headers=HX
+            )
+        ).text
+    )
+    d = {"status": "dropped", "confirm": "yes", "ct": ct}
+    await c.post(f"/dashboard/work/goals/{gid}/status", data=d, headers=HX)
+    r = await c.post(f"/dashboard/work/goals/{gid}/status", data=d, headers=HX)
+    assert "already used" in r.text and "Mark goal" not in r.text and 'class="warn"' in r.text
+
+
+@pytest.mark.asyncio
+async def test_a_denied_confirm_is_audited_without_the_token(hub):
+    await seed_agent(hub, "w1", kind="sdk_worker")
+    c = await login(hub)
+    ct = ct_of((await c.post("/dashboard/agents/w1/revoke", headers=HX)).text)
+    await c.post(
+        "/dashboard/agents/w1/revoke", headers=HX, data={"confirm": "yes", "ct": "garbage"}
+    )
+    await c.post(
+        "/dashboard/agents/w1/rotate", headers=HX, data={"confirm": "yes", "ct": ct}
+    )  # token for another action
+    rows = await hub.db.fetchall(
+        "SELECT agent_id, target, detail FROM audit_log WHERE action='console.confirm_denied' ORDER BY at"
+    )
+    assert [r["target"] for r in rows] == ["w1", "w1"] and all(
+        r["agent_id"] == "ayman" for r in rows
+    )
+    assert "invalid" in rows[0]["detail"] and '"action": "revoke"' in rows[0]["detail"].replace(
+        '":"', '": "'
+    )
+    everything = " ".join(str(tuple(r)) for r in await hub.db.fetchall("SELECT * FROM audit_log"))
+    assert (
+        ct not in everything and "garbage" not in everything and ct.split(".")[2] not in everything
+    )
+    # step one (no confirm=yes) is not a denial
+    await c.post("/dashboard/agents/w1/revoke", headers=HX)
+    assert (
+        await hub.db.fetchone(
+            "SELECT COUNT(*) AS n FROM audit_log WHERE action='console.confirm_denied'"
+        )
+    )["n"] == 2
+
+
+def test_every_confirm_form_disables_its_button_while_the_request_is_in_flight():
+    import pathlib
+
+    root = (
+        pathlib.Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates" / "console"
+    )
+    for name in ("_agent_confirm.html", "_toggle_confirm.html", "_work_board.html"):
+        text = (root / name).read_text()
+        forms = [ln for ln in text.splitlines() if 'name="confirm"' in ln]
+        assert forms and all('hx-disabled-elt="find button"' in ln for ln in forms), name

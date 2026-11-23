@@ -149,16 +149,28 @@ async def toggle(
                 "message": f"{row['label']} is not enabled in this hub (env)",
             },
         )
-    if (
-        state == "off"
-        and (confirm != "yes" or not step2.check(ct, "toggle-off", name, ctx.agent_id))
-    ):  # step one, or a confirm without the token minted for THIS panel: only the panel, nothing changes
-        return render(
-            request,
-            "console/_toggle_confirm.html",
-            t=row,
-            ct=step2.mint("toggle-off", name, ctx.agent_id),
-        )
+    if state == "off":
+        v = step2.verdict(ct, "toggle-off", name, ctx.agent_id) if confirm == "yes" else "none"
+        if (
+            v != "ok"
+        ):  # step one, or a confirm without the token minted for THIS panel: nothing changes
+            if confirm == "yes":
+                await step2.denied(db, request, ctx.agent_id, "toggle-off", name, v)
+            if (
+                v == "used"
+            ):  # a double submit: show the current switches plus a note, not a fresh panel
+                return render(
+                    request,
+                    "console/_toggles.html",
+                    toggles=await security.toggles_view(db, request.app.state),
+                    note="That confirmation was already used: nothing changed.",
+                )
+            return render(
+                request,
+                "console/_toggle_confirm.html",
+                t=row,
+                ct=step2.mint("toggle-off", name, ctx.agent_id),
+            )
     # the switch and its audit row commit together (TASK-065)
     await security.set_toggle(
         db, name, state == "off", (ctx.agent_id, {"ip": client_ip(request), "state": state})

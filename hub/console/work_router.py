@@ -112,9 +112,22 @@ async def goal_status(
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     db = get_db(request)
-    if status in ("done", "dropped") and (
-        confirm != "yes" or not step2.check(ct, f"goal-{status}", goal_id, ctx.agent_id)
-    ):
+    v = "none"
+    if status in ("done", "dropped") and confirm == "yes":
+        auth.check_csrf(request)
+        v = step2.verdict(ct, f"goal-{status}", goal_id, ctx.agent_id)
+        if v != "ok":
+            await step2.denied(db, request, ctx.agent_id, f"goal-{status}", goal_id, v)
+            if v == "used":  # a double submit: the first request already did it
+                return await _board(
+                    request,
+                    {
+                        "ok": True,
+                        "level": "warn",
+                        "text": "That confirmation was already used: nothing changed.",
+                    },
+                )
+    if status in ("done", "dropped") and v != "ok":
         # Real two-step: the server renders a confirmation that names the goal and the new status; only the
         # confirm button inside it carries confirm=yes (the normal status form never does).
         auth.check_csrf(request)

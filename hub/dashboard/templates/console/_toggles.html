@@ -1,4 +1,4 @@
-<div id="toggles">{% for t in toggles %}
+<div id="toggles">{% if note %}<p class="warn" role="status">{{ note }}</p>{% endif %}{% for t in toggles %}
 <div class="card"><b>{{ t.label }}</b> <span class="chip {{ 'bad' if t.off else ('ok' if t.configured else 'off') }}">{% if not t.configured %}not enabled in this hub{% elif t.off %}switched OFF{% else %}on{% endif %}</span>
 <div class="muted">Off stops: {{ t.stops }}.</div>
 {% if t.configured %}{% if t.off %}<button hx-post="/dashboard/security/toggle/{{ t.name }}" hx-vals='{"state":"on"}' hx-target="#toggles" hx-swap="outerHTML">Switch on</button>
