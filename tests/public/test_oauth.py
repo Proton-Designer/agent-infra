@@ -711,6 +711,30 @@ async def test_cimd_fetch_pins_the_address_and_refuses_private_hosts_redirects_a
         ),
     )
     assert len(ok["redirect_uris"]) == 3  # loopback http is fine for native clients
+    # ChatGPT's real document: default private_key_jwt but "none" is also supported -> usable as a public client
+    chatgpt = doc(
+        token_endpoint_auth_method="private_key_jwt",
+        token_endpoint_auth_methods_supported=["none", "private_key_jwt"],
+    )
+    assert (
+        await cimd.fetch_client_metadata(CLIENT, resolver=public, client=handler(body=chatgpt))
+    )["client_name"] == "Ex"
+    for no_none in (
+        ["private_key_jwt"],
+        "none",
+        None,
+    ):  # "none" must really be in a list of supported methods
+        with pytest.raises(cimd.ClientMetadataError):
+            await cimd.fetch_client_metadata(
+                CLIENT,
+                resolver=public,
+                client=handler(
+                    body=doc(
+                        token_endpoint_auth_method="private_key_jwt",
+                        token_endpoint_auth_methods_supported=no_none,
+                    )
+                ),
+            )
 
 
 async def test_cimd_has_an_overall_deadline_and_a_concurrency_cap(monkeypatch):

@@ -165,6 +165,13 @@ def validate_document(client_id: str, body: bytes) -> dict[str, Any]:
         or not all(valid_redirect_uri(u) for u in uris)
     ):
         raise ClientMetadataError("client metadata redirect_uris are missing or not allowed")
-    if doc.get("token_endpoint_auth_method", "none") != "none" or "client_secret" in doc:
+    # A public client authenticates with "none". A client whose default is another method but that also
+    # lists "none" in token_endpoint_auth_methods_supported (ChatGPT: private_key_jwt + none) can use it:
+    # the hub's own metadata only offers "none", so that is what such a client uses at the token endpoint.
+    supported = doc.get("token_endpoint_auth_methods_supported")
+    can_be_public = doc.get("token_endpoint_auth_method", "none") == "none" or (
+        isinstance(supported, list) and "none" in supported
+    )
+    if not can_be_public or "client_secret" in doc:
         raise ClientMetadataError("only public clients (no client authentication) are supported")
     return {"client_id": client_id, "client_name": " ".join(name.split()), "redirect_uris": uris}
