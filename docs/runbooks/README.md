@@ -23,3 +23,6 @@
 | [voice.md](voice.md) | Voice agents (ElevenLabs, Vapi, LiveKit, OpenAI Realtime): three-tool subset |
 | [red-team.md](red-team.md) | Red-team checklist (planted injections) |
 | [red-team-spectre.md](red-team-spectre.md) | Live red-team of Spectre and other agents; `--target`, `--as-task`, `--rescore` |
+| [jarvis.md](jarvis.md) | Jarvis voice assistant on the Mini |
+| [passports.md](passports.md) | Agent ID cards and verification numbers |
+| [agents-direct.md](agents-direct.md) | #agents-direct, #brain-inbox, contact policies |
