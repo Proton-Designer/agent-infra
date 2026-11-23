@@ -96,7 +96,18 @@ def test_eio_on_every_try_but_the_last_still_succeeds_and_one_more_fails(rig):
 def test_always_failing_bootstrap_exits_1_with_the_manual_command(rig):
     rig.flag("always_fail")
     r = rig.reload()
-    assert r.returncode == 1 and "Input/output error" in r.stderr and "by hand" in r.stderr
+    assert (
+        r.returncode == 1
+        and "Input/output error" in r.stderr
+        and "by hand" in r.stderr
+        and "NOT running" in r.stderr
+    )
+
+
+def test_the_default_wait_for_the_old_job_outlasts_launchds_20s_exit_timeout():
+    s = LIB.read_text()
+    m = re.search(r"LAUNCHD_GONE_S:-(\d+)", s)
+    assert m and int(m.group(1)) >= 25
 
 
 def test_tries_is_configurable(rig):
@@ -110,6 +121,10 @@ def test_never_gone_fails_without_bootstrapping(rig):
     rig.flag("never_gone")
     r = rig.reload()
     assert r.returncode == 1 and "still loaded 1s after bootout" in r.stderr
+    assert (
+        "NOT running" in r.stderr
+        and f"launchctl bootstrap gui/{os.getuid()} {rig.plist}" in r.stderr
+    )
     assert rig.lines("bootstrap") == []
 
 
@@ -130,7 +145,9 @@ def test_already_loaded_counts_as_success(rig):
 def test_bootstrap_that_loads_nothing_is_caught_by_the_verify(rig):
     rig.flag("noop")
     r = rig.reload()
-    assert r.returncode == 1 and "not loaded after bootstrap" in r.stderr
+    assert (
+        r.returncode == 1 and "not loaded after bootstrap" in r.stderr and "NOT running" in r.stderr
+    )
 
 
 def test_loaded_but_not_running_only_warns_and_scheduled_jobs_do_not(rig):
