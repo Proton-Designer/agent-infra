@@ -28,6 +28,7 @@ from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery.inbox import router as inbox_router
+from hub.delivery.librarian import librarian_loop
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
 from hub.delivery.reaper import run_forever as reaper_loop
@@ -95,6 +96,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.token_rotation_check_interval_s,
                 )
             )
+        librarian: asyncio.Task[None] | None = None
+        if settings.librarian_check_interval_s > 0:
+            librarian = asyncio.create_task(
+                librarian_loop(
+                    db,
+                    app.state.notifier,
+                    settings.librarian_pass_interval_h,
+                    settings.librarian_early_changes,
+                    settings.librarian_pass_when_idle,
+                    settings.librarian_check_interval_s,
+                    settings.librarian_updates_sender,
+                )
+            )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -122,6 +136,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 email_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await email_task
+            if librarian is not None:
+                librarian.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await librarian
             if rotation is not None:
                 rotation.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

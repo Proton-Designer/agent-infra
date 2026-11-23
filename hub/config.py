@@ -21,6 +21,13 @@ class Settings(BaseSettings):
         90  # #ops reminder for permanent-agent tokens older than this (0 = off)
     )
     token_rotation_check_interval_s: float = 3600  # 0 disables the check loop
+    # TASK-098: nudge the `librarian` agent when a Brain review pass is due (every N hours when something changed, or at
+    # >= N created/updated notes reported by the indexer). check interval 0 = off; pass_when_idle=True = also on a quiet timer.
+    librarian_check_interval_s: float = 300
+    librarian_pass_interval_h: float = 4
+    librarian_early_changes: int = 10
+    librarian_pass_when_idle: bool = False
+    librarian_updates_sender: str = "brain-indexer"  # only #brain-updates lines from this agent count (a forged line must not wake the Opus librarian)
     # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
     # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.
     # brain-mcp base URL and the file holding the brain SERVICE token: after a token/agent revoke the

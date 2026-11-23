@@ -94,10 +94,11 @@ async def _insert_agent(
     # without this a woken session spent its whole turn paging through backlog from before it existed.
     await conn.execute(
         "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
-        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' ELSE 'none' END, "
+        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' "
+        "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END ELSE 'none' END, "
         "COALESCE((SELECT MAX(seq) FROM messages), 0) "
         "FROM rooms WHERE created_by='system' AND kind='channel'",
-        (id, ts),
+        (id, ts, id),
     )
     _, token = await issue_token(conn, id, token_expires_at)
     return Created(id=id, token=token, expires_at=expires_at)

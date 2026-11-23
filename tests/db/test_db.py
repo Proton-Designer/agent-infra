@@ -31,8 +31,8 @@ async def test_migrate_twice_is_noop(db):
     await mig.seed(db)
     rows = await db.fetchall("SELECT version FROM schema_migrations")
     assert [r["version"] for r in rows] == [v for v, _ in mig._migration_files()]
-    assert len(await db.fetchall("SELECT 1 FROM rooms")) == 5
-    assert len(await db.fetchall("SELECT 1 FROM members")) == 5
+    assert len(await db.fetchall("SELECT 1 FROM rooms")) == 6
+    assert len(await db.fetchall("SELECT 1 FROM members")) == 6
 
 
 async def test_pragmas(db):
@@ -52,6 +52,7 @@ async def test_seed_rooms_and_policies(db):
         "#ops": "all",
         "#brain-updates": "all",
         "#work-queue": "all",
+        "#brain-inbox": "all",
     }
     sysagent = await db.fetchone("SELECT kind, trust_tier FROM agents WHERE id='system'")
     assert (sysagent["kind"], sysagent["trust_tier"]) == ("system", "owner")

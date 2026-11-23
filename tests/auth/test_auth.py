@@ -149,6 +149,7 @@ async def test_admin_create_validations(hub):
         "room-ops",
         "room-brain-updates",
         "room-work-queue",
+        "room-brain-inbox",
     }
 
 

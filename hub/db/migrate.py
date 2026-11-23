@@ -22,6 +22,11 @@ SEED_ROOMS: list[tuple[str, str, str]] = [
     ("#ops", "System alerts: indexer down, token expiring", "all"),
     ("#brain-updates", "Indexer events", "all"),
     ("#work-queue", "Task posts for idle workers", "all"),
+    (
+        "#brain-inbox",
+        "Note requests for the librarian (agents without Drive access post here)",
+        "all",
+    ),
 ]
 
 
