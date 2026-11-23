@@ -339,7 +339,17 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
                     continue
                 row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (data["seq"],))
                 if row is not None:
-                    yield {"event": "message", "data": json.dumps(_short(row))}
+                    short = _short(row)
+                    if short.get(
+                        "thread_root"
+                    ):  # a live reply quotes what it answers (TASK-114), same as a page load
+                        root = await db.fetchone(
+                            ENVELOPE_SELECT + " WHERE m.id = ?", (short["thread_root"],)
+                        )
+                        if root is not None:
+                            rs = _short(root)
+                            short["reply_to"] = {"from": rs["from"], "snippet": rs["content"][:90]}
+                    yield {"event": "message", "data": json.dumps(short)}
         finally:
             notifier.untap(tap)
 

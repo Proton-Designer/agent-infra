@@ -369,3 +369,24 @@ async def test_assign_refusals_and_owner_only(hub):
             f"/dashboard/tasks/{tid}/assign", data={"agent_id": "w1"}, headers=HX
         )
     ).status_code == 401
+
+
+async def test_sse_reply_carries_the_quote_of_what_it_answers(live):
+    h = live.hub
+    tok = await h.make("w1")
+    async with httpx.AsyncClient(base_url=live.base, cookies={"hub_session": h.admin}) as c:
+        async with c.stream("GET", "/dashboard/stream") as resp:
+            it = read_events(resp)
+            await next_of(it, "hello")
+            root, _ = await add_message(h, "w1", body="the original question", publish_to=[])
+            await next_of(it, "message")
+            r = await h.client.post(
+                "/v1/rooms/%23general/messages",
+                headers=h.h(h.admin),
+                json={"body": "the reply", "thread_root": root},
+            )
+            assert r.status_code in (200, 201), r.text
+            m = await next_of(it, "message")
+            assert m["content"] == "the reply" and m["thread_root"] == root
+            assert m["reply_to"] == {"from": "w1", "snippet": "the original question"}
+    assert tok

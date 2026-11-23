@@ -102,9 +102,10 @@
   function bubble(m, mine) {
     var li = doc.createElement("li"); if (mine) li.className = "me"; if (m.kind === "system" || m.kind === "status") li.className = "sys";
     var meta = doc.createElement("div"); meta.className = "meta"; meta.textContent = (m.from || "") + (m.kind ? " · " + m.kind : ""); meta.title = m.sent_at || "";
+    var quote = null; if (m.reply_to) { quote = doc.createElement("div"); quote.className = "quote"; var qb = doc.createElement("b"); qb.textContent = m.reply_to.from || ""; quote.appendChild(qb); quote.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); }
     var body = doc.createElement("div"); body.textContent = m.content;
     if ((m.content || "").length > 240) { var d = doc.createElement("details"); d.className = "long"; var sm = doc.createElement("summary"); sm.textContent = m.content.slice(0, 140) + "… show all"; d.appendChild(sm); d.appendChild(body); body = d; }
-    li.appendChild(meta); li.appendChild(body);
+    li.appendChild(meta); if (quote) li.appendChild(quote); li.appendChild(body);
     if (m.id && m.kind !== "system" && m.kind !== "status" && doc.getElementById("thread-root")) { var rb = doc.createElement("button"); rb.type = "button"; rb.className = "reply"; rb.textContent = "Reply"; rb.setAttribute("data-reply", m.id); rb.setAttribute("data-from", m.from || ""); li.appendChild(rb); }
     return li;
   }

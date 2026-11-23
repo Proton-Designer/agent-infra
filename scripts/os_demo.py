@@ -265,6 +265,30 @@ def run(out: Path, browser: str) -> int:
 
             s.run(f"{size}: agent search + ping", filter_and_ping, f"agents-filter-{size}.png")
 
+            def long_text(size=size) -> str:
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                page.type_text("#post-form textarea", "Q" * 2000)
+                page.click("#post-form button.primary")
+                page.pump(1.5)
+                page.goto(base + "/dashboard/channels/room-general", 0.8)
+                tall = page.js(
+                    "Math.max(0, ...Array.from(document.querySelectorAll('.bubbles li')).map(e => e.getBoundingClientRect().height))"
+                )
+                assert tall < 320, f"a chat bubble is {tall}px tall"
+                page.goto(base + "/dashboard", 0.8)
+                for sel, cap in ((".need", 260), ("#feed li", 300), (".line", 260)):
+                    h = page.js(
+                        f"Math.max(0, ...Array.from(document.querySelectorAll('{sel}')).map(e => e.getBoundingClientRect().height))"
+                    )
+                    dbg = page.js(
+                        "Array.from(document.querySelectorAll('.need')).filter(e => e.getBoundingClientRect().height > 200).slice(0,1).map(e => Array.from(e.children).map(c => c.tagName + ':' + Math.round(c.getBoundingClientRect().width) + ':' + getComputedStyle(c).display).join(' | ') + ' // ' + getComputedStyle(e).display + ' ' + Math.round(e.getBoundingClientRect().width)).join()"
+                    )
+                    assert h < cap, f"{sel}: {h}px tall (cap {cap}) {dbg}"
+                assert page.js("document.documentElement.scrollWidth <= window.innerWidth + 1")
+                return "a 2000-char unbroken string stays clamped in bubbles, Needs, #ops and live activity"
+
+            s.run(f"{size}: long unbroken text", long_text, f"long-text-{size}.png")
+
             def light() -> str:
                 page.goto(base + "/dashboard", 0.6)
                 page.js("localStorage.setItem('os-theme','light')")
