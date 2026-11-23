@@ -219,6 +219,56 @@ def _item(
     return {"key": key, "label": label, "state": state, "text": text, "href": href, "tip": tip}
 
 
+EXPIRED_LINE = re.compile(r"^agent \S{1,80} left \(expired\)\.?$")
+# Senders whose DMs are test/throwaway traffic: the red team, validators, e2e probes, and any agent that is already revoked.
+TEST_SENDER = re.compile(r"^(redteam|val-|e2e|test-|jarvis-e2e|jarvis-peer-test)")
+
+
+async def unread_dms(db: Database, owner_id: str) -> dict[str, Any]:
+    """Unread DMs to the owner, per sender, split into real agents and test traffic (revoked or throwaway ids)."""
+    rows = await db.fetchall(
+        "SELECT m.sender_id AS id, mb.room_id AS room, COUNT(*) AS n, a.revoked_at AS revoked FROM members mb"
+        " JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " LEFT JOIN agents a ON a.id=m.sender_id WHERE mb.agent_id=? GROUP BY m.sender_id, mb.room_id ORDER BY n DESC",
+        (owner_id,),
+    )
+    real, test = [], []
+    for r in rows:
+        entry = {
+            "id": reveal(r["id"])[:60],
+            "n": r["n"],
+            "href": f"/dashboard/channels/{r['room']}",
+        }
+        (test if r["revoked"] or TEST_SENDER.match(r["id"]) else real).append(entry)
+    return {"real": real, "test": test, "total": sum(e["n"] for e in real + test)}
+
+
+async def mark_test_dms_read(db: Database, owner_id: str) -> int:
+    """Advance the owner's read cursor in the DM rooms of TEST senders only (never a real agent's DM). Returns rooms touched."""
+    rows = await db.fetchall(
+        "SELECT mb.room_id AS room, m.sender_id AS id, MAX(m.seq) AS top, a.revoked_at AS revoked FROM members mb"
+        " JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " LEFT JOIN agents a ON a.id=m.sender_id WHERE mb.agent_id=? GROUP BY mb.room_id, m.sender_id",
+        (owner_id,),
+    )
+    by_room: dict[str, list[Any]] = {}
+    for r in rows:
+        by_room.setdefault(r["room"], []).append(r)
+    touched = 0
+    async with db.write() as c:
+        for room, rs in by_room.items():
+            if not all(r["revoked"] or TEST_SENDER.match(r["id"]) for r in rs):
+                continue  # a real agent also has unread here: leave the room alone
+            await c.execute(
+                "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE room_id=? AND agent_id=?",
+                (max(r["top"] for r in rs), room, owner_id),
+            )
+            touched += 1
+    return touched
+
+
 async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[str, Any]]:
     """The computed inbox (docs/70 §3). Each item: kind, text (constant or escaped data), ref (for ack), href."""
     items: list[dict[str, Any]] = []
@@ -251,19 +301,25 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
     if left:
         items.append({"kind": "setup", "text": f"Setup: {left} step{'s' if left != 1 else ''} left",
                       "ref": None, "href": "/dashboard/setup"})  # fmt: skip
-    unread = await db.fetchone(
-        "SELECT COUNT(*) AS n FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
-        " WHERE mb.agent_id=?",
-        (owner_id,),
-    )
-    if unread and unread["n"]:
+    dm = await unread_dms(db, owner_id)
+    if dm["total"]:
+        real_n = sum(s_["n"] for s_ in dm["real"])
+        head = ", ".join(f"{s_['n']} {s_['id']}" for s_ in dm["real"][:4])
+        more = len(dm["real"]) - 4
+        text = (
+            f"{real_n} unread direct message(s): {head}{f' +{more} more' if more > 0 else ''}"
+            if dm["real"]
+            else f"{dm['total']} unread direct message(s), all from test traffic"
+        )
         items.append(
             {
                 "kind": "dm",
-                "text": f"{unread['n']} unread direct message(s) to you",
+                "text": text,
                 "ref": None,
-                "href": "/dashboard/classic#feed",
+                "href": "",
+                "senders": dm["real"],
+                "test": dm["test"] if dm["test"] else None,
+                "test_n": sum(s_["n"] for s_ in dm["test"]),
             }
         )
     acked = await goals.acked(db, owner_id, "ops_alert")
@@ -272,18 +328,35 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
+    expired: list[str] = []
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages"
-        " WHERE room_id='room-ops' AND kind='system' AND created_at > ? ORDER BY seq DESC LIMIT 20",
+        " WHERE room_id='room-ops' AND kind='system' AND created_at > ? ORDER BY seq DESC LIMIT 60",
         (since,),
     ):
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
             continue  # already seen, or an all-clear notice that needs no action
+        if EXPIRED_LINE.match(
+            r["body"] or ""
+        ):  # one line for all "agent X left (expired)" notices (below)
+            expired.append(r["id"])
+            continue
         items.append(
             {
                 "kind": "ops",
                 "text": trunc(r["body"]),
                 "ref": r["id"],
+                "href": "",
+                "ack": "ops_alert",
+            }
+        )
+    if expired:
+        items.append(
+            {
+                "kind": "ops",
+                "text": f"{len(expired)} expired session agent{'s' if len(expired) != 1 else ''} (they ended on their own)",
+                "ref": expired[0],
+                "refs": expired[:50],
                 "href": "",
                 "ack": "ops_alert",
             }

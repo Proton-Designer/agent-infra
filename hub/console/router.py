@@ -71,15 +71,35 @@ async def online_fragment(request: Request, ctx: AuthContext = Depends(auth.owne
 async def ack(
     request: Request,
     kind: str = Form(max_length=40),
-    ref: str = Form(max_length=200),
+    ref: list[str] = Form(max_length=200),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
-    """'I have seen this' for an #ops alert (owner only, idempotent, audited)."""
+    """'I have seen this' for #ops alerts (owner only, idempotent, audited). Several refs = one collapsed Needs-you line."""
     auth.check_csrf(request)
     db = get_db(request)
-    await service.ack(db, ctx, kind, ref)
+    for one in ref[:50]:
+        await service.ack(db, ctx, kind, one)
     async with db.write() as c:
-        await audit(c, ctx.agent_id, "console.ack", ref, {"kind": kind})
+        await audit(c, ctx.agent_id, "console.ack", ref[0], {"kind": kind, "count": len(ref[:50])})
+    items = await service.needs_you(db, request.app.state, ctx.agent_id)
+    return render(request, "console/_needs.html", needs=items)
+
+
+@router.post("/needs/dm/mark-test-read", response_class=HTMLResponse)
+async def mark_test_read(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    """Mark the owner's unread DMs from TEST traffic (redteam, val-*, revoked agents) read: the owner's cursor only, never
+    a real agent's DM, audited with the number of rooms."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    n = await service.mark_test_dms_read(db, ctx.agent_id)
+    async with db.write() as c:
+        await audit(
+            c,
+            ctx.agent_id,
+            "console.mark_test_read",
+            ctx.agent_id,
+            {"rooms": n, "ip": client_ip(request)},
+        )
     items = await service.needs_you(db, request.app.state, ctx.agent_id)
     return render(request, "console/_needs.html", needs=items)
 

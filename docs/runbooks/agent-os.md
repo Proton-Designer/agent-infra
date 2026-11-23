@@ -56,3 +56,12 @@ Design notes: `$SD/wip/os-design.md` (Linear's restraint, Vercel's navigation, T
   one-character column; collapsed long blocks show 3 lines with "show all". `os_demo.py` has a 2000-character check at 390 px.
 - Agent cards show the passport (verification number with Copy, lifetime, the agent's own purpose, escaped); the Details sheet has the
   full passport. Live (SSE) chat bubbles quote the message they answer without a reload.
+
+## v2.3 additions (TASK-118)
+
+- **Needs-you** is calmer: unread DMs show per sender (each a link to its DM); DMs from test traffic (`redteam`, `val-*`, `e2e*`,
+  `test-*`, the jarvis probes, and any revoked agent) are grouped and collapsed, with **Mark test traffic read** (moves only your own
+  read cursor, only in DM rooms where every unread sender is test traffic; audited as `console.mark_test_read`). Real agents' DMs are
+  never touched. "agent X left (expired)" #ops notices collapse into one "N expired session agents" line with one Seen.
+- **Status pills**: problems first, the 4 most important inline, the rest in a "+N" popover; on phones one summary pill ("all ok" /
+  "N down") opens the full list. Nothing clips at 1280/1440/390 px (checked by `os_demo.py`).

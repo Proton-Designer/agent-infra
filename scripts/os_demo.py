@@ -55,6 +55,40 @@ class Steps:
         self.rows.append((name, ok, note))
 
 
+def add_calm_fixtures(db: Path) -> None:
+    """TASK-118 data: unread DMs to ayman from a real agent and from test traffic, plus three 'left (expired)' #ops lines."""
+    import sqlite3
+
+    con = sqlite3.connect(db, timeout=30)
+    ts = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+    for sender, n in (("spectre", 4), ("redteam", 31)):
+        room = f"dm:ayman:{sender}"
+        con.execute(
+            "INSERT OR IGNORE INTO rooms(id, name, kind, created_by, created_at) VALUES (?, NULL, 'dm', ?, '2026-01-01T00:00:00.000Z')",
+            (room, sender),
+        )
+        for a in ("ayman", sender):
+            con.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member','2026-01-01T00:00:00.000Z')",
+                (room, a),
+            )
+        for i in range(n):
+            con.execute(
+                f"INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,'text',?, {ts})",
+                (f"01CALM{sender[:4].upper()}{i:016d}", room, sender, f"hello {i}"),
+            )
+    for i in range(3):
+        con.execute(
+            f"INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,'room-ops','system','system',?, {ts})",
+            (
+                f"01CALMEXPIRED{i:013d}"[:26],
+                f"agent cc-mini-agent-infra-{i}{i}{i}{i} left (expired)",
+            ),
+        )
+    con.commit()
+    con.close()
+
+
 def run(out: Path, browser: str) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="os-demo-")).resolve()
     hub = br = page = None
@@ -77,6 +111,7 @@ def run(out: Path, browser: str) -> int:
             )
             for a, k, t, m in q.AGENTS
         }
+        q.hub_cli(tmp, db, "agent", "create", "redteam", "--kind", "sdk_worker", "--tier", "public")
         pin_set(tmp, db)
         hub = q.start_hub(tmp, db, port)
         base = f"http://127.0.0.1:{port}"
@@ -86,6 +121,7 @@ def run(out: Path, browser: str) -> int:
             "the dev hub",
         )
         q.seed(base, db, owner, tokens)
+        add_calm_fixtures(db)
         br = q.start_browser(browser, tmp, cdp)
         q.wait_for(
             lambda: (
@@ -304,6 +340,53 @@ def run(out: Path, browser: str) -> int:
                 return "a 2000-char unbroken string stays clamped in bubbles, Needs, #ops and live activity"
 
             s.run(f"{size}: long unbroken text", long_text, f"long-text-{size}.png")
+
+            def calm_needs(size=size) -> str:
+                page.goto(base + "/dashboard", 1.0)
+                txt = str(page.js("document.getElementById('needs-list').innerText")).lower()
+                assert "expired session agents" in txt and "left (expired)" not in txt, (
+                    "expired lines not collapsed"
+                )
+                assert "test traffic" in txt and "spectre" in txt
+                n = page.js("document.querySelectorAll('.need').length")
+                assert n <= 9, f"{n} needs cards"
+                return "Needs-you: per-sender DM breakdown, test traffic collapsed, expired agents in one line"
+
+            s.run(f"{size}: calm needs-you", calm_needs, f"calm-needs-{size}.png")
+
+            def pills(size=size, mobile=mobile) -> str:
+                widths = ((1280, 800), (1440, 900)) if not mobile else ((390, 844),)
+                for w, h in widths:
+                    page.size(w, h, mobile)
+                    page.goto(base + "/dashboard", 0.8)
+                    over = page.js(
+                        "Array.from(document.querySelectorAll('.top > *, .top .status > *')).filter(e => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > window.innerWidth + 1).length"
+                    )
+                    assert over == 0, f"{over} header element(s) past the right edge at {w}px"
+                    clipped = page.js(
+                        "Array.from(document.querySelectorAll('.chips')).some(u => u.scrollWidth > u.clientWidth + 1 && getComputedStyle(u).display !== 'none')"
+                    )
+                    assert not clipped, f"inline pills clip at {w}px"
+                    page.shot(out / f"pills-{w}.png")
+                page.size(1440 if not mobile else 390, 900 if not mobile else 844, mobile)
+                return "no header element passes the right edge; inline pills do not clip"
+
+            s.run(f"{size}: status pills fit", pills)
+
+            def mark_read() -> str:
+                page.goto(base + "/dashboard", 0.8)
+                page.js("document.querySelector('.test-traffic summary').click()")
+                page.pump(0.3)
+                page.click(".test-traffic form button")
+                page.pump(1.0)
+                assert (
+                    "test traffic"
+                    not in str(page.js("document.getElementById('needs-list').innerText")).lower()
+                )
+                return "Mark test traffic read clears the test group, the real DM line stays"
+
+            if mobile:  # last: it clears the test traffic for the rest of the run
+                s.run("phone: mark test traffic read", mark_read, "calm-needs-after-phone.png")
 
             def light() -> str:
                 page.goto(base + "/dashboard", 0.6)

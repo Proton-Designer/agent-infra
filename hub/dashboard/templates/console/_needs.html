@@ -1,9 +1,12 @@
 <div id="needs-list" hx-get="/dashboard/fragments/needs" hx-trigger="every 10s" hx-swap="outerHTML">
 {% for n in needs %}
-<div class="card need {{ n.kind }}">
+<div class="card need {{ n.kind }}{% if n.kind == "dm" %} wrap{% endif %}">
 {% if n.text|length > 200 %}<details class="long"><summary>{{ n.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ n.text }}</span></details>{% else %}<span>{{ n.text }}</span>{% endif %}
 {% if n.href %}<a href="{{ n.href }}">Open</a>{% endif %}
-{% if n.ack %}<form class="inline" hx-post="/dashboard/ack" hx-target="#needs-list" hx-swap="outerHTML"><input type="hidden" name="kind" value="{{ n.ack }}"><input type="hidden" name="ref" value="{{ n.ref }}"><button>Seen</button></form>{% endif %}
+{% if n.ack %}<form class="inline" hx-post="/dashboard/ack" hx-target="#needs-list" hx-swap="outerHTML"><input type="hidden" name="kind" value="{{ n.ack }}">{% for r in (n.refs or [n.ref]) %}<input type="hidden" name="ref" value="{{ r }}">{% endfor %}<button>Seen</button></form>{% endif %}
+{% if n.kind == "dm" %}<div class="dm-break">{% for s in n.senders %}<a class="chip" href="{{ s.href }}">{{ s.id }} <b>{{ s.n }}</b></a> {% endfor %}
+{% if n.test %}<details class="test-traffic"><summary>test traffic: {{ n.test_n }} unread from {{ n.test|length }} sender{{ "s" if n.test|length != 1 }}</summary>{% for s in n.test %}<a class="chip off" href="{{ s.href }}">{{ s.id }} <b>{{ s.n }}</b></a> {% endfor %}
+<form class="inline" hx-post="/dashboard/needs/dm/mark-test-read" hx-target="#needs-list" hx-swap="outerHTML" hx-disabled-elt="find button"><button title="Marks only these test/revoked senders' DMs read, for you only">Mark test traffic read</button></form></details>{% endif %}</div>{% endif %}
 </div>
 {% else %}<p class="empty">Nothing needs you right now. Alerts, approvals and unread DMs show up here.</p>{% endfor %}
 </div>

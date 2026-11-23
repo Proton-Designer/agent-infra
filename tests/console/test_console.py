@@ -293,7 +293,7 @@ async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
     top = (await c.get("/dashboard")).text.split("Live activity")[
         0
     ]  # needs + #ops (the feed has its own 400 cap)
-    assert "A" * 281 not in top and "A" * 270 in top and len(top) < 12000
+    assert "A" * 281 not in top and "A" * 270 in top and len(top) < 16000
     assert "A" * 281 not in (await c.get("/dashboard/fragments/needs")).text
 
 
