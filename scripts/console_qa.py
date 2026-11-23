@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -94,6 +95,14 @@ class QaError(Exception):
     """A setup problem (exit 2)."""
 
 
+class QaSkip(Exception):
+    """A click-through step that cannot test what it is named for here: reported as SKIP, never as ok."""
+
+
+class QaDeadline(Exception):
+    """The overall click-through budget is used up: the remaining steps are not started."""
+
+
 # ------------------------------------------------------------------------------------------------ small helpers
 def find_browser(
     explicit: str | None = None,
@@ -149,7 +158,9 @@ db, port, tmp = os.environ["HUB_DB_PATH"], int(sys.argv[1]), Path(sys.argv[2]).r
 assert Path(db).resolve().is_relative_to(tmp) and port != 8700, "refusing: not a throwaway dev hub"
 from hub.app import create_app
 from hub.config import Settings
-app = create_app(Settings(db_path=db, port=port, reaper_interval_s=0, wake_enabled=False))
+# _env_file=None: Settings would otherwise read the repo's .env (cwd) and a HUB_* line there (HUB_PUBLIC_ENABLED,
+# HUB_BRAIN_MCP_URL, ...) would reach this throwaway hub: a public app on the prod port, calls to the prod brain
+app = create_app(Settings(_env_file=None, db_path=db, port=port, reaper_interval_s=0, wake_enabled=False))
 app.state.console_probe = lambda: {"neo4j": (True, "bolt"), "brain-indexer": (False, "down"), "hub": (True, "ok")}
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 """
@@ -445,6 +456,9 @@ class Check:
     size: str
     problems: list[str] = field(default_factory=list)
     note: str = ""  # what was observed, for a PASS row ("second click swallowed")
+    skipped: bool = (
+        False  # the step could not test what it is named for (shown as SKIP, never as ok)
+    )
 
     @property
     def ok(self) -> bool:
@@ -528,15 +542,17 @@ def render(results: list[Check]) -> str:
         lines.append(
             f"{r.page:<30}{r.size:<9}"
             + (
-                ("ok" + (f" ({r.note})" if r.note else ""))
+                (("SKIP" if r.skipped else "ok") + (f" ({r.note})" if r.note else ""))
                 if r.ok
                 else "FAIL: " + "; ".join(r.problems)
             )
         )
     bad = sum(not r.ok for r in results)
+    skipped = sum(r.ok and r.skipped for r in results)
     lines.append("")
     lines.append(
-        f"{len(results) - bad}/{len(results)} checks passed"
+        f"{len(results) - bad - skipped}/{len(results)} checks passed"
+        + ("" if not skipped else f", {skipped} SKIPPED")
         + ("" if not bad else f", {bad} FAILED")
     )
     return "\n".join(lines)
@@ -548,16 +564,28 @@ def until(p: Any, expr: str, what: str, timeout: float = 8.0) -> Any:
     return wait_for(lambda: p.js(expr), timeout, what, every=0.15)
 
 
-def step(p: Any, name: str, fn: Callable[[], str | None], out: Path | None) -> Check:
-    """Run one interaction. Any exception or console/CSP/HTTP problem during it is a FAIL row; a screenshot is taken either way."""
+CLICK_BUDGET_S = 180.0  # the whole click-through (TASK-078 asked for < 90 s; this is the hard stop)
+_deadline: list[float | None] = [None]  # monotonic time after which no further step starts
+
+
+def step(
+    p: Any, name: str, fn: Callable[[], str | None], out: Path | None, shoot: bool = True
+) -> Check:
+    """Run one interaction. Any exception or console/CSP/HTTP problem during it is a FAIL row; a screenshot is taken either
+    way unless `shoot` is False (a step that shows a secret must not leave a picture of it)."""
     res = Check(f"click:{name}", "desktop")
     p.problems.clear()
+    limit = _deadline[0]
     try:
+        if limit is not None and time.monotonic() > limit:
+            raise QaDeadline("overall click-through budget used up: step not run")
         res.note = fn() or ""
+    except QaSkip as e:
+        res.skipped, res.note = True, str(e)
     except Exception as e:  # noqa: BLE001 - one broken step must not hide the rest
         res.problems.append(f"{type(e).__name__}: {e}"[:300])
     res.problems += list(dict.fromkeys(p.problems))
-    if out is not None:
+    if out is not None and shoot:
         with contextlib.suppress(Exception):
             p.shot(out / f"click-{name}.png")
     return res
@@ -738,7 +766,7 @@ def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         if len(t) < 20:
             raise QaError("the shown token looks too short")
         tok["t"] = t
-        return "token shown once (dev hub only; not written to the report)"
+        return "token shown once (dev hub only; not in the report and no screenshot of this step)"
 
     def gone() -> None:
         open_drawer()
@@ -747,7 +775,9 @@ def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         if tok.get("t") and tok["t"] in str(p.js("document.documentElement.outerHTML")):
             raise QaError("the token is still in the page after reload")
 
-    rows = [step(p, "agents-rotate-token", rotate, out)]
+    rows = [
+        step(p, "agents-rotate-token", rotate, out, shoot=False)
+    ]  # the new token is on screen: no screenshot
     rows.append(step(p, "agents-token-gone-on-reload", gone, out))
     return rows
 
@@ -759,7 +789,9 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
             chips = str(p.js("document.getElementById('toggles').innerText"))
             if "not enabled" not in chips:
                 raise QaError("no toggle button and no 'not enabled' state: " + chips[:80])
-            return "no toggle is enabled in the dev hub (no Slack): state shown, nothing to switch"
+            raise QaSkip(
+                "the dev hub has no Slack ring/bridge, so there is no switch to flip: the off/cancel/confirm/on path is NOT tested here"
+            )
         p.click("#toggles button.danger", "Switch off")
         until(p, "!!document.querySelector('#toggles .confirm')", "the switch-off confirm")
         p.click("#toggles .confirm button", "Cancel")
@@ -785,23 +817,42 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return [step(p, "security-toggle", toggle, out)]
 
 
-def interact(p: Any, base: str, out: Path | None, n: str | None = None) -> list[Check]:
-    """Drive real clicks and typing through the four flows of TASK-078 (the tour has already logged in)."""
+def interact(
+    p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
+) -> list[Check]:
+    """Drive real clicks and typing through the four flows of TASK-078 (the tour has already logged in). No step STARTS
+    after `budget_s` seconds; those rows fail with "budget used up" (a slow run cannot hang the caller for minutes)."""
     n = n or str(int(time.time()))[-5:]
     p.size(1440, 900, False)
-    return [
-        *work_steps(p, base, out, n),
-        *channel_steps(p, base, out, n),
-        *agent_steps(p, base, out),
-        *security_steps(p, base, out),
-    ]
+    _deadline[0] = time.monotonic() + budget_s
+    try:
+        return [
+            *work_steps(p, base, out, n),
+            *channel_steps(p, base, out, n),
+            *agent_steps(p, base, out),
+            *security_steps(p, base, out),
+        ]
+    finally:
+        _deadline[0] = None
 
 
 # ------------------------------------------------------------------------------------------------ orchestration
+def _terminate(signum: int, _frame: Any) -> None:
+    raise SystemExit(
+        128 + signum
+    )  # runs the finally below: the hub, the browser and the temp dir go away
+
+
 def run(out: Path, browser: str, click: bool = True) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="console-qa-")).resolve()
     hub = br = None
     page = None
+    old = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # SIGINT already raises KeyboardInterrupt
+        with contextlib.suppress(
+            ValueError
+        ):  # not the main thread (tests): leave the handlers alone
+            old[sig] = signal.signal(sig, _terminate)
     try:
         db = tmp / "hub.db"
         port, cdp = free_port(), free_port()
@@ -855,6 +906,8 @@ def run(out: Path, browser: str, click: bool = True) -> int:
         stop(br)
         stop(hub)
         shutil.rmtree(tmp, ignore_errors=True)  # hub.db, the browser profile, logs
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
     text = render(results)
     print(text)
     (out / "report.txt").write_text(text + "\n")

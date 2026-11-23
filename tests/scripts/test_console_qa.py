@@ -322,3 +322,118 @@ def test_until_names_what_it_waited_for():
     p.js = lambda expr: False  # type: ignore[method-assign]
     with pytest.raises(qa.QaError, match="the confirm panel"):
         qa.until(p, "false", "the confirm panel", timeout=0.3)
+
+
+# ------------------------------------------------------------------ TASK-081 (the review's N1 / S1 / S2 / nits)
+def _snippet_settings(tmp_path: Path, snippet: str) -> str:
+    """Run the dev-hub snippet from a cwd that holds a .env, stopping right before uvicorn: what Settings the hub got."""
+    (tmp_path / ".env").write_text(
+        "HUB_PUBLIC_BASE_URL=https://prod.example\nHUB_BRAIN_MCP_URL=http://prod.example:1\n"
+    )
+    probe = snippet.replace(
+        "uvicorn.run(",
+        "print('RESULT', repr(app.state.settings.public_base_url), repr(app.state.settings.brain_mcp_url)); raise SystemExit(0)  # (",
+    )
+    r = subprocess.run([sys.executable, "-c", probe, "8791", str(tmp_path)], cwd=tmp_path, capture_output=True, text=True,
+                       env={**qa.clean_env({"PYTHONPATH": str(ROOT)}), "HUB_DB_PATH": str(tmp_path / "hub.db")}, timeout=60, check=False)  # fmt: skip
+    assert r.returncode == 0, r.stderr[-400:]
+    return next(x for x in r.stdout.splitlines() if x.startswith("RESULT"))
+
+
+def test_the_dev_hub_does_not_read_a_dotenv_in_its_working_directory(tmp_path):
+    assert _snippet_settings(tmp_path, qa.HUB_SNIPPET) == "RESULT '' ''"
+    # positive control: without `_env_file=None` the same .env DOES reach the hub (what the review reproduced)
+    leaky = qa.HUB_SNIPPET.replace("_env_file=None, ", "")
+    assert leaky != qa.HUB_SNIPPET
+    assert (
+        _snippet_settings(tmp_path, leaky)
+        == "RESULT 'https://prod.example' 'http://prod.example:1'"
+    )
+
+
+class ClickPage(FakePage):
+    """Enough of a page for the Agents and Security click flows."""
+
+    def __init__(self, token="ahk_" + "X" * 40, toggles=False):
+        super().__init__()
+        self.token, self.toggles, self.gotos, self.clicks = token, toggles, 0, []
+
+    def goto(self, url, settle=1.2):
+        self.gotos += 1
+
+    def click(self, sel, text=None, count=1):
+        self.clicks.append((sel, text))
+
+    def js(self, expr):
+        if "getElementById('new-token').textContent" in expr:
+            return self.token
+        if expr == "!!document.getElementById('new-token')":
+            return (
+                self.gotos < 2
+            )  # the token is shown right after the rotate and gone after the reload
+        if "outerHTML" in expr:
+            return "<html></html>"
+        if "#toggles button.danger')" in expr and expr.startswith("!!"):
+            return self.toggles
+        if "getElementById('toggles').innerText" in expr:
+            return "Spectre ring: not enabled in this hub"
+        return True
+
+
+def test_the_rotate_step_leaves_no_screenshot_of_the_token(tmp_path):
+    p = ClickPage()
+    rows = qa.agent_steps(p, "http://x", tmp_path)
+    assert [r.ok for r in rows] == [True, True], [r.problems for r in rows]
+    names = sorted(f.name for f in tmp_path.iterdir())
+    assert names == [
+        "click-agents-token-gone-on-reload.png"
+    ]  # no picture of the page that shows the new token
+    assert "ahk_" not in " ".join(r.note for r in rows)
+    shown = qa.step(p, "x", lambda: "ok", tmp_path)  # every other step still gets its screenshot
+    assert shown.ok and (tmp_path / "click-x.png").exists()
+    hidden = qa.step(p, "y", lambda: "ok", tmp_path, shoot=False)
+    assert hidden.ok and not (tmp_path / "click-y.png").exists()
+
+
+def test_a_security_step_with_nothing_to_switch_is_a_skip_not_a_pass(tmp_path):
+    (row,) = qa.security_steps(ClickPage(toggles=False), "http://x", tmp_path)
+    assert row.ok and row.skipped and "NOT tested" in row.note
+    text = qa.render([row, qa.Check("a", "desktop")])
+    assert "SKIP (" in text and "ok (" not in text.split("\n")[1]
+    assert "1/2 checks passed, 1 SKIPPED" in text and "FAILED" not in text
+    # with a real toggle the step runs the flow instead (the fake accepts every click and says "switched OFF" never,
+    # so it is the flow's own check that fails: proof the SKIP branch is not taken)
+    (live,) = qa.security_steps(ClickPage(toggles=True), "http://x", tmp_path)
+    assert not live.skipped
+
+
+def test_the_click_through_has_a_global_budget(tmp_path):
+    ran = []
+    qa._deadline[0] = qa.time.monotonic() - 1  # already used up
+    try:
+        r = qa.step(FakePage(), "late", lambda: ran.append(1), None)
+    finally:
+        qa._deadline[0] = None
+    assert not r.ok and "budget used up" in r.problems[0] and ran == []
+    assert qa.step(FakePage(), "fine", lambda: ran.append(1), None).ok and ran == [1]
+    assert qa._deadline == [None]
+
+
+def test_sigterm_and_sighup_run_the_teardown_and_the_handlers_are_restored(monkeypatch):
+    import signal
+
+    assert qa._terminate.__name__ == "_terminate"
+    with pytest.raises(SystemExit) as e:
+        qa._terminate(signal.SIGTERM, None)
+    assert e.value.code == 128 + signal.SIGTERM
+    seen = {}
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+
+    def boom():
+        seen.update({s: signal.getsignal(s) for s in before})
+        raise qa.QaError("stop here")
+
+    monkeypatch.setattr(qa, "free_port", boom)
+    assert qa.run(Path("/nonexistent-out"), "/bin/true") == 2
+    assert all(h is qa._terminate for h in seen.values())  # installed while running ...
+    assert {s: signal.getsignal(s) for s in before} == before  # ... and put back afterwards
