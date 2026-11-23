@@ -425,6 +425,7 @@ class _Pending:
 class _Ring:
     at: float
     marks: dict[str, int]
+    rerung: float | None = None  # when the one reminder comment was posted
 
 
 @dataclass
@@ -726,17 +727,8 @@ class WakeDispatcher:
         where = ", ".join(labels[:4]) + (f" +{len(labels) - 4} more" if len(labels) > 4 else "")
         return f"hub: {count} new {noun} for {name} - from {who} in {where}. Read your hub inbox."
 
-    async def _github_wake(
-        self,
-        agent_id: str,
-        target: dict[str, Any],
-        count: int,
-        rooms: Counter[str],
-        st: _Pending | None,
-        wid: str,
-    ) -> None:
-        name = str(target.get("name") or agent_id)
-        text = self.github_text(name, count, rooms, st.senders if st else None)
+    async def _post_comment(self, target: dict[str, Any], text: str) -> tuple[bool, str | None]:
+        """One content-free PR comment (gh token, then Keychain). Returns (ok, error)."""
         ok, error = False, None
         try:
             repo, pr = str(target["repo"]), int(target["pr"])
@@ -773,6 +765,20 @@ class WakeDispatcher:
                 finally:
                     if self._http is None:
                         await client.aclose()
+        return ok, error
+
+    async def _github_wake(
+        self,
+        agent_id: str,
+        target: dict[str, Any],
+        count: int,
+        rooms: Counter[str],
+        st: _Pending | None,
+        wid: str,
+    ) -> None:
+        name = str(target.get("name") or agent_id)
+        text = self.github_text(name, count, rooms, st.senders if st else None)
+        ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
         if ok:
             await self._load_lapses()
@@ -861,14 +867,21 @@ class WakeDispatcher:
             for name, into in (("rings", self._rings), ("lapsed", self._lapsed)):
                 for agent_id, r in (data.get(name) or {}).items():
                     marks = {str(k): int(v) for k, v in (r.get("marks") or {}).items()}
-                    into.setdefault(agent_id, _Ring(float(r["at"]), marks))
+                    into.setdefault(
+                        agent_id,
+                        _Ring(
+                            float(r["at"]),
+                            marks,
+                            float(r["rerung"]) if r.get("rerung") is not None else None,
+                        ),
+                    )
         except (ValueError, TypeError, KeyError, AttributeError):
             pass  # a damaged row is worth nothing: start clean
 
     async def _save_lapses(self) -> None:
         value = json.dumps(
             {
-                name: {a: {"at": r.at, "marks": r.marks} for a, r in d.items()}
+                name: {a: {"at": r.at, "marks": r.marks, "rerung": r.rerung} for a, r in d.items()}
                 for name, d in (("rings", self._rings), ("lapsed", self._lapsed))
             }
         )
@@ -881,12 +894,44 @@ class WakeDispatcher:
 
     async def _check_lapses(self) -> None:
         await self._load_lapses()
-        before = (set(self._rings), set(self._lapsed))
+
+        def snap() -> Any:
+            return (
+                {a: r.rerung for a, r in self._rings.items()},
+                set(self._lapsed),
+            )
+
+        before = snap()
         try:
             await self._check_lapses_inner()
         finally:
-            if (set(self._rings), set(self._lapsed)) != before:
+            if snap() != before:
                 await self._save_lapses()
+
+    async def _rering(self, agent_id: str, ring: _Ring) -> None:
+        """20 min without a read: ONE reminder comment before the #ops alert. If it cannot be
+        posted the failure is already logged/alerted by the normal path; the ring still moves on
+        to the lapse alert after another 20 min."""
+        ring.rerung = self._now()
+        row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+        try:
+            target = (json.loads(row["wake"]) if row and row["wake"] else {}).get("target", {})
+        except ValueError:
+            target = {}
+        unread = 0
+        for room_id in ring.marks:
+            r = await self.db.fetchone(
+                "SELECT COUNT(*) n FROM messages m WHERE m.room_id=? AND m.seq >"
+                " COALESCE((SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?), 0)",
+                (room_id, room_id, agent_id),
+            )
+            unread += int(r["n"]) if r else 0
+        name = str(target.get("name") or agent_id)
+        text = (
+            f"hub: reminder - {max(unread, 1)} unread message(s) for {name}. Read your hub inbox."
+        )
+        ok, error = await self._post_comment(target, text)
+        await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=new_id())
 
     async def _check_lapses_inner(self) -> None:
         now = self._now()
@@ -896,7 +941,9 @@ class WakeDispatcher:
         for agent_id, ring in list(self._rings.items()):
             if await self._has_read(agent_id, ring):
                 del self._rings[agent_id]
-            elif now - ring.at >= LAPSE_AFTER_S:
+            elif ring.rerung is None and now - ring.at >= LAPSE_AFTER_S:
+                await self._rering(agent_id, ring)
+            elif ring.rerung is not None and now - ring.rerung >= LAPSE_AFTER_S:
                 del self._rings[agent_id]
                 self._lapsed[agent_id] = ring
                 row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))

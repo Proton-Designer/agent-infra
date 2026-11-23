@@ -128,9 +128,16 @@ async def test_a_lapse_is_alerted_once_and_resets_when_duet_reads(gh):
     await gh.say("sender", room)
     gh.clock.advance(19 * 60)
     await gh.d.tick()
-    assert await _ops(gh, "doorbell_lapsed") == []
+    assert await _ops(gh, "doorbell_lapsed") == [] and len(gh.calls) == 1
     gh.clock.advance(2 * 60)
+    await gh.d.tick()  # 21 min: ONE reminder comment first, no #ops alert yet
+    assert len(gh.calls) == 2 and "reminder - 1 unread" in json.loads(gh.calls[1].content)["body"]
+    assert await _ops(gh, "doorbell_lapsed") == []
+    gh.clock.advance(19 * 60)
     await gh.d.tick()
+    assert await _ops(gh, "doorbell_lapsed") == [] and len(gh.calls) == 2  # no second reminder
+    gh.clock.advance(2 * 60)
+    await gh.d.tick()  # 20 min after the reminder, still unread: the alert, once
     (alert,) = await _ops(gh, "doorbell_lapsed")
     assert "Duet" in alert and "Open Duet once" in alert
     for _ in range(3):  # more rings and ticks while it is lapsed: no second alert
@@ -142,6 +149,8 @@ async def test_a_lapse_is_alerted_once_and_resets_when_duet_reads(gh):
     await gh.d.tick()
     gh.clock.advance(400)
     await gh.say("sender", room)
+    gh.clock.advance(21 * 60)
+    await gh.d.tick()  # reminder again (the read reset the state)
     gh.clock.advance(21 * 60)
     await gh.d.tick()
     assert len(await _ops(gh, "doorbell_lapsed")) == 2
@@ -164,10 +173,12 @@ async def test_a_pending_ring_and_a_lapse_survive_a_hub_restart(gh):
     gh.clock.advance(10 * 60)
     gh.d = _restarted(gh)  # restart with the ring pending
     gh.clock.advance(11 * 60)
+    await gh.d.tick()  # the 21 min since the ring were not forgotten: the reminder goes out
+    assert len(gh.calls) == 2 and await _ops(gh, "doorbell_lapsed") == []
+    gh.d = _restarted(gh)  # restart after the reminder: it is not sent twice
+    gh.clock.advance(21 * 60)
     await gh.d.tick()
-    assert (
-        len(await _ops(gh, "doorbell_lapsed")) == 1
-    )  # the 21 min since the ring were not forgotten
+    assert len(gh.calls) == 2 and len(await _ops(gh, "doorbell_lapsed")) == 1
     gh.d = _restarted(gh)  # restart again while lapsed
     gh.clock.advance(400)
     await gh.say("sender", room)
