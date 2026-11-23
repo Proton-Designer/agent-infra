@@ -287,6 +287,7 @@ def test_gather_without_launchd_never_runs_a_command(tmp_path):
         "backup",
         "neo4j-agent",
         "tailscaled",
+        "librarian",
     }
 
 
@@ -325,7 +326,7 @@ def test_ops_health_cli_prints_the_rows_and_only_down_fails(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "name", ["hub-node", "mini-worker", "selftest", "tailscaled", "neo4j-agent"]
+    "name", ["hub-node", "mini-worker", "selftest", "tailscaled", "neo4j-agent", "librarian"]
 )
 def test_every_label_is_a_real_installer_unit(name):
     root = Path(__file__).resolve().parents[2] / "integrations" / "launchd"
@@ -461,3 +462,60 @@ def test_the_wake_pending_code_mirrors_the_dispatcher():
     from hub.delivery import wake
 
     assert sv.WAKE_PENDING == wake.WAKE_PENDING
+
+
+def test_librarian_row_states():
+    ag = {"status": "idle", "heartbeat_at": iso(hrs(0.01))}
+    assert sv.librarian_row(False, None, True, None, True, None, NOW).state == "off"
+    assert (
+        sv.librarian_row(True, None, True, ag, True, True, NOW).state == "down"
+    )  # installed, not loaded
+    r = sv.librarian_row(False, None, True, ag, True, True, NOW)  # session up, no watchdog
+    assert r.state == "warn" and "install-librarian.sh" in r.detail
+    assert (
+        sv.librarian_row(True, "running", True, None, False, True, NOW).state == "warn"
+    )  # db unreadable
+    r = sv.librarian_row(True, "running", True, None, True, True, NOW)
+    assert r.state == "warn" and "agent create librarian" in r.detail
+    r = sv.librarian_row(True, "running", True, ag, True, False, NOW)
+    assert r.state == "warn" and "tmux session `librarian` is not running" in r.detail
+    off = {"status": "offline", "heartbeat_at": iso(hrs(3))}
+    r = sv.librarian_row(True, "running", True, off, True, True, NOW)
+    assert r.state == "warn" and "folder trust" in r.detail
+    r = sv.librarian_row(True, "running", True, ag, True, True, NOW)
+    assert r.state == "ok" and "tmux session up" in r.detail
+    assert (
+        sv.librarian_row(True, None, False, ag, True, None, NOW).state == "ok"
+    )  # no tmux asked: still fine
+
+
+def test_librarian_tmux_probe_uses_the_exact_session_name(monkeypatch):
+    calls = []
+
+    def run(argv, timeout):
+        calls.append(argv)
+        return 0, ""
+
+    monkeypatch.setattr(sv.shutil, "which", lambda n: "/usr/bin/tmux")
+    assert (
+        sv.librarian_tmux_up(run) is True and calls[0][-1] == "=librarian"
+    )  # a prefix match would hit `librarian-x`
+    assert sv.librarian_tmux_up(None) is None
+    monkeypatch.setattr(sv.shutil, "which", lambda n: None)
+    assert sv.librarian_tmux_up(run) is None
+
+
+def test_gather_asks_tmux_only_when_the_librarian_is_installed(tmp_path, monkeypatch):
+    lay = make_layout(tmp_path)
+    asked = []
+
+    def run(argv, timeout):
+        asked.append(argv)
+        return 113, ""
+
+    monkeypatch.setattr(sv.shutil, "which", lambda n: "/usr/bin/tmux")
+    rows = {r.name: r for r in sv.gather(lay, NOW, 501, run)}
+    assert rows["librarian"].state == "off" and not any("has-session" in a for a in asked)
+    (lay.agents / "com.agent-infra.librarian.plist").write_bytes(plistlib.dumps({"Label": "x"}))
+    sv.gather(lay, NOW, 501, run)
+    assert any("has-session" in a for a in asked)

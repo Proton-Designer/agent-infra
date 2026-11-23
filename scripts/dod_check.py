@@ -100,6 +100,7 @@ UNITS: tuple[tuple[str, bool], ...] = (
     ("sh.brew.ollama|homebrew.mxcl.ollama", False),
     ("com.agent-infra.hub-node", False),
     ("com.agent-infra.mini-worker", False),
+    ("com.agent-infra.librarian", False),
 )
 
 

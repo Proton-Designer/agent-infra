@@ -1084,3 +1084,34 @@ async def test_an_expired_registration_stops_working(rig):
         "/oauth/authorize", params=rig.params(client_id=reg["client_id"], redirect_uri=GEMINI_CB)
     )
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------- TASK-100: Content-Length
+@pytest.mark.parametrize("length", ["abc", "-1", "1e3", "12 34", "0x10", "9" * 30])
+async def test_a_non_numeric_content_length_is_a_400_not_a_500(rig, length):
+    reg_r = await rig.client.post(
+        "/oauth/register",
+        content=b"{}",
+        headers={"content-type": "application/json", "content-length": length},
+    )
+    assert reg_r.status_code in (400, 413), reg_r.text  # h11/httpx may refuse some values first
+    tok = await rig.client.post(
+        "/oauth/token", content=b"grant_type=x",
+        headers={"content-type": "application/x-www-form-urlencoded", "content-length": length},
+    )  # fmt: skip
+    assert tok.status_code in (400, 413) and tok.status_code != 500, tok.text
+
+
+def test_declared_length_parses_digits_only():
+    from starlette.requests import Request
+
+    from hub.oauth.server import declared_length
+
+    def req(v):
+        raw = [] if v is None else [(b"content-length", v.encode())]
+        return Request({"type": "http", "headers": raw})
+
+    assert declared_length(req(None)) == 0 and declared_length(req("")) == 0
+    assert declared_length(req("123")) == 123
+    for bad in ("abc", "-1", "1e3", "１２", "1_0", "12 34", "9" * 20):
+        assert declared_length(req(bad)) is None, bad

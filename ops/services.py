@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import plistlib
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -36,6 +37,7 @@ LABELS = {
     "selftest": "com.agent-infra.selftest",
     "tailscaled": "com.agent-infra.tailscaled",
     "neo4j-agent": "com.agent-infra.neo4j",
+    "librarian": "com.agent-infra.librarian",
 }
 BACKUP_NAME = re.compile(r"^hub-(\d{8}T\d{6}Z)\.db$")
 SELFTEST_LINE = re.compile(
@@ -47,6 +49,10 @@ CODE = re.compile(r"^[a-z0-9_]{1,32}$")
 NODE_SQL = (
     "SELECT a.id AS id, p.connected AS connected, p.heartbeat_at AS heartbeat_at FROM agents a"
     " JOIN presence p ON p.agent_id=a.id WHERE a.id LIKE 'node-%' AND a.revoked_at IS NULL"
+)
+LIBRARIAN_SQL = (  # the Brain librarian's fixed hub identity (TASK-097) and its presence
+    "SELECT a.id AS id, p.status AS status, p.heartbeat_at AS heartbeat_at FROM agents a"
+    " LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id='librarian' AND a.revoked_at IS NULL"
 )
 WAKE_SQL = (
     "SELECT at, ok, error FROM wake_log WHERE type IN ('resume','tmux') ORDER BY at DESC LIMIT 1"
@@ -162,6 +168,56 @@ def node_row(
     else:
         detail += "; no wake yet"
     return Row(name, WARN if w and not w[0] else OK, detail)
+
+
+def librarian_row(
+    installed: bool,
+    loaded: str | None,
+    known: bool,
+    agent: dict[str, Any] | None,
+    db_ok: bool,
+    tmux_up: bool | None,
+    now: datetime,
+) -> Row:
+    """The Brain librarian (TASK-097): LaunchAgent (the 60 s watchdog) + tmux session `librarian` + hub agent `librarian`.
+    `agent` = {status, heartbeat_at} | None (no such agent); `tmux_up` None = not checked (the console never runs tmux).
+    OFF until installed; a missing session or presence is WARN (the watchdog restarts it), a missing LaunchAgent DOWN."""
+    name = "librarian"
+    live = bool(agent and agent.get("status") not in (None, "offline", "away"))
+    if not installed and not (known and loaded):
+        if live:
+            return Row(
+                name,
+                WARN,
+                "session is up but there is no watchdog: integrations/launchd/install-librarian.sh",
+            )
+        return Row(name, OFF, "not installed (integrations/launchd/install-librarian.sh)")
+    stop = not_loaded(name, installed, loaded, known)
+    if stop:
+        return stop
+    if not db_ok:
+        return Row(name, WARN, "hub db unreadable")
+    if agent is None:
+        return Row(
+            name,
+            WARN,
+            "no hub agent `librarian`: scripts/prod.sh hub agent create librarian --kind claude_code --tier local",
+        )
+    if tmux_up is False:
+        return Row(
+            name,
+            WARN,
+            "tmux session `librarian` is not running; the watchdog starts it within ~60 s",
+        )
+    seen = age(parse_ts(agent.get("heartbeat_at")), now)
+    if not live:
+        return Row(
+            name,
+            WARN,
+            f"hub presence {agent.get('status') or 'offline'} (seen {seen}); first start: tmux attach -t librarian, accept the folder trust",
+        )
+    where = "tmux session up; " if tmux_up else ""
+    return Row(name, OK, f"{where}hub presence {agent['status']} (seen {seen})")
 
 
 def _fresh(hb: Any, now: datetime) -> bool:
@@ -388,6 +444,15 @@ def launchd_state(label: str, uid: int, run: Runner = run_cmd) -> str | None:
     return "loaded" if not m else m.group(1)
 
 
+def librarian_tmux_up(run: Runner | None) -> bool | None:
+    """Does the tmux session `librarian` exist (exact name)? None = not asked / no tmux on the PATH."""
+    tmux = shutil.which("tmux")
+    if run is None or not tmux:
+        return None
+    rc, _ = run([tmux, "has-session", "-t", "=librarian"], 3)
+    return rc == 0
+
+
 def _ro(db_path: Path) -> sqlite3.Connection | None:
     try:
         c = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
@@ -412,6 +477,8 @@ def gather(
         return launchd_state(LABELS[key], uid, run) if run is not None else None
 
     nodes = wake = task = line = None
+    lib_agent = None
+    lib_ok = False
     db_ok = False
     conn = _ro(lay.hub_db) if lay.hub_db.is_file() else None
     if conn is not None:
@@ -424,6 +491,11 @@ def gather(
             db_ok = True
         except sqlite3.Error:
             nodes = None
+        try:  # its own query: a schema surprise here must not blank the other rows
+            lrow = conn.execute(LIBRARIAN_SQL).fetchone()
+            lib_agent, lib_ok = (dict(lrow) if lrow else None), True
+        except sqlite3.Error:
+            lib_ok = False
         finally:
             conn.close()
     if not db_ok:
@@ -443,5 +515,14 @@ def gather(
         neo4j_agent_row(installed(lay, "neo4j-agent"), ld("neo4j-agent"), known),
         tailscaled_row(
             installed(lay, "tailscaled"), ld("tailscaled"), known, tailscaled_socket_ok(lay)
+        ),
+        librarian_row(
+            installed(lay, "librarian"),
+            ld("librarian"),
+            known,
+            lib_agent,
+            db_ok and lib_ok,
+            librarian_tmux_up(run) if installed(lay, "librarian") else None,
+            now,
         ),
     ]

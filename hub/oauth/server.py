@@ -14,6 +14,7 @@ import binascii
 import html
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -37,6 +38,15 @@ MAX_REDIRECT_URIS = 5
 POLL_SECONDS = 2
 Fetcher = Callable[[str], Awaitable[dict[str, Any]]]
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def declared_length(request: Request) -> int | None:
+    """The Content-Length header as a number: 0 when absent, None when it is not plain digits (callers answer 400,
+    never a 500 from int())."""
+    raw = request.headers.get("content-length", "").strip()
+    if not raw:
+        return 0
+    return int(raw) if re.fullmatch(r"[0-9]{1,12}", raw) else None
 
 
 def with_params(uri: str, **params: str | None) -> str:
@@ -256,7 +266,8 @@ def oauth_routes(
         return JSONResponse(out, headers=NO_STORE)
 
     async def form(request: Request) -> dict[str, str] | None:
-        if int(request.headers.get("content-length", "0") or 0) > MAX_FORM_BYTES:
+        length = declared_length(request)
+        if length is None or length > MAX_FORM_BYTES:
             return None
         if "application/x-www-form-urlencoded" not in request.headers.get("content-type", ""):
             return None
@@ -280,7 +291,10 @@ def oauth_routes(
             blocked := limited(request, ("register", client_ip(request)), ("register_all", "*"))
         ) is not None:
             return blocked
-        if int(request.headers.get("content-length", "0") or 0) > MAX_REGISTER_BYTES:
+        length = declared_length(request)
+        if length is None:
+            return err(400, "invalid_client_metadata", "Content-Length must be a number")
+        if length > MAX_REGISTER_BYTES:
             return err(413, "invalid_client_metadata", "request too large")
         raw = (await request.body())[: MAX_REGISTER_BYTES + 1]
         if len(raw) > MAX_REGISTER_BYTES:
