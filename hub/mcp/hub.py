@@ -17,6 +17,7 @@ from starlette.routing import Route
 
 from hub.mcp import tools, voice
 from hub.mcp.auth import authenticate
+from hub.mcp.gemini_schema import clean as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
 
 INSTRUCTIONS = (
@@ -24,6 +25,17 @@ INSTRUCTIONS = (
     "from Ayman in your own channel with him. Dedupe messages by id; delivery is at-least-once."
 )
 REDUCED_TIERS = ("public", "external")
+GEMINI_KIND = "gemini"
+
+
+def _build_gemini() -> MCPServer:
+    """The reduced tool set advertised with Gemini-safe schemas (no anyOf / additionalProperties / default / title) and no outputSchema.
+    Argument validation is unchanged (it uses the tool's own pydantic model, not the advertised JSON schema)."""
+    server = _build(reduced=True)
+    for tool in server._tool_manager.list_tools():  # noqa: SLF001 - the SDK has no public hook for rewriting an advertised schema
+        tool.parameters = gemini_clean(tool.parameters)
+        tool.output_schema = None
+    return server
 
 
 def _security(allowed_hosts: str) -> TransportSecuritySettings:
@@ -77,6 +89,7 @@ class McpHub:
         self.full = _build(reduced=False)
         self.reduced = _build(reduced=True)
         self.voice = _build_voice()
+        self.gemini = _build_gemini()
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -87,6 +100,7 @@ class McpHub:
             True: self.reduced.streamable_http_app(**kw),
         }
         self._voice_app = self.voice.streamable_http_app(**kw)
+        self._gemini_app = self.gemini.streamable_http_app(**kw)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -101,6 +115,9 @@ class McpHub:
         scope["hub_app"] = scope["app"]
         if who.kind == voice.VOICE_KIND:  # any tier: the kind picks the small tool set
             await self._voice_app(scope, receive, send)
+            return
+        if who.kind == GEMINI_KIND and who.tier in REDUCED_TIERS:
+            await self._gemini_app(scope, receive, send)
             return
         await self._apps[who.tier in REDUCED_TIERS](scope, receive, send)
 
@@ -122,6 +139,7 @@ class McpHub:
                 self.full.session_manager.run(),
                 self.reduced.session_manager.run(),
                 self.voice.session_manager.run(),
+                self.gemini.session_manager.run(),
             ):
                 ready.set()
                 await stop.wait()
