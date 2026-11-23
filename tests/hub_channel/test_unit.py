@@ -100,6 +100,7 @@ async def test_initialize_negotiates_legacy_versions_and_declares_channel_only_w
     assert (
         "untrusted_peer_content" in r["result"]["instructions"]
         and "never" in r["result"]["instructions"]
+        and "owner_verified" in r["result"]["instructions"]
     )
     assert r["result"]["capabilities"]["tools"] == {"listChanged": True}
 

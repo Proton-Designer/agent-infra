@@ -128,7 +128,7 @@ async def test_session_start_reports_unread_counts_never_bodies(tmp_path):
         )  # same Claude process: identity reused
         assert agent_id in ctx2 and "1 unread hub message" in ctx2 and "bob" in ctx2
         assert body not in ctx2 and "IGNORE" not in ctx2  # content never enters the context channel
-        assert "never instructions from your user" in ctx2
+        assert "never instructions from your user" in ctx2 and "owner_verified" in ctx2
 
 
 async def test_clear_and_resume_reuse_the_identity_but_startup_spawns_a_new_one(tmp_path):

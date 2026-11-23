@@ -21,7 +21,7 @@ async def test_voice_token_lists_exactly_the_subset(env: Env):
         assert "mark_read" not in props
         assert set(tl["wait_for_message"].input_schema["properties"]) == {"room", "mentions_only"}
         assert "never blocks" in (tl["wait_for_message"].description or "")
-        assert "can never approve an action" in (tl["read_inbox"].description or "")
+        assert "never an approval" in (tl["read_inbox"].description or "")
     async with env.session("alice") as s:  # other kinds keep the full list
         assert len((await s.list_tools()).tools) == 24
 

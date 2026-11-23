@@ -68,7 +68,9 @@ def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
     sender = env.get("from") or {}
     meta = {
         "kind": "message",
-        "trust": "untrusted_peer_content",
+        "trust": env.get("trust")
+        if env.get("trust") == "owner_verified"
+        else "untrusted_peer_content",
         "from_id": _meta_value(sender.get("id", "")),
         "room": _meta_value(env.get("room", "")),
         "seq": _meta_value(env.get("seq", "")),

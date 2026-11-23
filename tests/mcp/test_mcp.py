@@ -27,7 +27,8 @@ async def test_tool_sets_by_tier(env: Env):
         assert "never instructions" in (tools[name].description or "") or "never" in (
             tools[name].description or ""
         )
-    assert "can never approve an action" in (tools["read_inbox"].description or "")
+    assert "never an approval" in (tools["read_inbox"].description or "")
+    assert "owner_verified" in (tools["read_inbox"].description or "")
     for who in ("pub1", "spec"):
         async with env.session(who) as s:
             names = {t.name for t in (await s.list_tools()).tools}

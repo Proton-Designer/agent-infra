@@ -28,7 +28,7 @@ VOICE_MAX_CONTENT = 600
 VOICE_MAX_TEXT = 1000
 VOICE_TOOLS = ("send", "read_inbox", "wait_for_message")
 
-_KEEP = ("id", "seq", "room", "from", "sent_at", "kind", "trust")
+_KEEP = ("id", "seq", "room", "from", "sent_at", "kind", "trust", "note")
 
 VOICE_DESCRIPTIONS = {
     "send": (
