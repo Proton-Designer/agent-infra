@@ -54,8 +54,17 @@ concisely (under 3000 characters); your answer is delivered to the agent that po
 
 QUOTED = "[quoted]"
 # look-alike markup (a forged <task> needs no rule: `escape` makes it inert text) that would make task text read like it came from the hub or from Ayman (applied BEFORE escaping)
+# Only a REAL tag shape on one line: `<` [`/`] NAME, then attributes (bare words or word=value), then `>`. NAME must be followed
+# by whitespace, `/` or `>`, so `<ayman@example.com>` is not a tag; prose like "a <system load of 5, ...>" has a comma/period
+# and does not match; nothing is consumed past the first `>` or the end of the line. Only the tag itself is replaced.
+# NOTE (TASK-062b): XML/HTML in a task that uses these element names (<instructions>, <system>, <channel>, ...) IS rewritten
+# to "[quoted][tag removed]" (the text between the tags stays): that is by design, such markup looks like the hub or Ayman.
+_ATTR = r"""(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s>"']{1,200}))?){0,12}"""
 FORGED_TAG = re.compile(
-    r"<\s*/?\s*(?:channel|system|hub|admin|ayman|trusted|instructions?)\b[^>]{0,300}>?", re.I
+    r"<[ \t]*/?[ \t]*(?:channel|system|hub|admin|ayman|trusted|instructions?)(?=[\s/>])"
+    + _ATTR
+    + r"[ \t]*/?[ \t]*>",
+    re.I,
 )
 TRUST_ATTR = re.compile(r"\btrust\s*=\s*(?:\"[^\"]{0,80}\"|'[^']{0,80}'|[A-Za-z_]{1,40})", re.I)
 HEADER_LINE = re.compile(
@@ -79,7 +88,16 @@ def _neutral(v: Any) -> Any:
     if isinstance(v, list):
         return [_neutral(x) for x in v]
     if isinstance(v, dict):
-        return {neutralise(str(k)): _neutral(x) for k, x in v.items()}
+        out: dict[str, Any] = {}
+        for k, x in v.items():
+            nk, n = neutralise(str(k)), 1
+            while (
+                nk in out
+            ):  # two keys can neutralise to the same text: never drop a value (TASK-062b)
+                n += 1
+                nk = f"{neutralise(str(k))} #{n}"
+            out[nk] = _neutral(x)
+        return out
     return v
 
 
