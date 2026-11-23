@@ -64,7 +64,9 @@ def test_launchd_verdict_when_asked():
         True, None, True, [node], None, NOW
     )  # plist present, launchd has never heard of it
     assert r.state == "down" and "not loaded" in r.detail
-    assert sv.node_row(True, "spawn scheduled", True, [node], None, NOW).state == "down"
+    assert (
+        sv.node_row(True, "not running", True, [node], None, NOW).state == "down"
+    )  # no respawn pending: really down
     assert sv.worker_row(False, None, True, None, None, NOW).state == "off"
 
 
@@ -382,3 +384,43 @@ def test_launchd_state_keeps_the_whole_value_not_just_its_first_word():
         NOW,
     )
     assert r.state == "down" and "not running" in r.detail
+
+
+# ------------------------------------------------------------------ TASK-089
+def test_a_job_between_exit_and_respawn_is_restarting_not_down():
+    node = {"id": "node-mini", "connected": 1, "heartbeat_at": iso(NOW)}
+    for state in ("spawn scheduled", "waiting", "inactive"):
+        r = sv.node_row(True, state, True, [node], None, NOW)
+        assert r.state == "warn" and "restarting" in r.detail and state in r.detail, state
+        assert sv.worker_row(True, state, True, {"runs": [], "cap": 30}, None, NOW).state == "warn"
+        assert sv.tailscaled_row(True, state, True, True).state == "warn"
+        assert sv.neo4j_agent_row(True, state, True).state == "warn"
+    for state in (
+        "not running",
+        "exited",
+    ):  # positive control: a job that is just not running stays DOWN
+        assert sv.node_row(True, state, True, [node], None, NOW).state == "down"
+        assert sv.tailscaled_row(True, state, True, True).state == "down"
+
+
+def test_a_dispatched_wake_without_a_result_is_in_flight_not_failed():
+    node = {"id": "node-mini", "connected": 1, "heartbeat_at": iso(NOW)}
+
+    def row(error, ok, secs):
+        wake = {"at": iso(NOW - timedelta(seconds=secs)), "ok": ok, "error": error}
+        return sv.node_row(True, "running", True, [node], wake, NOW)
+
+    r = row("pending", 0, 5)  # what the dispatcher logs until the node answers
+    assert (
+        r.state == "ok" and "last wake in flight 5 s ago" in r.detail and "FAILED" not in r.detail
+    )
+    r = row("pending", 0, 400)  # a result that never came (hub restarted mid-wake)
+    assert r.state == "warn" and "got no result" in r.detail
+    r = row("exit_1", 0, 5)  # positive control: a real failure is still FAILED
+    assert r.state == "warn" and "FAILED (exit_1)" in r.detail
+    assert row(None, 1, 5).state == "ok" and "last wake ok" in row(None, 1, 5).detail
+
+
+def test_the_neo4j_agent_text_does_not_repeat_itself():
+    r = sv.neo4j_agent_row(True, "not running", True)
+    assert r.state == "warn" and r.detail.count("not running") == 1

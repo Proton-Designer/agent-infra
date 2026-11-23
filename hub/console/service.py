@@ -195,7 +195,10 @@ def _service_items(rows: list[Any]) -> list[dict[str, str]]:
         label = {"hub-node": "node", "mini-worker": "worker", "neo4j-agent": "neo4j agent"}.get(
             r.name, r.name
         )
-        items.append(_item(r.name, label, _STATE[r.state], text))
+        # these rows come from the hub's DB and plain files only (launchd is never asked on a request path): say so, so a green
+        # chip is not read as "launchd confirms it is running"
+        tip = f"{r.detail} (read from the hub DB and files; launchd not asked: prod.sh status checks it)"
+        items.append(_item(r.name, label, _STATE[r.state], text, tip=tip))
     return items
 
 
@@ -208,8 +211,10 @@ async def _status_of(obj: Any) -> dict[str, Any] | None:
         return {"error": True}
 
 
-def _item(key: str, label: str, state: str, text: str, href: str = "") -> dict[str, str]:
-    return {"key": key, "label": label, "state": state, "text": text, "href": href}
+def _item(
+    key: str, label: str, state: str, text: str, href: str = "", tip: str = ""
+) -> dict[str, str]:
+    return {"key": key, "label": label, "state": state, "text": text, "href": href, "tip": tip}
 
 
 async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[str, Any]]:

@@ -28,6 +28,8 @@ SELFTEST_STALE_H = 36.0
 BACKUP_WARN_H, BACKUP_DOWN_H = 30.0, 72.0
 DEFAULT_CAP = 30
 DAY_S = 86400.0
+WAKE_PENDING = "pending"  # hub/delivery/wake.py: wake_log.error of a dispatched node wake whose result has not arrived
+WAKE_PENDING_S = 120.0
 LABELS = {
     "hub-node": "com.agent-infra.hub-node",
     "mini-worker": "com.agent-infra.mini-worker",
@@ -90,6 +92,17 @@ def age(then: datetime | None, now: datetime) -> str:
 
 
 # ---------------------------------------------------------------- row builders (pure)
+# launchd `state =` values of a KeepAlive job between exit and respawn (a few seconds, up to the 30 s ThrottleInterval): not a
+# failure to report as DOWN. A job that is simply "not running" with no respawn pending still is (TASK-089).
+RESTARTING = frozenset({"spawn scheduled", "waiting", "inactive"})
+
+
+def restarting(name: str, loaded: str | None) -> Row | None:
+    if loaded in RESTARTING:
+        return Row(name, WARN, f"restarting (launchd: {loaded}); DOWN only if it stays that way")
+    return None
+
+
 def not_loaded(name: str, installed: bool, loaded: str | None, known: bool) -> Row | None:
     """The common launchd verdict. `known` = launchd was asked. Returns a Row to stop, or None to carry on."""
     if not installed and not (known and loaded):
@@ -101,7 +114,7 @@ def not_loaded(name: str, installed: bool, loaded: str | None, known: bool) -> R
             f"installed but not loaded in launchd: integrations/launchd/install-{name}.sh",
         )
     if known and loaded not in ("running", "loaded"):
-        return Row(name, DOWN, f"launchd state: {loaded}")
+        return restarting(name, loaded) or Row(name, DOWN, f"launchd state: {loaded}")
     return None
 
 
@@ -131,6 +144,13 @@ def node_row(
     names = ", ".join(sorted(str(n["id"]) for n in live)[:3])
     detail = f"connected ({names}; {len(live)}/{len(nodes)} node agents)"
     w = None
+    if wake and not wake["ok"] and wake["error"] == WAKE_PENDING:
+        # the dispatcher logs a node wake as ok=0 / "pending" until the node's result arrives (a minute at most: after that it
+        # records "no_result"): this is a wake in flight, not a failed one (TASK-089); one that stays pending is a lost result
+        since = parse_ts(wake["at"])
+        in_flight = since is not None and (now - since).total_seconds() < WAKE_PENDING_S
+        detail += f"; last wake {'in flight' if in_flight else 'got no result'} {age(since, now)}"
+        return Row(name, OK if in_flight else WARN, detail)
     if wake:
         code = str(wake["error"] or "")
         w = (
@@ -232,10 +252,8 @@ def neo4j_agent_row(installed: bool, loaded: str | None, known: bool) -> Row:
         if loaded == "running":
             return Row(name, OK, "com.agent-infra.neo4j loaded and running (KeepAlive)")
         if loaded:
-            return Row(
-                name,
-                WARN,
-                f"com.agent-infra.neo4j is loaded but launchd says '{loaded}', not running",
+            return restarting(name, loaded) or Row(
+                name, WARN, f"com.agent-infra.neo4j is loaded but launchd says it is '{loaded}'"
             )
         return Row(
             name,
@@ -256,7 +274,7 @@ def tailscaled_row(installed: bool, loaded: str | None, known: bool, socket_ok: 
             name, DOWN, "installed but not loaded: integrations/launchd/install-tailscaled.sh"
         )
     if known and loaded not in ("running", "loaded"):
-        return Row(name, DOWN, f"launchd state: {loaded}")
+        return restarting(name, loaded) or Row(name, DOWN, f"launchd state: {loaded}")
     if socket_ok is False or (
         not known and socket_ok is None
     ):  # no launchd to ask: the socket is the proof

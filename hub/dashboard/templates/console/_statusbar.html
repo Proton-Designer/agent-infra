@@ -1,6 +1,6 @@
 <strong class="brand">AGENT HUB</strong>
 <ul class="chips">
-{% for i in bar["items"] %}<li class="chip {{ i.state }}" title="{{ i.label }}: {{ i.text }}"><span class="k">{{ i.label }}</span> <span class="v">{{ i.text }}</span></li>{% endfor %}
+{% for i in bar["items"] %}<li class="chip {{ i.state }}" title="{{ i.label }}: {{ i.text }}{% if i.tip %} · {{ i.tip }}{% endif %}"><span class="k">{{ i.label }}</span> <span class="v">{{ i.text }}</span></li>{% endfor %}
 </ul>
 <a class="needs{% if bar['needs'] %} has{% endif %}" href="/dashboard#needs" title="needs you">&#9873; {{ bar["needs"] }}</a>
 {% include "_pause.html" %}

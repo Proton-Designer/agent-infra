@@ -190,3 +190,20 @@ async def test_the_overview_page_shows_the_new_items(hub, agents):
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/statusbar")).text
     assert "node: down" in html  # installed, no node connected
+    # TASK-089: a chip built from files and the DB says so in its tooltip (launchd is never asked on a request path)
+    assert "launchd not asked" in html and "read from the hub DB and files" in html
+
+
+async def test_service_items_carry_a_tooltip_saying_launchd_was_not_asked(hub, agents):
+    install(agents, "hub-node")
+    items = by_key(await bar(hub))
+    tip = items["hub-node"]["tip"]
+    assert "launchd not asked" in tip and "prod.sh status" in tip and "not connected" in tip
+    assert (
+        "/Users" not in tip and "ahk_" not in tip
+    )  # only the row's fixed detail, never a path or a token
+
+    service = {"hub-node", "mini-worker", "selftest", "neo4j-agent", "tailscaled"}
+    assert all(
+        bool(i.get("tip")) == (k in service) for k, i in items.items()
+    )  # only the service rows carry one
