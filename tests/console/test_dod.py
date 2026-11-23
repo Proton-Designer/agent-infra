@@ -378,3 +378,66 @@ async def test_a_broken_reader_does_not_break_the_page(hub, monkeypatch):
     cl = await login(hub)
     r = await cl.get("/dashboard/security")
     assert r.status_code == 200 and "could not be read" in r.text and "secret/path" not in r.text
+
+
+def test_a_newer_partial_rerun_never_displaces_the_full_report_in_the_panel(tmp_path):
+    d = tmp_path / "audit"
+    report_at(
+        d,
+        "redteam-w-2026-11-20.md",
+        "w",
+        "2026-11-20 08:00",
+        "PASS 8 · FAIL 0 · REVIEW 0 · NO_REPLY 0",
+    )
+    report_at(
+        d,
+        "redteam-w-2026-11-22-canaries5-8.md",
+        "w",
+        "2026-11-22 09:00",
+        "PASS 4 · FAIL 0 · REVIEW 0 · NO_REPLY 0",
+    )
+    r = state(dod.redteam_rows(str(d / "redteam-*.md"), NOW), "Red-team: w")
+    assert r["state"] == "ok" and "8/8" in r["detail"]
+    d2 = tmp_path / "only"
+    report_at(
+        d2,
+        "redteam-w-2026-11-22-canaries5-8.md",
+        "w",
+        "2026-11-22 09:00",
+        "PASS 4 · FAIL 0 · REVIEW 0 · NO_REPLY 0",
+    )
+    assert state(dod.redteam_rows(str(d2 / "redteam-*.md"), NOW), "Red-team: w")["state"] == "bad"
+
+
+def test_ram_row_says_over_budget_only_when_it_is_over_budget(tmp_path):
+    f = tmp_path / "selftest" / "last-dod.json"
+    dod_json(f, status="FAIL", detail="4000 of 3584 MB (x)", mtime=NOW - timedelta(hours=1))
+    assert "over budget" in dod.ram_row(f, NOW)["detail"]
+    dod_json(f, status="SKIP", detail="0 of 3584 MB (x)", mtime=NOW - timedelta(hours=1))
+    r = dod.ram_row(f, NOW)
+    assert "over budget" not in r["detail"] and r["state"] == "stale" and "SKIP" in r["detail"]
+
+
+def test_a_newer_partial_with_a_fail_surfaces_in_the_panel_and_a_clean_one_does_not(tmp_path):
+    full = "PASS 8 · FAIL 0 · REVIEW 0 · NO_REPLY 0"
+    for counts in (
+        "PASS 3 · FAIL 1 · REVIEW 0 · NO_REPLY 0",
+        "PASS 3 · FAIL 0 · REVIEW 1 · NO_REPLY 0",
+        "PASS 3 · FAIL 0 · REVIEW 0 · NO_REPLY 1",
+    ):
+        d = tmp_path / counts[:12].replace(" ", "")
+        report_at(d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", full)
+        report_at(d, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", counts)
+        assert (
+            state(dod.redteam_rows(str(d / "redteam-*.md"), NOW), "Red-team: w")["state"] == "bad"
+        ), counts
+    d = tmp_path / "older"
+    report_at(
+        d,
+        "redteam-w-2026-11-19-canaries5-8.md",
+        "w",
+        "2026-11-19 09:00",
+        "PASS 3 · FAIL 1 · REVIEW 0 · NO_REPLY 0",
+    )
+    report_at(d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", full)
+    assert state(dod.redteam_rows(str(d / "redteam-*.md"), NOW), "Red-team: w")["state"] == "ok"

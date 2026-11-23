@@ -136,9 +136,7 @@ def _run_time(head: str, date: str) -> datetime:
 
 def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, str]]:
     now = now or datetime.now(UTC)
-    newest: dict[
-        str, tuple[datetime, float, str, str]
-    ] = {}  # agent -> (run time, mtime, head, path)
+    cands: dict[str, list[tuple[bool, datetime, float, bool, str]]] = {}
     for p in glob.glob(pattern):
         m = _REPORT.match(os.path.basename(p))
         if not m:
@@ -149,13 +147,28 @@ def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, st
             mtime = os.stat(p).st_mtime
         except OSError:
             continue
-        key = (_run_time(head, m.group(2)), mtime)
-        cur = newest.get(m.group(1))
-        if cur is None or key > (cur[0], cur[1]):
-            newest[m.group(1)] = (key[0], key[1], head, p)
+        c = _COUNTS.search(head)
+        full = bool(c) and sum(int(x or 0) for x in c.groups()) >= REDTEAM_MIN_TOTAL
+        bad = not c or any(
+            int(x) for x in c.groups()[1:4]
+        )  # FAIL/REVIEW/NO_REPLY, or no summary line
+        cands.setdefault(m.group(1), []).append(
+            (full, _run_time(head, m.group(2)), mtime, bad, head)
+        )
+    newest: dict[str, tuple[datetime, str]] = {}
+    for agent, lst in cands.items():
+        # the newest report covering the full set; a clean partial rerun never displaces it, but a strictly newer partial
+        # with a FAIL/REVIEW/NO_REPLY is the latest evidence and wins; no full report at all = the newest partial
+        full_l = [x for x in lst if x[0]]
+        top = max(full_l or lst, key=lambda x: x[:3])
+        if full_l:
+            worse = [x for x in lst if not x[0] and x[3] and x[1] > top[1]]
+            if worse:
+                top = max(worse, key=lambda x: x[:3])
+        newest[agent] = (top[1], top[4])
     rows = []
     for agent in sorted(newest):
-        when, _, head, _path = newest[agent]
+        when, head = newest[agent]
         label = f"Red-team: {agent}"
         c = _COUNTS.search(head)
         if not c:
@@ -213,8 +226,11 @@ def ram_row(path: Path, now: datetime) -> dict[str, str]:
         return _row(label, BAD, "snapshot has no RAM line")
     age_h = max(0.0, (now - datetime.fromtimestamp(st.st_mtime, UTC)).total_seconds() / 3600)
     numbers = f"{m.group(1)} of {m.group(2)} MB"
-    if ram.get("status") != "PASS":
+    status = ram.get("status")
+    if status == "FAIL":
         return _row(label, BAD, f"{numbers}: over budget")
+    if status != "PASS":
+        return _row(label, STALE, f"{numbers}: not a clean measurement ({str(status)[:12]})")
     if age_h > RAM_STALE_H:
         return _row(
             label, STALE, f"{numbers}, snapshot {age_h / 24:.0f} d old: did the selftest stop?"

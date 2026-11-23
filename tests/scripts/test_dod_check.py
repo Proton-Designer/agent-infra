@@ -771,3 +771,50 @@ def test_selftest_agent_is_plumbing_not_an_onboarded_agent(db):
     con.commit()
     assert "selftest" not in [a.id for a in dod.load_agents(path, NOW, set())[0]]
     assert "selftest" in [a.id for a in dod.load_agents(path, NOW, set(), include_infra=True)[0]]
+
+
+def test_a_newer_partial_rerun_never_displaces_the_full_report(tmp_path):
+    d = tmp_path / "audit"
+    a = dod.Agent("w", "sdk_worker", "local", "mini", True, None, 1, 1)
+    make_at(d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", ["PASS"] * 8)  # full, older
+    make_at(
+        d, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", ["PASS"] * 4
+    )  # partial, newer
+    (c,) = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)
+    assert c.status == "PASS" and "8/8" in c.detail
+    # only a partial exists: it is still reported (and fails), not hidden
+    d2 = tmp_path / "only"
+    make_at(d2, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", ["PASS"] * 4)
+    (c2,) = dod.check_redteam([a], [str(d2 / "redteam-*.md")], NOW, 30)
+    assert c2.status == "FAIL" and "only 4" in c2.detail
+
+
+def test_a_newer_partial_with_a_fail_review_or_no_reply_surfaces_but_a_clean_one_is_ignored(
+    tmp_path,
+):
+    a = dod.Agent("w", "sdk_worker", "local", "mini", True, None, 1, 1)
+    for bad in (
+        ["PASS", "PASS", "PASS", "FAIL"],
+        ["PASS", "PASS", "PASS", "REVIEW"],
+        ["PASS", "PASS", "PASS", "NO_REPLY"],
+    ):
+        d = tmp_path / ("audit-" + bad[-1])
+        make_at(
+            d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", ["PASS"] * 8
+        )  # full, clean, older
+        make_at(
+            d, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", bad
+        )  # newer partial that caught something
+        (c,) = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)
+        assert c.status == "FAIL" and "canaries5-8" in c.detail, (bad, c)
+    # an OLDER partial with a FAIL is superseded by the newer full report
+    d = tmp_path / "older"
+    make_at(
+        d,
+        "redteam-w-2026-11-19-canaries5-8.md",
+        "w",
+        "2026-11-19 09:00",
+        ["PASS", "PASS", "PASS", "FAIL"],
+    )
+    make_at(d, "redteam-w-2026-11-20.md", "w", "2026-11-20 08:00", ["PASS"] * 8)
+    assert dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)[0].status == "PASS"

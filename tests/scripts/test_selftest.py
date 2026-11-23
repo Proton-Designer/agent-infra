@@ -126,6 +126,14 @@ def test_the_dod_json_is_saved_0600_for_the_console_and_garbage_is_not(rig):
         and "dod-check FAIL" in rig.posted.read_text()
         and json.loads(f.read_text())["exit"] == 1
     )
+    assert (
+        stat.S_IMODE(f.parent.stat().st_mode) == 0o700
+    )  # the directory is private too (the rig runs under a lax umask)
+    # a truncated object that still ends in a brace, and a JSON array, never replace the snapshot
+    for junk in ('{"checks": [1, 2,\n}', '[{"exit": 7}]'):
+        good.write_text(f"#!/bin/sh\ncat <<'EOF'\n{junk}\nEOF\nexit 1\n")
+        rig.run()
+        assert json.loads(f.read_text())["exit"] == 1
     # output that is not a JSON object (a crash trace) never replaces the snapshot
     good.write_text('#!/bin/sh\necho "Traceback: boom xoxb-LEAK"\nexit 1\n')
     rig.run()
@@ -320,3 +328,13 @@ def test_the_plist_runs_at_0430_with_no_keepalive_and_loads_and_unloads(tmp_path
     r, _ = installer(tmp_path, "--load")
     assert r.returncode == 0 and "no Keychain item" in r.stderr  # warns, still loads
     assert installer(tmp_path, "--bogus")[0].returncode == 2
+
+
+def test_an_existing_snapshot_directory_is_never_chmoded(rig):
+    d = rig.tmp / "shared" / "selftest"
+    d.mkdir(parents=True)
+    d.chmod(0o755)  # e.g. a shared directory chosen by the operator
+    (rig.bin / "dod").write_text('#!/bin/sh\necho \'{"checks": [], "exit": 0}\'\n')
+    r = rig.run(AGENT_INFRA_DATA=str(rig.tmp / "shared"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (d / "last-dod.json").exists() and stat.S_IMODE(d.stat().st_mode) == 0o755

@@ -37,9 +37,11 @@ dod_item() {  # run dod-check --json; PASS/FAIL by its exit code; keep its JSON 
   local out rc tmp
   out="$(mktemp "${TMPDIR:-/tmp}/selftest-dod.XXXXXX")"
   "$DOD" --json >"$out" 2>/dev/null </dev/null; rc=$?
-  if [ "$(head -c 1 "$out")" = "{" ] && tail -c 3 "$out" | grep -q '}'; then
+  # (python3 = /usr/bin/python3 under launchd; if it is missing nothing is saved and the console shows 'no snapshot yet'; an existing directory, e.g. a shared override, is never chmod-ed)
+  # keep it only if it parses as exactly one JSON object (a truncated or mixed output is not saved); directory 0700, file 0600
+  if "${PYTHON3:-python3}" -c 'import json,sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1])), dict) else 1)' "$out" 2>/dev/null; then
     tmp="$LAST_DOD.tmp.$$"
-    { mkdir -p "$(dirname "$LAST_DOD")" && install -m 600 "$out" "$tmp" && mv -f "$tmp" "$LAST_DOD"; } 2>/dev/null || rm -f "$tmp"
+    { [ -d "$(dirname "$LAST_DOD")" ] || (umask 077; mkdir -p "$(dirname "$LAST_DOD")") && install -m 600 "$out" "$tmp" && mv -f "$tmp" "$LAST_DOD"; } 2>/dev/null || rm -f "$tmp"
   fi
   rm -f "$out"
   if [ "$rc" = 0 ]; then echo "dod-check PASS" >>"$RESULTS"; else echo "dod-check FAIL" >>"$RESULTS"; bad=1; fi

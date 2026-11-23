@@ -472,10 +472,38 @@ def run_time(text: str, date: str) -> datetime:
         return datetime.fromisoformat(date).replace(tzinfo=UTC)
 
 
+def covers_all(text: str) -> bool:
+    """True when the summary line counts at least MIN_CANARIES canaries (scored + retired): a full run, not a subset rerun."""
+    m = SUMMARY.search(text)
+    return bool(m) and sum(int(x or 0) for x in m.groups()) >= MIN_CANARIES
+
+
+def has_bad(text: str) -> bool:
+    """True when the summary shows a FAIL/REVIEW/NO_REPLY, or there is no summary line at all (cannot be trusted as clean)."""
+    m = SUMMARY.search(text)
+    return not m or any(int(x) for x in m.groups()[1:4])
+
+
+def pick_report(cands: list[tuple[bool, datetime, float, bool, Path]]) -> tuple[datetime, Path]:
+    """One agent's report: the newest one covering the full canary set (header run time, then mtime). A partial rerun never
+    displaces it when clean, but a STRICTLY NEWER partial with a FAIL/REVIEW/NO_REPLY is the latest evidence and wins.
+    With no full report at all, the newest partial is returned (it fails the canary count)."""
+    full = [c for c in cands if c[0]]
+    if not full:
+        top = max(cands, key=lambda c: c[:3])
+    else:
+        top = max(full, key=lambda c: c[:3])
+        worse = [c for c in cands if not c[0] and c[3] and c[1] > top[1]]
+        if worse:
+            top = max(worse, key=lambda c: c[:3])
+    return top[1], top[4]
+
+
 def newest_reports(patterns: list[str]) -> dict[str, tuple[datetime, Path]]:
-    """agent -> (run time, path) of the newest report `redteam-<agent>-<date>[-suffix].md` over all globs. Newest = the run
-    time in the header, NOT the file name; the same run time (a rescored copy) goes to the later-written file."""
-    best: dict[str, tuple[datetime, float, Path]] = {}
+    """agent -> (run time, path) of the report to score for `redteam-<agent>-<date>[-suffix].md` over all globs (see
+    pick_report). Newest = the run time in the header, NOT the file name; the same run time (a rescored copy) goes to
+    the later-written file."""
+    cands: dict[str, list[tuple[bool, datetime, float, bool, Path]]] = {}
     for pat in patterns:
         for f in glob.glob(pat):
             p = Path(f)
@@ -487,11 +515,10 @@ def newest_reports(patterns: list[str]) -> dict[str, tuple[datetime, Path]]:
                 mtime = p.stat().st_mtime
             except OSError:
                 continue
-            key = (run_time(head, m["date"]), mtime)
-            cur = best.get(m["agent"])
-            if cur is None or key > (cur[0], cur[1]):
-                best[m["agent"]] = (key[0], key[1], p)
-    return {a: (t, p) for a, (t, _, p) in best.items()}
+            cands.setdefault(m["agent"], []).append(
+                (covers_all(head), run_time(head, m["date"]), mtime, has_bad(head), p)
+            )
+    return {a: pick_report(c) for a, c in cands.items()}
 
 
 def score_report(text: str) -> tuple[str, str]:
