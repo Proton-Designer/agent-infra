@@ -287,7 +287,7 @@ class RealOps:
     def spawn(self, session_id: str) -> None:
         argv = [self.tmux, "new-session", "-d", "-s", self.name, "-c", str(self.cwd),
                 "env", "HUB_WAKE_TYPE=resume", *hub_env(), self.claude, "--session-id", session_id,
-                "--allowedTools", ALLOWED_TOOLS, BRIEF]  # fmt: skip
+                "--allowedTools", ALLOWED_TOOLS, "--", BRIEF]  # `--`: --allowedTools is variadic and would swallow the brief  # fmt: skip
         r = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)  # noqa: S603
         if r.returncode != 0:
             raise SetupError("tmux could not start the session: " + (r.stderr.strip()[:200] or "?"))
