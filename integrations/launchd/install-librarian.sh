@@ -41,6 +41,7 @@ TMUX_PATH="$(resolve_bin tmux)" || { echo "tmux not found: brew install tmux" >&
 mkdir -p "$DIR/.claude"
 chmod 700 "$DIR"
 install -m 644 "$REPO/integrations/librarian/CLAUDE.md" "$DIR/CLAUDE.md"
+install -m 644 "$REPO/docs/brain-structure.md" "$DIR/BRAIN-STRUCTURE.md"
 install -m 644 "$REPO/integrations/librarian/settings.json" "$DIR/.claude/settings.json"
 echo "installed the librarian instructions in $DIR"
 

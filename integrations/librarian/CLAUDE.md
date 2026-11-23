@@ -52,3 +52,10 @@ Requests arrive in the room `#brain-inbox` (and as DMs to `librarian`): "please 
 2. Read your state note in Drive; decide whether a pass is due.
 3. `read_inbox mentions_only=true`; handle what is there.
 4. set_status idle, then wait.
+
+## Structure and linking (the Brain's shape)
+Read `BRAIN-STRUCTURE.md` in this folder (installed from the repo's `docs/brain-structure.md`): domain hubs -> subdomain hubs ->
+concept/entity hubs -> notes, plus cross-links that pass the "why would a reader of A want B" test. It also says how to run a linking
+pass (survey -> proposal note -> lead's go -> pilot -> batches of 10 with a log) and that the imported Business Advisory Playbook and
+Deen Knowledge Library files are not edited in Phase A (all structure goes into new hub notes you own). Linking passes are work the lead
+or Ayman assigns; the 4-hour review pass keeps new notes attached to the right hubs.
