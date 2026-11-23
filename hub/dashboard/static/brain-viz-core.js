@@ -91,5 +91,46 @@
     };
   }
 
-  return { projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
+  /* TASK-138: focus and panning math. bounds(points) = the bounding-box centre and the radius of the smallest sphere around it that holds
+     every point. fitDistance = how far a perspective camera must stand from that sphere to see all of it (the tighter of the vertical and
+     horizontal fields of view). fitScale2d = the 2D zoom that fits it. defaultDirection = the camera's default orbit angle, as a unit vector
+     from the focus point to the camera. worldPerPixel = world units per screen pixel at the focus distance (pan the camera and its target by
+     dx * this and the point under the cursor stays under the cursor). */
+  function bounds(points) {
+    if (!points || !points.length) return null;
+    var minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity, i, p;
+    for (i = 0; i < points.length; i++) {
+      p = points[i]; var z = p.z || 0;
+      if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x; if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y; if (z < minz) minz = z; if (z > maxz) maxz = z;
+    }
+    var cx = (minx + maxx) / 2, cy = (miny + maxy) / 2, cz = (minz + maxz) / 2, r = 0;
+    for (i = 0; i < points.length; i++) { p = points[i]; r = Math.max(r, Math.hypot(p.x - cx, p.y - cy, (p.z || 0) - cz)); }
+    return { cx: cx, cy: cy, cz: cz, radius: r };
+  }
+  function radiusAround(points, cx, cy, cz) {
+    var r = 0; for (var i = 0; i < points.length; i++) r = Math.max(r, Math.hypot(points[i].x - cx, points[i].y - cy, (points[i].z || 0) - cz)); return r;
+  }
+  function fitDistance(radius, fovDeg, aspect, pad) {
+    var half = (fovDeg * Math.PI) / 360, t = Math.min(Math.tan(half), Math.tan(half) * (aspect || 1));
+    return (Math.max(radius, 1) * (pad || 1.12)) / Math.sin(Math.atan(t));
+  }
+  function fitScale2d(radius, w, h, padPx) { return Math.max(0.02, (Math.min(w, h) / 2 - (padPx || 0)) / Math.max(radius, 1)); }
+  function defaultDirection() { var x = 0.32, y = 0.22, z = 1, n = Math.hypot(x, y, z); return { x: x / n, y: y / n, z: z / n }; }
+  /* How far to move the camera AND its target for a drag of (dx, dy) screen pixels: against the drag along the camera's screen-right axis
+     and with it along screen-up (dy grows downward), scaled by worldPerPixel, so the point under the cursor follows the cursor. `right` and
+     `up` are the camera's world-space axes (matrixWorld columns 0 and 1). */
+  function panDelta(dx, dy, right, up, k) {
+    return [(-dx * right[0] + dy * up[0]) * k, (-dx * right[1] + dy * up[1]) * k, (-dx * right[2] + dy * up[2]) * k];
+  }
+  function worldPerPixel(dist, fovDeg, heightPx) { return (2 * dist * Math.tan((fovDeg * Math.PI) / 360)) / heightPx; }
+  /* What the Space key does. ev: {over: the pointer is over the graph, typing: focus is in a text field, repeat, mode: "3d"|"2d", mods: ctrl/meta/alt}.
+     "press" = start pan mode (and swallow the key), "swallow" = key repeat while panning (swallow it, change nothing), "ignore" = leave the
+     key alone (typing, pointer elsewhere, 2D, or a modifier combination), so the page still scrolls and the composer still gets spaces. */
+  function spaceAction(ev) {
+    if (!ev || ev.typing || !ev.over || ev.mode !== "3d" || ev.mods) return "ignore";
+    return ev.repeat ? "swallow" : "press";
+  }
+  function isTypingTarget(tag, editable) { tag = String(tag || "").toUpperCase(); return !!editable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"; }
+
+  return { bounds: bounds, radiusAround: radiusAround, fitDistance: fitDistance, fitScale2d: fitScale2d, defaultDirection: defaultDirection, worldPerPixel: worldPerPixel, panDelta: panDelta, spaceAction: spaceAction, isTypingTarget: isTypingTarget, projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
 });

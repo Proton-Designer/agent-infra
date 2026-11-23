@@ -104,6 +104,46 @@ function rect(x, y) { return {x: x, y: y, w: 100, h: 16}; }
   const ra = a.update(base, 0).map(i => i.id).sort().join(','), rb = b.update(base.slice().reverse(), 0).map(i => i.id).sort().join(',');
   T.same_winners_any_order = ra === rb && ra.length > 0;
 }
+
+// --- TASK-138: focus and panning math
+{
+  const pts = [{x: -10, y: 0, z: 0}, {x: 30, y: 10, z: -20}, {x: 10, y: -10, z: 20}];
+  const b = C.bounds(pts);
+  T.bounds_centre = !!b && b.cx === 10 && b.cy === 0 && b.cz === 0 && C.bounds([]) === null && C.bounds(null) === null;
+  T.bounds_radius_holds_every_point = pts.every(p => Math.hypot(p.x - b.cx, p.y - b.cy, p.z - b.cz) <= b.radius + 1e-9) && b.radius > 0;
+  T.radius_around_a_chosen_centre = Math.abs(C.radiusAround(pts, 0, 0, 0) - Math.hypot(30, 10, 20)) < 1e-9;
+  // fitDistance: stand that far away (looking at the centre) and the whole sphere is on screen, with the padding to spare
+  const proj2 = persp(50, 16 / 9, 1, 10000);
+  const dist = C.fitDistance(b.radius, 50, 16 / 9, 1.15), W2 = 1600, H2 = 900;
+  const viewAt = trans(-b.cx, -b.cy, -(b.cz + dist));   // camera at (cx, cy, cz + dist), looking down -z
+  let inside = true;
+  for (const [dx, dy, dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
+    const q = C.projectPoint(viewAt, proj2, W2, H2, b.cx + dx * b.radius, b.cy + dy * b.radius, b.cz + dz * b.radius);
+    if (!q || q.x < 0 || q.x > W2 || q.y < 0 || q.y > H2) inside = false;
+  }
+  T.fit_distance_keeps_the_sphere_on_screen = inside;
+  T.fit_distance_grows_with_radius_and_narrow_aspect = C.fitDistance(20, 50, 1, 1.1) > C.fitDistance(10, 50, 1, 1.1) && C.fitDistance(10, 50, 0.5, 1.1) > C.fitDistance(10, 50, 2, 1.1);
+  T.fit_scale_2d = Math.abs(C.fitScale2d(100, 800, 600, 40) - (300 - 40) / 100) < 1e-9 && C.fitScale2d(0, 800, 600, 0) > 0;
+  const dir = C.defaultDirection();
+  T.default_direction_is_a_unit_vector_looking_from_the_front = Math.abs(Math.hypot(dir.x, dir.y, dir.z) - 1) < 1e-9 && dir.z > 0.9;
+  // pan: move the camera AND its target by dx * worldPerPixel along the screen's right axis: the point at the target depth shifts by exactly dx pixels
+  const d0 = 300, wpp = C.worldPerPixel(d0, 50, 900), proj3 = persp(50, 16 / 9, 1, 10000);
+  T.world_per_pixel = Math.abs(wpp - (2 * d0 * Math.tan(25 * Math.PI / 180)) / 900) < 1e-12;
+  const v0 = trans(0, 0, -d0), pt = C.projectPoint(v0, proj3, 1600, 900, 40, 0, 0);
+  const dxPx = 120, v1 = trans(-(dxPx * wpp), 0, -d0);   // the camera moved +dx * wpp to the right (view translation is the negative)
+  const pt1 = C.projectPoint(v1, proj3, 1600, 900, 40, 0, 0);
+  T.pan_keeps_the_point_under_the_cursor = !!pt && !!pt1 && Math.abs((pt.x - pt1.x) - dxPx) < 1e-6 && Math.abs(pt.y - pt1.y) < 1e-9;
+  // panDelta: a drag of (dx, dy) moves camera and target against dx along screen-right and with dy along screen-up
+  const pd = C.panDelta(100, 50, [1, 0, 0], [0, 1, 0], 0.5);
+  T.pan_delta = Math.abs(pd[0] + 50) < 1e-12 && Math.abs(pd[1] - 25) < 1e-12 && pd[2] === 0 && C.panDelta(0, 0, [1, 0, 0], [0, 1, 0], 3).every(v => v === 0);
+  const pd2 = C.panDelta(10, 0, [0, 0, 1], [0, 1, 0], 2);   // a camera looking along x: its screen-right axis is world z
+  T.pan_delta_uses_the_cameras_axes = pd2[0] === 0 && pd2[2] === -20;
+  // the Space key
+  const ok = {over: true, typing: false, repeat: false, mode: '3d', mods: false};
+  T.space_presses_over_the_graph_in_3d = C.spaceAction(ok) === 'press' && C.spaceAction({...ok, repeat: true}) === 'swallow';
+  T.space_is_left_alone = C.spaceAction({...ok, typing: true}) === 'ignore' && C.spaceAction({...ok, over: false}) === 'ignore' && C.spaceAction({...ok, mode: '2d'}) === 'ignore' && C.spaceAction({...ok, mods: true}) === 'ignore' && C.spaceAction(null) === 'ignore';
+  T.typing_targets = C.isTypingTarget('input', false) && C.isTypingTarget('TEXTAREA', false) && C.isTypingTarget('select') && C.isTypingTarget('div', true) && !C.isTypingTarget('button', false) && !C.isTypingTarget('canvas', false) && !C.isTypingTarget(undefined, undefined);
+}
 document.getElementById('out').textContent = JSON.stringify(T);
 """
 
@@ -130,4 +170,4 @@ async def test_the_label_overlay_core_projection_ordering_and_hysteresis(tmp_pat
     res = await asyncio.to_thread(_run_browser, exe, page)
     failed = sorted(k for k, v in res.items() if v is not True)
     assert not failed, failed
-    assert len(res) >= 18  # every check ran
+    assert len(res) >= 30  # every check ran

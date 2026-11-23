@@ -324,7 +324,7 @@
     g.warmupTicks(S.settled ? 0 : 40).cooldownTicks(S.settled ? 50 : 260).d3VelocityDecay(S.settled ? 0.55 : 0.3);
     g.width(d.w).height(d.h).nodeId("id").nodeLabel(tip).nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth)
       .onNodeClick(onNode)
-      .onBackgroundClick(function () { select(null); })
+      .onBackgroundClick(function () { if (S.space || S.panMoved) return; select(null); })
       .onEngineStop(function () { savePositions(); if (!S.fitted && !S.userMoved) { S.fitted = true; fit(700); } });
     try {
       var three = mode === "3d", base = three ? 15 : 11;
@@ -336,13 +336,14 @@
     g.d3Force("domainpull", domainPull(0.05 + 0.1 * (1 - brainScale())));   // a small brain is held compact; a big one spreads as its clusters grow
     S.view = g;
     hookRender(g, mode);
+    S.space = false; el.stage.classList.remove("panning", "grabbing");
     if (mode === "3d") { setupRotate(); tuneCamera(g); S.needSolid = 8; }
     return g;
   }
   function tuneCamera(g) {   // TASK-137: the library's default near 0.1 / far 125000 leaves almost no depth precision: nodes flickered and cut out
     try {
       var cam = g.camera(); cam.near = 2; cam.far = 12000; cam.updateProjectionMatrix();
-      var c = g.controls && g.controls(); if (c && "minDistance" in c) { c.minDistance = 14; c.maxDistance = 9000; }
+      var c = g.controls && g.controls(); if (c && "minDistance" in c) { c.minDistance = 14; c.maxDistance = 9000; c.screenSpacePanning = true; c.panSpeed = 1; }   // every pan (Space+drag, right-drag, two fingers) moves in the screen plane
     } catch (e) { /* defaults */ }
   }
   function keepDepthRange(g) {   // the library re-applies its own near/far (0.1 / 125000); keep ours so depth precision holds
@@ -365,7 +366,12 @@
     var c = S.view && S.view.controls && S.view.controls();
     if (!c || reduced) return; // prefers-reduced-motion: no auto-rotate
     c.autoRotate = true; c.autoRotateSpeed = 0.35;
-    c.addEventListener("start", function () { c.autoRotate = false; clearTimeout(S.rotateTimer); S.rotateTimer = setTimeout(function () { if (S.mode === "3d" && !S.sel) c.autoRotate = true; }, 25000); });
+    c.addEventListener("start", stopRotate);
+  }
+  function stopRotate() {   // the user took the camera (orbit, or Space+drag pan): no auto-rotate for a while
+    var c = S.view && S.view.controls && S.view.controls(); if (!c) return;
+    c.autoRotate = false; clearTimeout(S.rotateTimer);
+    if (!reduced) S.rotateTimer = setTimeout(function () { if (S.mode === "3d" && !S.sel && !S.interacting) c.autoRotate = true; }, 25000);
   }
   function push() {
     if (!S.view) return;
@@ -375,7 +381,26 @@
     chips(); legend(); status(); syncButtons();
   }
   function refreshStyle() { if (!S.view) return; S.needSolid = 8; S.view.nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth); }
-  function fit(ms) { if (!S.view) return; try { S.view.zoomToFit(ms || 600, phone ? 24 : 36, function (n) { return n.hub || (n.deg > 0 && !n.stub); }); } catch (e) { /* not ready */ } setTimeout(measure, (ms || 600) + 120); }
+  // TASK-138: "reset focus": animate the camera back to the brain's centre (the root hub, else the bounding-box centre) and fit everything in
+  // view; 3D also returns to the default orbit angle. It never touches the layout positions, the filters or the selection.
+  function focusPoints() { return S.nodes.filter(function (n) { return S.visIds[n.id] && n.x != null && (n.hub || (n.deg > 0 && !n.stub)); }); }
+  function resetFocus(ms) {
+    if (!S.view) return; ms = ms == null ? 900 : ms;
+    var pts = focusPoints(), b = Core && Core.bounds(pts);
+    if (!b) { try { S.view.zoomToFit(ms, phone ? 24 : 36); } catch (e) { /* not ready */ } return; }
+    var root = S.nodes.filter(function (n) { return n.hub === "root" && S.visIds[n.id] && n.x != null; })[0];
+    if (root) b = { cx: root.x, cy: root.y, cz: root.z || 0, radius: Core.radiusAround(pts, root.x, root.y, root.z || 0) };
+    try {
+      if (S.mode === "3d") {
+        var cam = S.view.camera(), dist = Core.fitDistance(b.radius, cam.fov, cam.aspect, 1.15), dir = Core.defaultDirection();
+        S.view.cameraPosition({ x: b.cx + dir.x * dist, y: b.cy + dir.y * dist, z: b.cz + dir.z * dist }, { x: b.cx, y: b.cy, z: b.cz }, ms);
+      } else {
+        var d = size(); S.view.centerAt(b.cx, b.cy, ms); S.view.zoom(Core.fitScale2d(b.radius, d.w, d.h, phone ? 24 : 40), ms);
+      }
+    } catch (e) { /* not ready */ }
+    setTimeout(measure, ms + 150);
+  }
+  function fit(ms) { resetFocus(ms == null ? 600 : ms); }
   function measure() {   // the framing right after "fit" is zoom level 1
     if (!S.view) return;
     if (S.mode === "3d" && S.view.camera) { var p = S.view.camera().position; S.dist0 = Math.hypot(p.x, p.y, p.z) || S.dist0; } else if (S.mode === "2d") S.z0 = S.view.zoom();
@@ -416,7 +441,26 @@
     var b = $("bv-clusters"); if (b) b.setAttribute("aria-pressed", allSubsClosed ? "true" : "false");
   }
   var clickTimer = null;
+  // TASK-138: hold Space (3D only) and drag with the left button to PAN: the camera and its orbit target move together in the screen plane by
+  // worldPerPixel (the point under the cursor follows the cursor). While Space is held the library never sees the pointer (our capture
+  // handlers swallow it), so nodes are not picked, dragged or clicked; releasing Space returns to orbiting, now around the NEW focus point.
+  // Right-drag and two-finger drag use OrbitControls' own screen-space pan. 2D panning is untouched.
+  function panMode(on) {
+    if (on && (S.mode !== "3d" || !S.view)) return;
+    if (on === !!S.space) return;
+    S.space = on; el.stage.classList.toggle("panning", on);
+    if (on) stopRotate();
+    if (!on) { S.panning = null; el.stage.classList.remove("grabbing"); }
+  }
+  function panBy(dx, dy) {
+    var cam = S.view.camera(), c = S.view.controls(), e = cam.matrixWorld.elements;
+    var dist = Math.hypot(cam.position.x - c.target.x, cam.position.y - c.target.y, cam.position.z - c.target.z);
+    var m = Core.panDelta(dx, dy, [e[0], e[1], e[2]], [e[4], e[5], e[6]], Core.worldPerPixel(dist, cam.fov, size().h));
+    cam.position.x += m[0]; cam.position.y += m[1]; cam.position.z += m[2]; c.target.x += m[0]; c.target.y += m[1]; c.target.z += m[2];
+    if (c.update) c.update();
+  }
   function onNode(n) {
+    if (S.space || S.panMoved) return;
     var now = Date.now();
     if (S.lastClick && S.lastClick.id === n.id && now - S.lastClick.t < 380) {   // double-click: fly in (expanding the hub)
       clearTimeout(clickTimer); S.lastClick = null;
@@ -744,14 +788,14 @@
   press("bv-struct", function (on) { S.showStruct = on; store.set("struct", on ? "1" : "0"); push(); });
   press("bv-clusters", function (on) { clustersMode(on); });
   $("bv-struct").setAttribute("aria-pressed", S.showStruct ? "true" : "false");
-  $("bv-fit").addEventListener("click", function () { fit(600); });
+  $("bv-focus").addEventListener("click", function () { resetFocus(900); });
   $("bv-relayout").addEventListener("click", function () {   // forget the saved layout and let the brain unfold again
     store.del(POS_KEY); S.pos = {}; S.settled = false; S.fitted = false;
     S.nodes.forEach(function (n) { delete n.x; delete n.y; delete n.z; delete n.vx; delete n.vy; delete n.vz; });
     seedAll(); S.settled = false; if (S.view) { makeView(S.mode); push(); } setTimeout(function () { fit(700); }, 2500);
   });
   $("bv-reset").addEventListener("click", function () { S.off = { domain: {}, type: {} }; S.hideOrphans = false; S.showStubs = true; S.hits = null; S.sel = null; el.card.hidden = true;
-    $("bv-orphans").setAttribute("aria-pressed", "false"); $("bv-stubs").setAttribute("aria-pressed", "true"); push(); refreshStyle(); fit(600); });
+    $("bv-orphans").setAttribute("aria-pressed", "false"); $("bv-stubs").setAttribute("aria-pressed", "true"); push(); refreshStyle(); resetFocus(700); });
   root.addEventListener("click", function (e) {
     var row = e.target.closest && e.target.closest(".bv-hit"); if (!row || e.target.closest("a")) return;
     var id = row.getAttribute("data-id"); if (id && S.byId[id]) { S.hits = {}; S.hits[id] = 1; select(id, true); var res = $("brain-results"); if (res) res.textContent = ""; }
@@ -766,8 +810,39 @@
     var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
     if (e.key === "Escape") { S.hits = null; if (S.sel) select(null); else refreshStyle(); var res = $("brain-results"); if (res && !typing) res.textContent = ""; return; }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "f") fit(600); else if (e.key === "3") setMode("3d"); else if (e.key === "2") setMode("2d");
+    if (e.key === "f") resetFocus(900); else if (e.key === "3") setMode("3d"); else if (e.key === "2") setMode("2d");
   });
+  // TASK-138: Space = pan mode, but only over the graph and never while typing (so the page does not scroll and the composer keeps its spaces)
+  el.stage.addEventListener("pointerenter", function () { S.over = true; }); el.stage.addEventListener("pointerleave", function () { S.over = false; });
+  document.addEventListener("keydown", function (e) {
+    if (e.code !== "Space" && e.key !== " ") return;
+    var t = e.target, act = Core.spaceAction({ over: !!S.over, typing: Core.isTypingTarget(t && t.tagName, t && t.isContentEditable), repeat: e.repeat, mode: S.mode, mods: e.ctrlKey || e.metaKey || e.altKey });
+    if (act === "ignore") return;
+    e.preventDefault(); if (act === "press") panMode(true);
+  });
+  document.addEventListener("keyup", function (e) { if ((e.code === "Space" || e.key === " ") && S.space) { e.preventDefault(); panMode(false); } });
+  window.addEventListener("blur", function () { panMode(false); });
+  function swallow(e) { e.stopImmediatePropagation(); e.preventDefault(); }
+  el.stage.addEventListener("pointerdown", function (e) {
+    S.pd = { x: e.clientX, y: e.clientY }; S.panMoved = false;
+    if (S.space && S.mode === "3d" && e.button === 0 && e.target === el.canvas.querySelector("canvas")) { swallow(e); S.panning = { x: e.clientX, y: e.clientY }; el.stage.classList.add("grabbing"); }
+  }, true);
+  el.stage.addEventListener("mousedown", function (e) { if (S.space && S.mode === "3d" && e.button === 0) swallow(e); }, true);
+  el.stage.addEventListener("pointermove", function (e) {
+    if (S.pd && S.space && Math.hypot(e.clientX - S.pd.x, e.clientY - S.pd.y) > 3) S.panMoved = true;
+    if (S.panning) { swallow(e); panBy(e.clientX - S.panning.x, e.clientY - S.panning.y); S.panning = { x: e.clientX, y: e.clientY }; }
+    else if (S.space && S.mode === "3d") e.stopImmediatePropagation();   // no hover tooltips while panning
+  }, true);
+  el.stage.addEventListener("click", function (e) { if (S.space || S.panMoved) swallow(e); }, true);
+  window.addEventListener("pointerup", function () { el.stage.classList.remove("grabbing"); S.panning = null; S.pd = null; }, { passive: true });
+  // the one-time hint
+  (function () {
+    var hint = $("bv-hint"); if (!hint || store.get("hint138") === "1") return;
+    var touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+    $("bv-hint-text").textContent = touch ? "Two fingers to pan · ⌖ resets the focus" : "Hold Space to pan · F to reset focus";
+    hint.hidden = false; var done = function () { hint.hidden = true; store.set("hint138", "1"); };
+    $("bv-hint-x").addEventListener("click", done); setTimeout(done, 14000);
+  })();
   // the Librarian chat: Enter sends, Shift+Enter is a new line; the feed is live through the dashboard stream
   document.addEventListener("keydown", function (e) {
     var t = e.target; if (!t || t.tagName !== "TEXTAREA" || t.closest("#lib-form") == null) return;
@@ -800,7 +875,7 @@
   if (window.ResizeObserver) new ResizeObserver(function () { resize(); }).observe(el.stage); else window.addEventListener("resize", resize);
   ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; interactStart(); if (ev === "wheel") interactEnd(); }, { passive: true }); });
   ["pointerup", "pointercancel", "touchend"].forEach(function (ev) { window.addEventListener(ev, function () { if (S.interacting) interactEnd(); }, { passive: true }); });
-  window.__bv = { state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
+  window.__bv = { resetFocus: resetFocus, panMode: panMode, state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
   resizeOverlay(); requestAnimationFrame(frame); setInterval(status, 5000);
   $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d");
   load(false).then(function () { stream(); libFeed(); });

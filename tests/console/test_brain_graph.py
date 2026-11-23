@@ -255,6 +255,13 @@ async def test_the_brain_page_has_the_graph_the_tabs_and_a_style_only_csp_relaxa
         "bv-relayout",
     ):  # TASK-134: structure toggle, clusters / expand-all, forget the saved layout
         assert f'id="{control}"' in html
+    assert (
+        'id="bv-focus"' in html
+        and "Reset focus (F)" in html
+        and "Reset filters" in html
+        and 'id="bv-fit"' not in html
+    )  # TASK-138: the focus button replaced Fit
+    assert 'id="bv-hint"' in html
     assert "<script>" not in html.split("<main")[1]  # no inline script
     csp = r.headers["content-security-policy"]
     assert (
