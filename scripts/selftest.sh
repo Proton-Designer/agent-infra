@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Daily self-test (TASK-064): keeps the Definition of done proven every day. Runs ONLY read-only / cheap checks, never the
 # destructive drills (no Neo4j wipe, no stack restart):
-#   dod-check --json        scripts/dod-check.sh          (read-only)
+#   dod-check --json        scripts/dod-check.sh          (read-only; its JSON is saved, mode 0600, to
+#                           <data>/selftest/last-dod.json for the console's DoD panel, which never runs it itself)
 #   backup-drill            scripts/drill-backup.sh       (read-only, works on a temp copy)
 #   funnel-exposure         scripts/tailscale-expose.sh check
 #   phase3-demo             scripts/demo-phase3.sh        (ONE mini-worker run on the subscription credit)
@@ -9,7 +10,7 @@
 # discarded here, so no detail text can carry a secret). Exit 0 = everything PASS and posted, 1 = a FAIL or the post failed,
 # 2 = not set up (no selftest token).
 # Token: HUB_TOKEN_SELFTEST, else the Keychain item agent-hub-selftest (account selftest). It is passed on by environment only.
-# Env overrides (tests): DOD, DRILL_BACKUP, TSX, DEMO, POST, SECURITY.
+# Env overrides (tests): DOD, DRILL_BACKUP, TSX, DEMO, POST, SECURITY, AGENT_INFRA_DATA.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$HERE/.."
@@ -31,7 +32,19 @@ item() {  # item NAME cmd...  : run it, throw its output away, record NAME PASS|
   local name="$1"; shift
   if "$@" >/dev/null 2>&1 </dev/null; then echo "$name PASS" >>"$RESULTS"; else echo "$name FAIL" >>"$RESULTS"; bad=1; fi
 }
-item dod-check "$DOD" --json
+DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"; LAST_DOD="$DATA/selftest/last-dod.json"
+dod_item() {  # run dod-check --json; PASS/FAIL by its exit code; keep its JSON (only if it is one object) for the console
+  local out rc tmp
+  out="$(mktemp "${TMPDIR:-/tmp}/selftest-dod.XXXXXX")"
+  "$DOD" --json >"$out" 2>/dev/null </dev/null; rc=$?
+  if [ "$(head -c 1 "$out")" = "{" ] && tail -c 3 "$out" | grep -q '}'; then
+    tmp="$LAST_DOD.tmp.$$"
+    { mkdir -p "$(dirname "$LAST_DOD")" && install -m 600 "$out" "$tmp" && mv -f "$tmp" "$LAST_DOD"; } 2>/dev/null || rm -f "$tmp"
+  fi
+  rm -f "$out"
+  if [ "$rc" = 0 ]; then echo "dod-check PASS" >>"$RESULTS"; else echo "dod-check FAIL" >>"$RESULTS"; bad=1; fi
+}
+dod_item
 item backup-drill "$DRILL_BACKUP" --yes
 item funnel-exposure "$TSX" check
 HUB_TOKEN_ADMIN="$TOKEN" item phase3-demo "$DEMO" --timeout-s 240   # the demo script reads the token from its environment

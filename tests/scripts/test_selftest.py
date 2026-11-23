@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
 import plistlib
+import stat
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -57,12 +59,15 @@ class Rig:
     def fail(self, name: str) -> None:
         (self.tmp / f"fail_{name}").write_text("")
 
-    def run(self, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, **env: str
+    ) -> subprocess.CompletedProcess[str]:  # runs under a lax umask: 0600 must come from the script
         e = {
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
             "TSX": str(self.bin / "tsx"), "DEMO": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "SECURITY": str(self.bin / "security"), **env,
         }  # fmt: skip
+        e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
         e.pop("HUB_TOKEN_SELFTEST", None)
         e.update({k: v for k, v in env.items()})
         return subprocess.run(
@@ -71,6 +76,7 @@ class Rig:
             capture_output=True,
             text=True,
             timeout=60,
+            preexec_fn=lambda: os.umask(0o022),
         )
 
     def calls(self) -> list[str]:
@@ -97,6 +103,38 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
         "post",
     ]  # exactly one post
     assert "dod --json" in calls[0] and "tsx check" in calls[2] and "--timeout-s" in calls[3]
+
+
+def test_the_dod_json_is_saved_0600_for_the_console_and_garbage_is_not(rig):
+    good = rig.bin / "dod"
+    good.write_text(
+        f'#!/bin/sh\necho "dod $*" >> "{rig.log}"\necho \'{{"checks": [{{"section": "ram"}}], "exit": 0}}\'\n'
+    )
+    r = rig.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    f = rig.tmp / "data" / "selftest" / "last-dod.json"
+    assert (
+        json.loads(f.read_text())["checks"][0]["section"] == "ram"
+        and stat.S_IMODE(f.stat().st_mode) == 0o600
+    )
+    assert not list(f.parent.glob("*.tmp.*"))
+    # a RED dod-check (exit 1) still saves its JSON: the console shows the RAM number either way; the item FAILs
+    good.write_text('#!/bin/sh\necho \'{"checks": [], "exit": 1}\'\nexit 1\n')
+    r = rig.run()
+    assert (
+        r.returncode == 1
+        and "dod-check FAIL" in rig.posted.read_text()
+        and json.loads(f.read_text())["exit"] == 1
+    )
+    # output that is not a JSON object (a crash trace) never replaces the snapshot
+    good.write_text('#!/bin/sh\necho "Traceback: boom xoxb-LEAK"\nexit 1\n')
+    rig.run()
+    assert json.loads(f.read_text())["exit"] == 1
+
+
+def test_the_default_rig_run_leaves_no_snapshot_from_non_json_output(rig):
+    rig.run()  # the fake dod prints 'detail xoxb-...' (not JSON)
+    assert not (rig.tmp / "data" / "selftest" / "last-dod.json").exists()
 
 
 def test_a_failing_item_is_reported_but_the_rest_still_run_and_the_exit_is_1(rig):

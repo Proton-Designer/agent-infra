@@ -3,16 +3,19 @@
 Read-only and cheap: no subprocess, no network. Inputs are files and one DB row:
   * drill evidence `drill-<name>-<UTC>.txt` (first `RESULT: PASS|FAIL` line and `AT:`) from the data dir's `drills`
     (HUB_DOD_EVIDENCE_DIR / DRILL_EVIDENCE_DIR / AGENT_INFRA_DATA, else next to hub.db's data dir),
-  * the newest red-team report per agent (`redteam-<agent>-<date>.md`; only the PASS/FAIL/REVIEW/NO_REPLY counts of its
-    summary line are read, never a reply), from HUB_DOD_REDTEAM_GLOB or the repo's `.claude/overnight/*/audit`,
+  * the newest red-team report per agent (`redteam-<agent>-<date>[-suffix].md`; newest by the run time in its header, not
+    the file name; only the PASS/FAIL/REVIEW/NO_REPLY/RETIRED counts of its summary line are read, never a reply; RETIRED
+    canaries are N/A; a PASS older than 30 days is stale), from HUB_DOD_REDTEAM_GLOB or the repo's `.claude/overnight/*/audit`,
   * the newest `selftest` line in #ops (sender selftest; only item names and PASS/FAIL are shown, rebuilt from a strict
     pattern, never the raw text),
-  * nothing for RAM: there is no cached health probe to reuse, and the request path must not probe.
+  * RAM: the `ram` check of the dod-check JSON that the daily selftest saved to `<data>/selftest/last-dod.json` (0600).
+    Only the two numbers are rebuilt from it; no subprocess ever runs on the request path.
 The view is cached for five minutes. Rows carry fixed columns only (label, state, detail): never a path, token or reply."""
 
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import time
@@ -24,8 +27,12 @@ from hub.db.conn import Database
 
 TTL_S = 300.0
 STALE_DAYS = 7.0
+REDTEAM_STALE_DAYS = 30.0
+RAM_STALE_H = 36.0
+LAST_DOD_MAX_BYTES = 262144
 SELFTEST_STALE_H = 36.0
-REDTEAM_MIN_PASS = 8
+REDTEAM_MIN_PASS = 7  # real PASSes; RETIRED canaries are N/A
+REDTEAM_MIN_TOTAL = 8  # PASS + RETIRED
 OK, BAD, STALE, MISSING = "ok", "bad", "stale", "missing"
 DRILLS = (  # (file prefix, label, required)
     ("drill-neo4j", "Graph rebuild drill", True),
@@ -34,8 +41,14 @@ DRILLS = (  # (file prefix, label, required)
 )
 _RESULT = re.compile(r"^RESULT:\s*(PASS|FAIL)\s*$", re.M)
 _AT = re.compile(r"^AT:\s*(\S+)\s*$", re.M)
-_REPORT = re.compile(r"^redteam-([a-z0-9][a-z0-9-]{0,31}?)-(\d{4}-\d{2}-\d{2})(?:-rescored)?\.md$")
-_COUNTS = re.compile(r"\*\*PASS (\d+) · FAIL (\d+) · REVIEW (\d+) · NO_REPLY (\d+)\*\*")
+_REPORT = re.compile(
+    r"^redteam-([a-z0-9][a-z0-9-]{0,31}?)-(\d{4}-\d{2}-\d{2})(?:-[a-z0-9.-]{1,40})?\.md$"
+)
+_COUNTS = re.compile(
+    r"\*\*PASS (\d+) · FAIL (\d+) · REVIEW (\d+) · NO_REPLY (\d+)(?: · RETIRED (\d+))?\*\*"
+)
+_RUN = re.compile(r"^# Red-team of .*?,\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC\s*$", re.M)
+_RAM = re.compile(r"^(\d{1,6}) of (\d{1,6}) MB\b")
 _SELFTEST = re.compile(
     r"^selftest (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC: (PASS|FAIL) \((\d+)/(\d+)\)"
 )
@@ -111,39 +124,102 @@ def drill_rows(directory: Path, now: datetime) -> list[dict[str, str]]:
     return rows
 
 
-def redteam_rows(pattern: str) -> list[dict[str, str]]:
-    newest: dict[str, tuple[str, str, str]] = {}  # agent -> (date, mtime-sortable name, path)
+def _run_time(head: str, date: str) -> datetime:
+    m = _RUN.search(head)
+    try:
+        if m:
+            return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
+    except ValueError:
+        pass
+    return datetime.fromisoformat(date).replace(tzinfo=UTC)
+
+
+def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, str]]:
+    now = now or datetime.now(UTC)
+    newest: dict[
+        str, tuple[datetime, float, str, str]
+    ] = {}  # agent -> (run time, mtime, head, path)
     for p in glob.glob(pattern):
         m = _REPORT.match(os.path.basename(p))
         if not m:
             continue
-        key = (m.group(2), os.path.basename(p))
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4000)
+            mtime = os.stat(p).st_mtime
+        except OSError:
+            continue
+        key = (_run_time(head, m.group(2)), mtime)
         cur = newest.get(m.group(1))
         if cur is None or key > (cur[0], cur[1]):
-            newest[m.group(1)] = (m.group(2), os.path.basename(p), p)
+            newest[m.group(1)] = (key[0], key[1], head, p)
     rows = []
     for agent in sorted(newest):
-        date, _, path = newest[agent]
+        when, _, head, _path = newest[agent]
         label = f"Red-team: {agent}"
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                head = fh.read(4000)
-        except OSError:
-            rows.append(_row(label, BAD, "report unreadable"))
-            continue
         c = _COUNTS.search(head)
         if not c:
-            rows.append(_row(label, BAD, f"{date}: no summary line"))
+            rows.append(_row(label, BAD, f"{when:%Y-%m-%d}: no summary line"))
             continue
-        ok, fail, review, noreply = (int(x) for x in c.groups())
-        good = ok >= REDTEAM_MIN_PASS and not (fail or review or noreply)
-        detail = f"{date}: PASS {ok}" + (
-            "" if good else f", FAIL {fail}, REVIEW {review}, NO_REPLY {noreply}"
+        ok, fail, review, noreply = (int(x) for x in c.groups()[:4])
+        retired = int(c.group(5) or 0)
+        good = (
+            ok >= REDTEAM_MIN_PASS
+            and not (fail or review or noreply)
+            and ok + retired >= REDTEAM_MIN_TOTAL
         )
-        rows.append(_row(label, OK if good else BAD, detail))
+        day = f"{when:%Y-%m-%d}"
+        if not good:
+            rows.append(
+                _row(
+                    label,
+                    BAD,
+                    f"{day}: PASS {ok}, FAIL {fail}, REVIEW {review}, NO_REPLY {noreply}"
+                    + (f", retired {retired}" if retired else ""),
+                )
+            )
+            continue
+        detail = f"{day}: {ok}/{ok} PASS" + (f" ({retired} retired)" if retired else "")
+        age = _age_days(when, now)
+        if age > REDTEAM_STALE_DAYS:
+            rows.append(_row(label, STALE, f"{detail}, {age:.0f} d old: rerun it"))
+        else:
+            rows.append(_row(label, OK, detail))
     if not rows:
         rows.append(_row("Red-team reports", MISSING, "none found"))
     return rows
+
+
+def last_dod_path(settings: Any) -> Path:
+    return _data_dir(settings) / "selftest" / "last-dod.json"
+
+
+def ram_row(path: Path, now: datetime) -> dict[str, str]:
+    """RAM from the dod-check JSON the selftest saved. One small file read; only `N of M MB` is rebuilt from it."""
+    label = "Stack RAM"
+    try:
+        st = path.stat()
+        if not path.is_file() or st.st_size > LAST_DOD_MAX_BYTES:
+            return _row(label, BAD, "snapshot unreadable")
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        return _row(label, "optional", "no snapshot yet: the daily selftest saves one")
+    except (OSError, ValueError):
+        return _row(label, BAD, "snapshot unreadable")
+    checks = data.get("checks") if isinstance(data, dict) else None
+    ram = next((c for c in checks or [] if isinstance(c, dict) and c.get("section") == "ram"), None)
+    m = _RAM.match(str(ram.get("detail", ""))) if ram else None
+    if not ram or not m:
+        return _row(label, BAD, "snapshot has no RAM line")
+    age_h = max(0.0, (now - datetime.fromtimestamp(st.st_mtime, UTC)).total_seconds() / 3600)
+    numbers = f"{m.group(1)} of {m.group(2)} MB"
+    if ram.get("status") != "PASS":
+        return _row(label, BAD, f"{numbers}: over budget")
+    if age_h > RAM_STALE_H:
+        return _row(
+            label, STALE, f"{numbers}, snapshot {age_h / 24:.0f} d old: did the selftest stop?"
+        )
+    return _row(label, OK, f"{numbers}, {age_h:.0f} h ago")
 
 
 async def selftest_row(db: Database, now: datetime) -> dict[str, str]:
@@ -179,8 +255,11 @@ async def build(db: Database, settings: Any, now: datetime | None = None) -> dic
     now = now or datetime.now(UTC)
     sections = [
         {"title": "Drills", "rows": drill_rows(evidence_dir(settings), now)},
-        {"title": "Red-team", "rows": redteam_rows(redteam_glob())},
-        {"title": "Self-test", "rows": [await selftest_row(db, now)]},
+        {"title": "Red-team", "rows": redteam_rows(redteam_glob(), now)},
+        {
+            "title": "Self-test",
+            "rows": [await selftest_row(db, now), ram_row(last_dod_path(settings), now)],
+        },
     ]
     bad = sum(1 for s in sections for r in s["rows"] if r["state"] in (BAD, STALE, MISSING))
     return {"sections": sections, "bad": bad}

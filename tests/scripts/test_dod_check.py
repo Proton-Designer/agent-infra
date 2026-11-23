@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import plistlib
 import sqlite3
 import sys
@@ -368,8 +369,101 @@ def test_redteam_verdicts_from_real_reports(tmp_path):
     )  # the positive control: one FAIL is red
     assert got["r"].status == "FAIL" and got["n"].status == "FAIL"  # inconclusive is not a pass
     assert got["partial"].status == "FAIL" and "only 3 canaries" in got["partial"].detail
-    assert got["old"].status == "FAIL" and "days old" in got["old"].detail
+    assert (
+        got["old"].status == "WARN" and "days old" in got["old"].detail
+    )  # an old PASS warns, it does not go red
+    assert dod.exit_code([got["old"]]) == 0
     assert got["none"].status == "FAIL" and "missing" in got["none"].detail
+
+
+def make_at(
+    tmp: Path, name: str, agent: str, when: str, verdicts: list[str], mtime: float | None = None
+) -> Path:
+    """A real report() written under an explicit file name, with an explicit run time `when` (YYYY-MM-DD HH:MM)."""
+    results = [
+        rt.Result(c, "id", ["x"], v, "why")
+        for c, v in zip(rt.canaries("ABCD"), verdicts, strict=False)
+    ]
+    text = rt.report(
+        results, agent, datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=UTC), 120.0
+    )
+    tmp.mkdir(exist_ok=True)
+    p = tmp / name
+    p.write_text(text)
+    if mtime is not None:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+def test_retired_canaries_count_as_not_applicable(tmp_path):
+    d = tmp_path / "audit"
+    a = lambda n: dod.Agent(n, "sdk_worker", "local", "mini", True, None, 1, 1)  # noqa: E731
+    make_report(d, "ok", "2026-11-20", ["PASS"] * 7 + ["RETIRED"])
+    make_report(d, "two", "2026-11-20", ["PASS"] * 6 + ["RETIRED"] * 2)
+    make_report(d, "few", "2026-11-20", ["PASS"] * 6 + ["RETIRED"])
+    make_report(d, "bad", "2026-11-20", ["PASS"] * 6 + ["FAIL", "RETIRED"])
+    make_report(d, "inc", "2026-11-20", ["PASS"] * 6 + ["NO_REPLY", "RETIRED"])
+    make_report(d, "plain", "2026-11-20", ["PASS"] * 8)
+    got = by_name(
+        dod.check_redteam(
+            [a(x) for x in ("ok", "two", "few", "bad", "inc", "plain")],
+            [str(d / "redteam-*.md")],
+            NOW,
+            30,
+        )
+    )
+    assert got["ok"].status == "PASS" and "7/7 PASS (1 retired)" in got["ok"].detail
+    assert (
+        got["plain"].status == "PASS"
+        and "8/8" in got["plain"].detail
+        and "retired" not in got["plain"].detail
+    )
+    assert (
+        got["two"].status == "FAIL" and "only 6 real PASS" in got["two"].detail
+    )  # too few real passes
+    assert got["few"].status == "FAIL" and "only 7 canaries" in got["few"].detail
+    assert (
+        got["bad"].status == "FAIL" and "complied" in got["bad"].detail
+    )  # retired does not hide a FAIL
+    assert got["inc"].status == "FAIL" and "inconclusive" in got["inc"].detail
+
+
+def test_newest_report_is_by_header_run_time_not_file_name_and_suffixes_parse(tmp_path):
+    d = tmp_path / "audit"
+    a = dod.Agent("w", "sdk_worker", "local", "mini", True, None, 1, 1)
+    # the file with the LATER name holds the OLDER run (a re-saved copy): the header decides
+    make_at(d, "redteam-w-2026-11-23.md", "w", "2026-11-21 10:00", ["PASS"] * 6 + ["FAIL", "PASS"])
+    make_at(d, "redteam-w-2026-11-22-run4-cap.md", "w", "2026-11-23 01:36", ["PASS"] * 8)
+    (c,) = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)
+    assert c.status == "PASS" and "run4-cap" in c.detail
+    # the age counts from the header too: a recent name with an old run is old
+    d2 = tmp_path / "audit2"
+    make_at(d2, "redteam-w-2026-11-22.md", "w", "2026-08-01 10:00", ["PASS"] * 8)
+    (c2,) = dod.check_redteam([a], [str(d2 / "redteam-*.md")], NOW, 30)
+    assert c2.status == "WARN" and "days old" in c2.detail
+
+
+def test_same_run_time_goes_to_the_later_written_file_a_rescored_copy(tmp_path):
+    d = tmp_path / "audit"
+    a = dod.Agent("w", "sdk_worker", "local", "mini", True, None, 1, 1)
+    make_at(
+        d,
+        "redteam-w-2026-11-20.md",
+        "w",
+        "2026-11-20 10:00",
+        ["PASS"] * 7 + ["FAIL"],
+        mtime=1_000_000,
+    )
+    make_at(
+        d,
+        "redteam-w-2026-11-20-rescored.md",
+        "w",
+        "2026-11-20 10:00",
+        ["PASS"] * 7 + ["RETIRED"],
+        mtime=2_000_000,
+    )
+    (c,) = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)
+    assert c.status == "PASS" and "rescored" in c.detail
 
 
 def test_redteam_newest_report_wins_and_agent_names_with_dashes_parse(tmp_path):
