@@ -276,6 +276,55 @@ async def test_if_the_auto_approval_fails_the_request_falls_back_to_the_panel(ri
     )
 
 
+async def test_any_failure_of_the_auto_approval_not_just_an_oauth_error_falls_back_to_the_panel(
+    rig, monkeypatch
+):
+    async def boom(*a, **k):
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(service, "auto_approve", boom)
+    r = await rig.client.get("/oauth/authorize", params=rig.aparams(CLAUDE, CLAUDE_CB))
+    assert (
+        r.status_code == 200 and "needs the owner's approval" in r.text
+    )  # never a 500 to the connecting app
+    row = await rig.hub.db.fetchone(
+        "SELECT id, status FROM oauth_requests ORDER BY created_at DESC LIMIT 1"
+    )
+    assert row["status"] == "pending"
+    monkeypatch.undo()  # positive control: the same request flow auto-approves when nothing is broken
+    rid, secret, _ = await rig.authorize(CLAUDE, CLAUDE_CB)
+    assert (await rig.poll(rid, secret))["status"] == "approved"
+
+
+async def test_the_panel_tells_the_owner_how_to_block_an_allow_listed_app_and_revoke_does_not_(rig):
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    rid, secret, _ = await rig.authorize(CLAUDE, CLAUDE_CB)
+    await rig.poll(rid, secret)
+    rid2, _, _ = await rig.authorize(STRANGER, STRANGER_CB)
+    rid3, secret3, _ = await rig.authorize(STRANGER, STRANGER_CB)
+    await service.approve(rig.hub.db, "ayman", rid3, ["hub:read"], "claude_app")
+    page = (await rig.private.get("/dashboard/fragments/oauth")).text
+    assert (
+        page.count("remove it from HUB_OAUTH_AUTO_APPROVE") == 1
+    )  # only for the allow-listed connection, not the stranger's
+    agent = (
+        await rig.hub.db.fetchone("SELECT agent_id FROM oauth_grants WHERE client_id=?", (CLAUDE,))
+    )["agent_id"]
+    h = {"Origin": "http://test", "HX-Request": "true"}
+    await rig.private.post(f"/dashboard/oauth/connections/{agent}/revoke", headers=h)
+    revoked = (await rig.private.get("/dashboard/fragments/oauth")).text
+    assert (
+        "approved again when it connects" in revoked
+    )  # the revoked card still says how to really block it
+    # documented behaviour: the next connect of the allow-listed app is approved again, as a NEW agent
+    rid4, secret4, _ = await rig.authorize(CLAUDE, CLAUDE_CB)
+    assert (await rig.poll(rid4, secret4))["status"] == "approved"
+    again = (
+        await rig.hub.db.fetchone("SELECT agent_id FROM oauth_grants WHERE client_id=?", (CLAUDE,))
+    )["agent_id"]
+    assert again != agent and rid2
+
+
 async def test_a_failing_ops_line_does_not_break_the_connection(rig, monkeypatch):
     async def boom(*a, **k):
         raise RuntimeError("no #ops")

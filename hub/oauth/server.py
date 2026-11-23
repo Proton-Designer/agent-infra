@@ -132,8 +132,9 @@ def oauth_routes(
             return False
         try:
             res = await service.auto_approve(db, rid, kind)
-        except service.OAuthError:
-            return False  # the request stays pending for the owner
+        except Exception:  # an OAuthError or ANY other failure (a db hiccup): the owner's panel takes over, never a 500
+            log.exception("oauth auto-approve failed; leaving the request pending for the owner")
+            return False
         try:
             seq = await service.post_ops_line(
                 db,

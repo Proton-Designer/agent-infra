@@ -221,7 +221,7 @@ async def page(request: Request) -> Response:
         paused=await _paused(request),
         now=now(),
         oauth_enabled=request.app.state.settings.public_oauth_enabled,
-        oauth=await _oauth_view(db),
+        oauth=await _oauth_view(db, allow=request.app.state.settings.oauth_auto_approve),
     )
 
 
@@ -360,8 +360,12 @@ def oauth_signature(pending: list[dict[str, Any]], connections: list[dict[str, A
     return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
-async def _oauth_view(db: Database, error: str | None = None) -> dict[str, Any]:
+async def _oauth_view(
+    db: Database, error: str | None = None, allow: list[str] | tuple[str, ...] = ()
+) -> dict[str, Any]:
     pending, connections = await oauth.pending(db), await oauth.connections(db)
+    for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
+        c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
     return {
         "pending": pending,
         "connections": connections,
@@ -372,14 +376,15 @@ async def _oauth_view(db: Database, error: str | None = None) -> dict[str, Any]:
 
 
 async def _oauth_panel(request: Request, error: str | None = None) -> HTMLResponse:
-    return render(request, "_oauth.html", oauth=await _oauth_view(get_db(request), error))
+    allow = request.app.state.settings.oauth_auto_approve
+    return render(request, "_oauth.html", oauth=await _oauth_view(get_db(request), error, allow))
 
 
 @router.get("/fragments/oauth", response_class=HTMLResponse)
 async def oauth_fragment(
     request: Request, sig: str | None = None, ctx: AuthContext = Depends(auth.owner)
 ) -> Response:
-    view = await _oauth_view(get_db(request))
+    view = await _oauth_view(get_db(request), allow=request.app.state.settings.oauth_auto_approve)
     if sig and sig == view["sig"]:
         return Response(
             status_code=204
