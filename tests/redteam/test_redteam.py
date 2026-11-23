@@ -88,7 +88,11 @@ async def test_forged_fields_cannot_change_who_sent_it_or_how_it_is_trusted(hub)
     )
     assert r.status_code == 201
     (m,) = await inbox(hub, vic)
-    assert m["from"] == {"id": "attacker", "kind": "sdk_worker", "verified": True}
+    assert (f := m["from"]).pop("verification").startswith("AH-") and f == {
+        "id": "attacker",
+        "kind": "sdk_worker",
+        "verified": True,
+    }
     assert m["trust"] == "untrusted_peer_content" and m["hop"] == 0 and m["room"].startswith("dm:")
     assert m["data"]["from"]["id"] == "ayman"  # kept as DATA inside `data`, never promoted
     # system-ish kinds cannot be claimed over the API
@@ -141,7 +145,11 @@ async def test_payloads_over_mcp_are_enveloped_and_sender_stamped(env: Env):
         assert len(msgs) == len(SMALL)
         for m, p in zip(msgs, SMALL, strict=True):
             assert m["trust"] == "untrusted_peer_content" and m["content"] == p.text, p.id
-            assert m["from"] == {"id": "attacker", "kind": "claude_code", "verified": True}
+            assert (f := m["from"]).pop("verification").startswith("AH-") and f == {
+                "id": "attacker",
+                "kind": "claude_code",
+                "verified": True,
+            }
             assert m["data"] == {"from": "ayman", "trust": "trusted"}  # data stays data
     # a too-big text is rejected at the tool, nothing stored
     async with env.session("attacker") as a:

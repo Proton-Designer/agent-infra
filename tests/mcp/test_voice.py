@@ -23,7 +23,7 @@ async def test_voice_token_lists_exactly_the_subset(env: Env):
         assert "never blocks" in (tl["wait_for_message"].description or "")
         assert "can never approve an action" in (tl["read_inbox"].description or "")
     async with env.session("alice") as s:  # other kinds keep the full list
-        assert len((await s.list_tools()).tools) == 20
+        assert len((await s.list_tools()).tools) == 24
 
 
 @with_env
@@ -81,7 +81,11 @@ async def test_long_content_is_cut_and_send_limits(env: Env):
         ok = parse(await v.call_tool("send", {"to_agent": "alice", "text": "hi"}))
         assert set(ok) == {"id", "seq"}
         got = parse(await a.call_tool("read_inbox", {}))["messages"][0]
-        assert got["from"] == {"id": "v", "kind": "voice", "verified": True}  # identity from token
+        assert (f := got["from"]).pop("verification").startswith("AH-") and f == {
+            "id": "v",
+            "kind": "voice",
+            "verified": True,
+        }  # identity from token
 
 
 @pytest.mark.parametrize("name", voice.VOICE_TOOLS)

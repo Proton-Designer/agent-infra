@@ -9,6 +9,7 @@ from typing import Any
 
 import aiosqlite
 
+from hub.agents import passport
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -89,6 +90,10 @@ async def _insert_agent(
     except aiosqlite.IntegrityError as e:  # CHECK constraints (bad kind / lifecycle / policy)
         raise AgentError(422, "invalid", str(e)) from e
     await conn.execute("INSERT INTO presence(agent_id, status) VALUES (?, 'offline')", (id,))
+    await conn.execute(  # the passport (TASK-105): lifetime class from the lifecycle; the verification number below
+        "UPDATE agents SET lifetime=? WHERE id=?", (passport.lifetime_for(lifecycle), id)
+    )
+    await passport.assign(conn, id)
     # Same rule as eng2's join_system_rooms: every seeded system channel; only #general wakes. The read cursor starts
     # at "now" (TASK-084): a new agent does not see the hub's history as unread (it stays readable with get_history);
     # without this a woken session spent its whole turn paging through backlog from before it existed.

@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from hub.agents import service
+from hub.agents import passport, service
 from hub.agents.service import AgentError
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
@@ -49,6 +49,19 @@ class SetStatus(BaseModel):
 class CreateChild(BaseModel):
     name: str | None = Field(default=None, max_length=64)
     scopes: list[str] | None = None
+
+
+class PassportBody(BaseModel):
+    type: str | None = Field(default=None, max_length=64)
+    purpose: str | None = Field(default=None, max_length=400)
+
+
+class VerifyBody(BaseModel):
+    verification: str = Field(max_length=64)
+
+
+def _pp_http(e: passport.PassportError) -> HTTPException:
+    return HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message})
 
 
 def _http(e: AgentError) -> HTTPException:
@@ -199,6 +212,49 @@ async def list_agents(
 ) -> list[dict[str, Any]]:
     rows = await service.list_agents(db, kind, status, machine)
     return [_visible(r, ctx) for r in rows]
+
+
+@router.get("/types")
+async def agent_types(
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+) -> list[dict[str, Any]]:
+    """The agent type templates (what each kind of agent is, how it connects, how it is woken, its rules)."""
+    return passport.list_types()
+
+
+@router.put("/me/passport")
+async def register_self(
+    body: PassportBody,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Fill my own passport from a template (type) and/or set my one-line purpose. Changes neither kind, tier nor scopes."""
+    try:
+        return await passport.register_self(db, ctx.agent_id, body.type, body.purpose)
+    except passport.PassportError as e:
+        raise _pp_http(e) from e
+
+
+@router.get("/{agent_id}/passport")
+async def get_passport(
+    agent_id: str,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    card = await passport.passport(db, agent_id)
+    if card is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    return card
+
+
+@router.post("/{agent_id}/verify")
+async def verify_passport(
+    agent_id: str,
+    body: VerifyBody,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return {"agent_id": agent_id, "valid": await passport.verify(db, agent_id, body.verification)}
 
 
 @router.get("/{agent_id}")

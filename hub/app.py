@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from hub.agents import passport
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
@@ -61,6 +62,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db = await Database.open(settings.db_path)
         await migrate(db)
         await seed(db)
+        await passport.backfill(
+            db
+        )  # verification numbers for agents that predate the passport (TASK-105)
         app.state.db = db
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence

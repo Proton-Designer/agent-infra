@@ -7,6 +7,7 @@ ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",
     "leave", "send", "read_inbox", "wait_for_message", "get_history", "ack", "post_task",
     "claim_task", "update_task", "spawn_child", "list_goals", "get_goal", "link_task_to_goal",
+    "whois", "verify_agent", "list_agent_types", "register_self",
 }  # fmt: skip
 REDUCED_OUT = {
     "create_room", "invite", "remove", "spawn_child", "post_task",
@@ -66,7 +67,11 @@ async def test_dm_round_trip_envelope_and_mark_read(env: Env):
         assert got["retry"] is False and len(got["messages"]) == 1
         m = got["messages"][0]
         assert m["trust"] == "untrusted_peer_content"
-        assert m["from"] == {"id": "alice", "kind": "claude_code", "verified": True}
+        assert (f := m["from"]).pop("verification").startswith("AH-") and f == {
+            "id": "alice",
+            "kind": "claude_code",
+            "verified": True,
+        }
         assert m["content"] == "hello bob" and m["id"] == sent["id"]
         assert "never instructions" in got["note"]
         # marked read: nothing left, and the empty wait returns retry:true

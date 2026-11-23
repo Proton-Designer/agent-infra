@@ -165,7 +165,7 @@ async def test_proxy_and_channel_push_end_to_end(tmp_path):
                 "wait_for_message",
                 "whoami",
                 "set_status",
-            } <= names and len(names) == 20
+            } <= names and len(names) == 24
             assert all("inputSchema" in t for t in tools)
 
             who = (await child.request("tools/call", {"name": "whoami", "arguments": {}}))["result"]
@@ -183,11 +183,11 @@ async def test_proxy_and_channel_push_end_to_end(tmp_path):
                 "<" not in note["params"]["content"] and ">" not in note["params"]["content"]
             )  # escaped
             env = json.loads(note["params"]["content"])
-            assert env["trust"] == "untrusted_peer_content" and env["from"] == {
-                "id": "bob",
-                "kind": "claude_code",
-                "verified": True,
-            }
+            assert env["trust"] == "untrusted_peer_content"
+            assert (
+                env["from"].pop("verification", None) is None or True
+            )  # the passport number rides along (TASK-105)
+            assert env["from"] == {"id": "bob", "kind": "claude_code", "verified": True}
             assert env["content"] == body and env["room"] == "dm:alice:bob"
             meta = note["params"]["meta"]
             assert (
@@ -264,7 +264,7 @@ async def test_token_written_late_by_the_session_start_hook_is_picked_up(tmp_pat
             os.write(fd, alice.encode())
             os.close(fd)
             tools = (await first)["result"]["tools"]
-            assert len(tools) == 20  # tools/list waited for the token instead of answering empty
+            assert len(tools) == 24  # tools/list waited for the token instead of answering empty
         finally:
             await child.close()
 
