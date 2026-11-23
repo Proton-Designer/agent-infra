@@ -94,8 +94,14 @@ else act "install agent-hub@agent-infra" claude plugin install agent-hub@agent-i
 # 5. hub-node LaunchAgent
 say "5/6 hub-node LaunchAgent"
 if [ "$SKIP_NODE" = 1 ]; then echo "skipped (--skip-node)"
-elif [ "$DRY" = 1 ]; then echo "[dry-run] would run integrations/launchd/install-hub-node.sh $MACHINE $HUB_URL"
-else "$REPO/integrations/launchd/install-hub-node.sh" "$MACHINE" "$HUB_URL"; fi
+else
+  # the node's LaunchAgent PATH is minimal: the installer writes the ABSOLUTE paths of claude/tmux/uv into the plist (TASK-067)
+  . "$REPO/integrations/launchd/resolve-bin.sh"
+  if c="$(resolve_bin claude)"; then echo "ok      claude -> $c (written into the hub-node plist)"
+  else echo "FAIL: claude not found in your login shell's PATH or ~/.local/bin: install Claude Code first (the node cannot resume sessions without it)." >&2; exit 1; fi
+  if [ "$DRY" = 1 ]; then echo "[dry-run] would run integrations/launchd/install-hub-node.sh $MACHINE $HUB_URL"
+  else "$REPO/integrations/launchd/install-hub-node.sh" "$MACHINE" "$HUB_URL"; fi
+fi
 
 # 6. brain-mcp in Claude Code (token comes from the Keychain; Claude stores the header in ~/.claude.json, 0600, your user only)
 say "6/6 brain-mcp"

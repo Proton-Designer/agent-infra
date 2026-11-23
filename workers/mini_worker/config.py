@@ -182,7 +182,7 @@ def resolve_api_env(s: Settings) -> dict[str, str]:
 
     subscription (default): NO API key. The child must use the logged-in Claude Code config (the subscription's
     Agent SDK credit), so ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN are blanked even if the parent has them, and a
-    Keychain key is not even read. CLAUDE_CONFIG_DIR is set only when HUB_WORKER_CLAUDE_CONFIG_DIR is.
+    Keychain key is not even read. CLAUDE_CONFIG_DIR is set only when HUB_WORKER_CLAUDE_CONFIG_DIR is a NON-default directory.
     api_key: ANTHROPIC_API_KEY from the environment or the Keychain item agent-hub-worker-anthropic."""
     out: dict[str, str] = {"HUB_WORKER_TOKEN": ""}  # the CLI child must not inherit the hub token
     if s.auth_mode == "subscription":
@@ -192,9 +192,28 @@ def resolve_api_env(s: Settings) -> dict[str, str]:
         key = os.environ.get("ANTHROPIC_API_KEY") or keychain(KEYCHAIN_API_SERVICE, s.agent_id)
         if key:
             out["ANTHROPIC_API_KEY"] = key
+    # Claude Code finds its Keychain login by USER, and keys that entry off CLAUDE_CONFIG_DIR being SET: so make sure
+    # USER/LOGNAME exist (a launchd job may lack them) and never pass the DEFAULT ~/.claude explicitly (both measured
+    # on claude 2.1.330: "Not logged in" otherwise).
+    user = os.environ.get("USER") or _login_name()
+    if user and not os.environ.get("USER"):
+        out["USER"] = user
+    if user and not os.environ.get("LOGNAME"):
+        out["LOGNAME"] = user
     if s.config_dir:
-        out["CLAUDE_CONFIG_DIR"] = str(Path(s.config_dir).expanduser())
+        d = Path(s.config_dir).expanduser()
+        if d.resolve() != (Path.home() / ".claude").resolve():
+            out["CLAUDE_CONFIG_DIR"] = str(d)
     return out
+
+
+def _login_name() -> str:
+    try:
+        import pwd
+
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        return ""
 
 
 class CachedToken:

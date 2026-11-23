@@ -73,7 +73,13 @@ class Settings:
 
     @property
     def binaries(self) -> Binaries:
-        env = {k: os.environ[k] for k in ("USER", "LANG", "TMPDIR") if k in os.environ}
+        env = {k: os.environ[k] for k in ("LANG", "TMPDIR") if k in os.environ}
+        user = (
+            login_name()
+        )  # a launchd agent may not have USER: without it claude cannot find its Keychain login
+        if user:
+            env["USER"] = user
+            env["LOGNAME"] = os.environ.get("LOGNAME") or user
         return Binaries(
             self.claude,
             self.tmux,
@@ -81,7 +87,34 @@ class Settings:
             self.home.resolve(),
             self.max_budget_usd,
             tuple(sorted(env.items())),
+            str(self.repo),
+            self.machine,
         )
+
+
+def login_name() -> str:
+    """The account this process runs as: $USER, else the passwd entry (never empty on a real login)."""
+    name = os.environ.get("USER")
+    if name:
+        return name
+    try:
+        import pwd
+
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        return ""
+
+
+def find_claude(env: Mapping[str, str], home: Path) -> str:
+    """HUB_NODE_CLAUDE, else `claude` on PATH, else the official installer's ~/.local/bin/claude."""
+    explicit = env.get("HUB_NODE_CLAUDE")
+    if explicit:
+        return explicit
+    found = shutil.which("claude")
+    if found:
+        return found
+    cand = home / ".local" / "bin" / "claude"
+    return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else ""
 
 
 def _loopback(host: str | None) -> bool:
@@ -119,10 +152,10 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         machine=e.get("HUB_NODE_MACHINE", ""),
         token=e.get("HUB_NODE_TOKEN", ""),
         token_file=e.get("HUB_NODE_TOKEN_FILE", ""),
-        claude=e.get("HUB_NODE_CLAUDE") or shutil.which("claude") or "",
+        claude=find_claude(e, home),
         tmux=e.get("HUB_NODE_TMUX") or shutil.which("tmux") or "",
         home=home,
-        child_path=e.get("HUB_NODE_CHILD_PATH", DEFAULT_CHILD_PATH),
+        child_path=e.get("HUB_NODE_CHILD_PATH") or f"{home}/.local/bin:{DEFAULT_CHILD_PATH}",
         action_timeout_s=float(e.get("HUB_NODE_ACTION_TIMEOUT_S", "600")),
         tmux_timeout_s=float(e.get("HUB_NODE_TMUX_TIMEOUT_S", "10")),
         max_budget_usd=float(e.get("HUB_NODE_MAX_BUDGET_USD", "0.50")),

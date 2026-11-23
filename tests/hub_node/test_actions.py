@@ -130,8 +130,10 @@ def test_resume_builds_the_exact_locked_down_argv_with_no_shell(home, bins):
     assert cmd.cwd == str(home / "proj")
     # a minimal environment with the session's OWN config dir (ADR 0009), nothing inherited
     assert cmd.env == {
-        "PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude-b"),
-    }  # fmt: skip
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude-b"),
+    }  # fmt: skip  (a NON-default config dir is passed)
 
 
 def test_each_lockdown_flag_is_present_in_exactly_this_form(bins):
@@ -281,3 +283,48 @@ def test_nothing_in_this_package_uses_a_shell_or_eval():
             assert banned not in text, (py.name, banned)
         for pattern in (r"\beval\(", r"\bexec\("):  # create_subprocess_exec( is the allowed one
             assert not re.search(pattern, text), (py.name, pattern)
+
+
+# ------------------------------------------------------------------ TASK-067: what the resumed claude gets
+def with_env(bins: Binaries, **kw) -> Binaries:
+    import dataclasses
+
+    return dataclasses.replace(bins, **kw)
+
+
+def test_resume_always_passes_user_and_logname_and_the_hook_variables(home, bins):
+    b = with_env(
+        bins,
+        extra_env=(("LOGNAME", "ayman"), ("USER", "ayman")),
+        repo="/r/agent-infra",
+        machine="mini",
+    )
+    env = A.plan(resume(), b).commands[0].env
+    assert (
+        env["USER"] == "ayman" and env["LOGNAME"] == "ayman"
+    )  # without USER claude cannot find its Keychain login
+    assert (
+        env["HUB_REPO"] == "/r/agent-infra" and env["HUB_MACHINE"] == "mini"
+    )  # the plugin hook needs both
+
+
+def test_the_default_config_dir_is_not_passed_but_any_other_is(home, bins):
+    # Claude Code keys its Keychain credential off CLAUDE_CONFIG_DIR being SET: even ~/.claude explicitly = "Not logged in"
+    (home / ".claude").mkdir()
+    for given in (
+        home / ".claude",
+        Path(str(home) + "/./.claude"),
+        Path(str(home) + "/proj/../.claude"),
+    ):
+        r = Resolved(home / "proj", given, AGENT, home / "m.json", "%1")
+        p = actions._plan_resume(WAKE, SESSION, r, bins)
+        assert "CLAUDE_CONFIG_DIR" not in p.commands[0].env, given
+    r = Resolved(home / "proj", home / ".claude-b", AGENT, home / "m.json", "%1")
+    assert actions._plan_resume(WAKE, SESSION, r, bins).commands[0].env["CLAUDE_CONFIG_DIR"] == str(
+        home / ".claude-b"
+    )
+
+
+def test_a_missing_claude_or_tmux_is_a_clear_code_not_an_os_error(bins):
+    assert reject(resume(), with_env(bins, claude="")) == "claude_not_found"
+    assert reject(tmux(), with_env(bins, tmux="")) == "tmux_not_found"

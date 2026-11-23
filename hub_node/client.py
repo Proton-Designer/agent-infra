@@ -33,6 +33,9 @@ log = logging.getLogger("hub_node")
 BACKOFF_START_S = 1.0
 BACKOFF_CAP_S = 30.0
 SEEN_MAX = 500
+NOT_LOGGED_IN = (
+    b"not logged in"  # claude -p prints this when it finds no login (matched only, never stored)
+)
 MAX_FRAME_BYTES = 64 * 1024
 
 TokenSource = Callable[[], str | None]
@@ -111,10 +114,14 @@ class HubNode:
                 return False, "pane_not_found"
             limit = self.s.action_timeout_s if plan.action == "resume" else self.s.tmux_timeout_s
             for cmd in plan.commands:
-                res = await self.runner.run(cmd, timeout_s=limit)
+                res = await self.runner.run(
+                    cmd, timeout_s=limit, scan=NOT_LOGGED_IN if plan.action == "resume" else None
+                )
                 if res.timed_out:
                     return False, "timeout"
                 if res.returncode != 0:
+                    if res.matched:  # claude said it has no login: a clear code instead of exit_1
+                        return False, "claude_not_logged_in"
                     return False, f"exit_{res.returncode}"
         except FileNotFoundError:
             return False, "binary_missing"

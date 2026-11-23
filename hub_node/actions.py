@@ -74,7 +74,11 @@ class Binaries:
     path: str  # PATH given to children (fixed, not inherited)
     home: Path
     max_budget_usd: float = 0.50  # per resumed run (claude --max-budget-usd)
-    extra_env: tuple[tuple[str, str], ...] = ()  # USER, LANG, TMPDIR: explicit, never inherited
+    extra_env: tuple[
+        tuple[str, str], ...
+    ] = ()  # USER, LOGNAME, LANG, TMPDIR: explicit, never inherited
+    repo: str = ""  # HUB_REPO for resumed claude (the plugin hook finds the repo with it)
+    machine: str = ""  # HUB_MACHINE for resumed claude (the plugin hook names the machine with it)
 
 
 @dataclass(frozen=True)
@@ -138,6 +142,10 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
 
 
 def _plan_resume(wake_id: str, session: str, info: Resolved, bins: Binaries) -> Plan:
+    if (
+        not bins.claude
+    ):  # nothing was found at config time: a clear code, not an OSError at spawn time
+        raise Rejected("claude_not_found")
     if info.mcp_config is None:
         raise Rejected("node_misconfigured")
     argv = [
@@ -160,16 +168,29 @@ def _plan_resume(wake_id: str, session: str, info: Resolved, bins: Binaries) -> 
         "--setting-sources",
         SETTING_SOURCES,
     ]
-    env = {
-        "PATH": bins.path,
-        "HOME": str(bins.home),
-        "CLAUDE_CONFIG_DIR": str(info.config_dir),
-        **dict(bins.extra_env),
-    }
+    env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}
+    # CLAUDE_CONFIG_DIR only when the session's config dir is NOT the default ~/.claude: Claude Code keys its Keychain
+    # credential entry off the variable being SET, so passing the default explicitly makes it say "Not logged in"
+    # (measured on claude 2.1.330). USER/LOGNAME come from extra_env (always present, see Settings.binaries).
+    if _resolved(info.config_dir) != _resolved(bins.home / ".claude"):
+        env["CLAUDE_CONFIG_DIR"] = str(info.config_dir)
+    if bins.repo:
+        env["HUB_REPO"] = bins.repo
+    if bins.machine:
+        env["HUB_MACHINE"] = bins.machine
     return Plan(wake_id, "resume", f"resume:{session}", [Command(argv, env, str(info.cwd))])
 
 
+def _resolved(p: Path) -> Path:
+    try:
+        return Path(p).expanduser().resolve()
+    except OSError:
+        return Path(p)
+
+
 def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
+    if not bins.tmux:
+        raise Rejected("tmux_not_found")
     pane = info.tmux_pane  # only the pane recorded for THIS session, never one from the hub
     if pane is None:
         raise Rejected("no_pane")

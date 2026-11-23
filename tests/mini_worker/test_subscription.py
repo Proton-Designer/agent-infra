@@ -30,8 +30,8 @@ def test_subscription_is_the_default_and_the_child_never_gets_an_api_key(monkeyp
 def test_the_config_dir_is_passed_when_set_and_api_key_mode_still_works(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr("workers.mini_worker.config.keychain", lambda *a: "sk-ant-keychain-key")
-    sub = resolve_api_env(from_env({"HUB_WORKER_CLAUDE_CONFIG_DIR": "~/.claude"}))
-    assert sub["CLAUDE_CONFIG_DIR"] == os.path.expanduser("~/.claude")
+    sub = resolve_api_env(from_env({"HUB_WORKER_CLAUDE_CONFIG_DIR": "~/.claude-worker"}))
+    assert sub["CLAUDE_CONFIG_DIR"] == os.path.expanduser("~/.claude-worker")
     api = resolve_api_env(from_env({"HUB_WORKER_AUTH": "api_key"}))
     assert api["ANTHROPIC_API_KEY"] == "sk-ant-keychain-key"
     with pytest.raises(ConfigError):
@@ -176,3 +176,25 @@ async def test_s1_the_worker_exits_2_at_startup_when_the_ledger_cannot_be_writte
     finally:
         ro.chmod(0o700)
     assert not (tmp_path / "cwd").exists()  # it stopped before even creating the scratch dir
+
+
+def test_the_default_config_dir_is_never_passed_explicitly_and_user_is_always_present(monkeypatch):
+    """Measured on claude 2.1.330: setting CLAUDE_CONFIG_DIR even to ~/.claude, or running without USER, makes the CLI
+    say "Not logged in" (the Keychain login is found by USER and keyed off the variable being unset)."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for d in ("~/.claude", os.path.expanduser("~/.claude"), "~/.claude/"):
+        assert "CLAUDE_CONFIG_DIR" not in resolve_api_env(
+            from_env({"HUB_WORKER_CLAUDE_CONFIG_DIR": d})
+        )
+    monkeypatch.delenv("USER", raising=False)
+    monkeypatch.delenv("LOGNAME", raising=False)
+    env = resolve_api_env(from_env({}))
+    assert (
+        env["USER"] and env["LOGNAME"] == env["USER"]
+    )  # from the passwd entry when the job has none
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("LOGNAME", "someone")
+    env = resolve_api_env(from_env({}))
+    assert (
+        "USER" not in env and "LOGNAME" not in env
+    )  # the parent's own values pass through untouched

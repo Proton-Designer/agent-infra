@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- hub-node: carries out local wake actions (resume / tmux) for the Agent Hub.
-     Placeholders (__REPO__, __HOME__, __MACHINE__, __UV__) are filled by install-hub-node.sh.
+     Placeholders (__REPO__, __HOME__, __MACHINE__, __UV__, __CLAUDE__, __TMUX__, __PATH__) are filled by install-hub-node.sh,
+     which finds claude/tmux/uv the way YOUR login shell does (a LaunchAgent PATH is minimal: claude lives in ~/.local/bin).
      No secret lives here: the launcher token comes from the Keychain item agent-hub-node. -->
 <plist version="1.0">
 <dict>
@@ -29,8 +30,16 @@
     <string>__REPO__</string>
     <key>HUB_NODE_UV</key>
     <string>__UV__</string>
+    <key>HUB_NODE_CLAUDE</key>
+    <string>__CLAUDE__</string>
+    <key>HUB_NODE_TMUX</key>
+    <string>__TMUX__</string>
+    <key>HUB_REPO</key>
+    <string>__REPO__</string>
+    <key>HUB_MACHINE</key>
+    <string>__MACHINE__</string>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>__PATH__</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

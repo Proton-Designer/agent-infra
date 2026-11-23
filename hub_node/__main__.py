@@ -37,6 +37,15 @@ async def amain() -> int:
     except ConfigError as e:
         logging.getLogger("hub_node").error("bad configuration: %s", e)
         return 2
+    if not settings.claude:
+        logging.getLogger("hub_node").warning(
+            "claude not found (HUB_NODE_CLAUDE unset, not on PATH, not in ~/.local/bin): resume wakes will fail "
+            "with claude_not_found until it is installed or HUB_NODE_CLAUDE is set"
+        )
+    if not settings.tmux:
+        logging.getLogger("hub_node").warning(
+            "tmux not found: tmux wakes will fail with tmux_not_found"
+        )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

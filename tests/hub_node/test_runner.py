@@ -59,3 +59,23 @@ async def test_a_hung_child_is_killed_with_its_whole_process_group():
         Command(["/bin/sh", "-c", "sleep 30 & wait"], {"PATH": "/bin:/usr/bin"}), timeout_s=0.3
     )
     assert res.timed_out and res.returncode is None and time.monotonic() - t0 < 5
+
+
+async def test_scan_reports_only_whether_the_text_was_seen_and_drops_the_output():
+    run = SubprocessRunner().run
+    res = await run(
+        Command(
+            ["/bin/sh", "-c", "echo 'Not logged in - please /login' >&2; echo secret-body; exit 1"],
+            {"PATH": "/bin:/usr/bin"},
+        ),
+        timeout_s=5,
+        scan=b"not logged in",
+    )
+    assert res.returncode == 1 and res.matched is True
+    assert res.stdout == b""  # nothing from the child is returned or kept
+    res = await run(
+        Command(["/bin/sh", "-c", "echo fine; exit 1"], {"PATH": "/bin:/usr/bin"}),
+        timeout_s=5,
+        scan=b"not logged in",
+    )
+    assert res.returncode == 1 and res.matched is False

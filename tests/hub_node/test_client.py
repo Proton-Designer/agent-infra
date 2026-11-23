@@ -30,7 +30,7 @@ class FakeRunner:
         self.results = list(results or [])
         self.panes = panes
 
-    async def run(self, cmd, *, timeout_s, capture=False):
+    async def run(self, cmd, *, timeout_s, capture=False, scan=None):
         self.calls.append((cmd.argv, cmd.env, cmd.cwd, capture))
         if capture:
             return RunResult(0, stdout=self.panes)
@@ -102,7 +102,17 @@ async def test_resume_runs_one_argv_with_the_session_environment(home):
     assert (
         {"PATH", "HOME", "CLAUDE_CONFIG_DIR"}
         <= set(env)
-        <= {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "USER", "LANG", "TMPDIR"}
+        <= {
+            "PATH",
+            "HOME",
+            "CLAUDE_CONFIG_DIR",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "TMPDIR",
+            "HUB_REPO",
+            "HUB_MACHINE",
+        }
     )
     # the MCP config is the node's own: one server `hub`, in its 0700 state dir, 0600
     check_node_built_config(home, argv)
@@ -198,7 +208,7 @@ async def test_a_global_pending_cap_answers_busy_at_once(home):
     gate = asyncio.Event()
 
     class Held:
-        async def run(self, cmd, *, timeout_s, capture=False):
+        async def run(self, cmd, *, timeout_s, capture=False, scan=None):
             await gate.wait()
             return RunResult(0)
 
@@ -236,7 +246,7 @@ async def test_failures_are_reported_as_short_codes_never_output(home):
         assert res == {"type": "wake_result", "id": W1, "ok": False, "error": code}
 
     class Missing:
-        async def run(self, cmd, *, timeout_s, capture=False):
+        async def run(self, cmd, *, timeout_s, capture=False, scan=None):
             raise FileNotFoundError("/no/such/claude")
 
     res = await HubNode(settings(home), lambda: "t", Missing()).execute(resume_req(home))
@@ -247,7 +257,7 @@ async def test_concurrency_is_bounded(home):
     running = {"now": 0, "max": 0}
 
     class Slow:
-        async def run(self, cmd, *, timeout_s, capture=False):
+        async def run(self, cmd, *, timeout_s, capture=False, scan=None):
             running["now"] += 1
             running["max"] = max(running["max"], running["now"])
             await asyncio.sleep(0.05)
@@ -503,8 +513,56 @@ def test_the_launchd_plist_keeps_it_running_and_holds_no_secret():
         "HUB_NODE_URL",
         "HUB_NODE_REPO",
         "HUB_NODE_UV",
+        "HUB_NODE_CLAUDE",  # absolute paths resolved at install time (TASK-067)
+        "HUB_NODE_TMUX",
+        "HUB_REPO",
+        "HUB_MACHINE",
         "PATH",
     }  # no token variable
     assert b"ahk_" not in raw and b"token" not in raw.lower().replace(b"launcher token", b"")
     script = (root / "install-hub-node.sh").read_text()
     assert "agent-hub-node" in script and "set -euo pipefail" in script
+
+
+# ------------------------------------------------------------------ TASK-067
+async def test_a_missing_claude_is_claude_not_found_not_os_error(home):
+    runner = FakeRunner()
+    node = HubNode(settings(home, claude=""), lambda: "tok", runner)
+    res = await node.execute(resume_req(home))
+    assert res == {"type": "wake_result", "id": W1, "ok": False, "error": "claude_not_found"}
+    assert runner.calls == []  # nothing was spawned
+
+
+async def test_a_resume_that_says_not_logged_in_gets_its_own_code(home):
+    runner = FakeRunner(results=[RunResult(1, matched=True)])
+    res = await HubNode(settings(home), lambda: "tok", runner).execute(resume_req(home))
+    assert res["ok"] is False and res["error"] == "claude_not_logged_in"
+    other = FakeRunner(results=[RunResult(1)])  # exit 1 without that text stays a plain exit code
+    res = await HubNode(settings(home), lambda: "tok", other).execute(resume_req(home, wid=W2))
+    assert res["error"] == "exit_1"
+
+
+def test_claude_is_found_in_the_official_installer_location_and_user_is_always_set(
+    home, monkeypatch
+):
+    import hub_node.config as cfg
+
+    monkeypatch.setattr(cfg.shutil, "which", lambda name: None)  # not on the (launchd) PATH
+    ok = {"HUB_NODE_MACHINE": "mini", "HUB_NODE_HOME": str(home), "HUB_NODE_TMUX": "/bin/ls"}
+    assert from_env(ok).claude == ""  # nothing anywhere: empty, validated later as claude_not_found
+    local = home / ".local" / "bin"
+    local.mkdir(parents=True)
+    (local / "claude").write_text("#!/bin/sh\n")
+    (local / "claude").chmod(0o755)
+    s = from_env(ok)
+    assert s.claude == str(local / "claude") and s.child_path.startswith(f"{home}/.local/bin:")
+    assert from_env({**ok, "HUB_NODE_CLAUDE": "/bin/ls"}).claude == "/bin/ls"  # explicit wins
+    assert from_env({**ok, "HUB_NODE_CHILD_PATH": "/x:/y"}).child_path == "/x:/y"
+    monkeypatch.delenv("USER", raising=False)
+    monkeypatch.delenv("LOGNAME", raising=False)
+    b = s.binaries
+    env = dict(b.extra_env)
+    assert (
+        env["USER"] and env["LOGNAME"] == env["USER"]
+    )  # from the passwd entry: launchd may not set USER
+    assert b.repo == str(s.repo) and b.machine == "mini"
