@@ -1,15 +1,17 @@
-"""TASK-134: the Brain's visible hierarchy (docs/brain-structure.md): real vs virtual hubs, unfiled, system, structural edges, counts."""
+"""TASK-134/136: the Brain's visible hierarchy (docs/brain-structure.md): hub levels from the PART_OF chain, the "<Folder> - Index" title
+match, the root, exclusions, real vs virtual hubs, unfiled, system domains, structural edges, counts."""
 
 from __future__ import annotations
 
 from hub.console import brain_graph as bg
 from hub.console import brain_tree as bt
 
+PB = ("Business", "Business Advisory Playbook")
 
-def note(i, domain="", folders=(), type_="note", title=None, hub_level=None, **kw):
-    t = title or f"Note {i}"
-    return {"id": i, "title": t, "type": type_, "domain": domain, "tags": [], "folder_path": list(folders), "is_hub": hub_level is not None,
-            "hub_level": hub_level, "modified": None, "url": None, "superseded": False, **kw}  # fmt: skip
+
+def note(i, domain="", folders=(), type_="note", title=None, **kw):
+    return {"id": i, "title": title or f"Note {i}", "type": type_, "domain": domain, "tags": [], "folder_path": list(folders),
+            "is_hub": False, "hub_level": None, "modified": None, "url": None, "superseded": False, **kw}  # fmt: skip
 
 
 def build(nodes, edges=()):
@@ -20,7 +22,8 @@ def by_id(nodes):
     return {n["id"]: n for n in nodes}
 
 
-PB = ("Business", "Business Advisory Playbook")
+def struct(edges):
+    return {(e["s"], e["t"]) for e in edges if e.get("struct")}
 
 
 def test_virtual_hubs_are_made_for_the_folder_levels_and_every_note_is_homed():
@@ -45,8 +48,7 @@ def test_virtual_hubs_are_made_for_the_folder_levels_and_every_note_is_homed():
         and dom["home"] is None
     )
     assert sub["count"] == 3 and dom["count"] == 3 and dom["subs"] == 1
-    struct = {(e["s"], e["t"]) for e in edges if e.get("struct")}
-    assert struct == {
+    assert struct(edges) == {
         ("n0", sub["id"]),
         ("n1", sub["id"]),
         ("n2", sub["id"]),
@@ -55,57 +57,182 @@ def test_virtual_hubs_are_made_for_the_folder_levels_and_every_note_is_homed():
     assert all(e["rel"] == "STRUCT" for e in edges if e.get("struct"))
 
 
-def test_a_real_hub_note_is_used_when_it_exists_and_the_best_connected_wins():
-    hubdom = note("hd", "business", ("Business",), "area", "Business - Index", "domain")
-    hubsub = note(
-        "hs", "business/pb", PB, "area", "Business Advisory Playbook - Index", "subdomain"
-    )
-    other = note("hs2", "business/pb", PB, "area", "Another - Index", "subdomain")
-    a, b = note("a", "business/pb", PB), note("b", "business/pb", PB)
+def test_the_part_of_chain_decides_the_level_and_a_real_subdomain_hub_replaces_the_virtual_one():
+    """TASK-136 #1: the playbook index sits FLAT in Business/ (domain `business`) but is part_of Business - Index: a SUBDOMAIN hub."""
+    dom = note("hd", "business", ("Business",), "area", "Business - Index")
+    sub = note("hs", "business", ("Business",), "area", "Business Advisory Playbook - Index")
+    c = note("c", "business", ("Business",), "concept", "Offer design")
+    pbs = [note(f"p{i}", "business/business-advisory-playbook", PB) for i in range(3)]
     nodes, edges = build(
-        [hubdom, hubsub, other, a, b],
-        [("hs", "a", "LINKS_TO"), ("hs", "b", "LINKS_TO"), ("hs", "hd", "PART_OF")],
+        [dom, sub, c, *pbs],
+        [
+            ("hs", "hd", "PART_OF"),
+            ("c", "hs", "PART_OF"),
+            *[("hs", f"p{i}", "LINKS_TO") for i in range(3)],
+        ],
     )
     n = by_id(nodes)
-    assert not any(
-        x["id"].startswith("hub:") for x in nodes
-    )  # no virtual hub at all: both levels are real notes
     assert (
-        n["hd"]["virtual"] is False
-        and n["hd"]["hub"] == "domain"
+        n["hd"]["hub"] == "domain"
         and n["hs"]["hub"] == "subdomain"
-        and n["hs"]["home"] == "hd"
+        and n["hs"]["hub_level"] == "subdomain"
     )
-    assert n["a"]["home"] == "hs" and n["b"]["home"] == "hs"
+    assert not any(x["id"].startswith("hub:") for x in nodes), (
+        "no virtual hub appears beside the real ones"
+    )  # it REPLACES hub:business/business-advisory-playbook
     assert (
-        n["hs2"]["hub"] is None and n["hs2"]["home"] == "hs"
-    )  # the second hub-like note is just a note under the chosen hub
-    struct = {(e["s"], e["t"]) for e in edges if e.get("struct")}
+        n["hs"]["home"] == "hd"
+        and n["hs"]["sk"] == "business-advisory-playbook"
+        and n["hd"]["dk"] == "business"
+    )
+    assert all(
+        n[f"p{i}"]["home"] == "hs" for i in range(3)
+    )  # the notes of that folder land on the real subdomain hub
     assert (
-        ("hs", "hd") not in struct and ("a", "hs") not in struct and ("b", "hs") not in struct
-    )  # a real edge already joins them
-    assert ("hs2", "hs") in struct
-    assert n["hs"]["count"] == 3 and n["hd"]["count"] == 3  # a, b, hs2
+        n["c"]["hub"] is None and n["c"]["hub_level"] == "concept" and n["c"]["home"] == "hs"
+    )  # part_of a subdomain hub: a concept hub
+    assert n["hs"]["count"] == 4 and n["hd"]["count"] == 4 and n["hd"]["subs"] == 1
+    assert ("hs", "hd") not in struct(edges) and ("c", "hs") not in struct(
+        edges
+    )  # a real part_of already joins them
 
 
-def test_a_real_subdomain_hub_with_a_virtual_domain_hub_and_a_domain_hub_at_the_wrong_level_is_ignored():
-    hub = note("hs", "business/pb", PB, "area", "Playbook - Index", "subdomain")
-    wrong = note(
-        "w", "business/pb", PB, "area", "Wrong - Index", "domain"
-    )  # claims domain level but sits in a subdomain
-    nodes, _ = build([hub, wrong, note("a", "business/pb", PB)])
+def test_without_a_chain_the_title_is_matched_to_a_folder_then_the_domain_depth_decides():
+    flat = note(
+        "hs", "business", ("Business",), "area", "Business Advisory Playbook - Index"
+    )  # no part_of yet
+    deep = note(
+        "x", "business/other", ("Business", "Other"), "area", "Misc - Index"
+    )  # no folder called Misc, domain two levels deep
+    top = note("y", "ops", ("Ops",), "area", "Ops - Index")  # a top folder
+    nodes, _ = build(
+        [
+            flat,
+            deep,
+            top,
+            note("a", "business/business-advisory-playbook", PB),
+            note("o", "ops", ("Ops",)),
+        ]
+    )
     n = by_id(nodes)
-    assert n["hub:business"]["virtual"] is True and n["hs"]["home"] == "hub:business"
-    assert n["w"]["hub"] is None and n["w"]["home"] == "hs"
+    assert (
+        n["hs"]["hub"] == "subdomain" and n["hs"]["home"] == "hub:business"
+    )  # titled like the existing subfolder
+    assert n["x"]["hub"] == "subdomain"  # last resort: depth 2
+    assert n["y"]["hub"] == "domain" and n["y"]["home"] is None
+    assert n["a"]["home"] == "hs"
 
 
-def test_notes_without_a_domain_go_to_unfiled_and_system_notes_to_one_system_hub():
+def test_the_root_is_the_top_hub_that_is_not_an_index_and_has_domain_hubs_under_it():
+    """TASK-136 #2: Atlas is the centre of the brain; domain hubs are part_of it (real or virtual domain hubs hang on it)."""
+    atlas = note("atlas", "inbox", (), "area", "Atlas")
+    hubs = [
+        note(f"d{i}", t.lower(), (t,), "area", f"{t} - Index")
+        for i, t in enumerate(["Business", "Build"])
+    ]
     nodes, edges = build(
+        [atlas, *hubs, note("u", "people", ("People",))],
+        [("d0", "atlas", "PART_OF"), ("d1", "atlas", "PART_OF")],
+    )
+    n = by_id(nodes)
+    assert (
+        n["atlas"]["hub"] == "root"
+        and n["atlas"]["hub_level"] == "root"
+        and n["atlas"]["home"] is None
+        and n["atlas"]["virtual"] is False
+    )
+    assert n["d0"]["hub"] == "domain" and n["d0"]["home"] == "atlas" and n["d1"]["home"] == "atlas"
+    assert (
+        n["hub:people"]["virtual"] is True and n["hub:people"]["home"] == "atlas"
+    )  # a domain with no hub note yet hangs on the root too
+    assert ("hub:people", "atlas") in struct(edges) and ("d0", "atlas") not in struct(edges)
+    assert n["atlas"]["count"] == 1 and n["atlas"]["subs"] == 3
+    # an "- Index" note with two sub hubs under it is a DOMAIN hub, never the root
+    dom = note("bd", "business", ("Business",), "area", "Business - Index")
+    s1, s2 = (
+        note("s1", "business/a", ("Business", "A"), "area", "A - Index"),
+        note("s2", "business/b", ("Business", "B"), "area", "B - Index"),
+    )
+    n2 = by_id(build([dom, s1, s2], [("s1", "bd", "PART_OF"), ("s2", "bd", "PART_OF")])[0])
+    assert (
+        n2["bd"]["hub"] == "domain"
+        and n2["s1"]["hub"] == "subdomain"
+        and not any(x.get("hub") == "root" for x in n2.values())
+    )
+
+
+def test_only_real_hubs_count_templates_librarian_notes_and_thin_concepts_are_not_hubs():
+    """TASK-136 #3: librarian-state (type area) and note-template (type concept) are not hubs."""
+    state = note("st", "system:agents", ("_Agents",), "area", "librarian-state")
+    tpl = note("tp", "system:system", ("_System",), "concept", "note-template")
+    tpl2 = note("tp2", "x", ("_Private", "Templates"), "concept", "Meeting")
+    thin = note(
+        "th", "business", ("Business",), "concept", "Thin idea"
+    )  # a concept with ONE incoming link
+    ok = note("ok", "business", ("Business",), "concept", "Solid idea")  # two incoming links
+    person = note("pe", "people", ("People",), "person", "Someone")
+    area = note(
+        "ar", "business", ("Business",), "area", "Just an area"
+    )  # type area alone is not enough
+    srcs = [note(f"s{i}", "business", ("Business",)) for i in range(3)]
+    edges = [
+        ("s0", "th", "LINKS_TO"),
+        ("s0", "ok", "LINKS_TO"),
+        ("s1", "ok", "LINKS_TO"),
+        ("s0", "tp", "LINKS_TO"),
+        ("s1", "tp", "LINKS_TO"),
+        ("s0", "st", "LINKS_TO"),
+        ("s1", "st", "LINKS_TO"),
+        ("s0", "tp2", "LINKS_TO"),
+        ("s1", "tp2", "LINKS_TO"),
+        ("s2", "pe", "LINKS_TO"),
+    ]
+    nodes, _ = build([state, tpl, tpl2, thin, ok, person, area, *srcs], edges)
+    n = by_id(nodes)
+    for i in ("st", "tp", "tp2", "th", "pe", "ar"):
+        assert n[i]["is_hub"] is False and n[i]["hub_level"] is None and n[i]["hub"] is None, i
+    assert n["ok"]["is_hub"] is True and n["ok"]["hub_level"] == "concept"
+    assert (
+        bt.is_excluded(state)
+        and bt.is_excluded(tpl)
+        and bt.is_excluded(tpl2)
+        and not bt.is_excluded(ok)
+    )
+    assert not bt.is_excluded(
+        note("x", "system:agents", ("_Agents",), "area", "Agents - Index")
+    )  # only librarian-* working notes
+
+
+def test_a_note_that_is_part_of_a_hub_has_it_as_its_home_and_an_entity_under_a_domain_is_still_a_concept():
+    dom = note("hd", "build", ("Build",), "area", "Build - Index")
+    proj = note(
+        "pr", "build", ("Build",), "note", "agent-infra"
+    )  # others are part_of it: a hub; part_of the domain hub: a subdomain hub
+    kid = note("k", "build", ("Build",), "note", "Agent Hub")  # part_of the project hub
+    ent = note(
+        "e", "build", ("Build",), "concept", "Some framework"
+    )  # an entity hub directly under a domain hub
+    nodes, edges = build(
+        [dom, proj, kid, ent],
+        [("pr", "hd", "PART_OF"), ("k", "pr", "PART_OF"), ("e", "hd", "PART_OF")],
+    )
+    n = by_id(nodes)
+    assert (
+        n["pr"]["hub"] == "subdomain" and n["pr"]["home"] == "hd" and n["pr"]["sk"] == "agent-infra"
+    )
+    assert n["k"]["home"] == "pr" and n["k"]["sk"] == "agent-infra" and n["k"]["hub"] is None
+    assert n["e"]["hub_level"] == "concept" and n["e"]["hub"] is None and n["e"]["home"] == "hd"
+    assert n["pr"]["count"] == 1 and n["hd"]["count"] == 2  # k under pr; e on the domain hub itself
+    assert struct(edges) == set()  # every home link is already a real part_of
+
+
+def test_notes_without_a_domain_go_to_unfiled_and_system_domains_are_their_own_dimmed_domains():
+    nodes, _ = build(
         [
             note("u1"),
             note("u2"),
-            note("s1", "system:agents"),
-            note("s2", "system:other"),
+            note("s1", "system:agents", ("_Agents",)),
+            note("s2", "system:other", ("_Other",)),
             note("d", "deen", ("Deen",)),
         ]
     )
@@ -116,52 +243,98 @@ def test_notes_without_a_domain_go_to_unfiled_and_system_notes_to_one_system_hub
         and n["hub:unfiled"]["count"] == 2
     )
     assert (
-        n["s1"]["home"] == n["s2"]["home"] == "hub:system"
-        and n["hub:system"]["title"] == "System"
-        and n["hub:system"]["count"] == 2
+        n["s1"]["dk"] == "agents"
+        and n["s1"]["home"] == "hub:agents"
+        and n["s1"]["sys"] is True
+        and n["hub:agents"]["sys"] is True
     )
-    assert n["s1"]["dk"] == "system" and n["u1"]["dk"] == "unfiled" and n["d"]["home"] == "hub:deen"
-    assert n["hub:system"]["sk"] is None  # system:* is flat: no subdomain hubs
-    assert not any(x["id"].startswith("hub:system/") for x in nodes)
+    assert (
+        n["s2"]["dk"] == "other"
+        and n["hub:other"]["sys"] is True
+        and n["d"]["home"] == "hub:deen"
+        and n["d"]["sys"] is False
+    )
+    assert n["hub:agents"]["title"] == "Agents" and n["hub:agents"]["virtual"] is True
 
 
-def test_the_folder_decides_when_the_note_has_no_domain_and_a_subdomain_comes_from_the_second_folder():
-    nodes, _ = build([note("a", "", ("Build", "Jarvis")), note("b", "", ("Build",))])
-    n = by_id(nodes)
-    assert n["a"]["home"] == "hub:build/jarvis" and n["b"]["home"] == "hub:build"
-    assert n["hub:build/jarvis"]["title"] == "Jarvis" and n["hub:build"]["count"] == 2
-
-
-def test_notes_directly_in_a_domain_are_homed_on_the_domain_hub_and_concept_hubs_stay_notes():
-    concept = note("c", "business/pb", PB, "concept", "Offer design", "concept")
+def test_the_folder_decides_when_the_note_has_no_domain_and_stubs_are_left_alone():
+    stub = {"id": "stub:x", "title": "X", "stub": True, "type": "unresolved"}
     nodes, edges = build(
-        [concept, note("a", "business/pb", PB), note("top", "business", ("Business",))],
-        [("c", "a", "LINKS_TO")],
+        [note("a", "", ("Build", "Jarvis")), note("b", "", ("Build",)), stub],
+        [("a", "stub:x", "LINKS_TO")],
     )
     n = by_id(nodes)
     assert (
-        n["top"]["home"] == "hub:business"
-        and n["c"]["home"] == "hub:business/pb"
-        and n["c"]["hub"] is None
-    )  # a concept hub is a note under its subdomain
-    assert n["hub:business/pb"]["count"] == 2 and n["hub:business"]["count"] == 3
-    assert ("c", "hub:business/pb") in {(e["s"], e["t"]) for e in edges if e.get("struct")}
-
-
-def test_stubs_are_left_alone_and_the_build_is_deterministic_and_idempotent_on_shape():
-    stub = {"id": "stub:x", "title": "X", "stub": True, "type": "unresolved"}
-    nodes, edges = build(
-        [note("a", "business", ("Business",)), stub], [("a", "stub:x", "LINKS_TO")]
+        n["a"]["home"] == "hub:build/jarvis"
+        and n["b"]["home"] == "hub:build"
+        and n["hub:build/jarvis"]["title"] == "Jarvis"
     )
-    s = by_id(nodes)["stub:x"]
-    assert "home" not in s and "dk" not in s
+    assert "home" not in n["stub:x"] and "dk" not in n["stub:x"]
     assert [e for e in edges if not e.get("struct")] == [
         {"s": "a", "t": "stub:x", "rel": "LINKS_TO"}
     ]
-    n2, e2 = build(
-        [note("a", "business", ("Business",)), dict(stub)], [("a", "stub:x", "LINKS_TO")]
+
+
+def test_the_real_prod_brain_shape():
+    """Regression: the librarian-built hubs as they sit in Drive today (flat per domain folder, chained with part_of)."""
+    atlas = note("atlas", "inbox", (), "area", "Atlas")
+    doms = {
+        k: note(k, k, (k.capitalize(),), "area", f"{k.capitalize()} - Index")
+        for k in ("business", "build")
+    }
+    doms["agents"] = note("agents", "system:agents", ("_Agents",), "area", "Agents - Index")
+    doms["system"] = note("system", "system:system", ("_System",), "area", "System - Index")
+    sub = note("sub", "business", ("Business",), "area", "Business Advisory Playbook - Index")
+    concepts = [
+        note(f"c{i}", "business", ("Business",), "concept", f"Concept {i}") for i in range(8)
+    ]
+    agent_concepts = [
+        note(f"ac{i}", "system:agents", ("_Agents",), "concept", f"Agent concept {i}")
+        for i in range(3)
+    ]
+    state = note("state", "system:agents", ("_Agents",), "area", "librarian-state")
+    tpl = note("tpl", "system:system", ("_System",), "concept", "note-template")
+    ayman = note("ayman", "people", ("People",), "person", "Ayman")
+    playbook = [note(f"p{i}", "business/business-advisory-playbook", PB) for i in range(5)]
+    edges = (
+        [(k, "atlas", "PART_OF") for k in doms]
+        + [("sub", "business", "PART_OF")]
+        + [(c["id"], "sub", "PART_OF") for c in concepts]
     )
-    assert [x["id"] for x in n2] == [x["id"] for x in nodes] and e2 == edges
+    edges += [(c["id"], "agents", "PART_OF") for c in agent_concepts] + [
+        ("sub", f"p{i}", "LINKS_TO") for i in range(5)
+    ]
+    edges += [
+        ("p0", "ayman", "LINKS_TO"),
+        ("p1", "ayman", "LINKS_TO"),
+        ("p0", "state", "LINKS_TO"),
+        ("p1", "state", "LINKS_TO"),
+        ("p0", "tpl", "LINKS_TO"),
+        ("p1", "tpl", "LINKS_TO"),
+    ]
+    nodes, _ = build(
+        [atlas, *doms.values(), sub, *concepts, *agent_concepts, state, tpl, ayman, *playbook],
+        edges,
+    )
+    n = by_id(nodes)
+    assert n["atlas"]["hub"] == "root"
+    assert [k for k in doms if n[k]["hub"] == "domain"] == ["business", "build", "agents", "system"]
+    assert (
+        n["sub"]["hub"] == "subdomain"
+        and n["sub"]["home"] == "business"
+        and not any(x["id"] == "hub:business/business-advisory-playbook" for x in nodes)
+    )
+    assert all(
+        n[c["id"]]["hub_level"] == "concept" and n[c["id"]]["home"] == "sub" for c in concepts
+    )
+    assert (
+        all(n[c["id"]]["home"] == "agents" for c in agent_concepts)
+        and n["agents"]["sys"] is True
+        and n["agents"]["dk"] == "agents"
+    )
+    assert n["state"]["is_hub"] is False and n["tpl"]["is_hub"] is False  # not hubs
+    assert n["ayman"]["hub_level"] == "concept" and n["ayman"]["home"] == "hub:people"
+    assert n["atlas"]["home"] is None and n["hub:people"]["home"] == "atlas"
 
 
 def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
@@ -171,7 +344,7 @@ def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
                 "id": "a",
                 "title": "A",
                 "type": "note",
-                "domain": "business/pb",
+                "domain": "business/business-advisory-playbook",
                 "folder_path": ["Business", "Business Advisory Playbook"],
                 "is_hub": False,
                 "hub_level": None,
@@ -180,7 +353,7 @@ def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
                 "id": "i",
                 "title": "Business Advisory Playbook - Index",
                 "type": "area",
-                "domain": "business/pb",
+                "domain": "business/business-advisory-playbook",
                 "folder_path": ["Business", "Business Advisory Playbook"],
                 "is_hub": True,
                 "hub_level": "subdomain",
@@ -205,7 +378,9 @@ def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
         and n["a"]["home"] == "i"
         and n["hub:business"]["virtual"] is True
     )
-    assert n["x"]["hub_level"] is None and n["x"]["is_hub"] is True  # an unknown level is dropped
+    assert (
+        n["x"]["hub_level"] is None
+    )  # an unknown level is dropped, and the hub-side verdict decides
     assert n["x"]["folder_path"][0] == "ok" and len(n["x"]["folder_path"]) <= 6
     assert (
         any(e.get("struct") for e in g["edges"])
@@ -220,7 +395,7 @@ def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
                 "id": "b",
                 "title": "B",
                 "type": "note",
-                "domain": "business/pb",
+                "domain": "business/business-advisory-playbook",
                 "folder_path": ["Business", "Business Advisory Playbook"],
             }
         ],

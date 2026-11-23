@@ -63,7 +63,7 @@
   function hex2rgb(c) { c = (c || "").trim(); if (c[0] === "#" && c.length === 7) { var v = parseInt(c.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; } return [200, 160, 60]; }
   function dkOf(n) { return n.dk || "unfiled"; }
   function keyOf(n) { return S.colorBy === "type" && !n.hub ? n.type || "note" : dkOf(n); }
-  function baseRGB(n) { return n.stub ? hex2rgb(css("--warn")) : pal(keyOf(n)); }
+  function baseRGB(n) { return n.stub ? hex2rgb(css("--warn")) : n.hub === "root" ? (isLight() ? [60, 68, 100] : [205, 210, 232]) : pal(keyOf(n)); }   // the root is neutral: it belongs to no domain
   function setVar(node, v) { node.style.setProperty("--c", v); }
   function isNote(n) { return !n.stub && !n.virtual; }
   function isHub(n) { return !!n.hub; }
@@ -84,7 +84,7 @@
   }
   function brainScale() { return Math.min(1, Math.sqrt(noteCount()) / 25); }   // ~0 for a tiny brain, 1 from about 600 notes: how far apart the domains may push
   function noteCount() { var c = 0; S.nodes.forEach(function (n) { if (isNote(n) && !n.hub) c++; }); return c; }
-  function defaultOpen(n) { return noteCount() <= OPEN_ALL_UNDER ? true : n.hub === "domain"; }
+  function defaultOpen(n) { return noteCount() <= OPEN_ALL_UNDER ? true : n.hub === "domain" || n.hub === "root"; }
   function syncOpen() { S.nodes.forEach(function (n) { if (n.hub && S.open[n.id] == null) S.open[n.id] = defaultOpen(n); }); }
   function isOpen(n) { return !!S.open[n.id]; }
   function ingest(g) {
@@ -135,6 +135,7 @@
     return out;
   }
   function mass(n) {
+    if (n.hub === "root") return 20;
     if (n.hub === "domain") return 12 + Math.sqrt(n.count || 0) * 2.2;
     if (n.hub === "subdomain") return 5 + Math.sqrt(n.count || 0) * 1.3;
     if (n.stub) return 0.4;
@@ -151,13 +152,14 @@
   function nodeColor(n) {
     var c = baseRGB(n), a = 1;
     if (n.virtual) a = 0.78;
-    if (dkOf(n) === "system" && !n.stub) a *= 0.4;   // the System hub and its notes are dimmed by default
+    if (n.sys && !n.stub) a *= 0.4;   // the system domains (Agents, System) and their notes are dimmed by default
     if (dimmed() && !inFocus(n)) a = Math.min(a, 0.16);
     return rgb(c, a);
   }
   function nodeVal(n) {
     var d;
-    if (n.hub === "domain") d = 10 + Math.sqrt(n.count || 0) * 2.4;
+    if (n.hub === "root") d = 16 + Math.sqrt(n.count || 0) * 2;
+    else if (n.hub === "domain") d = 10 + Math.sqrt(n.count || 0) * 2.4;
     else if (n.hub === "subdomain") d = 4 + Math.sqrt(n.count || 0) * 1.3;
     else if (n.stub) d = 1.1;
     else if (isConcept(n)) d = 3 + Math.sqrt(n.deg || 0) * 0.9;
@@ -188,7 +190,7 @@
   }
   function tip(n) {
     var meta;
-    if (n.hub) meta = (n.hub === "domain" ? "domain" : "subdomain") + " hub" + (n.virtual ? " (virtual: the folder)" : "") + " · " + (n.count || 0) + " note" + (n.count === 1 ? "" : "s");
+    if (n.hub) meta = (n.hub === "root" ? "root" : n.hub === "domain" ? "domain" : "subdomain") + " hub" + (n.virtual ? " (virtual: the folder)" : "") + " · " + (n.count || 0) + " note" + (n.count === 1 ? "" : "s");
     else if (n.stub) meta = "unresolved link · " + (n.referrers || 0) + " note" + (n.referrers === 1 ? "" : "s");
     else meta = esc(n.type) + (n.domain ? " · " + esc(n.domain) : "");
     return '<div class="bv-tip"><b>' + esc(hubLabel(n)) + "</b><small>" + meta + (n.deg ? " · " + n.deg + " link" + (n.deg === 1 ? "" : "s") : "") + "</small></div>";
@@ -203,6 +205,7 @@
     n.x = base.x + (Math.random() - 0.5) * spread; n.y = base.y + (Math.random() - 0.5) * spread; n.z = S.mode === "3d" ? (base.z || 0) + (Math.random() - 0.5) * spread : 0;
   }
   function seedAll() {   // positions before the first layout: domain hubs on a small ring/sphere (sized by the brain), the rest beside their hub
+    S.nodes.forEach(function (n) { if (n.hub === "root" && n.x == null) { var p = S.pos[n.id]; n.x = p ? p[0] : 0; n.y = p ? p[1] : 0; n.z = p ? p[2] : 0; } });   // the root is the centre of the brain
     var doms = S.nodes.filter(function (n) { return n.hub === "domain"; }).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     var R = (S.mode === "3d" ? 8 : 6) * Math.sqrt(Math.max(1, noteCount())) + 30, saved = 0, total = 0;
     doms.forEach(function (n, i) { if (n.x == null) { var p = S.pos[n.id]; if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; } else { var c = ringCenter(i, doms.length, R); n.x = c.x; n.y = c.y; n.z = c.z; } } });
@@ -257,7 +260,22 @@
   }
   function domainPull(strength) {   // a weak pull of the domain hubs to the middle: a small brain stays compact, a big one spreads as its clusters grow
     var nodes = [];
-    function f(alpha) { var three = S.mode === "3d"; for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n.hub !== "domain" || n.x == null) continue; var k = strength * alpha; n.vx -= n.x * k; n.vy -= n.y * k; if (three) n.vz -= (n.z || 0) * k; } }
+    function f(alpha) { var three = S.mode === "3d"; for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if ((n.hub !== "domain" && n.hub !== "root") || n.x == null) continue; var k = strength * alpha * (n.hub === "root" ? 4 : 1); n.vx -= n.x * k; n.vy -= n.y * k; if (three) n.vz -= (n.z || 0) * k; } }
+    f.initialize = function (ns) { nodes = ns; };
+    return f;
+  }
+  function domainCohesion(strength) {   // a weak pull of every node toward the CURRENT position of its domain hub: domains read as regions
+    var nodes = [];
+    function f(alpha) {
+      var hubs = {}, i, n, three = S.mode === "3d";
+      for (i = 0; i < nodes.length; i++) { n = nodes[i]; if (n.hub === "domain" && n.x != null) hubs[dkOf(n)] = n; }
+      for (i = 0; i < nodes.length; i++) {
+        n = nodes[i]; if (n.x == null || n.hub === "domain" || n.hub === "root" || n.stub) continue;
+        var h = hubs[dkOf(n)]; if (!h) continue;
+        var k = strength * (n.hub === "subdomain" ? 2.5 : 1) * alpha;
+        n.vx += (h.x - n.x) * k; n.vy += (h.y - n.y) * k; if (three) n.vz += ((h.z || 0) - (n.z || 0)) * k;
+      }
+    }
     f.initialize = function (ns) { nodes = ns; };
     return f;
   }
@@ -265,7 +283,10 @@
     var s = typeof l.source === "object" ? l.source : S.byId[l.source], t = typeof l.target === "object" ? l.target : S.byId[l.target];
     if (l.kind === "struct") {
       var hub = t.hub ? t : s, other = hub === t ? s : t;
-      if (other.hub) return 52 + Math.sqrt(hub.count || 0) * 2.6;           // subdomain hub -> domain hub: medium
+      if (s.hub && t.hub) {   // hub -> hub: domain -> root (medium-long), subdomain -> domain (medium, tight so a domain reads as one region)
+        var big = s.hub === "root" || (s.hub === "domain" && t.hub !== "root") ? s : t, small = big === s ? t : s;
+        return big.hub === "root" ? 64 + Math.sqrt(small.count || 0) * 2.4 : 34 + Math.sqrt(small.count || 0) * 2;
+      }
       // note -> its hub: short, growing with the hub's size; better connected notes sit nearer, and a stable per-note spread
       // makes the cluster a disc around its hub instead of a perfect ring
       var spread = 0.75 + (hash(other.id) % 1000) / 1000 * 0.9, pull = 1.25 - Math.min(other.deg || 0, 6) / 6 * 0.5;
@@ -277,7 +298,7 @@
     return 40;
   }
   function linkStr(l) {
-    if (l.kind === "struct") { var s = typeof l.source === "object" ? l.source : S.byId[l.source], t = typeof l.target === "object" ? l.target : S.byId[l.target]; return s.hub && t.hub ? 0.5 : 0.7; }
+    if (l.kind === "struct") { var s = typeof l.source === "object" ? l.source : S.byId[l.source], t = typeof l.target === "object" ? l.target : S.byId[l.target]; return s.hub && t.hub ? (s.hub === "root" || t.hub === "root" ? 0.55 : 0.95) : 0.7; }   // subdomain -> domain is strong: regions stay together
     var a = typeof l.source === "object" ? l.source : S.byId[l.source], b = typeof l.target === "object" ? l.target : S.byId[l.target];
     if (a.stub || b.stub) return 0.35;
     if (l.kind === "cross") return Math.min(0.15, 0.05 + (l.w || 1) * 0.012);   // weak: it shows the relation without collapsing the clusters
@@ -311,6 +332,7 @@
       g.d3Force("charge").strength(function (n) { var sc = brainScale(); return -base * mass(n) * (n.hub === "domain" ? 1 + 1.4 * sc : n.hub === "subdomain" ? 1 + 0.6 * sc : 1) - 2; }).distanceMax(three ? 380 : 340);   // hubs and big clusters repel more
     } catch (e) { /* library defaults */ }
     g.d3Force("collide", collideForce());
+    g.d3Force("cohesion", domainCohesion(0.06));
     g.d3Force("domainpull", domainPull(0.05 + 0.1 * (1 - brainScale())));   // a small brain is held compact; a big one spreads as its clusters grow
     S.view = g;
     if (mode === "3d") setupRotate();
@@ -363,7 +385,7 @@
   function toggle(n) { if (!hasKids(n)) return; setOpen(n, !isOpen(n)); push(); refreshStyle(); if (S.sel === n.id) card(n); }
   function expandChain(n) { ancestors(n).forEach(function (a) { setOpen(a, true); }); }
   function clustersMode(on) {   // clusters: only domain + subdomain hubs, sized by note count; full: everything expanded
-    S.nodes.forEach(function (n) { if (n.hub) S.open[n.id] = on ? n.hub === "domain" : true; });
+    S.nodes.forEach(function (n) { if (n.hub) S.open[n.id] = on ? n.hub === "domain" || n.hub === "root" : true; });
     push(); refreshStyle(); setTimeout(function () { fit(600); }, 900);
   }
   function syncButtons() {
@@ -446,7 +468,7 @@
     var meta = h("div", "meta");
     if (n.stub) meta.appendChild(h("span", "bv-pill", "unresolved link"));
     else if (n.hub) {
-      var lv = h("span", "bv-pill c", (n.hub === "domain" ? "Domain hub" : "Subdomain hub") + (n.virtual ? " · virtual" : "")); setVar(lv, rgb(pal(dkOf(n)))); meta.appendChild(lv);
+      var lv = h("span", "bv-pill c", (n.hub === "root" ? "Root hub" : n.hub === "domain" ? "Domain hub" : "Subdomain hub") + (n.virtual ? " · virtual" : "")); setVar(lv, rgb(pal(dkOf(n)))); meta.appendChild(lv);
       meta.appendChild(h("span", "bv-pill", (n.count || 0) + " note" + (n.count === 1 ? "" : "s") + (n.subs ? " · " + n.subs + " sub-area" + (n.subs === 1 ? "" : "s") : "")));
     } else {
       var t = h("span", "bv-pill c", n.type); setVar(t, rgb(baseRGB(n))); meta.appendChild(t); if (n.domain) { var d = h("span", "bv-pill c", n.domain); setVar(d, rgb(pal(dkOf(n)))); meta.appendChild(d); }
@@ -484,12 +506,13 @@
     if (!notes.length) return;
     box.appendChild(h("h4", "", "Structure"));
     var rows = [];
+    S.nodes.filter(function (n) { return n.hub === "root"; }).forEach(function (r) { rows.push([hubLabel(r), r.count || 0, false, "root"]); });
     domainHubs().forEach(function (d) {
       rows.push([hubLabel(d) + (d.virtual ? " ◌" : ""), d.count || 0, false, dkOf(d)]);
       S.nodes.filter(function (m) { return m.hub === "subdomain" && m.home === d.id; }).sort(function (a, b) { return (b.count || 0) - (a.count || 0); }).slice(0, 6).forEach(function (m) { rows.push(["↳ " + hubLabel(m) + (m.virtual ? " ◌" : ""), m.count || 0, true, dkOf(m)]); });
     });
     var maxc = Math.max.apply(null, rows.map(function (r) { return r[1]; }).concat([1]));
-    box.appendChild(bars(rows, maxc, function (k, dk) { return rgb(pal(dk || k)); }, true));
+    box.appendChild(bars(rows, maxc, function (k, dk) { return dk === "root" ? css("--fg") : rgb(pal(dk || k)); }, true));
     box.appendChild(h("h4", "", "Types")); box.appendChild(bars(typeCounts().slice(0, 10), notes.length, function (k) { return S.colorBy === "type" ? rgb(pal(k)) : css("--accent"); }));
     var tags = {}; notes.forEach(function (n) { (n.tags || []).forEach(function (t) { tags[t] = (tags[t] || 0) + 1; }); });
     var tk = Object.keys(tags).sort(function (a, b) { return tags[b] - tags[a]; }).slice(0, 24);
@@ -551,11 +574,11 @@
     hubsDraw.sort(function (a, b) { return (a.hub === "domain" ? 0 : 1) - (b.hub === "domain" ? 0 : 1); });
     for (i = 0; i < hubsDraw.length; i++) {   // hub rings (solid = a real hub note, dashed = virtual) and always-on hub labels
       var hb = hubsDraw[i]; p = project(hb); if (!p || p.x < -80 || p.y < -40 || p.x > d.w + 80 || p.y > d.h + 40) continue;
-      var rad = worldRadius(hb) * pxPerUnit(p, hb) + 3, col = pal(dkOf(hb)), fade = dkOf(hb) === "system" ? 0.45 : 1;
+      var rad = worldRadius(hb) * pxPerUnit(p, hb) + 3, col = baseRGB(hb), fade = hb.sys ? 0.45 : 1;
       if (dim && !inFocus(hb)) fade *= 0.25;
-      ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, 6.2832); ctx.lineWidth = hb.hub === "domain" ? 2 : 1.4; ctx.strokeStyle = rgb(col, 0.85 * fade);
+      ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, 6.2832); ctx.lineWidth = hb.hub === "root" ? 2.6 : hb.hub === "domain" ? 2 : 1.4; ctx.strokeStyle = rgb(col, 0.85 * fade);
       if (hb.virtual) ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
-      var big = hb.hub === "domain", txt = (big ? hubLabel(hb).toUpperCase() : hubLabel(hb)) + " · " + (hb.count || 0) + (isOpen(hb) || !hasKids(hb) ? "" : " ▸");
+      var big = hb.hub === "domain" || hb.hub === "root", txt = (big ? hubLabel(hb).toUpperCase() : hubLabel(hb)) + " · " + (hb.count || 0) + (isOpen(hb) || !hasKids(hb) ? "" : " ▸");
       if (hb.hub === "subdomain" && z < 0.55) continue;
       ctx.font = (big ? "700 14px" : "600 12px") + " -apple-system, Inter, system-ui, sans-serif";
       var w = ctx.measureText(txt).width + 8, r = { x: p.x - w / 2, y: p.y + rad + 2, w: w, h: big ? 18 : 16 };
