@@ -173,7 +173,7 @@
     var s = endId(l.source), t = endId(l.target), light = isLight(), focus = S.sel && (s === S.sel || t === S.sel);
     if (focus) return rgb(hex2rgb(css("--accent")), 0.95);
     if (dimmed()) return light ? "rgba(20,25,40,0.05)" : "rgba(255,255,255,0.04)";
-    if (l.kind === "struct") return light ? "rgba(20,25,40,0.10)" : "rgba(190,200,230,0.085)";
+    if (l.kind === "struct") return light ? "rgba(20,25,40,0.22)" : "rgba(190,200,230,0.2)";   // "belongs to": visible, quieter than a real link
     if (l.kind === "cross") {   // a real link between domains: tinted with both domain colours
       var a = S.byId[s], b = S.byId[t], ca = a ? pal(dkOf(a)) : [160, 160, 160], cb = b ? pal(dkOf(b)) : [160, 160, 160];
       return rgb([(ca[0] + cb[0]) >> 1, (ca[1] + cb[1]) >> 1, (ca[2] + cb[2]) >> 1], light ? 0.5 : 0.55);
@@ -184,7 +184,7 @@
   function linkWidth(l) {
     var s = endId(l.source), t = endId(l.target);
     if (S.sel && (s === S.sel || t === S.sel)) return 1.6;
-    if (l.kind === "struct") return 0.25;
+    if (l.kind === "struct") return 0.5;
     if (l.kind === "cross") return Math.min(1.4, 0.35 + Math.log2(1 + (l.w || 1)) * 0.25);
     return l.kind === "part" ? 0.9 : Math.min(1.5, 0.35 + Math.log2(1 + (l.w || 1)) * 0.2);
   }
