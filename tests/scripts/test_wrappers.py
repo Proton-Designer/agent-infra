@@ -18,6 +18,7 @@ REPO_PACKAGES = {"hub", "workers", "brain", "ops", "hub_node", "integrations"}
 # wrappers that run a python script, with the env they need to get past their own token checks, and a harmless argument
 WRAPPERS = {
     "demo-resume.sh": ["--help"],
+    "console-qa.sh": ["--help"],
     "demo-phase3.sh": ["--help"],
     "outside-test.sh": ["--help"],
     "oauth-smoke.sh": ["--help"],
