@@ -31,7 +31,7 @@ from fastapi import FastAPI, HTTPException
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from hub.auth.deps import AuthContext, _deny, authenticate_token
@@ -297,6 +297,41 @@ class _UntrustedLoopback:
         await self.app(scope, receive, send)
 
 
+class ConsolePassthrough:
+    """TASK-104: the Agent OS console on the public host. Forwards /os/* (PIN login, manifest, icons) and /dashboard/* (the
+    console) to the hub app. A visitor without a console cookie is sent to the PIN page; the owner-token login page never
+    appears here; the admin API (/v1/*) is NOT forwarded: it stays token-only."""
+
+    def __init__(self, gate: PublicGate, hub_app: FastAPI) -> None:
+        self.gate, self.hub = gate, hub_app
+
+    async def __call__(self, scope: MutableMapping[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        if not self.gate.host_ok(scope):
+            await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
+            return
+        path = scope["path"]
+        headers = dict(scope.get("headers") or [])
+        has_cookie = b"hub_session=" in headers.get(b"cookie", b"")
+        open_path = path.startswith(("/os", "/dashboard/static/"))
+        if path == "/dashboard/login" or (not has_cookie and not open_path):
+            await RedirectResponse("/os/login", 303)(scope, receive, send)
+            return
+
+        async def out(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                fixed = []
+                for k, v in message.get("headers", []):
+                    if k.lower() == b"location" and v == b"/dashboard/login":
+                        v = b"/os/login"
+                    fixed.append((k, v))
+                message = {**message, "headers": fixed}
+            await send(message)
+
+        await self.hub(dict(scope), receive, out)
+
+
 def create_public_app(
     hub_app: FastAPI,
     settings: Settings,
@@ -348,6 +383,12 @@ def create_public_app(
         from hub.oauth.server import oauth_routes
 
         routes += oauth_routes(gate, client_fetcher, *([oauth_clock] if oauth_clock else []))
+    if settings.os_public_enabled:  # the Agent OS console behind the PIN (TASK-104)
+        passthrough = ConsolePassthrough(gate, hub_app)
+        routes += [
+            Route(p, endpoint=passthrough, methods=["GET", "POST", "HEAD"])
+            for p in ("/os", "/os/{rest:path}", "/dashboard", "/dashboard/{rest:path}")
+        ]
     middleware = [] if settings.public_allow_loopback else [Middleware(_UntrustedLoopback)]
     app = Starlette(routes=routes, middleware=middleware)
     app.state = hub_app.state  # the same db, limits and notifier as the private app

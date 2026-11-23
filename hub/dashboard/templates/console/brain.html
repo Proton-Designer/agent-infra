@@ -2,6 +2,12 @@
 {% block title %}Brain · Agent Hub{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="/dashboard/static/cc6.css">
+<section class="wide"><h2>Search the Brain <span class="muted">titles and Drive links only, never note text</span></h2>
+<form class="inline" hx-get="/dashboard/brain/search" hx-target="#brain-results" hx-swap="outerHTML" hx-trigger="submit, keyup changed delay:500ms from:find input">
+<input type="search" name="q" placeholder="Search notes…" maxlength="200" autocomplete="off" aria-label="Search the Brain"><button class="primary">Search</button></form>
+<div id="brain-results"></div></section>
+{% if librarian %}<section class="wide"><h2>Librarian <span class="muted">keeps the Brain consistent: a review pass every 4 hours</span></h2>
+<div class="row"><span class="dot {{ librarian.status }}"></span>{{ librarian.status }}<span class="muted"> · seen {{ librarian.seen }}{% if librarian.seen != "never" %} ago{% endif %}</span> <a class="btn" href="/dashboard/dm/librarian">Message the librarian</a></div></section>{% endif %}
 <section class="wide"><h2>Brain <span class="muted">pointers only: titles, types, counts, Drive links. Never note text.</span></h2>
 {% include "console/_brain.html" %}
 </section>

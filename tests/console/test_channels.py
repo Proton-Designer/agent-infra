@@ -38,8 +38,8 @@ async def test_rooms_list_shows_dms_unread_and_rate(hub):
     html = (await c.get("/dashboard/channels")).text
     assert "#general" in html and "ayman ↔ w1" in html
     assert f"/dashboard/channels/{room}" in html
-    row = next(x for x in html.split("<tr>") if "ayman ↔ w1" in x)
-    assert "<td>1</td>" in row  # one unread DM for ayman
+    row = next(x for x in html.split('<a class="chatrow"') if "ayman ↔ w1" in x)
+    assert '<span class="unread">1</span>' in row  # one unread DM for ayman
 
 
 async def test_bridge_panel_shows_status_but_only_whitelisted_fields(hub):

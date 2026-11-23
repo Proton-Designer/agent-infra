@@ -17,6 +17,7 @@ import pytest
 from hub.console import dod
 from hub.db.util import new_id
 from tests.console.test_console import fake_probe, login
+from tests.refused import refused
 
 NOW = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
 
@@ -365,7 +366,7 @@ async def test_panel_is_owner_only_and_absent_from_the_public_app(hub, tmp_path)
         pub = create_public_app(app, st, app.state.public_mcp)
         c = httpx.AsyncClient(transport=httpx.ASGITransport(app=pub), base_url=origin)
         for p in ("/dashboard/security", "/dashboard/fragments/needs"):
-            assert (await c.get(p)).status_code == 404, p
+            assert refused(await c.get(p)), p  # PIN-gated on the public host (TASK-104)
 
 
 @pytest.mark.asyncio

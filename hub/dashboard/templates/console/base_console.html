@@ -1,17 +1,64 @@
-{% extends "base.html" %}
-{% block body %}
-<link rel="stylesheet" href="/dashboard/static/console.css">
-<header class="bar" id="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
-{% include "console/_statusbar.html" %}
-</header>
-<div class="shell">
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0d12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Agent OS">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/os/manifest.webmanifest">
+<link rel="icon" href="/os/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/os/icon-180.png">
+<title>{% block title %}Agent Hub{% endblock %}</title>
+<script src="/dashboard/static/os-theme.js"></script>
+<link rel="stylesheet" href="/dashboard/static/os.css">
+</head>
+<body>
+{% include "console/_os_icons.html" %}
+{% set nav = [("overview","Home","/dashboard","os-home"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("work","Work","/dashboard/work","os-work"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
+<div class="os">
+<aside class="side">
+<div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
 <nav class="nav" aria-label="Main">
-{% for key, label, href in [("overview","Overview","/dashboard"),("agents","Agents","/dashboard/agents"),("work","Work","/dashboard/work"),("channels","Channels","/dashboard/channels"),("brain","Brain","/dashboard/brain"),("security","Security","/dashboard/security"),("setup","Setup","/dashboard/setup")] %}
-{% if href %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="soon" title="coming in a later phase">{{ label }}</span>{% endif %}
-{% endfor %}
+{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" and bar and bar.needs %}<b class="badge-n" title="needs you">{{ bar.needs }}</b>{% endif %}</a>{% endfor %}
 </nav>
+<div class="side-foot">
+<button type="button" class="ghost" data-act="palette" title="Search (Ctrl/Cmd-K)"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="label">Search</span></button>
+<button type="button" class="ghost" data-act="theme" title="Light / dark"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label">Theme</span></button>
+<button type="button" class="ghost" hx-post="/dashboard/logout" title="Sign out"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg><span class="label">Sign out</span></button>
+</div>
+</aside>
+<div class="main">
+<header class="top">
+<h1>{% for key, label, href, icon in nav %}{% if key == active %}{{ label }}{% endif %}{% endfor %}</h1>
+<button type="button" class="cmdk hide-m" data-act="palette" aria-label="Open the command palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search <span class="kbd">⌘K</span></button>
+<div class="status" id="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
+{% include "console/_statusbar.html" %}
+</div>
+</header>
 <main class="page">{% block content %}{% endblock %}</main>
 </div>
+</div>
+<nav class="tabbar" aria-label="Main">
+{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" and bar and bar.needs %}<b class="badge-n">{{ bar.needs }}</b>{% endif %}</a>{% endfor %}
+<button type="button" data-act="more"{% if active in ("brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
+</nav>
+<div class="sheet-backdrop" data-act="sheet-close"></div>
+<div class="sheet" role="dialog" aria-label="More">
+<div class="grab"></div>
+{% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
+<a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
+<button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
+<button type="button" class="row-btn" data-act="theme"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg>Light / dark</button>
+<button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
+</div>
+<dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
 <script src="/dashboard/static/htmx.min.js"></script>
+<script src="/dashboard/static/os.js"></script>
 {% block scripts %}{% endblock %}
-{% endblock %}
+</body>
+</html>

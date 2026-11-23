@@ -2,11 +2,10 @@
 {% block title %}Channels · Agent Hub{% endblock %}
 {% block content %}
 <section class="wide"><h2>Rooms and DMs</h2>
-<table class="rooms">
-<tr><th>Room</th><th>Kind</th><th>Members</th><th>Last</th><th>Unread</th><th>Msgs/h</th></tr>
+<div class="chatlist">
 {% for r in rooms %}
-<tr><td><a href="/dashboard/channels/{{ r.id }}">{{ r.label }}</a></td><td>{{ r.kind }}</td><td>{{ r.members }}</td><td class="muted">{{ r.last }}</td><td>{{ r.unread if r.unread is not none else "—" }}</td><td>{{ r.rate }}</td></tr>
-{% else %}<tr><td colspan="6" class="muted">No rooms.</td></tr>{% endfor %}
-</table></section>
+<a class="chatrow" href="/dashboard/channels/{{ r.id }}"><span class="avatar" aria-hidden="true">{{ ("#" if r.kind != "dm" else r.label[:2]|upper) }}</span><span class="t"><b>{{ r.label }}</b><span class="sub">{{ r.kind }} · {{ r.members }} member{{ "s" if r.members != 1 }} · {{ r.rate }} msgs/h · last {{ r.last }}</span></span>{% if r.unread %}<span class="unread">{{ r.unread }}</span>{% endif %}</a>
+{% else %}<p class="muted">No rooms.</p>{% endfor %}
+</div></section>
 <section class="wide"><h2>Bridges</h2>{% include "console/_bridges.html" %}</section>
 {% endblock %}

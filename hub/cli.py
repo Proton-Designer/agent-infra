@@ -23,7 +23,11 @@ app = typer.Typer(help="Agent Hub admin CLI", no_args_is_help=True)
 agent_app = typer.Typer(help="Manage agents", no_args_is_help=True)
 token_app = typer.Typer(help="Manage tokens", no_args_is_help=True)
 app.add_typer(agent_app, name="agent")
+os_pin_app = typer.Typer(
+    help="The PIN for the Agent OS console (/os on the public host)", no_args_is_help=True
+)
 app.add_typer(token_app, name="token")
+app.add_typer(os_pin_app, name="os-pin")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
@@ -216,3 +220,57 @@ def token_rotate(agent_id: str, db: str | None = DbOption) -> None:
 
 if __name__ == "__main__":
     app()
+
+
+@os_pin_app.command("set")
+def os_pin_set(
+    pin: str | None = typer.Option(
+        None, "--pin", hidden=True, help="for tests; omit it: you are asked at a hidden prompt"
+    ),
+    db: str | None = DbOption,
+) -> None:
+    """Set (or change) the owner PIN: 6 to 8 digits, asked twice at a hidden prompt, stored as a scrypt hash."""
+    from hub.os import pin as osp
+
+    chosen = pin or typer.prompt("New PIN (6-8 digits)", hide_input=True, confirmation_prompt=True)
+
+    async def fn(d: Database) -> None:
+        try:
+            await osp.set_pin(d, chosen.strip())
+        except osp.PinError as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(1) from e
+        typer.echo(
+            "PIN set. Open /os on the public host and sign in with it. Existing console sessions stay valid."
+        )
+
+    _run(db, fn)
+
+
+@os_pin_app.command("clear")
+def os_pin_clear(db: str | None = DbOption) -> None:
+    """Remove the PIN: PIN login stops working until a new one is set."""
+    from hub.os import pin as osp
+
+    async def fn(d: Database) -> None:
+        await osp.clear_pin(d)
+        typer.echo("PIN removed: nobody can sign in at /os until `os-pin set`.")
+
+    _run(db, fn)
+
+
+@os_pin_app.command("status")
+def os_pin_status(db: str | None = DbOption) -> None:
+    """Is a PIN set, and how many failed tries are in the lockout window."""
+    from hub.os import pin as osp
+
+    async def fn(d: Database) -> None:
+        row = await d.fetchone("SELECT updated_at FROM os_pin WHERE id=1")
+        fails = await d.fetchone(
+            "SELECT COUNT(*) AS n FROM os_attempts WHERE ok=0 AND at > ?", (osp._since(),)
+        )
+        typer.echo(
+            f"PIN: {'set ' + row['updated_at'] if row else 'NOT set'}; failed tries in the last 10 min: {fails['n'] if fails else 0}"
+        )
+
+    _run(db, fn)

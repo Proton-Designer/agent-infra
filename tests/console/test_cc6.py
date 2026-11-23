@@ -13,6 +13,7 @@ from hub.console import brain as brain_mod
 from hub.console import security
 from hub.db.util import new_id, now
 from tests.console.test_console import HX, client, ct_of, fake_probe, login
+from tests.refused import refused
 
 pytestmark = pytest.mark.asyncio
 
@@ -429,7 +430,10 @@ async def test_every_cc6_route_is_owner_only_and_never_on_the_public_app(hub, tm
         c = httpx.AsyncClient(transport=httpx.ASGITransport(app=pub), base_url=origin)
         for p in [x.replace("{name}", "ring") for x in paths] + ["/dashboard/static/cc6.css"]:
             for m in ("GET", "POST"):
-                assert (await c.request(m, p, headers=HX)).status_code in (404, 405), (m, p)
+                r = await c.request(m, p, headers=HX)
+                assert refused(r) or (
+                    p.startswith("/dashboard/static/") and r.status_code == 200
+                ), (m, p)
 
 
 # ---------------------------------------------------------------- the bridges honour the switches

@@ -40,6 +40,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
+from hub.os.router import router as os_router
 from hub.public.app import create_public_app, public_origin
 from hub.public.exposure import start_exposure_watch
 from hub.public.server import start as public_start
@@ -171,6 +172,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_setup_router)
     app.include_router(console_work_router)
     app.include_router(dashboard_router)
+    app.include_router(os_router)
     app.mount(
         "/dashboard/static",
         StaticFiles(directory=DASHBOARD_DIR / "static"),

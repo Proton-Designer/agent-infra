@@ -4,6 +4,8 @@ actor; turning something OFF is two-step enforced on the server (`confirm=yes`),
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
@@ -23,9 +25,21 @@ async def _chrome(request: Request, ctx: AuthContext, active: str) -> dict:
     return {"bar": bar, "paused": bar["paused"], "active": active}
 
 
+async def _librarian(db: Any) -> dict | None:
+    """The Brain librarian agent (TASK-097/098), if it exists: presence only."""
+    row = await db.fetchone(
+        "SELECT a.id, COALESCE(p.status,'offline') AS status, p.heartbeat_at AS seen FROM agents a"
+        " LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id='librarian' AND a.revoked_at IS NULL"
+    )
+    if row is None:
+        return None
+    return {"status": row["status"], "seen": service.ago(row["seen"]) if row["seen"] else "never"}
+
+
 async def _brain_ctx(request: Request) -> dict:
     snap = await brain.view_of(request.app.state).snapshot()
     return {
+        "librarian": await _librarian(get_db(request)),
         "snap": snap,
         "reason_text": brain.REASONS.get(snap["reason"] or "", ""),
         "neo4j_url": brain.neo4j_browser_url(),
@@ -44,6 +58,24 @@ async def brain_page(request: Request) -> Response:
         "console/brain.html",
         **await _brain_ctx(request),
         **await _chrome(request, got, "brain"),
+    )
+
+
+@router.get("/brain/search", response_class=HTMLResponse)
+async def brain_search(
+    request: Request, q: str = "", ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """Search the Brain from the console (titles and pointers only). Owner only; the query is audited as a length, never its text."""
+    res = await brain.view_of(request.app.state).search(q[:200])
+    async with get_db(request).write() as c:
+        await audit(
+            c, ctx.agent_id, "console.brain_search", None, {"len": len(q.strip()), "ok": res["ok"]}
+        )
+    return render(
+        request,
+        "console/_brain_search.html",
+        res=res,
+        reason_text=brain.REASONS.get(res["reason"] or "", ""),
     )
 
 

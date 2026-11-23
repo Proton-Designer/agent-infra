@@ -11,6 +11,7 @@ import pytest
 
 from tests.console.test_console import HX, client, ct_of, fake_probe, login
 from tests.delivery.conftest import add_message
+from tests.refused import refused
 
 pytestmark = pytest.mark.asyncio
 
@@ -119,7 +120,8 @@ async def test_card_fields_wake_channels_token_and_linked_task(hub):
         r"token \d+ [smhd] old · used \d+ [smhd] ago · expires in \d+ d", html
     )  # relative, never raw ISO
     assert not re.search(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", html.split("<aside")[0].split("agent-groups")[1]
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}",
+        html.split('<aside id="drawer"')[0].split("agent-groups")[1],
     )  # no raw timestamps on cards
 
 
@@ -278,14 +280,21 @@ async def test_no_agents_route_exists_on_the_public_app(tmp_path):
 
         mine = sorted({r.path for r in mine_router.routes})  # type: ignore[attr-defined]
         assert len(mine) >= 4  # the scan really finds the new routes on the private app
-        assert not [r for r in pub.routes if getattr(r, "path", "").startswith("/dashboard")]
+        assert {
+            type(getattr(r, "endpoint", None)).__name__
+            for r in pub.routes
+            if getattr(r, "path", "").startswith("/dashboard")
+        } <= {"ConsolePassthrough"}
         c = httpx.AsyncClient(transport=httpx.ASGITransport(app=pub), base_url=origin)
         for p in [x.replace("{agent_id}", "w1") for x in mine] + [
             "/dashboard/static/agents.css",
             "/dashboard/static/agents.js",
         ]:
             for m in ("GET", "POST"):
-                assert (await c.request(m, p, headers=HX)).status_code in (404, 405), (m, p)
+                r = await c.request(m, p, headers=HX)
+                assert refused(r) or (
+                    p.startswith("/dashboard/static/") and r.status_code == 200
+                ), (m, p)
                 assert (await c.request(m, p, headers=HX)).status_code != 401
 
 

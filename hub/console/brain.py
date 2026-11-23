@@ -28,6 +28,8 @@ OK_TTL_S = 60.0
 FAIL_TTL_S = 15.0
 CALL_TIMEOUT_S = 8.0
 RECENT, UNRESOLVED = 10, 10
+SEARCH_K = 10
+SearchFetch = Callable[[str], Awaitable[dict[str, Any]]]
 DRIVE_HOSTS = ("drive.google.com", "docs.google.com")
 Fetch = Callable[
     [], Awaitable[dict[str, Any]]
@@ -95,6 +97,46 @@ async def mcp_fetch(
         ) from None
 
 
+async def mcp_search(
+    url: str, token: str, query: str
+) -> dict[str, Any]:  # pragma: no cover - needs a live brain-mcp
+    """One `search_notes` call (hybrid, falls back to text): titles and pointers only."""
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    http = httpx2.AsyncClient(headers={"authorization": f"Bearer {token}"}, timeout=CALL_TIMEOUT_S)
+    try:
+        async with http, streamable_http_client(url, http_client=http) as (rd, wr):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                res = await s.call_tool("search_notes", {"query": query, "k": SEARCH_K})
+                text = getattr(res.content[0], "text", "") if res.content else ""
+                if res.is_error:
+                    raise BrainFetchError("tool_error")
+                return json.loads(text)
+    except BrainFetchError:
+        raise
+    except Exception as e:
+        name = type(e).__name__
+        raise BrainFetchError(
+            "unauthorized" if "401" in str(e) or "Unauthorized" in name else "unreachable"
+        ) from None
+
+
+def shape_search(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Allow-list the search rows into display values (titles and pointers: never a note body)."""
+    return [
+        {
+            "title": clean(r.get("title"), 90), "type": clean(r.get("type"), 20), "domain": clean(r.get("domain"), 30),
+            "when": ago(r["modified_time"]) if isinstance(r.get("modified_time"), str) else "",
+            "link": _drive_link(r.get("web_url")),
+        }
+        for r in ((raw.get("results") or [])[:SEARCH_K])
+        if isinstance(r, dict)
+    ]  # fmt: skip
+
+
 def _int(v: Any) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
@@ -155,9 +197,12 @@ class BrainView:
     """Cached snapshot of the brain for the console. `fetch` is injectable (tests); the default talks MCP."""
 
     def __init__(
-        self, fetch: Fetch | None = None, clock: Callable[[], float] = time.monotonic
+        self,
+        fetch: Fetch | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        search_fetch: SearchFetch | None = None,
     ) -> None:
-        self._fetch, self._clock = fetch, clock
+        self._fetch, self._clock, self._search_fetch = fetch, clock, search_fetch
         self._at = 0.0
         self._ttl = 0.0
         self._val: dict[str, Any] | None = None
@@ -176,6 +221,33 @@ class BrainView:
         if not token:
             raise BrainFetchError("no_token")
         return await asyncio.wait_for(mcp_fetch(url, token), CALL_TIMEOUT_S + 2)
+
+    async def search(self, query: str) -> dict[str, Any]:
+        """Search the Brain (titles and Drive links only), owner-triggered from the console. Never raises: a reason code instead."""
+        q = " ".join(query.split())[:200]
+        if not q:
+            return {"ok": True, "reason": None, "q": "", "results": []}
+        try:
+            if self._search_fetch is not None:
+                raw = await self._search_fetch(q)
+            else:
+                url = brain_url()
+                if not _loopback_or_https(url):
+                    raise BrainFetchError("bad_url")
+                try:
+                    token = await asyncio.to_thread(read_secret_file, token_path())
+                except SecretFileError:
+                    raise BrainFetchError("token_file") from None
+                if not token:
+                    raise BrainFetchError("no_token")
+                raw = await asyncio.wait_for(mcp_search(url, token, q), CALL_TIMEOUT_S + 2)
+            return {"ok": True, "reason": None, "q": q, "results": shape_search(raw)}
+        except BrainFetchError as e:
+            return {"ok": False, "reason": e.reason, "q": q, "results": []}
+        except TimeoutError:
+            return {"ok": False, "reason": "timeout", "q": q, "results": []}
+        except Exception:  # never a traceback or exception text on the page
+            return {"ok": False, "reason": "error", "q": q, "results": []}
 
     async def snapshot(self) -> dict[str, Any]:
         async with self._lock:

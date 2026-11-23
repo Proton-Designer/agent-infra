@@ -3,8 +3,10 @@ mounted on the PRIVATE app only (hub/app.py), never on the public one."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
@@ -15,6 +17,7 @@ from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
+from hub.rooms.service import dm_room_id
 
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 
@@ -189,3 +192,90 @@ async def post_as_owner(
         )
         result = {"ok": False, "text": f"not sent: {detail} ({e.status_code})"}
     return render(request, "console/_post.html", room=room, result=result)
+
+
+# ---------------------------------------------------------------- Agent OS additions (TASK-104): start a DM, command palette data
+async def _live_agent(db: Any, agent_id: str) -> dict | None:
+    row = await db.fetchone(
+        "SELECT id, kind, trust_tier AS tier, display_name FROM agents WHERE id=? AND revoked_at IS NULL",
+        (agent_id,),
+    )
+    return dict(row) if row else None
+
+
+@router.get("/dm/{agent_id}", response_class=HTMLResponse)
+async def dm_page(agent_id: str, request: Request) -> Response:
+    """Message an agent: an existing DM opens its room; otherwise a first-message composer (the DM is created by the send)."""
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    db = get_db(request)
+    agent = await _live_agent(db, agent_id)
+    if agent is None or agent_id == got.agent_id:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    room_id = dm_room_id(got.agent_id, agent_id)
+    if await db.fetchone("SELECT 1 FROM rooms WHERE id=?", (room_id,)):
+        return RedirectResponse(f"/dashboard/channels/{room_id}", status_code=303)
+    return render(
+        request,
+        "console/dm_new.html",
+        agent=agent,
+        result=None,
+        **await _chrome(request, got, "channels"),
+    )
+
+
+@router.post("/dm/{agent_id}/post", response_class=HTMLResponse)
+async def dm_post(
+    agent_id: str,
+    request: Request,
+    body: str = Form(max_length=16000),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """The first (or any) DM from the owner: through the normal send_dm, so contact policy, size, hop and audit apply."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    agent = await _live_agent(db, agent_id)
+    if agent is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    try:
+        sent = await messages.send_dm(db, ctx, agent_id, body, limits=get_limits(request.app.state))
+        await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.dm",
+                agent_id,
+                {"message": sent["id"], "ip": client_ip(request)},
+            )
+    except HubError as e:
+        detail = (
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+        return render(
+            request,
+            "console/_dm_post.html",
+            agent=agent,
+            result={"ok": False, "text": f"not sent: {detail} ({e.status_code})"},
+        )
+    return Response(
+        status_code=204, headers={"HX-Redirect": f"/dashboard/channels/{sent['room_id']}"}
+    )
+
+
+@router.get("/palette.json")
+async def palette_data(request: Request, ctx: AuthContext = Depends(auth.owner)) -> JSONResponse:
+    """Names the command palette can jump to: live agent ids and rooms (labels only, nothing else)."""
+    db = get_db(request)
+    agents = await db.fetchall(
+        "SELECT id FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system') ORDER BY id LIMIT 200"
+    )
+    rooms = await channels.rooms_list(db, ctx.agent_id)
+    return JSONResponse(
+        {
+            "agents": [{"id": a["id"]} for a in agents],
+            "rooms": [{"id": r["id"], "label": r["label"]} for r in rooms[:100]],
+        },
+        headers={"Cache-Control": "no-store"},
+    )

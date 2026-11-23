@@ -53,6 +53,9 @@ class Settings(BaseSettings):
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",
     ]
+    # TASK-104: the console (/dashboard) and its PIN login (/os) are reachable on the PUBLIC host too (Ayman's request: a link
+    # that works on any device). Nothing is served until a PIN is set (`hub os-pin set`); False = the public host never forwards it.
+    os_public_enabled: bool = True
     public_rate_per_min: int = 60  # per agent, requests to the public endpoint
     # The public app has no legitimate direct local caller in production (only Funnel reaches it).
     # Off: loopback Host names are refused and a direct loopback peer is NOT exempt from the

@@ -49,13 +49,13 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
         "Overview",
         "Agents",
         "Work",
-        "Channels",
+        "Chat",
         "graph",
         "indexer",
         "backup",
         "online",
         "Needs you",
-        "console.css",
+        "os.css",
     ):
         assert want in html, want
     assert 'class="chip ok"' in html  # graph/indexer ok
@@ -226,7 +226,12 @@ async def test_no_console_route_exists_on_the_public_app(tmp_path):
         pub = create_public_app(app, st, app.state.public_mcp)
 
         def leaked() -> list[str]:
-            return [p for r in pub.routes if (p := getattr(r, "path", "")).startswith("/dashboard")]
+            return [
+                p
+                for r in pub.routes
+                if (p := getattr(r, "path", "")).startswith("/dashboard")
+                and type(getattr(r, "endpoint", None)).__name__ != "ConsolePassthrough"
+            ]  # the PIN-gated passthrough (TASK-104) is the one allowed console route on the public app
 
         assert not leaked()
         pub.add_route(
@@ -240,12 +245,17 @@ async def test_no_console_route_exists_on_the_public_app(tmp_path):
             "/dashboard/classic",
             "/dashboard/fragments/statusbar",
             "/dashboard/ack",
-            "/dashboard/static/console.css",
         ):
             for method in ("GET", "POST"):
                 r = await c.request(method, p, headers={"HX-Request": "true"})
-                assert r.status_code == 404, (p, method, r.status_code)
+                assert r.status_code == 303 and r.headers["location"] == "/os/login", (
+                    p,
+                    method,
+                    r.status_code,
+                )
                 assert "AGENT HUB" not in r.text
+        # static assets are not secret and are served; they carry no data
+        assert (await c.get("/dashboard/static/os.css")).status_code == 200
 
 
 async def test_the_cache_serves_health_for_15_seconds_and_ago_formats():
@@ -280,7 +290,7 @@ async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
     hub.app.state.console_probe = fake_probe()
     await _ops(hub, "A" * 15000, "x_alert")
     c = await login(hub)
-    top = (await c.get("/dashboard")).text.split("Recent messages")[
+    top = (await c.get("/dashboard")).text.split("Live activity")[
         0
     ]  # needs + #ops (the feed has its own 400 cap)
     assert "A" * 281 not in top and "A" * 270 in top and len(top) < 12000

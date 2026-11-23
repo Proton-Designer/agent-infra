@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0d12">
+<link rel="manifest" href="/os/manifest.webmanifest">
+<link rel="icon" href="/os/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/os/icon-180.png">
+<title>Agent OS</title>
+<link rel="stylesheet" href="/dashboard/static/os.css">
+</head>
+<body class="login-body">
+<main class="login">
+<div class="login-card">
+<img class="login-logo" src="/os/icon.svg" alt="" width="56" height="56">
+<h1>Agent OS</h1>
+<p class="muted">Enter your PIN to open the console.</p>
+{% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/os/login" class="login-form">
+<input class="pin" type="password" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" maxlength="8" placeholder="PIN" autofocus required aria-label="PIN">
+<button class="btn primary" type="submit">Unlock</button>
+</form>
+</main>
+</body>
+</html>

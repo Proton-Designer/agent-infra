@@ -1,0 +1,8 @@
+<div id="brain-results">
+{% if not res.ok %}<p class="warn" role="status">Search unavailable: {{ reason_text or "error" }}.</p>
+{% elif res.q %}
+<table class="list">{% for r in res.results %}
+<tr><td>{% if r.link %}<a href="{{ r.link }}" rel="noopener noreferrer" target="_blank">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td><td class="muted">{{ r.type }}</td><td class="muted">{{ r.domain }}</td><td class="muted">{{ r.when }}{% if r.when %} ago{% endif %}</td></tr>
+{% else %}<tr><td class="muted">No notes match "{{ res.q }}".</td></tr>{% endfor %}</table>
+{% endif %}
+</div>

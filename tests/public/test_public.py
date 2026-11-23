@@ -103,7 +103,7 @@ def names(res):
 # ---------------------------------------------------------------- routes
 async def test_only_the_documented_paths_exist(rig):
     tok = await rig.agent("pub", "public")
-    for path in ["/", "/healthz", "/docs", "/openapi.json", "/dashboard", "/dashboard/work", "/dashboard/setup", "/dashboard/fragments/setup", "/dashboard/fragments/work", "/dashboard/work/goals", "/dashboard/channels", "/dashboard/channels/room-general", "/dashboard/channels/room-general/post", "/dashboard/fragments/bridges", "/dashboard/static/x.css", "/v1/agents", "/v1/goals", "/v1/goals/x",
+    for path in ["/", "/healthz", "/docs", "/openapi.json", "/v1/agents", "/v1/goals", "/v1/goals/x",
                  "/v1/inbox", "/v1/auth/introspect", "/internal/cache/clear", "/admin", "/mcp/", "/mcp/x", "/brain",
                  "/brain/", "/brain/mcp/x", PRM_PATH + "/x", "/.well-known/oauth-authorization-server", "//mcp"]:  # fmt: skip
         for headers in ({}, rig.h(tok)):
@@ -113,7 +113,18 @@ async def test_only_the_documented_paths_exist(rig):
                 assert r.status_code == 404 or path in ("/mcp/", "//mcp"), (method, path)
     assert {r.path for r in rig.app.routes} == {
         "/mcp", PRM_PATH, PRM_PATH + "/mcp", "/brain/mcp", PRM_PATH + "/brain/mcp",
+        "/os", "/os/{rest:path}", "/dashboard", "/dashboard/{rest:path}",
     }  # fmt: skip
+    # the console paths exist on the public host only as the PIN-gated passthrough: without a session they redirect to /os/login
+    for path in ["/dashboard", "/dashboard/work", "/dashboard/setup", "/dashboard/fragments/setup", "/dashboard/work/goals", "/dashboard/channels", "/dashboard/channels/room-general", "/dashboard/channels/room-general/post", "/dashboard/fragments/bridges", "/dashboard/login", "/dashboard/security"]:  # fmt: skip
+        for headers in ({}, rig.h(tok)):  # a bearer token is not a console session
+            for method in ("GET", "POST"):
+                r = await rig.client.request(method, path, headers=headers)
+                assert r.status_code == 303 and r.headers["location"] == "/os/login", (
+                    method,
+                    path,
+                    r.status_code,
+                )
 
 
 async def test_the_private_app_never_serves_the_public_host_paths_it_does_not_have(rig):
@@ -477,7 +488,10 @@ async def test_the_hub_starts_the_public_app_on_its_own_loopback_port(tmp_path):
                     await asyncio.sleep(0.1)
             assert r.status_code == 200 and r.json()["resource"] == ORIGIN  # bare = the origin
             assert (await c.get("/v1/agents")).status_code == 404
-            assert (await c.get("/dashboard")).status_code == 404
+            r = await c.get("/dashboard")
+            assert (
+                r.status_code == 303 and r.headers["location"] == "/os/login"
+            )  # the console is behind the PIN (TASK-104)
             assert (await c.post("/mcp", json={})).status_code == 401
     async with httpx.AsyncClient() as c2:  # stopped with the hub
         with pytest.raises(httpx.ConnectError):
