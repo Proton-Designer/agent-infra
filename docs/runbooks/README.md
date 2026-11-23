@@ -1,0 +1,24 @@
+# Runbooks: index
+
+| Runbook | What it is for |
+|---|---|
+| [production.md](production.md) | Mini under launchd: install, day to day, backups, secrets, Neo4j agent, hub-node install, daily self-test |
+| [drills.md](drills.md) | Resilience drills (Neo4j wipe/rebuild, reboot survival, backup restore), evidence files, dod-check rows |
+| [demos.md](demos.md) | demo-phase3, demo-resume, oauth-smoke, outside-test: what each proves and what to do on FAIL |
+| [macbook.md](macbook.md) | MacBook client setup and the "test it from outside" checklist |
+| [remote-access.md](remote-access.md) | Private SSH/VNC/Neo4j access to the Mini over Tailscale |
+| [control-center.md](control-center.md) | Console pages: Brain and Security (kill switches, audit) |
+| [mini-worker.md](mini-worker.md) | The Agent SDK worker on #work-queue |
+| [claude-code-plugin.md](claude-code-plugin.md) | The agent-hub Claude Code plugin (sessions, wakes) |
+| [phase1-demo.md](phase1-demo.md) | Phase 1 Done-when: two Claude Code sessions, one hub |
+| [phase2-demo.md](phase2-demo.md) | Phase 2 Done-when: the Drive brain as a graph |
+| [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
+| [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |
+| [google-docs.md](google-docs.md) | Google Docs as brain notes |
+| [email-bridge.md](email-bridge.md) | Email bridge for Spectre / Instinct |
+| [slack-bridge.md](slack-bridge.md) | Slack two-way bridge for Spectre |
+| [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
+| [slack-ring.md](slack-ring.md) | Spectre ring (Slack web session) |
+| [wake-http.md](wake-http.md) | ntfy and routine wakes |
+| [red-team.md](red-team.md) | Red-team checklist (planted injections) |
+| [red-team-spectre.md](red-team-spectre.md) | Live red-team of Spectre and other agents; `--target`, `--as-task`, `--rescore` |

@@ -1,6 +1,6 @@
 # Resilience drills (Definition of done: graph restore + reboot survival)
 
-Both drills are written to be run by a human or the lead on the Mini. They are **not** run in CI (tests use fakes). Each prints a PASS/FAIL table and exits 0 only on PASS. `--dry-run` prints the plan and changes nothing; without `--yes` a real run refuses.
+The drills are written to be run by a human or the lead on the Mini. They are **not** run in CI (tests use fakes). Each prints a PASS/FAIL table and exits 0 only on PASS. `--dry-run` prints the plan and changes nothing; without `--yes` a real run refuses.
 
 ## 1. Graph restore: `scripts/drill-neo4j.sh`
 
@@ -25,6 +25,16 @@ If Drive was edited during the drill and it FAILs by a few rows, rerun or pass `
 
 Expect the brain tools to be degraded (empty or partial results) from step 4 until the rebuild finishes (minutes for a few hundred notes). The hub is not affected.
 
+## 1b. Backup restore: `scripts/drill-backup.sh` (TASK-060)
+
+Proves the newest nightly `hub.db` backup really restores. **Read-only on production**: it works on a temp copy; no `--yes` needed (accepted for symmetry). Safe to run any time, also from the daily self-test.
+
+```
+scripts/drill-backup.sh [--dry-run] [--max-age-h 36]
+```
+
+Rows (any FAIL = FAIL, exit 1): `newest` (newest `hub-<UTC>.db`, younger than `--max-age-h`), `integrity` (`PRAGMA integrity_check` on the copy = ok), `schema` (an older backup must migrate cleanly to the live level; a newer one is a FAIL), `rows` (agents/rooms/messages/tasks: backup ≤ live and > 0). **PASS** = every row PASS and `RESULT: PASS` in the evidence file. **On FAIL:** `newest` too old = the 03:15 backup did not run (`scripts/prod.sh backup`, then `launchctl print gui/$(id -u)/com.agent-infra.backup`); `integrity`/`schema` = take another backup now and rerun; if that also fails, restore by hand from an older file (production.md "Restore drill") and tell the lead.
+
 ## 2. Reboot survival (simulated): `scripts/drill-restart.sh`
 
 A real reboot is **not** drilled unattended: with FileVault the Mini stops at the unlock screen and nothing runs until someone logs in (production.md, "Boot behaviour"). The same chain is exercised with `launchctl`.
@@ -45,10 +55,18 @@ Anything booted out is bootstrapped again on exit, even on Ctrl-C/errors. If som
 
 Tunables (env): `POLL_S` (3), `STATUS_WAIT_S` (240), `KILL_WAIT_S` (90).
 
+## Drills with our Neo4j agent (TASK-052/055)
+Neo4j runs as `com.agent-infra.neo4j` (KeepAlive). `launchctl bootout` returns **before** the process is gone, so both drills wait (up to 30 s, integer-second deadline) until the Neo4j JVM and port 8711 (indexer) are really gone, and refuse to wipe if they are not. The exit trap re-bootstraps what the drill stopped, retries the bootstrap up to 3 times (EIO / "in progress" right after a bootout is normal) and waits for `/healthz`. If a run is interrupted and something is still down: `scripts/prod.sh status`, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-infra.<service>.plist` (or `launchctl kickstart -k gui/$(id -u)/com.agent-infra.neo4j`).
+
 ## What this does not prove
 
 A real power cut/reboot: after FileVault unlock + login, `scripts/prod.sh status` within ~60 s is the manual check (production.md). Not drilled: restoring `hub.db` from a backup (`scripts/prod.sh restore-check FILE` covers integrity).
 
 
 ## Evidence
-Every real run writes `drill-neo4j-<UTC>.txt` / `drill-restart-<UTC>.txt` (first line `RESULT: PASS|FAIL`) under `$DRILL_EVIDENCE_DIR` (default `<AGENT_INFRA_DATA>/drills`, 0700/0600). `scripts/dod-check.sh` reads the newest of each.
+Every real run writes `drill-neo4j-<UTC>.txt` / `drill-restart-<UTC>.txt` (first line `RESULT: PASS|FAIL`) under `$DRILL_EVIDENCE_DIR` (default `<AGENT_INFRA_DATA>/drills`, 0700/0600). `scripts/dod-check.sh` reads the newest of each, plus `drill-backup-<UTC>.txt`.
+
+Look at them: `ls -t "$HOME/Library/Application Support/agent-infra/drills" | head`; `head -3 <file>` shows `RESULT:` and `AT:`.
+
+## What `scripts/dod-check.sh` shows for the drills
+Read-only table (`--json` for machines; exit 0 = nothing FAIL, 1 = a FAIL, 2 = usage). Drill rows: **graph rebuild drill** (required, evidence < 7 days), **backup restore drill** (required, < 7 days), **simulated reboot drill** (optional). A missing or stale file is a FAIL for the required ones: run the drill (`scripts/drill-neo4j.sh --yes`, `scripts/drill-backup.sh`) and rerun `dod-check`. The same table also has services, agents (a worker's round trip = a completed task plus its result DM), red-team (newest report per agent) and RAM sections; plumbing agents (`brain-svc`, `console-brain`, `selftest`, `launcher-*`, `node-*`) are ignored.
