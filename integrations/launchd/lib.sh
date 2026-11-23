@@ -1,7 +1,9 @@
 # shellcheck shell=bash
 # Shared launchd helper, sourced by every installer (TASK-071). Needs bash; the caller sets nothing but may override:
 #   LAUNCHCTL (default launchctl), LAUNCHD_GONE_S (25: wait for the old job to disappear; launchd's own ExitTimeOut is 20 s), LAUNCHD_TRIES (3 bootstrap tries),
-#   LAUNCHD_POLL_S (1: pause between polls/tries), LAUNCHD_VERIFY_S (5: wait for state running / a pid).
+#   LAUNCHD_POLL_S (1: pause between polls/tries), LAUNCHD_VERIFY_S (5: wait for state running / a pid),
+#   LAUNCHD_FREE_PORTS ("8700 8720": loopback ports that must be free before bootstrap), LAUNCHD_FREE_PORTS_S (30),
+#   LAUNCHD_PORT_PROBE (tests: a command that exits 0 when the port given as $1 is busy), CURL (curl).
 #
 #   launchd_reload <label> <plist> [--scheduled]
 #     1. bootout (a job that is not loaded is fine)
@@ -11,9 +13,48 @@
 #     4. verify: the label must be loaded; unless --scheduled (a calendar job that only runs at its time) it should also be
 #        running (state = running / a pid). Loaded but not running only WARNS (a worker without its Keychain item exits at
 #        once; the install itself is fine), it does not fail.
+#   With LAUNCHD_FREE_PORTS set, step 2b waits (<= LAUNCHD_FREE_PORTS_S) until nothing listens on those ports: the old process
+#   keeps its sockets for a moment after the job is gone, and a new hub that starts into them dies with Errno 48 and crash-loops
+#   under KeepAlive (2026-11-22 20:11, kickstart -k). It never kills anything: a port held by a stranger is a clear failure.
 #   Returns 0, or 1 with one clear line on stderr: the service has been booted out and is now NOT running (step 1 already
 #   happened), plus the exact manual command. ("already" in a bootstrap error counts as success because step 2 proved the old
 #   job was gone; the loaded check in step 4 still has to hold. A bootout that fails for any reason is ignored: step 2 decides.)
+# True (0) when something listens on 127.0.0.1:$1.
+launchd_port_busy() {
+  if [ -n "${LAUNCHD_PORT_PROBE:-}" ]; then "$LAUNCHD_PORT_PROBE" "$1"; return; fi
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# launchd_wait_ports <label> <plist> <port>...: wait until all are free. Returns 1 (message on stderr) on timeout.
+launchd_wait_ports() {
+  local label="$1" plist="$2"; shift 2
+  local dom="gui/$(id -u)" secs="${LAUNCHD_FREE_PORTS_S:-30}" poll="${LAUNCHD_POLL_S:-1}" p end busy
+  end=$((SECONDS + secs))
+  while true; do
+    busy=""
+    for p in "$@"; do launchd_port_busy "$p" && busy="$busy $p"; done
+    [ -z "$busy" ] && return 0
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "launchd_reload: port(s)${busy} on 127.0.0.1 still held ${secs}s after $label was booted out: $label is NOT running. Who holds it: lsof -nP -iTCP:${busy# } -sTCP:LISTEN . Once it is free: launchctl bootstrap $dom $plist" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
+# launchd_wait_healthy <label> <url> [timeout_s]: wait for HTTP 200 from <url> (default 60 s). Returns 1 with a clear message.
+launchd_wait_healthy() {
+  local label="$1" url="$2" secs="${3:-${LAUNCHD_HEALTHY_S:-60}}" poll="${LAUNCHD_POLL_S:-1}" end svc="${1#com.agent-infra.}"
+  end=$((SECONDS + secs))
+  while ! "${CURL:-curl}" -fsS -o /dev/null --max-time 2 "$url" >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "launchd_reload: $label did not answer $url within ${secs}s: it is NOT serving (loaded but not healthy, or crash-looping). See ~/Library/Logs/agent-infra/$svc.err.log, then: scripts/prod.sh restart $svc" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+}
+
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
@@ -27,6 +68,10 @@ launchd_reload() {
     fi
     sleep "$poll"
   done
+  if [ -n "${LAUNCHD_FREE_PORTS:-}" ]; then
+    # shellcheck disable=SC2086  # a space-separated list of ports
+    launchd_wait_ports "$label" "$plist" $LAUNCHD_FREE_PORTS || return 1
+  fi
   out=""
   for ((i = 1; i <= tries; i++)); do
     if out="$("$lc" bootstrap "$dom" "$plist" 2>&1)"; then out=""; break; fi

@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -244,3 +247,92 @@ def test_hub_node_installer_survives_an_eio_after_bootout(rig, tmp_path):
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert len(rig.lines("bootstrap")) == 2
+
+
+# ---- TASK-087: the hub restart without the port race ----
+
+
+def listener() -> tuple[socket.socket, int]:
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(
+        512
+    )  # a big backlog: the probe connections must not fill it (a full backlog looks like a closed port)
+    return srv, srv.getsockname()[1]
+
+
+def test_a_held_port_is_waited_for_and_the_bootstrap_comes_after_it_frees(rig):
+    rig.load()
+    srv, port = listener()
+    t0 = time.monotonic()
+    threading.Timer(1.5, srv.close).start()  # the old process lets go after 1.5 s
+    r = rig.reload(LAUNCHD_FREE_PORTS=str(port), LAUNCHD_FREE_PORTS_S="20", LAUNCHD_POLL_S="0.1")
+    assert r.returncode == 0, r.stderr
+    assert time.monotonic() - t0 >= 1.4  # it really waited
+    assert len(rig.lines("bootstrap")) == 1
+
+
+def test_a_port_that_never_frees_fails_without_bootstrapping_and_says_the_service_is_down(rig):
+    rig.load()
+    srv, port = listener()
+    try:
+        r = rig.reload(LAUNCHD_FREE_PORTS=f"{port}", LAUNCHD_FREE_PORTS_S="1", LAUNCHD_POLL_S="0.1")
+    finally:
+        srv.close()
+    assert r.returncode == 1 and rig.lines("bootstrap") == []
+    assert f"{port}" in r.stderr and "NOT running" in r.stderr and "lsof -nP" in r.stderr
+    assert f"launchctl bootstrap gui/{os.getuid()} {rig.plist}" in r.stderr
+    assert not (
+        rig.state / "loaded" / LABEL
+    ).exists()  # booted out, and we said so; nothing was killed
+
+
+def test_a_free_port_costs_nothing_and_every_listed_port_is_checked(rig):
+    srv, busy = listener()
+    free_srv, free = listener()
+    free_srv.close()  # a port nobody listens on
+    try:
+        assert (
+            rig.reload(LAUNCHD_FREE_PORTS=str(free), LAUNCHD_FREE_PORTS_S="1").returncode == 0
+        )  # positive control
+        r = rig.reload(
+            LAUNCHD_FREE_PORTS=f"{free} {busy}", LAUNCHD_FREE_PORTS_S="1", LAUNCHD_POLL_S="0.1"
+        )
+        assert (
+            r.returncode == 1
+            and str(busy) in r.stderr
+            and str(free) not in r.stderr.split("lsof")[0]
+        )
+    finally:
+        srv.close()
+
+
+def healthy(
+    rig: Rig, url: str, *, up_after: int, secs: str = "5"
+) -> subprocess.CompletedProcess[str]:
+    curl = rig.tmp / "curl"
+    n = rig.tmp / "curl_n"
+    curl.write_text(
+        f'#!/bin/sh\nn=$(cat "{n}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{n}"\n[ "$n" -gt {up_after} ]\n'
+    )
+    curl.chmod(0o755)
+    e = {**os.environ, "CURL": str(curl), "LAUNCHD_POLL_S": "0", "LAUNCHD_HEALTHY_S": secs}
+    return subprocess.run(
+        ["bash", "-c", f'. "{LIB}"; launchd_wait_healthy com.agent-infra.hub "$1"', "x", url],
+        env=e, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+
+
+def test_wait_healthy_retries_until_the_url_answers(rig):
+    r = healthy(rig, "http://127.0.0.1:8700/healthz", up_after=3)
+    assert r.returncode == 0 and (rig.tmp / "curl_n").read_text().strip() == "4"
+
+
+def test_wait_healthy_failure_says_not_serving_and_names_the_restart_command(rig):
+    r = healthy(rig, "http://127.0.0.1:8700/healthz", up_after=10**9, secs="1")
+    assert (
+        r.returncode == 1
+        and "NOT serving" in r.stderr
+        and "scripts/prod.sh restart hub" in r.stderr
+    )
+    assert "http://127.0.0.1:8700/healthz" in r.stderr and "hub.err.log" in r.stderr

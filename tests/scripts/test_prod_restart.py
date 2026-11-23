@@ -1,0 +1,143 @@
+"""`scripts/prod.sh restart <service>` (TASK-087): bootout -> wait until the job AND its ports are gone -> bootstrap -> wait for
+/healthz. Never `launchctl kickstart -k` (the 2026-11-22 20:11 Errno 48 crash loop). Fakes only: a stateful fake launchctl, a
+fake uv (only `ops ports|url` reach the real ops), a probe file per busy port, a fake curl."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ops import health as hl
+from tests.scripts import fake_launchctl
+
+ROOT = Path(__file__).resolve().parents[2]
+PROD = ROOT / "scripts" / "prod.sh"
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.bin, self.agents, self.data = tmp / "bin", tmp / "LaunchAgents", tmp / "data"
+        for d in (self.bin, self.agents, self.data, tmp / "logs", tmp / "home"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.log, self.state = tmp / "lclog", tmp / "lcstate"
+        fake_launchctl.install(self.bin / "launchctl", self.state, self.log)
+        # fake uv: `ops check` passes (the real check needs secrets), `ops ports|url` run the real ops
+        (self.bin / "uv").write_text(
+            "#!/bin/bash\n"
+            'args=("$@"); i=0\n'
+            'for a in "${args[@]}"; do [ "$a" = ops ] && break; i=$((i+1)); done\n'
+            'rest=("${args[@]:$((i+1))}")\n'
+            '[ "${rest[0]}" = check ] && exit 0\n'
+            f'PYTHONPATH={ROOT} exec {sys.executable} -m ops "${{rest[@]}}"\n'
+        )
+        (
+            self.bin / "probe"
+        ).write_text(  # busy while the file busy_<port> holds a positive number; each probe uses one
+            f'#!/bin/sh\nf="{tmp}/busy_$1"\necho "$1" >> "{tmp}/probed"\n[ -f "$f" ] || exit 1\n'
+            'n=$(cat "$f"); [ "$n" -gt 0 ] || exit 1\n[ "$n" = 999999 ] || echo $((n-1)) > "$f"\nexit 0\n'
+        )
+        (self.bin / "curl").write_text(
+            f'#!/bin/sh\necho "$*" >> "{tmp}/curled"\n[ -f "{tmp}/unhealthy" ] && exit 22\nexit 0\n'
+        )
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+        (self.agents / "com.agent-infra.hub.plist").write_text("<plist/>")
+        (self.state / "loaded").mkdir(parents=True, exist_ok=True)
+        (self.state / "loaded" / "com.agent-infra.hub").write_text("")  # today: the hub is running
+
+    def busy(self, port: int, probes: int) -> None:
+        (self.tmp / f"busy_{port}").write_text(str(probes))
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        e = {
+            **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
+            "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents),
+            "AGENT_INFRA_LOGS": str(self.tmp / "logs"), "LAUNCHD_PORT_PROBE": str(self.bin / "probe"),
+            "CURL": str(self.bin / "curl"), "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2",
+            "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0", **env,
+        }  # fmt: skip
+        return subprocess.run(
+            ["bash", str(PROD), "restart", *args],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def verbs(self) -> list[str]:
+        t = self.log.read_text() if self.log.exists() else ""
+        return [x.split()[1] for x in t.splitlines()]
+
+    def probed(self) -> set[str]:
+        f = self.tmp / "probed"
+        return set(f.read_text().split()) if f.exists() else set()
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def test_restart_boots_out_waits_for_the_ports_bootstraps_and_checks_healthz(rig):
+    rig.busy(8700, 3)  # the old hub still holds both ports for a few polls
+    rig.busy(8720, 5)
+    r = rig.run("hub")
+    assert r.returncode == 0, r.stdout + r.stderr
+    v = rig.verbs()
+    assert "kickstart" not in v and v.index("bootout") < v.index("bootstrap")
+    assert rig.probed() >= {"8700", "8720"}  # both the private and the public port were waited for
+    assert "http://127.0.0.1:8700/healthz" in (rig.tmp / "curled").read_text()
+    assert "restarted, http://127.0.0.1:8700/healthz answers" in r.stdout
+
+
+def test_a_port_that_never_frees_fails_before_the_bootstrap_and_says_the_hub_is_not_running(rig):
+    rig.busy(8720, 999999)  # a stranger (or a wedged old hub) holds the public port
+    r = rig.run("hub")
+    assert r.returncode == 1 and "bootstrap" not in rig.verbs()
+    assert "8720" in r.stderr and "NOT running" in r.stderr
+    assert "booted out and is NOT running" in r.stdout
+    assert (
+        f"launchctl bootstrap gui/{os.getuid()}" in r.stderr
+    )  # the command to start it once the port is free
+
+
+def test_a_hub_that_loads_but_never_answers_is_reported_not_healthy(rig):
+    (rig.tmp / "unhealthy").write_text("")
+    r = rig.run("hub")
+    assert r.returncode == 1 and "bootstrap" in rig.verbs()
+    assert (
+        "NOT serving" in r.stderr
+        and "restarted but NOT healthy" in r.stdout
+        and "scripts/prod.sh restart hub" in r.stderr
+    )
+
+
+def test_a_missing_plist_is_a_clear_refusal_and_nothing_is_booted_out(rig):
+    (rig.agents / "com.agent-infra.hub.plist").unlink()
+    r = rig.run("hub")
+    assert r.returncode == 1 and "is missing" in r.stdout and rig.verbs() == []
+
+
+def test_the_restart_section_never_uses_kickstart_for_the_services():
+    s = PROD.read_text()
+    section = s[s.index("  restart)") : s.index("  logs)")]
+    lines = section.splitlines()
+    start = next(n for n, x in enumerate(lines) if "TASK-087" in x)
+    body = "\n".join(x for x in lines[start:] if not x.lstrip().startswith("#"))
+    assert "kickstart" not in body and "launchd_reload" in body and "launchd_wait_healthy" in body
+
+
+def test_ports_and_urls_come_from_ops(monkeypatch):
+    assert hl.service_ports("hub") == [8700, 8720]
+    assert hl.service_ports("hub", {"HUB_PUBLIC_PORT": "9000"}) == [8700, 9000]
+    assert hl.service_ports("hub", {"HUB_PUBLIC_PORT": "junk"}) == [
+        8700,
+        8720,
+    ]  # a bad value never widens or empties the wait
+    assert hl.service_ports("brain-mcp") == [8710] and hl.service_ports("brain-indexer") == [8711]
+    assert hl.service_url("hub") == "http://127.0.0.1:8700/healthz"

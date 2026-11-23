@@ -17,6 +17,25 @@ CHECKS = (
     ("brain-indexer", "http://127.0.0.1:8711/healthz"),
 )
 NEO4J = ("127.0.0.1", 7687)
+# loopback ports each service binds (ops.config fixes them); the hub also binds the public endpoint's port
+SERVICE_PORTS = {"hub": (8700,), "brain-mcp": (8710,), "brain-indexer": (8711,)}
+PUBLIC_PORT_DEFAULT = 8720
+
+
+def service_ports(name: str, site: dict[str, str] | None = None) -> list[int]:
+    """Ports that must be free before `name` starts: always, for the hub, the public port too (HUB_PUBLIC_PORT, default 8720):
+    an old hub holds it until it is really gone (the 2026-11-22 20:11 crash loop)."""
+    ports = list(SERVICE_PORTS[name])
+    if name == "hub":
+        raw = (site or {}).get("HUB_PUBLIC_PORT", "")
+        ports.append(int(raw) if raw.isdigit() and 0 < int(raw) < 65536 else PUBLIC_PORT_DEFAULT)
+    return ports
+
+
+def service_url(name: str) -> str:
+    return dict(CHECKS)[name]
+
+
 # docs/30 §5 targets (MB): stack total 1.5-3.5 GB; Neo4j capped at 1536 MB
 RAM_BUDGET_MB = {"neo4j": 1536, "hub+brain": 450, "other": 400}
 

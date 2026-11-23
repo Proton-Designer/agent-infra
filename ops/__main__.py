@@ -179,6 +179,21 @@ def cmd_health(a: argparse.Namespace) -> int:
     return 0 if all(h.ok for h in res) and not any(r.state == sv.DOWN for r in rows) else 1
 
 
+def cmd_ports(a: argparse.Namespace) -> int:
+    """`ops ports <service>`: the loopback ports to free before a restart, space separated (prod.sh restart)."""
+    try:
+        site = load_prod_env(layout().prod_env)
+    except ConfigError:
+        site = {}
+    print(" ".join(str(p) for p in hl.service_ports(a.service, site)))
+    return 0
+
+
+def cmd_url(a: argparse.Namespace) -> int:
+    print(hl.service_url(a.service))
+    return 0
+
+
 def cmd_ram(a: argparse.Namespace) -> int:
     for k, v in hl.rss_mb().items():
         budget = hl.RAM_BUDGET_MB[k]
@@ -222,6 +237,10 @@ def main(args: list[str] | None = None) -> int:
     rc.set_defaults(fn=cmd_restore_check)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
+    for name, fn in (("ports", cmd_ports), ("url", cmd_url)):
+        q = sub.add_parser(name)
+        q.add_argument("service", choices=SERVICES)
+        q.set_defaults(fn=fn)
     ns = p.parse_args(args)
     return int(ns.fn(ns))
 

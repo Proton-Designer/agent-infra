@@ -5,7 +5,7 @@
 #   scripts/prod.sh install [--dry-run]   dirs 0700, render plists, load services whose secrets exist
 #   scripts/prod.sh uninstall             unload and remove the plists (data and logs are kept)
 #   scripts/prod.sh status                launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
-#   scripts/prod.sh restart [service]     kickstart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
+#   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
@@ -126,15 +126,19 @@ case "$cmd" in
     else
       list=("${SERVICES[@]}")
     fi
+    # TASK-087: never `launchctl kickstart -k` (it starts the new process while the old one still holds its ports: Errno 48,
+    # a crash loop of ~1 min on 2026-11-22). bootout, wait until the job AND its ports are gone, bootstrap, wait for /healthz.
     for s in "${list[@]}"; do
       if ! ops check "$s"; then echo ">> $s: not restarted (problems above)"; continue; fi
-      if launchctl print "gui/$UID_/com.agent-infra.$s" >/dev/null 2>&1; then
-        launchctl kickstart -k "gui/$UID_/com.agent-infra.$s"
-      else
-        launchd_reload "com.agent-infra.$s" "$AGENTS/com.agent-infra.$s.plist" || { echo ">> $s: NOT restarted (see above)"; continue; }
-      fi
-      echo ">> $s: restarted"
+      plist="$AGENTS/com.agent-infra.$s.plist"
+      [ -f "$plist" ] || { echo ">> $s: NOT restarted: $plist is missing (scripts/prod.sh install)"; rc=1; continue; }
+      ports="$(ops ports "$s")" || { echo ">> $s: NOT restarted: cannot work out its ports"; rc=1; continue; }
+      url="$(ops url "$s")"
+      LAUNCHD_FREE_PORTS="$ports" launchd_reload "com.agent-infra.$s" "$plist" || { echo ">> $s: NOT restarted: it was booted out and is NOT running (see above)"; rc=1; continue; }
+      launchd_wait_healthy "com.agent-infra.$s" "$url" || { echo ">> $s: restarted but NOT healthy (see above)"; rc=1; continue; }
+      echo ">> $s: restarted, $url answers"
     done
+    exit "${rc:-0}"
     ;;
   logs)
     t="${1:-}"
