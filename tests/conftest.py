@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from pathlib import Path
 
 import pytest
 from pydantic_settings import BaseSettings
@@ -35,7 +36,9 @@ def _settings_classes() -> list[type[BaseSettings]]:
 
 
 @pytest.fixture(autouse=True)
-def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # no test may see the developer's real LaunchAgents (the console's service rows look for hub-node, mini-worker, ...)
+    monkeypatch.setenv("AGENT_INFRA_AGENTS", str(tmp_path / "no-LaunchAgents"))
     for key in list(os.environ):
         if key.startswith(_PREFIXES) and not key.startswith(_KEEP_PREFIX):
             monkeypatch.delenv(key)

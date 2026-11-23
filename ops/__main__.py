@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ops import backup as bk
 from ops import health as hl
+from ops import services as sv
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
 from ops.logs import rotate_logs
 from ops.paths import ALL_UNITS, SERVICES, layout
@@ -169,7 +170,13 @@ def cmd_health(a: argparse.Namespace) -> int:
     res = hl.check_all()
     for h in res:
         print(f"{'ok  ' if h.ok else 'DOWN'} {h.name:<14} {h.detail}")
-    return 0 if all(h.ok for h in res) else 1
+    # the services around the hub (TASK-079): read-only; "off" (not installed) and WARN do not fail the status, DOWN does
+    rows = sv.gather(layout(), uid=os.getuid())
+    for r in rows:
+        print(
+            f"{ {'ok': 'ok  ', 'warn': 'WARN', 'down': 'DOWN', 'off': 'off '}[r.state] } {r.name:<14} {r.detail}"
+        )
+    return 0 if all(h.ok for h in res) and not any(r.state == sv.DOWN for r in rows) else 1
 
 
 def cmd_ram(a: argparse.Namespace) -> int:

@@ -118,6 +118,87 @@ def newest_backup(db_path: str) -> float | None:
     return max(times) if times else None
 
 
+SERVICES_TTL_S = 30.0
+_STATE = {"ok": OK, "warn": WARN, "down": BAD, "off": OFF}
+
+
+def service_files(db_path: str) -> dict[str, Any]:
+    """The file-side facts of the services row builders (plists present, the worker's ledger, tailscaled's socket): plain
+    file reads and one unix-socket connect, run in the cache's thread. NEVER launchctl or any subprocess."""
+    from ops import services as sv
+    from ops.paths import layout
+
+    lay = layout()
+    hub_dir = Path(db_path).expanduser().resolve().parent
+    if hub_dir.name == "hub":  # <data>/hub/hub.db -> the data dir the services were installed under
+        lay = type(lay)(home=lay.home, data=hub_dir.parent, logs=lay.logs, agents=lay.agents)
+    return {
+        "installed": {k: sv.installed(lay, k) for k in sv.LABELS},
+        "ledger": sv.ledger_facts(lay),
+        "socket": sv.tailscaled_socket_ok(lay),
+    }
+
+
+async def service_rows(db: Database, app_state: Any, now: datetime | None = None) -> list[Any]:
+    """hub-node, mini-worker, selftest, our Neo4j agent, tailscaled as ops.services rows (launchd unknown here): the files via
+    the health cache's thread, the DB facts with the same SQL as `prod.sh status`, both cached (SERVICES_TTL_S)."""
+    from ops import services as sv
+
+    now = now or datetime.now(UTC)
+    files = await _cache(app_state).get(
+        "service_files", SERVICES_TTL_S, lambda: service_files(app_state.settings.db_path)
+    )
+    hit = getattr(app_state, "console_service_db", None)
+    t = time.monotonic()
+    if hit and t - hit[0] < SERVICES_TTL_S:
+        nodes, wake, task, line = hit[1]
+    else:
+
+        async def one(sql: str) -> dict[str, Any] | None:
+            r = await db.fetchone(sql)
+            return dict(r) if r else None
+
+        try:
+            nodes = [dict(r) for r in await db.fetchall(sv.NODE_SQL)]
+            wake, task, line = (
+                await one(sv.WAKE_SQL),
+                await one(sv.TASK_SQL),
+                await one(sv.SELFTEST_SQL),
+            )
+        except Exception:  # never break the status bar over a read model
+            nodes = wake = task = line = None
+        app_state.console_service_db = (t, (nodes, wake, task, line))
+    ins = files["installed"]
+    return [
+        sv.node_row(ins["hub-node"], None, False, nodes, wake, now),
+        sv.worker_row(ins["mini-worker"], None, False, files["ledger"], task, now),
+        sv.selftest_row(ins["selftest"], None, False, line, now),
+        sv.neo4j_agent_row(ins["neo4j-agent"], None, False),
+        sv.tailscaled_row(ins["tailscaled"], None, False, files["socket"]),
+    ]
+
+
+def _service_items(rows: list[Any]) -> list[dict[str, str]]:
+    """Status-bar items: node / worker / selftest whenever installed; neo4j agent and tailscaled only when something is off."""
+    items = []
+    for r in rows:
+        if r.state == "off":
+            continue
+        if r.name in ("neo4j-agent", "tailscaled") and r.state == "ok":
+            continue
+        text = {"ok": "\u2713", "warn": "check", "down": "down"}[r.state]
+        if r.name == "mini-worker":
+            m = re.search(r"runs (\d+)/(\d+)", r.detail)
+            text = f"{m.group(1)}/{m.group(2)}" if m and r.state != "down" else text
+        elif r.name == "selftest" and r.state != "ok":
+            text = "FAIL" if "FAIL" in r.detail else text
+        label = {"hub-node": "node", "mini-worker": "worker", "neo4j-agent": "neo4j agent"}.get(
+            r.name, r.name
+        )
+        items.append(_item(r.name, label, _STATE[r.state], text))
+    return items
+
+
 async def _status_of(obj: Any) -> dict[str, Any] | None:
     if obj is None:
         return None
@@ -285,6 +366,10 @@ async def status_bar(
                 f"{round(hrs)} h",
             )
         )
+    try:
+        items += _service_items(await service_rows(db, app_state))
+    except Exception:  # ops not importable / unreadable files: the rest of the bar still renders
+        pass
     online = await db.fetchone(
         "SELECT COUNT(*) AS n FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
         " AND p.status IN ('idle','busy','blocked') AND (p.connected=1 OR p.heartbeat_at > ?)",
