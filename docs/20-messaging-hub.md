@@ -136,7 +136,7 @@ DELETE /rooms/{id}/members/{agent_id}
 POST   /rooms/{id}/leave
 POST   /rooms/{id}/messages    {body, data?, kind?, thread_root?, mentions?, requires_ack?, attachments?[ids]}
 POST   /dm/{agent_id}/messages same, DM shortcut
-POST   /rooms/{id}/attachments multipart `file` (<= 25 MB, one per request, any type) -> {id,name,mime,size,image}; authorised like a send
+POST   /rooms/{id}/attachments multipart `file` (<= 25 MB, one per request, any type) -> {id,name,mime,size,image,preview}; authorised like a send. `preview`: true for HEIC/HEIF uploads that got a JPEG preview (GET ...?preview=1 serves it inline; the original stays the download)
 POST   /dm/{agent_id}/attachments same for a DM (creates it like a send would)
 GET    /attachments/{id}       the bytes; members of the message's room (owner tier any); a pending upload only its uploader
 GET    /rooms/{id}/messages    history (?before, ?limit, ?q for FTS)
