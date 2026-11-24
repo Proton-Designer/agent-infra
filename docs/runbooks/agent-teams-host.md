@@ -50,3 +50,12 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 | a member window shows "no token in Keychain item agent-hub-team" | the identities step did not store its token (or the Keychain is locked): rerun the run (idempotent; a missing token on an existing agent is rotated) |
 | supervisor logs `settle_timeout` | a dialog it does not know (Claude Code changed its wording): attach, answer it, update `hub_teams/dialogs.py` |
 | team stays `provisioning` | the run never finished: the hub marks a run silent for 30 min as failed; check `supervisor.log` and rerun |
+
+## Verified live (2026-11-24, Mac mini, `scripts/teams-live-smoke.py`)
+A real 2-member team (lead sonnet + engineer haiku) in `~/dev/scratch-team`, real hub identities and Keychain items, torn down afterwards: 13/13 checks.
+* Provision run: 7 steps ok in 15 s (identities created through the admin CLI, charter, hooks, two claude sessions up with all dialogs answered).
+* Both sessions loaded their grounding through the SessionStart hook (found in their transcripts by the fixed session id).
+* The kickoff DM reached the lead over the hub (Channels push); the lead built a scaffold, tasked the engineer, the engineer answered by DM.
+* Supervisor tick reported real ctx % and idle/busy per member; killing the engineer's window was repaired (`--resume` of the same session).
+* The forbidden-ops gate denied a force push; teardown revoked the agents, deleted the Keychain items, killed the session, removed the directory.
+Not exercised live (covered by tests on a fake claude): compaction at a threshold, usage pause/resume, hub-issued stop/pause/resume/edit runs, and `team_launch` through a real hub-node (needs TASK-150 on the hub).
