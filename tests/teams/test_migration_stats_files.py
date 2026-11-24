@@ -51,7 +51,7 @@ async def test_017_keeps_existing_goals_and_tasks(tmp_path, monkeypatch):
         )
     ]
     monkeypatch.undo()
-    assert await mg.migrate(db) == [17]
+    assert (await mg.migrate(db))[0] == 17  # later migrations (018+) may follow
     after = [
         dict(r)
         for r in await db.fetchall(
