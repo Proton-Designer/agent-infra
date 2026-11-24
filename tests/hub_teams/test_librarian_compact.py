@@ -60,7 +60,7 @@ class Rig:
         self.set_pct(pct)
 
     def set_pct(self, pct: float) -> None:
-        write_transcript(self.projects, self.folder, int(pct / 100 * 200_000) - 10)
+        write_transcript(self.projects, self.folder, int(pct / 100 * 1_000_000) - 10)
 
     def step(self, advance: float = 60) -> str:
         self.clock += advance
@@ -161,9 +161,9 @@ def test_off_not_running_and_state_reset_when_the_session_goes_away(tmp_path):
 
 
 def test_context_window_override_and_env_threshold(tmp_path, monkeypatch):
-    monkeypatch.setenv("LIBRARIAN_CTX_WINDOW", "1000000")
+    monkeypatch.setenv("LIBRARIAN_CTX_WINDOW", "5000000")
     r = Rig(tmp_path, pct=60)
-    assert r.c.pct() < 25  # 120k tokens of a 1M window
+    assert r.c.pct() < 15  # 600k tokens of a 5M window (a 1M window would say 60)
     monkeypatch.setenv("LIBRARIAN_COMPACT_PCT", "10")
     monkeypatch.setenv("LIBRARIAN_DIR", str(tmp_path / "x"))
     assert lc.from_env().threshold == 10

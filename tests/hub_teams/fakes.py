@@ -136,3 +136,44 @@ def hub_payload(
         "home_dir": home,
         "policies": policies or {},
     }
+
+
+class RecTmux:
+    """A tmux that only answers questions and RECORDS every mutating call (type, key, new/kill window or session)."""
+
+    def __init__(self) -> None:
+        self.session = "team-x"
+        self.win: dict[str, str] = {}
+        self.mutations: list[tuple[Any, ...]] = []
+
+    def has_session(self, s: str) -> bool:
+        return s == self.session
+
+    def windows(self, s: str) -> list[str]:
+        return list(self.win) if s == self.session else []
+
+    def pane(self, s: str, w: str, lines: int = 60) -> str:
+        return self.win.get(w, "")
+
+    def pane_command(self, s: str, w: str) -> str:
+        return "claude"
+
+    def type(self, *a: Any) -> None:
+        self.mutations.append(("type", *a))
+
+    def key(self, *a: Any) -> None:
+        self.mutations.append(("key", *a))
+
+    def new_window(self, *a: Any) -> bool:
+        self.mutations.append(("new_window", *a))
+        return True
+
+    def new_session(self, *a: Any) -> bool:
+        self.mutations.append(("new_session", *a))
+        return True
+
+    def kill_window(self, *a: Any) -> None:
+        self.mutations.append(("kill_window", *a))
+
+    def kill_session(self, *a: Any) -> None:
+        self.mutations.append(("kill_session", *a))
