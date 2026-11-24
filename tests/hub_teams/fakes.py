@@ -59,6 +59,13 @@ class FakeHub:
         self.calls.append(("rotate", agent_id))
         return f"tok2-{agent_id}"
 
+    def revoke_agent(self, agent_id):
+        self._maybe_fail("revoke_agent")
+        if agent_id not in self.agents:
+            raise ApiError(404, "not_found")
+        del self.agents[agent_id]
+        self.calls.append(("revoke", agent_id))
+
     def room_sync(self, team_id):
         self._maybe_fail("room_sync")
         self.calls.append(("room_sync", team_id))

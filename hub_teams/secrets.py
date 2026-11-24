@@ -12,6 +12,7 @@ ITEM = "agent-hub-team"
 class SecretStore(Protocol):
     def get(self, agent_id: str) -> str | None: ...
     def set(self, agent_id: str, token: str) -> None: ...
+    def delete(self, agent_id: str) -> None: ...
 
 
 class KeychainStore:
@@ -39,6 +40,17 @@ class KeychainStore:
         if r.returncode != 0:
             raise RuntimeError(f"keychain write failed for {agent_id} (exit {r.returncode})")
 
+    def delete(self, agent_id: str) -> None:
+        """Remove the item; an item that is not there is fine (idempotent teardown)."""
+        r = subprocess.run(
+            [self.bin, "delete-generic-password", "-s", self.item, "-a", agent_id],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if r.returncode not in (0, 44):  # 44 = errSecItemNotFound
+            raise RuntimeError(f"keychain delete failed for {agent_id} (exit {r.returncode})")
+
 
 class FakeStore:
     def __init__(self) -> None:
@@ -49,3 +61,6 @@ class FakeStore:
 
     def set(self, agent_id: str, token: str) -> None:
         self.d[agent_id] = token
+
+    def delete(self, agent_id: str) -> None:
+        self.d.pop(agent_id, None)

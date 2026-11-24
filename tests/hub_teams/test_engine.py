@@ -175,7 +175,7 @@ def test_provision_end_to_end_into_a_scratch_dir(rig):
         f"RESUME_PLAN-{rig.eng}.md",
         "bin/forbidden-ops-gate.sh",
         f"members/{rig.eng}/launch.sh",
-        "kickoff.done",
+        "kickoff.json",
     ):
         assert rig.team_file(f).exists(), f
     for p in (rig.home / ".agent-team").rglob("*"):
@@ -213,7 +213,10 @@ def test_retry_after_a_failed_step_is_idempotent(rig):
     out = rig.provision()
     assert not out.ok and out.failed_step == "kickoff"
     assert ("kickoff", "failed") in [(s, st) for (_, s, st, _) in rig.hub.steps]
-    assert not rig.team_file("kickoff.done").exists() and rig.hub.dms == []
+    assert (
+        json.loads(rig.team_file("kickoff.json").read_text())["state"] == "pending"
+        and rig.hub.dms == []
+    )
     first_sids = (
         {m: rig.team_file(f"starts-{m}.log").read_text() for m in (rig.lead, rig.eng)}
         if wait_for(lambda: rig.team_file(f"starts-{rig.eng}.log").exists())

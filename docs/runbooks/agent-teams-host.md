@@ -44,6 +44,12 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
 * Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
 
+## Teardown: archive and delete (`hub_teams/teardown.py`)
+* **archive** (hub run `action: "archive"`, or `uv run python -m hub_teams teardown <slug>` on the host): stop the team (busy members checkpoint first), revoke every member agent on the hub (`DELETE /v1/agents/{id}`, `hub:provision`: only agents the provisioner created; 404 = already gone), delete their Keychain items, move `<home>/.agent-team/` to `<home>/.agent-team.archived-<date>/` (charter, RESUME_PLANs and LANE files survive), take the managed block out of `<home>/CLAUDE.md`, drop the team from the supervisor registry, and finish the run with `team_status: archived`. Steps reported to provision_runs: `stop revoke keychain charter [delete] supervisor`.
+* **delete** (run `action: "delete"` with `run.options.confirm_delete: true`, or `teardown <slug> --delete --confirm`): archive, then remove the home directory ONLY if the explicit confirm flag is set, provisioning created the directory (marker `created-by-provisioning` in the charter), it is strictly inside an allowed root (not a symlink, not the root itself) and no git repo in it has uncommitted changes. Otherwise the `delete` step reports `skipped: <why>` and the archive stands.
+* Idempotent and kill-safe: the registry entry (which names the members) is dropped last, so a run killed anywhere is run again and converges (tests kill mid-teardown and retry). A failed step stops the run; the team stays out of the supervisor's way (registry status `archived`) until a retry finishes.
+* The kickoff DM carries a kickoff id (`data.kickoff_id`, also in the text); the marker `kickoff.json` is written `pending` BEFORE the DM and `sent` after, a retry resends with the same id and the lead ignores an id it already acted on.
+
 ## Failure map
 | symptom | cause / fix |
 |---|---|

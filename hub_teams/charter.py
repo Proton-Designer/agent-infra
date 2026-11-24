@@ -16,6 +16,7 @@ from hub_teams.spec import Member, Policies, TeamSpec
 
 BEGIN = "<!-- agent-team:begin (managed by hub_teams; edits inside this block are overwritten) -->"
 END = "<!-- agent-team:end -->"
+CREATED_MARKER = "created-by-provisioning"  # in .agent-team/ when provisioning created the (new) home directory: only then may delete remove it
 
 
 def _plain_policies(p: Policies) -> str:
@@ -198,6 +199,20 @@ def apply_managed_block(path: Path, block: str) -> bool:
     if new == old:
         return False
     path.write_text(new)
+    return True
+
+
+def remove_managed_block(path: Path) -> bool:
+    """Take the managed block out of a CLAUDE.md (team archived); everything outside it stays. True when the file changed."""
+    try:
+        old = path.read_text()
+    except OSError:
+        return False
+    if BEGIN not in old or END not in old:
+        return False
+    a, b = old.index(BEGIN), old.index(END) + len(END)
+    new = (old[:a].rstrip("\n") + "\n" + old[b:].lstrip("\n")).strip("\n")
+    path.write_text(new + "\n" if new else "")
     return True
 
 

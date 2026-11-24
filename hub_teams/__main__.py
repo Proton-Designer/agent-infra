@@ -3,6 +3,9 @@
   supervise            the team-supervisor loop (launchd runs this): provision runs, restarts, compaction, usage, state reports
   run <run_id>         execute ONE provision run now (what the hub-node `team_launch` action does: the node learns only the run id)
   status               what this host's registry holds (teams, status)
+  teardown <slug> [--delete --confirm]
+                       archive a team on this host (stop, revoke its agents, delete their Keychain items, keep the charter as
+                       .agent-team.archived-<date>/); --delete --confirm also removes the home dir if provisioning created it
 Env: HUB_URL (http://127.0.0.1:8700), HUB_MACHINE (host name, default mini), TEAMS_STATE_DIR, TEAM_TICK_S (5).
 """
 
@@ -32,6 +35,13 @@ def main(argv: list[str]) -> int:
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 sup.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(tick)
+    if cmd == "teardown" and len(argv) >= 2 and set(argv[2:]) <= {"--delete", "--confirm"}:
+        sup = runtime.build()
+        out = sup.teardown.run(
+            None, argv[1], None, delete="--delete" in argv, confirm="--confirm" in argv
+        )
+        print(json.dumps({"ok": out.ok, "failed_step": out.failed_step, "detail": out.detail}))
+        return 0 if out.ok else 1
     if cmd == "run" and len(argv) == 2:
         sup = runtime.build()
         sup.api.claim_run(argv[1], "hub-node@" + sup.host)

@@ -21,6 +21,7 @@ from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
+from hub_teams.teardown import Teardown
 from hub_teams.tmuxio import Tmux
 
 CHECKPOINT = (
@@ -66,7 +67,27 @@ class TeamSupervisor:
             clock,
         )
         self._log = log
+        self.teardown = Teardown(
+            api,
+            provisioner.store,
+            team_launcher,
+            registry,
+            roots,
+            stop=self._stop_for_teardown,
+            log=lambda s: self.log("teardown", msg=s),
+        )
         self._last_report: dict[str, float] = {}
+
+    def _stop_for_teardown(self, spec: TeamSpec) -> None:
+        if self.reg.status(spec.slug) is not None:
+            self.stop_team(
+                spec
+            )  # checkpoints busy members first (RESUME_PLANs are what the archive keeps)
+            self.reg.set_status(spec.slug, "archived")
+        else:
+            self.launcher.stop(
+                spec
+            )  # a repeat run with no registry entry: just make sure nothing is running
 
     def log(self, event: str, **kw: Any) -> None:
         if self._log:
@@ -122,6 +143,27 @@ class TeamSupervisor:
                 rid,
                 "succeeded" if out.ok else "failed",
                 "running" if out.ok else "failed",
+                "" if out.ok else f"{out.failed_step}: {out.detail}",
+            )
+            self.log("run_done", run=rid, action=action, ok=out.ok, step=out.failed_step)
+            return
+        if (
+            action in ("archive", "delete")
+        ):  # archive = stop + revoke + Keychain + charter kept; delete adds the confirmed directory removal
+            run = payload.get("run") or {}
+            raw = run.get("options")
+            opts: dict[str, Any] = raw if isinstance(raw, dict) else {}
+            out = self.teardown.run(
+                rid,
+                slug,
+                payload,
+                delete=action == "delete",
+                confirm=opts.get("confirm_delete") is True,
+            )
+            self.api.finish_run(
+                rid,
+                "succeeded" if out.ok else "failed",
+                "archived" if out.ok else None,
                 "" if out.ok else f"{out.failed_step}: {out.detail}",
             )
             self.log("run_done", run=rid, action=action, ok=out.ok, step=out.failed_step)

@@ -1,0 +1,249 @@
+"""Teardown (archive / delete) and the idempotent kickoff, on real tmux with the fake claude (same Rig as the engine tests)."""
+
+import dataclasses
+import json
+import subprocess
+
+import pytest
+
+from hub_teams import charter
+from hub_teams.api import ApiError
+from hub_teams.teardown import ARCHIVE_PREFIX, Teardown, archived_dirs
+from tests.hub_teams.test_engine import Rig, needs_tmux
+
+
+class Kill(BaseException):
+    """A process kill: not an Exception, so no step handler can swallow it."""
+
+
+@pytest.fixture
+def rig(tmp_path):
+    r = Rig(tmp_path)
+    yield r
+    r.tmux.kill_session(f"team-{r.slug}")
+
+
+def make_td(rig, **kw):
+    return Teardown(
+        rig.hub,
+        rig.store,
+        rig.launcher,
+        rig.reg,
+        (rig.tmp,),
+        today=lambda: "20261124",
+        **kw,
+    )
+
+
+def provisioned(rig):
+    assert rig.provision().ok
+    (rig.home / "CLAUDE.md").write_text("# mine\n\nkeep this line\n")
+    charter.apply_managed_block(rig.home / "CLAUDE.md", charter.managed_block(rig.spec()))
+    return rig.spec()
+
+
+def step_names(rig, rid):
+    return [(s, st) for (r, s, st, _) in rig.hub.steps if r == rid and st != "running"]
+
+
+@needs_tmux
+def test_archive_leaves_nothing_running_but_keeps_the_charter(rig):
+    spec = provisioned(rig)
+    assert rig.store.get(rig.lead) and rig.lead in rig.hub.agents
+    out = make_td(rig).run("ARCH1", rig.slug)
+    assert out.ok, out
+    assert step_names(rig, "ARCH1") == [
+        ("stop", "ok"),
+        ("revoke", "ok"),
+        ("keychain", "ok"),
+        ("charter", "ok"),
+        ("supervisor", "ok"),
+    ]
+    assert rig.hub.agents == {}  # every member revoked
+    assert rig.store.get(rig.lead) is None and rig.store.get(rig.eng) is None
+    assert not rig.tmux.has_session(spec.tmux_session)
+    assert rig.reg.load(rig.slug) is None and rig.slug not in rig.reg.slugs()
+    assert not (rig.home / ".agent-team").exists()
+    [arch] = archived_dirs(rig.home)
+    assert arch.name == ARCHIVE_PREFIX + "20261124"
+    assert (arch / "TEAM.md").exists() and (arch / f"RESUME_PLAN-{rig.lead}.md").exists()
+    claude_md = (rig.home / "CLAUDE.md").read_text()
+    assert "agent-team:begin" not in claude_md and "keep this line" in claude_md
+    assert rig.home.exists()  # archive never removes the directory
+    for p in arch.rglob("*"):  # and no token ever ended up in the kept charter
+        if p.is_file():
+            assert f"tok-{rig.lead}" not in p.read_text(errors="ignore")
+
+
+@needs_tmux
+def test_archive_is_idempotent_and_a_second_run_changes_nothing(rig):
+    provisioned(rig)
+    td = make_td(rig)
+    assert td.run("A1", rig.slug).ok
+    before = sorted(p.name for p in rig.home.iterdir())
+    # the hub still hands the spec on a repeat run (registry already gone): converges, 404 on revoke = already gone, nothing re-archived
+    out = td.run("A2", rig.slug, rig.payload("A2"))
+    assert out.ok, out
+    assert sorted(p.name for p in rig.home.iterdir()) == before
+    assert len(archived_dirs(rig.home)) == 1
+    assert td.run("A3", rig.slug).ok  # nothing at all left: still fine
+    assert ("stop", "ok") in step_names(rig, "A3")
+
+
+@needs_tmux
+def test_kill_mid_teardown_then_retry_converges(rig):
+    spec = provisioned(rig)
+    deleted: list[str] = []
+    real_delete = rig.store.delete
+
+    def die_on_second(agent_id):
+        real_delete(agent_id)
+        deleted.append(agent_id)
+        if len(deleted) == 2 and not rig.state_killed:
+            rig.state_killed = True
+            raise Kill()
+
+    rig.state_killed = False
+    rig.store.delete = die_on_second  # type: ignore[method-assign]
+    td = make_td(rig)
+    with pytest.raises(Kill):
+        td.run("K1", rig.slug)
+    # the kill hit after the hub identities were revoked and one Keychain item was removed; the registry still names the members
+    assert rig.hub.agents == {}
+    assert (
+        rig.reg.status(rig.slug) == "archived"
+    )  # the supervisor leaves it alone; nothing restarts
+    assert (rig.home / ".agent-team").exists() and not archived_dirs(rig.home)
+    out = td.run("K2", rig.slug)
+    assert out.ok, out
+    assert ("revoke", "ok") in step_names(rig, "K2")
+    assert rig.store.get(rig.lead) is None and rig.store.get(rig.eng) is None
+    assert len(archived_dirs(rig.home)) == 1 and not (rig.home / ".agent-team").exists()
+    assert rig.reg.load(rig.slug) is None
+    assert not rig.tmux.has_session(spec.tmux_session)
+
+
+@needs_tmux
+def test_a_failing_revoke_stops_the_run_and_retry_finishes(rig):
+    provisioned(rig)
+    rig.hub.fail["revoke_agent"] = 1
+    td = make_td(rig)
+    out = td.run("F1", rig.slug)
+    assert not out.ok and out.failed_step == "revoke"
+    assert ("revoke", "failed") in step_names(rig, "F1")
+    assert rig.reg.status(rig.slug) == "archived" and (rig.home / ".agent-team").exists()
+    rig.sup.tick()  # the supervisor must not bring a half-torn-down team back
+    assert not rig.tmux.has_session(rig.spec().tmux_session)
+    assert td.run("F2", rig.slug).ok and rig.hub.agents == {}
+
+
+@needs_tmux
+def test_supervisor_executes_an_archive_run_from_the_hub(rig):
+    provisioned(rig)
+    rig.hub.payloads["ARC"] = rig.payload("ARC", action="archive")
+    rig.hub.requested = [{"id": "ARC", "action": "archive"}]
+    rig.sup.handle_runs()
+    assert ("ARC", "succeeded", "archived", "") in rig.hub.finished
+    assert rig.hub.agents == {} and archived_dirs(rig.home)
+
+
+# ---------------------------------------------------------------------------------------------------------------------- delete
+@needs_tmux
+def test_delete_needs_the_confirm_flag(rig):
+    provisioned(rig)
+    out = make_td(rig).run("D1", rig.slug, delete=True, confirm=False)
+    assert out.ok
+    detail = [d for (r, s, st, d) in rig.hub.steps if r == "D1" and s == "delete" and st == "ok"]
+    assert detail and detail[0].startswith("skipped: delete needs the explicit confirm")
+    assert rig.home.exists() and archived_dirs(rig.home)
+
+
+@needs_tmux
+def test_delete_with_confirm_removes_a_directory_provisioning_created(rig):
+    provisioned(rig)
+    assert (rig.home / ".agent-team" / charter.CREATED_MARKER).exists()
+    out = make_td(rig).run("D2", rig.slug, delete=True, confirm=True)
+    assert out.ok, out
+    assert not rig.home.exists()
+    assert rig.hub.agents == {} and rig.reg.load(rig.slug) is None
+
+
+@needs_tmux
+def test_delete_keeps_a_directory_it_did_not_create(rig):
+    rig.home.mkdir()  # the user's own directory: provisioning only borrows it
+    (rig.home / "notes.txt").write_text("mine")
+    provisioned(rig)
+    assert not (rig.home / ".agent-team" / charter.CREATED_MARKER).exists()
+    out = make_td(rig).run("D3", rig.slug, delete=True, confirm=True)
+    assert out.ok
+    assert (rig.home / "notes.txt").exists()
+    detail = [d for (r, s, st, d) in rig.hub.steps if r == "D3" and s == "delete" and st == "ok"]
+    assert "not created by provisioning" in detail[0]
+
+
+@needs_tmux
+def test_delete_keeps_a_directory_with_uncommitted_git_work(rig):
+    provisioned(rig)
+    work = rig.home / "repo"
+    work.mkdir()
+    for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(work), *cmd], check=True)
+    (work / "wip.py").write_text("print(1)\n")
+    out = make_td(rig).run("D4", rig.slug, delete=True, confirm=True)
+    assert out.ok and (work / "wip.py").exists()
+    detail = [d for (r, s, st, d) in rig.hub.steps if r == "D4" and s == "delete" and st == "ok"]
+    assert "uncommitted git changes in repo" in detail[0]
+
+
+@needs_tmux
+def test_delete_refuses_a_root_and_a_symlinked_home(rig, tmp_path):
+    spec = provisioned(rig)
+    td = Teardown(rig.hub, rig.store, rig.launcher, rig.reg, (rig.home,), today=lambda: "x")
+    assert "allowed root itself" in td._delete(spec, True)  # home == root: never
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    link = tmp_path / "link"
+    link.symlink_to(outside)
+    td2 = Teardown(rig.hub, rig.store, rig.launcher, rig.reg, (tmp_path,), today=lambda: "x")
+    spec2 = dataclasses.replace(spec, home_dir=link)
+    assert "symlink" in td2._delete(spec2, True)
+    assert (outside / "keep").exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------------- kickoff
+@needs_tmux
+def test_kickoff_marker_is_written_before_the_dm_and_resend_keeps_the_id(rig):
+    real = rig.hub.send_dm
+
+    def die_after_marker(to, text, data=None):
+        assert (
+            json.loads((rig.home / ".agent-team" / "kickoff.json").read_text())["state"]
+            == "pending"
+        )
+        raise Kill()
+
+    rig.hub.send_dm = die_after_marker  # type: ignore[method-assign]
+    rig.hub.payloads["RUN1"] = rig.payload("RUN1")
+    with pytest.raises(Kill):
+        rig.prov.create("RUN1", rig.hub.payloads["RUN1"])
+    assert rig.hub.dms == []
+    marker = json.loads((rig.home / ".agent-team" / "kickoff.json").read_text())
+    assert marker["state"] == "pending" and marker["id"]
+    rig.hub.send_dm = real  # type: ignore[method-assign]
+    rig.hub.payloads["RUN2"] = rig.payload("RUN2")
+    assert rig.prov.create("RUN2", rig.hub.payloads["RUN2"]).ok
+    [(to, text, data)] = rig.hub.dms
+    assert to == rig.lead and data["kickoff_id"] == marker["id"] and data["run_id"] == "RUN2"
+    assert f"Kickoff id: {marker['id']}" in text and "duplicate" in text
+    assert json.loads((rig.home / ".agent-team" / "kickoff.json").read_text())["state"] == "sent"
+    rig.hub.payloads["RUN3"] = rig.payload("RUN3")
+    assert rig.prov.create("RUN3", rig.hub.payloads["RUN3"]).ok
+    assert len(rig.hub.dms) == 1  # a third run sends nothing
+
+
+def test_revoke_404_is_not_an_error_in_the_fake():
+    from tests.hub_teams.fakes import FakeHub
+
+    with pytest.raises(ApiError):
+        FakeHub().revoke_agent("nobody")

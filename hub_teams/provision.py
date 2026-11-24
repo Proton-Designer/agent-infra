@@ -38,7 +38,7 @@ class Outcome:
     detail: str = ""
 
 
-def kickoff_text(spec: TeamSpec) -> str:
+def kickoff_text(spec: TeamSpec, kickoff_id: str = "") -> str:
     ds = (
         "\n".join(
             f"- {d.get('title', '?')} (done when: {d.get('definition_of_done', '?')}; due {d.get('due_at') or 'no date'})"
@@ -48,7 +48,13 @@ def kickoff_text(spec: TeamSpec) -> str:
     )
     return (
         f"Kickoff for team {spec.name} ({spec.slug}). You are the lead.\n"
-        "Your charter is in .agent-team/TEAM.md and your role in .agent-team/ROLE-"
+        + (
+            f"Kickoff id: {kickoff_id}. If you already acted on this kickoff id (your RESUME_PLAN or earlier messages show it), ignore this "
+            "message: it is a duplicate.\n"
+            if kickoff_id
+            else ""
+        )
+        + "Your charter is in .agent-team/TEAM.md and your role in .agent-team/ROLE-"
         + spec.lead.agent_id
         + ".md (both were loaded at session start).\n"
         f"Active directives:\n{ds}\n\n"
@@ -141,7 +147,14 @@ class Provisioner:
         d = spec_dict_from_hub(payload, directives)
         d["run_id"] = run_id or d.get("run_id")
         spec = parse_spec(d, self.roots)
-        spec.home_dir.mkdir(parents=True, exist_ok=True)
+        if (
+            not spec.home_dir.exists()
+        ):  # remember that WE created it: only such a directory may ever be removed by `delete`
+            spec.home_dir.mkdir(parents=True)
+            spec.team_dir.mkdir(exist_ok=True)
+            (spec.team_dir / charter.CREATED_MARKER).write_text(spec.run_id + "\n")
+        else:
+            spec.home_dir.mkdir(parents=True, exist_ok=True)
         box["spec"] = spec
         return f"{len(spec.members)} members, home {spec.home_dir}"
 
@@ -205,14 +218,32 @@ class Provisioner:
 
     def _kickoff(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]
-        marker = spec.team_dir / "kickoff.done"
-        if marker.exists():
+        marker = spec.team_dir / "kickoff.json"
+        old: dict[str, Any] = {}
+        try:
+            old = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            pass
+        if old.get("state") == "sent":
             return "already sent"
+        # The marker goes down BEFORE the DM, in state "pending", carrying the kickoff id. A run killed between the two (or after the DM,
+        # before "sent") resends with the SAME id, and the lead ignores an id it has already acted on: at-least-once delivery, once in effect.
+        kid = str(old.get("id") or spec.run_id or "kickoff")
+        marker.write_text(json.dumps({"state": "pending", "id": kid}))
         self.api.send_dm(
-            spec.lead.agent_id, kickoff_text(spec), {"kind": "team_kickoff", "team_id": spec.slug}
+            spec.lead.agent_id,
+            kickoff_text(spec, kid),
+            {
+                "kind": "team_kickoff",
+                "team_id": spec.slug,
+                "kickoff_id": kid,
+                "run_id": spec.run_id,
+            },
         )
-        marker.write_text(spec.run_id + "\n")
-        return f"kickoff sent to {spec.lead.agent_id}"
+        marker.write_text(json.dumps({"state": "sent", "id": kid}))
+        return f"kickoff sent to {spec.lead.agent_id}" + (
+            " (resend after an interrupted run)" if old else ""
+        )
 
     def _supervisor(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]
