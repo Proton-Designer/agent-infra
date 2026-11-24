@@ -221,3 +221,45 @@ def test_extra_units_and_the_librarian_mcp_config_are_repointed(rig):
         == "<plist><dict><key>k</key><string>/somewhere/else</string></dict></plist>"
     )  # not ours: untouched
     assert str(rig.deploy) in (rig.tmp / "librarian" / ".mcp.json").read_text()
+
+
+def test_a_failed_first_deploy_leaves_nothing_deployed_and_a_second_failure_still_rolls_back_to_the_dev_tree(
+    rig,
+):
+    (rig.tmp / "bad_sha").write_text(rig.a)
+    assert rig.run("deploy", rig.a).returncode == 1
+    assert not rig.deploy.exists()  # the worktree on the bad sha is gone
+    assert "deployed: not yet" in rig.run("status").stdout
+    assert (
+        rig.run("deploy", rig.a).returncode == 1
+    )  # fails again: back to the dev tree, not to the bad sha
+    for u in SERVICES:
+        assert str(rig.src) in rig.plist(u) and str(rig.deploy) not in rig.plist(u)
+    assert not rig.deploy.exists() and "deployed: not yet" in rig.run("status").stdout
+
+
+def test_a_failed_backup_on_the_first_deploy_removes_the_deploy_dir(rig):
+    (rig.tmp / "backup_fails").write_text("")
+    r = rig.run("deploy", rig.a)
+    assert r.returncode != 0 and "backup failed" in r.stderr
+    assert not rig.deploy.exists() and "deployed: not yet" in rig.run("status").stdout
+    assert rig.verbs().count("bootstrap") == 0
+
+
+def test_the_path_rewrite_leaves_sibling_paths_alone(rig):
+    wt = f"{rig.src}-wt/eng3"  # like agent-infra-wt/eng3 next to agent-infra
+    sup = rig.agents / "com.agent-infra.team-supervisor.plist"
+    sup.write_text(
+        f"<plist><dict><key>a</key><string>{rig.src}</string><key>b</key><string>{wt}/x</string></dict></plist>"
+    )
+    assert rig.run("deploy", rig.a).returncode == 0
+    t = sup.read_text()
+    assert f"<string>{rig.deploy}</string>" in t and f"<string>{wt}/x</string>" in t
+    other = (
+        rig.agents / "com.agent-infra.selftest.plist"
+    )  # only a sibling path: not ours, not touched, not reloaded
+    other.write_text(f"<plist><dict><key>a</key><string>{wt}</string></dict></plist>")
+    before = rig.verbs().count("bootstrap")
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert other.read_text() == f"<plist><dict><key>a</key><string>{wt}</string></dict></plist>"
+    assert rig.verbs().count("bootstrap") == before + 3  # the three services only

@@ -178,6 +178,11 @@ case "$cmd" in
     fi
     # the dev tree prod ran from before: the MAIN checkout of this repo (this script may run from another worktree)
     MAIN="$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^worktree //p')"; MAIN="${MAIN:-$REPO}"
+    # a path match must end at a boundary (/ < " ') so /x/agent-infra-wt/eng3 is never rewritten as if it were /x/agent-infra
+    MAIN_RE="$(printf '%s' "$MAIN" | sed 's/[][\.*^$|(){}+?\/]/\\&/g')"; MAIN_RE="($MAIN_RE)([/<\"'\''])"
+    DEPLOY_REP="$(printf '%s' "$DEPLOY" | sed 's/[\&|]/\\&/g')"
+    mentions_main() { grep -Eq -e "$MAIN_RE" "$1"; }
+    repoint_main() { sed -E "s|$MAIN_RE|$DEPLOY_REP\\2|g" "$1"; }
     prev=""; [ -e "$DEPLOY/.git" ] && prev="$(git -C "$DEPLOY" rev-parse HEAD)"
     [ "$prev" != "$want" ] || echo ">> ${want:0:7} is already deployed; re-running the switch (renders plists, restarts, health-checks)"
     EXTRAS=(team-supervisor librarian hub-node selftest)
@@ -199,10 +204,10 @@ case "$cmd" in
       done
       for u in "${EXTRAS[@]}"; do
         pl="$AGENTS/com.agent-infra.$u.plist"
-        if [ -f "$pl" ] && grep -q "$MAIN" "$pl"; then echo "   plist (repoint) : $pl: $MAIN -> $DEPLOY, then reload"; else echo "   plist (repoint) : $u: nothing to do ($( [ -f "$pl" ] && echo 'does not mention this checkout' || echo 'not installed'))"; fi
+        if [ -f "$pl" ] && mentions_main "$pl"; then echo "   plist (repoint) : $pl: $MAIN -> $DEPLOY, then reload"; else echo "   plist (repoint) : $u: nothing to do ($( [ -f "$pl" ] && echo 'does not mention this checkout' || echo 'not installed'))"; fi
       done
       lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
-      [ -f "$lib" ] && grep -q "$MAIN" "$lib" && echo "   config          : $lib (brain_write): $MAIN -> $DEPLOY (a running librarian session reads it at its next start)"
+      [ -f "$lib" ] && mentions_main "$lib" && echo "   config          : $lib (brain_write): $MAIN -> $DEPLOY (a running librarian session reads it at its next start)"
       echo "   NOT touched     : ~/.zshenv HUB_REPO (dev shells and hub_channel in dev sessions), Neo4j, the data dir"
       exit 0
     fi
@@ -230,13 +235,16 @@ case "$cmd" in
         "$1/scripts/prod.sh" restart "$s" || { echo "$s" >"$DATA/deploy.failed"; return 1; }
       done
     }
+    drop_deploy_dir() {  # no deploy existed before this one: a failed first deploy must not leave the bad sha behind as "deployed"
+      git -C "$REPO" worktree remove --force "$DEPLOY" >/dev/null 2>&1 || true
+    }
     rollback() {
       say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
       if [ -n "$prev" ]; then
         switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY" && say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)" \
           || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
       else
-        render_from "$MAIN" && restart_all "$MAIN" && say "rolled back to the dev tree $MAIN; all services healthy" \
+        render_from "$MAIN" && restart_all "$MAIN" && { drop_deploy_dir; say "rolled back to the dev tree $MAIN; all services healthy (deploy dir removed: nothing is deployed yet)"; } \
           || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs"
       fi
     }
@@ -245,7 +253,7 @@ case "$cmd" in
     mkdir -p "$DATA/deploy-plists.prev"; cp -p "$AGENTS"/com.agent-infra.*.plist "$DATA/deploy-plists.prev/" 2>/dev/null || true
     say "backup (before anything restarts or migrates)"
     if ! in_deploy scripts/prod.sh backup; then
-      [ -n "$prev" ] && switch_to "$prev" >/dev/null 2>&1 || true
+      if [ -n "$prev" ]; then switch_to "$prev" >/dev/null 2>&1 || true; else drop_deploy_dir; fi
       die "backup failed: nothing was restarted"
     fi
     render_from "$DEPLOY"
@@ -254,14 +262,14 @@ case "$cmd" in
     say "hub, brain-mcp and brain-indexer healthy on ${want:0:7}"
     for u in "${EXTRAS[@]}"; do
       pl="$AGENTS/com.agent-infra.$u.plist"
-      if [ -f "$pl" ] && grep -q "$MAIN" "$pl"; then
-        sed "s|$MAIN|$DEPLOY|g" "$pl" >"$pl.new" && plutil -lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
+      if [ -f "$pl" ] && mentions_main "$pl"; then
+        repoint_main "$pl" >"$pl.new" && plutil -lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
         if launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi
       fi
     done
     lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
-    if [ -f "$lib" ] && grep -q "$MAIN" "$lib"; then
-      sed "s|$MAIN|$DEPLOY|g" "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
+    if [ -f "$lib" ] && mentions_main "$lib"; then
+      repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
     say "deployed ${want:0:7}"
     exit "${rc:-0}"

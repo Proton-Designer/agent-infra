@@ -74,7 +74,7 @@ compact_step() {
     LIBRARIAN_DIR="$DIR" LIBRARIAN_SESSION="$SESSION" TMUX_BIN="$TMUX_CMD" bash -c "$LIBRARIAN_COMPACT_CMD" || true
   elif [ -n "$uv" ]; then
     LIBRARIAN_DIR="$DIR" LIBRARIAN_SESSION="$SESSION" TMUX_BIN="$TMUX_CMD" LIBRARIAN_COMPACT_PCT="${LIBRARIAN_COMPACT_PCT:-55}" \
-      "$uv" run --quiet --project "$REPO" python -m hub_teams.librarian_compact || true
+      "$uv" run --quiet --no-sync --project "$REPO" python -m hub_teams.librarian_compact || true
   fi
 }
 
