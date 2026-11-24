@@ -463,8 +463,15 @@ async def status_bar(
         ),
     )
     items.append(_item("online", "online", OK, str(online["n"] if online else 0)))
-    n_needs = len(needs if needs is not None else await needs_you(db, app_state, owner_id))
-    return {"items": items, "needs": n_needs, "paused": paused}
+    from hub.console import home
+
+    # TASK-178: the badge counts what Home's Needs-you list shows (not the old inbox, which also counted unread DMs and notices)
+    n_needs = await home.needs_count(db, app_state, owner_id)
+    unread = sum(e["n"] for e in (await unread_dms(db, owner_id))["real"])
+    return {
+        "items": items, "needs": n_needs, "paused": paused, "unread": unread,
+        "system": await home.system_panel(db, app_state, items),
+    }  # fmt: skip
 
 
 async def online_agents(db: Database) -> list[dict[str, Any]]:

@@ -72,12 +72,17 @@ async def test_home_page_shell_has_the_command_bar_live_regions_and_no_old_clutt
 async def test_fragments_render_the_briefing_cards_and_earlier_line_and_are_owner_only(hub):
     c = await page(hub)
     frag = (await c.get("/dashboard/fragments/home")).text
-    assert 'id="hm-brief"' in frag and "Nothing needs you." in frag and 'id="hm-cards"' in frag
+    assert (
+        'id="hm-brief"' in frag
+        and "Nothing needs you right now." in frag
+        and 'id="hm-cards"' in frag
+    )
     assert (
         "NEEDS YOU" in frag
-        and "YOUR TEAMS" in frag
-        and "Earlier today" in frag
+        and "DONE TODAY" in frag
+        and "hm-tiles" in frag
         and 'href="/dashboard/activity"' in frag
+        and "Earlier today" not in frag
     )
     anon = client(hub.app)
     for path in ("/dashboard/fragments/home", "/dashboard/fragments/home/reply"):
@@ -92,10 +97,15 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
     await dm(hub, "real1-lead-1", 3)
     await dm(hub, "redteam", 5)  # test traffic: hidden, counted
     frag = (await c.get("/dashboard/fragments/home")).text
-    assert "One thing needs you. Everything else is running." in frag
-    assert frag.count('class="hm-item"') == 1 and 'data-key="agent:real1-lead-1"' in frag
     assert (
-        "Answer" in frag and "Remind me tonight" in frag and "Tomorrow" in frag and ">Done<" in frag
+        frag.count('class="hm-row"') == 1 and 'class="hm-tn">1<' in frag
+    )  # tile and list agree: one item, once
+    assert 'data-key="agent:real1-lead-1"' in frag
+    assert (
+        "Answer" in frag
+        and "Remind me tonight" in frag
+        and "Remind me tomorrow" in frag
+        and ">Done<" in frag
     )
     assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]
     shown = (await c.get("/dashboard/fragments/home?hidden=1")).text
@@ -103,7 +113,9 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
     r = await c.post(
         "/dashboard/home/snooze", data={"key": "agent:real1-lead-1", "until": "tonight"}, headers=HX
     )
-    assert r.status_code == 200 and "Nothing needs you." in r.text and "1 snoozed" in r.text
+    assert (
+        r.status_code == 200 and "Nothing needs you right now." in r.text and "1 snoozed" in r.text
+    )
     r2 = await c.post("/dashboard/home/done", data={"key": "agent:real1-lead-1"}, headers=HX)
     assert r2.status_code == 200
     bad = await c.post(
@@ -119,7 +131,7 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
     r = await c.post("/dashboard/home/command", data={"body": "what needs me today?"}, headers=HX)
     assert (
         r.status_code == 200
-        and 'Waiting for <span title="jarvis-orch">Jarvis</span>' in r.text
+        and 'Waiting for <b title="jarvis-orch">Jarvis</b>' in r.text
         and "/dashboard/channels/dm:ayman:jarvis-orch" in r.text
     )
     row = await hub.db.fetchone(
@@ -129,7 +141,7 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
     r = await c.post(
         "/dashboard/home/command", data={"body": "@spectre check the ledger"}, headers=HX
     )
-    assert 'Waiting for <span title="spectre">spectre</span>' in r.text
+    assert 'Waiting for <b title="spectre">spectre</b>' in r.text
     row = await hub.db.fetchone(
         "SELECT sender_id, body FROM messages WHERE room_id='dm:ayman:spectre' ORDER BY seq DESC LIMIT 1"
     )

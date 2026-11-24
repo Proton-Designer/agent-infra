@@ -283,24 +283,32 @@ def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
         c["tip"] = ag
     else:
         c["title"] = c.get("title") or c["summary"]
+    # TASK-178: the row's one-line title is what is being asked (the task title, else the newest message), not a sentence about the agent
+    c["short"] = (
+        _text(
+            re.sub(
+                r"^Task [“\"](.+)[”\"] is waiting for input$",
+                r"\1",
+                next(
+                    (p["text"] for p in c["parts"] if p["type"] in ("task", "blocker")),
+                    c["summary"],
+                ),
+            ),
+            70,
+        )
+        if c["kind"] == "agent"
+        else c["title"]
+    )
     c["age"] = svc.ago(c["since"], now) if c["since"] else "now"
     c["count"] = n
     c["actions"] = {"answer": c["href"], "snooze": ["tonight", "tomorrow"], "done": True}
     return {k: v for k, v in c.items() if not k.startswith("_")}
 
 
-# ---------------------------------------------------------------------------------------------- the build
-async def build(
-    db: Database,
-    app_state: Any,
-    ctx: AuthContext,
-    now: datetime | None = None,
-    include_hidden: bool = False,
-) -> dict[str, Any]:
-    now = now or datetime.now(UTC)
-    owner = ctx.agent_id
-    zone = _zone(app_state)
-    local = now.astimezone(zone)
+async def _needs_items(
+    db: Database, app_state: Any, owner: str, now: datetime
+) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    """The visible Needs-you cards (newest first), how many are snoozed, and the gather result (hidden test/system events)."""
     g = await _gather(db, owner, now)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
@@ -330,15 +338,37 @@ async def build(
         key=lambda c: c["latest_at"] or "", reverse=True
     )  # hub-level cards (no time) come last
     items = [_finish(c, now) for c in visible]
+    return items, snoozed, g
+
+
+async def needs_count(db: Database, app_state: Any, owner: str) -> int:
+    """How many Needs-you cards are open: the one number behind the Home tile and the nav badge."""
+    return len((await _needs_items(db, app_state, owner, datetime.now(UTC)))[0])
+
+
+# ---------------------------------------------------------------------------------------------- the build
+async def build(
+    db: Database,
+    app_state: Any,
+    ctx: AuthContext,
+    now: datetime | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    owner = ctx.agent_id
+    zone = _zone(app_state)
+    local = now.astimezone(zone)
+    items, snoozed, g = await _needs_items(db, app_state, owner, now)
     hid = g["hidden"]
     from hub.console.setup import steps_left
 
     left = await steps_left(db, app_state)
-    teams = await _teams(db)
+    teams = await _teams(db, owner)
     online = await _online_count(db)
     done_today = await _done_today(db, now, zone)
     pass_n = await _librarian_passes(db, now, zone)
-    health = await _health(db, app_state, owner)
+    bar = await svc.status_bar(db, app_state, owner)
+    system, health = bar["system"], bar["system"]["problems"]
     needs = {
         "items": items,
         "hidden": {
@@ -349,12 +379,58 @@ async def build(
         "setup": {"steps_left": left, "href": "/dashboard/setup"} if left else None,
     }  # fmt: skip
     return {
+        "greeting": greeting(local), "tiles": tiles(items, teams, online, system), "system": system, "done_today": done_today,
         "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local.hour % 12 or 12}:{local:%M} {local:%p}",
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
         "earlier": await _earlier(db, now, zone, done_today),
         "online_count": online, "health": health,
     }  # fmt: skip
+
+
+def greeting(local: datetime) -> str:
+    return (
+        "Good morning"
+        if local.hour < 12
+        else "Good afternoon"
+        if local.hour < 18
+        else "Good evening"
+    )
+
+
+def tiles(
+    items: list[dict[str, Any]], teams: list[dict[str, Any]], online: int, system: dict[str, Any]
+) -> dict[str, Any]:
+    """The four tiles on Home. Every number comes from the same data as the list under it, so the tile and the list agree."""
+    oldest = None
+    dated = [i for i in items if i.get("since")]
+    if dated:
+        oldest = min(dated, key=lambda i: i["since"])
+    blocked = sum(1 for t in teams if t["status"] in ("paused", "failed"))
+    running = sum(1 for t in teams if t["status"] == "running")
+    if not teams:
+        t_sub = "none yet"
+    elif blocked:
+        t_sub = f"{blocked} blocked"
+    elif running == len(teams):
+        t_sub = "running" if len(teams) == 1 else "all running"
+    else:
+        t_sub = f"{running} running"
+    n = system["n"]
+    return {
+        "needs": {
+            "n": len(items),
+            "sub": f"oldest {oldest['age']} ago" if oldest else "all clear",
+            "href": "#needs",
+        },
+        "teams": {"n": len(teams), "sub": t_sub, "bad": bool(blocked), "href": "/dashboard/work"},
+        "agents": {"n": online, "sub": "online now", "href": "/dashboard/agents"},
+        "system": {
+            "n": n,
+            "sub": f"need a look · {system['healthy']} healthy" if n else "all healthy",
+            "href": "/dashboard/security",
+        },
+    }
 
 
 # ---------------------------------------------------------------------------------------------- briefing text
@@ -422,10 +498,10 @@ def briefing(
 
 
 # ---------------------------------------------------------------------------------------------- the rest of the page data
-async def _teams(db: Database) -> list[dict[str, Any]]:
+async def _teams(db: Database, owner: str = "ayman") -> list[dict[str, Any]]:
     out = []
     for t in await db.fetchall(
-        "SELECT id, name, status, lead_agent_id FROM teams WHERE status != 'archived' ORDER BY created_at"
+        "SELECT id, name, status, lead_agent_id, room_id FROM teams WHERE status != 'archived' ORDER BY created_at"
     ):
         mem = await db.fetchone(
             "SELECT COUNT(*) n, SUM(CASE WHEN p.status IN ('idle','busy','blocked') THEN 1 ELSE 0 END) up FROM team_members tm"
@@ -450,8 +526,21 @@ async def _teams(db: Database) -> list[dict[str, Any]]:
                 "total": total,
                 "pct": round(100 * done / total) if total else 0,
             }
+        latest = None
+        if t["lead_agent_id"]:
+            from hub.rooms.service import dm_room_id
+
+            rooms = [r for r in (t["room_id"], dm_room_id(owner, t["lead_agent_id"])) if r]
+            m = await db.fetchone(
+                f"SELECT body, created_at FROM messages WHERE sender_id=? AND kind='text' AND room_id IN ({','.join('?' * len(rooms))})"
+                " ORDER BY created_at DESC LIMIT 1",
+                (t["lead_agent_id"], *rooms),
+            )
+            if m:
+                latest = {"text": _text(m["body"], 140), "at": m["created_at"]}
         out.append(
             {
+                "latest": latest,
                 "id": t["id"], "name": _text(t["name"], 80), "status": t["status"], "lead": t["lead_agent_id"],
                 "members": (mem["n"] if mem else 0) or 0, "online": (mem["up"] if mem else 0) or 0,
                 "href": f"/dashboard/work/teams/{t['id']}", "directive": directive,
@@ -499,10 +588,53 @@ HEALTH_WORDS = {
 
 async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
     """Problems only, in plain words ("text" is a clause that starts lower-case); [] when all is well. Never a raw "label: value"."""
-    bar = await svc.status_bar(db, app_state, owner, needs=[])
-    out: list[dict[str, Any]] = []
-    for it in bar["items"]:
-        # the hub being paused and the expired ring session are Needs-you cards (a person must act), so not repeated here
+    bar = await svc.status_bar(db, app_state, owner)
+    return bar["system"]["problems"]
+
+
+# plain labels for the System panel: key -> (group, label). Anything not listed lands in "Core services" under its own label.
+PANEL = {
+    "hub": ("core", "Hub (messaging)"), "neo4j": ("core", "Brain graph"), "brain-indexer": ("core", "Brain indexer (Drive sync)"),
+    "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
+    "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
+    "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
+    "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
+}  # fmt: skip
+GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
+
+
+def _row_text(it: dict[str, Any]) -> str:
+    if it["key"] == "backup":
+        return "none yet" if it["text"] == "none" else f"{it['text']} ago"
+    if it["key"] == "hub" and it["state"] == "warn":
+        return "paused"
+    if it["key"] == "ring" and it["state"] == "bad":
+        return "sign-in expired"
+    return {"ok": "OK", "off": "off", "warn": "needs a look", "bad": "down"}.get(it["state"], "")
+
+
+async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """The grouped System panel (TASK-178) from the status-bar items: what needs a look (plain words + a link), then every check by group."""
+    try:
+        from hub.console.dod import dod_view
+
+        dod_n = int((await dod_view(db, app_state))["bad"])
+    except Exception:  # an unreadable DoD must not break a page
+        dod_n = 0
+    items = [dict(i) for i in items]
+    if dod_n:
+        items.append(
+            {
+                "key": "dod",
+                "label": "definition of done",
+                "state": svc.WARN,
+                "text": f"{dod_n} failing",
+                "href": "/dashboard/security#dod",
+            }
+        )
+    problems: list[dict[str, Any]] = []
+    for it in items:
+        # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
         if it["state"] not in (svc.WARN, svc.BAD) or it["key"] in ("online", "hub", "ring"):
             continue
         if it["key"] == "backup":
@@ -511,37 +643,41 @@ async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, An
                 if it["text"] == "none"
                 else f"the last backup was {it['text']} ago"
             )
+        elif it["key"] == "dod":
+            text = (
+                HEALTH_WORDS["dod"]
+                if dod_n == 1
+                else f"{dod_n} definition-of-done checks are failing"
+            )
         else:
             text = HEALTH_WORDS.get(it["key"]) or "a background service needs a look"
-        out.append(
-            {
-                "key": it["key"],
-                "label": it["label"],
-                "state": it["state"],
-                "text": text,
-                "href": it.get("href") or HEALTH_HREF,
-            }
-        )
-    try:
-        from hub.console.dod import dod_view
-
-        n = (await dod_view(db, app_state))["bad"]
-    except Exception:  # an unreadable DoD must not break Home
-        n = 0
-    if n:
-        out.append(
-            {
-                "key": "dod",
-                "label": "definition of done",
-                "state": svc.WARN,
-                "text": HEALTH_WORDS["dod"]
-                if n == 1
-                else f"{n} definition-of-done checks are failing",
-                "href": "/dashboard/security#dod",
-            }
-        )
+        problems.append(
+            {"key": it["key"], "label": it["label"], "state": it["state"], "text": text, "title": PANEL.get(it["key"], ("", it["label"]))[1],
+             "href": it.get("href") or HEALTH_HREF, "action": "Fix" if it["key"] in ("slack", "email", "exposure") else "View"}
+        )  # fmt: skip
     seen: set[str] = set()
-    return [h for h in out if not (h["text"] in seen or seen.add(h["text"]))]
+    problems = [h for h in problems if not (h["text"] in seen or seen.add(h["text"]))]
+    groups = []
+    for gk, title in GROUPS:
+        rows = [
+            {
+                "label": PANEL.get(i["key"], (gk, i["label"]))[1],
+                "text": _row_text(i),
+                "state": i["state"],
+                "tip": i.get("tip") or "",
+            }
+            for i in items
+            if i["key"] != "online"
+            and PANEL.get(i["key"], ("core", ""))[0] == gk
+            and (i["state"] != "off" or gk == "bridges")
+        ]
+        if not rows:
+            rows = [{"label": "Not set up", "text": "", "state": "off", "tip": ""}]
+        if gk == "safety" and not any(r["label"] == "Exposure (nothing public)" for r in rows):
+            rows.insert(0, {"label": "Exposure (nothing public)", "text": "off", "state": "off"})
+        groups.append({"title": title, "rows": rows})
+    healthy = sum(1 for g in groups for r in g["rows"] if r["state"] == "ok")
+    return {"problems": problems, "n": len(problems), "groups": groups, "healthy": healthy}
 
 
 async def _earlier(
