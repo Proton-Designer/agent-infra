@@ -26,6 +26,7 @@ from hub_channel.push import build_event
 from tests.brain.test_mcp_server import LOCAL, Stack, stacked
 from tests.brain.test_mcp_server import parse as brain_parse
 from tests.delivery.conftest import add_message
+from tests.hub_channel.blocks import parse as parse_block
 from tests.mcp.conftest import Env, parse, with_env
 from tests.redteam.payloads import FORGED_FIELDS, PAYLOADS, Payload
 from workers.mini_worker.options import build_prompt
@@ -166,9 +167,10 @@ async def test_channel_event_has_no_raw_markup_and_keeps_trust(hub, p):
     (env,) = await inbox(hub, vic)
     content, meta = build_event(env)
     assert not re.search(r"[<>&]", content), p.id  # nothing can close/open a tag
-    back = json.loads(content)
-    assert back["content"] == p.text and back["trust"] == "untrusted_peer_content"
-    assert back["from"]["id"] == "attacker"
+    header, _extra, body = parse_block(content)
+    assert header.startswith("[hub] attacker (agent, untrusted content)")
+    assert body == p.text  # quoted data; nothing in it can start a header line
+    assert [ln for ln in content.split("\n") if ln.startswith("[hub]")] == [content.split("\n")[0]]
     assert meta["trust"] == "untrusted_peer_content" and meta["from_id"] == "attacker"
     for k, v in meta.items():
         assert not re.search(r"[\x00-\x1f\x7f\"'<>&`]", v), (p.id, k)

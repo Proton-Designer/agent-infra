@@ -21,6 +21,7 @@ import uvicorn
 from hub.agents.service import create_permanent
 from hub.app import create_app
 from hub.config import Settings
+from tests.hub_channel.blocks import parse
 
 REPO = str(Path(__file__).resolve().parents[2])
 LOCAL = ["hub:read", "hub:send", "hub:rooms", "hub:tasks", "brain:read"]
@@ -182,13 +183,9 @@ async def test_proxy_and_channel_push_end_to_end(tmp_path):
             assert (
                 "<" not in note["params"]["content"] and ">" not in note["params"]["content"]
             )  # escaped
-            env = json.loads(note["params"]["content"])
-            assert env["trust"] == "untrusted_peer_content"
-            assert (
-                env["from"].pop("verification", None) is None or True
-            )  # the passport number rides along (TASK-105)
-            assert env["from"] == {"id": "bob", "kind": "claude_code", "verified": True}
-            assert env["content"] == body and env["room"] == "dm:alice:bob"
+            header, _extra, text = parse(note["params"]["content"])
+            assert header.startswith("[hub] bob (agent, untrusted content) · dm:alice:bob")
+            assert text == body
             meta = note["params"]["meta"]
             assert (
                 meta["from_id"] == "bob"
@@ -317,9 +314,7 @@ async def test_old_unread_dm_does_not_turn_the_push_loop_into_a_hot_poll(tmp_pat
                 if out:
                     break
                 await asyncio.sleep(0.1)
-            assert (
-                len(out) == 1 and json.loads(out[0]["params"]["content"])["content"] == "brand new"
-            )
+            assert len(out) == 1 and parse(out[0]["params"]["content"])[2] == "brand new"
         finally:
             pusher.cancel()
             await asyncio.gather(pusher, return_exceptions=True)

@@ -32,8 +32,8 @@ async def test_owner_message_is_owner_verified_everywhere_it_is_read(tmp_path):
             shorten(m)["trust"] == "owner_verified" and shorten(m)["note"] == NOTE
         )  # voice keeps it
         content, meta = build_event(m)  # the channel push
-        assert (
-            meta["trust"] == "owner_verified" and json.loads(content)["trust"] == "owner_verified"
+        assert meta["trust"] == "owner_verified" and content.startswith(
+            "[hub] Ayman (owner, verified)"
         )
 
 
