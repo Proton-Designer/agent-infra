@@ -60,16 +60,14 @@ async def download(
     request: Request,
     attachment_id: str,
     download: bool = False,
+    preview: bool = False,
     ctx: AuthContext = Depends(auth.owner),
 ):
     try:
         r, path = await attachments.open_for(
             get_db(request), request.app.state.settings, ctx, attachment_id
         )
+        f, media, hdrs = attachments.serve(r, path, download, preview)
     except HubError as e:
         return _err(e)
-    return FileResponse(
-        path,
-        media_type=r["mime"] if r["is_image"] else "application/octet-stream",
-        headers=attachments.headers(r, download),
-    )
+    return FileResponse(f, media_type=media, headers=hdrs)

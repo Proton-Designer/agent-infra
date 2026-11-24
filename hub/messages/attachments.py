@@ -3,12 +3,19 @@
 An upload is pending until a send claims it in the message's transaction. Everything that reads a message gets
 `attachments: [{id,name,mime,size,image}]` through `attach` (called by reactions.attach, the one hook all read paths share).
 The file name and mime are peer content: sanitised here, escaped by every renderer. Only png/jpeg/gif/webp with matching magic
-bytes are images (served inline); everything else downloads as an attachment and is never rendered."""
+bytes are images (served inline); everything else downloads as an attachment and is never rendered.
+
+HEIC/HEIF (iPhone photos): browsers other than Safari cannot draw them, so on upload the hub makes a JPEG preview next to the
+original with macOS `sips` (`<id>.preview.jpg`; the original is kept untouched for download and for agents). The envelope then
+says `preview: true` and the console shows `?preview=1` inline. Where `sips` is missing or the file is not a decodable HEIC, the
+upload is stored as a plain file (mime application/octet-stream, download only): no preview is promised that cannot be made."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -36,6 +43,50 @@ _MAGIC = {
     "image/gif": (b"GIF87a", b"GIF89a"),
     "image/webp": (b"RIFF",),
 }
+
+
+HEIC_MIMES = ("image/heic", "image/heif")
+_HEIC_BRANDS = {
+    b"heic": "image/heic", b"heix": "image/heic", b"hevc": "image/heic", b"hevx": "image/heic",
+    b"heim": "image/heic", b"heis": "image/heic", b"mif1": "image/heif", b"msf1": "image/heif",
+    b"heif": "image/heif",
+}  # fmt: skip
+PREVIEW_PX = 1600
+
+
+def heic_mime(head: bytes) -> str | None:
+    """image/heic or image/heif when the ISO-BMFF `ftyp` box names a HEIF brand (magic bytes, never the declared type)."""
+    return _HEIC_BRANDS.get(head[8:12]) if head[4:8] == b"ftyp" else None
+
+
+def preview_path(path: Path) -> Path:
+    return path.with_name(path.name + ".preview.jpg")
+
+
+async def make_preview(path: Path) -> bool:
+    """JPEG preview of a HEIC/HEIF with `sips` (macOS). False when sips is missing, fails, or times out."""
+    exe = shutil.which("sips")
+    if exe is None:
+        return False
+    out = preview_path(path)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            exe, "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", str(PREVIEW_PX), str(path), "--out", str(out),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        await asyncio.wait_for(proc.wait(), 30)
+    except (TimeoutError, OSError):
+        out.unlink(missing_ok=True)
+        return False
+    ok = (
+        proc.returncode == 0
+        and out.exists()
+        and out.stat().st_size > 0
+        and out.read_bytes()[:3] == b"\xff\xd8\xff"
+    )
+    if not ok:
+        out.unlink(missing_ok=True)
+    return ok
 
 
 def attachments_root(settings: Any) -> Path:
@@ -66,6 +117,8 @@ def public(r: Any) -> dict[str, Any]:
         "mime": r["mime"],
         "size": r["size"],
         "image": bool(r["is_image"]),
+        "preview": r["mime"]
+        in HEIC_MIMES,  # a JPEG preview exists (GET ...?preview=1): HEIC/HEIF only
     }
 
 
@@ -140,6 +193,11 @@ async def save_upload(
         declared = (up.content_type or "").split(";")[0].strip().lower()
         img = image_mime(declared, head)
         mime = img or (declared if _MIME.match(declared) else "application/octet-stream")
+        heic = None if img else heic_mime(head)
+        if heic:
+            mime = heic if await make_preview(path) else "application/octet-stream"
+        elif mime in HEIC_MIMES:  # a declared-only HEIC type without HEIC bytes is not one
+            mime = "application/octet-stream"
         row = {
             "id": aid,
             "name": clean_name(up.filename),
@@ -172,6 +230,7 @@ async def save_upload(
             )
     except BaseException:
         path.unlink(missing_ok=True)
+        preview_path(path).unlink(missing_ok=True)
         raise
     return public(row)
 
@@ -224,6 +283,23 @@ async def open_for(db: Database, settings: Any, ctx: AuthContext, aid: str) -> t
     return r, path
 
 
+def serve(
+    r: Any, path: Path, force_download: bool = False, preview: bool = False
+) -> tuple[Path, str, dict[str, str]]:
+    """(file, media type, headers) for a download. `preview` serves the JPEG made for a HEIC/HEIF, inline; if there is none it is 404."""
+    if preview:
+        pv = preview_path(path)
+        if r["mime"] not in HEIC_MIMES or not pv.exists():  # noqa: ASYNC240
+            raise HubError(404, "no preview for this attachment")
+        base = r["name"].rsplit(".", 1)[0] or "preview"
+        return pv, "image/jpeg", headers({**dict(r), "name": base + ".jpg", "is_image": 1})
+    return (
+        path,
+        r["mime"] if r["is_image"] else "application/octet-stream",
+        headers(r, force_download),
+    )
+
+
 def headers(r: Any, force_download: bool = False) -> dict[str, str]:
     from urllib.parse import quote
 
@@ -246,9 +322,9 @@ async def sweep_pending(db: Database, settings: Any) -> int:
         (in_seconds(-PENDING_TTL_S),),
     )
     for r in rows:
-        (attachments_root(settings) / r["room_id"].replace(":", "_") / r["id"]).unlink(
-            missing_ok=True
-        )  # noqa: ASYNC240
+        f = attachments_root(settings) / r["room_id"].replace(":", "_") / r["id"]
+        f.unlink(missing_ok=True)  # noqa: ASYNC240
+        preview_path(f).unlink(missing_ok=True)  # noqa: ASYNC240
         async with db.write() as c:
             await c.execute("DELETE FROM attachments WHERE id=? AND message_id IS NULL", (r["id"],))
     return len(rows)

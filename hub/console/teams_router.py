@@ -18,11 +18,16 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
+from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
-from hub.console import loose, service
+from hub.auth.limiter import client_ip
+from hub.console import loose, service, team_messages
 from hub.console import teams_data as td
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+from hub.limits import get_limits
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
 from hub.teams.service import (
     MAX_MEMBERS,
 )  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
@@ -426,6 +431,75 @@ async def team_page(tid: str, request: Request) -> Response:
         td=td,
         **await chrome(request, got, "work"),
     )
+
+
+# ---------------------------------------------------------------- Messages panel (TASK-165)
+async def _messages_view(
+    request: Request, ctx: AuthContext, tid: str, want: str, result: dict | None
+) -> Response:
+    src = source(request, ctx)
+    team = await src.team(tid)
+    if team is None:
+        return _err("No such team.", 404)
+    db = get_db(request)
+    view = await team_messages.thread(db, team, want, ctx.agent_id)
+    return render(request, "console/teams/_messages.html", team=team, v=view, result=result)
+
+
+@router.get("/fragments/work/teams/{tid}/messages", response_class=HTMLResponse)
+async def team_messages_fragment(
+    tid: str, request: Request, who: str = "", ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    return await _messages_view(request, ctx, _ok(tid), who[:80], None)
+
+
+@router.post("/work/teams/{tid}/messages", response_class=HTMLResponse)
+async def team_messages_send(
+    tid: str,
+    request: Request,
+    who: str = Form("", max_length=80),
+    body: str = Form("", max_length=16000),
+    attachments: list[str] = Form(default=[], max_length=5),  # upload ids (TASK-165)
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Send as ayman to the lead / a member (a DM) or to the team room, through the normal message service."""
+    auth.check_csrf(request)
+    tid = _ok(tid)
+    team = await source(request, ctx).team(tid)
+    if team is None:
+        return _err("No such team.", 404)
+    kind, ident = team_messages.pick(team, who)
+    ids = [a for a in attachments if ID.match(a)][:5]
+    if not body.strip() and not ids:
+        return await _messages_view(
+            request, ctx, tid, who, {"ok": False, "text": "Write something first."}
+        )
+    db = get_db(request)
+    try:
+        if kind == "dm":
+            sent = await messages.send_dm(
+                db, ctx, ident, body, limits=get_limits(request.app.state), attachments=ids or None
+            )
+        else:
+            sent = await messages.send_message(
+                db, ctx, ident, body, limits=get_limits(request.app.state), attachments=ids or None
+            )
+        await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.team_message",
+                ident,
+                {"message": sent["id"], "team": tid, "ip": client_ip(request)},
+            )
+        result = {"ok": True, "text": ""}
+    except HubError as e:
+        detail = (
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+        result = {"ok": False, "text": f"not sent: {detail} ({e.status_code})"}
+    return await _messages_view(request, ctx, tid, who, result)
 
 
 @router.get("/fragments/work/teams/{tid}/{part}", response_class=HTMLResponse)

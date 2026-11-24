@@ -148,12 +148,11 @@ async def upload_to_dm(request: Request, ctx: Ctx, agent_id: str):
 
 
 @router.get("/attachments/{attachment_id}")
-async def download(request: Request, ctx: Ctx, attachment_id: str, download: bool = False):
+async def download(
+    request: Request, ctx: Ctx, attachment_id: str, download: bool = False, preview: bool = False
+):
     r, path = await attachments.open_for(
         request.app.state.db, request.app.state.settings, ctx, attachment_id
     )
-    return FileResponse(
-        path,
-        media_type=r["mime"] if r["is_image"] else "application/octet-stream",
-        headers=attachments.headers(r, download),
-    )
+    f, media, hdrs = attachments.serve(r, path, download, preview)
+    return FileResponse(f, media_type=media, headers=hdrs)

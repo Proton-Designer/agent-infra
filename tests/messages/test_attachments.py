@@ -3,6 +3,8 @@ path-traversal names, MCP get_attachment, the pending sweep."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -68,7 +70,7 @@ async def test_upload_send_envelope_download_and_path_traversal_name(env: Env):
         assert m["content"] == "" and [x["id"] for x in m["attachments"]] == sorted(
             [a["id"], img["id"], fake["id"]]
         )
-        assert set(m["attachments"][0]) == {"id", "name", "mime", "size", "image"}
+        assert set(m["attachments"][0]) == {"id", "name", "mime", "size", "image", "preview"}
         # download: member only; non-image is a forced attachment, image inline
         d = await c.get(f"/v1/attachments/{a['id']}", headers=H(env, "bob"))
         assert d.status_code == 200 and d.content == b"%PDF-1.4 hi"
@@ -339,3 +341,96 @@ async def test_pending_uploads_are_swept_and_capped(env: Env):
         await w.execute("UPDATE attachments SET created_at='2020-01-01T00:00:00.000Z'")
     assert await att.sweep_pending(db, env.app.state.settings) == att.MAX_PENDING
     assert not [p for p in att.attachments_root(env.app.state.settings).rglob("*") if p.is_file()]
+
+
+# --- HEIC/HEIF: a JPEG preview made on upload (macOS sips), the original untouched -----------------------------
+def _make_heic():
+    import shutil
+    import struct
+    import subprocess
+    import tempfile
+    import zlib
+
+    if shutil.which("sips") is None:
+        pytest.skip("no sips (macOS) to make or convert a HEIC")
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + b"\x40\x80\xc0" * 16 for _ in range(16))
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+    tmp_path = Path(tempfile.mkdtemp())
+    src, out = tmp_path / "s.png", tmp_path / "s.heic"
+    src.write_bytes(png)
+    r = subprocess.run(  # noqa: S603
+        ["sips", "-s", "format", "heic", str(src), "--out", str(out)],  # noqa: S607
+        capture_output=True, check=False,
+    )  # fmt: skip
+    if r.returncode != 0 or not out.exists() or out.read_bytes()[4:8] != b"ftyp":
+        pytest.skip("sips cannot encode HEIC here")
+    return out.read_bytes()
+
+
+@with_env
+async def test_heic_gets_a_jpeg_preview_and_the_original_stays_downloadable(env: Env):
+    heic = _make_heic()
+    await pair(env)
+    async with api(env) as c:
+        r = await up(env, c, "alice", "/v1/dm/bob/attachments", "IMG_0001.HEIC", heic, "image/heic")
+        assert r.status_code == 201, r.text
+        a = r.json()
+        assert a["mime"] == "image/heic" and a["preview"] is True and a["image"] is False
+        await c.post(
+            "/v1/dm/bob/messages",
+            json={"body": "photo", "attachments": [a["id"]]},
+            headers=H(env, "alice"),
+        )
+        p = await c.get(f"/v1/attachments/{a['id']}?preview=1", headers=H(env, "bob"))
+        assert p.status_code == 200 and p.headers["content-type"] == "image/jpeg"
+        assert p.content[:3] == b"\xff\xd8\xff" and p.headers["content-disposition"].startswith(
+            "inline"
+        )
+        assert p.headers["x-content-type-options"] == "nosniff"
+        o = await c.get(f"/v1/attachments/{a['id']}", headers=H(env, "bob"))
+        assert o.content == heic and o.headers["content-type"] == "application/octet-stream"
+        assert o.headers["content-disposition"].startswith(
+            "attachment"
+        )  # the original is a download
+        # a stranger gets neither
+        assert (
+            await c.get(f"/v1/attachments/{a['id']}?preview=1", headers=H(env, "carol"))
+        ).status_code == 404
+
+
+@with_env
+async def test_heic_claims_without_heic_bytes_or_with_a_broken_file_are_plain_downloads(env: Env):
+    await pair(env)
+    async with api(env) as c:
+        # declared heic but the bytes are not: no preview promised, stored as a plain file
+        r = await up(
+            env, c, "alice", "/v1/dm/bob/attachments", "x.heic", b"not a heic file", "image/heic"
+        )
+        assert (
+            r.status_code == 201
+            and r.json()["preview"] is False
+            and r.json()["mime"] == "application/octet-stream"
+        )
+        # HEIC magic but undecodable: sips fails, so no preview is promised either
+        fake = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1" + b"\x00" * 64
+        r = await up(env, c, "alice", "/v1/dm/bob/attachments", "y.heic", fake, "image/heic")
+        assert r.status_code == 201 and r.json()["preview"] is False and r.json()["image"] is False
+        assert (
+            await c.get(f"/v1/attachments/{r.json()['id']}?preview=1", headers=H(env, "alice"))
+        ).status_code == 404
+
+
+def test_heic_magic_detection_is_by_bytes_not_declared_type():
+    assert att.heic_mime(b"\x00\x00\x00\x18ftypheic....") == "image/heic"
+    assert att.heic_mime(b"\x00\x00\x00\x18ftypmif1....") == "image/heif"
+    assert att.heic_mime(b"\x00\x00\x00\x18ftypisom....") is None  # an mp4 is not a HEIC
+    assert att.heic_mime(b"GIF89a..........") is None

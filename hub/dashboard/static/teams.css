@@ -176,3 +176,13 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-loose .col.s-blocked header b { color:var(--bad); } .t-loose .col.s-review header b { color:var(--warn); } .t-loose .cards { display:flex; flex-direction:column; gap:8px; }
 .lcard { background:var(--t-card); border:1px solid var(--t-line); border-radius:8px; padding:10px; box-shadow:var(--t-pop); overflow-wrap:anywhere; } .lcard .meta { margin-top:6px; gap:6px; } .lcard .t-av { width:20px; height:20px; font-size:9px; } .lcard .age { margin-left:auto; }
 .t-loosef { gap:14px; } .t-loosef label { white-space:nowrap; }
+
+/* TASK-165: team page = Messages left (wide), Directives + Files right (narrow); the shared composer; attachments */
+.t-cols.msg-cols { grid-template-columns:minmax(0,1fr) 300px; } .t-cols.msg-cols .side-col.compact .t-card { padding:12px; } .t-cols.msg-cols .side-col.compact h3 { font-size:14px; }
+.msgp { display:flex; flex-direction:column; gap:10px; } .msgp-head { align-items:baseline; gap:10px; } .msgp-head h3 { margin:0; }
+.msgp-pills { display:flex; flex-wrap:wrap; gap:6px; } .msgp-pill { all:unset; box-sizing:border-box; cursor:pointer; display:inline-flex; gap:6px; align-items:center; padding:5px 11px; border:1px solid var(--t-line); border-radius:99px; font-size:13px; background:var(--s1); position:relative; }
+.msgp-pill.on { border-color:var(--accent); background:var(--accent-soft); font-weight:600; } .msgp-pill:focus-visible { outline:2px solid var(--accent); outline-offset:1px; } .msgp-pill small { font-size:11px; }
+.msgp-dot { font-style:normal; font-size:11px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:8px; background:var(--accent); color:#fff; padding:0 4px; }
+.msgp-feed.bubbles { max-height:none; height:min(58vh,560px); min-height:280px; }
+.msgp-form textarea { width:100%; }
+@media (max-width:900px) { .t-cols.msg-cols { grid-template-columns:minmax(0,1fr); } .msgp-feed.bubbles { height:55vh; } }
