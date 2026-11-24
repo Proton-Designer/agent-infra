@@ -1,5 +1,5 @@
 {% from "console/teams/_macros.html" import model %}
-<form class="t-wiz" id="wiz" hx-post="/dashboard/agents/teams" hx-target="#wiz-body" hx-swap="innerHTML" data-templates='{{ templates_json }}' data-nolive>
+<form class="t-wiz" id="wiz" hx-post="/dashboard/agents/teams" hx-target="#wiz-body" hx-swap="innerHTML" data-templates='{{ templates_json }}' data-max="{{ max_members }}" data-nolive>
 <header class="dr-head"><h3>New team</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <ol class="t-rail" aria-label="Steps">{% for i, s in [(1,"Basics"),(2,"Type & place"),(3,"Hierarchy"),(4,"Policies"),(5,"Review")] %}<li data-step="{{ i }}" title="{{ s }}"{% if i == 1 %} class="on"{% endif %}><i>{{ i }}</i><span>{{ s }}</span></li>{% endfor %}</ol>
 <div id="wiz-body" class="dr-body">
@@ -26,11 +26,11 @@
 <div class="lv-card"><div class="lv-head"><div><b>Managers</b><span class="muted small">Report to the lead. 0 for a flat team.</span></div>{{ step("managers", "managers") }}</div>{{ seg("manager", "Manager model") }}</div>
 <div class="lv-card"><div class="lv-head"><div><b data-eng-title>Engineers per manager</b><span class="muted small" data-eng-hint>Do the hands-on work.</span></div>{{ step("engineers", "engineers") }}</div>{{ seg("engineer", "Engineer model") }}</div>
 <div class="lv-custom" data-custom hidden><b>Custom structure</b> <span class="muted">This team was edited by hand, so the sizes above no longer apply.</span> <button type="button" class="t-btn sm" data-finetune>Edit</button> <button type="button" class="t-btn sm" data-reset-levels>Reset to levels</button></div>
-<p class="lv-cap small" data-cap hidden>A team has at most {{ 40 }} agents.</p>
+<p class="lv-cap small" data-cap hidden>A team has at most {{ max_members }} agents.</p>
 <div class="lv-card lv-prev"><div class="lv-head"><b data-prev-title>Preview</b><button type="button" class="lv-link" data-finetune>Fine-tune individual agents</button></div><div class="t-tree" id="preview" aria-label="Preview of the team"></div></div>
 </div>
 <div class="fo" data-fine hidden>
-<div class="fo-bar"><button type="button" class="t-btn sm" data-simple-back>← Back to simple</button><span class="muted small" data-fine-hint>Click a box to edit it. Use + under a box to add someone who reports to them. Drag a box onto another to change who it reports to.</span></div>
+<div class="fo-bar"><button type="button" class="t-btn sm" data-simple-back>← Back to simple</button><span class="zoom" role="group" aria-label="Zoom"><button type="button" class="t-btn sm" data-zoom="out" aria-label="Zoom out">−</button><output data-zoom-level aria-live="polite">100%</output><button type="button" class="t-btn sm" data-zoom="in" aria-label="Zoom in">+</button><button type="button" class="t-btn sm" data-zoom="fit">Fit</button></span><span class="muted small" data-fine-hint>Click a box to edit it. Use + under a box to add someone who reports to them. Drag a box onto another to change who it reports to.</span></div>
 <div class="fo-main"><div class="fo-canvas" id="orgcanvas" aria-label="Org chart"></div><div class="fo-outline" id="orgoutline" role="list" aria-label="Team outline"></div>
 <div class="fo-panel" id="orgpanel" aria-label="Selected agent"></div></div>
 <div class="fo-foot muted small" data-fine-count></div>

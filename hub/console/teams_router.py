@@ -12,6 +12,7 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -112,6 +113,7 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
         templates=td.TEMPLATES,
         policies=td.POLICY_DEFAULTS,
         templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
+        max_members=MAX_MEMBERS,
     )
 
 
@@ -248,7 +250,21 @@ async def hierarchy(
     team = await source(request, ctx).team(_ok(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
-    return render(request, "console/teams/_hierarchy.html", team=team)
+    ms = (team or {}).get("members", [])
+    at = {m["agent_id"]: i for i, m in enumerate(ms)}
+    tree = [
+        {
+            "id": m["agent_id"],
+            "title": m.get("role_title") or "",
+            "role_title": m.get("name") or m.get("role_title") or m["agent_id"],
+            "model": m.get("model") or "sonnet",
+            "status": m.get("status") or "offline",
+            "parent": at.get(m.get("parent_agent_id")),
+            "url": f"/dashboard/agents/teams/{tid}/members/{quote(m['agent_id'])}",
+        }
+        for m in ms
+    ]
+    return render(request, "console/teams/_hierarchy.html", team=team, tree_json=json.dumps(tree))
 
 
 @router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)

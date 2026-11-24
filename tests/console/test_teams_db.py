@@ -506,6 +506,13 @@ async def test_wizard_accepts_exactly_the_hubs_member_cap_and_serves_the_levels_
     assert (
         'id="builder"' not in wiz and "data-addroot" not in wiz
     )  # the array-order member list is gone
+    assert (
+        'data-max="40"' in wiz and "at most 40 agents" in wiz
+    )  # from the hub's MAX_MEMBERS, not typed into the template
+    tree = (await c.get("/dashboard/fragments/teams/cap40/hierarchy")).text
+    assert (
+        "data-tree=" in tree and "<ul>" in tree
+    )  # the shared JS layout reads it; the nested list stays as the no-JS fallback
     page = (await c.get("/dashboard/agents")).text
     assert page.index("teams_tree.js") < page.index(
         "teams.js"

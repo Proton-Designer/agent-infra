@@ -129,6 +129,29 @@
     return ms.map(function (m) { return { role_key: m.role_key, role_title: m.role_title, parent: m.parent, model: m.model, effort: m.effort }; });
   };
 
+  // ---- drawing (browser only): the boxes and connectors of layout(), scaled from the top-left corner.
+  // box: container; ms: members; o: {size, scale, node(div, member, index)}. Returns {index: node div}.
+  T.fitScale = function (L, w, h, min) {
+    var k = 1; if (w > 0 && L.width > w) k = w / L.width; if (h > 0 && L.height > h) k = Math.min(k, h / L.height);
+    return Math.max(min || 0.25, Math.min(1, Math.floor(k * 100) / 100));
+  };
+  T.draw = function (box, ms, o) {
+    var d = root.document, NS = "http://www.w3.org/2000/svg", L = T.layout(ms, o.size), sc = o.scale || 1, nodes = {};
+    function mk(cls) { var e = d.createElement("div"); e.className = cls; return e; }
+    var outer = mk("tt-fit"), wrap = mk("tt");
+    outer.style.width = Math.ceil(L.width * sc) + "px"; outer.style.height = Math.ceil(L.height * sc) + "px";
+    wrap.style.width = L.width + "px"; wrap.style.height = L.height + "px"; if (sc !== 1) wrap.style.transform = "scale(" + sc + ")";
+    var svg = d.createElementNS(NS, "svg"); svg.setAttribute("width", L.width); svg.setAttribute("height", L.height); svg.setAttribute("aria-hidden", "true");
+    L.edges.forEach(function (e) { var p = d.createElementNS(NS, "path"); p.setAttribute("d", e.d); p.setAttribute("class", "tt-edge"); p.setAttribute("fill", "none"); svg.appendChild(p); });
+    wrap.appendChild(svg);
+    var w = (o.size && o.size.w) || 150, h = (o.size && o.size.h) || 56;
+    L.nodes.forEach(function (n) {
+      var m = ms[n.i], e = mk("tt-node m-" + m.model); e.style.left = n.x + "px"; e.style.top = n.y + "px"; e.style.width = w + "px"; e.style.height = h + "px";
+      e.setAttribute("data-i", n.i); if (m.key) e.setAttribute("data-key", m.key); o.node(e, m, n.i); wrap.appendChild(e); nodes[n.i] = e;
+    });
+    outer.appendChild(wrap); box.replaceChildren(outer); return nodes;
+  };
+
   root.TeamsTree = T;
   if (typeof module !== "undefined" && module.exports) module.exports = T;
 })(typeof window !== "undefined" ? window : this);
