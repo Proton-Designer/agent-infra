@@ -104,7 +104,7 @@
     var step = 1, members = [], dragIdx = null;
     var name = f.elements.name, slug = f.elements.slug, dirpick = f.elements.dirpick, home = f.elements.home_dir, need = $("#need", f);
     function homeDir() { var base = dirpick.value, s = slug.value; return base.slice(-1) === "/" ? base + s : base; }
-    function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; }
+    function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; var ex = $("[data-existing]", f); if (ex) ex.hidden = !(slug.value && dirpick.value && dirpick.value.slice(-1) !== "/"); }
     // directory choices come from the machine (names only); re-read when the host changes
     function loadDirs() {
       var host = (f.querySelector("input[name=host]:checked") || {}).value || "mini";
@@ -175,7 +175,7 @@
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
-      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value);
+      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       row("Agents", members.length + ": " + members.map(function (m) { return m.role_title + " (" + m.model + ")"; }).join(", "));
       row("Creates", members.length + " hub identities, charter files in " + home.value + "/.agent-team/, a team room, and a tmux session team-" + slug.value);
       r.appendChild(dl);
