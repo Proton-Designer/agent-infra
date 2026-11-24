@@ -3,6 +3,7 @@ prefix matching like the real one), a fake claude/security/launchctl, HOME in tm
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import re
@@ -251,6 +252,15 @@ def test_install_puts_the_instructions_outside_the_repo_and_loads_the_watchdog(t
         assert needle in text, needle
     settings = (rig.dir / ".claude" / "settings.json").read_text()
     assert '"Bash"' in settings and "claude_ai_Google_Drive" in settings
+    mcp = json.loads((rig.dir / ".mcp.json").read_text())["mcpServers"][
+        "brain_write"
+    ]  # TASK-160: the in-place Drive editor
+    assert (
+        mcp["args"][-3:] == ["python", "-m", "brain.write_mcp"]
+        and str(ROOT) in mcp["args"]
+        and "__REPO__" not in json.dumps(mcp)
+    )
+    assert not (rig.dir / "librarian-mcp.tmp").exists()
     p = plistlib.loads(rig.plist.read_bytes())
     assert (
         p["Label"] == "com.agent-infra.librarian"
@@ -444,3 +454,21 @@ def test_status_and_stop_work_when_run_from_inside_a_tmux_pane(rig):
     assert "stopped" in rig.lib("stop", **inside).stdout and rig.sessions() == []
     # the fake tmux behaves like the real one: with a bogus $TMUX socket in ITS environment it finds nothing
     assert rig.lib("status", **inside).returncode == 1
+
+
+def test_librarian_enables_only_the_brain_write_server_and_it_has_no_create_trash_or_share_tool():
+    cfg = json.loads((ROOT / "integrations" / "librarian" / "settings.json").read_text())
+    assert (
+        cfg["enabledMcpjsonServers"] == ["brain_write"]
+        and "mcp__brain_write" in cfg["permissions"]["allow"]
+    )
+    src = (ROOT / "brain" / "write_mcp.py").read_text()
+    for word in (
+        "files().create",
+        "files().delete",
+        "permissions()",
+        "emptyTrash",
+        "files().copy",
+        "generateIds",
+    ):
+        assert word not in src, word

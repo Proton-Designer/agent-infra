@@ -2,7 +2,7 @@
 # Install the Brain librarian on THIS machine (TASK-097): the instructions folder OUTSIDE the repo, then the watchdog LaunchAgent.
 #   integrations/launchd/install-librarian.sh [<machine> [hub-url]]     default: mini http://127.0.0.1:8700
 #   integrations/launchd/install-librarian.sh --uninstall               remove the LaunchAgent and stop the session (the folder is kept)
-# 1. copies integrations/librarian/ to ~/.agent-infra/librarian/ (CLAUDE.md, .claude/settings.json), mode 0700. The folder is not
+# 1. copies integrations/librarian/ to ~/.agent-infra/librarian/ (CLAUDE.md, .claude/settings.json, the brain_write MCP config), mode 0700. The folder is not
 #    inside the repo, so the repo's build CLAUDE.md is never loaded by the librarian.
 # 2. needs the hub identity's token in the Keychain (item agent-hub-librarian, account = machine). Without it the files are installed
 #    but the watchdog is NOT loaded (a nameless librarian would be useless); the exact commands are printed.
@@ -43,6 +43,11 @@ chmod 700 "$DIR"
 install -m 644 "$REPO/integrations/librarian/CLAUDE.md" "$DIR/CLAUDE.md"
 install -m 644 "$REPO/docs/brain-structure.md" "$DIR/BRAIN-STRUCTURE.md"
 install -m 644 "$REPO/integrations/librarian/settings.json" "$DIR/.claude/settings.json"
+# brain_write (TASK-160): the stdio MCP server that edits Brain notes in place with the Drive service account (scope drive, Atlas only).
+# The project-level MCP config of the librarian's folder; settings.json lists it in enabledMcpjsonServers so there is no approval prompt.
+sed -e "s|__REPO__|$REPO|g" "$REPO/integrations/librarian/mcp.json" > "$DIR/librarian-mcp.tmp"
+chmod 644 "$DIR/librarian-mcp.tmp"
+mv -f "$DIR/librarian-mcp.tmp" "$DIR/.mcp.json"
 echo "installed the librarian instructions in $DIR"
 
 # 2. the identity
