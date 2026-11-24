@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Stand-in for the claude TUI in a real tmux pane (tests only). Parses --session-id/--resume like the real one.
+Env (baked into the wrapper script): FAKE_PROJECTS (transcript root), AGENT_TEAM_DIR / AGENT_TEAM_AGENT (exported by launch.sh).
+ - prints the ready banner (prompt glyph + bypass footer, what dialogs.at_prompt looks for)
+ - BUSY-<agent> file in AGENT_TEAM_DIR -> a spinner line redrawn in place (looks mid-turn)
+ - "Checkpoint:*"/"Usage pause:*" -> (checkpoint) rewrites RESUME_PLAN-<agent>.md ; every typed line is logged to messages-<agent>.log
+ - "/compact*" -> shrinks the transcript context ; "/clear" -> same ; both log to ops-<agent>.log
+"""
+
+import json
+import os
+import select
+import sys
+import time
+
+args = sys.argv[1:]
+sid = ""
+for i, a in enumerate(args):
+    if a in ("--session-id", "--resume") and i + 1 < len(args):
+        sid = args[i + 1]
+team = os.environ["AGENT_TEAM_DIR"]
+agent = os.environ["AGENT_TEAM_AGENT"]
+proj = os.environ.get("FAKE_PROJECTS", "")
+
+
+def log(name, text):
+    with open(os.path.join(team, f"{name}-{agent}.log"), "a") as f:
+        f.write(text + "\n")
+
+
+def write_ctx(tokens):
+    if not proj or not sid:
+        return
+    d = os.path.join(proj, "p")
+    os.makedirs(d, exist_ok=True)
+    row = {
+        "type": "assistant",
+        "message": {
+            "model": "claude-sonnet-5-5",
+            "usage": {
+                "input_tokens": 1,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": tokens,
+            },
+        },
+    }
+    open(os.path.join(d, sid + ".jsonl"), "w").write(json.dumps(row) + "\n")
+
+
+log("starts", "resume" if "--resume" in args else "new")
+print("fake claude ready\n❯ \n  ⏵⏵ bypass permissions on", flush=True)
+busy = os.path.join(team, f"BUSY-{agent}")
+t = 0
+was = False
+while True:
+    r, _, _ = select.select([sys.stdin], [], [], 0.4)
+    if os.path.exists(busy):
+        t += 1
+        was = True
+        print(f"\r\033[K✢ Working… ({t}s · esc to interrupt)", end="", flush=True)
+    elif was:
+        was = False
+        print("\r\033[K❯ idle", flush=True)
+    if r:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
+        log("messages", line)
+        if line.startswith(("Checkpoint:", "Usage pause:")):
+            open(os.path.join(team, f"RESUME_PLAN-{agent}.md"), "w").write(
+                f"# RESUME_PLAN\nsaved at {time.time()}\n"
+            )
+            print("checkpointed", flush=True)
+        elif line.startswith("/compact"):
+            log("ops", "compact")
+            write_ctx(20_000)
+            print("Compacted", flush=True)
+        elif line == "/clear":
+            log("ops", "clear")
+            write_ctx(5_000)
+            print("cleared", flush=True)
+        if line == "quit":
+            break

@@ -1,0 +1,79 @@
+"""tmux access for the launcher and the supervisor (one class, so tests drive a real scratch tmux or a fake).
+
+Targets are `=<session>:<window>` (the `=` makes the session name an EXACT match: a bare `team-a` would prefix-match `team-ab`).
+Only argv lists are executed (no shell); text typed into a pane is sent with `-l` (literal), then Enter separately.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import time
+
+SESSION_RE = re.compile(r"^team-[a-z][a-z0-9-]{1,38}[a-z0-9]$|^[A-Za-z0-9_-]{1,60}$")
+WINDOW_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+SHELLS = ("", "bash", "zsh", "sh", "-bash", "-zsh", "fish")
+
+
+class Tmux:
+    def __init__(self, binary: str = "tmux", sleep=time.sleep):
+        self.bin, self.sleep = binary, sleep
+
+    def _run(self, *a: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([self.bin, *a], capture_output=True, text=True, timeout=20)
+
+    @staticmethod
+    def target(session: str, window: str = "") -> str:
+        if not SESSION_RE.fullmatch(session) or (window and not WINDOW_RE.fullmatch(window)):
+            raise ValueError("bad tmux session/window name")
+        return f"={session}:{window}" if window else f"={session}"
+
+    def has_session(self, session: str) -> bool:
+        return self._run("has-session", "-t", self.target(session)).returncode == 0
+
+    def windows(self, session: str) -> list[str]:
+        r = self._run("list-windows", "-t", self.target(session), "-F", "#{window_name}")
+        return r.stdout.split() if r.returncode == 0 else []
+
+    def new_session(self, session: str, window: str, cwd: str, cmd: str) -> bool:
+        if not SESSION_RE.fullmatch(session) or not WINDOW_RE.fullmatch(window):
+            raise ValueError("bad tmux session/window name")
+        return (
+            self._run("new-session", "-d", "-s", session, "-n", window, "-c", cwd, cmd).returncode
+            == 0
+        )
+
+    def new_window(self, session: str, window: str, cwd: str, cmd: str) -> bool:
+        if not WINDOW_RE.fullmatch(window):
+            raise ValueError("bad tmux window name")
+        return (
+            self._run(
+                "new-window", "-d", "-t", self.target(session), "-n", window, "-c", cwd, cmd
+            ).returncode
+            == 0
+        )
+
+    def kill_window(self, session: str, window: str) -> None:
+        self._run("kill-window", "-t", self.target(session, window))
+
+    def kill_session(self, session: str) -> None:
+        self._run("kill-session", "-t", self.target(session))
+
+    def pane(self, session: str, window: str, lines: int = 60) -> str:
+        r = self._run("capture-pane", "-p", "-t", self.target(session, window), "-S", f"-{lines}")
+        return r.stdout if r.returncode == 0 else ""
+
+    def pane_command(self, session: str, window: str) -> str:
+        r = self._run(
+            "display-message", "-p", "-t", self.target(session, window), "#{pane_current_command}"
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    def type(self, session: str, window: str, text: str) -> None:
+        t = self.target(session, window)
+        self._run("send-keys", "-t", t, "-l", text)
+        self.sleep(0.8)  # a long paste needs a moment before Enter
+        self._run("send-keys", "-t", t, "Enter")
+
+    def key(self, session: str, window: str, k: str) -> None:
+        self._run("send-keys", "-t", self.target(session, window), k)

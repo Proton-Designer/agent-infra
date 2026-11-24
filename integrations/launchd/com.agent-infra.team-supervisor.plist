@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- team-supervisor (TASK-151, docs/80-agent-teams.md §4.7): one per host. Takes pending provision runs for this host from the hub, keeps every
+     running team's tmux windows alive (backoff), applies the compaction and usage policies, reports member state every 30 s.
+     Placeholders (__REPO__, __HOME__, __MACHINE__, __HUB_URL__, __PATH__, __UV__) are filled by install-team-supervisor.sh. No secret lives
+     here: the provisioner token is the Keychain item agent-hub-team (account team-provisioner). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-infra.team-supervisor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>--directory</string>
+    <string>__REPO__</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>hub_teams</string>
+    <string>supervise</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_URL</key>
+    <string>__HUB_URL__</string>
+    <key>HUB_MACHINE</key>
+    <string>__MACHINE__</string>
+    <key>TEAM_TICK_S</key>
+    <string>5</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/team-supervisor.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/agent-infra/team-supervisor.err.log</string>
+</dict>
+</plist>

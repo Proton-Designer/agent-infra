@@ -26,6 +26,8 @@ ALLOWED_TOOLS = "mcp__hub__*"
 PERMISSION_MODE = "dontAsk"  # anything not pre-approved is denied, never prompted
 SETTING_SOURCES = "user"  # no project/local settings or hooks from the session's cwd
 ACTIONS = ("resume", "tmux")
+TEAM_LAUNCH = "team_launch"  # docs/80 §4.5: the hub names a provision RUN id only; this machine pulls the spec from the hub
+RUN_ID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")  # a ULID
 
 WAKE_ID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")  # a ULID
 SESSION_ID = re.compile(
@@ -81,6 +83,7 @@ class Binaries:
     ] = ()  # USER, LOGNAME, LANG, TMPDIR: explicit, never inherited
     repo: str = ""  # HUB_REPO for resumed claude (the plugin hook finds the repo with it)
     machine: str = ""  # HUB_MACHINE for resumed claude (the plugin hook names the machine with it)
+    uv: str = ""  # team_launch runs `uv run python -m hub_teams run <run id>` in the node's repo
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,8 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
     if not isinstance(wake_id, str) or not WAKE_ID.fullmatch(wake_id):
         raise Rejected("bad_id")
     action, target = request.get("action"), request.get("target")
+    if action == TEAM_LAUNCH:
+        return _plan_team_launch(wake_id, target, bins)
     if action not in ACTIONS:
         raise Rejected("action_not_allowed")
     if not isinstance(target, Mapping):
@@ -141,6 +146,34 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
     if action == "resume":
         return _plan_resume(wake_id, session, info, bins)
     return _plan_tmux(wake_id, info, bins)
+
+
+def _plan_team_launch(wake_id: str, target: Any, bins: Binaries) -> Plan:
+    """`team_launch`: payload = a run id and nothing else (wakes carry no content, ADR 0008). The command is a constant:
+    `python -m hub_teams run <run_id>` in this node's own repo checkout, which fetches the spec from the hub, claims the run, provisions
+    or starts the team on THIS machine and reports each step back. The hub chooses no path, model or command."""
+    if not isinstance(target, Mapping) or set(target) != {"run_id"}:
+        raise Rejected("bad_target")
+    run_id = target["run_id"]
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+        raise Rejected("bad_run_id")
+    if not bins.repo:
+        raise Rejected("node_misconfigured")
+    env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}
+    if bins.machine:
+        env["HUB_MACHINE"] = bins.machine
+    argv = [
+        bins.uv or "uv",
+        "run",
+        "--directory",
+        bins.repo,
+        "python",
+        "-m",
+        "hub_teams",
+        "run",
+        run_id,
+    ]
+    return Plan(wake_id, TEAM_LAUNCH, f"team_launch:{run_id}", [Command(argv, env, bins.repo)])
 
 
 def _plan_resume(wake_id: str, session: str, info: Resolved, bins: Binaries) -> Plan:

@@ -38,6 +38,9 @@ NOT_LOGGED_IN = (
     b"not logged in"  # claude -p prints this when it finds no login (matched only, never stored)
 )
 MAX_FRAME_BYTES = 64 * 1024
+TEAM_LAUNCH_TIMEOUT_S = (
+    900.0  # provisioning starts N claude sessions and answers their first-run dialogs
+)
 
 TokenSource = Callable[[], str | None]
 
@@ -80,7 +83,12 @@ class HubNode:
         if self._inflight >= self.s.max_pending:
             return {"type": "wake_result", "id": plan.wake_id, "ok": False, "error": "busy"}
         interval = (
-            self.s.min_resume_interval_s if plan.action == "resume" else self.s.min_tmux_interval_s
+            0.0
+            if plan.action
+            == actions.TEAM_LAUNCH  # one run id = one launch; the claim on the hub makes a repeat harmless
+            else self.s.min_resume_interval_s
+            if plan.action == "resume"
+            else self.s.min_tmux_interval_s
         )
         now = self._clock()
         last = self._last_run.get(plan.key)
@@ -113,7 +121,13 @@ class HubNode:
         try:
             if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
                 return False, "pane_not_found"
-            limit = self.s.action_timeout_s if plan.action == "resume" else self.s.tmux_timeout_s
+            limit = (
+                TEAM_LAUNCH_TIMEOUT_S
+                if plan.action == actions.TEAM_LAUNCH
+                else self.s.action_timeout_s
+                if plan.action == "resume"
+                else self.s.tmux_timeout_s
+            )
             for cmd in plan.commands:
                 debug = plan.action == "resume" and bool(self.s.debug_output_file)
                 res = await self.runner.run(
