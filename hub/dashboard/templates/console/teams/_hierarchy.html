@@ -1,5 +1,5 @@
 {% from "console/teams/_macros.html" import model, ctx %}
-{% macro node(m) %}<li><div class="t-node s-{{ m.status }}" data-agent="{{ m.agent_id }}" tabindex="0" role="button" aria-label="{{ m.role_title }} {{ m.agent_id }}" data-drawer="/dashboard/agents/{{ m.agent_id|urlencode }}/drawer">
+{% macro node(m) %}<li><div class="t-node s-{{ m.status }}" data-agent="{{ m.agent_id }}" tabindex="0" role="button" aria-label="{{ m.role_title }} {{ m.agent_id }}" data-drawer="/dashboard/agents/teams/{{ team.id }}/members/{{ m.agent_id|urlencode }}">
 <div class="row"><i class="t-dot s-{{ m.status }}"></i><b>{{ m.name }}</b>{{ model(m.model) }}</div>
 <div class="mono-id">{{ m.role_title }} · {{ m.agent_id }}</div>
 <div class="row meta">{{ ctx(m.ctx_pct) }}<span class="muted">{{ m.ctx_pct }}%</span></div>

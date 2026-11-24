@@ -11,7 +11,7 @@
 .c-red { --tc:var(--c-red); } .c-teal { --tc:var(--c-teal); } .c-slate { --tc:var(--c-slate); } .c-pink { --tc:var(--c-pink); }
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 .grow { flex:1 1 auto; } .right { margin-left:auto; } .small { font-size:12px; } .pre { white-space:pre-wrap; }
-.t-page, .t-hero { max-width:1280px; margin-inline:auto; }
+.t-page, .t-hero { grid-column:1 / -1; width:100%; min-width:0; max-width:1280px; margin-inline:auto; } .t-page > *, .t-card, .hx-region { min-width:0; max-width:100%; }
 .t-hero { display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; align-items:flex-end; margin-bottom:16px; }
 .t-hero h2, .t-page h2 { font-size:24px; font-weight:700; letter-spacing:-.02em; margin:0; display:block; }
 .eyebrow { font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); }
@@ -91,8 +91,8 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .kbhint { margin-top:8px; }
 .t-thread { max-height:260px; overflow:auto; display:flex; flex-direction:column; gap:8px; margin:8px 0; } .t-thread .msg { background:var(--s2); border-radius:10px; padding:8px 10px; } .t-thread .msg.me { background:var(--accent-soft); }
 /* drawer + modal + scrim */
-.t-scrim { position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:40; opacity:0; transition:opacity var(--d3) var(--ease); } .t-scrim:not([hidden]) { opacity:1; }
-.t-drawer { position:fixed; top:0; right:0; bottom:0; width:min(480px,100vw); background:var(--bg); z-index:41; box-shadow:var(--t-up); transform:translateX(100%); transition:transform var(--d3) var(--glide); display:flex; flex-direction:column; }
+.t-scrim { position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:65; opacity:0; transition:opacity var(--d3) var(--ease); } .t-scrim:not([hidden]) { opacity:1; }
+.t-drawer { position:fixed; top:0; right:0; bottom:0; width:min(480px,100vw); background:var(--bg); z-index:66; box-shadow:var(--t-up); transform:translateX(100%); transition:transform var(--d3) var(--glide); display:flex; flex-direction:column; }
 .t-drawer.open { transform:none; } .t-drawer[hidden] { display:none; } .t-drawer .t-wiz { display:flex; flex-direction:column; height:100%; min-height:0; }
 .dr-head { display:flex; justify-content:space-between; align-items:flex-start; padding:16px 18px; border-bottom:1px solid var(--line); background:var(--s1); } .dr-head h3 { margin:0; font-size:18px; }
 .dr-body { padding:16px 18px; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:14px; min-height:0; } .dr-body > * { flex:none; } .dr-body label { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:600; }
@@ -110,7 +110,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-review { display:flex; flex-direction:column; gap:10px; } .t-review dl { margin:0; display:grid; grid-template-columns:110px 1fr; gap:4px 10px; } .t-review dt { color:var(--muted); }
 .t-steps { list-style:none; margin:10px 0; padding:0; display:flex; flex-direction:column; gap:10px; } .t-steps li { display:flex; align-items:center; gap:10px; } .t-steps .st { width:18px; height:18px; border-radius:50%; border:2px solid var(--t-line); flex:none; }
 .t-steps li[data-state=running] .st { border-color:var(--accent); border-right-color:transparent; animation:tspin .8s linear infinite; } .t-steps li[data-state=done] .st { background:var(--ok); border-color:var(--ok); } .t-steps li[data-state=failed] .st { background:var(--bad); border-color:var(--bad); }
-.t-modal { position:fixed; inset:0; z-index:60; display:grid; place-items:center; background:rgba(15,23,42,.45); } .t-modal[hidden] { display:none; } .t-modal form { width:min(380px,92vw); display:flex; flex-direction:column; gap:12px; } .t-modal label { display:flex; flex-direction:column; gap:6px; font-weight:600; font-size:13px; }
+.t-modal { position:fixed; inset:0; z-index:80; display:grid; place-items:center; background:rgba(15,23,42,.45); } .t-modal[hidden] { display:none; } .t-modal form { width:min(380px,92vw); display:flex; flex-direction:column; gap:12px; } .t-modal label { display:flex; flex-direction:column; gap:6px; font-weight:600; font-size:13px; }
 .t-modal input, .t-modal select { background:var(--s1); border:1px solid var(--t-line); border-radius:8px; padding:9px 12px; color:var(--fg); font:inherit; }
 .needs { border-left:4px solid var(--bad); margin-top:14px; } .needrow { display:flex; gap:12px; padding:8px 0; border-top:1px solid var(--line); color:inherit; } .needrow .open { margin-left:auto; color:var(--accent); font-weight:600; }
 /* skeleton loaders (every lazily loaded region) */
@@ -123,3 +123,11 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 @media (max-width:600px) { .t-page, .t-hero { padding-inline:0; } .t-grid, .t-grid.health, .t-grid.agents { grid-template-columns:minmax(0,1fr); } .t-stats { grid-template-columns:minmax(0,1fr); } .t-hero { align-items:stretch; } .t-card { padding:14px; } .two { grid-template-columns:1fr; } .t-drawer { width:100vw; } .t-card.stat b { font-size:22px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
 #agent-groups.as-table .grid { grid-template-columns:minmax(0,1fr); gap:6px; } #agent-groups.as-table .agent-card > .row:not(:first-of-type), #agent-groups.as-table .agent-card .card-actions .ping-res { display:none; }
+/* the console .page is a two-column grid: team regions span both columns; the Everyone filter bar keeps its controls inline */
+.page > #teams-region, .page > h3.sub { grid-column:1 / -1; }
+.filterbar select { width:auto; min-width:130px; }
+.t-filters { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.t-filters select { width:auto; min-width:140px; } .t-filters input[type=search] { flex:1 1 180px; width:auto; min-width:0; }
+.t-btn[hidden], .t-wiz [hidden] { display:none !important; }
+.t-wiz input:not([type=radio]):not([type=checkbox]), .t-wiz textarea, .t-wiz select, .t-addtask input { box-sizing:border-box; max-width:100%; }
+.t-wiz label.f, .t-wiz fieldset + label { margin-top:6px; }

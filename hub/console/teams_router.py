@@ -318,6 +318,22 @@ async def create_directive(
     return JSONResponse({"ok": True, "id": d["id"]}, headers=SECURITY_HEADERS)
 
 
+@router.get("/agents/teams/{tid}/members/{aid}", response_class=HTMLResponse)
+async def member_drawer(
+    tid: str, aid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """A team member's card: role, model, context, current work, where they sit in the hierarchy."""
+    team = await source(request).team(_ok(tid))
+    m = next((x for x in (team or {}).get("members", []) if x["agent_id"] == aid), None)
+    if team is None or m is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team member"})
+    boss = next((x for x in team["members"] if x["agent_id"] == m["parent_agent_id"]), None)
+    reports = [x for x in team["members"] if x["parent_agent_id"] == aid]
+    return render(
+        request, "console/teams/_member_drawer.html", team=team, m=m, boss=boss, reports=reports
+    )
+
+
 @router.get("/work/directives/{did}", response_class=HTMLResponse)
 async def directive_drawer(
     did: str, request: Request, ctx: AuthContext = Depends(auth.owner)

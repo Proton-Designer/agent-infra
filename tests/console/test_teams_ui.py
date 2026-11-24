@@ -87,6 +87,16 @@ async def test_agents_tab_teams_grid_hierarchy_and_everyone(hub):
     assert (await c.get("/dashboard/agents/teams/../x")).status_code in (404, 422)
 
 
+async def test_member_drawer_shows_role_model_and_reports_and_404s_for_strangers(hub):
+    c = await fx(hub)
+    d = await c.get("/dashboard/agents/teams/kg2/members/kg2-mgr-1")
+    assert d.status_code == 200
+    assert "Graph manager" in d.text and "Chief of staff" in d.text and "Renderer engineer" in d.text
+    assert (await c.get("/dashboard/agents/teams/kg2/members/nobody")).status_code == 404
+    assert (await c.get("/dashboard/agents/teams/nope/members/kg2-mgr-1")).status_code == 404
+    assert "/members/kg2-mgr-1" in (await c.get("/dashboard/fragments/teams/kg2/hierarchy")).text
+
+
 async def test_team_controls_are_csrf_checked_and_move_the_status(hub):
     c = await fx(hub)
     assert (
