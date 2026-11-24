@@ -349,7 +349,7 @@ async def build(
         "setup": {"steps_left": left, "href": "/dashboard/setup"} if left else None,
     }  # fmt: skip
     return {
-        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local:%H:%M}",
+        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local.hour % 12 or 12}:{local:%M} {local:%p}",
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
         "earlier": await _earlier(db, now, zone, done_today),

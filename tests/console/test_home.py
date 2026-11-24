@@ -239,7 +239,7 @@ async def test_build_shape_teams_directive_progress_librarian_and_problems_only(
     if rid:
         await add_message(hub, "librarian", room=rid["id"], body="Pass: checked 12, fixed 4")
     d = await build(hub)
-    assert d["date_label"] == "Tuesday 24 November" and d["time_label"] == "15:00"
+    assert d["date_label"] == "Tuesday 24 November" and d["time_label"] == "3:00 PM"
     (t,) = d["teams"]
     assert (
         t["id"] == "t1"
