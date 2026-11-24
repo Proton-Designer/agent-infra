@@ -1,0 +1,95 @@
+<!doctype html><meta charset="utf-8"><title>chat + mentions tests</title>
+<pre id="out">PENDING</pre>
+<script>window.__errs = []; window.onerror = function (m, s, l, c) { window.__errs.push("JS error: " + m + " @" + String(s).split("/").pop() + ":" + l + ":" + c); document.getElementById("out").textContent = JSON.stringify({ n: 0, fails: (window.__fails || []).concat(window.__errs) }); };</script>
+<div id="toast" hidden></div>
+<form id="f" data-composer data-mentions='[{"id":"oauth-claude-ai-cb7f","names":["oauth-claude-ai-cb7f","duet"]},{"id":"spectre","names":["spectre"]},{"id":"cc-mini-dev","names":["cc-mini-dev"]}]'>
+<input type="hidden" name="mentions" value=""><textarea name="body" rows="1"></textarea><button class="primary">Send</button></form>
+<ul id="feed" class="bubbles" data-chat></ul>
+<script src="../../../hub/dashboard/static/mentions.js"></script>
+<script src="../../../hub/dashboard/static/composer.js"></script>
+<script src="../../../hub/dashboard/static/chat.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function () {  // after composer.js / chat.js have scanned the page
+  var M = window.Mentions, fails = window.__fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function eq(a, b, msg) { ok(JSON.stringify(a) === JSON.stringify(b), msg + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); }
+  var C = [{ id: "oauth-claude-ai-cb7f", names: ["oauth-claude-ai-cb7f", "duet"] }, { id: "spectre", names: ["spectre"] }, { id: "cc-mini-dev", names: ["cc-mini-dev"] }];
+
+  // ---- parsing: start of text, punctuation, emails, unknown ids, aliases, repeats, case
+  eq(M.parse("@spectre please look", C), ["spectre"], "mention at the very start");
+  eq(M.parse("hey @spectre, @cc-mini-dev. thanks", C), ["spectre", "cc-mini-dev"], "trailing comma / full stop do not belong to the id");
+  eq(M.parse("mail me at a@spectre.com or bob@cc-mini-dev.io", C), [], "emails are not mentions");
+  eq(M.parse("(@spectre) and [@duet]", C), ["spectre", "oauth-claude-ai-cb7f"], "after opening punctuation; an alias resolves to the real id");
+  eq(M.parse("@nobody @spectre @unknown-agent", C), ["spectre"], "unknown ids are ignored");
+  eq(M.parse("@Spectre @SPECTRE @duet @oauth-claude-ai-cb7f", C), ["spectre", "oauth-claude-ai-cb7f"], "case-insensitive, one id once, alias = same agent");
+  eq(M.parse("no mention here, 5@3 or @", C), [], "bare @ and digits are nothing");
+  eq(M.parse("line one\n@spectre on line two", C), ["spectre"], "after a newline");
+  eq(M.parse("@spectre-extra @spectrex", C), [], "a longer word is not a prefix match");
+  eq(M.parse("\\@spectre /@spectre", C), [], "an escaped or path-like @ is not a mention");
+  eq(M.tokens("hi @duet!", C), [{ start: 3, end: 8, name: "duet", id: "oauth-claude-ai-cb7f" }], "token positions (for the highlight)");
+  eq(M.parse("", C), [], "empty text");
+
+  // ---- autocomplete helpers
+  eq(M.active("hello @sp", 9), { start: 6, query: "sp" }, "active query after a space");
+  eq(M.active("@", 1), { start: 0, query: "" }, "a lone @ at the start opens the list");
+  eq(M.active("mail a@sp", 9), null, "inside an email: no popup");
+  eq(M.active("hi @sp there", 12), null, "caret past the word: closed");
+  eq(M.filter(C, "d", 6).map(function (r) { return r.name; }), ["duet", "oauth-claude-ai-cb7f", "cc-mini-dev"], "prefix matches first (the alias), then substring matches");
+  eq(M.filter(C, "", 6).length, 4, "no query: every name (3 ids + 1 alias)");
+  eq(M.filter(C, "mini", 6).map(function (r) { return r.name; }), ["cc-mini-dev"], "substring match comes after prefix matches");
+  var ins = M.insert("hello @sp world", { start: 6, query: "sp" }, 9, "spectre");
+  eq(ins, { text: "hello @spectre  world", caret: 15 }, "insert replaces the query and adds one space");
+
+  // ---- the composer: keyboard selection, auto-grow, send disabled when empty, mentions field filled from the text
+  var f = document.getElementById("f"), ta = f.querySelector("textarea"), send = f.querySelector("button.primary"), men = f.querySelector("input[name=mentions]");
+  ok(!!f.querySelector(".cmp .cmp-row .cmp-left .cmp-btn") && f.querySelector(".cmp-row").contains(ta) && f.querySelector(".cmp-row").contains(send), "ONE bar: attach inside left, the textarea in the middle, send inside right");
+  ok(send.disabled === true, "send is disabled while the box is empty");
+  function type(text) { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  function key(k) { var e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }); ta.dispatchEvent(e); return e; }
+  type("hello"); ok(send.disabled === false, "send enables once there is text");
+  type("hi @"); var pop = f.querySelector(".cmp-pop"); ok(pop && !pop.hidden, "typing @ opens the member list (active=" + JSON.stringify(M.active(ta.value, ta.selectionStart)) + " cands=" + f.getAttribute("data-mentions").length + " hidden=" + (pop && pop.hidden) + ", sel=" + ta.selectionStart + ", val=" + ta.value + ")"); eq(pop.children.length, 4, "four names listed");
+  key("ArrowDown"); ok(pop.children[1].classList.contains("on"), "ArrowDown moves the selection");
+  key("ArrowUp"); key("ArrowUp"); ok(pop.children[3].classList.contains("on"), "ArrowUp wraps to the last row");
+  type("hi @du"); eq(pop.children.length, 1, "typing narrows the list to @duet");
+  var e = key("Enter"); ok(e.defaultPrevented, "Enter picks (and is not a send)"); eq(ta.value, "hi @duet ", "Enter inserted @duet");
+  eq(men.value, "oauth-claude-ai-cb7f", "the mentions field carries the REAL id of the alias");
+  ok(pop.hidden, "the list closes after a pick");
+  type("@sp"); key("Tab"); eq(ta.value, "@spectre ", "Tab picks too"); eq(men.value, "spectre", "mentions updated");
+  type("@spec"); key("Escape"); ok(pop.hidden, "Escape closes the list"); eq(ta.value, "@spec", "Escape leaves the text alone");
+  type("ping a@b.com and @ghost"); eq(men.value, "", "emails and unknown ids never reach the mentions field");
+  type("x @spectre y @cc-mini-dev"); eq(men.value, "spectre,cc-mini-dev", "several mentions, in order");
+  ok(f.querySelector(".cmp-mirror mark") && f.querySelector(".cmp-mirror mark").textContent === "@spectre", "the typed mention is highlighted behind the text");
+  type("a\nb\nc\nd"); var h1 = ta.offsetHeight; type("a"); ok(h1 >= ta.offsetHeight, "the box grows with the text and shrinks back");
+
+  // ---- markdown-ish rendering is built from text nodes: nothing from a message becomes markup
+  var host = document.createElement("div");
+  window.Chat.render(host, "<img src=x onerror=alert(1)> **bold** `code` [ok](https://example.com/a?b=1) [bad](javascript:alert(1)) https://example.org/x. @spectre\n- one\n- two\n\n1. first\n\n```js\n<b>raw</b>\n```");
+  ok(host.querySelector("img") === null && host.innerHTML.indexOf("<img") < 0, "a pasted <img> tag stays text");
+  ok(host.querySelector("strong").textContent === "bold" && host.querySelector("code").textContent === "code", "bold and inline code");
+  var links = [].map.call(host.querySelectorAll("a"), function (a) { return a.getAttribute("href"); });
+  eq(links, ["https://example.com/a?b=1", "https://example.org/x"], "only http(s) links become anchors (javascript: stays text, trailing dot excluded)");
+  ok([].every.call(host.querySelectorAll("a"), function (a) { return a.rel.indexOf("noopener") >= 0 && a.target === "_blank"; }), "links open safely");
+  ok(host.querySelectorAll("ul li").length === 2 && host.querySelectorAll("ol li").length === 1, "lists");
+  ok(host.querySelector("pre code").textContent === "<b>raw</b>" && host.querySelector("pre b") === null, "a fenced block is literal text");
+  ok(host.querySelector(".mention").textContent === "@spectre", "a mention is highlighted");
+  var e2 = document.createElement("div"); window.Chat.render(e2, "mail a@spectre.com"); ok(!e2.querySelector(".mention"), "an email is not highlighted");
+
+  // ---- grouping + day separators + the one-line header, on real <li> rows
+  var feed = document.getElementById("feed");
+  function row(from, iso, text, id) { var m = { id: id, seq: id, from: from, kind: "text", sent_at: iso, content: text, attachments: [] }; return window.Chat.bubble(m); }
+  var d = new Date(); var t0 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 10, 0, 0).getTime();
+  function iso(ms) { return new Date(ms).toISOString(); }
+  feed.appendChild(row("alice", iso(t0), "one", "1")); feed.appendChild(row("alice", iso(t0 + 60000), "two", "2"));
+  feed.appendChild(row("alice", iso(t0 + 11 * 60000), "three (gap > 5 min)", "3")); feed.appendChild(row("bob", iso(t0 + 12 * 60000), "four", "4"));
+  feed.appendChild(row("bob", iso(t0 + 864e5 + 60000), "next day", "5"));
+  setTimeout(function () {
+    var ls = [].slice.call(feed.querySelectorAll("li.msg")).map(function (li) { return li.classList.contains("cont"); });
+    eq(ls, [false, true, false, false, false], "same sender within 5 minutes groups; a gap, another sender or another day does not");
+    ok(feed.querySelectorAll("li.daysep").length === 2, "one day separator per calendar day");
+    ok(!!feed.querySelector("li.msg .av") && feed.querySelector(".av").textContent === "AL", "avatar initials");
+    ok(!!feed.querySelector("li.msg .mact .act.mid") && feed.querySelector(".mact .mid").textContent === "#1", "the id is only in the hover bar, as a copy button");
+    ok(!feed.querySelector(".mhead").textContent.match(/#\d|text/), "the header is name + time only (no #seq, id or kind)");
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  }, 400);
+});
+</script>

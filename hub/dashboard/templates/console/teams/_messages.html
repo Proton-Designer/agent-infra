@@ -1,15 +1,16 @@
 {# TASK-165: the team Messages panel. `v` = thread (kind, with, room_id, messages, pills, title); text is peer content: autoescaped. #}
 {% import "console/_reacts.html" as rx %}
+{% import "console/_chat_msg.html" as chat %}
 <div class="msgp" data-dropzone data-team="{{ team.id }}" data-room="{{ v.room_id }}" data-team-room="{{ team.room_id }}" data-with="{{ v.with }}">
 <div class="row msgp-head"><h3>Messages</h3><span class="muted small">talking to <b>{{ v.title }}</b>{% if v.kind == "dm" %} · direct message as ayman{% endif %}</span><span class="grow"></span><span class="muted small" data-live>connecting…</span></div>
 <div class="msgp-pills" role="tablist" aria-label="Who to talk to">{% for p in v.pills %}<button type="button" role="tab" class="msgp-pill{% if p.with == v.with %} on{% endif %}" aria-selected="{{ 'true' if p.with == v.with else 'false' }}" data-with="{{ p.with }}" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/messages?who={{ p.with|urlencode }}" hx-target="#msgs" hx-swap="innerHTML"><span>{{ p.label }}</span>{% if p.sub %}<small class="muted">{{ p.sub }}</small>{% endif %}<i class="msgp-dot" data-unread-for="{{ p.with }}"{% if not p.unread %} hidden{% endif %} title="unread">{{ p.unread if p.unread else "" }}</i></button>{% endfor %}</div>
-<ul class="bubbles msgp-feed" role="log" aria-live="polite" id="msgfeed" data-room="{{ v.room_id }}">
-{% for m in v.messages %}<li class="{{ 'me' if m.from == 'ayman' else ('sys' if m.kind in ('system', 'status') else '') }}" data-id="{{ m.id }}"><div class="meta"><span class="who">{{ m.from }}</span> · <time datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at[11:16] }}Z</time></div>{% if m.content %}<div>{{ m.content }}</div>{% endif %}{% include "console/_attachments.html" %}{% if m.kind not in ('system', 'status') %}{{ rx.reacts(m, true) }}{% endif %}</li>{% else %}<li class="empty sys">No messages yet. Say something below{% if v.kind == "dm" %}: {{ v.title }} is woken by a direct message{% endif %}.</li>{% endfor %}
+<ul class="bubbles msgp-feed" role="log" aria-live="polite" id="msgfeed" data-room="{{ v.room_id }}" data-chat>
+{% for m in v.messages %}{{ chat.msg(m, true) }}{% else %}<li class="empty sys">No messages yet. Say something below{% if v.kind == "dm" %}: {{ v.title }} is woken by a direct message{% endif %}.</li>{% endfor %}
 </ul>
-<form class="post msgp-form" id="msgform" data-composer hx-post="/dashboard/work/teams/{{ team.id }}/messages" hx-target="#msgs" hx-swap="innerHTML" {% if v.kind == "room" %}data-attach-target="{{ v.room_id }}"{% else %}data-attach-dm="{{ v.with }}"{% endif %}>
-<input type="hidden" name="who" value="{{ v.with }}">
-<textarea name="body" rows="2" maxlength="16000" placeholder="Message {{ v.title }}…  (Enter sends, Shift+Enter for a new line)" aria-label="Message {{ v.title }}"></textarea>
-<div class="send-row"><button class="primary"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg>Send</button>{% if result and result.text %} <span class="{{ 'ok' if result.ok else 'err' }}">{{ result.text }}</span>{% endif %}</div>
+<form class="post msgp-form" id="msgform" data-composer{% if v.kind == "room" %} data-mentions='{{ v.mentionable|tojson }}'{% endif %} hx-post="/dashboard/work/teams/{{ team.id }}/messages" hx-target="#msgs" hx-swap="innerHTML" {% if v.kind == "room" %}data-attach-target="{{ v.room_id }}"{% else %}data-attach-dm="{{ v.with }}"{% endif %}>
+<input type="hidden" name="who" value="{{ v.with }}"><input type="hidden" name="mentions" value="">
+<textarea name="body" rows="1" maxlength="16000" placeholder="Message {{ v.title }}…" aria-label="Message {{ v.title }}"></textarea>
+<button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>{% if result and result.text %}<span class="{{ 'ok' if result.ok else 'err' }}" role="status">{{ result.text }}</span>{% endif %}
 </form>
 {{ rx.picker() }}
 </div>

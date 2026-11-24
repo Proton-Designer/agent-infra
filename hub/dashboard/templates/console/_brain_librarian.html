@@ -1,11 +1,12 @@
+{% import "console/_chat_msg.html" as chat %}
 <div class="lib-head"><b>Librarian</b><span id="lib-status" class="lib-status" hx-get="/dashboard/brain/librarian/status" hx-trigger="every 20s" hx-swap="innerHTML">{% include "console/_brain_librarian_status.html" %}</span></div>
 {% if not status %}<p class="empty">There is no <code>librarian</code> agent on this hub yet.</p>{% else %}
-<ul id="lib-feed" class="bubbles lib-feed" data-room="{{ room_id }}" aria-live="polite">
-{% if room %}{% for m in room.messages[-40:] %}<li class="{{ 'me' if m.from == 'ayman' else ('sys' if m.kind in ('system', 'status') else '') }}" data-id="{{ m.id }}"><div class="meta" title="{{ m.sent_at }}">{{ m.from }} · #{{ m.seq }}</div><div>{{ m.content }}</div>{% include "console/_attachments.html" %}</li>{% endfor %}{% endif %}
+<ul id="lib-feed" class="bubbles lib-feed" data-room="{{ room_id }}" data-chat aria-live="polite">
+{% if room %}{% for m in room.messages[-40:] %}{{ chat.msg(m, false) }}{% endfor %}{% endif %}
 {% if not room or not room.messages %}<li class="empty sys">No messages yet. Ask the librarian about the Brain below.</li>{% endif %}
 </ul>
 <form id="lib-form" class="lib-form" data-composer data-attach-target="{{ room_id }}" action="/dashboard/brain/librarian/post" method="post">
-<textarea name="body" rows="2" maxlength="16000" placeholder="Message the librarian…  (Enter sends, Shift+Enter for a new line)" aria-label="Message the librarian" required></textarea>
-<div class="lib-row"><span id="lib-result" class="muted" aria-live="polite"></span><button class="primary" type="submit">Send</button></div>
+<textarea name="body" rows="1" maxlength="16000" placeholder="Message the librarian…" aria-label="Message the librarian" required></textarea>
+<button class="primary" type="submit" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button><span id="lib-result" class="muted" aria-live="polite"></span>
 </form>
 {% endif %}

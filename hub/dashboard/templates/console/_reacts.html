@@ -1,6 +1,6 @@
 {# TASK-142: reaction chips under a bubble + the add button. `m` = message dict (id, reactions), `can` = I may react (member, not a system line). Text only, autoescaped. #}
 {% macro reacts(m, can) -%}
-<div class="reacts" data-for="{{ m.id }}">{% for r in m.reactions or [] %}<button type="button" class="rchip{% if 'ayman' in r.by %} mine{% endif %}" data-react="{{ m.id }}" data-emoji="{{ r.emoji }}" title="{{ r.by|join(', ') }}"{% if not can %} disabled{% endif %}>{{ r.emoji }} <span>{{ r.count }}</span></button>{% endfor %}{% if can %}<button type="button" class="addr" data-pick="{{ m.id }}" aria-label="Add a reaction" title="React">☺</button>{% endif %}</div>
+<div class="reacts" data-for="{{ m.id }}">{% for r in m.reactions or [] %}<button type="button" class="rchip{% if 'ayman' in r.by %} mine{% endif %}" data-react="{{ m.id }}" data-emoji="{{ r.emoji }}" title="{{ r.by|join(', ') }}"{% if not can %} disabled{% endif %}>{{ r.emoji }} <span>{{ r.count }}</span></button>{% endfor %}</div>
 {%- endmacro %}
 {% macro picker() -%}
 <div id="picker" class="picker" role="menu" aria-label="Pick a reaction" hidden>{% for e in ["👍","👎","❤️","😂","🎉","👀","✅","❌","🙏","🤔"] %}<button type="button" role="menuitem" data-pickemoji="{{ e }}">{{ e }}</button>{% endfor %}</div>

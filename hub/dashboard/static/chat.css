@@ -1,0 +1,89 @@
+/* The one chat look (TASK-170): loaded after os.css on every console page, overrides the old .bubbles card styling.
+   Every selector is written ul.bubbles:is(...#feed...) so it carries id-level specificity and beats the old `#feed li` card rules in os.css. */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) { list-style:none; margin:0; padding:6px 4px 10px; display:flex; flex-direction:column; gap:0; overscroll-behavior:contain; scroll-behavior:smooth; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg { position:relative; display:grid; grid-template-columns:34px minmax(0,1fr); column-gap:10px; align-self:stretch; max-width:none; background:none; border:0; border-radius:10px; padding:6px 8px; margin-top:10px; white-space:normal; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont { margin-top:0; padding-top:1px; padding-bottom:1px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:focus-within { background:color-mix(in srgb,var(--s2) 70%,transparent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .av { grid-column:1; grid-row:1; align-self:start; width:32px; height:32px; border-radius:50%; display:grid; place-items:center; font-size:12px; font-weight:700; letter-spacing:.02em; color:#fff; background:hsl(var(--h) 48% 42%); user-select:none; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me .av { background:var(--accent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont .av { visibility:hidden; height:0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mbody { grid-column:2; min-width:0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mhead { display:flex; align-items:baseline; gap:8px; line-height:1.25; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont .mhead { display:none; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .who { font-size:13.5px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60%; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .ts { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mroom { font-size:11.5px; color:var(--muted); }
+/* the text: tight, no stray whitespace (the old pre-wrap on the whole row was the gap under short messages) */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext { font-size:14px; line-height:1.45; overflow-wrap:anywhere; white-space:normal; color:var(--fg); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > :first-child { margin-top:0; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > :last-child { margin-bottom:0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext p { margin:0 0 6px; white-space:pre-wrap; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext p.mh { font-weight:650; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext ul, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext ol { margin:2px 0 6px; padding-left:22px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext li { margin:1px 0; padding:0; display:list-item; background:none; border:0; max-width:none; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext code { font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--s2); border:1px solid var(--line); border-radius:5px; padding:0 4px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre { margin:4px 0 8px; padding:8px 10px; background:var(--s2); border:1px solid var(--line); border-radius:8px; overflow:auto; max-height:320px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre code { background:none; border:0; padding:0; white-space:pre; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext a { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mention { color:var(--accent); background:var(--accent-soft); border-radius:5px; padding:0 3px; font-weight:600; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext.clamp { max-height:220px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 70%,transparent); mask-image:linear-gradient(#000 70%,transparent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more { all:unset; cursor:pointer; font-size:12.5px; color:var(--accent); margin-top:2px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more:focus-visible { text-decoration:underline; }
+/* my own messages: same flat row, a quiet accent edge so a conversation is easy to follow */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me { border-left:0; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me .who { color:var(--accent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.sys { display:block; text-align:center; margin-top:6px; padding:2px; color:var(--muted); font-size:12px; background:none; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.sys .av { display:none; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.sys .mhead { justify-content:center; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.sys .mtext { color:var(--muted); font-size:12px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.empty { text-align:center; color:var(--muted); font-size:13px; padding:20px 8px; background:none; border:0; align-self:stretch; max-width:none; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep { align-self:stretch; max-width:none; display:flex; align-items:center; gap:10px; margin:14px 0 4px; padding:0; background:none; border:0; color:var(--muted); font-size:11.5px; font-weight:600; letter-spacing:.02em; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep::before, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep::after { content:""; flex:1; height:1px; background:var(--line); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv { color:var(--accent); } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv::before, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv::after { background:color-mix(in srgb,var(--accent) 45%,transparent); }
+/* quotes (replies) */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .quote { border-left:3px solid var(--accent); padding:1px 8px; margin:2px 0 3px; font-size:12px; color:var(--muted); background:none; max-height:2.6em; overflow:hidden; }
+/* reactions: small pills under the text; the row disappears when empty */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .reacts { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .reacts:empty { display:none; }
+/* the hover / focus action bar (always visible on touch) */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mact { position:absolute; right:8px; top:-12px; display:flex; gap:2px; padding:2px; background:var(--s1); border:1px solid var(--line); border-radius:9px; box-shadow:0 2px 8px rgba(0,0,0,.12); opacity:0; pointer-events:none; transition:opacity .12s; z-index:2; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:hover .mact, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:focus-within .mact { opacity:1; pointer-events:auto; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act { all:unset; cursor:pointer; min-width:26px; height:26px; line-height:26px; text-align:center; font-size:14px; border-radius:7px; color:var(--muted); padding:0 4px; box-sizing:border-box; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act:focus-visible { background:var(--s2); color:var(--accent); } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act:focus-visible { outline:2px solid var(--accent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act.mid { font-size:11px; font-variant-numeric:tabular-nums; }
+@media (hover:none) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mact { opacity:.9; pointer-events:auto; top:2px; background:transparent; border:0; box-shadow:none; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont .mact { top:0; } }
+/* attachments: a neat grid */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .atts { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,160px)); gap:6px; margin-top:6px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-img { display:block; border-radius:9px; overflow:hidden; border:1px solid var(--line); background:var(--s2); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-img img { display:block; width:100%; height:110px; max-width:none; max-height:none; object-fit:cover; border:0; border-radius:0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-file { grid-column:span 2; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-dl { grid-column:span 2; font-size:11.5px; }
+/* jump to latest */
+.jump { position:absolute; left:50%; transform:translateX(-50%); bottom:84px; z-index:5; all:unset; cursor:pointer; background:var(--accent); color:#fff; font-size:12.5px; font-weight:600; padding:6px 14px; border-radius:999px; box-shadow:0 4px 14px rgba(0,0,0,.22); }
+.jump { position:absolute; left:50%; transform:translateX(-50%); bottom:84px; }
+.jump[hidden] { display:none; } .jump:focus-visible { outline:2px solid var(--fg); outline-offset:2px; }
+.chat, .msgp, .lib-chat { position:relative; }
+@media (max-width:700px) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg { grid-template-columns:28px minmax(0,1fr); column-gap:8px; padding:5px 4px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .av { width:28px; height:28px; font-size:11px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-img img { height:90px; } }
+@media (prefers-reduced-motion:reduce) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) { scroll-behavior:auto; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mact { transition:none; } }
+
+/* ---- the composer: ONE seamless rounded bar (chips on top; attach + mic left; text; send right) */
+.post.cmp-form, form[data-composer] { display:block; background:none; padding:6px 0 0; }
+.cmp { display:flex; flex-direction:column; gap:6px; border:1px solid var(--line); border-radius:16px; background:var(--s1); padding:6px 8px; transition:border-color .12s, box-shadow .12s; }
+.cmp.focus, .cmp:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent); }
+.cmp.cmp-drop, .cmp-drop .cmp { border-color:var(--accent); border-style:dashed; }
+.cmp-row { display:flex; align-items:flex-end; gap:6px; }
+.cmp-left, .cmp-right { display:flex; align-items:center; gap:2px; flex:none; padding-bottom:2px; }
+.cmp-field { position:relative; flex:1 1 auto; min-width:0; }
+.cmp-field textarea, .cmp-mirror { display:block; box-sizing:border-box; width:100%; margin:0; padding:7px 6px; border:0; font:14px/1.45 inherit; font-family:inherit; white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal; letter-spacing:normal; }
+form[data-composer] .cmp-field > textarea { display:block; position:relative; background:transparent; resize:none; outline:none; box-shadow:none; min-height:0; max-height:none; overflow-y:hidden; color:var(--fg); }
+.cmp-mirror { position:absolute; inset:0; overflow:hidden; color:transparent; pointer-events:none; }
+.cmp-mirror mark { color:transparent; background:var(--accent-soft); border-radius:4px; box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 35%,transparent); }
+.cmp-btn { all:unset; box-sizing:border-box; cursor:pointer; width:32px; height:32px; line-height:32px; text-align:center; border-radius:9px; font-size:16px; color:var(--muted); }
+.cmp-btn:hover { background:var(--s2); color:var(--fg); } .cmp-btn:focus-visible { outline:2px solid var(--accent); } .cmp-btn.on { background:var(--accent-soft); color:var(--accent); animation:cmp-pulse 1.2s ease-in-out infinite; }
+@keyframes cmp-pulse { 50% { box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 25%,transparent); } } @media (prefers-reduced-motion:reduce) { .cmp-btn.on { animation:none; } }
+form[data-composer] .cmp-send { all:unset; box-sizing:border-box; cursor:pointer; width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--accent); color:#fff; }
+form[data-composer] .cmp-send:disabled { opacity:.35; cursor:default; } form[data-composer] .cmp-send:not(:disabled):hover { filter:brightness(1.08); } form[data-composer] .cmp-send:focus-visible { outline:2px solid var(--fg); outline-offset:2px; }
+.cmp-send .ic { width:17px; height:17px; }
+.cmp-hint { opacity:0; height:0; overflow:hidden; margin:0; padding:0 8px; transition:opacity .12s; } form[data-composer]:focus-within .cmp-hint { opacity:1; height:auto; padding:4px 8px 0; }
+.cmp-chips { display:flex; flex-wrap:wrap; gap:6px; } .cmp-chips[hidden] { display:none; }
+.cmp-chip { position:relative; display:flex; align-items:center; gap:6px; padding:4px 8px; border:1px solid var(--line); border-radius:9px; background:var(--s2); font-size:12.5px; max-width:260px; }
+.cmp-chip.err { border-color:var(--blocked,#c0392b); } .cmp-chip img { width:34px; height:34px; object-fit:cover; border-radius:6px; }
+.cmp-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:130px; } .cmp-x { all:unset; cursor:pointer; padding:0 4px; font-size:16px; line-height:1; } .cmp-x:focus-visible { outline:2px solid var(--accent); }
+.cmp-chip progress { position:absolute; left:6px; right:6px; bottom:1px; width:calc(100% - 12px); height:3px; }
+.cmp-pop { position:absolute; left:0; bottom:calc(100% + 6px); z-index:30; list-style:none; margin:0; padding:4px; min-width:220px; max-width:100%; background:var(--s1); border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
+.cmp-pop[hidden] { display:none; } .cmp-opt { padding:6px 10px; border-radius:7px; cursor:pointer; font-size:13.5px; display:flex; gap:6px; align-items:baseline; } .cmp-opt.on, .cmp-opt:hover { background:var(--accent-soft); }
+form[data-composer] > .ok, form[data-composer] > .err { display:block; padding:4px 8px 0; font-size:12.5px; }
+.reply-bar { margin-bottom:6px; }

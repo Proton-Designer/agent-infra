@@ -459,6 +459,9 @@ async def team_messages_send(
     request: Request,
     who: str = Form("", max_length=80),
     body: str = Form("", max_length=16000),
+    mentions: str = Form(
+        "", max_length=300
+    ),  # @ids parsed from the text by the composer (team room only)
     attachments: list[str] = Form(default=[], max_length=5),  # upload ids (TASK-165)
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
@@ -481,8 +484,17 @@ async def team_messages_send(
                 db, ctx, ident, body, limits=get_limits(request.app.state), attachments=ids or None
             )
         else:
+            wanted = [
+                m for m in (x.strip().lstrip("@") for x in mentions.split(",")) if ID.match(m)
+            ][:10]
             sent = await messages.send_message(
-                db, ctx, ident, body, limits=get_limits(request.app.state), attachments=ids or None
+                db,
+                ctx,
+                ident,
+                body,
+                mentions=wanted or None,
+                limits=get_limits(request.app.state),
+                attachments=ids or None,
             )
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
         async with db.write() as c:

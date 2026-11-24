@@ -7,12 +7,8 @@
   function add(feed, m) {
     if (feed.querySelector("[data-id='" + m.id + "']")) return;
     var empty = feed.querySelector(".empty"); if (empty) empty.remove();
-    var li = el("li", m.from === "ayman" ? "me" : (m.kind === "system" || m.kind === "status" ? "sys" : "")); li.setAttribute("data-id", m.id);
-    var meta = el("div", "meta"); meta.appendChild(el("span", "who", m.from)); meta.appendChild(doc.createTextNode(" · " + String(m.sent_at || "").slice(11, 16) + "Z")); meta.title = m.sent_at || ""; li.appendChild(meta);
-    if (m.content) li.appendChild(el("div", null, m.content));
-    var a = window.Composer && window.Composer.renderAtts(m.attachments); if (a) li.appendChild(a);
-    feed.appendChild(li); while (feed.children.length > 200) feed.removeChild(feed.firstChild);
-    feed.scrollTop = feed.scrollHeight;
+    var li = window.Chat.bubble(m); feed.appendChild(li);  // chat.js enhances it (grouping, markdown, actions) and follows only when at the bottom
+    while (feed.querySelectorAll(":scope > li.msg").length > 200) { var f = feed.querySelector(":scope > li.msg"); if (f) f.remove(); else break; }
   }
   function dot(panel, key) {
     var d = panel.querySelector('[data-unread-for="' + key + '"]'); if (!d) return;
@@ -21,7 +17,6 @@
   function connect() {
     var panel = doc.querySelector(".msgp"); if (!panel || !window.EventSource) return;
     var feed = panel.querySelector("#msgfeed"), state = panel.querySelector("[data-live]");
-    feed.scrollTop = feed.scrollHeight;
     if (es) es.close();
     es = new EventSource("/dashboard/stream");
     es.addEventListener("hello", function () { if (state) state.textContent = "live"; });

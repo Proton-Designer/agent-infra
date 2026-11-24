@@ -30,9 +30,9 @@ async def test_thread_reply_from_the_console_sets_thread_root_and_shows_the_quot
     row = await hub.db.fetchone("SELECT thread_root FROM messages WHERE body='my answer'")
     assert row["thread_root"] == root
     page = (await c.get("/dashboard/channels/room-general")).text
-    assert (
-        'class="quote"' in page and "question for ayman" in page and f'data-reply="{root}"' in page
-    )
+    # the reply button is drawn by chat.js (hover/focus bar) on a feed that allows replies; the quote preview is server-rendered
+    assert 'class="quote"' in page and "question for ayman" in page and "data-can-reply" in page
+    assert f'data-id="{root}"' in page
     assert 'name="thread_root"' in page
 
 
@@ -120,7 +120,14 @@ async def test_a_long_message_is_collapsed_with_an_expand(hub):
     await add_message(hub, "w1", body="x" * 300)
     c = await login(hub)
     page = (await c.get("/dashboard/channels/room-general")).text
-    assert '<details class="long">' in page and "show all" in page and "x" * 300 in page
+    # TASK-170: the full text is in the page (class mtext); chat.js clamps tall text and adds "Show more"
+    assert (
+        'class="mtext"' in page
+        and "x" * 300 in page
+        and "<details" not in page.split('id="feed"')[1].split("</ul>")[0]
+    )
+    js = _static("chat.js")
+    assert "Show more" in js and 'classList.add("clamp")' in js
 
 
 async def test_passport_on_the_agent_card_and_in_the_detail_drawer(hub):

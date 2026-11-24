@@ -302,7 +302,7 @@ async def test_the_librarian_panel_shows_status_and_the_chat_and_posts_through_s
     assert "no <code>librarian</code> agent" in (await c.get("/dashboard/brain/librarian")).text
     await hub.make("librarian")
     html = (await c.get("/dashboard/brain/librarian")).text
-    assert 'id="lib-form"' in html and "Enter sends, Shift+Enter" in html and "librarian" in html
+    assert 'id="lib-form"' in html and "data-composer" in html and "librarian" in html
     # posting needs the htmx header (csrf) and goes through the normal send_dm
     assert (await c.post("/dashboard/brain/librarian/post", data={"body": "hi"})).status_code == 403
     r = await c.post(

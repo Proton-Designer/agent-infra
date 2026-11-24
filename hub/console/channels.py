@@ -149,6 +149,16 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         root = by_id.get(m["thread_root"]) if m.get("thread_root") else None
         m["reply_to"] = {"from": root["from"], "snippet": root["content"][:90]} if root else None
     member_ids = {m["agent_id"] for m in members}
+    from hub.agents.alias import aliases_of
+
+    names = await aliases_of(
+        db
+    )  # {agent id: [alias, ...]}: `@duet` mentions the agent it names (TASK-170)
+    mentionable = [
+        {"id": m["agent_id"], "names": [m["agent_id"], *names.get(m["agent_id"], [])]}
+        for m in members
+        if m["agent_id"] != viewer
+    ]
     invitable = [
         r["id"]
         for r in await db.fetchall(
@@ -161,5 +171,5 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
         "members": [dict(m) for m in members],
         "i_am_member": any(m["agent_id"] == viewer for m in members),
-        "messages": shown, "invitable": invitable,
+        "messages": shown, "invitable": invitable, "mentionable": mentionable,
     }  # fmt: skip

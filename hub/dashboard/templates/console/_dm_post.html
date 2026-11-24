@@ -1,4 +1,4 @@
 <form id="post-form" class="post" data-composer data-attach-dm="{{ agent.id }}" hx-post="/dashboard/dm/{{ agent.id|urlencode }}/post" hx-target="#post-form" hx-swap="outerHTML">
-<textarea name="body" rows="3" maxlength="16000" placeholder="Message to {{ agent.id }}…" required></textarea>
-<div class="send-row"><button class="primary"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg>Send</button>{% if result %} <span class="{{ 'ok' if result.ok else 'err' }}">{{ result.text }}</span>{% endif %}</div>
+<textarea name="body" rows="1" maxlength="16000" placeholder="Message to {{ agent.id }}…" aria-label="Message to {{ agent.id }}" required></textarea>
+<button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>{% if result %}<span class="{{ 'ok' if result.ok else 'err' }}" role="status">{{ result.text }}</span>{% endif %}
 </form>
