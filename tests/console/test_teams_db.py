@@ -283,7 +283,3 @@ async def test_team_files_upload_download_and_the_refusals(hub):
     assert (await c.get("/dashboard/work/teams/real1/files/NOPE")).status_code == 404
     name = (await up("../../evil.md", b"# x\n")).json()["name"]
     assert "/" not in name and ".." not in name
-        "evil.md",
-        ".._.._evil.md",
-        "evil.md".strip(),
-    )
