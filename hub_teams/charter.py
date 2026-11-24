@@ -285,6 +285,34 @@ def write_charter(spec: TeamSpec) -> list[str]:
         if p.name not in current:
             p.rename(p.with_name(re.sub(r"\.md$", ".removed.md", p.name)))
             changed.append(p.name + " (retired)")
-    if apply_managed_block(spec.home_dir / "CLAUDE.md", managed_block(spec)):
+    if spec.adopted:
+        # an adopted team's repo CLAUDE.md is checked in and its sessions already run: no managed block, only a how-to for the restart
+        put("ADOPTED.md", render_adopted_md(spec))
+    elif apply_managed_block(spec.home_dir / "CLAUDE.md", managed_block(spec)):
         changed.append("../CLAUDE.md")
     return changed
+
+
+def render_adopted_md(spec: TeamSpec) -> str:
+    rows = "\n".join(
+        f"| {m.agent_id} | `{spec.tmux_session}:{m.window}` | `{spec.team_dir / 'members' / m.agent_id / 'launch.sh'}` |"
+        for m in spec.members
+    )
+    return f"""# {spec.name}: an ADOPTED team (TASK-173)
+
+This team already ran when it was registered in the hub. The host supervisor only OBSERVES it: it reports each member's state and
+context % to the hub and never launches, restarts, kills, compacts or types into these windows (the overnight-session scripts own that).
+
+| member | existing tmux window | launch script (hub_channel wired) |
+|---|---|---|
+{rows}
+
+## Giving a member hub pushes (hub_channel), at a task boundary, by the lead
+A member without hub_channel only reaches the hub through the lead until it is restarted with the generated config. For ONE member,
+when it is idle (RESUME_PLAN written, nothing in flight):
+1. In its window run `/status` and note the Session ID (`<sid>`); end the session (`/exit`).
+2. In the same window run: `TEAM_SESSION_ID=<sid> bash {spec.team_dir}/members/<agent id>/launch.sh`
+   (the script reads the member's hub token from the Keychain into the process env, uses the member's `mcp.json` and resumes the SAME session).
+3. The member re-reads its RESUME_PLAN and carries on. Nobody restarts anyone else.
+Nothing here is run by the hub or the supervisor.
+"""

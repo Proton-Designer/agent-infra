@@ -117,6 +117,18 @@ identity (step 2). `agent_ready` tells the console which are real yet.
   "hard_stop":         null }                                                        // ISO time or null
 ```
 
+### 2.1b Adopted teams (TASK-173, migration 020)
+A team that ALREADY runs (its tmux windows exist, some members already have hub identities) is registered with `mode: "adopted"`: `POST /v1/teams`
+takes the extra fields `mode: "managed"|"adopted"` (default managed), `tmux_session` (required when adopted: the existing session) and, per member,
+`agent_id` (an existing hub agent, or an id to create: it must start with the team slug + `-` to be created by the provisioner) and `window` (the existing
+tmux window). Team JSON gains `mode` and `tmux_session`; members' `tmux_target` = `<session>:<window>`. A member id may not belong to another live team.
+Guards: `start|stop|pause|resume` answer **409** (the hub does not drive an adopted team); `DELETE` archives at once (204, no host run: nothing is stopped,
+revoked or wiped). Provisioning on the host (`create` run): identities only for members without one (the existing lead keeps its token and scopes, never
+rotated), charter files in `<home>/.agent-team/` (no managed block in the repo's CLAUDE.md, plus `ADOPTED.md` with the restart how-to), per-member
+`launch.sh` + `mcp.json` prepared for a later hub_channel restart (resumes the same session with `TEAM_SESSION_ID`), the `launch` step only verifies the windows
+exist, `kickoff` is skipped. The supervisor OBSERVES: member state and ctx % (from each window's status line) every 30 s; no crash restarts, compaction,
+usage pause or typing; the launcher refuses an adopted team outright.
+
 ### 2.2 REST
 | method path | body → result |
 |---|---|
