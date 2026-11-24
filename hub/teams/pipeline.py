@@ -389,6 +389,8 @@ def _in_quiet_hours(policies: dict[str, Any], tz_name: str, at: datetime | None 
         tz = UTC  # type: ignore[assignment]
     t = (at or datetime.now(UTC)).astimezone(tz).strftime("%H:%M")
     s, e = q["start"], q["end"]
+    if s == e:  # start == end is "no quiet hours" (the wizard's None): never quiet
+        return False
     return (s <= t < e) if s <= e else (t >= s or t < e)
 
 

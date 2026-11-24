@@ -129,6 +129,7 @@ def describe_policies(p: dict[str, Any]) -> list[tuple[str, str]]:
         (
             "Permissions",
             {
+                "auto": "Auto mode (Claude decides what needs a check)",
                 "bypass_gate": "Bypass with the safety gate",
                 "accept_edits": "Edits accepted, commands asked",
                 "default": "Asks before acting",
@@ -139,7 +140,10 @@ def describe_policies(p: dict[str, Any]) -> list[tuple[str, str]]:
     out.append(
         (
             "Desktop",
-            "Desktop control: off" if d in ("", "denied", "off") else f"Desktop control: {d}",
+            "Desktop control: off"
+            if d in ("", "denied", "off")
+            else "Desktop control: "
+            + {"lead": "lead only", "lead_managers": "lead + managers"}.get(d, d),
         )
     )
     b = g("max_busy")

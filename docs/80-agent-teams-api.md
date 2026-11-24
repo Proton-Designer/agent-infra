@@ -109,7 +109,7 @@ identity (step 2). `agent_ready` tells the console which are real yet.
   "compaction_mode":   "checkpoint_compact|rotate",
   "usage_monitor":     {"enabled":true, "percent":95},                              // 90–99
   "weekly_guard":      {"enabled":false, "percent":90},
-  "permission_mode":   "default|accept_edits|bypass_gate",
+  "permission_mode":   "auto|default|accept_edits|bypass_gate",   // auto = claude --permission-mode auto; the forbidden-ops gate is on in every mode
   "desktop_control":   {"allowed_roles":[]},                                         // role_keys; [] = denied
   "max_busy":          null,                                                        // 1–8 or null = all
   "reports_to":        {"kind":"owner|team|none", "team_id":null},

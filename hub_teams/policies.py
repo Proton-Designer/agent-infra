@@ -179,6 +179,8 @@ def in_quiet_hours(spec: str, now: float) -> bool:
     cur = t.tm_hour * 60 + t.tm_min
     s = int(a[:2]) * 60 + int(a[3:])
     e = int(b[:2]) * 60 + int(b[3:])
+    if s == e:  # start == end is "no quiet hours": never quiet
+        return False
     return s <= cur < e if s <= e else (cur >= s or cur < e)
 
 

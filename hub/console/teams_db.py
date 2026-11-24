@@ -6,6 +6,7 @@ the fixture source defined; this module is the only place that knows the contrac
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +74,22 @@ def _wrap(e: HubError) -> td.TeamsError:
     return (td.NotFound if e.status_code == 404 else td.TeamsError)(msg)
 
 
+# the wizard's Desktop control choices as the API's role_keys (hub_teams/launcher.py desktop_allowed matches on role_key)
+DESKTOP_ROLES: dict[str, tuple[str, ...]] = {
+    "denied": (),
+    "lead": ("lead",),
+    "lead_managers": ("lead", "manager"),
+}
+_QUIET = re.compile(r"^((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)$")
+
+
+def _desktop_flat(roles: list[str]) -> str:
+    for k, v in DESKTOP_ROLES.items():
+        if sorted(roles) == sorted(v):
+            return k
+    return ", ".join(roles)
+
+
 def flat_policies(p: dict[str, Any]) -> dict[str, Any]:
     """The contract's nested policy JSON (§2.1) as the flat strings describe_policies() reads."""
 
@@ -103,14 +120,14 @@ def flat_policies(p: dict[str, Any]) -> dict[str, Any]:
         "usage_monitor": pct(um),
         "weekly_guard": pct(wg),
         "permission": str(p.get("permission_mode") or "bypass_gate"),
-        "desktop": ", ".join(dc.get("allowed_roles") or []) or "denied",
+        "desktop": _desktop_flat(dc.get("allowed_roles") or []),
         "max_busy": str(p.get("max_busy") or "all"),
         "reports_to": "ayman"
         if rt.get("kind") in (None, "owner")
         else str(rt.get("team_id") or "nobody"),
-        "quiet_hours": f"{qh['start']}-{qh['end']}"
-        if qh.get("start") and qh.get("end")
-        else "none",
+        "quiet_hours": "none"
+        if not (qh.get("start") and qh.get("end")) or qh["start"] == qh["end"]
+        else f"{qh['start']}-{qh['end']}",
         "hard_stop": str(p.get("hard_stop") or "none"),
     }
 
@@ -142,8 +159,19 @@ def nested_policies(flat: dict[str, Any]) -> dict[str, Any]:
         out["usage_monitor"] = {"enabled": False, "percent": 95}
     elif (n := num(flat.get("usage_monitor"), 90, 99)) is not None:
         out["usage_monitor"] = {"enabled": True, "percent": n}
-    if flat.get("permission") in ("default", "accept_edits", "bypass_gate"):
+    if flat.get("permission") in ("auto", "default", "accept_edits", "bypass_gate"):
         out["permission_mode"] = flat["permission"]
+    if (
+        flat.get("desktop") in DESKTOP_ROLES
+    ):  # the wizard's three choices; anything else keeps the service default (denied)
+        out["desktop_control"] = {"allowed_roles": list(DESKTOP_ROLES[flat["desktop"]])}
+    q = str(flat.get("quiet_hours") or "")
+    if (
+        q == "none"
+    ):  # start == end: no quiet hours (pipeline._in_quiet_hours never treats it as quiet)
+        out["quiet_hours"] = {"start": "00:00", "end": "00:00"}
+    elif m := _QUIET.match(q):
+        out["quiet_hours"] = {"start": m.group(1), "end": m.group(2)}
     return out
 
 

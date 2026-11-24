@@ -305,3 +305,76 @@ def test_desktop_allowed_only_for_named_roles(tmp_path):
         for m in s.members
     }
     assert deny["alpha-team-lead-1"] and deny["alpha-team-engineer-1"] == []
+
+
+# ---------------------------------------------------------------- TASK-164: desktop roles, permission mode, quiet none
+def _three_members(slug="alpha-team"):
+    def m(i, rk, parent, pos):
+        return {
+            "agent_id": f"{slug}-{rk}-{i}",
+            "role_title": rk.title(),
+            "role_key": rk,
+            "parent_agent_id": parent,
+            "model": "sonnet",
+            "effort": None,
+            "position": pos,
+        }
+
+    return [
+        m(1, "lead", None, 0),
+        m(1, "manager", f"{slug}-lead-1", 1),
+        m(1, "engineer", f"{slug}-manager-1", 2),
+    ]
+
+
+def test_lead_plus_managers_reaches_the_managers_settings_and_charter(tmp_path):
+    s = spec_for(
+        tmp_path,
+        members=_three_members(),
+        policies={"desktop_control": {"allowed_roles": ["lead", "manager"]}},
+    )
+    by = {m.role_key: m for m in s.members}
+    deny = {k: launcher.render_settings(s, m)["permissions"]["deny"] for k, m in by.items()}
+    assert deny["lead"] == [] and deny["manager"] == [] and "mcp__cua-driver__*" in deny["engineer"]
+    mgr = charter.render_role_md(s, by["manager"])
+    assert (
+        "You MAY use desktop control" in mgr and "gui.lock" in mgr
+    )  # the one-at-a-time lock has teeth
+    assert f"{s.team_dir}/gui.lock" in mgr and by["manager"].agent_id in mgr
+    assert "may NOT use desktop" in charter.render_role_md(s, by["engineer"])
+    assert "gui.lock" not in charter.render_role_md(s, by["engineer"])
+
+
+def test_auto_permission_mode_reaches_the_cli_and_settings_with_the_gate_on(tmp_path):
+    s = spec_for(tmp_path, policies={"permission_mode": "auto"})
+    assert s.policies.permission_mode == "auto"
+    s.home_dir.mkdir(parents=True)
+    for m in s.members:
+        launcher.write_member_files(s, m, "http://127.0.0.1:8700", Path("/repo"), "claude")
+        md = launcher.member_dir(s, m)
+        cfg = json.loads((md / "settings.json").read_text())
+        assert cfg["permissions"]["defaultMode"] == "auto"
+        assert "--permission-mode auto" in (md / "launch.sh").read_text()
+        assert "forbidden-ops-gate.sh" in json.dumps(cfg["hooks"]["PreToolUse"])  # on in every mode
+    assert "always on" in charter._plain_policies(s.policies)
+    # every API value maps to a claude CLI mode
+    for api, cli in (
+        ("auto", "auto"),
+        ("bypass_gate", "bypassPermissions"),
+        ("accept_edits", "acceptEdits"),
+        ("default", "default"),
+    ):
+        assert spec_for(tmp_path, policies={"permission_mode": api}).policies.permission_mode == cli
+
+
+def test_quiet_none_is_start_equals_end_everywhere(tmp_path):
+    s = spec_for(tmp_path, policies={"quiet_hours": {"start": "00:00", "end": "00:00"}})
+    assert s.policies.quiet_hours == "00:00-00:00"
+    assert "no quiet hours" in charter._plain_policies(s.policies)
+    from hub_teams import policies as pol
+
+    for h in range(24):
+        assert not pol.in_quiet_hours("00:00-00:00", 1_700_000_000 + h * 3600)
+    assert "stay quiet 22:00-08:00" in charter._plain_policies(
+        spec_for(tmp_path, policies={"quiet_hours": {"start": "22:00", "end": "08:00"}}).policies
+    )

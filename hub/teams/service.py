@@ -97,8 +97,8 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
             else:
                 out[k] = {**out[k], **v}
         elif k == "permission_mode":
-            if v not in ("default", "accept_edits", "bypass_gate"):
-                errs.append(_bad(k, "default, accept_edits or bypass_gate"))
+            if v not in ("auto", "default", "accept_edits", "bypass_gate"):
+                errs.append(_bad(k, "auto, default, accept_edits or bypass_gate"))
             else:
                 out[k] = v
         elif k == "desktop_control":
