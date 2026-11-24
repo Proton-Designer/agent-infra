@@ -633,7 +633,7 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
 
 
 @tool(
-    "Update a task I'm assigned: state working|input_required|completed|failed|canceled, "
+    "Update a task I'm assigned: state working|input_required|review|completed|failed|canceled, "
     "optional note and result_ref (a brain pointer or URL, never content). The poster may "
     "cancel an unclaimed task. Illegal transitions return 409."
 )
@@ -641,7 +641,7 @@ async def update_task(
     ctx: Context,
     message_id: str,
     task_state: Annotated[
-        str, Field(description="working|input_required|completed|failed|canceled")
+        str, Field(description="working|input_required|review|completed|failed|canceled")
     ],
     note: Annotated[str | None, Field(max_length=2000)] = None,
     result_ref: Annotated[str | None, Field(max_length=1000)] = None,

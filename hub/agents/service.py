@@ -69,6 +69,7 @@ async def _insert_agent(
     contact_policy: str | None = None,
     expires_at: str | None = None,
     token_expires_at: str | None = None,
+    created_by: str | None = None,
 ) -> Created:
     if await _exists(conn, id):
         raise AgentError(409, "conflict", f"agent {id} already exists")
@@ -103,6 +104,8 @@ async def _insert_agent(
         )
     except aiosqlite.IntegrityError as e:  # CHECK constraints (bad kind / lifecycle / policy)
         raise AgentError(422, "invalid", str(e)) from e
+    if created_by is not None:
+        await conn.execute("UPDATE agents SET created_by=? WHERE id=?", (created_by, id))
     await conn.execute("INSERT INTO presence(agent_id, status) VALUES (?, 'offline')", (id,))
     await conn.execute(  # the passport (TASK-105): lifetime class from the lifecycle; the verification number below
         "UPDATE agents SET lifetime=? WHERE id=?", (passport.lifetime_for(lifecycle), id)
@@ -233,6 +236,7 @@ async def create_permanent(
     contact_policy: str | None = None,
     allow_owner: bool = False,
     wake_policy: WakePolicy | None = None,
+    created_by: str | None = None,
 ) -> Created:
     if tier == "owner" and not allow_owner:
         raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
@@ -252,6 +256,7 @@ async def create_permanent(
             wake=wake,
             contact_policy=contact_policy,
             token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
+            created_by=created_by,
         )
         await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
     return created

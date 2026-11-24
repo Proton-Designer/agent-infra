@@ -3,15 +3,21 @@ import json
 
 from tests.mcp.conftest import Env, open_env, parse, with_env
 
+TEAM_TOOLS = (  # TASK-150: private endpoint only, never on the reduced (public/external) set
+    "list_teams", "team_info", "my_role", "list_directives", "create_directive", "update_directive",
+    "add_pipeline_task", "move_task", "block_task", "unblock_task", "list_pipeline", "team_post",
+)  # fmt: skip
 ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",
     "leave", "send", "read_inbox", "wait_for_message", "get_history", "ack", "post_task",
     "claim_task", "update_task", "spawn_child", "list_goals", "get_goal", "link_task_to_goal",
     "whois", "verify_agent", "list_agent_types", "register_self", "react",
+    *TEAM_TOOLS,
 }  # fmt: skip
 REDUCED_OUT = {
     "create_room", "invite", "remove", "spawn_child", "post_task",
     "list_goals", "get_goal", "link_task_to_goal",
+    *TEAM_TOOLS,
 }  # fmt: skip
 
 

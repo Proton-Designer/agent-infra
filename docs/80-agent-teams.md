@@ -53,6 +53,8 @@ Task states gain **`review`** (`working → review → completed | working`) and
 
 ## 3. API and MCP (eng2)
 
+**Exact shapes: `docs/80-agent-teams-api.md` (the contract; wins over the sketch below).**
+
 REST (owner session or scoped token): `/v1/teams` CRUD, `/v1/teams/{id}/members` (add/remove/move in hierarchy),
 `/v1/teams/{id}/start|stop|pause|resume`, `/v1/teams/{id}/provision-runs` (SSE progress), `/v1/directives` CRUD +
 `/assign`, `/v1/tasks` gain team/stage/blocker fields, `/v1/tasks/{id}/block {on_kind,on_id,reason}` and `/unblock`,

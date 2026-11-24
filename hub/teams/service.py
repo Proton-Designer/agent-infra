@@ -1,0 +1,953 @@
+# pyright: reportOptionalSubscript=false
+
+"""Teams: CRUD, hierarchy, lifecycle intents, member state, links, team room (docs/80-agent-teams-api.md §2).
+Permissions are enforced HERE so REST, MCP and the console cannot differ."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+from hub.teams import provision
+
+MAX_MEMBERS = 40
+MAX_LINKS = 50
+LIFECYCLE = {  # action -> allowed from-statuses
+    "start": ("stopped", "failed", "provisioning"),
+    "stop": ("running", "paused", "failed", "provisioning"),
+    "pause": ("running",),
+    "resume": ("paused",),
+}
+DEFAULT_POLICIES: dict[str, Any] = {
+    "compaction_lead": {"mode": "percent", "percent": 55},
+    "compaction_members": {"mode": "percent", "percent": 55},
+    "compaction_mode": "checkpoint_compact",
+    "usage_monitor": {"enabled": True, "percent": 95},
+    "weekly_guard": {"enabled": False, "percent": 90},
+    "permission_mode": "bypass_gate",
+    "desktop_control": {"allowed_roles": []},
+    "max_busy": None,
+    "reports_to": {"kind": "owner", "team_id": None},
+    "quiet_hours": {"start": "23:00", "end": "07:00"},
+    "hard_stop": None,
+}
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _bad(field: str, msg: str) -> dict[str, str]:
+    return {"field": field, "message": msg}
+
+
+def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate (unknown keys 422) and merge over `base` (defaults). Returns the full policy dict."""
+    if p is None:
+        p = {}
+    if not isinstance(p, dict):
+        raise HubError(422, "policies must be an object")
+    unknown = sorted(set(p) - set(DEFAULT_POLICIES))
+    if unknown:
+        raise HubError(422, f"unknown policy keys: {unknown}")
+    out = json.loads(json.dumps(base or DEFAULT_POLICIES))
+    errs: list[dict[str, str]] = []
+
+    def rng(v: Any, lo: int, hi: int) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+    for k, v in p.items():
+        if k in ("compaction_lead", "compaction_members"):
+            modes = (
+                ("percent", "task_boundary", "off")
+                if k == "compaction_lead"
+                else ("percent", "lead", "off")
+            )
+            if (
+                not isinstance(v, dict)
+                or v.get("mode", out[k]["mode"]) not in modes
+                or set(v) - {"mode", "percent"}
+            ):
+                errs.append(_bad(k, f"mode one of {modes}, optional percent"))
+            elif "percent" in v and not rng(v["percent"], 40, 80):
+                errs.append(_bad(k, "percent must be 40-80"))
+            else:
+                out[k] = {**out[k], **v}
+        elif k == "compaction_mode":
+            if v not in ("checkpoint_compact", "rotate"):
+                errs.append(_bad(k, "checkpoint_compact or rotate"))
+            else:
+                out[k] = v
+        elif k in ("usage_monitor", "weekly_guard"):
+            lo, hi = (90, 99) if k == "usage_monitor" else (1, 100)
+            if (
+                not isinstance(v, dict)
+                or set(v) - {"enabled", "percent"}
+                or not isinstance(v.get("enabled", True), bool)
+            ):
+                errs.append(_bad(k, "{enabled, percent}"))
+            elif "percent" in v and not rng(v["percent"], lo, hi):
+                errs.append(_bad(k, f"percent must be {lo}-{hi}"))
+            else:
+                out[k] = {**out[k], **v}
+        elif k == "permission_mode":
+            if v not in ("default", "accept_edits", "bypass_gate"):
+                errs.append(_bad(k, "default, accept_edits or bypass_gate"))
+            else:
+                out[k] = v
+        elif k == "desktop_control":
+            roles = v.get("allowed_roles") if isinstance(v, dict) else None
+            if (
+                not isinstance(roles, list)
+                or any(r not in cm.ROLE_KEYS for r in roles)
+                or set(v) - {"allowed_roles"}
+            ):
+                errs.append(_bad(k, "{allowed_roles: [role_key]}"))
+            else:
+                out[k] = {"allowed_roles": sorted(set(roles))}
+        elif k == "max_busy":
+            if v is not None and not rng(v, 1, 8):
+                errs.append(_bad(k, "1-8 or null"))
+            else:
+                out[k] = v
+        elif k == "reports_to":
+            if (
+                not isinstance(v, dict)
+                or v.get("kind") not in ("owner", "team", "none")
+                or set(v) - {"kind", "team_id"}
+            ):
+                errs.append(_bad(k, "{kind: owner|team|none, team_id}"))
+            elif v["kind"] == "team" and not v.get("team_id"):
+                errs.append(_bad(k, "team_id required for kind=team"))
+            else:
+                out[k] = {"kind": v["kind"], "team_id": v.get("team_id")}
+        elif k == "quiet_hours":
+            if (
+                not isinstance(v, dict)
+                or not _HHMM.match(str(v.get("start", "")))
+                or not _HHMM.match(str(v.get("end", "")))
+            ):
+                errs.append(_bad(k, "{start: HH:MM, end: HH:MM}"))
+            else:
+                out[k] = {"start": v["start"], "end": v["end"]}
+        elif k == "hard_stop":
+            try:
+                if v is not None:
+                    datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+                out[k] = v
+            except ValueError:
+                errs.append(_bad(k, "ISO time or null"))
+    if errs:
+        raise HubError(422, {"code": "invalid", "message": "invalid policies", "errors": errs})
+    return out
+
+
+# ------------------------------------------------------------------------------------ serialisers
+async def _members(
+    db: Database, team_id: str, *, include_removed: bool = False
+) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT m.*, (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.revoked_at IS NULL) AS ready,"
+        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at"
+        " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
+        " WHERE m.team_id=?"
+        + ("" if include_removed else " AND m.removed_at IS NULL")
+        + " ORDER BY m.position, m.added_at, m.agent_id",
+        (team_id,),
+    )
+    out = []
+    ts = datetime.now(UTC)
+    for r in rows:
+        status = r["s_state"]
+        if status and r["reported_at"]:
+            age = (
+                ts - datetime.fromisoformat(r["reported_at"].replace("Z", "+00:00"))
+            ).total_seconds()
+            if age > cm.STALE_REPORT_S:
+                status = "down"
+        out.append({
+            "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
+            "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
+            "tmux_target": r["tmux_target"], "session_id": r["session_id"], "added_at": r["added_at"], "removed_at": r["removed_at"],
+            "agent_ready": bool(r["ready"]), "status": status, "ctx_pct": r["ctx_pct"] if status else None,
+            "working_on": r["working_on"] if status else None, "last_active": r["last_active"], "reported_at": r["reported_at"],
+        })  # fmt: skip
+    return out
+
+
+def _tree(members: list[dict[str, Any]], root: str | None) -> dict[str, Any] | None:
+    kids: dict[str | None, list[str]] = {}
+    for m in members:
+        kids.setdefault(m["parent_agent_id"], []).append(m["agent_id"])
+
+    def build(a: str, seen: set[str]) -> dict[str, Any]:
+        return {
+            "agent_id": a,
+            "children": [build(k, seen | {a}) for k in kids.get(a, []) if k not in seen],
+        }
+
+    return build(root, set()) if root else None
+
+
+def team_json(r: Any, member_count: int) -> dict[str, Any]:
+    return {
+        "id": r["id"], "name": r["name"], "color": r["color"], "purpose": r["purpose"], "focus": r["focus"], "kind": r["kind"],
+        "host": r["host"], "home_dir": r["home_dir"], "room_id": r["room_id"], "lead_agent_id": r["lead_agent_id"],
+        "policies": cm.loads(r["policies"], {}), "status": r["status"], "created_by": r["created_by"],
+        "created_at": r["created_at"], "updated_at": r["updated_at"], "member_count": member_count,
+    }  # fmt: skip
+
+
+async def _count(db: Database, team_id: str) -> int:
+    r = await db.fetchone(
+        "SELECT COUNT(*) n FROM team_members WHERE team_id=? AND removed_at IS NULL", (team_id,)
+    )
+    return r["n"]
+
+
+async def list_teams(
+    db: Database,
+    ctx: AuthContext,
+    *,
+    host: str | None = None,
+    status: str | None = None,
+    mine: bool = False,
+) -> list[dict[str, Any]]:
+    q, args = "SELECT * FROM teams WHERE 1=1", []
+    if host:
+        q += " AND host=?"
+        args.append(host)
+    if status:
+        sts = [s for s in status.split(",") if s]
+        if any(s not in cm.TEAM_STATUSES for s in sts):
+            raise HubError(422, "bad status")
+        q += f" AND status IN ({','.join('?' * len(sts))})"
+        args += sts
+    else:
+        q += " AND status != 'archived'"
+    if mine or not cm.sees_all(ctx):
+        q += " AND id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
+        args.append(ctx.agent_id)
+    rows = await db.fetchall(q + " ORDER BY name LIMIT 200", tuple(args))
+    return [team_json(r, await _count(db, r["id"])) for r in rows]
+
+
+async def get_team(db: Database, ctx: AuthContext, ref: str) -> dict[str, Any]:
+    r = await cm.visible_team(db, ctx, ref)
+    members = await _members(db, r["id"])
+    return {
+        **team_json(r, len(members)),
+        "members": members,
+        "hierarchy": _tree(members, r["lead_agent_id"]),
+    }
+
+
+# --------------------------------------------------------------------------------------- create
+def _plan_members(slug: str, specs: Any) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    errs: list[dict[str, str]] = []
+    if not isinstance(specs, list) or not specs:
+        return [], [_bad("members", "at least one member (the lead) is required")]
+    if len(specs) > MAX_MEMBERS:
+        return [], [_bad("members", f"at most {MAX_MEMBERS} members")]
+    keys: dict[str, dict[str, Any]] = {}
+    counts: dict[str, int] = {}
+    plan: list[dict[str, Any]] = []
+    for i, s in enumerate(specs):
+        if not isinstance(s, dict):
+            errs.append(_bad(f"members[{i}]", "must be an object"))
+            continue
+        key = str(s.get("key") or f"m{i}")
+        if key in keys:
+            errs.append(_bad(f"members[{i}].key", "duplicate key"))
+            continue
+        rk = s.get("role_key", "engineer")
+        if rk not in cm.ROLE_KEYS:
+            errs.append(_bad(f"members[{i}].role_key", f"one of {cm.ROLE_KEYS}"))
+            continue
+        title = str(s.get("role_title") or "").strip()
+        model = str(s.get("model") or "").strip()
+        if not (1 <= len(title) <= 80):
+            errs.append(_bad(f"members[{i}].role_title", "1-80 characters"))
+        if not (1 <= len(model) <= 80):
+            errs.append(_bad(f"members[{i}].model", "required"))
+        if s.get("effort") is not None and s["effort"] not in cm.EFFORTS:
+            errs.append(_bad(f"members[{i}].effort", f"one of {cm.EFFORTS}"))
+        counts[rk] = counts.get(rk, 0) + 1
+        m = {"key": key, "agent_id": f"{slug}-{rk}-{counts[rk]}", "role_title": title, "role_key": rk, "model": model,
+             "effort": s.get("effort"), "parent_key": s.get("parent_key"), "position": i}  # fmt: skip
+        keys[key] = m
+        plan.append(m)
+    roots = [m for m in plan if not m["parent_key"]]
+    if len(roots) != 1:
+        errs.append(_bad("members", f"exactly one root (the lead) is required, found {len(roots)}"))
+    for m in plan:
+        if m["parent_key"] and m["parent_key"] not in keys:
+            errs.append(_bad("members", f"{m['key']}: unknown parent_key {m['parent_key']}"))
+    if not errs:
+        for m in plan:  # cycle check: walk up from every node
+            seen, cur = set(), m
+            while cur["parent_key"]:
+                if cur["key"] in seen:
+                    errs.append(_bad("members", "the hierarchy has a cycle"))
+                    break
+                seen.add(cur["key"])
+                cur = keys[cur["parent_key"]]
+            if errs:
+                break
+    return plan, errs
+
+
+def _slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not s or not s[0].isalpha():
+        s = "t-" + s
+    return s[:40].strip("-")
+
+
+async def owner_agent(db: Database) -> str:
+    r = await db.fetchone(
+        "SELECT id FROM agents WHERE trust_tier='owner' AND revoked_at IS NULL ORDER BY id != 'ayman', created_at LIMIT 1"
+    )
+    return r["id"] if r else "ayman"
+
+
+async def create_team(
+    db: Database, state: Any, ctx: AuthContext, spec: dict[str, Any], *, dry_run: bool = False
+) -> dict[str, Any]:
+    if not cm.sees_all(ctx):
+        raise HubError(403, "creating a team needs the owner, admin or hub:teams")
+    errs: list[dict[str, str]] = []
+    name = str(spec.get("name") or "").strip()
+    if not (1 <= len(name) <= 80):
+        errs.append(_bad("name", "1-80 characters"))
+    slug = spec.get("id") or _slugify(name)
+    if not cm.SLUG.match(slug or ""):
+        errs.append(_bad("id", "slug: a-z, 0-9, '-', 2-40 chars, starts with a letter"))
+    color = spec.get("color") or "blue"
+    if color not in cm.COLORS:
+        errs.append(_bad("color", f"one of {cm.COLORS}"))
+    kind = spec.get("kind") or "claude_code"
+    if kind not in cm.KINDS:
+        errs.append(_bad("kind", f"one of {cm.KINDS}"))
+    host = spec.get("host") or ""
+    if not cm.HOST.match(host):
+        errs.append(_bad("host", "a node id like mini, macbook"))
+    home = spec.get("home_dir")
+    if home is not None:
+        try:
+            cm.check_home_dir_value(home)
+        except HubError as e:
+            errs.append(_bad("home_dir", str(e.detail)))
+    for f, lim in (("purpose", 2000), ("focus", 500)):
+        if spec.get(f) is not None and len(str(spec[f])) > lim:
+            errs.append(_bad(f, f"at most {lim} characters"))
+    try:
+        policies = normalize_policies(spec.get("policies"))
+    except HubError as e:
+        errs.append(_bad("policies", json.dumps(e.detail)))
+        policies = dict(DEFAULT_POLICIES)
+    plan, merrs = _plan_members(slug or "t", spec.get("members"))
+    errs += merrs
+    if not errs and await db.fetchone("SELECT 1 FROM teams WHERE id=?", (slug,)):
+        raise HubError(409, {"code": "conflict", "message": f"team id {slug} is already taken"})
+    if not errs and await db.fetchone(
+        "SELECT 1 FROM teams WHERE lower(name)=lower(?) AND status!='archived'", (name,)
+    ):
+        raise HubError(409, {"code": "conflict", "message": "a team with this name exists"})
+    if errs:
+        raise HubError(422, {"code": "invalid", "message": "invalid team", "errors": errs})
+    planned = {
+        "id": slug,
+        "members": [
+            {
+                k: m[k]
+                for k in (
+                    "key",
+                    "agent_id",
+                    "role_title",
+                    "role_key",
+                    "model",
+                    "effort",
+                    "parent_key",
+                )
+            }
+            for m in plan
+        ],
+    }
+    if dry_run:
+        return {"ok": True, "planned": planned}
+    by_key = {m["key"]: m["agent_id"] for m in plan}
+    lead = next(m["agent_id"] for m in plan if not m["parent_key"])
+    ts = now()
+    owner = await owner_agent(db)
+    room_id = new_id()
+    try:
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO rooms(id, name, kind, topic, created_by, created_at) VALUES (?,?,?,?,?,?)",
+                (room_id, f"team-{slug}", "group", f"Team room: {name}", owner, ts),
+            )  # fmt: skip
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'owner',?)",
+                (room_id, owner, ts),
+            )
+            await c.execute(
+                "INSERT INTO teams(id, name, color, purpose, focus, kind, host, home_dir, room_id, lead_agent_id, policies,"
+                " status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (slug, name, color, spec.get("purpose"), spec.get("focus"), kind, host, home, room_id, lead, json.dumps(policies), "provisioning", ctx.agent_id, ts, ts),
+            )  # fmt: skip
+            for m in plan:
+                await c.execute(
+                    "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts),
+                )  # fmt: skip
+            run = await provision.create_run(c, slug, "create", ctx.agent_id)
+            await audit(c, ctx.agent_id, "team.create", slug, {"members": len(plan), "host": host})
+    except sqlite3.IntegrityError as e:
+        raise HubError(409, "team or room name already exists") from e
+    await cm.emit(state, db, "team.updated", {"team_id": slug}, slug)
+    await provision.announce_run(state, db, run, host)
+    return {
+        "team": await get_team(db, ctx, slug),
+        "run": await provision.get_run_internal(db, run["id"]),
+    }
+
+
+# --------------------------------------------------------------------------------------- update
+_EDITABLE = (
+    "name",
+    "color",
+    "purpose",
+    "focus",
+    "policies",
+    "home_dir",
+    "host",
+    "lead_agent_id",
+    "status",
+    "room_id",
+)
+
+
+async def update_team(
+    db: Database, state: Any, ctx: AuthContext, ref: str, **fields: Any
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    await cm.need_manage(db, ctx, team)
+    bad = set(fields) - set(_EDITABLE)
+    if bad:
+        raise HubError(422, f"cannot change: {sorted(bad)}")
+    if not fields:
+        raise HubError(422, "nothing to change")
+    sets: dict[str, Any] = {}
+    for k, v in fields.items():
+        if k == "name":
+            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 80):
+                raise HubError(422, "name must be 1-80 characters")
+            v = v.strip()
+        elif k == "color" and v not in cm.COLORS:
+            raise HubError(422, f"color one of {cm.COLORS}")
+        elif k == "host" and not cm.HOST.match(str(v)):
+            raise HubError(422, "bad host")
+        elif k == "home_dir" and v is not None:
+            cm.check_home_dir_value(v)
+        elif k == "status":
+            if v not in cm.TEAM_STATUSES:
+                raise HubError(422, "bad status")
+            if not (cm.is_owner(ctx) or cm.is_admin(ctx)):
+                raise HubError(
+                    403,
+                    "only the owner or an admin sets status directly; use start/stop/pause/resume",
+                )
+        elif k == "policies":
+            v = json.dumps(
+                normalize_policies(v, cm.loads(team["policies"], dict(DEFAULT_POLICIES)))
+            )
+        elif k == "lead_agent_id":
+            if not await cm.member_of(db, team["id"], str(v)):
+                raise HubError(422, "the lead must be an active member")
+        elif k == "room_id":
+            if not await db.fetchone("SELECT 1 FROM rooms WHERE id=?", (v,)):
+                raise HubError(422, "room not found")
+        elif (
+            k in ("purpose", "focus", "home_dir")
+            and v is not None
+            and len(str(v)) > (2000 if k == "purpose" else 500)
+        ):
+            raise HubError(422, f"{k} too long")
+        sets[k] = v
+    ts = now()
+    needs_run = any(k in sets for k in ("policies", "home_dir", "host"))
+    run = None
+    try:
+        async with db.write() as c:
+            cols = ", ".join(f"{k}=?" for k in sets)  # column names come from _EDITABLE
+            await c.execute(
+                f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",
+                (*sets.values(), ts, team["id"]),
+            )
+            if "lead_agent_id" in sets:  # the lead is the single root
+                await c.execute(
+                    "UPDATE team_members SET parent_agent_id=NULL, role_key='lead' WHERE team_id=? AND agent_id=?",
+                    (team["id"], sets["lead_agent_id"]),
+                )
+                await c.execute(
+                    "UPDATE team_members SET parent_agent_id=?, role_key=CASE WHEN role_key='lead' THEN 'manager' ELSE role_key END WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
+                    (sets["lead_agent_id"], team["id"], team["lead_agent_id"]),
+                )
+            if needs_run:
+                run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+            await audit(c, ctx.agent_id, "team.update", team["id"], {"fields": sorted(sets)})
+    except sqlite3.IntegrityError as e:
+        raise HubError(409, "a team with this name exists") from e
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    if run:
+        await provision.announce_run(state, db, run, sets.get("host", team["host"]))
+    return await get_team(db, ctx, team["id"])
+
+
+async def delete_team(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    ref: str,
+    *,
+    delete_files: bool = False,
+    confirm: bool = False,
+) -> dict[str, Any] | None:
+    """Archive a team. A team the host never provisioned is archived at once (returns None). A provisioned one gets a run
+    `archive` (or `delete`, which also removes the home directory when `confirm`): the host stops it, revokes its agents,
+    wipes its Keychain items and keeps the charter, and `finish_run(succeeded)` completes the archive (members and room)."""
+    team = await cm.visible_team(db, ctx, ref)
+    if not cm.sees_all(ctx):
+        raise HubError(403, "only the owner, an admin or hub:teams can archive a team")
+    if team["status"] == "archived":
+        raise HubError(409, "team is already archived")
+    if delete_files and not confirm:
+        raise HubError(422, "delete_files needs confirm=1 (it removes the team's home directory)")
+    ts = now()
+    run = None
+    async with db.write() as c:
+        if await _ever_provisioned(c, team["id"]):
+            async with c.execute(
+                "SELECT 1 FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
+                " AND p.action IN ('archive','delete') AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id"
+                " AND q.step='_run' AND q.state IN ('running','succeeded','failed'))",
+                (team["id"],),
+            ) as cur:
+                if await cur.fetchone():
+                    raise HubError(409, "an archive run is already waiting for the host")
+            run = await provision.create_run(
+                c,
+                team["id"],
+                "delete" if delete_files else "archive",
+                ctx.agent_id,
+                {"confirm_delete": bool(delete_files and confirm)},
+            )
+        else:
+            await provision.archive_now(c, team["id"], ts)
+        await audit(
+            c,
+            ctx.agent_id,
+            "team.archive",
+            team["id"],
+            {"run": run["id"] if run else None, "delete_files": delete_files},
+        )
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    if run:
+        await provision.announce_run(state, db, run, team["host"])
+        return {
+            "team": await get_team(db, ctx, team["id"]),
+            "run": await provision.get_run_internal(db, run["id"]),
+        }
+    return None
+
+
+async def lifecycle(
+    db: Database, state: Any, ctx: AuthContext, ref: str, action: str
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    await cm.need_manage(db, ctx, team)
+    if team["status"] == "archived":
+        raise HubError(409, "team is archived")
+    if team["status"] not in LIFECYCLE[action]:
+        raise HubError(409, f"cannot {action} a team that is {team['status']}")
+    ts = now()
+    run = None
+    async with db.write() as c:
+        if action == "stop" and not await _ever_provisioned(c, team["id"]):
+            await c.execute(
+                "UPDATE teams SET status='stopped', updated_at=? WHERE id=?", (ts, team["id"])
+            )
+        else:
+            run = await provision.create_run(c, team["id"], action, ctx.agent_id)
+        await audit(c, ctx.agent_id, f"team.{action}", team["id"])
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    if run:
+        await provision.announce_run(state, db, run, team["host"])
+    return {
+        "team": await get_team(db, ctx, team["id"]),
+        "run": await provision.get_run_internal(db, run["id"]) if run else None,
+    }
+
+
+async def _ever_provisioned(c: Any, team_id: str) -> bool:
+    async with c.execute(
+        "SELECT 1 FROM provision_runs WHERE team_id=? AND step='_run' AND state='succeeded' LIMIT 1",
+        (team_id,),
+    ) as cur:
+        return await cur.fetchone() is not None
+
+
+# --------------------------------------------------------------------------------------- members
+async def _active(db: Database, team_id: str) -> list[Any]:
+    return await db.fetchall(
+        "SELECT * FROM team_members WHERE team_id=? AND removed_at IS NULL", (team_id,)
+    )
+
+
+def _would_cycle(rows: list[Any], agent_id: str, new_parent: str | None) -> bool:
+    parent = {r["agent_id"]: r["parent_agent_id"] for r in rows}
+    parent[agent_id] = new_parent
+    cur, seen = new_parent, {agent_id}
+    while cur:
+        if cur in seen:
+            return True
+        seen.add(cur)
+        cur = parent.get(cur)
+    return False
+
+
+async def add_member(
+    db: Database, state: Any, ctx: AuthContext, ref: str, spec: dict[str, Any]
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    await cm.need_manage(db, ctx, team)
+    rows = await _active(db, team["id"])
+    if len(rows) >= MAX_MEMBERS:
+        raise HubError(422, f"at most {MAX_MEMBERS} members")
+    rk = spec.get("role_key", "engineer")
+    if rk not in cm.ROLE_KEYS or rk == "lead":
+        raise HubError(
+            422,
+            "role_key must be one of manager|engineer|reviewer|researcher|custom (the lead is set on the team)",
+        )
+    title, model = str(spec.get("role_title") or "").strip(), str(spec.get("model") or "").strip()
+    if not (1 <= len(title) <= 80) or not (1 <= len(model) <= 80):
+        raise HubError(422, "role_title and model are required")
+    if spec.get("effort") is not None and spec["effort"] not in cm.EFFORTS:
+        raise HubError(422, f"effort one of {cm.EFFORTS}")
+    parent = spec.get("parent_agent_id")
+    if parent is None or parent not in {r["agent_id"] for r in rows}:
+        raise HubError(422, "parent_agent_id must be an active member of this team")
+    agent_id = spec.get("agent_id")
+    if agent_id is None:
+        n = 1 + sum(
+            1
+            for r in await db.fetchall(
+                "SELECT agent_id FROM team_members WHERE team_id=? AND role_key=?", (team["id"], rk)
+            )
+        )
+        agent_id = f"{team['id']}-{rk}-{n}"
+        while await db.fetchone(
+            "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=?", (team["id"], agent_id)
+        ):
+            n += 1
+            agent_id = f"{team['id']}-{rk}-{n}"
+    if not cm.AGENT_ID.match(agent_id):
+        raise HubError(422, "bad agent_id")
+    if not agent_id.startswith(team["id"] + "-"):
+        raise HubError(
+            422,
+            f"agent_id must start with the team slug ({team['id']}-): the provisioner can only create such ids",
+        )
+    taken = await db.fetchone(
+        "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
+        (team["id"], agent_id),
+    )
+    if taken:
+        raise HubError(409, "already a member")
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
+            " role_key=excluded.role_key, parent_agent_id=excluded.parent_agent_id, model=excluded.model, effort=excluded.effort,"
+            " removed_at=NULL, added_at=excluded.added_at",
+            (team["id"], agent_id, title, rk, parent, model, spec.get("effort"), int(spec.get("position", len(rows))), ts),
+        )  # fmt: skip
+        run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+        await audit(c, ctx.agent_id, "team.member.add", team["id"], {"agent": agent_id})
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    await provision.announce_run(state, db, run, team["host"])
+    return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
+
+
+async def update_member(
+    db: Database, state: Any, ctx: AuthContext, ref: str, agent_id: str, **f: Any
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    host_fields = {"tmux_target", "session_id"}
+    if set(f) <= host_fields:
+        if not cm.sees_all(ctx):
+            raise HubError(403, "only a director/host identity writes tmux_target/session_id")
+    else:
+        await cm.need_manage(db, ctx, team)
+    allowed = {
+        "role_title",
+        "role_key",
+        "parent_agent_id",
+        "model",
+        "effort",
+        "position",
+    } | host_fields
+    if set(f) - allowed or not f:
+        raise HubError(422, f"changeable: {sorted(allowed)}")
+    rows = await _active(db, team["id"])
+    me = next((r for r in rows if r["agent_id"] == agent_id), None)
+    if me is None:
+        raise HubError(404, "member not found")
+    if "role_key" in f and (
+        f["role_key"] not in cm.ROLE_KEYS
+        or (f["role_key"] == "lead") != (agent_id == team["lead_agent_id"])
+    ):
+        raise HubError(
+            422, "bad role_key (the lead keeps role_key lead; change lead_agent_id on the team)"
+        )
+    if "effort" in f and f["effort"] is not None and f["effort"] not in cm.EFFORTS:
+        raise HubError(422, f"effort one of {cm.EFFORTS}")
+    for k in ("role_title", "model"):
+        if k in f and not (1 <= len(str(f[k]).strip()) <= 80):
+            raise HubError(422, f"{k} is required")
+    if "parent_agent_id" in f:
+        if agent_id == team["lead_agent_id"]:
+            raise HubError(409, "the lead cannot be re-parented")
+        np = f["parent_agent_id"]
+        if np not in {r["agent_id"] for r in rows}:
+            raise HubError(422, "parent must be an active member")
+        if _would_cycle(rows, agent_id, np):
+            raise HubError(409, "that would create a cycle in the hierarchy")
+    cols = ", ".join(f"{k}=?" for k in f)  # keys validated against `allowed`
+    async with db.write() as c:
+        await c.execute(
+            f"UPDATE team_members SET {cols} WHERE team_id=? AND agent_id=?",
+            (*f.values(), team["id"], agent_id),
+        )
+        run = None
+        if set(f) - host_fields:
+            run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+        await audit(
+            c,
+            ctx.agent_id,
+            "team.member.update",
+            team["id"],
+            {"agent": agent_id, "fields": sorted(f)},
+        )
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    if run:
+        await provision.announce_run(state, db, run, team["host"])
+    return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
+
+
+async def remove_member(
+    db: Database, state: Any, ctx: AuthContext, ref: str, agent_id: str
+) -> None:
+    team = await cm.visible_team(db, ctx, ref)
+    await cm.need_manage(db, ctx, team)
+    me = await cm.member_of(db, team["id"], agent_id)
+    if me is None:
+        raise HubError(404, "member not found")
+    if agent_id == team["lead_agent_id"]:
+        raise HubError(409, "the lead cannot be removed; change lead_agent_id first")
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE team_members SET parent_agent_id=? WHERE team_id=? AND parent_agent_id=? AND removed_at IS NULL",
+            (me["parent_agent_id"], team["id"], agent_id),
+        )
+        await c.execute(
+            "UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?",
+            (ts, team["id"], agent_id),
+        )
+        await c.execute(
+            "DELETE FROM team_member_state WHERE team_id=? AND agent_id=?", (team["id"], agent_id)
+        )
+        if team["room_id"]:
+            await c.execute(
+                "DELETE FROM members WHERE room_id=? AND agent_id=? AND role!='owner'",
+                (team["room_id"], agent_id),
+            )
+        run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+        await audit(c, ctx.agent_id, "team.member.remove", team["id"], {"agent": agent_id})
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    await provision.announce_run(state, db, run, team["host"])
+
+
+async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dict[str, Any]:
+    """Join every READY active member to the team room (lead = admin). Idempotent. Director/host/owner only."""
+    team = await cm.visible_team(db, ctx, ref)
+    if not cm.sees_all(ctx):
+        raise HubError(403, "only a director/host identity can sync the team room")
+    if not team["room_id"]:
+        raise HubError(409, "team has no room")
+    ts, joined = now(), []
+    async with db.write() as c:
+        for m in await _members(db, team["id"]):
+            if not m["agent_ready"]:
+                continue
+            role = "admin" if m["agent_id"] == team["lead_agent_id"] else "member"
+            cur = await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,?,?) ON CONFLICT(room_id, agent_id) DO NOTHING",
+                (team["room_id"], m["agent_id"], role, ts),
+            )
+            if cur.rowcount:
+                joined.append(m["agent_id"])
+            elif role == "admin":
+                await c.execute(
+                    "UPDATE members SET role='admin' WHERE room_id=? AND agent_id=? AND role='member'",
+                    (team["room_id"], m["agent_id"]),
+                )
+        await audit(c, ctx.agent_id, "team.room_sync", team["id"], {"joined": joined})
+    return {"room_id": team["room_id"], "joined": joined}
+
+
+# --------------------------------------------------------------------------------- member state
+async def report_member_state(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    ref: str,
+    members: list[dict[str, Any]],
+    host: str | None,
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    if not cm.sees_all(ctx):
+        raise HubError(403, "only a director/host identity reports member state")
+    if len(members) > MAX_MEMBERS:
+        raise HubError(422, "too many members")
+    active = {r["agent_id"] for r in await _active(db, team["id"])}
+    ts, ok, ignored = now(), [], 0
+    async with db.write() as c:
+        for m in members:
+            st = m.get("state")
+            if st not in ("idle", "busy", "compacting", "paused", "down"):
+                raise HubError(422, "state must be idle|busy|compacting|paused|down")
+            pct = m.get("ctx_pct")
+            if pct is not None and not (isinstance(pct, int) and 0 <= pct <= 100):
+                raise HubError(422, "ctx_pct 0-100")
+            if m.get("agent_id") not in active:
+                ignored += 1
+                continue
+            w = m.get("working_on") or None
+            if w is not None:
+                w = str(w)[:200]
+            await c.execute(
+                "INSERT INTO team_member_state(team_id, agent_id, state, ctx_pct, working_on, host, last_active, reported_at)"
+                " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET state=excluded.state, ctx_pct=excluded.ctx_pct,"
+                " working_on=excluded.working_on, host=excluded.host, reported_at=excluded.reported_at,"
+                " last_active=CASE WHEN excluded.state='busy' THEN excluded.reported_at ELSE team_member_state.last_active END",
+                (team["id"], m["agent_id"], st, pct, w, host, ts if st == "busy" else None, ts),
+            )  # fmt: skip
+            ok.append(m["agent_id"])
+    await cm.emit(
+        state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
+    )
+    return {"ok": True, "accepted": len(ok), "ignored": ignored}
+
+
+# ------------------------------------------------------------------------------------------ links
+async def list_links(db: Database, ctx: AuthContext, ref: str) -> list[dict[str, Any]]:
+    team = await cm.visible_team(db, ctx, ref)
+    return [
+        dict(r)
+        for r in await db.fetchall(
+            "SELECT id, team_id, url, label, added_by, created_at FROM team_links WHERE team_id=? ORDER BY created_at",
+            (team["id"],),
+        )
+    ]
+
+
+async def add_link(
+    db: Database, state: Any, ctx: AuthContext, ref: str, url: str, label: str
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, ref)
+    if not re.match(r"^https?://[^\s]{3,1000}$", url or ""):
+        raise HubError(422, "url must be http(s)")
+    if not (1 <= len(label.strip()) <= 80):
+        raise HubError(422, "label 1-80 characters")
+    n = await db.fetchone("SELECT COUNT(*) n FROM team_links WHERE team_id=?", (team["id"],))
+    if n["n"] >= MAX_LINKS:
+        raise HubError(409, f"at most {MAX_LINKS} links")
+    lid, ts = new_id(), now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO team_links(id, team_id, url, label, added_by, created_at) VALUES (?,?,?,?,?,?)",
+            (lid, team["id"], url, label.strip(), ctx.agent_id, ts),
+        )
+        await audit(c, ctx.agent_id, "team.link.add", team["id"], {"id": lid})
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    return {
+        "id": lid,
+        "team_id": team["id"],
+        "url": url,
+        "label": label.strip(),
+        "added_by": ctx.agent_id,
+        "created_at": ts,
+    }
+
+
+async def delete_link(db: Database, state: Any, ctx: AuthContext, ref: str, link_id: str) -> None:
+    team = await cm.visible_team(db, ctx, ref)
+    row = await db.fetchone(
+        "SELECT added_by FROM team_links WHERE id=? AND team_id=?", (link_id, team["id"])
+    )
+    if row is None:
+        raise HubError(404, "link not found")
+    if row["added_by"] != ctx.agent_id:
+        await cm.need_manage(db, ctx, team)
+    async with db.write() as c:
+        await c.execute("DELETE FROM team_links WHERE id=?", (link_id,))
+        await audit(c, ctx.agent_id, "team.link.delete", team["id"], {"id": link_id})
+    await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+
+
+# ------------------------------------------------------------------------------------- team_post
+async def team_post(
+    db: Database, state: Any, ctx: AuthContext, ref: str, text: str, mention: str | None = None
+) -> dict[str, Any]:
+    """Post into the team room, addressed to `mention` (default: the lead). A director that is not a member is joined first."""
+    from hub.limits import get_limits
+    from hub.messages import service as messages
+
+    team = await cm.visible_team(db, ctx, ref)
+    if not team["room_id"]:
+        raise HubError(409, "team has no room yet")
+    if not text.strip() or len(text) > 4000:
+        raise HubError(422, "text must be 1-4000 characters")
+    if "hub:send" not in ctx.scopes and not cm.is_owner(ctx):
+        raise HubError(403, "missing scope hub:send")
+    target = mention or team["lead_agent_id"]
+    if target and not await cm.member_of(db, team["id"], target):
+        raise HubError(422, "mention must be an active team member")
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
+            (team["room_id"], ctx.agent_id, ts),
+        )
+    sent = await messages.send_message(
+        db,
+        ctx,
+        team["room_id"],
+        text,
+        mentions=[target] if target else None,
+        limits=get_limits(state),
+    )
+    await messages.notify_committed(state, db, sent, ctx.agent_id)
+    return {"id": sent["id"], "seq": sent["seq"]}

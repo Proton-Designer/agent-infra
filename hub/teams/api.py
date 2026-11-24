@@ -1,0 +1,548 @@
+# pyright: reportOptionalSubscript=false
+
+"""REST for teams, directives, pipeline, provision runs, files (docs/80-agent-teams-api.md). Private app only.
+Permissions live in the service modules; the routes only authenticate and shape."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from sse_starlette.sse import EventSourceResponse
+
+from hub.auth.deps import AuthContext, current_agent, get_db
+from hub.db.conn import Database
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+from hub.teams import directives, files, pipeline, provision, service, stats
+
+router = APIRouter(tags=["teams"])
+Body_ = Body(default_factory=dict)
+
+
+def _st(request: Request) -> Any:
+    return request.app.state
+
+
+# ------------------------------------------------------------------------------------------ teams
+@router.get("/v1/teams")
+async def list_teams(
+    host: str | None = None,
+    status: str | None = None,
+    mine: int = 0,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return {"teams": await service.list_teams(db, ctx, host=host, status=status, mine=bool(mine))}
+
+
+@router.post("/v1/teams", status_code=201)
+async def create_team(
+    request: Request,
+    response: Response,
+    dry_run: bool = False,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    out = await service.create_team(db, _st(request), ctx, body, dry_run=dry_run)
+    if dry_run:
+        response.status_code = 200
+    return out
+
+
+@router.get("/v1/team-cards")
+async def team_cards(
+    ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return {"cards": await stats.all_team_cards(db, ctx)}
+
+
+@router.get("/v1/needs-you")
+async def needs_you(
+    ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return {"items": await pipeline.needs_you(db, ctx)}
+
+
+@router.get("/v1/teams/{team}")
+async def get_team(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await service.get_team(db, ctx, team)
+
+
+@router.patch("/v1/teams/{team}")
+async def patch_team(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.update_team(db, _st(request), ctx, team, **body)
+
+
+@router.delete("/v1/teams/{team}", response_model=None)
+async def delete_team(
+    team: str,
+    request: Request,
+    delete_files: int = 0,
+    confirm: int = 0,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> Any:
+    """204 when archived at once; 202 + {team, run} when the host has to tear it down first (`archive`, or `delete` with
+    `?delete_files=1&confirm=1`, which also removes the home directory the host created)."""
+    out = await service.delete_team(
+        db, _st(request), ctx, team, delete_files=bool(delete_files), confirm=bool(confirm)
+    )
+    if out is None:
+        return Response(status_code=204)
+    return JSONResponse(out, status_code=202)
+
+
+@router.get("/v1/teams/{team}/stats")
+async def team_stats(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await stats.team_stats(db, ctx, team)
+
+
+def _lifecycle_route(action: str) -> None:
+    async def handler(
+        team: str,
+        request: Request,
+        ctx: AuthContext = Depends(current_agent),
+        db: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        return await service.lifecycle(db, _st(request), ctx, team, action)
+
+    handler.__name__ = f"team_{action}"
+    router.add_api_route(f"/v1/teams/{{team}}/{action}", handler, methods=["POST"], status_code=202)
+
+
+for _a in service.LIFECYCLE:
+    _lifecycle_route(_a)
+
+
+@router.post("/v1/teams/{team}/members", status_code=201)
+async def add_member(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.add_member(db, _st(request), ctx, team, body)
+
+
+@router.patch("/v1/teams/{team}/members/{agent_id}")
+async def patch_member(
+    team: str,
+    agent_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.update_member(db, _st(request), ctx, team, agent_id, **body)
+
+
+@router.delete("/v1/teams/{team}/members/{agent_id}", status_code=204)
+async def remove_member(
+    team: str,
+    agent_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> Response:
+    await service.remove_member(db, _st(request), ctx, team, agent_id)
+    return Response(status_code=204)
+
+
+@router.post("/v1/teams/{team}/room/sync")
+async def room_sync(
+    team: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.room_sync(db, _st(request), ctx, team)
+
+
+@router.put("/v1/teams/{team}/member-state")
+async def member_state(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    m = body.get("members")
+    if not isinstance(m, list):
+        raise HubError(422, "members must be a list")
+    return await service.report_member_state(db, _st(request), ctx, team, m, body.get("host"))
+
+
+@router.get("/v1/teams/{team}/links")
+async def get_links(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return {"links": await service.list_links(db, ctx, team)}
+
+
+@router.post("/v1/teams/{team}/links", status_code=201)
+async def post_link(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.add_link(
+        db, _st(request), ctx, team, str(body.get("url", "")), str(body.get("label", ""))
+    )
+
+
+@router.delete("/v1/teams/{team}/links/{link_id}", status_code=204)
+async def del_link(
+    team: str,
+    link_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> Response:
+    await service.delete_link(db, _st(request), ctx, team, link_id)
+    return Response(status_code=204)
+
+
+@router.post("/v1/teams/{team}/post")
+async def post_to_team(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await service.team_post(
+        db, _st(request), ctx, team, str(body.get("text", "")), body.get("mention")
+    )
+
+
+# ------------------------------------------------------------------------------------------ files
+@router.get("/v1/teams/{team}/files")
+async def get_files(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await files.list_files(db, ctx, team)
+
+
+@router.post("/v1/teams/{team}/files", status_code=201)
+async def upload_file(
+    team: str,
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """multipart/form-data, field `file`. The size is checked from Content-Length BEFORE the body is parsed (parsing spools to a
+    temporary file), and the team is authorised first, so an outsider or an oversized upload costs nothing."""
+    await cm.visible_team(db, ctx, team)
+    raw = request.headers.get("content-length", "")
+    if not raw.isdigit():
+        raise HubError(411, "Content-Length is required")
+    if int(raw) > files.MAX_FILE + 64 * 1024:  # the file cap plus room for the multipart framing
+        raise HubError(413, "file exceeds 10 MB")
+    form = await request.form(max_files=1, max_fields=4)
+    up = form.get("file")
+    if up is None or isinstance(up, str):
+        raise HubError(422, "multipart field `file` is required")
+    data = await up.read(files.MAX_FILE + 1)  # never buffer more than the cap
+    out, created = await files.save_file(db, _st(request), ctx, team, up.filename or "file", data)
+    if not created:
+        response.status_code = 200
+    return out
+
+
+@router.get("/v1/teams/{team}/files/{file_id}")
+async def download_file(
+    team: str,
+    file_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> FileResponse:
+    meta, path = await files.open_file(db, _st(request), ctx, team, file_id)
+    return FileResponse(
+        path,
+        media_type=meta["mime"],
+        filename=meta["name"],
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.delete("/v1/teams/{team}/files/{file_id}", status_code=204)
+async def delete_file(
+    team: str,
+    file_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> Response:
+    await files.delete_file(db, _st(request), ctx, team, file_id)
+    return Response(status_code=204)
+
+
+# ------------------------------------------------------------------------------------- directives
+@router.get("/v1/directives")
+async def list_directives(
+    team: str | None = None,
+    status: str = "active",
+    assignee: str | None = None,
+    limit: int = 100,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await directives.list_directives(
+        db, ctx, team=team, status=status, assignee=assignee, limit=limit
+    )
+
+
+@router.post("/v1/directives", status_code=201)
+async def create_directive(
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await directives.create_directive(
+        db, _st(request), ctx, title=str(body.get("title", "")), definition_of_done=str(body.get("definition_of_done", "")),
+        due_at=body.get("due_at"), details=body.get("details"), rank=body.get("rank"), assign=body.get("assign"),
+    )  # fmt: skip
+
+
+@router.get("/v1/directives/{did}")
+async def get_directive(
+    did: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await directives.get_directive(db, ctx, did)
+
+
+@router.patch("/v1/directives/{did}")
+async def patch_directive(
+    did: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await directives.update_directive(db, _st(request), ctx, did, **body)
+
+
+@router.put("/v1/directives/{did}/assign")
+async def assign_directive(
+    did: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await directives.assign_directive(db, _st(request), ctx, did, body)
+
+
+@router.delete("/v1/directives/{did}", status_code=204)
+async def archive_directive(
+    did: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> Response:
+    await directives.archive_directive(db, _st(request), ctx, did)
+    return Response(status_code=204)
+
+
+# -------------------------------------------------------------------------------------- pipeline
+@router.get("/v1/teams/{team}/pipeline")
+async def get_pipeline(
+    team: str,
+    assignee: str | None = None,
+    stages: str | None = None,
+    include_complete: str = "recent",
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await pipeline.list_pipeline(
+        db,
+        ctx,
+        team,
+        assignee=assignee,
+        stages=[s for s in (stages or "").split(",") if s],
+        include_complete=include_complete,
+    )
+
+
+@router.post("/v1/teams/{team}/tasks", status_code=201)
+async def add_task(
+    team: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await pipeline.add_task(
+        db, _st(request), ctx, team, str(body.get("title", "")), str(body.get("details") or ""), assignee=body.get("assignee"),
+        directive_id=body.get("directive_id"), priority=body.get("priority"), due_at=body.get("due_at"),
+    )  # fmt: skip
+
+
+@router.put("/v1/tasks/{task_id}/stage")
+async def move_task(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await pipeline.move_task(
+        db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note")
+    )
+
+
+@router.post("/v1/tasks/{task_id}/block")
+async def block_task(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await pipeline.block_task(
+        db,
+        _st(request),
+        ctx,
+        task_id,
+        str(body.get("on_kind", "")),
+        str(body.get("on_id", "")),
+        str(body.get("reason", "")),
+    )
+
+
+@router.post("/v1/tasks/{task_id}/unblock")
+async def unblock_task(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body_,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await pipeline.unblock_task(db, _st(request), ctx, task_id, body.get("note"))
+
+
+# ---------------------------------------------------------------------------------- provision runs
+@router.get("/v1/provision-runs")
+async def pending_runs(
+    state: str = "requested",
+    host: str | None = None,
+    team: str | None = None,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return {"runs": await provision.pending(db, ctx, state=state, host=host, team=team)}
+
+
+@router.get("/v1/provision-runs/{run_id}")
+async def get_run(
+    run_id: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await provision.get_run(db, ctx, run_id)
+
+
+@router.get("/v1/provision-runs/{run_id}/spec")
+async def run_spec(
+    run_id: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return await provision.team_spec(db, ctx, run_id)
+
+
+@router.post("/v1/provision-runs/{run_id}/claim")
+async def claim_run(
+    run_id: str,
+    request: Request,
+    body: dict[str, Any] = Body_,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await provision.claim_run(db, _st(request), ctx, run_id, body.get("claimed_by"))
+
+
+@router.post("/v1/provision-runs/{run_id}/steps")
+async def run_step(
+    run_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await provision.step(
+        db,
+        _st(request),
+        ctx,
+        run_id,
+        str(body.get("step", "")),
+        str(body.get("state", "")),
+        body.get("detail"),
+    )
+
+
+@router.post("/v1/provision-runs/{run_id}/finish")
+async def finish_run(
+    run_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await provision.finish_run(
+        db,
+        _st(request),
+        ctx,
+        run_id,
+        str(body.get("state", "")),
+        body.get("team_status"),
+        body.get("detail"),
+    )
+
+
+@router.get("/v1/teams/{team}/provision-runs")
+async def team_runs(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    return {"runs": await provision.list_runs(db, ctx, team)}
+
+
+@router.get("/v1/teams/{team}/provision-runs/stream")
+async def run_stream(
+    team: str,
+    run: str | None = Query(default=None),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> EventSourceResponse:
+    gen = provision.stream(db, ctx, team, run)
+    first = (
+        await gen.__anext__()
+    )  # authorise and snapshot BEFORE the response starts: errors are proper HTTP errors
+
+    async def frames() -> AsyncIterator[dict[str, str]]:
+        try:
+            yield {"event": first[0], "data": json.dumps(first[1])}
+            async for ev, data in gen:
+                yield {"event": ev, "data": json.dumps(data)}
+        finally:
+            await gen.aclose()
+
+    return EventSourceResponse(frames(), ping=15)

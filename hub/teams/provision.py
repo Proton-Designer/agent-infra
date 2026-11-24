@@ -1,0 +1,410 @@
+# pyright: reportOptionalSubscript=false
+
+"""Provision runs (docs/80-agent-teams-api.md §7): the hub stores and streams them; eng3's engine writes the steps.
+One row per event in `provision_runs`; the run header is the row with step='_run'."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+
+ACTIONS = ("create", "start", "stop", "pause", "resume", "edit", "archive", "delete")
+STEP_STATES = ("pending", "running", "ok", "failed", "skipped")
+STEP = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+SILENT_AFTER = timedelta(minutes=30)
+DEFAULT_STATUS = {
+    "create": "running", "start": "running", "resume": "running", "stop": "stopped", "pause": "paused",
+}  # fmt: skip
+
+
+def _can_drive(ctx: AuthContext) -> bool:
+    """Engine / host / supervisor identities: owner, admin or a director."""
+    return cm.sees_all(ctx)
+
+
+async def create_run(
+    c: Any, team_id: str, action: str, by: str | None, options: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Insert the header row on an open write transaction. Returns {id, ...}."""
+    rid, ts = new_id(), now()
+    await c.execute(
+        "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+        (new_id(), team_id, rid, action, "_run", "requested", json.dumps({"requested_by": by, "options": options or {}}), ts),
+    )  # fmt: skip
+    return {"id": rid, "team_id": team_id, "action": action}
+
+
+async def archive_now(c: Any, team_id: str, ts: str) -> None:
+    """Archive on an open write transaction: status, members soft-removed (states dropped), room archived."""
+    await c.execute("UPDATE teams SET status='archived', updated_at=? WHERE id=?", (ts, team_id))
+    await c.execute(
+        "UPDATE team_members SET removed_at=? WHERE team_id=? AND removed_at IS NULL", (ts, team_id)
+    )
+    await c.execute("DELETE FROM team_member_state WHERE team_id=?", (team_id,))
+    await c.execute(
+        "UPDATE rooms SET archived_at=? WHERE id=(SELECT room_id FROM teams WHERE id=?) AND archived_at IS NULL",
+        (ts, team_id),
+    )
+
+
+async def announce_run(state: Any, db: Database, run: dict[str, Any], host: str) -> None:
+    """After commit: tell directors (poll-free engines) and run the in-process provisioner if one is registered."""
+    await cm.emit(
+        state,
+        db,
+        "provision.requested",
+        {"run_id": run["id"], "team_id": run["team_id"], "action": run["action"], "host": host},
+        run["team_id"],
+    )
+    fn = getattr(state, "provisioner", None)
+    if fn is None:
+        return
+
+    async def go() -> None:
+        try:
+            await fn(await get_run_internal(db, run["id"]), state)
+        except Exception:
+            cm.log.exception("provisioner crashed", extra={"run": run["id"]})
+
+    task = asyncio.create_task(go())
+    tasks = getattr(state, "_provision_tasks", None)
+    if tasks is None:
+        tasks = state._provision_tasks = set()
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
+def _detail(s: str | None) -> Any:
+    return cm.loads(s, s)
+
+
+async def _rows(db: Database, run_id: str) -> list[Any]:
+    return await db.fetchall(
+        "SELECT * FROM provision_runs WHERE run_id=? ORDER BY at, rowid", (run_id,)
+    )
+
+
+def _fold(rows: list[Any]) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    head = [r for r in rows if r["step"] == "_run"]
+    first = head[0]
+    last = head[-1]
+    info = cm.loads(first["detail"], {})
+    steps = [
+        {"step": r["step"], "state": r["state"], "detail": r["detail"], "at": r["at"]}
+        for r in rows
+        if r["step"] != "_run"
+    ]
+    started = next((h["at"] for h in head if h["state"] == "running"), None)
+    fin = last["at"] if last["state"] in ("succeeded", "failed") else None
+    claimed = next(
+        (cm.loads(h["detail"], {}).get("claimed_by") for h in head if h["state"] == "running"), None
+    )
+    return {
+        "id": first["run_id"], "team_id": first["team_id"], "action": first["action"], "state": last["state"],
+        "requested_by": info.get("requested_by") if isinstance(info, dict) else None,
+        "options": (info.get("options") if isinstance(info, dict) else None) or {},
+        "created_at": first["at"], "started_at": started, "finished_at": fin, "claimed_by": claimed,
+        "steps": steps,
+    }  # fmt: skip
+
+
+async def get_run_internal(db: Database, run_id: str) -> dict[str, Any]:
+    run = _fold(await _rows(db, run_id))
+    if run is None:
+        raise HubError(404, "run not found")
+    return run
+
+
+async def get_run(db: Database, ctx: AuthContext, run_id: str) -> dict[str, Any]:
+    run = await get_run_internal(db, run_id)
+    team = await cm.team_row(db, run["team_id"])
+    if team is None or not (_can_drive(ctx) or await cm.member_of(db, team["id"], ctx.agent_id)):
+        raise HubError(404, "run not found")
+    return run
+
+
+async def list_runs(
+    db: Database, ctx: AuthContext, team_id: str, limit: int = 20
+) -> list[dict[str, Any]]:
+    await cm.visible_team(db, ctx, team_id)
+    ids = await db.fetchall(
+        "SELECT run_id FROM provision_runs WHERE team_id=? AND step='_run' AND state='requested' ORDER BY at DESC, rowid DESC LIMIT ?",
+        (team_id, max(1, min(limit, 20))),
+    )
+    return [await get_run_internal(db, r["run_id"]) for r in ids]
+
+
+async def pending(
+    db: Database,
+    ctx: AuthContext,
+    *,
+    state: str | None = "requested",
+    host: str | None = None,
+    team: str | None = None,
+) -> list[dict[str, Any]]:
+    if not _can_drive(ctx):
+        raise HubError(403, "only a director/host identity can list runs")
+    q = "SELECT p.run_id FROM provision_runs p JOIN teams t ON t.id=p.team_id WHERE p.step='_run' AND p.state='requested'"
+    args: list[Any] = []
+    if host:
+        q += " AND t.host=?"
+        args.append(host)
+    if team:
+        q += " AND p.team_id=?"
+        args.append(team)
+    rows = await db.fetchall(q + " ORDER BY p.at LIMIT 100", tuple(args))
+    runs = [await get_run_internal(db, r["run_id"]) for r in rows]
+    return [r for r in runs if state is None or r["state"] == state]
+
+
+async def claim_run(
+    db: Database, state: Any, ctx: AuthContext, run_id: str, claimed_by: str | None = None
+) -> dict[str, Any]:
+    if not _can_drive(ctx):
+        raise HubError(403, "only a director/host identity can claim a run")
+    run = await get_run_internal(db, run_id)
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT state FROM provision_runs WHERE run_id=? AND step='_run' ORDER BY at DESC, rowid DESC LIMIT 1",
+            (run_id,),
+        ) as cur:
+            cur_state = (await cur.fetchone())["state"]
+        if cur_state != "requested":
+            raise HubError(409, f"run is {cur_state}")
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+            (new_id(), run["team_id"], run_id, run["action"], "_run", "running", json.dumps({"claimed_by": claimed_by or ctx.agent_id, "agent": ctx.agent_id}), now()),
+        )  # fmt: skip
+        await audit(c, ctx.agent_id, "provision.claim", run_id, {"team": run["team_id"]})
+    await cm.emit(
+        state,
+        db,
+        "provision.step",
+        {
+            "run_id": run_id,
+            "team_id": run["team_id"],
+            "step": "_run",
+            "state": "running",
+            "detail": None,
+            "at": now(),
+        },
+        run["team_id"],
+    )
+    return await get_run_internal(db, run_id)
+
+
+async def _claimer_check(db: Database, ctx: AuthContext, run: dict[str, Any], run_id: str) -> None:
+    if cm.is_owner(ctx) or cm.is_admin(ctx):
+        return
+    head = await db.fetchall(
+        "SELECT detail FROM provision_runs WHERE run_id=? AND step='_run' AND state='running'",
+        (run_id,),
+    )
+    if not head or cm.loads(head[0]["detail"], {}).get("agent") != ctx.agent_id:
+        raise HubError(403, "only the run's claimer (or owner/admin) can write steps")
+
+
+async def step(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    run_id: str,
+    step_name: str,
+    step_state: str,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    if not STEP.match(step_name) or step_name == "_run":
+        raise HubError(422, "bad step name")
+    if step_state not in STEP_STATES:
+        raise HubError(422, f"state must be one of {', '.join(STEP_STATES)}")
+    if detail is not None and len(detail) > 500:
+        raise HubError(422, "detail is at most 500 characters")
+    run = await get_run_internal(db, run_id)
+    if run["state"] != "running":
+        raise HubError(409, f"run is {run['state']}")
+    await _claimer_check(db, ctx, run, run_id)
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+            (new_id(), run["team_id"], run_id, run["action"], step_name, step_state, detail, ts),
+        )  # fmt: skip
+        await audit(
+            c, ctx.agent_id, "provision.step", run_id, {"step": step_name, "state": step_state}
+        )
+    await cm.emit(
+        state,
+        db,
+        "provision.step",
+        {
+            "run_id": run_id,
+            "team_id": run["team_id"],
+            "step": step_name,
+            "state": step_state,
+            "detail": detail,
+            "at": ts,
+        },
+        run["team_id"],
+    )
+    return {"ok": True}
+
+
+async def finish_run(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    run_id: str,
+    result: str,
+    team_status: str | None = None,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    if result not in ("succeeded", "failed"):
+        raise HubError(422, "state must be succeeded or failed")
+    if team_status is not None and team_status not in cm.TEAM_STATUSES:
+        raise HubError(422, "bad team_status")
+    run = await get_run_internal(db, run_id)
+    if run["state"] != "running":
+        raise HubError(409, f"run is {run['state']}")
+    await _claimer_check(db, ctx, run, run_id)
+    if team_status is None:
+        team_status = "failed" if result == "failed" else DEFAULT_STATUS.get(run["action"])
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+            (new_id(), run["team_id"], run_id, run["action"], "_run", result, detail, ts),
+        )  # fmt: skip
+        if team_status:
+            await c.execute(
+                "UPDATE teams SET status=?, updated_at=? WHERE id=?",
+                (team_status, ts, run["team_id"]),
+            )
+        if run["action"] in ("archive", "delete") and result == "succeeded":
+            await archive_now(
+                c, run["team_id"], ts
+            )  # the host tore the team down: now the hub forgets its members
+        await audit(
+            c,
+            ctx.agent_id,
+            "provision.finish",
+            run_id,
+            {"state": result, "team_status": team_status},
+        )
+    await cm.emit(
+        state,
+        db,
+        "provision.done",
+        {"run_id": run_id, "team_id": run["team_id"], "state": result, "team_status": team_status},
+        run["team_id"],
+    )
+    await cm.emit(state, db, "team.updated", {"team_id": run["team_id"]}, run["team_id"])
+    return await get_run_internal(db, run_id)
+
+
+async def sweep_silent(db: Database, state: Any, *, now_dt: datetime | None = None) -> list[str]:
+    """Fail runs that have been `running` for > 30 min without any step ("engine went silent"). Called from the reaper."""
+    cutoff = (
+        ((now_dt or datetime.now(UTC)) - SILENT_AFTER)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    rows = await db.fetchall(
+        "SELECT run_id, team_id, action FROM provision_runs p WHERE step='_run' AND state='running'"
+        " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run' AND q.state IN ('succeeded','failed'))"
+        " AND (SELECT MAX(at) FROM provision_runs z WHERE z.run_id=p.run_id) < ?",
+        (cutoff,),
+    )
+    out = []
+    for r in rows:
+        ts = now()
+        async with db.write() as c:
+            await c.execute("INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)", (new_id(), r["team_id"], r["run_id"], r["action"], "_run", "failed", "engine went silent", ts))  # fmt: skip
+            await c.execute(
+                "UPDATE teams SET status='failed', updated_at=? WHERE id=?", (ts, r["team_id"])
+            )
+        await cm.emit(
+            state,
+            db,
+            "provision.done",
+            {
+                "run_id": r["run_id"],
+                "team_id": r["team_id"],
+                "state": "failed",
+                "team_status": "failed",
+            },
+            r["team_id"],
+        )
+        out.append(r["run_id"])
+    return out
+
+
+async def stream(
+    db: Database, ctx: AuthContext, team_id: str, run_id: str | None
+) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
+    """Frames for the SSE endpoint: the run's current state, its steps so far, then live events until `done`."""
+    team = await cm.visible_team(db, ctx, team_id)
+    if run_id is None:
+        runs = await list_runs(db, ctx, team["id"], 1)
+        if not runs:
+            raise HubError(404, "no runs")
+        run_id = str(runs[0]["id"])
+    q = cm.BUS.open()
+    try:
+        run = await get_run_internal(db, run_id)
+        if run["team_id"] != team["id"]:
+            raise HubError(404, "run not found")
+        yield "run", {"run": run}
+        if run["state"] in ("succeeded", "failed"):
+            yield (
+                "done",
+                {
+                    "run_id": run_id,
+                    "state": run["state"],
+                    "team_status": (await cm.team_row(db, team["id"]))["status"],
+                },
+            )
+            return
+        while True:
+            try:
+                type_, data = await asyncio.wait_for(q.get(), 15)
+            except TimeoutError:
+                yield "ping", {}
+                continue
+            if (
+                type_ == cm.RESYNC
+            ):  # events were dropped for us: end the stream, the client reconnects and gets the full state
+                yield "resync", data
+                return
+            if data.get("run_id") != run_id:
+                continue
+            if type_ == "provision.step":
+                yield "step", data
+            elif type_ == "provision.done":
+                yield "done", data
+                return
+    finally:
+        cm.BUS.close(q)
+
+
+async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, Any]:
+    from hub.teams import service
+
+    if not _can_drive(ctx):
+        raise HubError(403, "only a director/host identity can read a run spec")
+    run = await get_run_internal(db, run_id)
+    team = await service.get_team(db, ctx, run["team_id"])
+    ready = [m["agent_id"] for m in team["members"] if m["agent_ready"]]
+    return {"run": run, "team": team, "members": team["members"], "policies": team["policies"], "host": team["host"], "home_dir": team["home_dir"], "hierarchy": team["hierarchy"], "agents_ready": ready, "room_id": team["room_id"]}  # fmt: skip

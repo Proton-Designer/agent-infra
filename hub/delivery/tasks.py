@@ -24,8 +24,9 @@ log = logging.getLogger("hub.tasks")
 # from-state -> allowed to-states. `submitted -> working` happens only through claim.
 TRANSITIONS: dict[str, frozenset[str]] = {
     "submitted": frozenset({"canceled"}),
-    "working": frozenset({"input_required", "completed", "failed", "canceled"}),
+    "working": frozenset({"input_required", "review", "completed", "failed", "canceled"}),
     "input_required": frozenset({"working", "failed", "canceled"}),
+    "review": frozenset({"completed", "working", "failed", "canceled"}),  # TASK-150
     "completed": frozenset(),
     "failed": frozenset(),
     "canceled": frozenset(),
@@ -134,8 +135,14 @@ async def claim_task(
             raise _err(404, "not_found", "no such task")
         won = await c.execute(
             "UPDATE tasks SET state='working', assignee_id=?, claimed_at=?, updated_at=?"
-            " WHERE message_id=? AND state='submitted' AND assignee_id IS NULL",
-            (ctx.agent_id, ts, ts, message_id),
+            " WHERE message_id=? AND state='submitted' AND (assignee_id IS NULL OR assignee_id=?)",
+            (
+                ctx.agent_id,
+                ts,
+                ts,
+                message_id,
+                ctx.agent_id,
+            ),  # a pre-assigned task: its assignee only
         )
         if won.rowcount != 1:
             raise _err(409, "already_claimed", f"task is {row['state']}")
@@ -178,10 +185,22 @@ async def update_task(
             raise _err(403, "forbidden", "only the assignee (or the poster, to cancel) may update")
         if state not in TRANSITIONS[row["state"]]:
             raise _err(409, "bad_transition", f"cannot go from {row['state']} to {state}")
+        async with c.execute(
+            "SELECT 1 FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (message_id,)
+        ) as bcur:
+            blocked = await bcur.fetchone() is not None
+        if blocked and state in ("review", "completed"):
+            raise _err(409, "blocked", "task has an open blocker; unblock it first")
+        if blocked:  # leaving input_required (or ending) closes the blocker
+            await c.execute(
+                "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
+                (ts, ctx.agent_id, message_id),
+            )
         res = await c.execute(
-            "UPDATE tasks SET state=?, updated_at=?, result_ref=COALESCE(?, result_ref)"
+            "UPDATE tasks SET state=?, updated_at=?, result_ref=COALESCE(?, result_ref),"
+            " blocked_since=CASE WHEN ?='input_required' THEN blocked_since ELSE NULL END"
             " WHERE message_id=? AND state=?",
-            (state, ts, result_ref, message_id, row["state"]),
+            (state, ts, result_ref, state, message_id, row["state"]),
         )
         if res.rowcount != 1:  # state moved under us
             raise _err(409, "bad_transition", "task state changed; retry")
@@ -224,17 +243,32 @@ async def update(
 
 @router.get("")
 async def my_open_tasks(
-    claimed_by: str = Query(..., description="only `me` is supported"),
+    claimed_by: str | None = Query(default=None, description="only `me` is supported"),
+    team: str | None = Query(default=None),
+    stage: str | None = Query(default=None),
+    assignee: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
     ctx: AuthContext = Depends(require_scope("hub:tasks")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    """The caller's OWN claimed tasks still `working` / `input_required` (ids and states only, no
-    task text), so a restarted worker can release what a crash left behind."""
+    """`claimed_by=me`: the caller's OWN claimed tasks still `working` / `input_required` / `review` (ids and states only, no
+    task text), so a restarted worker can release what a crash left behind. `team`/`stage`/`assignee`: pipeline tasks the
+    caller may see (docs/80-agent-teams-api.md §4)."""
+    if claimed_by is None:
+        if team is None and stage is None and assignee is None:
+            raise _err(422, "invalid_filter", "claimed_by=me, or team/stage/assignee, is required")
+        from hub.teams import pipeline
+
+        return {
+            "tasks": await pipeline.list_tasks(
+                db, ctx, team=team, stage=stage, assignee=assignee, limit=limit
+            )
+        }
     if claimed_by != "me":
         raise _err(422, "invalid_filter", "claimed_by must be `me`")
     rows = await db.fetchall(
         "SELECT message_id, state, claimed_at, updated_at FROM tasks"
-        " WHERE assignee_id=? AND state IN ('working','input_required')"
+        " WHERE assignee_id=? AND state IN ('working','input_required','review')"
         " ORDER BY claimed_at LIMIT 100",
         (ctx.agent_id,),
     )
