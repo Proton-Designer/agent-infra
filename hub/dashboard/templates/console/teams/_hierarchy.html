@@ -5,4 +5,4 @@
 <div class="row meta">{{ ctx(m.ctx_pct) }}<span class="muted">{{ m.ctx_pct }}%</span></div>
 <div class="work muted">{{ m.working_on or ("idle · " ~ m.last_active if m.status != "offline" else "offline · " ~ m.last_active) }}</div></div>
 {% set kids = team.members|selectattr("parent_agent_id", "equalto", m.agent_id)|list %}{% if kids %}<ul>{% for k in kids %}{{ node(k) }}{% endfor %}</ul>{% endif %}</li>{% endmacro %}
-<div class="t-org" aria-label="Team hierarchy"><ul>{% for r in team.members|selectattr("parent_agent_id", "none") %}{{ node(r) }}{% endfor %}</ul></div>
+<div class="t-org" aria-label="Team hierarchy" data-tree="{{ tree_json }}"><ul>{% for r in team.members|selectattr("parent_agent_id", "none") %}{{ node(r) }}{% endfor %}</ul></div>

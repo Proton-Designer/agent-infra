@@ -12,6 +12,7 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -22,6 +23,9 @@ from hub.console import service
 from hub.console import teams_data as td
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+from hub.teams.service import (
+    MAX_MEMBERS,
+)  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
 
 router = APIRouter(prefix="/dashboard", tags=["teams"], include_in_schema=False)
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
@@ -109,6 +113,7 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
         templates=td.TEMPLATES,
         policies=td.POLICY_DEFAULTS,
         templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
+        max_members=MAX_MEMBERS,
     )
 
 
@@ -166,7 +171,7 @@ async def create_team(
     try:
         ms = json.loads(members)
         pol = json.loads(policies)
-        if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > 30:
+        if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > MAX_MEMBERS:
             raise ValueError
         ms = [
             {
@@ -245,7 +250,21 @@ async def hierarchy(
     team = await source(request, ctx).team(_ok(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
-    return render(request, "console/teams/_hierarchy.html", team=team)
+    ms = (team or {}).get("members", [])
+    at = {m["agent_id"]: i for i, m in enumerate(ms)}
+    tree = [
+        {
+            "id": m["agent_id"],
+            "title": m.get("role_title") or "",
+            "role_title": m.get("name") or m.get("role_title") or m["agent_id"],
+            "model": m.get("model") or "sonnet",
+            "status": m.get("status") or "offline",
+            "parent": at.get(m.get("parent_agent_id")),
+            "url": f"/dashboard/agents/teams/{tid}/members/{quote(m['agent_id'])}",
+        }
+        for m in ms
+    ]
+    return render(request, "console/teams/_hierarchy.html", team=team, tree_json=json.dumps(tree))
 
 
 @router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)

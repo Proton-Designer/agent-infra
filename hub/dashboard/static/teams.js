@@ -31,7 +31,7 @@
   function closeDrawer() {
     if (!drawer) return; drawer.classList.remove("open");
     if (opener && opener.focus && doc.contains(opener)) opener.focus(); opener = null;
-    setTimeout(function () { drawer.hidden = true; if (scrim) scrim.hidden = true; drawer.replaceChildren(); }, 240);
+    setTimeout(function () { drawer.hidden = true; drawer.classList.remove("wide"); if (scrim) scrim.hidden = true; drawer.replaceChildren(); }, 240);
   }
   doc.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target.closest("[data-drawer]") : null;
@@ -95,13 +95,35 @@
     var g = $("#agent-groups"); if (g) g.classList.toggle("as-table", b.getAttribute("data-layout") === "table");
   });
 
+  // ---------------------------------------------------------------- team page hierarchy map (same layout as the wizard)
+  function drawOrgMaps() {
+    var TT = window.TeamsTree; if (!TT) return;
+    $$(".t-org[data-tree]").forEach(function (box) {
+      var data; try { data = JSON.parse(box.getAttribute("data-tree")); } catch (e) { return; }
+      if (!data.length) return;
+      var map = $(".t-map", box) || box.appendChild(el("div", "t-map")), size = { w: 190, h: 66, gx: 18, gy: 40 };
+      function paint() {
+        var L = TT.layout(data, size), avail = box.clientWidth - 16;
+        TT.draw(map, data, { size: size, scale: TT.fitScale(L, avail, 0, 0.6), node: function (d, m) {
+          d.classList.add("t-node", "s-" + m.status); d.tabIndex = 0; d.setAttribute("role", "button"); d.setAttribute("data-agent", m.id); d.setAttribute("data-drawer", m.url);
+          d.setAttribute("aria-label", m.title + " " + m.id);
+          var r = el("div", "row"); r.appendChild(el("i", "t-dot s-" + m.status)); r.appendChild(el("b", null, m.role_title)); r.appendChild(el("span", "t-chip m-" + m.model, m.model)); d.appendChild(r);
+          d.appendChild(el("div", "mono-id", m.title + " · " + m.id));
+        } });
+      }
+      box.classList.add("drawn"); paint();
+      if (window.ResizeObserver && !box.__ro) { box.__ro = new ResizeObserver(function () { paint(); }); box.__ro.observe(box); }
+    });
+  }
+  drawOrgMaps(); doc.body.addEventListener("htmx:afterSwap", drawOrgMaps);
+
   // ---------------------------------------------------------------- New team wizard
   var MODELS = ["opus", "sonnet", "haiku"], EFFORTS = ["low", "medium", "high", "max"];
   function slugify(s) { return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 31).replace(/^[^a-z]+/, ""); }
   function initWizard() {
     var f = $("#wiz"); if (!f || f.getAttribute("data-init")) return; f.setAttribute("data-init", "1");
     var tpls = {}; try { tpls = JSON.parse(f.getAttribute("data-templates") || "{}"); } catch (e) {}
-    var step = 1, members = [], dragIdx = null;
+    var step = 1, members = [];
     var name = f.elements.name, slug = f.elements.slug, dirpick = f.elements.dirpick, home = f.elements.home_dir, need = $("#need", f);
     function homeDir() { var base = dirpick.value, s = slug.value; return base.slice(-1) === "/" ? base + s : base; }
     function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; var ex = $("[data-existing]", f); if (ex) ex.hidden = !(slug.value && dirpick.value && dirpick.value.slice(-1) !== "/"); }
@@ -121,42 +143,150 @@
     }
     $$("input[name=host]", f).forEach(function (r) { r.addEventListener("change", loadDirs); }); loadDirs();
     name.addEventListener("input", function () { sync(); gate(); }); dirpick.addEventListener("change", function () { sync(); gate(); });
-    function loadTpl(k) {
-      members = (tpls[k] || []).map(function (m) { return { role_key: m[0], role_title: m[1], parent: m[2], model: m[3], effort: "high" }; }); drawBuilder();
-    }
-    function children(i) { return members.map(function (m, j) { return m.parent === i ? j : -1; }).filter(function (j) { return j >= 0; }); }
-    function isDesc(a, b) { for (var p = members[b].parent; p != null; p = members[p].parent) { if (p === a) return true; } return false; }
-    function removeAt(i) {
-      var par = members[i].parent;
-      members = members.filter(function (m, j) { return j !== i; }).map(function (m) { var p = m.parent; if (p === i) p = par; if (p != null && p > i) p -= 1; return Object.assign({}, m, { parent: p }); });
-      if (par != null && par > i) par -= 1; drawBuilder();
-    }
-    function drawBuilder() {
-      var b = $("#builder", f); b.replaceChildren();
-      members.forEach(function (m, i) {
-        var row = el("div", "bm"); row.draggable = true; row.setAttribute("data-i", i);
-        var left = el("div", "r"), title = el("input"); title.value = m.role_title; title.maxLength = 40; title.setAttribute("aria-label", "Role title");
-        title.addEventListener("input", function () { m.role_title = title.value; drawPreview(); gate(); }); left.appendChild(title);
-        var chips = el("div", "r"); MODELS.forEach(function (x) { var c = el("button", "chipbtn" + (m.model === x ? " on" : ""), x); c.type = "button"; c.addEventListener("click", function () { m.model = x; drawBuilder(); }); chips.appendChild(c); });
-        var ef = el("select"); EFFORTS.forEach(function (x) { var o = el("option", null, x); o.value = x; if (m.effort === x) o.selected = true; ef.appendChild(o); }); ef.setAttribute("aria-label", "Effort"); ef.addEventListener("change", function () { m.effort = ef.value; });
-        chips.appendChild(ef); left.appendChild(chips); row.appendChild(left);
-        var acts = el("div", "r"); var add = el("button", "chipbtn", "+ child"); add.type = "button"; add.addEventListener("click", function () { members.push({ role_key: "engineer", role_title: "Engineer", parent: i, model: "sonnet", effort: "high" }); drawBuilder(); });
-        acts.appendChild(add);
-        if (m.parent != null) { var rm = el("button", "chipbtn", "remove"); rm.type = "button"; rm.addEventListener("click", function () { removeAt(i); }); acts.appendChild(rm); } else acts.appendChild(el("span", "muted small", "lead"));
-        row.appendChild(acts);
-        var depth = 0; for (var p = m.parent; p != null; p = members[p].parent) depth++; row.style.marginLeft = (depth * 14) + "px";
-        row.addEventListener("dragstart", function (e) { dragIdx = i; e.dataTransfer.setData("text/plain", String(i)); });
-        row.addEventListener("dragover", function (e) { if (dragIdx != null && dragIdx !== i && m.parent !== undefined) { e.preventDefault(); row.classList.add("drag"); } });
-        row.addEventListener("dragleave", function () { row.classList.remove("drag"); });
-        row.addEventListener("drop", function (e) { e.preventDefault(); row.classList.remove("drag"); if (dragIdx != null && dragIdx !== i && members[dragIdx].parent != null && !isDesc(dragIdx, i)) { members[dragIdx].parent = i; drawBuilder(); } else if (dragIdx != null) toast("A member cannot move under itself, and the lead stays at the top."); dragIdx = null; });
-        b.appendChild(row);
+    // ---- hierarchy (TASK-161): levels (default) and the org-chart editor. Everything is drawn by TeamsTree.layout from the parent links.
+    var TT = window.TeamsTree; if (Number(f.getAttribute("data-max")) > 1) TT.MAX_MEMBERS = Number(f.getAttribute("data-max"));
+    var lv = Object.assign({}, TT.LEVELS_DEFAULT), sel = null, fine = false, zoom = 1, fitMode = true;
+    function idx(k) { for (var i = 0; i < members.length; i++) if (members[i].key === k) return i; return -1; }
+    var drawTree = TT.draw, fitScale = TT.fitScale;
+    function compactNode(d, m) { d.appendChild(el("b", null, m.role_title || "?")); }
+    function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
+    function drawSimple() {
+      var custom = !lv, cap = $("[data-cap]", f);
+      $$("[data-seg]", f).forEach(function (s) {
+        var k = s.getAttribute("data-seg"), v = lv ? lv[k === "lead" ? "leadModel" : k + "Model"] : null;
+        $$("button", s).forEach(function (b) { var on = b.getAttribute("data-v") === v; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
       });
-      drawPreview(); gate();
+      if (lv) $$("[data-step-of]", f).forEach(function (s) {
+        var k = s.getAttribute("data-step-of"), max = k === "managers" ? 6 : 8, v = lv[k], bs = $$("button", s);
+        $("output", s).textContent = v;
+        bs[0].disabled = v <= 0; bs[1].disabled = v >= max || TT.size(Object.assign({}, lv, (function () { var o = {}; o[k] = v + 1; return o; })())) > TT.MAX_MEMBERS;
+      });
+      $$(".lv-card", f).forEach(function (c) { if (!c.classList.contains("lv-prev")) c.hidden = custom; });
+      $(".lv-presets", f).hidden = false; $("[data-custom]", f).hidden = !custom;
+      var flat = lv && lv.managers === 0;
+      $("[data-eng-title]", f).textContent = flat ? "Engineers" : "Engineers per manager";
+      $("[data-eng-hint]", f).textContent = flat ? "Report to the lead. Do the hands-on work." : "Do the hands-on work.";
+      if (cap) { cap.textContent = "A team has at most " + TT.MAX_MEMBERS + " agents."; cap.hidden = !(lv && TT.size(lv) >= TT.MAX_MEMBERS); }
+      var c = TT.counts(members);
+      $("[data-prev-title]", f).textContent = "Preview · " + plural(c.total, "agent");
+      var pv = $("#preview", f), avail = pv.clientWidth - 12, size = { w: 104, h: 30, gx: 8, gy: 22 }, pm = members, full = TT.layout(members, size);
+      if (avail > 0 && full.width > avail / 0.6 && lv && lv.managers > 0 && lv.engineers > 0) {  // collapse each manager's engineers into one box
+        pm = [members[0]]; size = { w: 92, h: 30, gx: 6, gy: 22 };
+        for (var mi = 1; mi <= lv.managers; mi++) pm.push(members[mi]);
+        for (var mj = 1; mj <= lv.managers; mj++) pm.push({ key: "g" + mj, role_key: "engineer", role_title: lv.engineers + (lv.engineers === 1 ? " engineer" : " engineers"), parent: mj, model: lv.engineerModel, effort: "high" });
+      }
+      drawTree(pv, pm, { size: size, scale: fitScale(TT.layout(pm, size), avail, 0), node: compactNode });
     }
-    function drawPreview() {
-      var pv = $("#preview", f); pv.replaceChildren(); var org = el("div", "t-org"); org.appendChild(tree(members.length ? [0] : []));
-      function tree(ids) { var ul = el("ul"); ids.forEach(function (i) { var li = el("li"), n = el("div", "t-node"); n.appendChild(el("b", null, members[i].role_title || "?")); n.appendChild(el("div", "mono-id", members[i].model)); li.appendChild(n); var k = children(i); if (k.length) li.appendChild(tree(k)); ul.appendChild(li); }); return ul; }
-      pv.appendChild(org);
+    function applyLevels() { members = TT.fromLevels(lv); sel = null; drawSimple(); gate(); }
+    function setMembers(ms, structural) { members = ms; if (structural) fitMode = true; drawSimple(); if (fine) drawFine(); gate(); }
+    // ---- the org-chart editor
+    var wide = function (on) { var d = f.closest(".t-drawer"); if (d) d.classList.toggle("wide", on); };
+    function openFine() {
+      fine = true; if (sel == null || idx(sel) < 0) sel = members[0].key;
+      $("[data-simple]", f).hidden = true; $("[data-fine]", f).hidden = false; wide(true); fitMode = true; drawFine();
+      setTimeout(function () { if (fine && fitMode) drawFine(); }, 300);  // again once the drawer has finished widening
+    }
+    function closeFine() {
+      fine = false; lv = TT.toLevels(members); wide(false);
+      $("[data-fine]", f).hidden = true; $("[data-simple]", f).hidden = false; drawSimple();
+      setTimeout(function () { if (!fine) drawSimple(); }, 300);  // again once the drawer has narrowed
+    }
+    function selectKey(k) { sel = k; drawFine(); }
+    function drawFine() {
+      var cv = $("#orgcanvas", f), i0 = idx(sel);
+      if (i0 < 0) { sel = members[0].key; i0 = 0; }
+      var dragKey = null;
+      var esz = { w: 166, h: 68, gx: 20, gy: 46 };
+      if (fitMode) { zoom = fitScale(TT.layout(members, esz), cv.clientWidth - 56, cv.clientHeight - 64, 0.5); }  // a very wide team scrolls rather than shrinking to specks
+      var zl = $("[data-zoom-level]", f); if (zl) zl.textContent = Math.round(zoom * 100) + "%";
+      var nodes = drawTree(cv, members, { size: esz, scale: zoom, node: function (d, m, i) {
+        d.classList.add("fo-box"); d.classList.toggle("sel", m.key === sel); d.tabIndex = 0; d.setAttribute("role", "button"); d.draggable = m.parent != null;
+        d.setAttribute("aria-label", m.role_title + ", " + m.model + ", " + TT.kids(members, i).length + " reports. Select to edit.");
+        d.appendChild(el("b", null, m.role_title || "?"));
+        var r = el("div", "fo-meta"), nk = TT.kids(members, i).length;
+        r.appendChild(el("span", "t-chip m-" + m.model, m.model)); r.appendChild(el("span", "muted small", nk ? plural(nk, "report") : m.effort + " effort")); d.appendChild(r);
+        var add = el("button", "fo-add", "+"); add.type = "button"; add.setAttribute("aria-label", "Add someone who reports to " + m.role_title);
+        add.addEventListener("click", function (e) { e.stopPropagation(); addTo(m.key); }); d.appendChild(add);
+        d.addEventListener("click", function () { selectKey(m.key); });
+        d.addEventListener("keydown", function (e) { if ((e.key === "Enter" || e.key === " ") && e.target === d) { e.preventDefault(); selectKey(m.key); } });
+        d.addEventListener("dragstart", function (e) { dragKey = m.key; e.dataTransfer.setData("text/plain", m.key); e.dataTransfer.effectAllowed = "move"; });
+        d.addEventListener("dragend", function () { dragKey = null; $$(".fo-box.drop", cv).forEach(function (x) { x.classList.remove("drop"); }); });
+        d.addEventListener("dragover", function (e) { if (dragKey && dragKey !== m.key) { e.preventDefault(); d.classList.add("drop"); } });
+        d.addEventListener("dragleave", function () { d.classList.remove("drop"); });
+        d.addEventListener("drop", function (e) {
+          e.preventDefault(); d.classList.remove("drop"); var from = dragKey || e.dataTransfer.getData("text/plain"); dragKey = null;
+          var fi = idx(from); if (fi < 0 || from === m.key) return;
+          var r2 = TT.reparent(members, fi, idx(m.key)); if (!r2.ok) { toast(r2.why); return; }
+          sel = from; setMembers(r2.members, true);
+        });
+      } });
+      if (fitMode) { cv.scrollLeft = 0; cv.scrollTop = 0; }
+      var sn = nodes[i0];
+      if (sn) { var cr = cv.getBoundingClientRect(), nr = sn.getBoundingClientRect(); // bring the selected box into view inside the canvas only
+        if (nr.left < cr.left + 8 || nr.right > cr.right - 8) cv.scrollLeft += (nr.left + nr.right) / 2 - (cr.left + cr.right) / 2;
+        if (nr.top < cr.top + 8 || nr.bottom > cr.bottom - 24) cv.scrollTop += (nr.top + nr.bottom) / 2 - (cr.top + cr.bottom) / 2; }
+      // the same tree as an outline: used on a phone, where a wide chart does not fit
+      var ol = $("#orgoutline", f); ol.replaceChildren();
+      TT.dfs(members).forEach(function (n) {
+        var m = members[n.i], b = el("button", "fo-ol" + (m.key === sel ? " sel" : "")); b.type = "button"; b.setAttribute("role", "listitem"); b.style.marginLeft = (n.depth * 16) + "px";
+        b.appendChild(el("b", null, m.role_title || "?")); b.appendChild(el("span", "t-chip m-" + m.model, m.model)); b.addEventListener("click", function () { selectKey(m.key); }); ol.appendChild(b);
+      });
+      drawPanel();
+      var c = TT.counts(members);
+      $("[data-fine-count]", f).textContent = plural(c.total, "agent") + " · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku";
+    }
+    function addTo(k) {
+      var p = idx(k), r = TT.addChild(members, p, { role_key: "engineer", role_title: "New agent", model: "sonnet" });
+      if (!r.ok) { toast(r.why); return; }
+      sel = r.members[r.index].key; setMembers(r.members, true);
+      var t = $("#orgpanel input", f); if (t) { t.focus(); t.select(); }
+    }
+    function segment(host, vals, cur, onPick, label) {
+      var s = el("div", "seg"); s.setAttribute("role", "group"); s.setAttribute("aria-label", label);
+      vals.forEach(function (v) { var b = el("button", cur === v ? "on" : "", v.charAt(0).toUpperCase() + v.slice(1)); b.type = "button"; b.setAttribute("aria-pressed", cur === v ? "true" : "false"); b.addEventListener("click", function () { onPick(v); }); s.appendChild(b); });
+      host.appendChild(s);
+    }
+    function drawPanel() {
+      var p = $("#orgpanel", f), i = idx(sel); p.replaceChildren(); if (i < 0) return;
+      var m = members[i], kids = TT.kids(members, i), boss = m.parent == null ? null : members[m.parent];
+      p.appendChild(el("div", "eyebrow", "Selected")); p.appendChild(el("h4", null, m.role_title || "(no name)"));
+      var lab = el("label", null, "Name"), inp = el("input"); inp.value = m.role_title; inp.maxLength = 40; inp.setAttribute("aria-label", "Name");
+      inp.addEventListener("input", function () {
+        var j = idx(sel); if (j < 0) return; members[j].role_title = inp.value; $("h4", p).textContent = inp.value || "(no name)";
+        $$(".fo-box[data-key='" + sel + "'] b, .tt-node[data-key='" + sel + "'] b", f).forEach(function (b) { b.textContent = inp.value || "?"; });
+        $$(".fo-ol.sel b", f).forEach(function (b) { b.textContent = inp.value || "?"; }); drawSimpleQuiet(); gate();
+      });
+      lab.appendChild(inp); p.appendChild(lab);
+      var rl = el("label", null, "Reports to");
+      if (m.parent == null) { rl.appendChild(el("span", "muted small", "Nobody on the team: the lead reports to you.")); }
+      else {
+        var rs = el("select"); rs.setAttribute("aria-label", "Reports to");
+        TT.validParents(members, i).forEach(function (j) { var o = el("option", null, members[j].role_title || "(no name)"); o.value = members[j].key; if (j === m.parent) o.selected = true; rs.appendChild(o); });
+        rs.addEventListener("change", function () { var r = TT.reparent(members, idx(sel), idx(rs.value)); if (!r.ok) { toast(r.why); drawPanel(); return; } setMembers(r.members, true); });
+        rl.appendChild(rs);
+      }
+      p.appendChild(rl);
+      var mw = el("div", "fld"); mw.appendChild(el("span", "lbl", "Model")); segment(mw, TT.MODELS, m.model, function (v) { members[idx(sel)].model = v; setMembers(members); }, "Model"); p.appendChild(mw);
+      var ew = el("div", "fld"); ew.appendChild(el("span", "lbl", "Effort")); segment(ew, TT.EFFORTS, m.effort, function (v) { members[idx(sel)].effort = v; setMembers(members); }, "Effort"); p.appendChild(ew);
+      var add = el("button", "fo-addbtn", "+ Add a report to " + (m.role_title || "this agent")); add.type = "button"; add.addEventListener("click", function () { addTo(sel); }); p.appendChild(add);
+      p.appendChild(el("div", "grow"));
+      if (boss) {
+        var rm = el("button", "fo-rm", "Remove " + (m.role_title || "this agent") + (kids.length ? " (its " + plural(kids.length, "report") + " move up to " + (boss.role_title || "its manager") + ")" : "")); rm.type = "button";
+        rm.addEventListener("click", function () { var r = TT.remove(members, idx(sel)); if (!r.ok) { toast(r.why); return; } sel = members[m.parent].key; setMembers(r.members, true); }); p.appendChild(rm);
+      } else p.appendChild(el("p", "muted small", "The lead cannot be removed."));
+    }
+    function drawSimpleQuiet() { var c = TT.counts(members); $("[data-prev-title]", f).textContent = "Preview · " + plural(c.total, "agent"); }
+    function initLevels() {
+      $$("[data-seg]", f).forEach(function (s) { $$("button", s).forEach(function (b) { b.addEventListener("click", function () { if (!lv) return; var k = s.getAttribute("data-seg"); lv[k === "lead" ? "leadModel" : k + "Model"] = b.getAttribute("data-v"); applyLevels(); }); }); });
+      $$("[data-step-of]", f).forEach(function (s) { $$("button", s).forEach(function (b) { b.addEventListener("click", function () { if (!lv) return; var k = s.getAttribute("data-step-of"); lv[k] = Math.max(0, lv[k] + Number(b.getAttribute("data-d"))); applyLevels(); }); }); });
+      $$("[data-preset]", f).forEach(function (b) { b.addEventListener("click", function () { var v = b.getAttribute("data-preset").split(","); lv = Object.assign({}, lv || TT.LEVELS_DEFAULT, { managers: Number(v[0]), engineers: Number(v[1]) }); applyLevels(); }); });
+      $$("[data-finetune]", f).forEach(function (b) { b.addEventListener("click", openFine); });
+      $("[data-simple-back]", f).addEventListener("click", closeFine);
+      $$("[data-zoom]", f).forEach(function (b) { b.addEventListener("click", function () {
+        var z = b.getAttribute("data-zoom"); if (z === "fit") fitMode = true; else { fitMode = false; zoom = Math.max(0.25, Math.min(2, Math.round((zoom + (z === "in" ? 0.15 : -0.15)) * 100) / 100)); }
+        drawFine(); }); });
+      $("[data-reset-levels]", f).addEventListener("click", function () { lv = Object.assign({}, TT.LEVELS_DEFAULT); applyLevels(); });
+      applyLevels();
     }
     function problems() {
       var p = [];
@@ -170,31 +300,32 @@
       $$("[data-pane]", f).forEach(function (s) { s.hidden = Number(s.getAttribute("data-pane")) !== step; });
       $$(".t-rail li", f).forEach(function (li) { var i = Number(li.getAttribute("data-step")); li.classList.toggle("on", i === step); li.classList.toggle("done", i < step); });
       $("[data-back]", f).hidden = step === 1; $("[data-next]", f).hidden = step === 5; $("[data-create]", f).hidden = step !== 5;
-      if (step === 5) review(); gate();
+      if (step === 5) review(); if (step === 3 && !fine) drawSimple(); gate();
     }
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
       row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
-      row("Agents", members.length + ": " + members.map(function (m) { return m.role_title + " (" + m.model + ")"; }).join(", "));
+      var c = TT.counts(members), tr = el("div", "t-tree"); dl.appendChild(el("dt", null, "Agents"));
+      var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
+      drawTree(tr, members, { size: { w: 104, h: 30, gx: 8, gy: 22 }, node: compactNode });
       row("Creates", members.length + " hub identities, charter files in " + home.value + "/.agent-team/, a team room, and a tmux session team-" + slug.value);
       r.appendChild(dl);
     }
     function serialize() {
-      f.elements.members.value = JSON.stringify(members);
+      f.elements.members.value = JSON.stringify(TT.toApi(members));
       var pol = {}; $$("select[name^=pol_]", f).forEach(function (s) { pol[s.name.slice(4)] = s.value; }); f.elements.policies.value = JSON.stringify(pol);
     }
     $("[data-next]", f).addEventListener("click", function () { if (problems().length && step === 1) { gate(); return; } show(step + 1); });
     $("[data-back]", f).addEventListener("click", function () { show(step - 1); });
-    $$("[data-tpl]", f).forEach(function (b) { b.addEventListener("click", function () { loadTpl(b.getAttribute("data-tpl")); }); });
-    $("[data-addroot]", f).addEventListener("click", function () { if (!members.length) members.push({ role_key: "lead", role_title: "Lead", parent: null, model: "opus", effort: "high" }); else members.push({ role_key: "engineer", role_title: "Engineer", parent: 0, model: "sonnet", effort: "high" }); drawBuilder(); });
+    initLevels();
     f.addEventListener("htmx:configRequest", function (e) { serialize(); if (e.detail.parameters) { e.detail.parameters.members = f.elements.members.value; e.detail.parameters.policies = f.elements.policies.value; } });  // htmx has already collected the form: put the built values into this request
     f.addEventListener("htmx:beforeRequest", function (e) { if (problems().length || !members.length) { e.preventDefault(); gate(); } });
     f.addEventListener("htmx:beforeSwap", function (e) {
       if (e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; need.textContent = errText(e.detail.xhr.responseText); need.classList.add("err"); }
     });
     f.addEventListener("htmx:afterSwap", function (ev) { var pr = $("#prog"); if (pr) { $(".dr-foot", f).hidden = true; $(".t-rail", f).hidden = true; watchRun(pr); } });
-    loadTpl("lead2"); sync(); show(1);
+    sync(); show(1);
   }
   function watchRun(pr) {
     var id = pr.getAttribute("data-run"), steps = $$(".t-steps li", pr);

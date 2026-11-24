@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -371,3 +372,148 @@ async def test_every_new_teams_route_refuses_anonymous_and_non_owner_tokens(hub)
             assert r.status_code in (303, 401, 403), (who, p, r.status_code)
     # the owner session still gets in (the list is not just broken)
     assert (await owner.get("/dashboard/fragments/teams-grid")).status_code == 200
+
+
+def _levels(managers: int, engineers: int):
+    """What the wizard's levels step sends (teams_tree.js fromLevels): lead, Manager 1..n, Engineer 1..k numbered across the team."""
+    ms = [
+        {
+            "role_key": "lead",
+            "role_title": "Team lead",
+            "parent": None,
+            "model": "opus",
+            "effort": "high",
+        }
+    ]
+    for i in range(managers):
+        ms.append(
+            {
+                "role_key": "manager",
+                "role_title": f"Manager {i + 1}",
+                "parent": 0,
+                "model": "sonnet",
+                "effort": "high",
+            }
+        )
+    n = 0
+    for m in range(managers or 1):  # no managers: the engineers report to the lead
+        for _ in range(engineers):
+            n += 1
+            ms.append(
+                {
+                    "role_key": "engineer",
+                    "role_title": f"Engineer {n}",
+                    "parent": 1 + m if managers else 0,
+                    "model": "sonnet",
+                    "effort": "high",
+                }
+            )
+    return ms
+
+
+async def _post_team(c, slug, members):
+    return await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": slug,
+            "name": slug.title(),
+            "color": "teal",
+            "host": "mini",
+            "home_dir": f"/Users/someone/dev/{slug}",
+            "members": json.dumps(members),
+            "policies": "{}",
+        },
+    )
+
+
+async def test_hierarchy_step_levels_payload_makes_the_tree_the_wizard_drew(hub):
+    """TASK-161: the members the levels/org-chart step sends become exactly that tree on the hub, whatever the array order."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    ms = _levels(2, 2)
+    # a child added to Engineer 1 in the org chart is appended at the END of the array (the old drawing bug put it under Engineer 4)
+    ms.append(
+        {
+            "role_key": "engineer",
+            "role_title": "Helper",
+            "parent": 3,
+            "model": "haiku",
+            "effort": "max",
+        }
+    )
+    assert (await _post_team(c, "lv1", ms)).status_code == 200
+    frag = (await c.get("/dashboard/fragments/teams/lv1/hierarchy")).text
+
+    def block(title):  # the <li> of one member
+        i = frag.index(f"<b>{title}</b>")
+        return frag[i:]
+
+    # Helper is nested inside Engineer 1's <li>: between Engineer 1 and Engineer 2 in document order, inside a <ul>
+    assert (
+        frag.index("<b>Engineer 1</b>")
+        < frag.index("<b>Helper</b>")
+        < frag.index("<b>Engineer 2</b>")
+    )
+    assert re.search(r"<b>Engineer 1</b>.*?<ul>\s*<li>.*?<b>Helper</b>", frag, re.S)
+    assert block("Engineer 3").count("<b>Helper</b>") == 0
+
+
+async def test_wizard_post_still_refuses_forged_hierarchies_server_side(hub):
+    """The browser's cycle rule is a convenience: the hub validates again. Two leads, a cycle, a parent out of range and 41 agents are all refused."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    two_leads = _levels(0, 1) + [
+        {
+            "role_key": "lead",
+            "role_title": "Other",
+            "parent": None,
+            "model": "opus",
+            "effort": "high",
+        }
+    ]
+    cyc = _levels(1, 1)
+    cyc[0]["parent"] = 2  # the lead reports to its own engineer
+    far = _levels(0, 1)
+    far[1]["parent"] = 9
+    too_many = _levels(0, 40)
+    for slug, ms in (("f1", two_leads), ("f2", cyc), ("f3", far), ("f4", too_many)):
+        r = await _post_team(c, slug, ms)
+        assert r.status_code == 422, (slug, r.status_code, r.text[:200])
+    assert (
+        await _post_team(c, "f5", _levels(6, 5))
+    ).status_code == 200  # 1 + 6 + 30 = 37 agents is allowed
+
+
+async def test_wizard_accepts_exactly_the_hubs_member_cap_and_serves_the_levels_step(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    assert (
+        await _post_team(c, "cap40", _levels(0, 39))
+    ).status_code == 200  # lead + 39 = 40: the hub's MAX_MEMBERS
+    wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+    for needle in (
+        'data-seg="lead"',
+        'data-step-of="managers"',
+        'data-step-of="engineers"',
+        "data-finetune",
+        'id="orgcanvas"',
+        'id="orgoutline"',
+        'id="orgpanel"',
+        'data-preset="2,2"',
+    ):
+        assert needle in wiz, needle
+    assert (
+        'id="builder"' not in wiz and "data-addroot" not in wiz
+    )  # the array-order member list is gone
+    assert (
+        'data-max="40"' in wiz and "at most 40 agents" in wiz
+    )  # from the hub's MAX_MEMBERS, not typed into the template
+    tree = (await c.get("/dashboard/fragments/teams/cap40/hierarchy")).text
+    assert (
+        "data-tree=" in tree and "<ul>" in tree
+    )  # the shared JS layout reads it; the nested list stays as the no-JS fallback
+    page = (await c.get("/dashboard/agents")).text
+    assert page.index("teams_tree.js") < page.index(
+        "teams.js"
+    )  # the model loads before the wizard that uses it
