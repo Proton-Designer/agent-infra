@@ -14,6 +14,7 @@ from typing import Any
 from hub.auth.deps import AuthContext
 from hub.console import teams_data as td
 from hub.db.conn import Database
+from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 from hub.teams import directives as dirs
@@ -380,11 +381,12 @@ class DbTeams(td.TeamsSource):
         if t is None or not t["room_id"]:
             return []
         rows = await self.db.fetchall(
-            "SELECT sender_id, body, created_at FROM messages WHERE room_id=? AND kind='text' ORDER BY seq DESC LIMIT 40",
+            "SELECT id, sender_id, body, created_at FROM messages WHERE room_id=? AND kind='text' ORDER BY seq DESC LIMIT 40",
             (t["room_id"],),
         )
-        return [
+        out = [
             {
+                "id": r["id"],
                 "from": r["sender_id"],
                 "text": r["body"],
                 "at": td.ago(_hours_since(r["created_at"])) + " ago",
@@ -392,6 +394,7 @@ class DbTeams(td.TeamsSource):
             }
             for r in reversed(rows)
         ]
+        return await atts.attach(self.db, out)  # TASK-165: `attachments` on every message dict
 
     async def files(self, tid: str) -> dict[str, Any]:
         try:
@@ -542,9 +545,11 @@ class DbTeams(td.TeamsSource):
         except HubError as e:
             raise _wrap(e) from None
 
-    async def post_message(self, tid: str, text: str) -> None:
+    async def post_message(self, tid: str, text: str, attachments: list[str] | None = None) -> None:
         try:
-            await svc.team_post(self.db, self.state, self.ctx, tid, text.strip()[:4000])
+            await svc.team_post(
+                self.db, self.state, self.ctx, tid, text.strip()[:4000], attachments=attachments
+            )
         except HubError as e:
             raise _wrap(e) from None
 

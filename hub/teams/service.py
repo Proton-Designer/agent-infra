@@ -919,16 +919,23 @@ async def delete_link(db: Database, state: Any, ctx: AuthContext, ref: str, link
 
 # ------------------------------------------------------------------------------------- team_post
 async def team_post(
-    db: Database, state: Any, ctx: AuthContext, ref: str, text: str, mention: str | None = None
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    ref: str,
+    text: str,
+    mention: str | None = None,
+    attachments: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Post into the team room, addressed to `mention` (default: the lead). A director that is not a member is joined first."""
+    """Post into the team room, addressed to `mention` (default: the lead). A director that is not a member is joined first.
+    `attachments` = ids of the sender's pending uploads (TASK-165): text may then be empty."""
     from hub.limits import get_limits
     from hub.messages import service as messages
 
     team = await cm.visible_team(db, ctx, ref)
     if not team["room_id"]:
         raise HubError(409, "team has no room yet")
-    if not text.strip() or len(text) > 4000:
+    if (not text.strip() and not attachments) or len(text) > 4000:
         raise HubError(422, "text must be 1-4000 characters")
     if "hub:send" not in ctx.scopes and not cm.is_owner(ctx):
         raise HubError(403, "missing scope hub:send")
@@ -948,6 +955,7 @@ async def team_post(
         text,
         mentions=[target] if target else None,
         limits=get_limits(state),
+        attachments=attachments or None,
     )
     await messages.notify_committed(state, db, sent, ctx.agent_id)
     return {"id": sent["id"], "seq": sent["seq"]}

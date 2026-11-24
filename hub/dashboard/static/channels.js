@@ -15,6 +15,7 @@
     body.textContent = m.content;
     li.appendChild(meta);
     li.appendChild(body);
+    var at = window.Composer && window.Composer.renderAtts(m.attachments); if (at) li.appendChild(at);
     feed.appendChild(li);
     while (feed.children.length > 200) feed.removeChild(feed.firstChild);
     feed.scrollTop = feed.scrollHeight;

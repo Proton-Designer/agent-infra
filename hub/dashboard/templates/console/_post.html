@@ -1,7 +1,7 @@
 {% if not room.i_am_member %}
 <p id="post-form" class="muted">You are not a member of this room, so you cannot post here (join it first).</p>
 {% else %}
-<form id="post-form" class="post" hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
+<form id="post-form" class="post" data-composer data-attach-target="{{ room.id }}" hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
 <div id="reply-bar" class="reply-bar" hidden><span>Replying to <b id="reply-who"></b></span><button type="button" data-reply-clear aria-label="Cancel reply">✕</button></div><input type="hidden" name="thread_root" id="thread-root" value="">
 <textarea name="body" rows="2" maxlength="16000" placeholder="Message as ayman…" title="Enter sends, Shift+Enter adds a line. Permissions, size, hop limit and audit apply; the owner is exempt from rate limits and pause." required></textarea>
 <div class="chips-row" aria-label="Mention a member">{% for m in room.members %}{% if m.agent_id != "ayman" %}<button type="button" class="chip off" data-mention="{{ m.agent_id }}">@{{ m.agent_id }}</button>{% endif %}{% endfor %}</div>

@@ -850,10 +850,10 @@
   });
   document.addEventListener("submit", function (e) {
     var f = e.target; if (!f || f.id !== "lib-form") return; e.preventDefault();
-    var ta = f.querySelector("textarea"), res = $("lib-result"), body = ta.value; if (!body.trim()) return;
-    var data = new URLSearchParams(); data.set("body", body);
+    var ta = f.querySelector("textarea"), res = $("lib-result"), body = ta.value, atts = f.__attachments ? f.__attachments() : []; if (!body.trim() && !atts.length) return;
+    var data = new URLSearchParams(); data.set("body", body); atts.forEach(function (a) { data.append("attachments", a); });
     fetch(f.action, { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded" }, body: data.toString() })
-      .then(function (r) { return r.json(); }).then(function (v) { res.textContent = v.ok ? "" : v.text; res.className = v.ok ? "muted" : "err"; if (v.ok) { ta.value = ""; } })
+      .then(function (r) { return r.json(); }).then(function (v) { res.textContent = v.ok ? "" : v.text; res.className = v.ok ? "muted" : "err"; if (v.ok) { ta.value = ""; if (f.__composerClear) f.__composerClear(); } })
       .catch(function () { res.textContent = "not sent: the hub did not answer"; res.className = "err"; });
   });
   function libFeed() {
@@ -863,7 +863,7 @@
     es.addEventListener("message", function (e) {
       var m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.room_id !== room) return;
       var empty = feed.querySelector(".empty"); if (empty) empty.remove();
-      var li = h("li", m.from === "ayman" ? "me" : (m.kind === "system" || m.kind === "status" ? "sys" : "")), meta = h("div", "meta", m.from + " · #" + m.seq); meta.title = m.sent_at; li.appendChild(meta); li.appendChild(h("div", "", m.content)); feed.appendChild(li);
+      var li = h("li", m.from === "ayman" ? "me" : (m.kind === "system" || m.kind === "status" ? "sys" : "")), meta = h("div", "meta", m.from + " · #" + m.seq); meta.title = m.sent_at; li.appendChild(meta); li.appendChild(h("div", "", m.content)); var at = window.Composer && window.Composer.renderAtts(m.attachments); if (at) li.appendChild(at); feed.appendChild(li);
       while (feed.children.length > 80) feed.removeChild(feed.firstChild); feed.scrollTop = feed.scrollHeight;
     });
   }
