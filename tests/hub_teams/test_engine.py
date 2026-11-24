@@ -161,8 +161,8 @@ def test_provision_end_to_end_into_a_scratch_dir(rig):
         "hub:directives" in rig.hub.agents[rig.lead]
         and "hub:directives" not in rig.hub.agents[rig.eng]
         and not any(
-            "hub:teams" in v for v in rig.hub.agents.values()
-        )  # cross-team powers are never given to members
+            {"hub:teams", "hub:provision", "admin"} & set(v) for v in rig.hub.agents.values()
+        )  # cross-team, provisioning and admin powers are never given to members
     )
     assert (
         rig.store.get(rig.lead) == f"tok-{rig.lead}" and rig.store.get(rig.eng) == f"tok-{rig.eng}"

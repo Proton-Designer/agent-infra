@@ -14,15 +14,15 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 | `hub_node` action `team_launch` | MacBook path: the hub's wake names a **run id only**; the node runs `uv run python -m hub_teams run <run id>` and the host pulls the spec |
 
 ## Install on a host
-1. `scripts/prod.sh hub agent create team-provisioner --kind claude_code --tier owner --machine <host> --scopes admin,hub:read,hub:send,hub:teams,hub:directives`
-   (needs TASK-150 on the hub for `hub:teams`/`hub:directives`; `admin` is owner-tier only, so this identity is owner tier: guard its Keychain item); store the token once in Keychain item `agent-hub-team`, account `team-provisioner`
+1. `scripts/prod.sh hub agent create team-provisioner --kind claude_code --tier local --machine <host> --scopes hub:read,hub:send,hub:teams,hub:directives,hub:provision`
+   (no `admin`; needs TASK-150 on the hub for `hub:teams`/`hub:provision`: the hub lets it create only claude_code/local identities with member scopes, prefixed by an existing team slug, and rotate/revoke only agents it created); store the token once in Keychain item `agent-hub-team`, account `team-provisioner`
    (hidden prompt, printed by the installer). This identity is never given to a team member.
 2. `integrations/launchd/install-team-supervisor.sh <host>`: renders and loads `com.agent-infra.team-supervisor`. Without the token it renders but does not load.
 3. MacBook: install hub-node as usual (`install-hub-node.sh`); it already allows `team_launch`. The hub asks it with `{"action":"team_launch","target":{"run_id":"<ULID>"}}`.
 
 ## What a member is
 * Identity `<team>-<role>-<n>`, kind `claude_code`, tier local; scopes: lead/manager `hub:read hub:send hub:rooms hub:tasks hub:directives`, others `hub:read hub:send hub:tasks`.
-  `hub:directives` without `hub:teams` = directives for the holder's OWN team only; members never get `hub:teams` (cross-team powers: owner, admin, `team-provisioner`, `jarvis-orch`, an explicit chief of staff). Jarvis (TASK-153): the `jarvis-orch` identity needs `hub:teams` + `hub:directives` added once by an admin before `team_post` to any team / `create_directive` work.
+  `hub:directives` without `hub:teams` = directives for the holder's OWN team only; members never get `hub:teams` (cross-team powers: owner, admin, `team-provisioner`, `jarvis-orch`, an explicit chief of staff). Jarvis (TASK-153): the `jarvis-orch` identity needs `hub:teams` + `hub:directives` added once by the lead/owner before `team_post` to any team / `create_directive` work.
   Token in Keychain item `agent-hub-team` (account = agent id); `launch.sh` reads it into the claude process env only. It is in no file and on no command line.
 * `claude --model <m> [--effort <e>] (--session-id|--resume) <fixed uuid> --permission-mode <policy> --setting-sources project,local --settings <member>/settings.json --strict-mcp-config --mcp-config <member>/mcp.json --dangerously-load-development-channels server:hub`.
   `--setting-sources project,local` leaves out the machine's user settings: their agent-hub plugin would give every session a different identity. Session ids are derived from team+agent, so a restart uses `--resume` and the transcript is findable (ctx %).
@@ -47,7 +47,7 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 ## Failure map
 | symptom | cause / fix |
 |---|---|
-| provision run fails at `identities` with `hub 403` | the provisioner token lacks `admin`; recreate it with the scopes above |
+| provision run fails at `identities` with `hub 403` | the provisioner token lacks `hub:provision` (or the prefix is not an existing team slug); recreate it with the scopes above |
 | a member window shows "no token in Keychain item agent-hub-team" | the identities step did not store its token (or the Keychain is locked): rerun the run (idempotent; a missing token on an existing agent is rotated) |
 | supervisor logs `settle_timeout` | a dialog it does not know (Claude Code changed its wording): attach, answer it, update `hub_teams/dialogs.py` |
 | team stays `provisioning` | the run never finished: the hub marks a run silent for 30 min as failed; check `supervisor.log` and rerun |
