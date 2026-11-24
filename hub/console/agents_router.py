@@ -56,8 +56,8 @@ async def agents_page(request: Request) -> Response:
         request,
         "console/agents.html",
         cards=await view.agent_cards(db),
-        src=source(request),
-        team_of=(await source(request).everyone_extra()).get("team_of", {}),
+        src=source(request, got),
+        team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         **await _chrome(request, got),
     )
 
@@ -68,7 +68,7 @@ async def cards_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
         request,
         "console/_agent_groups.html",
         cards=await view.agent_cards(get_db(request)),
-        team_of=(await source(request).everyone_extra()).get("team_of", {}),
+        team_of=(await source(request, ctx).everyone_extra()).get("team_of", {}),
     )
 
 

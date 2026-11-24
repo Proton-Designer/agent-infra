@@ -202,7 +202,9 @@ class DbTeams(td.TeamsSource):
             status = "offline"
         return {
             **m,
-            "name": names.get(m["agent_id"]) or m["role_title"],
+            "name": (
+                n if (n := names.get(m["agent_id"])) and n != m["agent_id"] else m["role_title"]
+            ),
             "status": status,
             "ctx_pct": int(m.get("ctx_pct") or 0),
             "working_on": m.get("working_on"),

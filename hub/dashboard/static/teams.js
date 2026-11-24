@@ -17,7 +17,7 @@
 
   // ---------------------------------------------------------------- drawers
   var drawer = $("#t-drawer"), scrim = $(".t-scrim");
-  var opener = null, lastMoved = "";
+  var opener = null, lastMoved = "", lastMovedAt = 0;
   function openDrawer(url) {
     if (!drawer || !window.htmx) return;
     opener = document.activeElement;
@@ -105,6 +105,21 @@
     var name = f.elements.name, slug = f.elements.slug, dirpick = f.elements.dirpick, home = f.elements.home_dir, need = $("#need", f);
     function homeDir() { var base = dirpick.value, s = slug.value; return base.slice(-1) === "/" ? base + s : base; }
     function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; }
+    // directory choices come from the machine (names only); re-read when the host changes
+    function loadDirs() {
+      var host = (f.querySelector("input[name=host]:checked") || {}).value || "mini";
+      fetch("/dashboard/agents/teams/dirs?host=" + encodeURIComponent(host), { credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.text() : ""; })
+        .then(function (t) {
+          var opts = new DOMParser().parseFromString("<select>" + t + "</select>", "text/html").querySelectorAll("option");
+          if (!opts.length) return;
+          var keep = dirpick.value; dirpick.replaceChildren();
+          Array.prototype.forEach.call(opts, function (o) { var n = el("option", "", o.textContent); n.value = o.value; dirpick.appendChild(n); });
+          if (Array.prototype.some.call(dirpick.options, function (o) { return o.value === keep; })) dirpick.value = keep;
+          sync(); gate();
+        });
+    }
+    $$("input[name=host]", f).forEach(function (r) { r.addEventListener("change", loadDirs); }); loadDirs();
     name.addEventListener("input", function () { sync(); gate(); }); dirpick.addEventListener("change", function () { sync(); gate(); });
     function loadTpl(k) {
       members = (tpls[k] || []).map(function (m) { return { role_key: m[0], role_title: m[1], parent: m[2], model: m[3], effort: "high" }; }); drawBuilder();
@@ -173,12 +188,12 @@
     $("[data-back]", f).addEventListener("click", function () { show(step - 1); });
     $$("[data-tpl]", f).forEach(function (b) { b.addEventListener("click", function () { loadTpl(b.getAttribute("data-tpl")); }); });
     $("[data-addroot]", f).addEventListener("click", function () { if (!members.length) members.push({ role_key: "lead", role_title: "Lead", parent: null, model: "opus", effort: "high" }); else members.push({ role_key: "engineer", role_title: "Engineer", parent: 0, model: "sonnet", effort: "high" }); drawBuilder(); });
-    f.addEventListener("htmx:configRequest", function () { serialize(); });
+    f.addEventListener("htmx:configRequest", function (e) { serialize(); if (e.detail.parameters) { e.detail.parameters.members = f.elements.members.value; e.detail.parameters.policies = f.elements.policies.value; } });  // htmx has already collected the form: put the built values into this request
     f.addEventListener("htmx:beforeRequest", function (e) { if (problems().length || !members.length) { e.preventDefault(); gate(); } });
     f.addEventListener("htmx:beforeSwap", function (e) {
       if (e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; need.textContent = errText(e.detail.xhr.responseText); need.classList.add("err"); }
     });
-    f.addEventListener("htmx:afterSwap", function (ev) { if (ev.target === dirpick) { sync(); gate(); return; } var pr = $("#prog"); if (pr) { $(".dr-foot", f).hidden = true; $(".t-rail", f).hidden = true; watchRun(pr); } });
+    f.addEventListener("htmx:afterSwap", function (ev) { var pr = $("#prog"); if (pr) { $(".dr-foot", f).hidden = true; $(".t-rail", f).hidden = true; watchRun(pr); } });
     loadTpl("lead2"); sync(); show(1);
   }
   function watchRun(pr) {
@@ -210,7 +225,7 @@
     var drop = $("[data-drop]", f);
     if (drop) {
       var pick = el("input"); pick.type = "file"; pick.multiple = true; pick.hidden = true; drop.appendChild(pick);
-      function names(files) { var l = $(".fl", drop) || drop.appendChild(el("span", "muted small fl")); l.textContent = Array.prototype.map.call(files, function (x) { return x.name; }).join(", ") + " (attached when the teams service stores files)"; }
+      function names(files) { var l = $(".fl", drop) || drop.appendChild(el("span", "muted small fl")); l.textContent = Array.prototype.map.call(files, function (x) { return x.name; }).join(", ") + " (files belong to the team: upload them on its team page)"; }
       drop.addEventListener("click", function () { pick.click(); }); pick.addEventListener("change", function () { names(pick.files); });
       drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("over"); }); drop.addEventListener("dragleave", function () { drop.classList.remove("over"); });
       drop.addEventListener("drop", function (e) { e.preventDefault(); drop.classList.remove("over"); names(e.dataTransfer.files); });
@@ -253,7 +268,7 @@
   }
   // keep keyboard focus on the moved card across the #pipeline re-render, and trap Tab inside the blocked dialog
   doc.body.addEventListener("htmx:afterSwap", function (e) {
-    if (e.target && e.target.id === "pipeline" && lastMoved) { var c = $('.tcard[data-task="' + CSS.escape(lastMoved) + '"]'); lastMoved = ""; if (c) c.focus(); }
+    if (e.target && e.target.id === "pipeline" && lastMoved && Date.now() - lastMovedAt < 4000) { var c = $('.tcard[data-task="' + CSS.escape(lastMoved) + '"]'); if (c) c.focus(); }
   });
   doc.addEventListener("keydown", function (e) {
     var dlg = $("#blockdlg"); if (e.key !== "Tab" || !dlg || dlg.hidden) return;
@@ -262,7 +277,7 @@
     if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && doc.activeElement === last) { e.preventDefault(); first.focus(); }
   });
   function requestMove(card, stage) {
-    lastMoved = card.getAttribute("data-task") || "";
+    lastMoved = card.getAttribute("data-task") || ""; lastMovedAt = Date.now();
     var allowed = (card.getAttribute("data-moves") || "").split(",");
     if (allowed.indexOf(stage) < 0) { toast("A task in " + LABEL[card.getAttribute("data-stage")] + " cannot move to " + LABEL[stage] + "."); return; }
     if (stage === "blocked") askBlock(card); else moveCard(card, stage);
