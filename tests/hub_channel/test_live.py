@@ -165,7 +165,7 @@ async def test_proxy_and_channel_push_end_to_end(tmp_path):
                 "wait_for_message",
                 "whoami",
                 "set_status",
-            } <= names and len(names) == 37
+            } <= names and len(names) == 39
             assert all("inputSchema" in t for t in tools)
 
             who = (await child.request("tools/call", {"name": "whoami", "arguments": {}}))["result"]
@@ -264,7 +264,7 @@ async def test_token_written_late_by_the_session_start_hook_is_picked_up(tmp_pat
             os.write(fd, alice.encode())
             os.close(fd)
             tools = (await first)["result"]["tools"]
-            assert len(tools) == 37  # tools/list waited for the token instead of answering empty
+            assert len(tools) == 39  # tools/list waited for the token instead of answering empty
         finally:
             await child.close()
 
@@ -324,3 +324,40 @@ async def test_old_unread_dm_does_not_turn_the_push_loop_into_a_hot_poll(tmp_pat
             pusher.cancel()
             await asyncio.gather(pusher, return_exceptions=True)
             await link.close()
+
+
+async def test_upload_attachment_then_send_then_the_peer_reads_it_with_get_attachment(tmp_path):
+    f = tmp_path / "notes.txt"
+    f.write_text("hello from alice")
+    async with live_hub(tmp_path) as hub:
+        alice, bob = await hub.agent("alice"), await hub.agent("bob")
+        a = await spawn(hub, tmp_path, token=alice, push=False)
+        sub = tmp_path / "bobdir"
+        sub.mkdir()
+        b = await spawn(hub, sub, token=bob, push=False)
+        try:
+            await a.handshake()
+            await b.handshake()
+
+            async def call(child, name, args):
+                r = (await child.request("tools/call", {"name": name, "arguments": args}))["result"]
+                return r, json.loads(r["content"][0]["text"]) if not r.get("isError") else None
+
+            r, up = await call(a, "upload_attachment", {"path": str(f), "to_agent": "bob"})
+            assert not r.get("isError") and up["name"] == "notes.txt" and up["size"] == 16
+            r, bad = await call(
+                a, "upload_attachment", {"path": str(tmp_path / "nope"), "to_agent": "bob"}
+            )
+            assert r["isError"] is True
+            r, sent = await call(
+                a, "send", {"to_agent": "bob", "text": "see file", "attachments": [up["id"]]}
+            )
+            assert not r.get("isError"), r
+            r, inbox = await call(b, "read_inbox", {})
+            (m,) = inbox["messages"]
+            assert m["attachments"][0]["id"] == up["id"]
+            r, got = await call(b, "get_attachment", {"attachment_id": up["id"]})
+            assert got["content"] == "hello from alice" and got["path"].endswith(up["id"])
+        finally:
+            await a.close()
+            await b.close()

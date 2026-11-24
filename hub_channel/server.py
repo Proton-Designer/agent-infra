@@ -45,6 +45,26 @@ CHANNEL_INSTRUCTIONS = (
 )
 
 
+UPLOAD_TOOL: dict[str, Any] = {
+    "name": "upload_attachment",
+    "description": (
+        "Upload a LOCAL file (absolute path on this machine, 1 byte to 25 MB, any type) so you can attach it to a message: give "
+        "the `room` (id or name) or the `to_agent` (a DM) you will send to. Returns {id, name, mime, size, image}; then call "
+        "send with the same room/to_agent and `attachments=[id, ...]` (up to 5; text may be short when a file is attached). "
+        "To read a file someone attached to a message you received, call get_attachment with the attachment id."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "absolute path of the local file"},
+            "room": {"type": "string", "description": "room id or name to send to"},
+            "to_agent": {"type": "string", "description": "agent id for a DM"},
+        },
+        "required": ["path"],
+    },
+}
+
+
 def error(code: int, message: str) -> dict[str, Any]:
     return {"code": code, "message": message}
 
@@ -146,7 +166,7 @@ class ChannelServer:
             # (or the SessionStart hook's token) is there.
             self._schedule_tools_changed()
             return {"tools": []}
-        return {"tools": tools}
+        return {"tools": [*tools, UPLOAD_TOOL]}
 
     def _schedule_tools_changed(self) -> None:
         if self._tools_changed_task and not self._tools_changed_task.done():
@@ -163,8 +183,25 @@ class ChannelServer:
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(args, dict):
             raise _InvalidParams("tools/call needs a name and an arguments object")
+        if name == "upload_attachment":
+            return await self._upload(args)
         try:
             return await self.link.call_tool(name, args)
+        except HubUnavailable as e:
+            return text_result(f"hub unavailable: {e}. Retry shortly.", is_error=True)
+
+    async def _upload(self, args: dict[str, Any]) -> dict[str, Any]:
+        path, room, to = args.get("path"), args.get("room"), args.get("to_agent")
+        if not isinstance(path, str) or not all(
+            isinstance(x, str) or x is None for x in (room, to)
+        ):
+            raise _InvalidParams("upload_attachment needs a path and a room or to_agent (strings)")
+        try:
+            return text_result(
+                json.dumps(await self.link.upload(path, room=room, to_agent=to)), is_error=False
+            )
+        except ValueError as e:
+            return text_result(str(e), is_error=True)
         except HubUnavailable as e:
             return text_result(f"hub unavailable: {e}. Retry shortly.", is_error=True)
 
