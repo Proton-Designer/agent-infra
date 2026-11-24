@@ -1,0 +1,14 @@
+{% from "console/teams/_macros.html" import avatar %}
+{% set blocked = tasks|selectattr("stage", "equalto", "blocked")|list|length %}
+<div class="row ph"><h3>Team pipeline <span class="muted">{{ tasks|length }} tasks · {{ blocked }} blocked</span></h3><span class="grow"></span>
+<div class="seg" role="group" aria-label="Filter">{% for v, l in [("", "Everyone"), ("mine", "Mine"), ("open", "Open")] %}<button type="button" class="{{ 'on' if who == v else '' }}" data-who="{{ v }}">{{ l }}</button>{% endfor %}</div>
+<button type="button" class="t-btn primary sm" data-addtask>+ Add task</button><button type="button" class="t-btn sm" data-expand>⤢ Expand</button></div>
+<form class="t-addtask" hx-post="/dashboard/work/teams/{{ team.id }}/tasks" hx-swap="none" hidden><input name="title" maxlength="200" placeholder="Task title" required aria-label="Task title"><select name="assignee" aria-label="Assign to"><option value="">Unassigned</option>{% for m in team.members %}<option value="{{ m.agent_id }}">{{ m.name }}</option>{% endfor %}</select><button class="t-btn primary sm">Add</button><span class="err small"></span></form>
+<div class="t-board" data-team="{{ team.id }}">{% for st in td.STAGES %}{% set col = tasks|selectattr("stage", "equalto", st)|list %}
+<section class="col s-{{ st }}" data-stage="{{ st }}" aria-label="{{ td.STAGE_LABEL[st] }}"><header><b>{{ td.STAGE_LABEL[st] }}</b><span class="n">{{ col|length }}</span></header>
+{% if st == "complete" and col %}<button type="button" class="t-btn sm showdone">{{ col|length }} finished · Show</button>{% endif %}
+<div class="cards{% if st == 'complete' %} collapsed{% endif %}" data-drop-stage="{{ st }}">{% for t in col %}<article class="tcard" draggable="true" tabindex="0" data-task="{{ t.id }}" data-stage="{{ st }}" data-moves="{{ t.moves|join(',') }}" aria-label="{{ t.title }}, {{ td.STAGE_LABEL[st] }}">
+<b>{{ t.title }}</b><div class="row meta">{% if t.assignee %}{{ avatar(t.assignee) }}<span class="muted">{{ t.assignee }}</span>{% else %}<span class="muted">unassigned</span>{% endif %}<span class="muted age">{{ t.age }}</span></div>
+{% if t.blocker %}<div class="t-chip blocker">blocked on {{ "Ayman" if t.blocker.on_id == "ayman" else t.blocker.on_id }}</div><div class="muted small">{{ t.blocker.reason }}</div>{% endif %}</article>
+{% else %}<p class="muted none">Nothing here.</p>{% endfor %}</div></section>{% endfor %}</div>
+<p class="muted small kbhint">Drag a card, or focus it and press ←/→ to move it between stages (Shift+←/→ in Blocked asks who and why).</p>

@@ -232,7 +232,7 @@
     $$("#agent-groups .agent-card").forEach(function (c) {
       total++; var online = c.getAttribute("data-status") !== "offline";
       var ok = (!want || (c.getAttribute("data-name") || "").indexOf(want) >= 0) && (f === "" || (f === "online") === online);
-      c.hidden = !ok; if (ok) shown++;
+      c.hidden = !ok || c.getAttribute("data-xf") === "1"; if (!c.hidden) shown++;
     });
     $$("#agent-groups section.device").forEach(function (d) { d.hidden = !$$(".agent-card", d).some(function (c) { return !c.hidden; }); });
     var n = $("#agent-count"); if (n) n.textContent = shown + " of " + total + " shown";

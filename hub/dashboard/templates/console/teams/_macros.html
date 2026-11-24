@@ -1,0 +1,7 @@
+{# TASK-152 shared pieces. Everything is autoescaped text; classes come from fixed sets. #}
+{% macro avatar(name, status="", color="") -%}<span class="t-av c-{{ color or 'slate' }}" title="{{ name }}">{{ (name or '?')[:2]|upper }}{% if status %}<i class="t-dot s-{{ status }}"></i>{% endif %}</span>{%- endmacro %}
+{% macro stack(members, limit=4) -%}<span class="t-stack">{% for m in members[:limit] %}{{ avatar(m.name, m.status, m.color or '') }}{% endfor %}{% if members|length > limit %}<span class="t-av more">+{{ members|length - limit }}</span>{% endif %}</span>{%- endmacro %}
+{% macro pill(status) -%}{% set label = {"running":"Running","paused":"Paused","provisioning":"Provisioning","failed":"Failed","stopped":"Stopped","archived":"Archived"}.get(status, status) %}<span class="t-pill p-{{ status }}">{% if status == "provisioning" %}<i class="t-spin"></i>{% endif %}{{ label }}</span>{%- endmacro %}
+{% macro model(m) -%}<span class="t-chip m-{{ m }}">{{ m }}</span>{%- endmacro %}
+{% macro ctx(p) -%}{% set v = [[p|int, 0]|max, 100]|min %}<span class="t-ctx{% if v >= 75 %} hot{% elif v >= 55 %} warm{% endif %}" title="context {{ v }}%" role="img" aria-label="context {{ v }}%"><i class="w{{ (v // 5) * 5 }}"></i></span>{%- endmacro %}
+{% macro skel(kind="cards", n=3) -%}<div class="t-skel k-{{ kind }}" aria-hidden="true">{% for i in range(n) %}<div class="sk-card"><i class="sk l1"></i><i class="sk l2"></i><i class="sk l3"></i></div>{% endfor %}</div><span class="sr">Loading…</span>{%- endmacro %}

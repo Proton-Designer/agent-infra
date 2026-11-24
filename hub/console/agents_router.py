@@ -18,6 +18,7 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
 from hub.console import service
+from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
@@ -55,6 +56,8 @@ async def agents_page(request: Request) -> Response:
         request,
         "console/agents.html",
         cards=await view.agent_cards(db),
+        src=source(request, got),
+        team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         **await _chrome(request, got),
     )
 
@@ -62,7 +65,10 @@ async def agents_page(request: Request) -> Response:
 @router.get("/fragments/agent-cards", response_class=HTMLResponse)
 async def cards_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     return render(
-        request, "console/_agent_groups.html", cards=await view.agent_cards(get_db(request))
+        request,
+        "console/_agent_groups.html",
+        cards=await view.agent_cards(get_db(request)),
+        team_of=(await source(request, ctx).everyone_extra()).get("team_of", {}),
     )
 
 

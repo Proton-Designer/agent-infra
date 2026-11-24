@@ -1,0 +1,3 @@
+<div class="t-prog" id="prog" data-run="{{ run.id }}" data-team="{{ team_id }}"><h4>Creating <code>{{ team_id }}</code></h4>
+<ol class="t-steps">{% for s in run.steps %}<li data-state="{{ s.state }}"><i class="st"></i><span>{{ s.step }}</span><em class="muted"></em></li>{% endfor %}</ol>
+<p class="err" id="prog-err" hidden></p><div class="row"><a class="t-btn primary" id="prog-open" href="/dashboard/agents/teams/{{ team_id }}" hidden>Open team</a><button type="button" class="t-btn" id="prog-retry" hidden>Retry</button></div></div>

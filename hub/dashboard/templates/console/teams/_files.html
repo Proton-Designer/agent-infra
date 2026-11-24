@@ -1,0 +1,5 @@
+<div class="row"><h3>Files</h3><span class="grow"></span><span class="muted small">{{ f.used_mb }} MB of {{ f.quota_mb }} MB</span></div>
+{% for x in f.files %}<div class="row">{% if can_dl and x.id %}<a href="/dashboard/work/teams/{{ team.id|urlencode }}/files/{{ x.id|urlencode }}">{{ x.name }}</a>{% else %}<span>{{ x.name }}</span>{% endif %}<span class="muted small">{{ (x.size / 1024)|round(1) }} KB</span></div>{% else %}<p class="muted">No files yet.</p>{% endfor %}
+<form class="t-upload" data-upload="/dashboard/work/teams/{{ team.id|urlencode }}/files"><label class="t-btn sm">Upload a file<input type="file" name="file" hidden></label><span class="err small" role="alert"></span></form>
+<p class="muted small">Up to 10 MB each: {{ td.ALLOWED_FILES|join(", ") }}.</p>
+<h3>Links</h3>{% for l in f.links %}<div>{% if l.url.startswith(("http://", "https://")) %}<a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.label }}</a>{% else %}<span>{{ l.label }}</span> <span class="muted small">{{ l.url }}</span>{% endif %}</div>{% else %}<p class="muted">No links.</p>{% endfor %}

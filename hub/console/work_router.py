@@ -52,6 +52,7 @@ def _msg(e: HTTPException) -> str:
     return str(d if isinstance(d, str) else (d or {}).get("message", "refused"))[:160]
 
 
+@router.get("/work/board", response_class=HTMLResponse)
 @router.get("/work", response_class=HTMLResponse)
 async def work_page(request: Request) -> Response:
     got = await _owner_or_redirect(request)

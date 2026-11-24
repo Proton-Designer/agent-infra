@@ -36,7 +36,7 @@ async def seed(hub):
 async def test_work_page_shows_goals_kanban_progress_and_unfiled(hub):
     owner, g1, g2, (t1, t2, t3) = await seed(hub)
     c = await login(hub)
-    r = await c.get("/dashboard/work")
+    r = await c.get("/dashboard/work/board")
     html = r.text
     assert (
         r.status_code == 200 and "Ship v1" in html and "Spring admin" in html and "because" in html
@@ -60,23 +60,25 @@ async def test_filters_by_goal_agent_state_device_and_status(hub):
         await c.execute("UPDATE agents SET machine='mini' WHERE id='w1'")
         await c.execute("UPDATE goals SET status='done' WHERE id=?", (g2["id"],))
     c = await login(hub)
-    only = (await c.get(f"/dashboard/work?goal={g1['id']}")).text
+    only = (await c.get(f"/dashboard/work/board?goal={g1['id']}")).text
     board = only.split('id="work"')[1]
     assert "Ship v1" in board and "Spring admin" not in board and "loose" not in board
-    assert "loose" in (await c.get("/dashboard/work?goal=none")).text.split('id="work"')[1]
+    assert "loose" in (await c.get("/dashboard/work/board?goal=none")).text.split('id="work"')[1]
     assert (
-        "Spring admin" not in (await c.get("/dashboard/work")).text.split('id="work"')[1]
+        "Spring admin" not in (await c.get("/dashboard/work/board")).text.split('id="work"')[1]
     )  # done goals hidden by default
-    assert "Spring admin" in (await c.get("/dashboard/work?show=all")).text.split('id="work"')[1]
-    by_state = (await c.get("/dashboard/work?state=working")).text.split('id="work"')[1]
+    assert (
+        "Spring admin" in (await c.get("/dashboard/work/board?show=all")).text.split('id="work"')[1]
+    )
+    by_state = (await c.get("/dashboard/work/board?state=working")).text.split('id="work"')[1]
     assert "b &lt;i&gt;" in by_state and "loose" not in by_state
     assert (
         "b &lt;i&gt;"
-        in (await c.get("/dashboard/work?agent=w1&device=mini")).text.split('id="work"')[1]
+        in (await c.get("/dashboard/work/board?agent=w1&device=mini")).text.split('id="work"')[1]
     )
     assert (
         "b &lt;i&gt;"
-        not in (await c.get("/dashboard/work?device=macbook")).text.split('id="work"')[1]
+        not in (await c.get("/dashboard/work/board?device=macbook")).text.split('id="work"')[1]
     )
 
 
@@ -217,8 +219,8 @@ async def test_every_work_route_is_owner_only_and_csrf_protected(hub):
         "/dashboard/work/tasks/x/assign",
     ]
     form = {"title": "t", "spec": "s", "room": "room-general", "status": "paused", "agent_id": "w1"}
-    assert (await anon.get("/dashboard/work")).status_code == 303
-    assert (await other.get("/dashboard/work")).status_code == 403
+    assert (await anon.get("/dashboard/work/board")).status_code == 303
+    assert (await other.get("/dashboard/work/board")).status_code == 403
     for p in gets:
         assert (await anon.get(p)).status_code == 401 and (await other.get(p)).status_code == 403, p
     for p in posts:
@@ -234,7 +236,7 @@ async def test_every_work_route_is_owner_only_and_csrf_protected(hub):
 async def test_the_status_form_itself_never_carries_confirm_yes(hub):
     owner, g1, g2, _ = await seed(hub)
     c = await login(hub)
-    page = (await c.get("/dashboard/work")).text.split('id="work"')[
+    page = (await c.get("/dashboard/work/board")).text.split('id="work"')[
         1
     ]  # the board only (the status bar has its own pause confirm)
     assert (
@@ -268,7 +270,7 @@ async def test_work_page_escapes_and_reveals_hidden_characters_everywhere(hub):
             ('{"task":{"title":"<script>alert(2)</script>\u200bT"}}', t3),
         )
     c = await login(hub)
-    for path in ("/dashboard/work", "/dashboard/fragments/work"):
+    for path in ("/dashboard/work/board", "/dashboard/fragments/work"):
         html = (await c.get(path)).text
         assert "<script>alert" not in html and "<img src=x" not in html, path
         assert "&lt;script&gt;alert(1)&lt;/script&gt; G[hidden U+202E]" in html, path
@@ -278,7 +280,7 @@ async def test_work_page_escapes_and_reveals_hidden_characters_everywhere(hub):
         ), path
         assert "\u202e" not in html and "\u200b" not in html, path
     assert (
-        "#r[hidden U+202E]oom" in (await c.get("/dashboard/work")).text
+        "#r[hidden U+202E]oom" in (await c.get("/dashboard/work/board")).text
     )  # room names in the new-task select
 
 
@@ -318,7 +320,7 @@ async def test_system_and_human_agents_are_not_assign_targets(hub):
             "INSERT INTO presence(agent_id, status, heartbeat_at, connected) VALUES ('system','idle', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1)"
             " ON CONFLICT(agent_id) DO UPDATE SET status='idle', connected=1, heartbeat_at=excluded.heartbeat_at"
         )
-    html = (await (await login(hub)).get("/dashboard/work")).text
+    html = (await (await login(hub)).get("/dashboard/work/board")).text
     assert 'data-agent="system"' not in html
 
 
@@ -353,5 +355,5 @@ async def test_partial_success_flash_is_amber_not_green_and_the_poll_leaves_a_co
     assert 'querySelector(".confirm")' in js
     css = (await c.get("/dashboard/static/console.css")).text
     assert ".col.empty p" in css and "p.warn" in css
-    page = (await c.get("/dashboard/work")).text
+    page = (await c.get("/dashboard/work/board")).text
     assert 'class="col empty"' in page  # the class the phone CSS collapses

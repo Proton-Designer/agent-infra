@@ -189,7 +189,7 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 **Moves (`move_task`, `PUT /v1/tasks/{id}/stage`):**
 | from → to | effect |
 |---|---|
-| backlog → in_progress | claim (assignee = caller if unassigned; a task assigned to someone else: lead/director/owner only, assignee unchanged) |
+| backlog → in_progress | claim (unassigned: assignee = caller for a member or the team lead; the owner, an admin or a hub:teams director moving it assigns it to the team lead, 409 if the team has no lead; a task assigned to someone else: lead/director/owner only, assignee unchanged) |
 | in_progress → review | `working → review` |
 | in_progress → complete | `working → completed` |
 | review → complete | `review → completed` |

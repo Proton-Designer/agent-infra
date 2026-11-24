@@ -25,7 +25,7 @@ async def test_task_card_offers_only_the_transitions_the_hub_allows(hub):
     await hub.make("w1")
     t, _ = await add_message(hub, "w1", body="do it", kind="task", task=True)
     c = await login(hub)
-    page = (await c.get("/dashboard/work")).text
+    page = (await c.get("/dashboard/work/board")).text
     card = page.split(f'data-task="{t}"')[1].split("</form>")[0]
     assert 'value="working"' in card and 'value="canceled"' in card
     assert 'value="completed"' not in card  # submitted cannot jump to completed

@@ -1,0 +1,31 @@
+{% from "console/teams/_macros.html" import model %}
+<form class="t-wiz" id="wiz" hx-post="/dashboard/agents/teams" hx-target="#wiz-body" hx-swap="innerHTML" data-templates='{{ templates_json }}' data-nolive>
+<header class="dr-head"><h3>New team</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<ol class="t-rail" aria-label="Steps">{% for i, s in [(1,"Basics"),(2,"Type & place"),(3,"Hierarchy"),(4,"Policies"),(5,"Review")] %}<li data-step="{{ i }}" title="{{ s }}"{% if i == 1 %} class="on"{% endif %}><i>{{ i }}</i><span>{{ s }}</span></li>{% endfor %}</ol>
+<div id="wiz-body" class="dr-body">
+{% if not src.available %}<p class="err">The teams service is not available on this hub yet, so a team cannot be created here.</p>{% endif %}
+<section data-pane="1">
+<label>Name <input name="name" maxlength="60" placeholder="Knowledge Graph 2.0" required autocomplete="off"></label>
+<input type="hidden" name="slug" value="">
+<p class="muted small">Room address <code data-room>#team-…</code> <span class="muted">· id <code data-slug>-</code></span></p>
+<fieldset class="t-colors"><legend>Color</legend>{% for c in colors %}<label class="sw c-{{ c }}" title="{{ c }}"><input type="radio" name="color" value="{{ c }}"{% if loop.first %} checked{% endif %}><i></i></label>{% endfor %}</fieldset>
+<label>Purpose <textarea name="purpose" rows="3" maxlength="600" placeholder="What is this team for?"></textarea></label>
+<label>Focus this week (optional) <input name="focus" maxlength="200"></label></section>
+<section data-pane="2" hidden>
+<fieldset><legend>Type</legend><label class="opt"><input type="radio" name="kind" value="claude_code" checked> Claude Code in a terminal</label><label class="opt off"><input type="radio" name="kind" value="cloud" disabled> Claude cloud <span class="muted">coming later</span></label></fieldset>
+<fieldset id="host-set"><legend>Host</legend>{% for h in hosts %}<label class="opt"><input type="radio" name="host" value="{{ h.id }}"{% if loop.first %} checked{% endif %}> {{ h.label }} <span class="muted t-hoststate {{ 'on' if h.online else 'off' }}">{{ h.state }}</span></label>{% endfor %}</fieldset>
+<fieldset><legend>Directory</legend><select name="dirpick" aria-label="Directory"><option value="~/dev/">~/dev/ (new folder named after the team)</option></select>
+<input type="hidden" name="home_dir" value=""><p class="muted small">Will use <code data-dir>-</code></p></fieldset></section>
+<section data-pane="3" hidden>
+<div class="row"><span class="muted">Start from</span>{% for k, v in templates.items() %}<button type="button" class="t-btn sm" data-tpl="{{ k }}">{{ v[0] }}</button>{% endfor %}</div>
+<div id="builder" class="t-builder" aria-label="Hierarchy builder"></div>
+<button type="button" class="t-btn sm" data-addroot>+ Add member</button>
+<input type="hidden" name="members" value="[]"><div class="t-preview" id="preview" aria-label="Preview"></div></section>
+<section data-pane="4" hidden>
+{% for k, label, opts, hint in [("compaction_lead","Compaction: lead",[("55","at 55% of context"),("70","at 70%"),("40","at 40%"),("task","at task boundary only"),("off","off")],"When the lead compacts its context."),("compaction_members","Compaction: members",[("55","at 55%"),("70","at 70%"),("lead","lead decides"),("off","off")],"Members follow the same rule unless the lead decides."),("usage_monitor","Usage monitor",[("95","pause at 95% of the 5-hour window"),("90","at 90%"),("99","at 99%"),("off","off")],"Saves work, pauses, resumes after the reset."),("permission","Permission mode",[("bypass_gate","bypass + forbidden-ops gate"),("accept_edits","accept edits"),("default","default (asks)")],"The forbidden-ops gate is always on."),("desktop","Desktop control",[("denied","denied"),("lead","lead only")],"cua-driver access."),("quiet_hours","Quiet hours (spoken notices)",[("23:00-07:00","23:00 to 07:00"),("none","none")],"Jarvis stays quiet.")] %}
+<label>{{ label }} <select name="pol_{{ k }}">{% for v, t in opts %}<option value="{{ v }}">{{ t }}</option>{% endfor %}</select><span class="muted small">{{ hint }}</span></label>{% endfor %}
+<input type="hidden" name="policies" value="{}"></section>
+<section data-pane="5" hidden><div id="review" class="t-review"></div></section>
+</div>
+<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-back>Back</button><button type="button" class="t-btn primary" data-next>Next</button><button class="t-btn primary" data-create hidden{% if not src.available %} disabled{% endif %}>Create team</button></footer>
+</form>

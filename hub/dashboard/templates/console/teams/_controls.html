@@ -1,0 +1,6 @@
+{% from "console/teams/_macros.html" import pill %}
+<div class="t-controls" id="team-controls">{{ pill(team.status) }}
+{% if team.status in ("running",) %}<button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/pause">Pause</button><button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/stop">Stop</button>
+{% elif team.status == "paused" %}<button type="button" class="t-btn primary" data-post="/dashboard/agents/teams/{{ team.id }}/resume">Resume</button><button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/stop">Stop</button>
+{% elif team.status in ("stopped", "failed") %}<button type="button" class="t-btn primary" data-post="/dashboard/agents/teams/{{ team.id }}/start">Start</button>{% endif %}
+<a class="t-btn" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open pipeline</a></div>

@@ -1,0 +1,2 @@
+{% if items %}<section class="t-card needs" id="needs-you"><h3>Needs you <span class="t-pill p-late">{{ items|length }}</span></h3>
+{% for i in items %}<a class="row needrow" href="/dashboard/work/teams/{{ i.team_id|urlencode }}#task-{{ i.task_id|urlencode }}"><b>{{ i.title }}</b><span class="muted">{{ i.reason }}</span><span class="muted small">{{ i.age }} ago</span><span class="open">Open →</span></a>{% endfor %}</section>{% endif %}

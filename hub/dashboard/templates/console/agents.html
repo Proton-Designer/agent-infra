@@ -3,11 +3,17 @@
 {% block content %}
 <link rel="stylesheet" href="/dashboard/static/agents.css">
 {% include "console/_icons.html" %}
-<section class="wide" id="agents-top"><h2>Agents <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
+{% if src and src.available %}<link rel="stylesheet" href="/dashboard/static/teams.css">
+{% from "console/teams/_macros.html" import skel %}
+<header class="t-hero"><div><div class="eyebrow">TEAM</div><h2>Agents</h2><p class="muted">Teams of agents with a hierarchy, and everyone on the hub.</p></div>
+<div class="row"><a class="t-btn" href="/dashboard/security#connections">Register agent</a><button type="button" class="t-btn primary" data-drawer="/dashboard/agents/teams/new">+ New team</button></div></header>
+<div class="hx-region" id="teams-region" hx-get="/dashboard/fragments/teams-grid" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
+{% endif %}
+<section class="wide" id="agents-top"><h2>{% if src and src.available %}Everyone{% else %}Agents{% endif %} <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
 <div class="filterbar"><input type="search" id="agent-q" placeholder="Search agents (name, id, kind)…" autocomplete="off" aria-label="Search agents">
-<div class="seg" role="group" aria-label="Presence filter"><button type="button" data-f="" class="on">All</button><button type="button" data-f="online">Online</button><button type="button" data-f="offline">Offline</button></div><span id="agent-count" class="muted"></span></div>
+<div class="seg" role="group" aria-label="Presence filter"><button type="button" data-f="" class="on">All</button><button type="button" data-f="online">Online</button><button type="button" data-f="offline">Offline</button></div><span id="agent-count" class="muted"></span>{% if src and src.available %}<select id="agent-team" aria-label="Team"><option value="">All teams</option>{% for t in team_of.values()|unique %}<option>{{ t }}</option>{% endfor %}</select><select id="agent-kind" aria-label="Kind"><option value="">All kinds</option><option>claude_code</option><option>claude_app</option><option>sdk_worker</option><option>voice</option></select><div class="seg" role="group" aria-label="Layout"><button type="button" data-layout="cards" class="on">Cards</button><button type="button" data-layout="table">Table</button></div>{% endif %}</div>
 {% include "console/_agent_groups.html" %}
 </section>
-<aside id="drawer" class="drawer" aria-live="polite"></aside>
-<script src="/dashboard/static/agents.js"></script>
+<aside id="drawer" class="drawer" aria-live="polite"></aside>{% if src and src.available %}<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>{% endif %}
+<script src="/dashboard/static/agents.js"></script>{% if src and src.available %}<script src="/dashboard/static/teams.js"></script>{% endif %}
 {% endblock %}
