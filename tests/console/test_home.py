@@ -290,3 +290,19 @@ async def test_peer_text_stays_plain_and_hidden_characters_are_revealed(hub):
     assert (
         "<script>" in s and "‮" not in s
     )  # returned as DATA (the page autoescapes); the bidi override is revealed, not live
+
+
+async def test_probe_ids_with_e2e_inside_and_probe_texts_are_hidden_and_hub_cards_have_an_age(hub):
+    await hub.make("cloud-e2e139")
+    await dm(hub, "cloud-e2e139", 1, make=False)
+    await hub.make("some-agent")
+    room = await dm(hub, "some-agent", 1, make=False)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET body='e2e probe B (ignore)' WHERE room_id=?", (room,))
+    await hub.make("real-y")
+    await dm(hub, "real-y", 1, make=False)
+    d = await build(hub)
+    assert [i["agent"] for i in d["needs"]["items"]] == ["real-y"] and d["needs"]["hidden"][
+        "test"
+    ] == 2
+    assert all(i["age"] for i in d["needs"]["items"])
