@@ -1,0 +1,52 @@
+# Agent teams: the host side (TASK-151, docs/80-agent-teams.md §4, §5)
+
+The hub stores teams; a **host** (the Mac mini, or the MacBook) turns a spec into running tmux sessions. Package `hub_teams/`; the API it
+talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothing here runs inside the hub process.
+
+## Pieces
+| piece | what it does |
+|---|---|
+| `hub_teams.provision` | the provision run: `validate identities charter grounding launch kickoff supervisor` (each idempotent, each reported to `provision_runs`) |
+| `hub_teams.charter` | `<home>/.agent-team/`: `TEAM.md`, `ROLE-<agent>.md`, `RESUME_PLAN-<agent>.md`, `LANE-<agent>.md`, `hierarchy.json`, `directives.json`; a managed block in `<home>/CLAUDE.md` that imports `TEAM.md` |
+| `hub_teams/hooks/session_start.py` | SessionStart (startup, clear, compact): identity, role, hierarchy, `RESUME_PLAN`, open tasks, active directives. Copied into `.agent-team/bin/` |
+| `hub_teams.launcher` | tmux `team-<slug>`, a window per member; per member `settings.json` (hooks, permission mode, desktop deny), `mcp.json`, `launch.sh` |
+| `hub_teams.supervisor` | `python -m hub_teams supervise` (launchd): runs from the hub, restarts with backoff, compaction, usage pause, state reports every 30 s |
+| `hub_node` action `team_launch` | MacBook path: the hub's wake names a **run id only**; the node runs `uv run python -m hub_teams run <run id>` and the host pulls the spec |
+
+## Install on a host
+1. `scripts/prod.sh hub agent create team-provisioner --kind claude_code --tier local --machine <host> --scopes admin,hub:read,hub:send,hub:directives`
+   (needs TASK-150 on the hub for `hub:directives`); store the token once in Keychain item `agent-hub-team`, account `team-provisioner`
+   (hidden prompt, printed by the installer). This identity is never given to a team member.
+2. `integrations/launchd/install-team-supervisor.sh <host>`: renders and loads `com.agent-infra.team-supervisor`. Without the token it renders but does not load.
+3. MacBook: install hub-node as usual (`install-hub-node.sh`); it already allows `team_launch`. The hub asks it with `{"action":"team_launch","target":{"run_id":"<ULID>"}}`.
+
+## What a member is
+* Identity `<team>-<role>-<n>`, kind `claude_code`, tier local; scopes: lead/manager `hub:read hub:send hub:rooms hub:tasks hub:directives`, others `hub:read hub:send hub:tasks`.
+  Token in Keychain item `agent-hub-team` (account = agent id); `launch.sh` reads it into the claude process env only. It is in no file and on no command line.
+* `claude --model <m> [--effort <e>] (--session-id|--resume) <fixed uuid> --permission-mode <policy> --setting-sources project,local --settings <member>/settings.json --strict-mcp-config --mcp-config <member>/mcp.json --dangerously-load-development-channels server:hub`.
+  `--setting-sources project,local` leaves out the machine's user settings: their agent-hub plugin would give every session a different identity. Session ids are derived from team+agent, so a restart uses `--resume` and the transcript is findable (ctx %).
+* **Forbidden-ops gate always on** (vendored from the overnight-session skill) plus the **pause gate** (denies real-work tools while `.agent-team/PAUSE` exists). Desktop control (`mcp__cua-driver__*`, `macctl`, `cua-driver`) denied unless the policy names the member or its role.
+* First-run dialogs (folder trust, bypass mode, MCP checklist, development channels) are answered by the launcher (`hub_teams/dialogs.py`; the cursor starts on "No, exit", and Enter on the MCP checklist toggles a row, so it walks to "Enable selected").
+
+## Supervisor behaviour (docs/80 §5)
+* **Crash restart**: a missing window, or a window whose foreground process is a shell, is restarted: 0 s the first time, then 5 s, 10 s, 20 s ... up to 5 min (per member, 10-minute window).
+* **Compaction**: lead and members have their own rule (off / at N% of context / task boundary / lead decides). At the threshold, at an idle moment, one member at a time (stagger), 10-minute cooldown:
+  checkpoint message, wait for a fresh `RESUME_PLAN-<agent>.md` and an idle pane, then `/compact keep: ...` (mode `compact`) or `/clear` (mode `rotate`; SessionStart reloads the charter). It never types mid-step. If the checkpoint never finishes: retry in 10 minutes, except at >=70% where it goes ahead.
+* **Usage**: reads `~/.claude/usage-state.json` (written by the statusline capture script; a file older than 15 min is ignored). At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
+* **Reports**: `PUT /v1/teams/{id}/member-state` every 30 s: `idle | busy | compacting | paused | down` + ctx %.
+* **Edits** (a run with action `edit`): charter regenerated, identities created for new members, affected members notified by DM, removed members' windows closed, a model change restarts that member at its next idle moment.
+* `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.
+
+## Operating
+* State: `~/.local/state/agent-teams/{teams,supervisor}/<slug>.json` (registry + per-team memory) and `supervisor.log`; logs `~/Library/Logs/agent-infra/team-supervisor*.log`.
+* `python -m hub_teams status` lists teams. `tmux attach -t team-<slug>` to watch (do not type into a member's window while it works).
+* Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
+* Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
+
+## Failure map
+| symptom | cause / fix |
+|---|---|
+| provision run fails at `identities` with `hub 403` | the provisioner token lacks `admin`; recreate it with the scopes above |
+| a member window shows "no token in Keychain item agent-hub-team" | the identities step did not store its token (or the Keychain is locked): rerun the run (idempotent; a missing token on an existing agent is rotated) |
+| supervisor logs `settle_timeout` | a dialog it does not know (Claude Code changed its wording): attach, answer it, update `hub_teams/dialogs.py` |
+| team stays `provisioning` | the run never finished: the hub marks a run silent for 30 min as failed; check `supervisor.log` and rerun |

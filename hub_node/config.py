@@ -92,6 +92,7 @@ class Settings:
             tuple(sorted(env.items())),
             str(self.repo),
             self.machine,
+            str(self.uv),
         )
 
 

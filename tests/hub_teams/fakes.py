@@ -1,0 +1,125 @@
+"""An in-memory HubApi (records every call) and helpers to build specs, for tests."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from hub_teams.api import AgentExists, ApiError
+
+
+class FakeHub:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.agents: dict[str, list[str]] = {}
+        self.dms: list[tuple[str, str, dict]] = []
+        self.steps: list[tuple[str, str, str, str]] = []
+        self.finished: list[tuple] = []
+        self.states: list[tuple[str, str, list]] = []
+        self.requested: list[dict[str, Any]] = []
+        self.payloads: dict[str, dict[str, Any]] = {}
+        self.fail: dict[str, int] = {}  # method name -> times to fail with a 500
+        self.existing: set[str] = set()  # agent ids the hub "already has" (create -> 409)
+        self.claimed: set[str] = set()
+        self.directives: list[dict[str, Any]] = [
+            {"title": "Ship v1", "definition_of_done": "tests green", "due_at": None}
+        ]
+
+    def _maybe_fail(self, name: str) -> None:
+        if self.fail.get(name, 0) > 0:
+            self.fail[name] -= 1
+            raise ApiError(500, "boom", "injected failure")
+
+    def list_requested_runs(self, host: str):
+        return [r for r in self.requested if r["id"] not in self.claimed]
+
+    def get_spec(self, run_id):
+        return self.payloads[run_id]
+
+    def claim_run(self, run_id, claimed_by):
+        if run_id in self.claimed:
+            raise ApiError(409, "already_claimed")
+        self.claimed.add(run_id)
+        return {}
+
+    def step(self, run_id, step, state, detail=""):
+        self.steps.append((run_id, step, state, detail))
+
+    def finish_run(self, run_id, state, team_status=None, detail=""):
+        self.finished.append((run_id, state, team_status, detail))
+
+    def create_agent(self, agent_id, kind, scopes, display_name, machine):
+        self._maybe_fail("create_agent")
+        if agent_id in self.existing or agent_id in self.agents:
+            raise AgentExists(409, "exists")
+        self.agents[agent_id] = list(scopes)
+        self.calls.append(("create_agent", agent_id))
+        return f"tok-{agent_id}"
+
+    def rotate_token(self, agent_id):
+        self.calls.append(("rotate", agent_id))
+        return f"tok2-{agent_id}"
+
+    def room_sync(self, team_id):
+        self._maybe_fail("room_sync")
+        self.calls.append(("room_sync", team_id))
+
+    def member_state(self, team_id, host, members):
+        self.states.append((team_id, host, members))
+
+    def list_directives(self, team_id):
+        return self.directives
+
+    def send_dm(self, to_agent, text, data=None):
+        self._maybe_fail("send_dm")
+        self.dms.append((to_agent, text, data or {}))
+
+    def set_member_tmux(self, team_id, agent_id, tmux_target, session_id):
+        self.calls.append(("tmux", agent_id, tmux_target))
+
+
+def hub_payload(
+    slug: str,
+    home: str,
+    run_id: str = "RUN1",
+    members: list[dict] | None = None,
+    policies: dict | None = None,
+    action: str = "create",
+) -> dict[str, Any]:
+    """The shape of GET /v1/provision-runs/{run}/spec (docs/80-agent-teams-api.md §7)."""
+    ms = members or [
+        {
+            "agent_id": f"{slug}-lead-1",
+            "role_title": "Team lead",
+            "role_key": "lead",
+            "parent_agent_id": None,
+            "model": "sonnet",
+            "effort": None,
+            "position": 0,
+        },
+        {
+            "agent_id": f"{slug}-engineer-1",
+            "role_title": "Engineer",
+            "role_key": "engineer",
+            "parent_agent_id": f"{slug}-lead-1",
+            "model": "haiku",
+            "effort": "low",
+            "position": 1,
+        },
+    ]
+    return {
+        "run": {"id": run_id, "action": action, "state": "running"},
+        "team": {
+            "id": slug,
+            "name": f"Team {slug}",
+            "purpose": "test the engine",
+            "focus": "this week",
+            "kind": "claude_code",
+            "host": "mini",
+            "home_dir": home,
+            "policies": policies or {},
+        },
+        "members": ms,
+        "host": "mini",
+        "home_dir": home,
+        "policies": policies or {},
+    }

@@ -1,0 +1,467 @@
+"""team-supervisor: one per host (launchd), looking after every running team on it (docs/80-agent-teams.md §4.7, §5).
+
+Each tick it (1) takes pending provision runs for this host (create/start/stop/pause/resume/edit) and executes them, (2) per running team:
+restarts crashed members with backoff, applies the compaction policy, applies the usage policy, and (3) every 30 s reports member state
+(idle/busy/compacting/paused/down + ctx %) to the hub. Nothing blocks: compaction is a small state machine advanced one step per tick, so
+a slow checkpoint in one team never stalls another. Per-team memory (backoff, cooldowns, pause record, in-flight compaction) lives in the
+registry files, so a restarted supervisor continues where it was.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from hub_teams import charter, launcher, policies
+from hub_teams.api import ApiError, HubApi
+from hub_teams.provision import Provisioner
+from hub_teams.registry import Registry
+from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
+from hub_teams.tmuxio import Tmux
+
+CHECKPOINT = (
+    "Checkpoint: save your work now. Update RESUME_PLAN-{agent}.md (current task and stage, commits, uncommitted files, exact next step, "
+    "decisions, assumptions) and your LANE file, commit anything finished, then stop at the next safe boundary and end your turn."
+)
+PAUSE_TEXT = "Usage pause: " + CHECKPOINT
+RESUME_TEXT = "Resume: re-read .agent-team/TEAM.md, your ROLE file and RESUME_PLAN-{agent}.md, then continue from its exact next step. If it says idle, stay idle."
+CHARTER_TEXT = "The team charter changed ({what}). Re-read .agent-team/TEAM.md and your ROLE file, and call my_role() for the live hierarchy."
+REPORT_EVERY_S = 30.0
+CHECKPOINT_WAIT_S = 300.0
+COMPACT_WAIT_S = 1200.0
+BACKOFF_CAP_S = 300.0
+
+
+class TeamSupervisor:
+    def __init__(
+        self,
+        host: str,
+        api: HubApi,
+        registry: Registry,
+        team_launcher: launcher.TeamLauncher,
+        provisioner: Provisioner,
+        tmux: Tmux,
+        usage_file: Path,
+        projects_dir: Path | None = None,
+        roots: tuple[Path, ...] | None = None,
+        clock: Callable[[], float] = time.time,
+        log: Callable[[str, dict[str, Any]], None] | None = None,
+    ):
+        self.host, self.api, self.reg, self.launcher, self.prov, self.t = (
+            host,
+            api,
+            registry,
+            team_launcher,
+            provisioner,
+            tmux,
+        )
+        self.usage_file, self.projects_dir, self.roots, self.clock = (
+            usage_file,
+            projects_dir,
+            roots,
+            clock,
+        )
+        self._log = log
+        self._last_report: dict[str, float] = {}
+
+    def log(self, event: str, **kw: Any) -> None:
+        if self._log:
+            self._log(event, kw)
+
+    # ------------------------------------------------------------------ member facts
+    def _pane(self, spec: TeamSpec, m: Member) -> str:
+        return self.t.pane(spec.tmux_session, m.window, 40)
+
+    def _pct(self, m: Member) -> float:
+        tr = launcher.transcript_for(m.session_id, self.projects_dir)
+        return policies.context_pct(tr) if tr else 0.0
+
+    def _idle(self, spec: TeamSpec, m: Member, checks: int = 2, gap: float = 0.0) -> bool:
+        for _ in range(checks):
+            if policies.pane_busy(self._pane(spec, m)):
+                return False
+            if gap:
+                time.sleep(gap)
+        return True
+
+    def _tell(self, spec: TeamSpec, m: Member, text: str) -> None:
+        self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
+
+    # ------------------------------------------------------------------ provision runs (intents from the hub)
+    def handle_runs(self) -> None:
+        try:
+            runs = self.api.list_requested_runs(self.host)
+        except ApiError as e:
+            self.log("runs_poll_failed", error=str(e))
+            return
+        for run in runs:
+            rid = str(run.get("id", ""))
+            try:
+                self.api.claim_run(rid, "team-supervisor@" + self.host)
+            except ApiError:
+                continue  # another engine won the claim (or it is gone)
+            try:
+                self._execute(rid, str(run.get("action", "")))
+            except Exception as e:  # noqa: BLE001  a bad run must never kill the supervisor
+                self.log("run_error", run=rid, error=f"{type(e).__name__}: {str(e)[:120]}")
+                try:
+                    self.api.finish_run(rid, "failed", None, f"{type(e).__name__}: {str(e)[:200]}")
+                except ApiError:
+                    pass
+
+    def _execute(self, rid: str, action: str) -> None:
+        payload = self.api.get_spec(rid)
+        slug = str((payload.get("team") or {}).get("id") or "")
+        if action == "create":
+            out = self.prov.create(rid, payload)
+            self.api.finish_run(
+                rid,
+                "succeeded" if out.ok else "failed",
+                "running" if out.ok else "failed",
+                "" if out.ok else f"{out.failed_step}: {out.detail}",
+            )
+            self.log("run_done", run=rid, action=action, ok=out.ok, step=out.failed_step)
+            return
+        loaded = self.reg.load(slug)
+        if action == "edit":
+            self._finish(rid, self.apply_edit(rid, payload), "edit")
+            return
+        if (
+            loaded is None
+        ):  # start of a team this host never provisioned (or lost state): rebuild from the hub's spec
+            out = self.prov.create(rid, payload)
+            self.api.finish_run(
+                rid,
+                "succeeded" if out.ok else "failed",
+                "running" if out.ok else "failed",
+                "" if out.ok else f"{out.failed_step}: {out.detail}",
+            )
+            return
+        spec, _ = loaded
+        if action == "start":
+            self.start_team(spec)
+            self._finish(rid, "", "start", "running")
+        elif action == "stop":
+            self.stop_team(spec)
+            self._finish(rid, "", "stop", "stopped")
+        elif action == "pause":
+            self.pause_team(spec, "manual", 0.0)
+            self._finish(rid, "", "pause", "paused")
+        elif action == "resume":
+            self.resume_team(spec)
+            self._finish(rid, "", "resume", "running")
+        else:
+            self._finish(rid, f"unknown action {action[:20]!r}", action)
+
+    def _finish(self, rid: str, error: str, action: str, team_status: str | None = None) -> None:
+        self.api.step(rid, action, "failed" if error else "ok", error or "done")
+        self.api.finish_run(rid, "failed" if error else "succeeded", team_status, error)
+        self.log("run_done", run=rid, action=action, ok=not error)
+
+    # ------------------------------------------------------------------ actions
+    def start_team(self, spec: TeamSpec) -> None:
+        (spec.team_dir / "PAUSE").unlink(missing_ok=True)
+        self.reg.set_status(spec.slug, "running")
+        mem = self.reg.memory(spec.slug)
+        mem.pop("paused", None)
+        self.reg.save_memory(spec.slug, mem)
+        self.launcher.launch(spec)
+
+    def stop_team(self, spec: TeamSpec) -> None:
+        """Ask busy members to checkpoint, give them a short window to reach a boundary, then end the session. RESUME_PLANs are the
+        state: nothing else needs saving, and start brings every member back with --resume."""
+        busy = [
+            m
+            for m in spec.members
+            if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1)
+        ]
+        for m in busy:
+            self._tell(spec, m, CHECKPOINT)
+        end = self.clock() + 45
+        while busy and self.clock() < end:
+            time.sleep(1.5)
+            busy = [m for m in busy if not self._idle(spec, m, 1)]
+        self.launcher.stop(spec)
+        self.reg.set_status(spec.slug, "stopped")
+
+    def pause_team(self, spec: TeamSpec, reason: str, resume_at: float) -> None:
+        """§5 usage mechanics: tell each busy member to checkpoint and stop at a boundary, write PAUSE (the pause gate denies real-work
+        tools while it exists), and resume at `resume_at` (0 = a manual pause: only an explicit resume lifts it)."""
+        now = self.clock()
+        (spec.team_dir / "PAUSE").write_text(
+            json.dumps({"reason": reason, "paused_at": now, "resume_at": resume_at})
+        )
+        for m in spec.members:
+            if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1):
+                self._tell(spec, m, PAUSE_TEXT)
+        mem = self.reg.memory(spec.slug)
+        mem["paused"] = {"reason": reason, "resume_at": resume_at, "at": now}
+        self.reg.save_memory(spec.slug, mem)
+        self.reg.set_status(spec.slug, "paused")
+        self.log("team_paused", team=spec.slug, reason=reason, resume_at=resume_at)
+
+    def resume_team(self, spec: TeamSpec) -> None:
+        (spec.team_dir / "PAUSE").unlink(missing_ok=True)
+        mem = self.reg.memory(spec.slug)
+        mem.pop("paused", None)
+        self.reg.save_memory(spec.slug, mem)
+        self.reg.set_status(spec.slug, "running")
+        for m in spec.members:
+            if self.launcher.member_alive(spec, m):
+                self._tell(spec, m, RESUME_TEXT)
+        self.log("team_resumed", team=spec.slug)
+
+    def apply_edit(self, rid: str, payload: dict[str, Any]) -> str:
+        """Edits after creation (§4 end): re-validate, create identities for new members, regenerate the charter, notify affected members,
+        launch new members, retire removed ones, and restart a member whose model changed at its next idle moment. Returns an error text."""
+        try:
+            d = spec_dict_from_hub(
+                payload, self.api.list_directives(str((payload.get("team") or {}).get("id", "")))
+            )
+            d["run_id"] = rid
+            new = parse_spec(d, self.roots)
+        except (SpecError, ApiError) as e:
+            return f"edit rejected: {e}"
+        old_loaded = self.reg.load(new.slug)
+        old = old_loaded[0] if old_loaded else None
+        box: dict[str, Any] = {"spec": new}
+        self.prov._identities(box)
+        changed = charter.write_charter(new)
+        launcher.install_bin(new)
+        for m in new.members:
+            launcher.write_member_files(
+                new,
+                m,
+                self.launcher.hub_url,
+                self.launcher.hub_repo,
+                self.launcher.claude,
+                self.launcher.token_cmd,
+            )
+        status = (self.reg.load(new.slug) or (new, "running"))[1]
+        self.reg.save(new, status)
+        old_ids = {m.agent_id: m for m in old.members} if old else {}
+        mem = self.reg.memory(new.slug)
+        for m in new.members:
+            prev = old_ids.get(m.agent_id)
+            if prev is None:
+                if status == "running":
+                    self.launcher.launch(new, [m])
+            elif prev.model != m.model or prev.effort != m.effort:
+                mem.setdefault("restart_at_idle", []).append(m.agent_id)
+            elif changed and self.launcher.member_alive(new, m):
+                try:
+                    self.api.send_dm(
+                        m.agent_id,
+                        CHARTER_TEXT.format(what="hierarchy, role or policy edit"),
+                        {"kind": "team_charter_updated", "team_id": new.slug},
+                    )
+                except ApiError:
+                    pass
+        if old:
+            for m in old.members:
+                if m.agent_id not in {x.agent_id for x in new.members}:
+                    self.t.kill_window(old.tmux_session, m.window)
+        self.reg.save_memory(new.slug, mem)
+        self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
+        return ""
+
+    # ------------------------------------------------------------------ the per-team loop
+    def tick(self) -> None:
+        self.handle_runs()
+        usage = policies.read_usage(self.usage_file)
+        now = self.clock()
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is None:
+                self.log("registry_unreadable", team=slug)
+                continue
+            spec, status = loaded
+            try:
+                if status in ("running", "paused"):
+                    self.supervise(spec, status, usage, now)
+                if status == "stopped":
+                    self._report(spec, now, status)
+            except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
+                self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
+
+    def supervise(
+        self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
+    ) -> None:
+        mem = self.reg.memory(spec.slug)
+        pol = spec.policies
+        # hard stop
+        if status == "running" and policies.past_hard_stop(pol.hard_stop, now):
+            self.log("hard_stop", team=spec.slug)
+            self.stop_team(spec)
+            return
+        # usage policy
+        act = policies.usage_decision(usage, pol, mem.get("paused"), now)
+        if act.kind == "pause" and status == "running":
+            self.pause_team(spec, act.reason, act.resume_at)
+            status = "paused"
+            mem = self.reg.memory(spec.slug)
+        elif act.kind == "resume" and status == "paused":
+            self.resume_team(spec)
+            status = "running"
+            mem = self.reg.memory(spec.slug)
+        # members: crash restarts, compaction, pending model restarts
+        facts: list[dict[str, Any]] = []
+        compacting_now = any(op.get("phase") for op in mem.get("ops", {}).values())
+        for m in spec.members:
+            alive = self.launcher.member_alive(spec, m)
+            if not alive:
+                self._restart(spec, m, mem, now)
+                facts.append(
+                    {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
+                )
+                continue
+            pane = self._pane(spec, m)
+            busy, compacting = policies.pane_busy(pane), policies.pane_compacting(pane)
+            pct = self._pct(m)
+            op = mem.get("ops", {}).get(m.agent_id)
+            if op:
+                self._advance_op(spec, m, op, mem, pct, busy, now)
+            elif m.agent_id in mem.get("restart_at_idle", []) and not busy:
+                mem["restart_at_idle"].remove(m.agent_id)
+                self.launcher.start_member(spec, m)
+                self.launcher.settle_member(spec, m)
+                self.log("model_restart", team=spec.slug, member=m.agent_id)
+            elif status == "running":
+                last = float(mem.get("last_compaction", {}).get(m.agent_id, 0))
+                dec = policies.compaction_decision(m, pct, not busy, pol, now, last, compacting_now)
+                if dec.kind != "none":
+                    mem.setdefault("ops", {})[m.agent_id] = {
+                        "phase": "checkpoint",
+                        "mode": dec.kind,
+                        "since": now,
+                        "pct": pct,
+                        "reason": dec.reason,
+                    }
+                    self._tell(spec, m, CHECKPOINT)
+                    compacting_now = True
+                    self.log(
+                        "compaction_started",
+                        team=spec.slug,
+                        member=m.agent_id,
+                        mode=dec.kind,
+                        reason=dec.reason,
+                    )
+            state = (
+                "paused"
+                if status == "paused"
+                else (
+                    "compacting"
+                    if compacting or mem.get("ops", {}).get(m.agent_id)
+                    else ("busy" if busy else "idle")
+                )
+            )
+            facts.append({"agent_id": m.agent_id, "state": state, "ctx_pct": pct, "at": _iso(now)})
+        self.reg.save_memory(spec.slug, mem)
+        self._report(spec, now, status, facts)
+
+    # ------------------------------------------------------------------ crash restart with backoff
+    def _restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float) -> None:
+        times = [t for t in mem.setdefault("restarts", {}).get(m.agent_id, []) if now - t < 600]
+        backoff = min(5 * 2 ** max(len(times) - 1, 0), BACKOFF_CAP_S) if times else 0
+        if times and now - times[-1] < backoff:
+            return
+        times.append(now)
+        mem["restarts"][m.agent_id] = times
+        ok = self.launcher.start_member(spec, m)
+        settled = self.launcher.settle_member(spec, m) if ok else False
+        self.log(
+            "member_restart",
+            team=spec.slug,
+            member=m.agent_id,
+            crashes_10min=len(times) - 1,
+            ok=ok and settled,
+        )
+
+    # ------------------------------------------------------------------ compaction state machine (never blocks the loop)
+    def _advance_op(
+        self,
+        spec: TeamSpec,
+        m: Member,
+        op: dict[str, Any],
+        mem: dict[str, Any],
+        pct: float,
+        busy: bool,
+        now: float,
+    ) -> None:
+        plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
+        if op["phase"] == "checkpoint":
+            fresh = plan.exists() and plan.stat().st_mtime >= op["since"] - 1
+            if fresh and not busy:
+                if op["mode"] == "rotate":
+                    self.t.type(spec.tmux_session, m.window, "/clear")
+                else:
+                    self.t.type(
+                        spec.tmux_session,
+                        m.window,
+                        f"/compact keep: {m.agent_id} state from RESUME_PLAN, team charter, current task",
+                    )
+                op.update(phase="compacting", at=now)
+            elif now - op["since"] > CHECKPOINT_WAIT_S:
+                self.log("checkpoint_timeout", team=spec.slug, member=m.agent_id, mode=op["mode"])
+                if (
+                    op["mode"] == "rotate" or pct >= policies.HARD_PCT
+                ):  # context is nearly full: do it anyway, the hook reloads the charter
+                    self.t.type(
+                        spec.tmux_session,
+                        m.window,
+                        "/clear" if op["mode"] == "rotate" else "/compact",
+                    )
+                    op.update(phase="compacting", at=now)
+                else:
+                    mem["ops"].pop(m.agent_id, None)
+                    mem.setdefault("last_compaction", {})[m.agent_id] = (
+                        now - policies.COOLDOWN_S + 600
+                    )  # retry in 10 min
+        elif op["phase"] == "compacting":
+            done = pct <= max(op["pct"] - 15, 5) or (
+                not busy and now - op["at"] > 20 and pct < op["pct"] * 0.6
+            )
+            if done or now - op["at"] > COMPACT_WAIT_S:
+                mem["ops"].pop(m.agent_id, None)
+                mem.setdefault("last_compaction", {})[m.agent_id] = now
+                self.log(
+                    "compaction_done",
+                    team=spec.slug,
+                    member=m.agent_id,
+                    before=op["pct"],
+                    after=pct,
+                    confirmed=done,
+                )
+
+    # ------------------------------------------------------------------ state reports to the hub
+    def _report(
+        self, spec: TeamSpec, now: float, status: str, facts: list[dict[str, Any]] | None = None
+    ) -> None:
+        if now - self._last_report.get(spec.slug, 0) < REPORT_EVERY_S:
+            return
+        self._last_report[spec.slug] = now
+        if facts is None:
+            facts = [
+                {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
+                for m in spec.members
+            ]
+        try:
+            self.api.member_state(spec.slug, self.host, facts)
+        except ApiError as e:
+            self.log("report_failed", team=spec.slug, error=str(e))
+
+
+def _iso(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int((t % 1) * 1000):03d}Z"
+
+
+def default_usage_file() -> Path:
+    return Path(
+        os.environ.get("CLAUDE_USAGE_STATE_FILE")
+        or Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser()
+        / "usage-state.json"
+    )
