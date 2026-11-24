@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="/dashboard/static/teams.css">
 <div class="t-page">
 <header class="t-hero"><div><div class="eyebrow">WORK</div><h2>Directives</h2><p class="muted">Give a team or an agent an objective with a definition of done, then watch it flow through the pipeline.</p></div>
-<div class="row"><a class="t-btn" href="/dashboard/work/board">Task board</a><button type="button" class="t-btn primary" data-drawer="/dashboard/work/directives/new"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New Directive</button></div></header>
+<div class="row"><button type="button" class="t-btn primary" data-drawer="/dashboard/work/directives/new"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New Directive</button></div></header>
 <h3 class="sub">Teams <span class="muted right">A card opens the team's control panel</span></h3>
 <div class="hx-region" id="health" hx-get="/dashboard/fragments/teams-health" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
 <form class="t-filters" id="dfilters" hx-get="/dashboard/fragments/directives" hx-target="#drows" hx-swap="innerHTML" hx-trigger="change, input delay:250ms from:#dq">
@@ -14,6 +14,7 @@
 <select name="team" aria-label="Team"><option value="">All teams</option>{% for t in assignable.teams %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
 <input type="search" id="dq" name="q" placeholder="Search directives" aria-label="Search"><span class="muted right" id="dcount"></span></form>
 <div id="drows" class="hx-region" hx-get="/dashboard/fragments/directives" hx-include="#dfilters" hx-trigger="load, refresh from:body">{{ skel("rows", 3) }}</div>
+<div id="loose" class="hx-region" hx-get="/dashboard/fragments/loose-tasks" hx-trigger="load, refresh from:body">{{ skel("rows", 2) }}</div>
 </div>
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}

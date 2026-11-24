@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
 from hub.auth.deps import AuthContext, get_db
-from hub.console import service
+from hub.console import loose, service
 from hub.console import teams_data as td
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
@@ -291,12 +291,6 @@ async def directives_page(request: Request) -> Response:
         return got
     ctx = got
     src = source(request, ctx)
-    if (
-        not src.available
-    ):  # no teams service on this hub: the classic goals/tasks board stays the Work page
-        from hub.console.work_router import work_page
-
-        return await work_page(request)
     return render(
         request,
         "console/teams/directives.html",
@@ -325,6 +319,18 @@ async def directive_rows(
         q=q[:80],
     )
     return render(request, "console/teams/_directive_rows.html", rows=rows, status=status)
+
+
+@router.get("/fragments/loose-tasks", response_class=HTMLResponse)
+async def loose_tasks_fragment(
+    request: Request,
+    done: str = "",
+    tests: str = "",
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """Tasks that belong to no team (agents create them through the task API). Open only by default; toggles add finished and test tasks."""
+    view = await loose.loose_tasks(get_db(request), show_done=done == "1", show_tests=tests == "1")
+    return render(request, "console/teams/_loose_tasks.html", v=view, td=td)
 
 
 @router.get("/fragments/teams-health", response_class=HTMLResponse)

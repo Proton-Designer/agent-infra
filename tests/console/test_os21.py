@@ -16,62 +16,6 @@ from tests.delivery.conftest import add_message
 pytestmark = pytest.mark.asyncio
 
 
-async def _state(hub, mid: str) -> str:
-    return (await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mid,)))["state"]
-
-
-async def test_task_card_offers_only_the_transitions_the_hub_allows(hub):
-    hub.app.state.console_probe = fake_probe()
-    await hub.make("w1")
-    t, _ = await add_message(hub, "w1", body="do it", kind="task", task=True)
-    c = await login(hub)
-    page = (await c.get("/dashboard/work/board")).text
-    card = page.split(f'data-task="{t}"')[1].split("</form>")[0]
-    assert 'value="working"' in card and 'value="canceled"' in card
-    assert 'value="completed"' not in card  # submitted cannot jump to completed
-
-
-async def test_owner_claims_works_completes_and_a_bad_move_says_why(hub):
-    hub.app.state.console_probe = fake_probe()
-    await hub.make("w1")
-    t, _ = await add_message(hub, "w1", body="do it", kind="task", task=True)
-    c = await login(hub)
-    url = f"/dashboard/work/tasks/{t}/state"
-    r = await c.post(url, data={"state": "working"}, headers=HX)
-    assert r.status_code == 200 and "task working" in r.text and await _state(hub, t) == "working"
-    r = await c.post(url, data={"state": "input_required", "note": "which env?"}, headers=HX)
-    assert "task input required" in r.text and await _state(hub, t) == "input_required"
-    r = await c.post(
-        url, data={"state": "completed"}, headers=HX
-    )  # input_required -> completed is not allowed
-    assert "not done" in r.text and "cannot go from input_required to completed" in r.text
-    assert await _state(hub, t) == "input_required"
-    r = await c.post(url, data={"state": "working"}, headers=HX)
-    r = await c.post(url, data={"state": "completed", "note": "done"}, headers=HX)
-    assert await _state(hub, t) == "completed"
-    n = await hub.db.fetchone(
-        "SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('task.claim','task.update')"
-    )
-    assert n["n"] >= 3  # the same audited service the agents use
-
-
-async def test_task_state_needs_the_owner_and_csrf(hub):
-    hub.app.state.console_probe = fake_probe()
-    await hub.make("w1")
-    t, _ = await add_message(hub, "w1", body="x", kind="task", task=True)
-    from tests.console.test_console import client
-
-    anon = client(hub.app)
-    assert (
-        await anon.post(f"/dashboard/work/tasks/{t}/state", data={"state": "working"}, headers=HX)
-    ).status_code in (401, 403)
-    c = await login(hub)
-    assert (
-        await c.post(f"/dashboard/work/tasks/{t}/state", data={"state": "working"})
-    ).status_code == 403  # no HX header
-    assert await _state(hub, t) == "submitted"
-
-
 async def test_thread_reply_from_the_console_sets_thread_root_and_shows_the_quote(hub):
     hub.app.state.console_probe = fake_probe()
     await hub.make("w1")

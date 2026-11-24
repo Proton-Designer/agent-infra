@@ -53,7 +53,7 @@ SIZES = (("desktop", 1440, 900, False), ("phone", 390, 844, True))
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", ("#statusbar", "#needs-list", "#online-list", "#feed"), ("needs you",)),
     ("agents", "/dashboard/agents", (), ("cc-mini-dev",)),
-    ("work", "/dashboard/work", ("#work", ".col"), ("ship agent-infra v1",)),
+    ("work", "/dashboard/work", ("#loose", "#health"), ("directives",)),
     ("channels", "/dashboard/channels", (), ("#general",)),
     ("room", "/dashboard/channels/room-general", ("#feed", "#post-form"), ("console qa started",)),
     ("brain", "/dashboard/brain", (), ()),
@@ -591,128 +591,24 @@ def step(
     return res
 
 
-def _goal_box(title: str) -> str:
-    """JS expression: the .goalbox of the goal with this title (or undefined)."""
-    return f"[...document.querySelectorAll('.goalbox')].find(g => g.querySelector('h2').textContent.includes({json.dumps(title)}))"
-
-
-def _goal_sel(p: Any, title: str) -> str:
-    gid = p.js(f"({_goal_box(title)} || {{dataset: {{}}}}).dataset.goal")
-    if not gid:
-        raise QaError(f"goal {title!r} is not on the board")
-    return f'.goalbox[data-goal="{gid}"]'
-
-
-def _goal_status(p: Any, title: str) -> str:
-    return str(
-        p.js(
-            f"(({_goal_box(title)}) || {{querySelector: () => null}}).querySelector('.chip')?.textContent.trim()"
-        )
-        or ""
-    )
-
-
 def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
-    g1, g2, task = f"QA goal one {n}", f"QA goal two {n}", f"QA task {n}"
-    goal_form = 'form[hx-post*="/work/goals?"]'
-    task_form = 'form[hx-post*="/work/tasks?"]'
-    rows: list[Check] = []
+    """Directives (the Work page, TASK-162): the loose-tasks section loads, shows open tasks only, and the toggle adds finished ones.
+    The old goals board with its create/move/confirm flows is retired; those flows no longer exist."""
 
-    def new_goal(title: str) -> None:
+    def loose_open_then_done() -> str:
         p.goto(base + "/dashboard/work", 0.6)
-        p.type_text(f"{goal_form} input[name=title]", title)
-        p.click(f"{goal_form} button", "Create goal")
-        until(p, _goal_box(title) + " ? true : false", f"goal {title!r} on the board")
-
-    def create_goal() -> str:
-        new_goal(g1)
-        return "goal created by a real click on 'Create goal'"
-
-    def create_task() -> None:
-        p.goto(
-            base + "/dashboard/work", 0.6
-        )  # reload: the task form's goal list is rendered with the page
-        p.type_text(f"{task_form} input[name=title]", task)
-        p.type_text(f"{task_form} textarea[name=spec]", "click-through check")
-        p.select_option(f"{task_form} select[name=goal_id]", g1)
-        p.click(f"{task_form} button", "Create task")
+        until(p, "!!document.querySelector('#loose .lcard')", "loose task cards")
+        if p.js("document.querySelector('#loose').innerText.includes('Write the runbook')"):
+            raise QaError("a completed task is shown before 'Show completed' is ticked")
+        p.click('#loose input[name="done"]')
         until(
             p,
-            f"!!{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
-            "the new task inside its goal",
+            "document.querySelector('#loose').innerText.includes('Write the runbook')",
+            "completed tasks after 'Show completed'",
         )
+        return "open tasks by default; 'Show completed' adds the finished ones"
 
-    def move_task() -> str:
-        p.select_option(".card[data-task] select.move", "(unfile)", within=task)
-        until(
-            p,
-            f"!{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
-            "the task to leave the goal",
-        )
-        p.select_option(".card[data-task] select.move", g1, within=task)
-        until(
-            p,
-            f"{_goal_box(g1)}.textContent.includes({json.dumps(task)})",
-            "the task to come back to the goal",
-        )
-        return "moved out (unfiled) and back; the choice is set by value+change, a native <select> popup cannot be clicked headless"
-
-    def ask_done(title: str) -> None:
-        sel = _goal_sel(p, title)
-        p.select_option(f"{sel} select[name=status]", "done")
-        p.click(f"{sel} form button", "Set")
-        until(p, "!!document.querySelector('#work .confirm')", "the confirm panel")
-        txt = str(p.js("document.querySelector('#work .confirm').textContent"))
-        if "Mark goal" not in txt or title not in txt:
-            raise QaError(f"confirm panel does not name the goal: {txt[:80]!r}")
-
-    def done_cancel() -> None:
-        ask_done(g1)
-        p.click("#work .confirm button", "Cancel")
-        until(p, "!document.querySelector('#work .confirm')", "the confirm panel to close")
-        if _goal_status(p, g1) != "active":
-            raise QaError(f"cancel changed the status to {_goal_status(p, g1)!r}")
-
-    def done_confirm() -> None:
-        ask_done(g1)
-        p.click("#work .confirm button.danger")
-        p.pump(0.8)
-        p.goto(base + "/dashboard/work?show=all", 0.6)
-        if _goal_status(p, g1) != "done":
-            raise QaError(f"status after Confirm is {_goal_status(p, g1)!r}, expected done")
-
-    def double_click() -> str:
-        new_goal(g2)
-        ask_done(g2)
-        p.click("#work .confirm button.danger", count=2)
-        seen = False
-        end = time.monotonic() + 1.5
-        while time.monotonic() < end:
-            seen = seen or bool(p.js("document.body.innerText.includes('already used')"))
-            p.pump(0.15)
-        p.goto(base + "/dashboard/work?show=all", 0.6)
-        if _goal_status(p, g2) != "done":
-            raise QaError(
-                f"status after the double click is {_goal_status(p, g2)!r}, expected done"
-            )
-        return (
-            "second click reached the server: 'already used' note shown"
-            if seen
-            else "second click swallowed (button disabled / panel gone): no note, no error"
-        )
-
-    for name, fn in (
-        ("work-create-goal", create_goal),
-        ("work-create-task", create_task),
-        ("work-move-task", move_task),
-        ("work-goal-done-cancel", done_cancel),
-        ("work-goal-done-confirm", done_confirm),
-        ("work-double-click-confirm", double_click),
-    ):
-        rows.append(step(p, name, fn, out))
-        if not rows[-1].ok and name in ("work-create-goal", "work-create-task"):
-            break  # later steps need these
-    return rows
+    return [step(p, "work-loose-tasks", loose_open_then_done, out)]
 
 
 def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
