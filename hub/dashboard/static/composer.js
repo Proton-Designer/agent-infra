@@ -16,7 +16,7 @@
   function isImage(mime) { return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(mime || ""); }
   function toast(msg) { var t = doc.getElementById("toast"); if (t) { t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { t.hidden = true; }, 3500); } }
 
-  var DICTATE = false;  // voice dictation ships in the second deploy (TASK-165: attachments first)
+  var DICTATE = true;  // voice dictation (TASK-165 deploy 2): the mic shows only where the browser has speech recognition
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
   function init(form) {
@@ -53,7 +53,7 @@
     function $submit() { return form.querySelector("button.primary, button[type=submit]") || { disabled: false, setAttribute: function () {}, removeAttribute: function () {} }; }
     function chipFor(it) {
       var c = el("div", "cmp-chip" + (it.state === "err" ? " err" : "")), label = el("span", "cmp-name", it.name);
-      if (it.state === "ok" && (it.image || isImage(it.mime))) { var im = el("img"); im.alt = ""; im.src = base + "/" + encodeURIComponent(it.id); im.loading = "lazy"; c.appendChild(im); }
+      if (it.state === "ok" && (it.image || it.preview || isImage(it.mime))) { var im = el("img"); im.alt = ""; im.src = base + "/" + encodeURIComponent(it.id) + (it.preview && !it.image ? "?preview=1" : ""); im.loading = "lazy"; c.appendChild(im); }
       c.appendChild(label); c.appendChild(el("span", "muted small", it.state === "up" ? it.pct + "%" : it.state === "err" ? (it.why || "failed") : size(it.size)));
       var x = el("button", "cmp-x", "×"); x.type = "button"; x.setAttribute("aria-label", "Remove " + it.name);
       x.addEventListener("click", function () { if (it.xhr) it.xhr.abort(); items.splice(items.indexOf(it), 1); draw(); });
@@ -78,7 +78,7 @@
       x.upload.onprogress = function (e) { if (e.lengthComputable) { it.pct = Math.round(100 * e.loaded / e.total); draw(); } };
       x.onload = function () {
         var j = null; try { j = JSON.parse(x.responseText); } catch (e) { /* not json */ }
-        if (x.status >= 200 && x.status < 300 && j && j.id) { it.id = j.id; it.name = j.name || it.name; it.mime = j.mime || it.mime; it.size = j.size || it.size; it.image = !!j.image; it.state = "ok"; }
+        if (x.status >= 200 && x.status < 300 && j && j.id) { it.id = j.id; it.name = j.name || it.name; it.mime = j.mime || it.mime; it.size = j.size || it.size; it.image = !!j.image; it.preview = !!j.preview; it.state = "ok"; }
         else { it.state = "err"; it.why = (j && j.detail && (j.detail.message || j.detail)) || ("not uploaded (" + x.status + ")"); }
         draw();
       };
@@ -140,7 +140,10 @@
     var box = el("div", "atts");
     list.forEach(function (a) {
       var url = "/dashboard/attachments/" + encodeURIComponent(a.id);
-      if (a.image) { var l = el("a", "att-img"); l.href = url; l.target = "_blank"; l.rel = "noopener"; l.title = a.name; var im = el("img"); im.src = url; im.alt = a.name; im.loading = "lazy"; l.appendChild(im); box.appendChild(l); }
+      if (a.image || a.preview) {
+        var pv = a.preview && !a.image ? "?preview=1" : "", l = el("a", "att-img"); l.href = url + pv; l.target = "_blank"; l.rel = "noopener"; l.title = a.name; var im = el("img"); im.src = url + pv; im.alt = a.name; im.loading = "lazy"; l.appendChild(im); box.appendChild(l);
+        if (a.preview) { var dl = el("a", "att-dl", "⬇ " + a.name); dl.href = url + "?download=1"; dl.setAttribute("download", ""); dl.title = "Download the original"; box.appendChild(dl); }
+      }
       else { var f = el("a", "att-file"); f.href = url + "?download=1"; f.setAttribute("download", ""); f.appendChild(el("span", null, "📄 " + a.name)); f.appendChild(doc.createTextNode(" ")); f.appendChild(el("small", "muted", size(a.size || 0))); box.appendChild(f); }
     });
     return box;

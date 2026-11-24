@@ -53,7 +53,7 @@
   });
 
   // ---------------------------------------------------------------- live regions (SSE, no polling)
-  var MAP = { all: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#disc,#files", task: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#drows,#health,#tdirs,#stats", team: "#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "#disc" };
+  var MAP = { all: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#files", task: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#drows,#health,#tdirs,#stats", team: "#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "" };  // the Messages panel is live through its own stream (team-messages.js): a re-render would eat the composer
   if (window.EventSource && $$(".hx-region").length) {
     var timer = null, pend = {};
     var es = new EventSource("/dashboard/teams/stream"), seen = false;
@@ -436,6 +436,6 @@
   doc.body.addEventListener("htmx:afterRequest", function (e) {
     var f = e.target; if (f && f.classList && f.classList.contains("t-addtask")) { var ok = e.detail.successful; if (ok) { f.reset(); f.hidden = true; refresh("#pipeline,#stats"); } else { $(".err", f).textContent = errText(e.detail.xhr.responseText); } }
   });
-  doc.body.addEventListener("htmx:beforeSwap", function (e) { var t = e.target; if (t && t.id === "disc" && e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; toast(errText(e.detail.xhr.responseText)); } });
+  doc.body.addEventListener("htmx:beforeSwap", function (e) { var t = e.target; if (t && t.id === "msgs" && e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; toast(errText(e.detail.xhr.responseText)); } });
   if (location.hash.indexOf("#task-") === 0) { doc.body.addEventListener("htmx:afterSwap", function once(e) { if (e.target.id !== "pipeline") return; var c = $('.tcard[data-task="' + CSS.escape(location.hash.slice(6)) + '"]'); if (c) { c.focus(); c.scrollIntoView({ block: "center" }); } doc.body.removeEventListener("htmx:afterSwap", once); }); }
 })();

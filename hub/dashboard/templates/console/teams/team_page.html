@@ -8,11 +8,11 @@
 <section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% if team.late %}<span class="t-pill p-late">⚠ {{ team.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}{{ pill(team.status) }}<span class="grow"></span>{{ stack(team.members, 5) }}<a class="t-btn" href="/dashboard/agents/teams/{{ team.id }}">Edit team</a><button type="button" class="t-btn primary" data-drawer="/dashboard/work/directives/new?team={{ team.id }}">+ New team Directive</button></div>
 <p class="muted">{{ team.focus or "No focus set for this week." }}</p><div class="muted">Lead: <b>{{ team.lead_agent_id or "—" }}</b></div></section>
 <div class="hx-region" id="stats" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/stats" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
-<div class="t-cols"><div class="main-col">
+<div class="t-cols msg-cols"><div class="main-col">
+<section class="t-card"><div class="hx-region" id="msgs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/messages" hx-trigger="load">{{ skel("rows", 3) }}</div></section>
+</div><div class="side-col compact">
 <section class="t-card"><div class="hx-region" id="tdirs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/directives" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
 <section class="t-card"><div class="hx-region" id="files" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/files" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
-</div><div class="side-col">
-<section class="t-card"><div class="hx-region" id="disc" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/discussion" hx-trigger="load, refresh">{{ skel("rows", 2) }}</div></section>
 </div></div>
 <section class="t-card wide-card" id="pipe-card"><input type="hidden" id="pipe-who" name="who" value=""><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-include="#pipe-who">{{ skel("board", 4) }}</div></section>
 <h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
@@ -22,4 +22,4 @@
 <label>Who <select name="on"><option value="owner:ayman">Ayman</option>{% for m in team.members %}<option value="agent:{{ m.agent_id }}">{{ m.agent_id }}</option>{% endfor %}<option value="team:{{ team.id }}">the team lead</option></select></label>
 <label>Why <input name="reason" maxlength="300" placeholder="What is it waiting for?" required></label><div class="row"><button type="button" class="t-btn" data-cancel>Cancel</button><button class="t-btn primary">Block</button></div></form></div>
 {% endblock %}
-{% block scripts %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endblock %}
+{% block scripts %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script><script src="/dashboard/static/team-messages.js"></script>{% endblock %}
