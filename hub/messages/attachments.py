@@ -1,0 +1,254 @@
+"""Message attachments (TASK-165). Bytes on disk (ULID file names, never the client's), metadata in `attachments`.
+
+An upload is pending until a send claims it in the message's transaction. Everything that reads a message gets
+`attachments: [{id,name,mime,size,image}]` through `attach` (called by reactions.attach, the one hook all read paths share).
+The file name and mime are peer content: sanitised here, escaped by every renderer. Only png/jpeg/gif/webp with matching magic
+bytes are images (served inline); everything else downloads as an attachment and is never rendered."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+from fastapi import UploadFile
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+from hub.limits import Limits
+from hub.rooms import perms
+from hub.rooms import service as rooms
+from hub.rooms.errors import HubError
+
+MAX_FILE = 25 * 1024 * 1024
+MAX_PER_MESSAGE = 5
+MAX_PENDING = 20  # per uploader
+PENDING_TTL_S = 3600
+FRAMING = 64 * 1024  # multipart overhead allowed on top of the file cap
+_MIME = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,100}$")
+_MAGIC = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "image/webp": (b"RIFF",),
+}
+
+
+def attachments_root(settings: Any) -> Path:
+    db = str(getattr(settings, "db_path", ":memory:"))
+    base = Path(db).parent if db != ":memory:" else Path("/tmp/agent-hub-memory")  # noqa: S108
+    return base / "attachments"
+
+
+def clean_name(name: str | None) -> str:
+    """A display name only: no path, no control or bidi characters, at most 120 chars. Never used as a file name."""
+    n = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    n = "".join(ch for ch in n if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+    return n.strip(" .")[:120] or "file"
+
+
+def image_mime(declared: str, head: bytes) -> str | None:
+    if declared not in _MAGIC or not head.startswith(_MAGIC[declared]):
+        return None
+    if declared == "image/webp" and head[8:12] != b"WEBP":
+        return None
+    return declared
+
+
+def public(r: Any) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "mime": r["mime"],
+        "size": r["size"],
+        "image": bool(r["is_image"]),
+    }
+
+
+async def attach(db: Database, envs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Set `attachments` on every envelope / short message dict (in place). Always present, [] when none."""
+    ids = [e["id"] for e in envs]
+    found: dict[str, list[dict[str, Any]]] = {}
+    for i in range(0, len(ids), 400):
+        chunk = ids[i : i + 400]
+        rows = await db.fetchall(
+            "SELECT * FROM attachments WHERE message_id IN ("
+            + ",".join("?" * len(chunk))
+            + ") ORDER BY id",
+            tuple(chunk),
+        )
+        for r in rows:
+            found.setdefault(r["message_id"], []).append(public(r))
+    for e in envs:
+        e["attachments"] = found.get(e["id"], [])
+    return envs
+
+
+async def authorize_upload(db: Database, ctx: AuthContext, room_ref: str, limits: Limits) -> Any:
+    """The same gate as a send: scope, membership/post policy, archive, global pause."""
+    if "hub:send" not in ctx.scopes:
+        await rooms.deny(db, ctx, "attachment.upload", room_ref, (403, "missing scope hub:send"))
+    room = await rooms.get_room(db, room_ref)
+    me = await rooms.get_member(db, room["id"], ctx.agent_id)
+    d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
+    if d is None and room["archived_at"]:
+        d = (409, "room is archived")
+    if d:
+        await rooms.deny(db, ctx, "attachment.upload", room["id"], d)
+    await limits.guard_paused(db, ctx)
+    return room
+
+
+def check_length(raw: str | None) -> None:
+    """Content-Length is required and checked BEFORE the body is parsed (parsing spools to a temp file)."""
+    if raw is None or not raw.isdigit():
+        raise HubError(411, "Content-Length is required")
+    if int(raw) > MAX_FILE + FRAMING:
+        raise HubError(413, "file exceeds 25 MB")
+
+
+async def save_upload(
+    db: Database, settings: Any, ctx: AuthContext, room: Any, up: UploadFile
+) -> dict[str, Any]:
+    pending = await db.fetchone(
+        "SELECT COUNT(*) n FROM attachments WHERE uploader_id=? AND message_id IS NULL",
+        (ctx.agent_id,),
+    )
+    if pending["n"] >= MAX_PENDING:
+        raise HubError(409, f"at most {MAX_PENDING} unsent attachments at a time")
+    aid = new_id()
+    root = attachments_root(settings) / room["id"].replace(":", "_")
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / aid
+    sha, size, head = hashlib.sha256(), 0, b""
+    try:
+        with path.open("wb") as out:  # noqa: ASYNC230 (a local disk, bounded by MAX_FILE)
+            while chunk := await up.read(256 * 1024):
+                size += len(chunk)
+                if size > MAX_FILE:
+                    raise HubError(413, "file exceeds 25 MB")
+                if not head:
+                    head = chunk[:16]
+                sha.update(chunk)
+                out.write(chunk)
+        if size == 0:
+            raise HubError(422, "empty file")
+        declared = (up.content_type or "").split(";")[0].strip().lower()
+        img = image_mime(declared, head)
+        mime = img or (declared if _MIME.match(declared) else "application/octet-stream")
+        row = {
+            "id": aid,
+            "name": clean_name(up.filename),
+            "mime": mime,
+            "size": size,
+            "is_image": int(img is not None),
+        }
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO attachments(id, room_id, uploader_id, name, mime, size, sha256, is_image, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    aid,
+                    room["id"],
+                    ctx.agent_id,
+                    row["name"],
+                    mime,
+                    size,
+                    sha.hexdigest(),
+                    row["is_image"],
+                    now(),
+                ),
+            )
+            await audit(
+                c,
+                ctx.agent_id,
+                "attachment.upload",
+                room["id"],
+                {"id": aid, "size": size, "mime": mime},
+            )
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return public(row)
+
+
+async def claim(c: Any, ctx: AuthContext, room_id: str, message_id: str, ids: list[str]) -> None:
+    """Inside the message's write transaction: each id must be a pending upload of the sender in THIS room."""
+    for aid in ids:
+        async with c.execute(
+            "SELECT uploader_id, room_id, message_id FROM attachments WHERE id=?", (aid,)
+        ) as cur:
+            r = await cur.fetchone()
+        if r is None or r["uploader_id"] != ctx.agent_id or r["message_id"] is not None:
+            raise HubError(422, f"attachment {aid} is not an unsent upload of yours")
+        if r["room_id"] != room_id:
+            raise HubError(422, f"attachment {aid} was uploaded for a different room")
+        await c.execute("UPDATE attachments SET message_id=? WHERE id=?", (message_id, aid))
+
+
+def check_ids(ids: list[str] | None) -> list[str]:
+    out = list(dict.fromkeys(ids or []))
+    if len(out) > MAX_PER_MESSAGE:
+        raise HubError(422, f"at most {MAX_PER_MESSAGE} attachments per message")
+    if not all(re.fullmatch(r"[0-9A-Za-z]{10,40}", i) for i in out):
+        raise HubError(422, "attachments must be ids returned by an upload")
+    return out
+
+
+async def open_for(db: Database, settings: Any, ctx: AuthContext, aid: str) -> tuple[Any, Path]:
+    """Row + path if `ctx` may read it: a member of the message's room (the owner tier may read any, audited when not a member);
+    a pending upload only by its uploader. Unknown, forbidden and missing look the same (404)."""
+    if "hub:read" not in ctx.scopes:
+        raise HubError(403, "missing scope hub:read")
+    r = await db.fetchone("SELECT * FROM attachments WHERE id=?", (aid,))
+    ok = False
+    if r is not None:
+        if r["message_id"] is None:
+            ok = r["uploader_id"] == ctx.agent_id
+        else:
+            member = await rooms.get_member(db, r["room_id"], ctx.agent_id)
+            ok = member is not None or ctx.tier == "owner"
+            if member is None and ok:
+                async with db.write() as c:
+                    await audit(c, ctx.agent_id, "attachment.read.owner", r["room_id"], {"id": aid})
+    if not ok or r is None:
+        raise HubError(404, "attachment not found")
+    root = (attachments_root(settings) / r["room_id"].replace(":", "_")).resolve()
+    path = (root / r["id"]).resolve()
+    if not path.is_relative_to(root) or not path.exists():  # noqa: ASYNC240
+        raise HubError(404, "attachment not found")
+    return r, path
+
+
+def headers(r: Any, force_download: bool = False) -> dict[str, str]:
+    from urllib.parse import quote
+
+    inline = bool(r["is_image"]) and not force_download
+    disp = "inline" if inline else "attachment"
+    return {
+        "Content-Disposition": f"{disp}; filename*=UTF-8''{quote(r['name'], safe='')}",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+        "Cache-Control": "private, max-age=3600",
+    }
+
+
+async def sweep_pending(db: Database, settings: Any) -> int:
+    """Delete uploads that were never sent (older than PENDING_TTL_S) and their files."""
+    from hub.auth.tokens import in_seconds
+
+    rows = await db.fetchall(
+        "SELECT id, room_id FROM attachments WHERE message_id IS NULL AND created_at < ?",
+        (in_seconds(-PENDING_TTL_S),),
+    )
+    for r in rows:
+        (attachments_root(settings) / r["room_id"].replace(":", "_") / r["id"]).unlink(
+            missing_ok=True
+        )  # noqa: ASYNC240
+        async with db.write() as c:
+            await c.execute("DELETE FROM attachments WHERE id=? AND message_id IS NULL", (r["id"],))
+    return len(rows)

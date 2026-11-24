@@ -16,6 +16,9 @@ log = logging.getLogger("hub.teams")
 async def sweep_once(state: Any) -> None:
     await pipeline.sweep_notifications(state.db, state)
     await provision.sweep_silent(state.db, state)
+    from hub.messages import attachments
+
+    await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent
 
 
 async def sweep_loop(state: Any, interval_s: float = 60.0) -> None:

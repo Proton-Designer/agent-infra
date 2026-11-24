@@ -309,6 +309,8 @@ the bytes with `Content-Disposition: attachment`, `X-Content-Type-Options: nosni
 `DELETE …/files/{file_id}` (uploader, lead, director, owner). **Never served from the public app**, nothing about files is a
 public MCP tool. Directive files: a directive may reference team files by id in `details` (v1: files belong to teams).
 
+**Chat attachments (TASK-165)** are separate from team files: any message in the team's room or a DM with a member (the team Messages panel) can carry up to 5 files of 25 MB via `POST /v1/rooms/{id}/attachments` / `/v1/dm/{agent}/attachments` and `attachments:[ids]` on the send, listed in every envelope as `attachments`; agents read them with the MCP tool `get_attachment`. Full contract in docs/20 §7 and §9.
+
 ## 10. MCP tools (private endpoint, `public=False`, snake_case, output capped like the existing tools)
 | tool | args | returns |
 |---|---|---|

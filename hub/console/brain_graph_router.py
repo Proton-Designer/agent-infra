@@ -117,17 +117,18 @@ async def librarian_status(request: Request, ctx: AuthContext = Depends(auth.own
 @router.post("/librarian/post")
 async def librarian_post(
     request: Request,
-    body: str = Form(max_length=16000),
+    body: str = Form(default="", max_length=16000),
+    attachments: list[str] = Form(default=[], max_length=5),
     ctx: AuthContext = Depends(auth.owner),
 ) -> JSONResponse:
     """Message the librarian as ayman through the normal send_dm: contact policy, size, hop limit and audit apply."""
     auth.check_csrf(request)
     db = get_db(request)
-    if not body.strip():
+    if not body.strip() and not attachments:
         return JSONResponse({"ok": False, "text": "type a message first"}, headers=NOSTORE)
     try:
         sent = await messages.send_dm(
-            db, ctx, LIBRARIAN, body, limits=get_limits(request.app.state)
+            db, ctx, LIBRARIAN, body, attachments=attachments, limits=get_limits(request.app.state)
         )
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
         async with db.write() as c:

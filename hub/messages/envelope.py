@@ -63,4 +63,5 @@ def to_envelope(row: Any) -> dict[str, Any]:
         "mentions": _loads(row["mentions"], []),
         "requires_ack": bool(row["requires_ack"]),
         "hop": row["hop"],
+        "attachments": [],  # filled by messages.attachments.attach (via reactions.attach) on every read path
     }

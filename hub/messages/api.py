@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from hub.agents.alias import resolve as alias_resolve
 from hub.auth.deps import AuthContext, current_agent
 from hub.limits import get_limits
-from hub.messages import reactions, service
+from hub.messages import attachments, reactions, service
+from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
 router = APIRouter(tags=["messages"])
@@ -25,6 +28,9 @@ class SendBody(BaseModel):
     thread_root: str | None = None
     mentions: list[str] = Field(default_factory=list)
     requires_ack: bool = False
+    attachments: list[str] = Field(
+        default_factory=list, max_length=5
+    )  # ids from an upload (TASK-165)
 
 
 def _kw(b: SendBody, request: Request) -> dict[str, Any]:
@@ -34,6 +40,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
         "thread_root": b.thread_root,
         "mentions": b.mentions,
         "requires_ack": b.requires_ack,
+        "attachments": b.attachments,
         "limits": get_limits(request.app.state),
     }
 
@@ -108,3 +115,45 @@ async def history(
     q: str | None = Query(default=None, max_length=200),
 ):
     return await service.history(request.app.state.db, ctx, room, before, limit, q)
+
+
+async def _upload(request: Request, ctx: AuthContext, room: dict) -> dict[str, Any]:
+    form = await request.form(max_files=1, max_fields=4)
+    up = form.get("file")
+    if up is None or isinstance(up, str):
+        raise HubError(422, "multipart field `file` is required")
+    return await attachments.save_upload(
+        request.app.state.db, request.app.state.settings, ctx, room, up
+    )
+
+
+@router.post("/rooms/{room}/attachments", status_code=201)
+async def upload_to_room(request: Request, ctx: Ctx, room: str):
+    """multipart/form-data, field `file` (one per request, <= 25 MB). Authorised like a send BEFORE the body is parsed; the returned id goes
+    in `attachments` of the message that follows (TASK-165)."""
+    db = request.app.state.db
+    r = await attachments.authorize_upload(db, ctx, room, get_limits(request.app.state))
+    attachments.check_length(request.headers.get("content-length"))
+    return await _upload(request, ctx, r)
+
+
+@router.post("/dm/{agent_id}/attachments", status_code=201)
+async def upload_to_dm(request: Request, ctx: Ctx, agent_id: str):
+    db = request.app.state.db
+    limits = get_limits(request.app.state)
+    attachments.check_length(request.headers.get("content-length"))
+    room = await rooms.ensure_dm(db, ctx, await alias_resolve(db, agent_id), limits)
+    await attachments.authorize_upload(db, ctx, room["id"], limits)
+    return await _upload(request, ctx, room)
+
+
+@router.get("/attachments/{attachment_id}")
+async def download(request: Request, ctx: Ctx, attachment_id: str, download: bool = False):
+    r, path = await attachments.open_for(
+        request.app.state.db, request.app.state.settings, ctx, attachment_id
+    )
+    return FileResponse(
+        path,
+        media_type=r["mime"] if r["is_image"] else "application/octet-stream",
+        headers=attachments.headers(r, download),
+    )
