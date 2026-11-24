@@ -297,7 +297,7 @@ def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
             70,
         )
         if c["kind"] == "agent"
-        else c["title"]
+        else _text(c["title"], 90)
     )
     c["age"] = svc.ago(c["since"], now) if c["since"] else "now"
     c["count"] = n
