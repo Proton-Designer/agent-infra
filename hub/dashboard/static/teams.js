@@ -255,7 +255,7 @@
   });
   doc.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : null; if (!t) return;
-    var w = t.closest("[data-who]"); if (w) { window.pipeWho = w.getAttribute("data-who"); refresh("#pipeline"); return; }
+    var w = t.closest("[data-who]"); if (w) { var pw = document.getElementById("pipe-who"); if (pw) pw.value = w.getAttribute("data-who") || ""; refresh("#pipeline"); return; }
     if (t.closest("[data-addtask]")) { var f = $(".t-addtask"); if (f) { f.hidden = !f.hidden; if (!f.hidden) $("input", f).focus(); } return; }
     if (t.closest("[data-expand]")) { var b = board(); if (b) b.classList.toggle("expanded"); return; }
     var sd = t.closest(".showdone"); if (sd) { var cc = $(".col.s-complete .cards"); if (cc) { cc.classList.toggle("collapsed"); sd.textContent = cc.classList.contains("collapsed") ? sd.textContent.replace("Hide", "Show") : sd.textContent.replace("Show", "Hide"); } }

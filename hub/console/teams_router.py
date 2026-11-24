@@ -385,9 +385,7 @@ async def team_part(
             request,
             "console/teams/_files.html",
             team=team,
-            f=await src.files(tid)
-            if hasattr(src, "files")
-            else {"files": [], "links": [], "used_mb": 0, "quota_mb": td.TEAM_QUOTA_MB},
+            f=await src.files(tid),
             td=td,
         )
     if part == "agents":
@@ -450,6 +448,8 @@ async def move_task(
         t = await src.move_task(
             _ok(task_id), stage, on_kind, on_id if ID.match(on_id) else "", reason
         )
+    except td.NotFound as e:
+        return _err(str(e), 404)
     except td.TeamsError as e:
         return _err(str(e))
     return JSONResponse({"ok": True, "stage": t["stage"]}, headers=SECURITY_HEADERS)

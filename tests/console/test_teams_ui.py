@@ -167,7 +167,7 @@ async def test_new_team_wizard_validates_then_provisions_with_live_steps(hub):
             if line.startswith("data:"):
                 done = json.loads(line[5:])
     assert done and done["i"] == 6 and all(x["state"] == "done" for x in done["steps"])
-    assert "Running" in (await c.get("/dashboard/fragments/teams/newco/hierarchy")).text or True
+    assert (await c.get("/dashboard/fragments/teams/newco/hierarchy")).status_code == 200
     team = await hub.app.state.teams.team("newco")
     assert (
         team["status"] == "running"
@@ -315,11 +315,8 @@ async def test_team_page_stats_pipeline_blocked_review_and_moves(hub):
     assert (await mv("t3", stage="review")).status_code == 200 and (
         await mv("t3", stage="complete")
     ).status_code == 200
-    assert (
-        (await mv("t3", stage="backlog")).status_code == 422
-        and (await mv("nope", stage="review")).status_code == 404
-        or True
-    )
+    assert (await mv("t3", stage="backlog")).status_code == 422
+    assert (await mv("nope", stage="review")).status_code == 404
     assert (
         await c.post("/dashboard/work/teams/kg2/tasks/t3/move", data={"stage": "review"})
     ).status_code == 403

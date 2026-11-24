@@ -93,6 +93,10 @@ class TeamsError(ValueError):
     """A user-facing validation problem (shown in the UI, nothing changed)."""
 
 
+class NotFound(TeamsError):
+    """The named team, task or directive does not exist."""
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -132,17 +136,15 @@ class Bus:
 
 
 class TeamsSource:
-    """The interface the console uses. Methods are async so a database-backed source drops in."""
+    """The interface the console uses. Methods are async so a database-backed source drops in.
+
+    The base class answers "nothing": a hub without a teams service shows the classic pages."""
 
     available = True
     fixtures = False
 
     def __init__(self) -> None:
         self.bus = Bus()
-
-
-class EmptyTeams(TeamsSource):
-    available = False
 
     async def teams(self) -> list[dict[str, Any]]:
         return []
@@ -171,8 +173,15 @@ class EmptyTeams(TeamsSource):
     async def messages(self, tid: str) -> list[dict[str, Any]]:
         return []
 
+    async def files(self, tid: str) -> dict[str, Any]:
+        return {"files": [], "links": [], "used_mb": 0, "quota_mb": TEAM_QUOTA_MB}
+
     async def assignable(self) -> dict[str, Any]:
         return {"agents": [], "teams": []}
+
+
+class EmptyTeams(TeamsSource):
+    available = False
 
 
 def _m(
@@ -794,7 +803,7 @@ class FixtureTeams(TeamsSource):
     ) -> dict[str, Any]:
         t = next((x for x in self.db["tasks"] if x["id"] == task_id), None)
         if t is None:
-            raise TeamsError("no such task")
+            raise NotFound("no such task")
         if stage not in STAGES or stage not in MOVES[t["stage"]]:
             raise TeamsError(
                 f"a task in {STAGE_LABEL[t['stage']]} cannot move to {STAGE_LABEL.get(stage, stage)}"
