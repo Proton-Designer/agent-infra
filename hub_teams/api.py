@@ -1,7 +1,7 @@
 """The host's view of the hub (docs/80-agent-teams-api.md §7, §11): a small interface the engine codes against, plus the HTTP adapter.
 
 Everything the engine needs is here and nothing else, so tests use an in-memory fake and a contract change touches one file. The
-adapter uses the `team-provisioner` identity (scopes admin + hub:directives; token in the host Keychain, never given to members) and
+adapter uses the `team-provisioner` identity (tier owner, scopes admin + hub:teams + hub:directives: cross-team powers; `admin` is owner-tier only; token in the host Keychain, never given to members) and
 only talks to a loopback or https hub (the token travels in a header). Errors are short codes; response bodies are never logged.
 """
 

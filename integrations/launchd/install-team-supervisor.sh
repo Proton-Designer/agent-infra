@@ -3,7 +3,7 @@
 #   integrations/launchd/install-team-supervisor.sh [<machine> [hub-url]]     default: mini http://127.0.0.1:8700
 #   integrations/launchd/install-team-supervisor.sh --uninstall               remove the LaunchAgent (teams' tmux sessions keep running)
 # Needs the `team-provisioner` identity's token in the Keychain (item agent-hub-team, account team-provisioner; scopes admin +
-# hub:directives; NEVER given to team members). Without it the plist is rendered but NOT loaded and the exact commands are printed.
+# hub:teams + hub:directives, tier owner because `admin` is owner-tier only; NEVER given to team members). Without it the plist is rendered but NOT loaded and the exact commands are printed.
 # Env overrides (tests): LAUNCHCTL, SECURITY, UV_BIN, LAUNCH_AGENTS_DIR.
 set -euo pipefail
 LABEL=com.agent-infra.team-supervisor
@@ -40,8 +40,8 @@ echo "rendered $DEST"
 
 if ! "$SECURITY" find-generic-password -a team-provisioner -s agent-hub-team >/dev/null 2>&1; then
   echo "NOT loading the supervisor: Keychain item agent-hub-team (account 'team-provisioner') is missing. On this Mac:"
-  echo "    scripts/prod.sh hub agent create team-provisioner --kind claude_code --tier local --machine $MACHINE \\"
-  echo "        --scopes admin,hub:read,hub:send,hub:directives"
+  echo "    scripts/prod.sh hub agent create team-provisioner --kind claude_code --tier owner --machine $MACHINE \\"
+  echo "        --scopes admin,hub:read,hub:send,hub:teams,hub:directives"
   echo "  it prints a token ONCE; store it (hidden prompt, nothing on a command line):"
   echo "    read -r -s -p 'token: ' T; echo; printf 'add-generic-password -U -a team-provisioner -s agent-hub-team -w %s\\n' \"\$T\" | security -i; unset T"
   echo "  then rerun this installer."
