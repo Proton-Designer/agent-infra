@@ -173,9 +173,12 @@ async def room_page(room_id: str, request: Request) -> Response:
 async def post_as_owner(
     room_id: str,
     request: Request,
-    body: str = Form(max_length=16000),
+    body: str = Form(default="", max_length=16000),
     mentions: str = Form(default="", max_length=300),
     thread_root: str = Form(default="", max_length=64),
+    attachments: list[str] = Form(
+        default=[], max_length=5
+    ),  # ids from POST /dashboard/attachments (TASK-165)
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Post as ayman through the normal message service: scope, room permission, size, hop and audit apply
@@ -196,7 +199,7 @@ async def post_as_owner(
         return render(request, "console/_post.html", room=room, result=result)
     try:
         sent = await messages.send_message(
-            db, ctx, room_id, body, mentions=wanted, thread_root=thread_root or None,
+            db, ctx, room_id, body, mentions=wanted, thread_root=thread_root or None, attachments=attachments,
             limits=get_limits(request.app.state),
         )  # fmt: skip
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
@@ -252,7 +255,8 @@ async def dm_page(agent_id: str, request: Request) -> Response:
 async def dm_post(
     agent_id: str,
     request: Request,
-    body: str = Form(max_length=16000),
+    body: str = Form(default="", max_length=16000),
+    attachments: list[str] = Form(default=[], max_length=5),
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     """The first (or any) DM from the owner: through the normal send_dm, so contact policy, size, hop and audit apply."""
@@ -262,7 +266,9 @@ async def dm_post(
     if agent is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
     try:
-        sent = await messages.send_dm(db, ctx, agent_id, body, limits=get_limits(request.app.state))
+        sent = await messages.send_dm(
+            db, ctx, agent_id, body, attachments=attachments, limits=get_limits(request.app.state)
+        )
         await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
         async with db.write() as c:
             await audit(

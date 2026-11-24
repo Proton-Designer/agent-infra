@@ -15,6 +15,7 @@ from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.limits import Limits
 from hub.limits.manager import HOP_LIMIT
+from hub.messages import attachments as atts
 from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
@@ -95,6 +96,7 @@ async def send_message(
     thread_root: str | None = None,
     mentions: list[str] | None = None,
     requires_ack: bool = False,
+    attachments: list[str] | None = None,  # ids of pending uploads (TASK-165)
     task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
 ) -> dict[str, Any]:
@@ -108,7 +110,8 @@ async def send_message(
     if d:
         await rooms.deny(db, ctx, "message.send", room["id"], d)
     await limits.guard_paused(db, ctx)
-    if not body.strip():
+    att_ids = atts.check_ids(attachments)
+    if not body.strip() and not att_ids:
         raise HubError(422, "body must not be empty")
     if len(body.encode()) > MAX_BODY_BYTES:
         raise HubError(413, "body exceeds 16 KB")
@@ -134,7 +137,7 @@ async def send_message(
     try:
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
-            thread_root, mentions, requires_ack, task,
+            thread_root, mentions, requires_ack, task, att_ids,
         )  # fmt: skip
     except _HopLimit as e:
         await _hop_alert(db, ctx, room, e.root)
@@ -221,6 +224,7 @@ async def _insert(
     mentions: list[str],
     requires_ack: bool,
     task: bool,
+    att_ids: list[str],
 ) -> dict[str, Any]:
     async with db.write() as c:
         # Re-check inside the transaction: a removal/archive may have landed since the first check.
@@ -271,6 +275,8 @@ async def _insert(
             ),
         )
         seq = cur.lastrowid
+        if att_ids:
+            await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
             await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
