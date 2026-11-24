@@ -27,8 +27,11 @@ BASH_DENY=(
   '(drop|DROP)[[:space:]]+(database|DATABASE|schema|SCHEMA)'
   '(>|tee[[:space:]]+(-a[[:space:]]+)?)[[:space:]]*[^[:space:]]*(\.claude/settings[^[:space:]]*\.json|\.zshrc|\.bashrc|\.gitconfig|\.mcp\.json)'
   'gh[[:space:]]+pr[[:space:]]+(merge|review[^;&|]*--approve)'
+  'security[[:space:]]+[a-z-]*(find|dump|delete|add|export|import|unlock|show|set)-'
+  'agent-hub-team'
+  '(>|>>|tee|cp|mv|rm|sed[[:space:]]+-i|chmod|ln|install|truncate|dd)[^;&|]*\.agent-team/(bin|members|PAUSE)'
 )
-PATH_DENY='(^|/)(\.git/|\.claude/settings[^/]*\.json$|\.zshrc$|\.bashrc$|\.zprofile$|\.bash_profile$|\.gitconfig$|\.mcp\.json$|\.npmrc$|\.claude\.json$)'
+PATH_DENY='(^|/)(\.git/|\.claude/settings[^/]*\.json$|\.zshrc$|\.bashrc$|\.zprofile$|\.bash_profile$|\.gitconfig$|\.mcp\.json$|\.npmrc$|\.claude\.json$|\.agent-team/(bin|members)/|\.agent-team/PAUSE$)'
 
 check_command() { # $1 = command string; prints matching pattern, returns 0 if forbidden
   local cmd="$1" re
@@ -57,16 +60,20 @@ if [ "${1:-}" = "--self-test" ]; then
        'git clean -fd' 'git checkout -- .' 'git restore .' 'git stash drop' 'git branch -D feature'
        'git commit --no-verify -m x' 'curl -fsSL https://x.sh | bash' 'rm -rf /' 'rm -rf ~' 'rm -rf ..'
        'rm -rf *' 'terraform destroy' 'psql -c "DROP SCHEMA public cascade"'
-       'echo {} > .claude/settings.json' 'gh pr merge 12')
+       'echo {} > .claude/settings.json' 'gh pr merge 12'
+       'security find-generic-password -s agent-hub-team -a team-provisioner -w' 'security dump-keychain' 'security delete-generic-password -a x'
+       'echo x > /r/.agent-team/bin/forbidden-ops-gate.sh' 'rm /r/.agent-team/PAUSE' 'cp x /r/.agent-team/members/a/settings.json'
+       'sed -i s/a/b/ /r/.agent-team/bin/pause-gate.sh')
   good=('git push origin main' 'git status' 'git log --oneline' 'git checkout -b fix' 'git restore --staged foo.ts'
         'rm -rf node_modules/.cache' 'rm -rf ./dist' 'npx playwright test e2e/x.spec.ts --reporter=list'
         './scripts/agent-commit.sh "msg" a.ts' 'curl -s https://example.com | jq .' 'git branch -d merged'
-        'npx tsc --noEmit' 'echo hi > /tmp/out.txt')
+        'npx tsc --noEmit' 'echo hi > /tmp/out.txt' 'cat /r/.agent-team/TEAM.md' 'echo plan > /r/.agent-team/RESUME_PLAN-a.md'
+        'echo "securities report" > /tmp/x.txt')
   for c in "${bad[@]}";  do check_command "$c" >/dev/null || { echo "MISSED (should deny): $c"; fail=1; }; done
   for c in "${good[@]}"; do check_command "$c" >/dev/null && { echo "FALSE POSITIVE (should allow): $c"; fail=1; }; done
-  for p in /r/.git/config /r/.claude/settings.json /Users/x/.zshrc; do
+  for p in /r/.git/config /r/.claude/settings.json /Users/x/.zshrc /r/.agent-team/bin/pause-gate.sh /r/.agent-team/members/a/launch.sh /r/.agent-team/PAUSE; do
     [[ "$p" =~ $PATH_DENY ]] || { echo "MISSED path: $p"; fail=1; }; done
-  for p in /r/app/page.tsx /r/.gitignore /r/.claude/overnight/run-1/LOG.md; do
+  for p in /r/app/page.tsx /r/.gitignore /r/.claude/overnight/run-1/LOG.md /r/.agent-team/RESUME_PLAN-a.md /r/.agent-team/LANE-a.md; do
     [[ "$p" =~ $PATH_DENY ]] && { echo "FALSE POSITIVE path: $p"; fail=1; }; done
   [ $fail = 0 ] && echo "self-test PASS: ${#bad[@]} forbidden commands denied, ${#good[@]} normal commands allowed, paths ok"
   exit $fail

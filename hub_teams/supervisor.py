@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -307,9 +308,61 @@ class TeamSupervisor:
             for m in old.members:
                 if m.agent_id not in {x.agent_id for x in new.members}:
                     self.t.kill_window(old.tmux_session, m.window)
+                    try:  # the identity must not outlive the member: revoke on the hub (404 = already gone) and drop the Keychain item
+                        self.api.revoke_agent(m.agent_id)
+                    except ApiError as e:
+                        if e.status != 404:
+                            self.log("revoke_failed", member=m.agent_id, error=str(e))
+                    self.prov.store.delete(m.agent_id)
         self.reg.save_memory(new.slug, mem)
         self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
         return ""
+
+    # ------------------------------------------------------------------ heartbeat (its own thread: tick() blocks on settle/stop)
+    def heartbeat(self) -> None:
+        """Read-only member-state report for every team on this host. The main tick can sit for minutes inside a restart (settle_member
+        waits up to 90 s per member) or a stop (45 s); the hub marks a team `down` after 90 s of silence, so this runs on its own thread."""
+        now = self.clock()
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is None:
+                continue
+            spec, status = loaded
+            if status not in ("running", "paused", "stopped"):
+                continue
+            try:
+                mem = self.reg.memory(slug)
+                facts = []
+                for m in spec.members:
+                    if not self.launcher.member_alive(spec, m):
+                        state = "down"
+                    elif status == "paused":
+                        state = "paused"
+                    elif mem.get("ops", {}).get(m.agent_id):
+                        state = "compacting"
+                    else:
+                        state = "idle" if self._idle(spec, m, 1) else "busy"
+                    facts.append(
+                        {
+                            "agent_id": m.agent_id,
+                            "state": state,
+                            "ctx_pct": self._pct(m) if state != "down" else None,
+                            "at": _iso(now),
+                        }
+                    )
+                self._report(spec, now, status, facts)
+            except Exception as e:  # noqa: BLE001  a heartbeat never raises
+                self.log("heartbeat_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
+
+    def start_heartbeat(self, every: float = REPORT_EVERY_S) -> threading.Thread:
+        def loop() -> None:
+            while True:
+                time.sleep(every)
+                self.heartbeat()
+
+        t = threading.Thread(target=loop, daemon=True, name="team-heartbeat")
+        t.start()
+        return t
 
     # ------------------------------------------------------------------ the per-team loop
     def tick(self) -> None:

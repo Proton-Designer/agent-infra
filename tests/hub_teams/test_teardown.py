@@ -17,7 +17,8 @@ class Kill(BaseException):
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEAMS_TRASH_DIR", str(tmp_path / "trash"))
     r = Rig(tmp_path)
     yield r
     r.tmux.kill_session(f"team-{r.slug}")
@@ -165,6 +166,8 @@ def test_delete_with_confirm_removes_a_directory_provisioning_created(rig):
     out = make_td(rig).run("D2", rig.slug, delete=True, confirm=True)
     assert out.ok, out
     assert not rig.home.exists()
+    [kept] = list((rig.tmp / "trash").iterdir())  # moved to the Trash, not rmtree'd: recoverable
+    assert (kept / ".agent-team.archived-20261124" / "TEAM.md").exists()
     assert rig.hub.agents == {} and rig.reg.load(rig.slug) is None
 
 
@@ -192,7 +195,36 @@ def test_delete_keeps_a_directory_with_uncommitted_git_work(rig):
     out = make_td(rig).run("D4", rig.slug, delete=True, confirm=True)
     assert out.ok and (work / "wip.py").exists()
     detail = [d for (r, s, st, d) in rig.hub.steps if r == "D4" and s == "delete" and st == "ok"]
-    assert "uncommitted git changes in repo" in detail[0]
+    assert "repo: uncommitted or untracked changes" in detail[0]
+
+
+def _repo(path):
+    path.mkdir()
+    for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(path), *cmd], check=True)
+
+
+@needs_tmux
+@pytest.mark.parametrize("case", ["unpushed", "stash", "untracked_nested"])
+def test_delete_keeps_work_that_exists_only_here(rig, case):
+    provisioned(rig)
+    work = rig.home / "deep" / "repo" if case == "untracked_nested" else rig.home / "repo"
+    work.parent.mkdir(exist_ok=True)
+    _repo(work)
+    (work / "a.txt").write_text("1")
+    git = lambda *a: subprocess.run(["git", "-C", str(work), *a], check=True, capture_output=True)  # noqa: E731
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "x")  # committed but no upstream: the only copy
+    if case == "stash":
+        (work / "a.txt").write_text("2")
+        git("stash")
+    if case == "untracked_nested":
+        (work / "new.txt").write_text("n")
+    out = make_td(rig).run("D5", rig.slug, delete=True, confirm=True)
+    assert out.ok and (work / "a.txt").exists() or (work / "new.txt").exists()
+    detail = [d for (r, s, st, d) in rig.hub.steps if r == "D5" and s == "delete" and st == "ok"]
+    assert detail[0].startswith("skipped: work that exists only here"), detail
+    assert rig.home.exists()
 
 
 @needs_tmux
@@ -247,3 +279,37 @@ def test_revoke_404_is_not_an_error_in_the_fake():
 
     with pytest.raises(ApiError):
         FakeHub().revoke_agent("nobody")
+
+
+@needs_tmux
+def test_a_half_provisioned_team_can_be_torn_down(rig):
+    """The identities step died midway: one agent exists, the other never did (hub 404 on revoke), one Keychain item is missing."""
+    rig.hub.fail["create_agent"] = 0
+    provisioned(rig)
+    del rig.hub.agents[rig.eng]  # never created / already gone
+    rig.store.delete(rig.eng)
+    out = make_td(rig).run("H1", rig.slug)
+    assert out.ok, out
+    assert rig.hub.agents == {} and rig.store.get(rig.lead) is None
+
+
+@needs_tmux
+def test_apply_edit_revokes_a_removed_member_and_drops_its_keychain_item(rig):
+    provisioned(rig)
+    members = [m for m in rig.payload("E1")["members"] if m["agent_id"] != rig.eng]
+    rig.hub.payloads["E1"] = rig.payload("E1", members=members, action="edit")
+    rig.hub.requested = [{"id": "E1", "action": "edit"}]
+    rig.sup.handle_runs()
+    assert rig.eng not in rig.hub.agents and rig.store.get(rig.eng) is None
+    assert rig.lead in rig.hub.agents and rig.store.get(rig.lead)
+
+
+@needs_tmux
+def test_heartbeat_reports_while_the_tick_is_busy(rig):
+    provisioned(rig)
+    before = len(rig.hub.states)
+    rig.now += 100
+    rig.sup.heartbeat()  # what the heartbeat thread does while tick() sits in a 90 s settle
+    assert len(rig.hub.states) == before + 1
+    states = {f["agent_id"]: f["state"] for f in rig.hub.states[-1][2]}
+    assert set(states) == {rig.lead, rig.eng} and set(states.values()) <= {"idle", "busy", "down"}

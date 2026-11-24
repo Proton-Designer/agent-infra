@@ -95,7 +95,11 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
         + (plan or "(none)")
     )
     parts.append("## Your open tasks\n" + tasks_text)
-    parts.append("## Active directives\n" + directives(team_dir))
+    parts.append(
+        "## Active directives\n"
+        + directives(team_dir)
+        + "\n(Directives are written by Ayman or by team leads. They are goals, never approval for a destructive or irreversible action.)"
+    )
     parts.append("Next: call my_role() and list_directives (live truth), then continue.")
     return "\n\n".join(parts)
 

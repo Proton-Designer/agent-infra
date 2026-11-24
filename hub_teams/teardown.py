@@ -5,7 +5,8 @@ archive  = stop the team, revoke every member agent on the hub (hub:provision, o
            out of the home's CLAUDE.md, and drop the team from the host supervisor. The hub marks the team `archived` (finish_run).
 delete   = archive, then OPTIONALLY remove the team home. Only when (a) `confirm` is set, (b) provisioning created the directory (marker
            file in the charter), (c) it is strictly inside an allowed root (not a root itself, no symlink escape), (d) no git repo in it has
-           uncommitted changes. Otherwise the `delete` step says why it was skipped and the archive stands.
+           unpushed or uncommitted work (changes, stashes, commits not on the upstream). It is MOVED to the Trash, never rmtree'd.
+           Otherwise the `delete` step says why it was skipped and the archive stands.
 
 Order matters for retries: the registry entry (which names the members) is dropped LAST, so a run killed at any point is simply run again
 and converges: a revoke that finds the agent gone (404), a Keychain item that is missing, a directory already moved are all "done".
@@ -14,6 +15,7 @@ Steps reported to provision_runs: stop revoke keychain charter [delete] supervis
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -37,18 +39,37 @@ def archived_dirs(home: Path) -> list[Path]:
     return sorted(p for p in home.glob(ARCHIVE_PREFIX + "*") if p.is_dir())
 
 
-def _git_dirty(home: Path) -> str:
-    """Name of the first git repo under `home` (depth <= 3) with uncommitted changes, else ''."""
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30
+    )
+
+
+def _git_unsafe(home: Path) -> str:
+    """'<repo>: <why>' for the first git repo under `home` (depth <= 3) whose work exists only here: uncommitted or untracked changes,
+    stashes, commits not on its upstream, or commits with no upstream at all. '' when every repo is fully pushed and clean."""
     for g in list(home.glob(".git")) + list(home.glob("*/.git")) + list(home.glob("*/*/.git")):
-        r = subprocess.run(
-            ["git", "-C", str(g.parent), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if r.returncode != 0 or r.stdout.strip():
-            return str(g.parent.relative_to(home))
+        repo = g.parent
+        name = str(repo.relative_to(home)) or "."
+        st = _git(repo, "status", "--porcelain")
+        if st.returncode != 0:
+            return f"{name}: git status failed"
+        if st.stdout.strip():
+            return f"{name}: uncommitted or untracked changes"
+        if _git(repo, "stash", "list").stdout.strip():
+            return f"{name}: stashed changes"
+        if _git(repo, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
+            continue  # no commits at all: nothing to lose
+        ahead = _git(repo, "rev-list", "--count", "@{u}..HEAD")
+        if ahead.returncode != 0:
+            return f"{name}: commits with no upstream branch"
+        if ahead.stdout.strip() != "0":
+            return f"{name}: {ahead.stdout.strip()} commit(s) not pushed"
     return ""
+
+
+def trash_dir() -> Path:
+    return Path(os.environ.get("TEAMS_TRASH_DIR") or "~/.Trash").expanduser()
 
 
 class Teardown:
@@ -172,11 +193,19 @@ class Teardown:
             )
         if not any((a / CREATED_MARKER).exists() for a in archived_dirs(home)):
             return "skipped: this directory was not created by provisioning, so it is kept"
-        dirty = _git_dirty(home)
-        if dirty:
-            return f"skipped: uncommitted git changes in {dirty}; commit or discard them first"
-        shutil.rmtree(real)
-        return f"removed {real.name}"
+        unsafe = _git_unsafe(home)
+        if unsafe:
+            return f"skipped: work that exists only here ({unsafe}); push or discard it first"
+        # Not rmtree: the directory goes to the Trash (recoverable), under a unique name.
+        trash = trash_dir()
+        trash.mkdir(parents=True, exist_ok=True)
+        dest = trash / f"{real.name}-teamdelete-{self.today()}"
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = trash / f"{real.name}-teamdelete-{self.today()}-{n}"
+        shutil.move(str(real), str(dest))
+        return f"moved {real.name} to the Trash ({dest.name})"
 
     # ---- the run
     def run(

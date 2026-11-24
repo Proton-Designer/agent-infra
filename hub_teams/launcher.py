@@ -78,7 +78,7 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
             ],
             "PreToolUse": [
                 {
-                    "matcher": "Bash|Write|Edit|MultiEdit",
+                    "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
                     "hooks": [
                         {
                             "type": "command",

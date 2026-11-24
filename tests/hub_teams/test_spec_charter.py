@@ -98,6 +98,17 @@ def test_home_dir_must_be_inside_an_allowed_root_symlinks_resolved(tmp_path):
     d["home_dir"] = str(link / "team")
     with pytest.raises(SpecError, match="home_dir"):
         parse_spec(d, roots=(tmp_path,))  # a symlink out of the root does not pass
+    for climb in (  # eng2 B1: '..' in the not-yet-existing tail used to pass the textual root test
+        str(tmp_path / "new" / ".." / ".." / ".." / "etc" / "zz"),
+        str(tmp_path / "x" / ".." / ".." / "escape"),
+        str(tmp_path / ".." / "etc"),
+        str(
+            tmp_path / "new" / ".." / "inside"
+        ),  # even a harmless '..' is refused: no path may climb
+    ):
+        d["home_dir"] = climb
+        with pytest.raises(SpecError, match="home_dir"):
+            parse_spec(d, roots=(tmp_path,))
     d["home_dir"] = str(tmp_path / "new" / "deep")  # a new directory under the root is fine
     assert parse_spec(d, roots=(tmp_path,)).home_dir.name == "deep"
 

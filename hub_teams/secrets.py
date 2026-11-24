@@ -3,6 +3,7 @@ repo or the team dir, never printed. `FakeStore` is for tests (an in-memory dict
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from typing import Protocol
 
@@ -29,14 +30,13 @@ class KeychainStore:
         return r.stdout.strip() or None if r.returncode == 0 else None
 
     def set(self, agent_id: str, token: str) -> None:
-        # -U updates in place. The token is passed as an argument (visible to `ps` for the instant the command runs): this is the
-        # same exposure as every other `security add-generic-password` use on this machine; there is no stdin form.
-        r = subprocess.run(
-            [self.bin, "add-generic-password", "-U", "-s", self.item, "-a", agent_id, "-w", token],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        # `security -i` reads its commands from stdin, so the token is never in argv (visible to `ps`). Values are shlex-quoted for security's
+        # own command parser; a token or id with a quote/newline is refused rather than escaped.
+        for v in (agent_id, token):
+            if not v or any(c in v for c in "\n\r\x00"):
+                raise RuntimeError("keychain write refused: bad value")
+        line = f"add-generic-password -U -s {shlex.quote(self.item)} -a {shlex.quote(agent_id)} -w {shlex.quote(token)}\n"
+        r = subprocess.run([self.bin, "-i"], input=line, capture_output=True, text=True, timeout=15)
         if r.returncode != 0:
             raise RuntimeError(f"keychain write failed for {agent_id} (exit {r.returncode})")
 

@@ -7,6 +7,7 @@ charset-checked before they reach a path, a shell command or a tmux target, and 
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -194,12 +195,17 @@ def check_home_dir(raw: str, roots: tuple[Path, ...]) -> Path:
     if not isinstance(raw, str) or not raw.startswith("/") or "\x00" in raw:
         raise SpecError("home_dir must be an absolute path")
     p = Path(raw)
+    if (
+        ".." in p.parts
+    ):  # never trust a path that climbs: the non-existent tail is joined textually below
+        raise SpecError("home_dir must not contain '..'")
+    p = Path(os.path.normpath(raw))
     probe = p
     while (
         not probe.exists() and probe != probe.parent
     ):  # resolve the deepest existing ancestor (the dir may be new)
         probe = probe.parent
-    real = probe.resolve() / p.relative_to(probe)
+    real = Path(os.path.normpath(probe.resolve() / p.relative_to(probe)))
     for root in roots:
         r = root.resolve()
         if real != r and r in real.parents:

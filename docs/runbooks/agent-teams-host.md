@@ -50,6 +50,12 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * Idempotent and kill-safe: the registry entry (which names the members) is dropped last, so a run killed anywhere is run again and converges (tests kill mid-teardown and retry). A failed step stops the run; the team stays out of the supervisor's way (registry status `archived`) until a retry finishes.
 * The kickoff DM carries a kickoff id (`data.kickoff_id`, also in the text); the marker `kickoff.json` is written `pending` BEFORE the DM and `sent` after, a retry resends with the same id and the lead ignores an id it already acted on.
 
+## Security notes (from the TASK-151 review)
+* Members run as the same macOS user in `bypassPermissions`; the PreToolUse gate is the guard, and **a hook is not a sandbox**. The gate now denies Bash that reads or writes the Keychain (`security find|dump|delete|add|...`, anything naming `agent-hub-team`), Bash/Write/Edit/NotebookEdit that touch `<home>/.agent-team/{bin,members}/` or `PAUSE` (a member cannot edit its own gate or lift a pause). Residual risk: a `python -c` subprocess can still call the Keychain API. Mitigation to build later: a separate keychain for the provisioner token. Decision pending with the lead whether v1 accepts that.
+* `home_dir` is normalised and any `..` is refused before the allowed-root test (the hub rejects it too; the host never relies on that).
+* Keychain writes use `security -i` stdin (the token is never in argv). `delete` moves the home directory to the Trash (`TEAMS_TRASH_DIR` in tests) and refuses when any git repo holds uncommitted/untracked work, stashes, or commits not on an upstream.
+* The supervisor's member-state heartbeat runs on its own thread (every 30 s), so a long restart or stop no longer makes the hub show the team `down`. A member removed by an edit is revoked on the hub and its Keychain item deleted.
+
 ## Failure map
 | symptom | cause / fix |
 |---|---|
