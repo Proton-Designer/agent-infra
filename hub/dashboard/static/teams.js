@@ -175,7 +175,7 @@
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
-      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: Jarvis adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
+      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       row("Agents", members.length + ": " + members.map(function (m) { return m.role_title + " (" + m.model + ")"; }).join(", "));
       row("Creates", members.length + " hub identities, charter files in " + home.value + "/.agent-team/, a team room, and a tmux session team-" + slug.value);
       r.appendChild(dl);

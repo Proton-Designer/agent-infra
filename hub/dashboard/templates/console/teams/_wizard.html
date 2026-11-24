@@ -15,7 +15,7 @@
 <fieldset><legend>Type</legend><label class="opt"><input type="radio" name="kind" value="claude_code" checked> Claude Code in a terminal</label><label class="opt off"><input type="radio" name="kind" value="cloud" disabled> Claude cloud <span class="muted">coming later</span></label></fieldset>
 <fieldset id="host-set"><legend>Host</legend>{% for h in hosts %}<label class="opt"><input type="radio" name="host" value="{{ h.id }}"{% if loop.first %} checked{% endif %}> {{ h.label }} <span class="muted t-hoststate {{ 'on' if h.online else 'off' }}">{{ h.state }}</span></label>{% endfor %}</fieldset>
 <fieldset><legend>Directory</legend><select name="dirpick" aria-label="Directory"><option value="~/dev/">~/dev/ (new folder named after the team)</option></select>
-<input type="hidden" name="home_dir" value=""><p class="muted small">Will use <code data-dir>-</code></p><p class="t-note small" data-existing hidden>This folder already has a project: Jarvis adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).</p></fieldset></section>
+<input type="hidden" name="home_dir" value=""><p class="muted small">Will use <code data-dir>-</code></p><p class="t-note small" data-existing hidden>This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).</p></fieldset></section>
 <section data-pane="3" hidden>
 <div class="row"><span class="muted">Start from</span>{% for k, v in templates.items() %}<button type="button" class="t-btn sm" data-tpl="{{ k }}">{{ v[0] }}</button>{% endfor %}</div>
 <div id="builder" class="t-builder" aria-label="Hierarchy builder"></div>
