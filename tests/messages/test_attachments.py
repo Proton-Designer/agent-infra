@@ -309,7 +309,7 @@ async def test_mcp_send_takes_attachment_ids_and_big_file_is_refused_inline(env:
         )
     async with env.session("pubby") as p:
         res = await p.call_tool("get_attachment", {"attachment_id": big["id"]})
-        assert res.is_error and "too large" in res.content[0].text
+        assert res.is_error and "too large" in parse(res)
     monkeypatch.undo()
 
 

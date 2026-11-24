@@ -13,7 +13,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from fastapi import UploadFile
+from starlette.datastructures import UploadFile
 
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
@@ -118,7 +118,7 @@ async def save_upload(
         "SELECT COUNT(*) n FROM attachments WHERE uploader_id=? AND message_id IS NULL",
         (ctx.agent_id,),
     )
-    if pending["n"] >= MAX_PENDING:
+    if pending is not None and pending["n"] >= MAX_PENDING:
         raise HubError(409, f"at most {MAX_PENDING} unsent attachments at a time")
     aid = new_id()
     root = attachments_root(settings) / room["id"].replace(":", "_")
