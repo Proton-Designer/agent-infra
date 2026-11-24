@@ -124,7 +124,8 @@ async def test_a_team_task_of_an_archived_team_is_hidden_and_the_team_is_named_o
     assert (
         it["agent"] == "lead-b"
         and it["team"] == {"id": "tb", "name": "Team B"}
-        and "(Team B)" in it["title"]
+        and it["title"] == "Your Team B lead is waiting for your answer"
+        and it["tip"] == "lead-b"
     )
     assert d["needs"]["hidden"]["test"] == 1  # the archived team's leftover
 
@@ -201,24 +202,24 @@ def test_briefing_sentences_for_zero_one_and_many():
         quiet["tone"] == "quiet"
         and quiet["paragraph"] == "No one is waiting on you. 1 agent is online."
     )
-    items = [{"title": f"T{i}"} for i in range(5)]
+    items = [{"title": f"T{i}"} for i in range(5)]  # no names: the title is used
     b = home.briefing(
         items,
         [{"title": "Ship it"}, {"title": "Fix it"}],
         2,
         6,
-        [{"text": "Backups have not run yet"}],
+        [{"text": "backups haven't run yet"}],
     )
     assert b["headline"] == "5 things need you." and b["tone"] == "attention"
     p = b["paragraph"]
     assert (
-        "Waiting on you: T0; T1; T2; and 2 more." in p
-        and "2 directives completed today: “Ship it”, “Fix it”." in p
+        "Waiting on you: T0, T1, T2 and 2 more." in p
+        and "Finished today: “Ship it”, “Fix it”." in p
     )
     assert (
         "The librarian finished 2 review passes today." in p
         and "6 agents are online." in p
-        and p.endswith("Backups have not run yet.")
+        and p.endswith("Backups haven't run yet.")
     )
 
 
@@ -245,7 +246,7 @@ async def test_build_shape_teams_directive_progress_librarian_and_problems_only(
         and t["directive"]["title"] == "Ship the tracker"
         and t["href"].endswith("/t1")
     )
-    assert "1 directive completed today: “Old thing”." in d["briefing"]["paragraph"]
+    assert "Finished today: “Old thing”." in d["briefing"]["paragraph"]
     assert (
         d["earlier"]
         and d["earlier"][0]["kind"] in ("directive", "librarian")
@@ -306,3 +307,49 @@ async def test_probe_ids_with_e2e_inside_and_probe_texts_are_hidden_and_hub_card
         "test"
     ] == 2
     assert all(i["age"] for i in d["needs"]["items"])
+
+
+def test_names_not_ids_and_one_plain_health_sentence():
+    info = {
+        "team": {"id": "t", "name": "iMessage GTM tracker", "status": "active"},
+        "role": "Lead",
+        "display": None,
+    }
+    assert home.friendly_name("imessage-gtm-tracker-lead-1", info) == "iMessage GTM tracker lead"
+    assert home.friendly_name("librarian", {"display": "Librarian"}) == "Librarian"
+    assert home.friendly_name("jarvis-orch", None) == "Jarvis"
+    assert home.friendly_name("cc-big_agent", None) == "cc big agent"
+    item = {
+        "key": "agent:x",
+        "name": "iMessage GTM tracker lead",
+        "title": "Your iMessage GTM tracker lead is waiting for your answer",
+    }
+    b = home.briefing([item], [], 0, 2, [])
+    assert b["paragraph"].startswith(
+        "Your iMessage GTM tracker lead is waiting for your answer. 2 agents are online."
+    )
+    assert "imessage-gtm" not in b["paragraph"]
+    two = home.briefing([item, {**item, "name": "Ops lead"}], [], 0, 2, [])["paragraph"]
+    assert two.startswith("Waiting on you: your iMessage GTM tracker lead and your Ops lead.")
+
+
+def test_health_sentence_only_when_there_is_a_problem_and_never_raw_labels():
+    assert home.health_sentence([]) == ""
+    quiet = home.briefing([], [], 0, 1, [])
+    assert quiet["health"] == "" and "System" not in quiet["paragraph"]
+    h = [{"text": "the Brain indexer is down"}, {"text": "backups haven't run yet"}]
+    assert home.health_sentence(h) == "The Brain indexer is down and backups haven't run yet."
+    three = h + [{"text": "the nightly self-check is failing"}]
+    assert home.health_sentence(three) == (
+        "The Brain indexer is down, backups haven't run yet and the nightly self-check is failing."
+    )
+    p = home.briefing([], [], 0, 1, h)["paragraph"]
+    assert p.endswith("The Brain indexer is down and backups haven't run yet.")
+    for raw in ("node: down", "selftest: check", "indexer: down"):
+        assert raw not in p
+
+
+async def test_ops_checks_are_health_not_needs_you_cards(hub):
+    d = await build(hub)
+    assert all(i["kind"] not in ("dod",) for i in d["needs"]["items"])
+    assert all(not h["text"][:1].isupper() and ": " not in h["text"] for h in d["health"])

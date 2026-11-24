@@ -119,7 +119,7 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
     r = await c.post("/dashboard/home/command", data={"body": "what needs me today?"}, headers=HX)
     assert (
         r.status_code == 200
-        and "Waiting for jarvis-orch" in r.text
+        and 'Waiting for <span title="jarvis-orch">Jarvis</span>' in r.text
         and "/dashboard/channels/dm:ayman:jarvis-orch" in r.text
     )
     row = await hub.db.fetchone(
@@ -129,7 +129,7 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
     r = await c.post(
         "/dashboard/home/command", data={"body": "@spectre check the ledger"}, headers=HX
     )
-    assert "Waiting for spectre" in r.text
+    assert "Waiting for <span title=\"spectre\">spectre</span>" in r.text
     row = await hub.db.fetchone(
         "SELECT sender_id, body FROM messages WHERE room_id='dm:ayman:spectre' ORDER BY seq DESC LIMIT 1"
     )
