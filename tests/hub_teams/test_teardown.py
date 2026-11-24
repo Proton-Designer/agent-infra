@@ -342,3 +342,18 @@ def test_launch_script_honours_claude_config_dir():
     from hub_teams import launcher
 
     assert "CLAUDE_CONFIG_DIR:-$HOME/.claude" in Path(launcher.__file__).read_text()
+
+
+@needs_tmux
+def test_member_state_reports_pass_the_hubs_validation_with_real_context_numbers(rig):
+    """Live bug 2026-11-24: ctx % was a float, the hub answered 422 and the team showed down. The fake hub now validates like prod."""
+    provisioned(rig)
+    rig.set_ctx(rig.lead, 37.6)  # a float percentage from the transcript
+    rig.now += 100
+    before = len(rig.hub.states)
+    rig.sup.heartbeat()
+    assert len(rig.hub.states) == before + 1 and not [
+        e for e, _ in rig.events if e == "report_failed"
+    ]
+    got = {f["agent_id"]: f["ctx_pct"] for f in rig.hub.states[-1][2]}
+    assert all(p is None or isinstance(p, int) for p in got.values())

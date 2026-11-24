@@ -570,6 +570,9 @@ class TeamSupervisor:
                 {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
                 for m in spec.members
             ]
+        for f in facts:  # the hub accepts only an int 0-100 (or null): a float answers 422 and the team shows `down` (found live, 2026-11-24)
+            p = f.get("ctx_pct")
+            f["ctx_pct"] = None if p is None else max(0, min(100, int(round(float(p)))))
         try:
             self.api.member_state(spec.slug, self.host, facts)
         except ApiError as e:
