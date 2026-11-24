@@ -115,8 +115,12 @@ def test_context_pct(tmp_path):
         json.dumps({"type": "assistant", "message": {"model": "claude-sonnet-5-5", "usage": {"input_tokens": 1, "cache_creation_input_tokens": 99, "cache_read_input_tokens": 99_900}}}) + "\n"
         + json.dumps({"type": "assistant", "isSidechain": True, "message": {"usage": {"input_tokens": 190_000}}}) + "\n"
     )  # fmt: skip
-    assert policies.context_pct(t) == 50.0
-    assert policies.context_pct(tmp_path / "none") == 0.0
+    assert (
+        policies.context_pct(t) == 10.0
+    )  # 100k tokens of the 5.x family's 1M window (the old 200k assumption said 50)
+    assert (
+        policies.context_pct(tmp_path / "none") is None
+    )  # unreadable = unknown, not 0 and not a guess
 
 
 def test_quiet_hours_and_hard_stop():
