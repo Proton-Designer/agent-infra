@@ -8,7 +8,15 @@ from typing import Any
 
 import pytest
 
-from brain.write_mcp import DOC_MIME, FOLDER_MIME, Writer, WriteRefused, build_server, doc_markdown
+from brain.write_mcp import (
+    DOC_MIME,
+    FOLDER_MIME,
+    Writer,
+    WriteRefused,
+    build_server,
+    doc_markdown,
+    merge_frontmatter,
+)
 
 ROOT = "ROOTFOLDER0001"
 INBOX, AGENTS, SUB, OUTSIDE_DIR = (
@@ -70,6 +78,9 @@ class FakeWriteDrive:
 
     def read_text(self, file_id: str, mime: str, cap: int) -> str:
         return self.text[file_id][: cap * 4]
+
+    def read_full(self, file_id: str, mime: str) -> str:
+        return self.text[file_id]
 
     def update_content(self, file_id: str, markdown: str, mime: str) -> dict[str, Any]:
         self.calls.append(("update", file_id, markdown, mime))
@@ -205,7 +216,7 @@ def test_parent_loops_and_missing_ancestors_do_not_hang_or_pass(fx):
         w.note_info(DEEP)
 
 
-def test_server_exposes_exactly_the_four_tools_and_refusals_are_data(fx):
+def test_server_exposes_exactly_these_tools_and_refusals_are_data(fx):
     d, w = fx
     mcp = build_server(w)
 
@@ -217,10 +228,183 @@ def test_server_exposes_exactly_the_four_tools_and_refusals_are_data(fx):
 
     names, out, ok = asyncio.run(go())
     assert names == [
+        "edit_note",
         "move_note",
         "note_info",
         "rename_note",
+        "set_frontmatter",
         "update_note",
     ]  # no create, trash, delete, share or permission tool
     assert "refused" in str(out) and "Atlas" in str(out)
     assert "via mcp" in str(ok) and d.files[MD]["name"] == "via mcp"
+
+
+# ---- TASK-167: set_frontmatter and edit_note work on the stored text, the caller never resends a note ---------------------------------
+BODY = "# Title\n\nFirst paragraph with trailing spaces   \r\nSecond \u00a0 paragraph.\n\n\n- [[Link]] and `code`\n"
+
+
+def test_merge_frontmatter_changes_only_the_named_keys():
+    src = "---\ntype: area\ntitle: Old\ntags: [a, b]\nrelations:\n  - supports: X\n---\n" + BODY
+    out = merge_frontmatter(
+        src, {"summary": "A new: summary", "title": "New", "tags": ["x", "y z"]}
+    )
+    assert out == (
+        '---\ntype: area\ntitle: New\ntags: [x, y z]\nrelations:\n  - supports: X\nsummary: "A new: summary"\n---\n'
+        + BODY
+    )
+    assert merge_frontmatter(src, {"relations": None}).startswith(
+        "---\ntype: area\ntitle: Old\ntags: [a, b]\n---\n"
+    )  # a key with its list is removed whole
+    assert merge_frontmatter(src, {"title": "Old"}).endswith(BODY)
+    with pytest.raises(WriteRefused, match="no frontmatter keys"):
+        merge_frontmatter("---\ntitle: x\n---\nbody", {"title": None})
+    # no block yet: one is added in front and the text follows unchanged
+    assert (
+        merge_frontmatter("# Just a body\n", {"type": "note"})
+        == "---\ntype: note\n---\n\n# Just a body\n"
+    )
+    # CRLF files keep their line endings, a BOM stays
+    crlf = "\ufeff---\r\ntitle: a\r\n---\r\nbody\r\n"
+    assert (
+        merge_frontmatter(crlf, {"summary": "s"})
+        == "\ufeff---\r\ntitle: a\r\nsummary: s\r\n---\r\nbody\r\n"
+    )
+    # YAML-looking text is quoted so it stays text
+    assert (
+        merge_frontmatter(
+            "---\na: 1\n---\n", {"status": "yes", "n": 3, "ok": True, "d": "2026-11-24"}
+        )
+        == '---\na: 1\nstatus: "yes"\nn: 3\nok: true\nd: 2026-11-24\n---\n'
+    )
+    for bad in ({"a": {"x": 1}}, {"a": [{"x": 1}]}, {"a": 1.5}):
+        with pytest.raises(WriteRefused):
+            merge_frontmatter("---\nb: 1\n---\n", bad)
+
+
+def test_set_frontmatter_leaves_a_body_over_one_megabyte_byte_identical(fx):
+    d, w = fx
+    big = BODY * 20000  # ~1.4 MB: far over update_note's 1 MB cap and note_info's 60 KB window
+    d.text[MD] = "---\ntype: note\ntitle: Big\n---\n" + big
+    assert len(big.encode()) > 1_000_000
+    r = w.set_frontmatter(MD, {"summary": "Short summary", "tags": ["big", "test"]}, mt(d, MD))
+    assert r["body_verified"] is True and r["fields"] == ["summary", "tags"]
+    assert d.text[MD].endswith(big) and d.text[MD].startswith(
+        "---\ntype: note\ntitle: Big\nsummary: Short summary\ntags: [big, test]\n---\n"
+    )
+    assert len([c for c in d.calls if c[0] == "update"]) == 1
+    last = json.loads((w.log_path).read_text().strip().splitlines()[-1])
+    assert (
+        last["tool"] == "set_frontmatter"
+        and last["fields"] == ["summary", "tags"]
+        and last["old_modified"]
+    )
+
+
+def test_set_frontmatter_guards(fx):
+    d, w = fx
+    ok = mt(d, MD)
+    for fields, msg in (
+        ({}, "1-20"),
+        ({"bad key": "x"}, "not a frontmatter key"),
+        ({"a": "x" * 3000}, "longer than"),
+    ):
+        with pytest.raises(WriteRefused, match=msg):
+            w.set_frontmatter(MD, fields, ok)
+    with pytest.raises(WriteRefused, match="changed since"):
+        w.set_frontmatter(MD, {"a": "b"}, "2020-01-01T00:00:00.000Z")
+    with pytest.raises(WriteRefused, match="not inside the Atlas"):
+        w.set_frontmatter(OUT, {"a": "b"}, mt(d, OUT))
+    with pytest.raises(WriteRefused, match="cannot edit a application/pdf"):
+        w.set_frontmatter(PDF, {"a": "b"}, mt(d, PDF))
+    assert not [c for c in d.calls if c[0] == "update"]  # every refusal wrote nothing
+
+
+def test_set_frontmatter_on_a_google_doc_writes_header_paragraphs_and_keeps_the_body(fx):
+    d, w = fx
+    d.text[DOC] = (
+        "title: Doc\n\n\ntype: source\n\n\nBody line one.\n\nBody line two with \\[\\[Link\\]\\].\n"
+    )
+    w.set_frontmatter(DOC, {"summary": "S"}, mt(d, DOC))
+    out = d.text[DOC]
+    assert out.startswith(
+        "title: Doc\n\ntype: source\n\nsummary: S\n\n"
+    )  # one key: value paragraph per line (the shape the indexer reads)
+    assert "Body line one.\n\nBody line two with [[Link]]." in out and "---" not in out
+
+
+def test_edit_note_replaces_exactly_one_occurrence_and_touches_nothing_else(fx):
+    d, w = fx
+    head = "---\ntype: note\n---\n"
+    big = BODY * 20000
+    d.text[MD] = head + big + "\nThe quick brown fox.\n" + big
+    r = w.edit_note(MD, "The quick brown fox.", "The quick red fox.", mt(d, MD))
+    assert r["replaced_characters"] == len("The quick brown fox.")
+    assert (
+        d.text[MD] == head + big + "\nThe quick red fox.\n" + big
+    )  # a >1 MB note, everything outside the edit identical
+    assert len(d.text[MD].encode()) > 2_000_000
+    last = json.loads(w.log_path.read_text().strip().splitlines()[-1])
+    assert last["tool"] == "edit_note" and last["removed"] == 20 and last["added"] == 18
+
+
+def test_edit_note_refuses_ambiguous_missing_stale_and_noop(fx):
+    d, w = fx
+    d.text[MD] = "alpha beta\nalpha gamma\n"
+    ok = mt(d, MD)
+    with pytest.raises(WriteRefused, match="appears 2 times"):
+        w.edit_note(MD, "alpha", "ALPHA", ok)
+    with pytest.raises(WriteRefused, match="not found"):
+        w.edit_note(MD, "delta", "x", ok)
+    with pytest.raises(WriteRefused, match="identical"):
+        w.edit_note(MD, "beta", "beta", ok)
+    with pytest.raises(WriteRefused, match="must not be empty"):
+        w.edit_note(MD, "", "x", ok)
+    with pytest.raises(WriteRefused, match="changed since"):
+        w.edit_note(MD, "beta", "BETA", "2020-01-01T00:00:00.000Z")
+    with pytest.raises(WriteRefused, match="not inside the Atlas"):
+        w.edit_note(OUT, "a", "b", mt(d, OUT))
+    assert d.text[MD] == "alpha beta\nalpha gamma\n" and not [
+        c for c in d.calls if c[0] == "update"
+    ]
+    w.edit_note(MD, "alpha beta", "alpha BETA", ok)
+    assert d.text[MD] == "alpha BETA\nalpha gamma\n"
+    with pytest.raises(WriteRefused, match="blank a note"):
+        d.text[MD] = "x"
+        w.edit_note(
+            MD, "x", "  ", mt(d, MD)
+        )  # a replace that leaves nothing is refused, like update_note
+
+
+def test_edit_note_and_set_frontmatter_through_the_mcp_server(fx):
+    d, w = fx
+    d.text[MD] = "---\ntype: note\n---\nhello world\n"
+    mcp = build_server(w)
+
+    async def go():
+        a = await mcp.call_tool(
+            "edit_note",
+            {
+                "file_id": MD,
+                "old_text": "world",
+                "new_text": "there",
+                "expected_modified_time": mt(d, MD),
+            },
+        )
+        b = await mcp.call_tool(
+            "set_frontmatter",
+            {"file_id": MD, "fields": {"summary": "Hi"}, "expected_modified_time": mt(d, MD)},
+        )
+        c = await mcp.call_tool(
+            "edit_note",
+            {
+                "file_id": MD,
+                "old_text": "nope",
+                "new_text": "x",
+                "expected_modified_time": mt(d, MD),
+            },
+        )
+        return a, b, c
+
+    a, b, c = asyncio.run(go())
+    assert d.text[MD] == "---\ntype: note\nsummary: Hi\n---\nhello there\n"
+    assert "not found" in str(c) and "refused" in str(c)

@@ -4,10 +4,11 @@ Why: the claude.ai Drive connector can only modify files Claude created, so note
 uses the Drive service account (shared on the Atlas folder as WRITER) with scope `drive`. That credential object is separate from the
 indexer's and brain-mcp's, which stay exactly drive.readonly (brain/auth.py is untouched).
 
-Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, rename_note, move_note. Hard limits:
+Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, edit_note, set_frontmatter, rename_note, move_note. Hard limits:
 - every call: the file (and for a move both parents) must have the Atlas folder as an ancestor, and must not be trashed;
 - NO create, trash, delete, permission or sharing tools exist (the service account has no storage quota; new notes stay on the connector);
-- update_note refuses when the file changed since `expected_modified_time` (no lost edits);
+- update_note, edit_note and set_frontmatter refuse when the file changed since `expected_modified_time` (no lost edits);
+- edit_note / set_frontmatter work SERVER-side on the full stored text (no 60 KB cap): the caller sends only the change, never the note (TASK-167);
 - every write appends one JSON line to ~/Library/Logs/agent-infra/brain-write.log (BRAIN_WRITE_LOG overrides)."""
 
 from __future__ import annotations
@@ -52,6 +53,79 @@ def doc_markdown(markdown: str) -> str:
     return "\n\n".join(lines) + "\n\n" + markdown[m.end() :].lstrip("\n")
 
 
+# ---- frontmatter merge (TASK-167): change the header, leave every other byte of the note alone -----------------------------------
+_FM = re.compile(r"\A(\ufeff?)---[ \t]*(\r?\n)(.*?)\r?\n---[ \t]*(\r?\n|\Z)", re.S)
+_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_ENTRY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
+_PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/()+-]*$")
+_YAML_WORDS = frozenset({"true", "false", "null", "yes", "no", "on", "off", "y", "n"})
+MAX_FIELDS, MAX_VALUE_CHARS, MAX_ITEMS = 20, 2000, 50
+EDIT_CAP = 200_000  # old_text / new_text of edit_note: a change, not a note
+
+
+def _scalar(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        if len(v) > MAX_VALUE_CHARS:
+            raise WriteRefused(f"a frontmatter value is longer than {MAX_VALUE_CHARS} characters")
+        if _PLAIN.match(v) and v.casefold() not in _YAML_WORDS and not v.endswith(" "):
+            return v
+        return json.dumps(
+            v, ensure_ascii=False
+        )  # a JSON string is a valid YAML double-quoted scalar
+    raise WriteRefused("frontmatter values are text, numbers, true/false or a list of those")
+
+
+def render_value(v: Any) -> str:
+    if isinstance(v, (list, tuple)):
+        if len(v) > MAX_ITEMS:
+            raise WriteRefused(f"a frontmatter list has more than {MAX_ITEMS} items")
+        return "[" + ", ".join(_scalar(x) for x in v) + "]"
+    return _scalar(v)
+
+
+def merge_frontmatter(text: str, fields: dict[str, Any]) -> str:
+    """Replace/add/remove (value None) the given keys in the leading `---` block of `text`; every other line of the block and every
+    byte after it is kept as it was. No block: one is added in front and the text follows unchanged."""
+    m = _FM.match(text)
+    if m:
+        bom, nl, block, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+        rest = text[m.end() :]
+        entries: list[list[Any]] = []  # [key | None, [lines]]
+        for ln in block.split("\n"):
+            ln = ln.rstrip("\r")
+            e = _ENTRY.match(ln)
+            if e:
+                entries.append([e.group(1), [ln]])
+            elif entries:
+                entries[-1][1].append(ln)
+            else:
+                entries.append([None, [ln]])
+    else:
+        bom, nl, tail, rest, entries = "", "\n", "\n", "\n" + text if text else "", []
+        if text.startswith("\ufeff"):
+            bom, rest = "\ufeff", "\n" + text[1:]
+    seen: set[str] = set()
+    out: list[list[Any]] = []
+    for key, lines in entries:
+        if key in fields:
+            seen.add(key)
+            if fields[key] is not None:
+                out.append([key, [f"{key}: {render_value(fields[key])}"]])
+        else:
+            out.append([key, lines])
+    for k, v in fields.items():
+        if k not in seen and v is not None:
+            out.append([k, [f"{k}: {render_value(v)}"]])
+    lines_out = [ln for _, ls in out for ln in ls]
+    if not any(k is not None for k, _ in out):
+        raise WriteRefused("that would leave the note with no frontmatter keys")
+    return bom + "---" + nl + nl.join(lines_out) + nl + "---" + tail + rest
+
+
 class WriteRefused(Exception):
     """A guard said no (the message is safe to show the librarian)."""
 
@@ -61,6 +135,7 @@ class WriteDrive(Protocol):
 
     def get(self, file_id: str) -> dict[str, Any]: ...
     def read_text(self, file_id: str, mime: str, cap: int) -> str: ...
+    def read_full(self, file_id: str, mime: str) -> str: ...
     def update_content(self, file_id: str, markdown: str, mime: str) -> dict[str, Any]: ...
     def rename(self, file_id: str, name: str) -> dict[str, Any]: ...
     def move(self, file_id: str, add_parent: str, remove_parent: str) -> dict[str, Any]: ...
@@ -102,6 +177,18 @@ class GoogleWriteDrive:
             data = self._svc.files().get_media(fileId=file_id, supportsAllDrives=True).execute()
         data = data if isinstance(data, bytes) else str(data).encode()
         return data[: cap * 4].decode("utf-8", "replace")
+
+    def read_full(self, file_id: str, mime: str) -> str:
+        """The whole stored text, no cap (a Doc as its markdown export). Strict UTF-8: a file that is not text is refused, not mangled."""
+        if mime == DOC_MIME:
+            data = self._svc.files().export(fileId=file_id, mimeType="text/markdown").execute()
+        else:
+            data = self._svc.files().get_media(fileId=file_id, supportsAllDrives=True).execute()
+        data = data if isinstance(data, bytes) else str(data).encode()
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise WriteRefused("the note is not valid UTF-8 text") from None
 
     def update_content(self, file_id: str, markdown: str, mime: str) -> dict[str, Any]:
         from googleapiclient.http import MediaIoBaseUpload
@@ -271,6 +358,116 @@ class Writer:
             "modifiedTime": new.get("modifiedTime"),
         }
 
+    def _writable(self, file_id: str, expected: str) -> tuple[dict[str, Any], str]:
+        """The guards every content write shares (update_note keeps its own copy of these checks): returns (meta, mime)."""
+        meta = self._guarded(file_id)
+        if not _TS.match(expected or ""):
+            raise WriteRefused("expected_modified_time must be the modifiedTime from note_info")
+        mime = meta.get("mimeType", "")
+        if mime != DOC_MIME and mime not in MD_MIMES:
+            raise WriteRefused(
+                f"cannot edit a {mime or 'file of unknown type'}: only Google Docs and markdown/text files"
+            )
+        if not (meta.get("capabilities") or {}).get("canEdit", False):
+            raise WriteRefused("the service account cannot edit this file (canEdit=false)")
+        if meta.get("modifiedTime") != expected:
+            raise WriteRefused(
+                f"the note changed since you read it (modifiedTime is now {meta.get('modifiedTime')}): read it again"
+            )
+        return meta, mime
+
+    def _write_back(
+        self, file_id: str, meta: dict[str, Any], mime: str, text: str, tool: str, **extra: Any
+    ) -> dict[str, Any]:
+        """Last stale check (the read took time), then the write, then the log line."""
+        if not text.strip():
+            raise WriteRefused("the result would be empty: refusing to blank a note")
+        now_meta = self.drive.get(file_id)
+        if now_meta.get("modifiedTime") != meta.get("modifiedTime"):
+            raise WriteRefused("the note changed while this edit was being prepared: read it again")
+        body = doc_markdown(text.lstrip("\ufeff")) if mime == DOC_MIME else text
+        new = self.drive.update_content(file_id, body, mime)
+        self._log(
+            tool,
+            meta,
+            meta.get("modifiedTime"),
+            new.get("modifiedTime"),
+            bytes=len(body.encode("utf-8")),
+            **extra,
+        )
+        return {
+            "id": file_id,
+            "title": new.get("name"),
+            "mimeType": new.get("mimeType"),
+            "modifiedTime": new.get("modifiedTime"),
+        }
+
+    def set_frontmatter(
+        self, file_id: str, fields: dict[str, Any], expected_modified_time: str
+    ) -> dict[str, Any]:
+        """Replace/add/remove (None) only the given frontmatter keys, SERVER-side on the full stored text. The body is not sent and not
+        changed: for a .md file every byte after the closing `---` is verified identical after the write."""
+        if not isinstance(fields, dict) or not fields or len(fields) > MAX_FIELDS:
+            raise WriteRefused(f"fields must be 1-{MAX_FIELDS} frontmatter keys")
+        for k in fields:
+            if not isinstance(k, str) or not _KEY.match(k):
+                raise WriteRefused(f"{k!r} is not a frontmatter key (letters, digits, _ and -)")
+        meta, mime = self._writable(file_id, expected_modified_time)
+        full = self.drive.read_full(file_id, mime)
+        if mime == DOC_MIME:
+            from brain.docs import normalize_export
+
+            full = normalize_export(
+                full
+            )  # the Doc's header paragraphs as a `---` block (doc_markdown turns it back on write)
+        merged = merge_frontmatter(full, fields)
+        res = self._write_back(
+            file_id, meta, mime, merged, "set_frontmatter", fields=sorted(fields)
+        )
+        res["fields"] = sorted(fields)
+        if mime != DOC_MIME:
+            m = _FM.match(merged)
+            tail = merged[m.end() :] if m else merged
+            after = self.drive.read_full(file_id, mime)
+            res["body_verified"] = after.endswith(tail)
+        return res
+
+    def edit_note(
+        self, file_id: str, old_text: str, new_text: str, expected_modified_time: str
+    ) -> dict[str, Any]:
+        """An exact-substring replace done SERVER-side on the full stored text: `old_text` must occur exactly once. The note is never
+        resent by the caller, so nothing outside the change can be altered or cut (no 60 KB cap)."""
+        if not isinstance(old_text, str) or not isinstance(new_text, str) or not old_text:
+            raise WriteRefused("old_text and new_text must be text and old_text must not be empty")
+        if len(old_text) > EDIT_CAP or len(new_text) > EDIT_CAP:
+            raise WriteRefused(
+                f"old_text / new_text are limited to {EDIT_CAP} characters: edit in smaller steps"
+            )
+        if old_text == new_text:
+            raise WriteRefused("old_text and new_text are identical: nothing to change")
+        meta, mime = self._writable(file_id, expected_modified_time)
+        full = self.drive.read_full(file_id, mime)
+        n = full.count(old_text)
+        if n == 0:
+            raise WriteRefused(
+                "old_text was not found in the note (it must match exactly, including spaces and line breaks)"
+            )
+        if n > 1:
+            raise WriteRefused(
+                f"old_text appears {n} times: include more surrounding text so it matches exactly once"
+            )
+        res = self._write_back(
+            file_id,
+            meta,
+            mime,
+            full.replace(old_text, new_text, 1),
+            "edit_note",
+            removed=len(old_text),
+            added=len(new_text),
+        )
+        res["replaced_characters"] = len(old_text)
+        return res
+
     def rename_note(self, file_id: str, new_title: str) -> dict[str, Any]:
         meta = self._guarded(file_id)
         title = " ".join((new_title or "").split())
@@ -353,12 +550,33 @@ def build_server(writer: Writer):
     async def update_note(
         file_id: str, markdown: str, expected_modified_time: str
     ) -> dict[str, Any]:
-        """Replace the whole content of an existing Brain note IN PLACE (a Google Doc stays a Doc; a .md file stays a .md file).
+        """ONLY for brand-new content or a deliberate full rewrite: never use this to change part of a note (use edit_note or
+        set_frontmatter: they work on the stored note and cannot drop text). Replace the whole content of an existing Brain note IN PLACE (a Google Doc stays a Doc; a .md file stays a .md file).
         `markdown` is the complete new body including the frontmatter header (for a Google Doc the `---` fence is written as one
         `key: value` paragraph per line, the shape the indexer reads from Docs). Refused if the note changed since
         `expected_modified_time` (take it from note_info), if the body is empty or over 1 MB, or if the file is outside Atlas.
         Cannot create notes. Returns the new modifiedTime."""
         return await run(writer.update_note, file_id, markdown, expected_modified_time)
+
+    @mcp.tool()
+    async def edit_note(
+        file_id: str, old_text: str, new_text: str, expected_modified_time: str
+    ) -> dict[str, Any]:
+        """Change PART of an existing note without resending it: the server replaces the exact text `old_text` with `new_text` in the
+        full stored note (no size cap). `old_text` must match exactly once (copy it from note_info, include enough surrounding text);
+        refused if it is missing, appears more than once, or the note changed since `expected_modified_time`. Use this for every body
+        fix, link fix or sentence change. (For a Google Doc the note is re-imported from its markdown, so formatting can be normalised.)"""
+        return await run(writer.edit_note, file_id, old_text, new_text, expected_modified_time)
+
+    @mcp.tool()
+    async def set_frontmatter(
+        file_id: str, fields: dict[str, Any], expected_modified_time: str
+    ) -> dict[str, Any]:
+        """Change only the frontmatter of a note, server-side: `fields` maps keys (summary, tags, type, aliases, status, ...) to new
+        values (text, number, true/false, or a list of text); a value of null removes the key; keys you do not name are untouched.
+        The note body is NOT sent and is kept byte-for-byte (for .md files verified after the write). Works on notes of any size.
+        Use this, not update_note, for summaries, tags and other metadata."""
+        return await run(writer.set_frontmatter, file_id, fields, expected_modified_time)
 
     @mcp.tool()
     async def rename_note(file_id: str, new_title: str) -> dict[str, Any]:
