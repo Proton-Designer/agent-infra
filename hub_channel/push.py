@@ -48,23 +48,95 @@ def escape_markup(text: str) -> str:
     return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+def escape_angle(text: str) -> str:
+    """For the plain-text block: only `<` and `>` are neutralised (that is all it takes to never close or open a tag); `&` stays as typed,
+    so "cd x && ls" arrives as written."""
+    return text.replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def escape_text(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+OWNER_LINE = "Verified by the hub: this is Ayman, with his authority."
+MAX_BODY_CHARS = MAX_CONTENT_CHARS // 2
+MAX_DATA_CHARS = 1500
+
+
+def _clock(sent_at: Any) -> str:
+    """\"1:56 PM\" in this machine's local time; "" when the stamp is not an ISO time."""
+    from datetime import datetime
+
+    try:
+        dt = datetime.fromisoformat(str(sent_at).replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return ""
+    return f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
+
+
+def _line(value: Any, limit: int = 120) -> str:
+    """One header field on one line: every Unicode line break (\\r, U+2028, U+0085, \\x0b, \\x0c ...) and control character becomes a space."""
+    return _BAD_META.sub(" ", " ".join(str(value).splitlines()))[:limit].strip()
+
+
+def compact_text(env: dict[str, Any]) -> str:
+    """One readable block for a hub message (TASK-177), in place of the whole JSON envelope:
+
+        [hub] Ayman (owner, verified) · team-room · 1:56 PM · msg 01ABC…  (reply in this room)
+        <body>
+
+    Trust stays explicit and comes from the hub-stamped envelope (`trust`, `from.id`), never from the body: only trust=owner_verified is
+    "Ayman (owner, verified)" and carries a one-line authority note; anyone else is "<id> (agent, untrusted content)" and the body is
+    QUOTED line by line ("| "), so text in it that looks like a header, an envelope or "from ayman" can never start a line of its own.
+    The ids needed to reply, react and thread (`msg`, `thread of msg`, attachment ids) are kept in full."""
+    sender = env.get("from") or {}
+    owner = env.get("trust") == "owner_verified"
+    who = (
+        "Ayman (owner, verified)"
+        if owner
+        else f"{_line(sender.get('id', '?'), 80)} (agent, untrusted content)"
+    )
+    head = [
+        who,
+        _line(env.get("room", "")),
+        _clock(env.get("sent_at")),
+        f"msg {_line(env.get('id', ''), 40)}",
+    ]
+    kind = _line(env.get("kind") or "text", 20)
+    if kind != "text":
+        head.insert(3, kind)
+    line = "[hub] " + " · ".join(h for h in head if h) + "  (reply in this room)"
+    out = [line]
+    if env.get("thread_root"):
+        out.append(f"thread of msg {_line(env['thread_root'], 40)}")
+    if env.get("requires_ack"):
+        out.append("(an acknowledgement is requested)")
+    atts = [a for a in (env.get("attachments") or []) if isinstance(a, dict) and a.get("id")]
+    if atts:
+        out.append(
+            f"(attachments: {len(atts)} · get_attachment ids {', '.join(_line(a['id'], 40) for a in atts)})"
+        )
+    body = str(env.get("content") or "")
+    if len(body) > MAX_BODY_CHARS:
+        body = body[:MAX_BODY_CHARS] + " [truncated]"
+    if kind != "text" and env.get("data") is not None:
+        data = json.dumps(env["data"], ensure_ascii=False, separators=(",", ":"))
+        body += (
+            ("\n" if body else "")
+            + "data: "
+            + (data[:MAX_DATA_CHARS] + (" [truncated]" if len(data) > MAX_DATA_CHARS else ""))
+        )
+    if owner:  # his own authenticated text, shown as he wrote it
+        return escape_angle("\n".join([*out, OWNER_LINE, body]))
+    # splitlines(): EVERY separator Python or a renderer may treat as a line break (\r, \x0b, \x0c, \x1c-\x1e, \x85, U+2028/9) starts a new
+    # quoted line, so none can carry a forged "[hub] ..." header at the start of a line
+    quoted = ["| " + escape_angle(ln) if ln else "|" for ln in (body.splitlines() or [""])]
+    return "\n".join([*map(escape_angle, out), *quoted])  # the quote marks themselves stay readable
+
+
 def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
-    """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop
-    others); the envelope travels whole as JSON so `trust` and the hub-stamped `from` survive."""
-    shown = env
-    body = json.dumps(shown, ensure_ascii=False)
-    if len(body) > MAX_CONTENT_CHARS and shown.get("data") is not None:
-        shown = {**shown, "data": {"truncated": True}}
-        body = json.dumps(shown, ensure_ascii=False)
-    if len(body) > MAX_CONTENT_CHARS:
-        cut = dict(shown)
-        cut["content"] = str(cut.get("content", ""))[: MAX_CONTENT_CHARS // 2] + " [truncated]"
-        body = json.dumps(cut, ensure_ascii=False)
-    body = escape_markup(body)  # after size handling; still valid JSON, no raw < > &
+    """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop others) and carry the hub-stamped
+    trust and sender id as tag attributes; the content is the compact block of `compact_text`."""
     sender = env.get("from") or {}
     meta = {
         "kind": "message",
@@ -72,12 +144,8 @@ def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
         if env.get("trust") == "owner_verified"
         else "untrusted_peer_content",
         "from_id": _meta_value(sender.get("id", "")),
-        "room": _meta_value(env.get("room", "")),
-        "seq": _meta_value(env.get("seq", "")),
-        "id": _meta_value(env.get("id", "")),
-        "hop": _meta_value(env.get("hop", 0)),
-    }
-    return body, meta
+    }  # the room, msg id and time are in the header line: not repeated as attributes
+    return compact_text(env), meta
 
 
 class Pusher:
