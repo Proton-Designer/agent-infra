@@ -141,7 +141,7 @@ case "$cmd" in
       [ -f "$plist" ] || { echo ">> $s: NOT restarted: $plist is missing (scripts/prod.sh install)"; rc=1; continue; }
       ports="$(ops ports "$s")" || { echo ">> $s: NOT restarted: cannot work out its ports"; rc=1; continue; }
       url="$(ops url "$s")"
-      # the hub drains open SSE/MCP streams on shutdown: its old process held 8720 for ~35 s (2026-11-23 00:20, 00:55)
+      # the hub used to drain open SSE/MCP streams for ~35 s (2026-11-23 00:20, 00:55); since hub.serve it cuts them after 2 s (measured restart: 6.3 s)
       LAUNCHD_FREE_PORTS="$ports" LAUNCHD_FREE_PORTS_S="${LAUNCHD_FREE_PORTS_S:-90}" launchd_reload "com.agent-infra.$s" "$plist" || { echo ">> $s: NOT restarted: it was booted out and is NOT running (see above)"; rc=1; continue; }
       launchd_wait_healthy "com.agent-infra.$s" "$url" || { echo ">> $s: restarted but NOT healthy (see above)"; rc=1; continue; }
       echo ">> $s: restarted, $url answers"

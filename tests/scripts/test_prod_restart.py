@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,9 @@ class Rig:
     def busy(self, port: int, probes: int) -> None:
         (self.tmp / f"busy_{port}").write_text(str(probes))
 
-    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, real_timings: bool = False, **env: str
+    ) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
             "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents),
@@ -69,6 +72,17 @@ class Rig:
             "CURL": str(self.bin / "curl"), "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2",
             "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0", **env,
         }  # fmt: skip
+        if (
+            real_timings
+        ):  # the production poll/verify/wait defaults (1 s polls), not the test-speed ones
+            for k in (
+                "LAUNCHD_POLL_S",
+                "LAUNCHD_GONE_S",
+                "LAUNCHD_FREE_PORTS_S",
+                "LAUNCHD_HEALTHY_S",
+                "LAUNCHD_VERIFY_S",
+            ):
+                e.pop(k, None)
         return subprocess.run(
             ["bash", str(PROD), "restart", *args],
             env=e,
@@ -249,3 +263,13 @@ def test_neo4j_is_only_restarted_when_bolt_answers_not_just_http(rig):
         and "bolt 7687 is NOT answering" in r.stdout
         and "nothing listens on 127.0.0.1:7687" in r.stderr
     )
+
+
+def test_a_hub_that_stops_cleanly_restarts_in_under_three_seconds_with_the_production_timings(rig):
+    """Since eng2-hub-reload the hub stops in <2 s and frees its ports at once, so `prod.sh restart hub` has nothing to wait out: with
+    the real poll/verify defaults the script itself must add no hidden sleeps (guard against a regression to the ~35-45 s reloads)."""
+    t = time.monotonic()
+    r = rig.run("hub", real_timings=True)
+    took = time.monotonic() - t
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert took < 3.0, f"restart took {took:.1f}s"
