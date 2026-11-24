@@ -15,5 +15,5 @@
 {% include "console/_agent_groups.html" %}
 </section>
 <aside id="drawer" class="drawer" aria-live="polite"></aside>{% if src and src.available %}<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>{% endif %}
-<script src="/dashboard/static/agents.js"></script>{% if src and src.available %}<script src="/dashboard/static/teams.js"></script>{% endif %}
+<script src="/dashboard/static/agents.js"></script>{% if src and src.available %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endif %}
 {% endblock %}

@@ -22,6 +22,9 @@ from hub.console import service
 from hub.console import teams_data as td
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+from hub.teams.service import (
+    MAX_MEMBERS,
+)  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
 
 router = APIRouter(prefix="/dashboard", tags=["teams"], include_in_schema=False)
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
@@ -166,7 +169,7 @@ async def create_team(
     try:
         ms = json.loads(members)
         pol = json.loads(policies)
-        if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > 30:
+        if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > MAX_MEMBERS:
             raise ValueError
         ms = [
             {

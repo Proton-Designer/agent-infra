@@ -1,0 +1,117 @@
+<!doctype html><meta charset="utf-8"><title>teams_tree tests</title>
+<pre id="out">PENDING</pre>
+<script src="../../../hub/dashboard/static/teams_tree.js"></script>
+<script>
+(function () {
+  var T = window.TeamsTree, fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function eq(a, b, msg) { ok(JSON.stringify(a) === JSON.stringify(b), msg + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); }
+  function byTitle(ms, t) { for (var i = 0; i < ms.length; i++) if (ms[i].role_title === t) return i; return -1; }
+  function posOf(ms, L) { var o = {}; L.nodes.forEach(function (x) { o[ms[x.i].role_title] = [x.x, x.y]; }); return o; }
+  function titles(ms, list) { return list.map(function (i) { return ms[i].role_title; }); }
+  function connected(ms) { // exactly one root, every parent index valid, no cycles, every member reachable from the root
+    var roots = ms.filter(function (m) { return m.parent == null; }).length; if (roots !== 1) return false;
+    return ms.every(function (m, i) { return m.parent == null || (m.parent >= 0 && m.parent < ms.length && m.parent !== i); }) && T.dfs(ms).length === ms.length;
+  }
+  var W = { w: 150, h: 56, gx: 14, gy: 36 };
+
+  // 1. THE BUG: a child added to Engineer 1 after Engineer 2 exists sits at the END of the array but must be drawn under Engineer 1
+  var ms = T.fromLevels({ leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" });
+  var r = T.addChild(ms, byTitle(ms, "Engineer 1"), { role_title: "Helper" }); ok(r.ok, "addChild ok");
+  var m1 = r.members, L = T.layout(m1, W), P = posOf(m1, L);
+  ok(m1[m1.length - 1].role_title === "Helper" && m1[m1.length - 1].parent === byTitle(m1, "Engineer 1"), "Helper is last in the array and reports to Engineer 1");
+  eq(P["Helper"][1], P["Engineer 1"][1] + W.h + W.gy, "Helper is exactly one level below Engineer 1");
+  eq(P["Helper"][0], P["Engineer 1"][0], "Helper is centred under Engineer 1 (its only report)");
+  ok(P["Engineer 2"][1] === P["Engineer 1"][1] && P["Engineer 2"][0] > P["Helper"][0], "Engineer 2 is beside Engineer 1, not above Helper");
+  eq(titles(m1, T.dfs(m1).map(function (d) { return d.i; })), ["Team lead", "Engineer 1", "Helper", "Engineer 2"], "outline order puts Helper right under Engineer 1");
+  // the edge Engineer 1 -> Helper exists, none from Engineer 2
+  ok(L.edges.some(function (e) { return e.from === byTitle(m1, "Engineer 1") && e.to === byTitle(m1, "Helper"); }), "edge Engineer 1 -> Helper");
+  ok(!L.edges.some(function (e) { return e.from === byTitle(m1, "Engineer 2") && e.to === byTitle(m1, "Helper"); }), "no edge Engineer 2 -> Helper");
+
+  // 2. the array order never changes the drawing: reverse everything but keep the links
+  function permute(ms, order) { // order[k] = old index placed at new index k
+    var inv = {}; order.forEach(function (o, k) { inv[o] = k; });
+    return order.map(function (o) { var c = Object.assign({}, ms[o]); c.parent = c.parent == null ? null : inv[c.parent]; return c; });
+  }
+  var big = T.fromLevels({ leadModel: "opus", managers: 2, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" });
+  var rev = permute(big, big.map(function (_, i) { return big.length - 1 - i; }));
+  var Pa = posOf(big, T.layout(big, W)), Pb = posOf(rev, T.layout(rev, W));
+  Object.keys(Pa).forEach(function (t) { ok(Pb[t] && Pb[t][1] === Pa[t][1], "depth of " + t + " is the same after reversing the array"); });
+  ok(Pb["Engineer 1"][0] < Pb["Engineer 2"][0] || Pb["Engineer 2"][0] < Pb["Engineer 1"][0], "siblings are apart");
+  [["Engineer 1", "Manager 1"], ["Engineer 2", "Manager 1"], ["Engineer 3", "Manager 2"], ["Engineer 4", "Manager 2"]].forEach(function (p) {
+    var Lr = T.layout(rev, W), idx = byTitle(rev, p[0]); ok(rev[rev[idx].parent].role_title === p[1], p[0] + " still reports to " + p[1]);
+    ok(Math.abs(Pb[p[0]][0] - Pb[p[1]][0]) <= 1.5 * (W.w + W.gx), p[0] + " is drawn near " + p[1]);
+  });
+  // no two boxes on one row overlap
+  var row = {}; T.layout(big, W).nodes.forEach(function (x) { (row[x.y] = row[x.y] || []).push(x.x); });
+  Object.keys(row).forEach(function (y) { var xs = row[y].sort(function (a, b) { return a - b; }); for (var k = 1; k < xs.length; k++) ok(xs[k] - xs[k - 1] >= W.w + W.gx - 1, "no overlap on row " + y); });
+
+  // 3. levels -> members
+  eq(big.map(function (m) { return m.role_title; }), ["Team lead", "Manager 1", "Manager 2", "Engineer 1", "Engineer 2", "Engineer 3", "Engineer 4"], "names, numbered across the team");
+  eq(big.map(function (m) { return m.parent; }), [null, 0, 0, 1, 1, 2, 2], "parents");
+  ok(big.every(function (m) { return m.effort === "high"; }), "effort defaults to high");
+  eq(T.toApi(big)[1], { role_key: "manager", role_title: "Manager 1", parent: 0, model: "sonnet", effort: "high" }, "API shape");
+  eq(Object.keys(T.toApi(big)[0]).sort(), ["effort", "model", "parent", "role_key", "role_title"], "only the five API fields");
+  var flat = T.fromLevels({ leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 3, engineerModel: "haiku" });
+  eq(flat.map(function (m) { return m.parent; }), [null, 0, 0, 0], "no managers: engineers report to the lead");
+  eq(flat.map(function (m) { return m.role_title; }), ["Team lead", "Engineer 1", "Engineer 2", "Engineer 3"], "flat names");
+  eq(flat[1].model, "haiku", "engineer model applies");
+  eq(T.fromLevels({ leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 0, engineerModel: "sonnet" }).length, 1, "solo is one agent");
+  eq(T.size({ managers: 6, engineers: 8 }), 55, "size()");
+  ok(connected(big) && connected(flat), "generated trees are connected");
+
+  // 4. levels <-> tree
+  [{ leadModel: "opus", managers: 2, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" },
+   { leadModel: "sonnet", managers: 3, managerModel: "opus", engineers: 0, engineerModel: "sonnet" },
+   { leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 5, engineerModel: "haiku" },
+   { leadModel: "haiku", managers: 0, managerModel: "sonnet", engineers: 0, engineerModel: "sonnet" }].forEach(function (c) {
+    var back = T.toLevels(T.fromLevels(c)); ok(back && back.managers === c.managers && back.engineers === c.engineers && back.leadModel === c.leadModel, "round trip " + JSON.stringify(c));
+  });
+  var t1 = T.fromLevels({ leadModel: "opus", managers: 2, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" });
+  ok(T.toLevels(t1) !== null, "a plain levels tree is levels");
+  var ren = permute(t1, [0, 1, 2, 3, 4, 5, 6]); ren[3].role_title = "Graph builder"; ok(T.toLevels(ren) === null, "a rename makes it custom");
+  var mod = permute(t1, [0, 1, 2, 3, 4, 5, 6]); mod[4].model = "opus"; ok(T.toLevels(mod) === null, "one engineer on another model makes it custom");
+  var eff = permute(t1, [0, 1, 2, 3, 4, 5, 6]); eff[2].effort = "max"; ok(T.toLevels(eff) === null, "another effort makes it custom");
+  ok(T.toLevels(T.addChild(t1, 3, {}).members) === null, "an extra report makes it custom (uneven)");
+  ok(T.toLevels(T.remove(t1, 3).members) === null, "a removed engineer makes it custom");
+  var deep = T.addChild(T.fromLevels({ leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" }), 1, {}).members; ok(T.toLevels(deep) === null, "a grandchild is not a levels shape");
+  ok(T.toLevels(permute(t1, [0, 1, 3, 4, 2, 5, 6])) !== null, "levels shape does not depend on where in the array the members sit");
+
+  // 5. reparent and its cycle rule
+  var ch = T.fromLevels({ leadModel: "opus", managers: 2, managerModel: "sonnet", engineers: 2, engineerModel: "sonnet" });
+  var mgr1 = byTitle(ch, "Manager 1"), e1 = byTitle(ch, "Engineer 1"), e3 = byTitle(ch, "Engineer 3"), mgr2 = byTitle(ch, "Manager 2");
+  ok(!T.reparent(ch, mgr1, e1).ok, "a manager cannot move under their own engineer");
+  ok(!T.reparent(ch, mgr1, mgr1).ok, "nobody reports to themselves");
+  ok(!T.reparent(ch, 0, mgr1).ok, "the lead cannot be moved");
+  var grand = T.addChild(ch, e1, { role_title: "Intern" }).members, intern = byTitle(grand, "Intern");
+  ok(!T.reparent(grand, byTitle(grand, "Manager 1"), intern).ok, "nor under their grandchild");
+  ok(!T.reparent(ch, e1, 99).ok && !T.reparent(ch, e1, null).ok, "no such parent is refused");
+  var mv = T.reparent(ch, e3, mgr1); ok(mv.ok && mv.members[e3].parent === mgr1, "an engineer moves to another manager");
+  ok(ch[e3].parent === mgr2, "reparent does not change the input");
+  ok(connected(mv.members), "still one connected tree after a move");
+  eq(titles(ch, T.validParents(ch, mgr1)).sort(), ["Engineer 1", "Engineer 2", "Engineer 3", "Engineer 4", "Manager 2", "Team lead"].filter(function (t) { return t !== "Engineer 1" && t !== "Engineer 2"; }).sort(), "validParents of a manager excludes itself and its own reports");
+  eq(titles(ch, T.validParents(ch, e1)).sort(), ["Engineer 2", "Engineer 3", "Engineer 4", "Manager 1", "Manager 2", "Team lead"], "validParents of an engineer excludes only itself");
+  eq(T.validParents(ch, 0), [], "the lead has nowhere to move");
+  var moved = T.reparent(mv.members, byTitle(mv.members, "Manager 2"), byTitle(mv.members, "Manager 1")); ok(moved.ok && connected(moved.members), "a manager may move under another manager");
+
+  // 6. remove: reports move up
+  var rm = T.remove(ch, mgr1); ok(rm.ok, "remove ok");
+  var rt = rm.members; ok(rt.length === ch.length - 1 && connected(rt), "one fewer, still connected");
+  ["Engineer 1", "Engineer 2"].forEach(function (t) { ok(rt[byTitle(rt, t)].parent === 0, t + " moved up to the lead"); });
+  ok(rt[byTitle(rt, "Engineer 3")].parent === byTitle(rt, "Manager 2"), "other branches are untouched after reindexing");
+  ok(!T.remove(ch, 0).ok, "the lead cannot be removed");
+  var rm2 = T.remove(grand, byTitle(grand, "Engineer 1")); ok(rm2.members[byTitle(rm2.members, "Intern")].parent === byTitle(rm2.members, "Manager 1"), "a grandchild moves up to the removed person's manager");
+  ok(ch[mgr1] && ch.length === 7, "remove does not change the input");
+
+  // 7. add: lands under the chosen parent, any parent; capped
+  var a2 = T.addChild(ch, mgr2, { role_title: "New agent" }); ok(a2.ok && a2.members[a2.index].parent === mgr2, "added under Manager 2");
+  var big40 = T.fromLevels({ leadModel: "opus", managers: 0, managerModel: "sonnet", engineers: 39, engineerModel: "sonnet" });
+  ok(big40.length === 40 && !T.addChild(big40, 0, {}).ok, "the 41st agent is refused");
+
+  // 8. counts and an empty team
+  eq(T.counts(T.fromLevels({ leadModel: "opus", managers: 1, managerModel: "sonnet", engineers: 1, engineerModel: "haiku" })), { total: 3, opus: 1, sonnet: 1, haiku: 1 }, "model counts");
+  eq(T.layout([], W).nodes.length, 0, "an empty team lays out empty");
+
+  document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+})();
+</script>
