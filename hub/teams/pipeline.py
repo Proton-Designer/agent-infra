@@ -244,6 +244,7 @@ async def _set_state(
     *,
     assignee: str | None = None,
     claim: bool = False,
+    rule: str | None = None,
 ) -> None:
     """Move the underlying task state in one transaction, with the same message/notify side effects as update_task."""
     await get_limits(state).guard_paused(db, ctx)
@@ -273,7 +274,8 @@ async def _set_state(
             ctx.agent_id,
             "task.stage",
             r["message_id"],
-            {"from": cur_state, "to": new, "note": note},
+            {"from": cur_state, "to": new, "note": note}
+            | ({"assigned_to": assignee, "rule": rule} if rule else {}),
         )
         posted = await dtasks._record_update(c, r["message_id"], ctx.agent_id, new, note, None)
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
@@ -306,20 +308,21 @@ async def move_task(
     if cur == "blocked" and stage == "in_progress":
         return await unblock_task(db, state, ctx, task_id, note)
     if (cur, stage) == ("backlog", "in_progress"):
+        rule: str | None = None
         who = r["assignee_id"] or ctx.agent_id
-        if (
-            r["assignee_id"]
-            and r["assignee_id"] != ctx.agent_id
-            and not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team))
-        ):
-            raise HubError(403, "this task is assigned to someone else")
-        if (
-            who != r["assignee_id"]
-            and r["assignee_id"] is None
-            and not await cm.member_of(db, team["id"], who)
-        ):
-            raise HubError(403, "only a team member can take a task")
-        await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True)
+        if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
+            if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+                raise HubError(403, "this task is assigned to someone else")
+        elif r["assignee_id"] is None and not await cm.member_of(db, team["id"], who):
+            # An owner/admin/director (not a member) or the lead moving an UNASSIGNED task to In progress: it goes to the team lead
+            # (the lead moving it is the lead). Members keep the plain rule: they take it themselves. Audited with the rule used.
+            if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+                raise HubError(403, "only a team member can take a task")
+            who = team["lead_agent_id"]
+            if not who:
+                raise HubError(409, "this team has no lead to assign the task to")
+            rule = "assigned_to_team_lead"
+        await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True, rule=rule)
     elif (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
     elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
@@ -341,6 +344,7 @@ async def move_task(
             )
     else:
         raise HubError(409, f"cannot move a task from {cur} to {stage}")
+    out = await get_task(db, ctx, task_id)
     await cm.emit(
         state,
         db,
@@ -350,11 +354,11 @@ async def move_task(
             "team_id": team["id"],
             "stage": stage,
             "from_stage": cur,
-            "assignee_id": r["assignee_id"],
+            "assignee_id": out["assignee_id"],
         },
         team["id"],
     )
-    return await get_task(db, ctx, task_id)
+    return out
 
 
 # --------------------------------------------------------------------------------------- blockers

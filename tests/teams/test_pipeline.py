@@ -497,3 +497,44 @@ async def test_unauthenticated_and_unknown_task(hub, path):
             json={"stage": "review", "on_kind": "owner", "on_id": "ayman", "reason": "r"},
         )
     ).status_code == 404
+
+
+async def test_owner_or_lead_moving_an_unassigned_task_assigns_it(hub):
+    t = await make_team(hub)
+    lead_id = (await t.call("owner", "GET", "/v1/teams/kg2")).json()["lead_agent_id"]
+    # owner (not a member) takes an UNASSIGNED backlog task: it goes to the team lead, audited
+    k = (await add(t))["id"]
+    row = await hub.db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (k,))
+    assert row["assignee_id"] is None
+    r = await t.call("owner", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stage"] == "in_progress" and body["assignee_id"] == lead_id
+    row = await hub.db.fetchone(
+        "SELECT detail FROM audit_log WHERE action='task.stage' AND target=? ORDER BY at DESC", (k,)
+    )
+    d = json.loads(row["detail"])
+    assert d["rule"] == "assigned_to_team_lead" and d["assigned_to"] == lead_id
+    # an admin (also not a member) gets the same rule
+    k2 = (await add(t))["id"]
+    r = await t.call("admin", "PUT", f"/v1/tasks/{k2}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and r.json()["assignee_id"] == lead_id
+    # the lead moving an unassigned task takes it itself
+    k3 = (await add(t))["id"]
+    r = await t.call("lead", "PUT", f"/v1/tasks/{k3}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and r.json()["assignee_id"] == lead_id
+    # members keep today's rule: they take it themselves; an assigned task stays assigned to its owner
+    k4 = (await add(t))["id"]
+    r = await t.call("e1", "PUT", f"/v1/tasks/{k4}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and r.json()["assignee_id"] == "kg2-engineer-1"
+    k5 = (await add(t, assignee="kg2-engineer-2"))["id"]
+    assert (
+        await t.call("e1", "PUT", f"/v1/tasks/{k5}/stage", json={"stage": "in_progress"})
+    ).status_code == 403
+    r = await t.call("owner", "PUT", f"/v1/tasks/{k5}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and r.json()["assignee_id"] == "kg2-engineer-2"  # not reassigned
+    # a non-member without cross-team power still cannot (404: the team is not visible to them)
+    k6 = (await add(t))["id"]
+    assert (
+        await t.call("outsider", "PUT", f"/v1/tasks/{k6}/stage", json={"stage": "in_progress"})
+    ).status_code == 404
