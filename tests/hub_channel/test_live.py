@@ -339,9 +339,11 @@ async def test_upload_attachment_then_send_then_the_peer_reads_it_with_get_attac
             await a.handshake()
             await b.handshake()
 
-            async def call(child, name, args):
+            async def call(
+                child: Child, name: str, args: dict[str, Any]
+            ) -> tuple[dict[str, Any], dict[str, Any]]:
                 r = (await child.request("tools/call", {"name": name, "arguments": args}))["result"]
-                return r, json.loads(r["content"][0]["text"]) if not r.get("isError") else None
+                return r, json.loads(r["content"][0]["text"]) if not r.get("isError") else {}
 
             r, up = await call(a, "upload_attachment", {"path": str(f), "to_agent": "bob"})
             assert not r.get("isError") and up["name"] == "notes.txt" and up["size"] == 16
