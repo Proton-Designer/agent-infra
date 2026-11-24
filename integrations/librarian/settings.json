@@ -1,4 +1,5 @@
 {
+  "enabledMcpjsonServers": ["brain_write"],
   "permissions": {
     "allow": [
       "mcp__claude_ai_Google_Drive__search_files",
@@ -29,7 +30,8 @@
       "mcp__hub__get_history",
       "mcp__hub__ack",
       "mcp__hub__list_agents",
-      "mcp__brain"
+      "mcp__brain",
+      "mcp__brain_write"
     ],
     "deny": [
       "Bash",
