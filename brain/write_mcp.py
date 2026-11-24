@@ -4,6 +4,8 @@ Why: the claude.ai Drive connector can only modify files Claude created, so note
 uses the Drive service account (shared on the Atlas folder as WRITER) with scope `drive`. That credential object is separate from the
 indexer's and brain-mcp's, which stay exactly drive.readonly (brain/auth.py is untouched).
 
+Google Docs are edited IN PLACE through the Docs API (brain/write_docs.py, scope `documents` on the same service account): edit_note and set_frontmatter change only the
+characters / header paragraphs involved; update_note on a Doc stays a whole-Doc rewrite from markdown (new content only).
 Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, edit_note, set_frontmatter, rename_note, move_note. Hard limits:
 - every call: the file (and for a move both parents) must have the Atlas folder as an ancestor, and must not be trashed;
 - NO create, trash, delete, permission or sharing tools exist (the service account has no storage quota; new notes stay on the connector);
@@ -22,6 +24,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
+
+from brain.write_docs import (
+    DocsApi,
+    DocsRefused,
+    GoogleDocsApi,
+    flatten,
+    plan_edit,
+    plan_frontmatter,
+)
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 ATLAS_ID = "1g7thiA4_L57wihCfJalOiy2d9MY1WArz"  # the Brain folder (Atlas); BRAIN_WRITE_ROOT_ID overrides (tests, a moved brain)
@@ -233,8 +244,9 @@ class Writer:
         root_id: str = ATLAS_ID,
         log_path: str | None = None,
         clock: Callable[[], float] = time.time,
+        docs: DocsApi | None = None,
     ) -> None:
-        self.drive, self.root = drive, root_id
+        self.drive, self.root, self.docs = drive, root_id, docs
         self.log_path = Path(
             os.path.expanduser(log_path or os.environ.get("BRAIN_WRITE_LOG") or LOG_FILE)
         )
@@ -303,7 +315,11 @@ class Writer:
         meta = self._guarded(file_id)
         mime = meta.get("mimeType", "")
         text = ""
-        if mime == DOC_MIME or mime in MD_MIMES:
+        fmt = "markdown"
+        if mime == DOC_MIME and self.docs is not None:
+            # the document's own text, exactly what edit_note matches (no ** or # marks, no escapes), headers as `key: value` lines
+            text, fmt = flatten(self._docs_get(file_id)).text, "plain_text"
+        elif mime == DOC_MIME or mime in MD_MIMES:
             text = self.drive.read_text(file_id, mime, TEXT_CAP)
         return {
             "id": meta["id"],
@@ -318,6 +334,7 @@ class Writer:
             "modifiedTime": meta.get("modifiedTime"),
             "capabilities": meta.get("capabilities") or {},
             "text": text[:TEXT_CAP],
+            "text_format": fmt,
             "text_truncated": len(text) > TEXT_CAP,
         }
 
@@ -402,6 +419,59 @@ class Writer:
             "modifiedTime": new.get("modifiedTime"),
         }
 
+    def _docs_get(self, file_id: str) -> dict[str, Any]:
+        assert self.docs is not None
+        try:
+            return self.docs.get(file_id)
+        except Exception as e:
+            status = getattr(getattr(e, "resp", None), "status", "")
+            raise WriteRefused(
+                f"the Google Docs API could not read this Doc ({type(e).__name__} {status})".strip()
+            ) from None
+
+    def _doc_apply(
+        self,
+        file_id: str,
+        meta: dict[str, Any],
+        doc: dict[str, Any],
+        requests: list[dict[str, Any]],
+        tool: str,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """One batchUpdate on the Doc itself, refused by Google if the Doc changed since `doc` was read (requiredRevisionId)."""
+        assert self.docs is not None
+        try:
+            self.docs.batch_update(file_id, requests, doc.get("revisionId"))
+        except Exception as e:
+            status = getattr(getattr(e, "resp", None), "status", "")
+            if str(status) == "400" and "revision" in str(e).lower():
+                raise WriteRefused(
+                    "the note changed while this edit was being prepared: read it again"
+                ) from None
+            raise
+        new = self.drive.get(file_id)
+        self._log(
+            tool,
+            meta,
+            meta.get("modifiedTime"),
+            new.get("modifiedTime"),
+            via="docs_api",
+            requests=len(requests),
+            **extra,
+        )
+        return {
+            "id": file_id,
+            "title": new.get("name"),
+            "mimeType": new.get("mimeType"),
+            "modifiedTime": new.get("modifiedTime"),
+        }
+
+    def _need_docs(self) -> None:
+        if self.docs is None:
+            raise WriteRefused(
+                "the Google Docs API is not configured here: Google Docs cannot be edited in place"
+            )
+
     def set_frontmatter(
         self, file_id: str, fields: dict[str, Any], expected_modified_time: str
     ) -> dict[str, Any]:
@@ -413,23 +483,33 @@ class Writer:
             if not isinstance(k, str) or not _KEY.match(k):
                 raise WriteRefused(f"{k!r} is not a frontmatter key (letters, digits, _ and -)")
         meta, mime = self._writable(file_id, expected_modified_time)
+        if (
+            mime == DOC_MIME
+        ):  # the Doc's own header paragraphs, edited by index: nothing else in the Doc is touched
+            self._need_docs()
+            doc = self._docs_get(file_id)
+            lines = {
+                k: (None if v is None else f"{k}: {render_value(v)}") for k, v in fields.items()
+            }
+            try:
+                reqs = plan_frontmatter(flatten(doc), lines)
+            except DocsRefused as e:
+                raise WriteRefused(str(e)) from None
+            res = self._doc_apply(
+                file_id, meta, doc, reqs, "set_frontmatter", fields=sorted(fields)
+            )
+            res["fields"] = sorted(fields)
+            return res
         full = self.drive.read_full(file_id, mime)
-        if mime == DOC_MIME:
-            from brain.docs import normalize_export
-
-            full = normalize_export(
-                full
-            )  # the Doc's header paragraphs as a `---` block (doc_markdown turns it back on write)
         merged = merge_frontmatter(full, fields)
         res = self._write_back(
             file_id, meta, mime, merged, "set_frontmatter", fields=sorted(fields)
         )
         res["fields"] = sorted(fields)
-        if mime != DOC_MIME:
-            m = _FM.match(merged)
-            tail = merged[m.end() :] if m else merged
-            after = self.drive.read_full(file_id, mime)
-            res["body_verified"] = after.endswith(tail)
+        m = _FM.match(merged)
+        tail = merged[m.end() :] if m else merged
+        after = self.drive.read_full(file_id, mime)
+        res["body_verified"] = after.endswith(tail)
         return res
 
     def edit_note(
@@ -446,6 +526,20 @@ class Writer:
         if old_text == new_text:
             raise WriteRefused("old_text and new_text are identical: nothing to change")
         meta, mime = self._writable(file_id, expected_modified_time)
+        if (
+            mime == DOC_MIME
+        ):  # replace exactly those characters through the Docs API: formatting elsewhere is untouched
+            self._need_docs()
+            doc = self._docs_get(file_id)
+            try:
+                reqs = plan_edit(flatten(doc), old_text, new_text)
+            except DocsRefused as e:
+                raise WriteRefused(str(e)) from None
+            res = self._doc_apply(
+                file_id, meta, doc, reqs, "edit_note", removed=len(old_text), added=len(new_text)
+            )
+            res["replaced_characters"] = len(old_text)
+            return res
         full = self.drive.read_full(file_id, mime)
         n = full.count(old_text)
         if n == 0:
@@ -565,7 +659,8 @@ def build_server(writer: Writer):
         """Change PART of an existing note without resending it: the server replaces the exact text `old_text` with `new_text` in the
         full stored note (no size cap). `old_text` must match exactly once (copy it from note_info, include enough surrounding text);
         refused if it is missing, appears more than once, or the note changed since `expected_modified_time`. Use this for every body
-        fix, link fix or sentence change. (For a Google Doc the note is re-imported from its markdown, so formatting can be normalised.)"""
+        fix, link fix or sentence change. For a Google Doc the replace is made IN PLACE through the Docs API on exactly those characters: old_text is matched against the document's plain text
+        (as note_info shows it: no ** or # marks), must sit inside one paragraph or table cell, and everything else in the Doc keeps its formatting."""
         return await run(writer.edit_note, file_id, old_text, new_text, expected_modified_time)
 
     @mcp.tool()
@@ -574,7 +669,7 @@ def build_server(writer: Writer):
     ) -> dict[str, Any]:
         """Change only the frontmatter of a note, server-side: `fields` maps keys (summary, tags, type, aliases, status, ...) to new
         values (text, number, true/false, or a list of text); a value of null removes the key; keys you do not name are untouched.
-        The note body is NOT sent and is kept byte-for-byte (for .md files verified after the write). Works on notes of any size.
+        The note body is NOT sent and is kept byte-for-byte (for .md files verified after the write; for a Google Doc only its header paragraphs are edited, in place). Works on notes of any size.
         Use this, not update_note, for summaries, tags and other metadata."""
         return await run(writer.set_frontmatter, file_id, fields, expected_modified_time)
 
@@ -593,10 +688,10 @@ def build_server(writer: Writer):
 
 def main() -> None:
     root = os.environ.get("BRAIN_WRITE_ROOT_ID") or ATLAS_ID
+    key = os.environ.get("BRAIN_WRITE_KEY_FILE") or KEY_FILE
     build_server(
         Writer(
-            GoogleWriteDrive.from_key_file(os.environ.get("BRAIN_WRITE_KEY_FILE") or KEY_FILE),
-            root_id=root,
+            GoogleWriteDrive.from_key_file(key), root_id=root, docs=GoogleDocsApi.from_key_file(key)
         )
     ).run()
 

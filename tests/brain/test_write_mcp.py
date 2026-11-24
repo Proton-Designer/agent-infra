@@ -319,19 +319,6 @@ def test_set_frontmatter_guards(fx):
     assert not [c for c in d.calls if c[0] == "update"]  # every refusal wrote nothing
 
 
-def test_set_frontmatter_on_a_google_doc_writes_header_paragraphs_and_keeps_the_body(fx):
-    d, w = fx
-    d.text[DOC] = (
-        "title: Doc\n\n\ntype: source\n\n\nBody line one.\n\nBody line two with \\[\\[Link\\]\\].\n"
-    )
-    w.set_frontmatter(DOC, {"summary": "S"}, mt(d, DOC))
-    out = d.text[DOC]
-    assert out.startswith(
-        "title: Doc\n\ntype: source\n\nsummary: S\n\n"
-    )  # one key: value paragraph per line (the shape the indexer reads)
-    assert "Body line one.\n\nBody line two with [[Link]]." in out and "---" not in out
-
-
 def test_edit_note_replaces_exactly_one_occurrence_and_touches_nothing_else(fx):
     d, w = fx
     head = "---\ntype: note\n---\n"
