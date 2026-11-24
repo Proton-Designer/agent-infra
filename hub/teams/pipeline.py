@@ -22,6 +22,13 @@ VOICE_MAX_AGE_S = (
     12 * 3600
 )  # an owner blocker older than this is never spoken (it would be old news)
 VOICE_MAX_ATTEMPTS = 5
+BLOCK_NOTIFY_LIMIT = 3  # blocks (hence notifications) per hour per (blocking agent, target)
+SERVICE_KINDS = (
+    "service",
+    "bridge",
+    "voice",
+    "system",
+)  # identities that must never be woken as a blocker
 
 
 def _age_s(iso: str) -> float:
@@ -527,31 +534,39 @@ async def block_task(
         if owner is None:
             raise HubError(422, "on_id must be the owner agent (ayman)")
     elif on_kind == "team":
-        # a member may block on its own team, a lead on any team, a teams-holder on any; an unseen team is a 404
-        target = await db.fetchone(
-            "SELECT id FROM teams WHERE id=? AND status!='archived'", (on_id,)
-        )
-        allowed = target is not None and (
-            cm.sees_all(ctx)
-            or on_id == team["id"]
-            or await cm.is_lead(db, ctx, team)
-            or bool(await cm.member_of(db, on_id, ctx.agent_id))
-        )
-        if not allowed:
+        if not await db.fetchone("SELECT 1 FROM teams WHERE id=? AND status!='archived'", (on_id,)):
             raise HubError(404, "blocking team not found")
     else:
-        # an agent that exists AND is reachable through the team structure: a member of this team, a lead of any team, or the owner
-        ok = await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (on_id,))
-        reach = cm.sees_all(ctx) or bool(
-            await db.fetchone(
-                "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived'"
-                " WHERE m.agent_id=? AND m.removed_at IS NULL AND (m.team_id=? OR t.lead_agent_id=m.agent_id)",
-                (on_id, team["id"]),
-            )
-            or await db.fetchone("SELECT 1 FROM agents WHERE id=? AND trust_tier='owner'", (on_id,))
+        # any existing, live agent that is not a service identity (Ayman: "blocked on another agent, another team, or me")
+        row = await db.fetchone(
+            "SELECT kind FROM agents WHERE id=? AND revoked_at IS NULL", (on_id,)
         )
-        if not (ok and reach):
+        if row is None or row["kind"] in SERVICE_KINDS:
             raise HubError(404, "blocking agent not found")
+    if on_kind in ("agent", "team") and not cm.is_owner(ctx):
+        # notifications wake someone: at most BLOCK_NOTIFY_LIMIT blocks per hour from one agent on one target, refusals audited
+        n = await db.fetchone(
+            "SELECT COUNT(*) n FROM task_blockers WHERE created_by=? AND on_kind=? AND on_id=? AND created_at>?",
+            (ctx.agent_id, on_kind, on_id, _ago(3600)),
+        )
+        if n["n"] >= BLOCK_NOTIFY_LIMIT:
+            async with db.write() as c:
+                await audit(
+                    c,
+                    ctx.agent_id,
+                    "task.block_limited",
+                    task_id,
+                    {"on_kind": on_kind, "on_id": on_id},
+                    ok=False,
+                )
+            raise HubError(
+                429,
+                {
+                    "code": "rate_limited",
+                    "message": f"at most {BLOCK_NOTIFY_LIMIT} blocks per hour from you on {on_id}",
+                    "retry_after": 600,
+                },
+            )
     if r["on_kind"]:
         raise HubError(409, "task already has an open blocker; unblock it first")
     if r["state"] == "submitted":

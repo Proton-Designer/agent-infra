@@ -59,7 +59,7 @@ async def test_create_makes_team_room_run_and_members(hub):
     )
     runs = (await t.call("owner", "GET", "/v1/teams/kg2/provision-runs")).json()["runs"]
     assert runs[0]["action"] == "create" and runs[0]["state"] == "requested"
-    assert (await t.call("owner", "POST", "/v1/teams", json=spec())).status_code == 422  # id taken
+    assert (await t.call("owner", "POST", "/v1/teams", json=spec())).status_code == 409  # id taken
 
 
 async def test_permission_matrix_teams(hub):

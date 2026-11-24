@@ -9,7 +9,7 @@ import json
 import pytest
 
 from tests.mcp.conftest import Env, with_env
-from tests.teams.conftest import WORK, make_team
+from tests.teams.conftest import WORK, make_team, spec
 from tests.teams.test_pipeline import add, dms
 from tests.teams.test_teams_mcp import call, setup
 
@@ -138,7 +138,11 @@ async def test_voice_retry_is_bounded_by_attempts_and_age(hub, monkeypatch):
     assert await dms(hub, "jarvis-mini") == []
 
 
-async def test_block_targets_are_limited_to_what_the_blocker_can_reach(hub):
+async def test_block_targets_any_live_non_service_agent_or_team_but_rate_limited(hub):
+    """Ayman: 'blocked on another agent, another team, or me'. Target must exist and be live, not a service identity;
+    notifications are limited to 3 per hour per (blocking agent, target), refusals audited."""
+    from hub.agents import service
+
     t = await make_team(hub)
     other = {
         "id": "zz",
@@ -147,6 +151,13 @@ async def test_block_targets_are_limited_to_what_the_blocker_can_reach(hub):
         "members": [{"key": "l", "role_title": "L", "role_key": "lead", "model": "opus"}],
     }
     assert (await t.call("owner", "POST", "/v1/teams", json=other)).status_code == 201
+    await service.create_permanent(
+        hub.db, "t", id="voice-1", kind="voice", tier="local", scopes=["hub:read"]
+    )
+    await service.create_permanent(
+        hub.db, "t", id="gone-agent", kind="claude_code", tier="local", scopes=["hub:read"]
+    )
+    await service.revoke(hub.db, "t", "gone-agent")
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
 
@@ -158,42 +169,63 @@ async def test_block_targets_are_limited_to_what_the_blocker_can_reach(hub):
             json={"on_kind": on_kind, "on_id": on_id, "reason": "r"},
         )
 
-    # an engineer cannot DM-and-wake an arbitrary agent id, nor another team it is not in; nothing is created
+    async def unblock():
+        assert (await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")).status_code == 200
+
+    # refused with 404 and nothing created: missing, revoked, a voice/system service identity, an archived or missing team
     for kind, oid in (
-        ("agent", "outsider"),
-        ("agent", "noscope"),
         ("agent", "ghost"),
-        ("team", "zz"),
+        ("agent", "gone-agent"),
+        ("agent", "voice-1"),
+        ("agent", "system"),
         ("team", "ghost"),
     ):
         assert (await blk(kind, oid)).status_code == 404, (kind, oid)
     assert not await hub.db.fetchone("SELECT 1 FROM task_blockers WHERE task_id=?", (k,))
-    assert await dms(hub, "outsider") == []
-    # reachable: a member of the same team, the lead of any team, the owner
-    assert (await blk("agent", "zz-lead-1")).status_code == 200  # lead of another team
-    await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")
-    assert (await blk("agent", "kg2-engineer-2")).status_code == 200
-    await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")
-    assert (await blk("owner", "ayman")).status_code == 200
-    await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")
-    # a lead may block on another team; a teams-holder may block on anything that exists
+    # wanted: another team's agent, a stranger agent, another team, the owner
+    for kind, oid in (
+        ("agent", "outsider"),
+        ("agent", "kg2-engineer-2"),
+        ("team", "zz"),
+        ("owner", "ayman"),
+    ):
+        assert (await blk(kind, oid)).status_code == 200, (kind, oid)
+        await unblock()
+    # the 3-per-hour limit counts per (blocking agent, target): outsider has had 1, so two more pass and the 4th is refused
+    for _ in range(2):
+        assert (await blk("agent", "outsider")).status_code == 200
+        await unblock()
+    r = await blk("agent", "outsider")
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "rate_limited"
+    assert len(await dms(hub, "outsider", "task_blocked")) == 3  # nobody was woken a 4th time
     assert (
-        await t.call(
-            "lead",
-            "POST",
-            f"/v1/tasks/{k}/block",
-            json={"on_kind": "team", "on_id": "zz", "reason": "r"},
-        )
-    ).status_code == 200
-    await t.call("lead", "POST", f"/v1/tasks/{k}/unblock")
+        await blk("agent", "kg2-engineer-2")
+    ).status_code == 200  # another target is its own budget
+    await unblock()
+    assert await hub.db.fetchone(
+        "SELECT 1 FROM audit_log WHERE action='task.block_limited' AND agent_id='kg2-engineer-1'"
+    )
+    # the owner is not throttled; an hour later the budget is back
+    await hub.db.conn.execute(
+        "UPDATE task_blockers SET created_at='2020-01-01T00:00:00.000Z' WHERE on_id='outsider'"
+    )
+    await hub.db.conn.commit()
+    assert (await blk("agent", "outsider")).status_code == 200
+
+
+async def test_duplicate_team_id_or_name_is_a_409(hub):
+    t = await make_team(hub)
+    r = await t.call("owner", "POST", "/v1/teams", json=spec())
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    r = await t.call("owner", "POST", "/v1/teams?dry_run=true", json=spec())
+    assert r.status_code == 409  # a dry run says the same as the real call
+    r = await t.call("owner", "POST", "/v1/teams", json=spec(id="kg3"))  # same name, new id
+    assert r.status_code == 409
     assert (
-        await t.call(
-            "director",
-            "POST",
-            f"/v1/tasks/{k}/block",
-            json={"on_kind": "agent", "on_id": "outsider", "reason": "r"},
-        )
-    ).status_code == 200
+        await t.call("owner", "POST", "/v1/teams", json=spec(id="kg3", name="Knowledge Graph 3"))
+    ).status_code == 201
+    # a malformed team is still 422, not 409
+    assert (await t.call("owner", "POST", "/v1/teams", json=spec(color="mauve"))).status_code == 422
 
 
 async def test_upload_size_is_checked_before_anything_is_parsed(hub):

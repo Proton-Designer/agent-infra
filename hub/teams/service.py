@@ -355,11 +355,11 @@ async def create_team(
     plan, merrs = _plan_members(slug or "t", spec.get("members"))
     errs += merrs
     if not errs and await db.fetchone("SELECT 1 FROM teams WHERE id=?", (slug,)):
-        errs.append(_bad("id", "team id already taken"))
+        raise HubError(409, {"code": "conflict", "message": f"team id {slug} is already taken"})
     if not errs and await db.fetchone(
         "SELECT 1 FROM teams WHERE lower(name)=lower(?) AND status!='archived'", (name,)
     ):
-        errs.append(_bad("name", "a team with this name exists"))
+        raise HubError(409, {"code": "conflict", "message": "a team with this name exists"})
     if errs:
         raise HubError(422, {"code": "invalid", "message": "invalid team", "errors": errs})
     planned = {
