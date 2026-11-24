@@ -24,6 +24,7 @@ from hub.agents import service as agents
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, authenticate_token, get_db
 from hub.auth.limiter import client_ip
+from hub.console import timefmt
 from hub.console.text import reveal
 from hub.dashboard import auth
 from hub.db.conn import Database
@@ -40,6 +41,9 @@ from hub.rooms.errors import HubError
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
+templates.env.filters.update(
+    {"t12": timefmt.t12, "d12": timefmt.d12, "w12": timefmt.w12}
+)  # TASK-172: 12-hour local times
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
 RECENT = 30

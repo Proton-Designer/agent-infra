@@ -5,6 +5,7 @@
 <form id="f" data-composer data-mentions='[{"id":"oauth-claude-ai-cb7f","names":["oauth-claude-ai-cb7f","duet"]},{"id":"spectre","names":["spectre"]},{"id":"cc-mini-dev","names":["cc-mini-dev"]}]'>
 <input type="hidden" name="mentions" value=""><textarea name="body" rows="1"></textarea><button class="primary">Send</button></form>
 <ul id="feed" class="bubbles" data-chat></ul>
+<script src="../../../hub/dashboard/static/fmt.js"></script>
 <script src="../../../hub/dashboard/static/mentions.js"></script>
 <script src="../../../hub/dashboard/static/composer.js"></script>
 <script src="../../../hub/dashboard/static/chat.js"></script>
@@ -74,6 +75,25 @@ document.addEventListener("DOMContentLoaded", function () {  // after composer.j
   ok(host.querySelector(".mention").textContent === "@spectre", "a mention is highlighted");
   var e2 = document.createElement("div"); window.Chat.render(e2, "mail a@spectre.com"); ok(!e2.querySelector(".mention"), "an email is not highlighted");
 
+  // ---- 12-hour local times and short dates (TASK-172): one formatter
+  var F = window.Fmt, nowd = new Date(), yday = new Date(nowd.getFullYear(), nowd.getMonth(), nowd.getDate() - 1, 9, 5), old = new Date(nowd.getFullYear(), 0, 3, 8, 7), prior = new Date(nowd.getFullYear() - 1, 10, 24, 18, 30);
+  eq(F.time(new Date(2026, 10, 24, 13, 29)), "1:29 PM", "afternoon is 12-hour with PM");
+  eq(F.time(new Date(2026, 10, 24, 0, 5)), "12:05 AM", "just after midnight is 12:05 AM");
+  eq(F.time(new Date(2026, 10, 24, 12, 0)), "12:00 PM", "noon is 12:00 PM");
+  eq(F.time(new Date(2026, 10, 24, 23, 59)), "11:59 PM", "late evening");
+  ok(!/\d{2}:\d{2}(?!\s*[AP]M)/.test(F.time(new Date(2026, 10, 24, 15, 0))) && F.time(new Date(2026, 10, 24, 15, 0)) === "3:00 PM", "no 24-hour output");
+  ok(F.time(nowd).indexOf(" ") > 0 && F.time(nowd).indexOf("\u202f") < 0, "a plain space before AM/PM (no narrow NBSP)");
+  eq(F.date(nowd), "Today", "date today"); eq(F.date(yday), "Yesterday", "date yesterday");
+  ok(/^[A-Z][a-z]{2} \d{1,2}$/.test(F.date(old)) || F.date(old) === "Yesterday" || F.date(old) === "Today", "an older date this year is 'Nov 24' style, no year: " + F.date(old));
+  ok(/^[A-Z][a-z]{2} 24, \d{4}$/.test(F.date(prior)), "another year adds the year: " + F.date(prior));
+  eq(F.when(nowd), F.time(nowd), "when(today) is just the time"); eq(F.when(yday), "Yesterday 9:05 AM", "when(yesterday)");
+  ok(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/.test(F.when(old)) || /^(Today|Yesterday)/.test(F.when(old)) || /^\d{1,2}:\d{2} [AP]M$/.test(F.when(old)), "when(older) = 'Nov 24, 1:29 PM': " + F.when(old));
+  eq(F.time("not a date"), "", "garbage in, nothing out");
+  var box12 = document.createElement("div"); box12.innerHTML = '<time datetime="2026-11-24T19:29:03Z">19:29Z</time><span title="2026-11-24T19:29:03.000Z">x</span><span title="a normal tooltip">y</span>';
+  document.body.appendChild(box12); F.fix(document);
+  ok(/[AP]M$/.test(box12.querySelector("time").textContent) && box12.querySelector("time").textContent.indexOf("Z") < 0, "a raw ISO <time> becomes 12-hour local");
+  ok(/[AP]M$/.test(box12.querySelectorAll("span")[0].title) && box12.querySelectorAll("span")[1].title === "a normal tooltip", "an ISO tooltip is reformatted, other tooltips are left alone");
+
   // ---- grouping + day separators + the one-line header, on real <li> rows
   var feed = document.getElementById("feed");
   function row(from, iso, text, id) { var m = { id: id, seq: id, from: from, kind: "text", sent_at: iso, content: text, attachments: [] }; return window.Chat.bubble(m); }
@@ -89,6 +109,8 @@ document.addEventListener("DOMContentLoaded", function () {  // after composer.j
     ok(!!feed.querySelector("li.msg .av") && feed.querySelector(".av").textContent === "AL", "avatar initials");
     ok(!!feed.querySelector("li.msg .mact .act.mid") && feed.querySelector(".mact .mid").textContent === "#1", "the id is only in the hover bar, as a copy button");
     ok(!feed.querySelector(".mhead").textContent.match(/#\d|text/), "the header is name + time only (no #seq, id or kind)");
+    ok(/ [AP]M$/.test(feed.querySelector(".mhead time").textContent) && !/\d\d:\d\d(?! ?[AP]M)/.test(feed.querySelector(".mhead time").textContent), "chat headers show 12-hour time");
+    ok(/^(Today|Yesterday|[A-Z][a-z]{2} \d{1,2})/.test(feed.querySelector("li.daysep").textContent), "day separators use Today / Yesterday / Nov 24");
     document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
   }, 400);
 });

@@ -102,9 +102,7 @@
   // TASK-142: local-time stamps ("3:07 PM", "Mon 11:42 PM" when not today; the ISO time is the tooltip) and emoji reactions
   var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function fmtTs(iso) {
-    var d = new Date(iso); if (isNaN(d.getTime())) return "";
-    var h = d.getHours(), mm = ("0" + d.getMinutes()).slice(-2), t = (h % 12 || 12) + ":" + mm + " " + (h < 12 ? "AM" : "PM"), n = new Date();
-    return d.toDateString() === n.toDateString() ? t : DAYS[d.getDay()] + " " + t;
+    return window.Fmt ? window.Fmt.when(iso) : "";  // TASK-172: one formatter (fmt.js): "1:29 PM", "Yesterday 1:29 PM", "Nov 24, 1:29 PM"
   }
   function stamp(el) { var t = fmtTs(el.getAttribute("datetime")); if (t) el.textContent = t; }
   function stampAll(scope) { $$("time.ts", scope).forEach(stamp); }

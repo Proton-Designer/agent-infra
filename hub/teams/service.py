@@ -802,9 +802,15 @@ async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dic
             if not m["agent_ready"]:
                 continue
             role = "admin" if m["agent_id"] == team["lead_agent_id"] else "member"
+            # TASK-172: team members hear EVERY message in their team room (notify='all'), not only @mentions: the owner posting
+            # "everyone react" without an @ must reach them. An existing 'mentions' row is raised; a deliberate 'none' is kept.
             cur = await c.execute(
-                "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,?,?) ON CONFLICT(room_id, agent_id) DO NOTHING",
+                "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,?,?,'all') ON CONFLICT(room_id, agent_id) DO NOTHING",
                 (team["room_id"], m["agent_id"], role, ts),
+            )
+            await c.execute(
+                "UPDATE members SET notify='all' WHERE room_id=? AND agent_id=? AND notify='mentions'",
+                (team["room_id"], m["agent_id"]),
             )
             if cur.rowcount:
                 joined.append(m["agent_id"])

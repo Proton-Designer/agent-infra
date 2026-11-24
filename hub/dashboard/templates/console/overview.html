@@ -28,7 +28,7 @@
 </section>
 <section class="wide"><h2>Live activity <span id="feed-state" class="muted">connecting…</span> <span class="muted">untrusted peer content, shown as plain text</span></h2>
 <ul id="feed">
-{% for m in view.messages %}<li><div class="meta"><span class="who">{{ m.room }} · {{ m.from }}</span> · <time class="ts" datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at[11:16] }}Z</time></div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
+{% for m in view.messages %}<li><div class="meta"><span class="who">{{ m.room }} · {{ m.from }}</span> · <time class="ts" datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at|t12 }}</time></div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
 </ul>
 </section>
 {% endblock %}
