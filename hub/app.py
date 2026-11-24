@@ -23,6 +23,7 @@ from hub.console.agents_router import router as console_agents_router
 from hub.console.attachments_router import router as console_attachments_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.cc6_router import router as console_cc6_router
+from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
@@ -191,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_setup_router)
     app.include_router(console_teams_router)
     app.include_router(console_home_router)
+    app.include_router(console_home_page_router)
     app.include_router(console_attachments_router)
     app.include_router(console_work_router)
     app.include_router(dashboard_router)

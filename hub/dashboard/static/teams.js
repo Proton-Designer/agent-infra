@@ -53,7 +53,7 @@
   });
 
   // ---------------------------------------------------------------- live regions (SSE, no polling)
-  var MAP = { all: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#files", task: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#drows,#health,#tdirs,#stats", team: "#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "" };  // the Messages panel is live through its own stream (team-messages.js): a re-render would eat the composer
+  var MAP = { all: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#files", task: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#hm-brief-region,#hm-cards-region,#hm-reply,#drows,#health,#tdirs,#stats", team: "#hm-brief-region,#hm-cards-region,#hm-reply,#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "" };  // the Messages panel is live through its own stream (team-messages.js): a re-render would eat the composer
   if (window.EventSource && $$(".hx-region").length) {
     var timer = null, pend = {};
     var es = new EventSource("/dashboard/teams/stream"), seen = false;

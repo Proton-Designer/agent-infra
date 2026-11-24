@@ -1,0 +1,41 @@
+{# TASK-171: the dynamic parts of Home. #hm-brief and #hm-cards are picked out by hx-select; everything peer-written is autoescaped. #}
+<header id="hm-brief" class="hm-brief {{ h.briefing.tone }}">
+<div class="hm-date">{{ h.date_label }} · {{ h.time_label }}</div>
+<h1>{{ h.briefing.headline }}</h1>
+{% if h.briefing.paragraph %}<p>{{ h.briefing.paragraph }}</p>{% endif %}
+</header>
+<div id="hm-cards" class="hm-cards">
+<div class="hm-grid">
+<section class="hm-card hm-needs{% if not h.needs["items"] %} clear{% endif %}" aria-label="Needs you">
+<div class="hm-label">NEEDS YOU</div>
+{% for i in h.needs["items"] %}{% if loop.index0 == 3 and loop.length > 3 %}<details class="hm-more"><summary>{{ loop.length - 3 }} more</summary>{% endif %}
+<article class="hm-item" data-key="{{ i.key }}">
+<div class="hm-title">{{ i.title }}</div>
+<div class="hm-sub">{% if i.team %}{{ i.team.name }} · {% endif %}{{ i.count }} item{{ "s" if i.count != 1 }} · {{ i.age }} ago</div>
+{% if i.summary and i.summary != i.title %}<div class="hm-sum">{{ i.summary }}</div>{% endif %}
+{% if i.asks %}<div class="hm-asks">{% for a in i.asks[:5] %}<span class="hm-chip">{{ a }}</span>{% endfor %}</div>{% endif %}
+<div class="hm-acts"><a class="hm-answer" href="{{ i.actions.answer }}">Answer</a>
+{% for u, label in (("tonight", "Remind me tonight"), ("tomorrow", "Tomorrow")) %}<form class="inline" hx-post="/dashboard/home/snooze" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ i.key }}"><input type="hidden" name="until" value="{{ u }}"><button type="submit" class="hm-link">{{ label }}</button></form>{% endfor %}
+<form class="inline" hx-post="/dashboard/home/done" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ i.key }}"><button type="submit" class="hm-link">Done</button></form></div>
+</article>
+{% if loop.last and loop.length > 3 %}</details>{% endif %}{% else %}
+<div class="hm-title">Nothing needs you</div><div class="hm-sub">Alerts, approvals and replies you owe show up here.</div>
+{% endfor %}
+<div class="hm-quiet">
+{% if h.needs.hidden.count %}{% if show_hidden %}<details open class="hm-hid"><summary>{{ h.needs.hidden.count }} test/system events hidden</summary><ul>{% for x in h.needs.hidden["items"] %}<li><span class="hm-chip off">{{ x.kind }}</span> {{ x.title }}{% if x.count > 1 %} <b>×{{ x.count }}</b>{% endif %}</li>{% endfor %}</ul><button type="button" class="hm-link" hx-get="/dashboard/fragments/home" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML">Hide them again</button></details>
+{% else %}<button type="button" class="hm-link" hx-get="/dashboard/fragments/home?hidden=1" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML">{{ h.needs.hidden.count }} test/system events hidden</button>{% endif %}{% endif %}
+{% if h.needs.snoozed %}<span class="hm-note">{{ h.needs.snoozed }} snoozed</span>{% endif %}
+{% if h.needs.setup %}<a class="hm-note" href="{{ h.needs.setup.href }}">Setup: {{ h.needs.setup.steps_left }} step{{ "s" if h.needs.setup.steps_left != 1 }} left</a>{% endif %}
+</div>
+</section>
+<section class="hm-card hm-teams" aria-label="Your teams">
+<div class="hm-label">YOUR TEAMS</div>
+{% if h.teams|length > 2 %}<ul class="hm-tlist">{% for t in h.teams %}<li><a href="{{ t.href }}"><b>{{ t.name }}</b></a><span class="hm-chip s-{{ t.status }}">{{ t.status }}</span>{% if t.directive %}<progress class="hm-bar sm" value="{{ t.directive.done }}" max="{{ t.directive.total or 1 }}" aria-label="{{ t.directive.title }}"></progress><span class="hm-sub">{{ t.directive.pct }}%</span>{% endif %}<span class="hm-sub">{{ t.online }}/{{ t.members }} online</span></li>{% endfor %}</ul>
+{% else %}{% for t in h.teams %}<div class="hm-team"><div class="hm-trow"><a href="{{ t.href }}"><b>{{ t.name }}</b></a><span class="hm-chip s-{{ t.status }}">{{ t.status }}</span></div>
+{% if t.directive %}<progress class="hm-bar" value="{{ t.directive.done }}" max="{{ t.directive.total or 1 }}" aria-label="{{ t.directive.title }}"></progress><div class="hm-sub">{{ t.directive.title }} · {{ t.directive.done }} of {{ t.directive.total }} · {{ t.online }} of {{ t.members }} agents online</div>{% else %}<div class="hm-sub">No active directive · {{ t.online }} of {{ t.members }} agents online</div>{% endif %}</div>
+{% else %}<div class="hm-title">No teams yet</div>{% endfor %}{% endif %}
+<a class="hm-link" href="/dashboard/agents">{% if h.teams %}All teams{% else %}+ New team{% endif %}</a>
+</section>
+</div>
+<div class="hm-earlier"><span class="hm-lab">Earlier today</span>{% for e in h.earlier %}<a class="hm-ev" href="{{ e.href or '/dashboard/activity' }}">{{ e.text }}</a>{% else %}<span class="hm-ev">Nothing notable yet</span>{% endfor %}<a class="hm-all" href="/dashboard/activity">All activity</a></div>
+</div>

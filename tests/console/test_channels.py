@@ -207,7 +207,7 @@ async def test_hidden_characters_are_shown_visibly_everywhere_messages_appear(hu
     await hub.make("w1")
     await add_message(hub, "w1", body=sneaky)
     c = await login(hub)
-    for path in ("/dashboard/channels/room-general", "/dashboard", "/dashboard/classic"):
+    for path in ("/dashboard/channels/room-general", "/dashboard/activity", "/dashboard/classic"):
         html = (await c.get(path)).text
         assert "‮" not in html and "​" not in html and chr(0xE0044) not in html, path
         assert "[hidden U+202E]" in html, path

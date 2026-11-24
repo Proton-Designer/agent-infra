@@ -71,7 +71,7 @@ async def test_ping_sends_a_dm_and_says_what_the_wake_is(hub):
 async def test_home_is_a_launcher_with_a_jarvis_tile(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
-    page = (await c.get("/dashboard")).text
+    page = (await c.get("/dashboard/activity")).text
     for app in ("Chat", "Agents", "Work", "Brain", "Jarvis", "Security"):
         assert f"<b>{app}</b>" in page
     assert 'class="launcher"' in page

@@ -1,0 +1,192 @@
+"""The Home page (TASK-171, option C): briefing + command bar + cards, live. The data comes from hub.console.home (eng2's server half);
+this module renders it (HTML fragments the page refreshes over the existing SSE) and sends the command-bar message."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+
+from hub.auth.audit import audit
+from hub.auth.deps import AuthContext, get_db
+from hub.auth.limiter import client_ip
+from hub.console import home, service
+from hub.console.home_cmd import CommandError, parse_command
+from hub.dashboard import auth
+from hub.dashboard.router import _owner_or_redirect, render
+from hub.limits import get_limits
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
+
+router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+REPLY_MAX = 700
+REPLY_WINDOW_H = 12
+
+
+async def _mentionable(db: Any) -> list[dict[str, Any]]:
+    from hub.agents.alias import aliases_of
+
+    names = await aliases_of(db)
+    rows = await db.fetchall(
+        "SELECT id FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('system','human') AND id != 'ayman' ORDER BY id LIMIT 200"
+    )
+    return [{"id": r["id"], "names": [r["id"], *names.get(r["id"], [])]} for r in rows]
+
+
+async def latest_reply(db: Any, owner_id: str) -> dict[str, Any] | None:
+    """The newest reply to the owner's most recent command: the last message a peer wrote in the DM room where the owner last spoke
+    (within REPLY_WINDOW_H hours). None when there is no recent command or no reply yet."""
+    cut = home_since(REPLY_WINDOW_H)
+    cmd = await db.fetchone(
+        "SELECT m.room_id, m.seq, m.created_at FROM messages m JOIN rooms r ON r.id=m.room_id AND r.kind='dm'"
+        " WHERE m.sender_id=? AND m.created_at > ? ORDER BY m.seq DESC LIMIT 1",
+        (owner_id, cut),
+    )
+    if cmd is None:
+        return None
+    row = await db.fetchone(
+        "SELECT m.sender_id, m.body, m.created_at FROM messages m WHERE m.room_id=? AND m.seq > ? AND m.sender_id != ?"
+        " ORDER BY m.seq DESC LIMIT 1",
+        (cmd["room_id"], cmd["seq"], owner_id),
+    )
+    peer = await db.fetchone(
+        "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ? LIMIT 1",
+        (cmd["room_id"], owner_id),
+    )
+    return {
+        "room": cmd["room_id"],
+        "href": f"/dashboard/channels/{cmd['room_id']}",
+        "from": row["sender_id"] if row else (peer["agent_id"] if peer else None),
+        "text": service.trunc((row["body"] if row else "") or "", REPLY_MAX) if row else None,
+        "ago": service.ago(row["created_at"]) if row else None,
+        "asked_ago": service.ago(cmd["created_at"]),
+    }
+
+
+def home_since(hours: int) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    return (
+        (datetime.now(UTC) - timedelta(hours=hours))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+@router.get("/fragments/home", response_class=HTMLResponse)
+async def home_fragment(
+    request: Request, hidden: int = 0, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    data = await home.build(get_db(request), request.app.state, ctx, include_hidden=bool(hidden))
+    return render(request, "console/_home.html", h=data, show_hidden=bool(hidden))
+
+
+@router.get("/fragments/home/reply", response_class=HTMLResponse)
+async def reply_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return render(
+        request,
+        "console/_home_reply.html",
+        reply=await latest_reply(get_db(request), ctx.agent_id),
+        error=None,
+    )
+
+
+@router.post("/home/command", response_class=HTMLResponse)
+async def command(
+    request: Request,
+    body: str = Form(default="", max_length=16000),
+    attachments: list[str] = Form(default=[], max_length=5),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """The command bar: `@agent text` -> that agent, anything else -> jarvis-orch. A DM from the owner through the normal send path
+    (contact policy, size, pause, audit and the wake all apply)."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    error = None
+    try:
+        target, text = parse_command(body)
+        from hub.agents import alias
+
+        real = await alias.resolve(db, target)
+        agent = await db.fetchone(
+            "SELECT id FROM agents WHERE id=? AND revoked_at IS NULL AND kind NOT IN ('system')",
+            (real,),
+        )
+        if agent is None or real == ctx.agent_id:
+            raise CommandError(
+                f"No agent called @{target}."
+                if target != "jarvis-orch"
+                else "Jarvis's orchestrator is not available on this hub."
+            )
+        sent = await messages.send_dm(
+            db, ctx, real, text, attachments=attachments, limits=get_limits(request.app.state)
+        )
+        await messages.notify_committed(request.app.state, db, sent, ctx.agent_id)
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "console.dm",
+                real,
+                {"message": sent["id"], "ip": client_ip(request), "via": "home"},
+            )
+    except CommandError as e:
+        error = str(e)
+    except HubError as e:
+        detail = (
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+        error = f"Not sent: {detail} ({e.status_code})"
+    return render(
+        request,
+        "console/_home_reply.html",
+        reply=await latest_reply(db, ctx.agent_id),
+        error=error,
+        sent=error is None,
+    )
+
+
+@router.post("/home/snooze", response_class=HTMLResponse)
+async def snooze(
+    request: Request,
+    key: str = Form(max_length=200),
+    until: str = Form(max_length=20),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    try:
+        await home.snooze(get_db(request), ctx, key, until)
+    except HubError as e:
+        raise HTTPException(e.status_code, detail=e.detail) from None
+    return await home_fragment(request, 0, ctx)
+
+
+@router.post("/home/done", response_class=HTMLResponse)
+async def done(
+    request: Request, key: str = Form(max_length=200), ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    try:
+        await home.done(get_db(request), ctx, key)
+    except HubError as e:
+        raise HTTPException(e.status_code, detail=e.detail) from None
+    return await home_fragment(request, 0, ctx)
+
+
+@router.get("/activity", response_class=HTMLResponse)
+async def activity_page(request: Request) -> Response:
+    """The old Home: notices, who is online, goals, #ops and the live feed. "All activity" on the new Home links here."""
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    db = get_db(request)
+    view = await service.overview(db, request.app.state, got)
+    from hub.console.router import _chrome
+
+    return render(
+        request,
+        "console/activity.html",
+        view=view,
+        **await _chrome(request, got, "overview", view["needs"]),
+    )
