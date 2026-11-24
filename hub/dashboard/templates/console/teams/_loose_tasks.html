@@ -1,0 +1,11 @@
+{% from "console/teams/_macros.html" import avatar %}
+<div class="row ph"><h3 class="sub">Loose tasks <span class="muted">{{ v.cards|length }} not in a team</span></h3><span class="grow"></span>
+<form class="t-loosef row" hx-get="/dashboard/fragments/loose-tasks" hx-target="#loose" hx-swap="innerHTML" hx-trigger="change">
+<label class="opt"><input type="checkbox" name="done" value="1"{% if v.show_done %} checked{% endif %}> Show completed</label>
+<label class="opt"><input type="checkbox" name="tests" value="1"{% if v.show_tests %} checked{% endif %}> Show test tasks{% if v.hidden_tests and not v.show_tests %} <span class="muted">({{ v.hidden_tests }} hidden)</span>{% endif %}</label></form></div>
+{% if v.cards %}<div class="t-loose">{% for st in td.STAGES %}{% set col = v.cards|selectattr("stage", "equalto", st)|list %}{% if col %}
+<section class="col s-{{ st }}" aria-label="{{ td.STAGE_LABEL[st] }}"><header><b>{{ td.STAGE_LABEL[st] }}</b><span class="n">{{ col|length }}</span></header>
+<div class="cards">{% for t in col %}<article class="lcard" data-task="{{ t.id }}"><b>{{ t.title }}</b>
+<div class="row meta">{{ avatar(t.poster) }}<span class="muted">{{ t.poster }}{% if t.assignee %} &rarr; {{ t.assignee }}{% else %} &rarr; unassigned{% endif %}</span><span class="muted age">{{ t.age }}</span></div>
+<div class="row meta small"><span class="muted">{{ t.room }}</span>{% if t.chip %}<span class="t-chip {{ 'blocker' if t.chip == 'failed' else '' }}">{{ t.chip }}</span>{% endif %}{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></article>{% endfor %}</div></section>{% endif %}{% endfor %}</div>
+{% else %}<p class="muted none">No loose tasks{% if not v.show_done %} open right now{% endif %}.</p>{% endif %}

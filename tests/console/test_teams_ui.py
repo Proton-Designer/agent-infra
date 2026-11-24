@@ -30,9 +30,9 @@ async def test_without_the_teams_service_the_classic_pages_stay_and_nothing_is_i
     assert "+ New team" not in agents and "Knowledge Graph" not in agents
     work = (await c.get("/dashboard/work")).text
     assert (
-        "New goal" in work and "New Directive" not in work
-    )  # the old goals board is still the Work page
-    assert "New goal" in (await c.get("/dashboard/work/board")).text
+        "New Directive" in work and "New goal" not in work
+    )  # the old goals board is retired (TASK-162)
+    assert (await c.get("/dashboard/work/board")).status_code == 303
     assert (await c.get("/dashboard/fragments/teams-grid")).text.count("Knowledge Graph") == 0
     r = await c.post(
         "/dashboard/agents/teams",

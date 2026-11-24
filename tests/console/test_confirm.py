@@ -9,7 +9,6 @@ from hub.console import confirm, security
 from tests.console.test_agents import seed as seed_agent
 from tests.console.test_cc6 import FakeBridge
 from tests.console.test_console import HX, ct_of, fake_probe, login
-from tests.console.test_work import seed as seed_work
 
 
 # ------------------------------------------------------------------ the token itself
@@ -98,8 +97,7 @@ async def test_revoke_and_rotate_with_confirm_yes_but_no_valid_token_only_show_t
 
 
 @pytest.mark.asyncio
-async def test_toggle_off_and_goal_done_dropped_need_the_token_minted_for_their_panel(hub):
-    owner, g1, g2, _ = await seed_work(hub)
+async def test_toggle_off_needs_the_token_minted_for_its_panel(hub):
     hub.app.state.slack_bridge = FakeBridge()
     c = await login(hub)
     # kill switch
@@ -123,35 +121,6 @@ async def test_toggle_off_and_goal_done_dropped_need_the_token_minted_for_their_
     # turning it back ON stays immediate (no token needed)
     r = await c.post("/dashboard/security/toggle/ring", headers=HX, data={"state": "on"})
     assert "switched OFF" not in r.text
-    # goal done / dropped: a token for 'done' does not authorise 'dropped', nor another goal
-    gid = g1["id"]
-    ct_done = ct_of(
-        (
-            await c.post(f"/dashboard/work/goals/{gid}/status", data={"status": "done"}, headers=HX)
-        ).text
-    )
-    for status, goal, tok in (
-        ("dropped", gid, ct_done),
-        ("done", g2["id"], ct_done),
-        ("done", gid, ""),
-    ):
-        r = await c.post(
-            f"/dashboard/work/goals/{goal}/status",
-            data={"status": status, "confirm": "yes", "ct": tok},
-            headers=HX,
-        )
-        assert "Mark goal" in r.text
-        assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (goal,)))[
-            "status"
-        ] == "active"
-    r = await c.post(
-        f"/dashboard/work/goals/{gid}/status",
-        data={"status": "done", "confirm": "yes", "ct": ct_done},
-        headers=HX,
-    )
-    assert (await hub.db.fetchone("SELECT status FROM goals WHERE id=?", (gid,)))[
-        "status"
-    ] == "done"
 
 
 # ------------------------------------------------------------------ plumbing warnings
@@ -260,8 +229,7 @@ async def test_a_double_submitted_rotate_keeps_the_shown_token_and_says_already_
 
 
 @pytest.mark.asyncio
-async def test_replayed_toggle_and_goal_confirms_say_already_used_and_change_nothing_more(hub):
-    owner, g1, g2, _ = await seed_work(hub)
+async def test_replayed_toggle_confirm_says_already_used_and_changes_nothing_more(hub):
     hub.app.state.slack_bridge = FakeBridge()
     c = await login(hub)
     ct = ct_of(
@@ -277,18 +245,6 @@ async def test_replayed_toggle_and_goal_confirms_say_already_used_and_change_not
         and "switched OFF" in r.text
         and "Switch off the Spectre ring?" not in r.text
     )
-    gid = g1["id"]
-    ct = ct_of(
-        (
-            await c.post(
-                f"/dashboard/work/goals/{gid}/status", data={"status": "dropped"}, headers=HX
-            )
-        ).text
-    )
-    d = {"status": "dropped", "confirm": "yes", "ct": ct}
-    await c.post(f"/dashboard/work/goals/{gid}/status", data=d, headers=HX)
-    r = await c.post(f"/dashboard/work/goals/{gid}/status", data=d, headers=HX)
-    assert "already used" in r.text and "Mark goal" not in r.text and 'class="warn"' in r.text
 
 
 @pytest.mark.asyncio
@@ -330,7 +286,7 @@ def test_every_confirm_form_disables_its_button_while_the_request_is_in_flight()
     root = (
         pathlib.Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates" / "console"
     )
-    for name in ("_agent_confirm.html", "_toggle_confirm.html", "_work_board.html"):
+    for name in ("_agent_confirm.html", "_toggle_confirm.html"):
         text = (root / name).read_text()
         forms = [ln for ln in text.splitlines() if 'name="confirm"' in ln]
         assert forms and all('hx-disabled-elt="find button"' in ln for ln in forms), name
