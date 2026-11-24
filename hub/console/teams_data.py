@@ -320,7 +320,7 @@ class TeamsSource:
     ) -> dict[str, Any]:
         raise TeamsError("the teams service is not available")
 
-    async def post_message(self, tid: str, text: str) -> None:
+    async def post_message(self, tid: str, text: str, attachments: list[str] | None = None) -> None:
         raise TeamsError("the teams service is not available")
 
     async def set_team_status(self, tid: str, action: str) -> dict[str, Any]:
@@ -1054,7 +1054,7 @@ class FixtureTeams(TeamsSource):
         self.bus.publish(kind="directive", team=team_id, id=d["id"])
         return d
 
-    async def post_message(self, tid: str, text: str) -> None:
+    async def post_message(self, tid: str, text: str, attachments: list[str] | None = None) -> None:
         text = (text or "").strip()
         if not text:
             raise TeamsError("write something first")

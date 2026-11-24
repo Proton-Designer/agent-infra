@@ -16,6 +16,7 @@
 <title>{% block title %}Agent Hub{% endblock %}</title>
 <script src="/dashboard/static/os-theme.js"></script>
 <link rel="stylesheet" href="/dashboard/static/os.css">
+<link rel="stylesheet" href="/dashboard/static/composer.css">
 </head>
 <body>
 {% include "console/_os_icons.html" %}
@@ -59,6 +60,7 @@
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
 <script src="/dashboard/static/htmx.min.js"></script>
 <script src="/dashboard/static/os.js"></script>
+<script src="/dashboard/static/composer.js"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

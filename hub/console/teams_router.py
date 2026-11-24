@@ -542,6 +542,7 @@ async def post_discussion(
     tid: str,
     request: Request,
     text: str = Form("", max_length=4000),
+    attachments: list[str] = Form(default=[], max_length=5),  # upload ids (TASK-165)
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -549,7 +550,7 @@ async def post_discussion(
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)
     try:
-        await src.post_message(_ok(tid), text)
+        await src.post_message(_ok(tid), text, [a for a in attachments if ID.match(a)][:5])
     except td.TeamsError as e:
         return _err(str(e))
     return render(
