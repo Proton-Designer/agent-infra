@@ -2,7 +2,7 @@
   "mcpServers": {
     "brain_write": {
       "command": "/opt/homebrew/bin/uv",
-      "args": ["run", "--project", "__REPO__", "python", "-m", "brain.write_mcp"]
+      "args": ["run", "--no-sync", "--directory", "__REPO__", "python", "-m", "brain.write_mcp"]
     }
   }
 }
