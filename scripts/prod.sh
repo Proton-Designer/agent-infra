@@ -4,7 +4,10 @@
 # (integrations/launchd/install-neo4j-agent.sh; never `brew services restart`, TASK-052).
 #   scripts/prod.sh install [--dry-run]   dirs 0700, render plists, load services whose secrets exist
 #   scripts/prod.sh uninstall             unload and remove the plists (data and logs are kept)
-#   scripts/prod.sh status                launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
+#   scripts/prod.sh deploy [SHA] [--dry-run] [--allow-unmerged]   TASK-176: prod runs from its OWN checkout ($DATA/deploy), never the dev tree. Checks out SHA
+#                                         (default: main) there, uv sync --frozen --no-dev, backup, re-renders the plists, restarts hub, brain-mcp, brain-indexer one at
+#                                         a time with a health check each (rolls back to the previous sha if one fails), then repoints team-supervisor/librarian/hub-node/selftest
+#   scripts/prod.sh status                the deployed sha + launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
@@ -25,6 +28,7 @@ SERVICES=(hub brain-mcp brain-indexer)
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
 LOGS="${AGENT_INFRA_LOGS:-$HOME/Library/Logs/agent-infra}"
 AGENTS="${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}"
+DEPLOY="${AGENT_INFRA_DEPLOY:-$DATA/deploy}"   # TASK-176: the checkout production runs from; only `deploy` changes it
 export AGENT_INFRA_DATA="$DATA" AGENT_INFRA_LOGS="$LOGS" AGENT_INFRA_AGENTS="$AGENTS"
 
 die() { echo "prod.sh: $*" >&2; exit 1; }
@@ -69,6 +73,9 @@ case "$cmd" in
       for s in "${SERVICES[@]}"; do ops run "$s" --dry-run >/dev/null 2>&1 && echo "   $s: would start" || echo "   $s: would NOT start yet (see \`ops check $s\`)"; done
       exit 0
     fi
+    if [ -e "$DEPLOY/.git" ] && [ "$REPO" != "$(cd "$DEPLOY" && pwd -P)" ]; then
+      die "production runs from $DEPLOY (TASK-176): installing from this checkout would point the services back at the dev tree. Use: scripts/prod.sh deploy [sha]"
+    fi
     mkdirs
     echo ">> uv sync --frozen --no-dev"; uv sync --frozen --no-dev >/dev/null
     ops render --out "$AGENTS" --uv "$UV" >/dev/null
@@ -97,6 +104,14 @@ case "$cmd" in
     echo ">> data ($DATA) and logs ($LOGS) kept"
     ;;
   status)
+    if [ -e "$DEPLOY/.git" ]; then
+      dsha="$(git -C "$DEPLOY" rev-parse --short HEAD 2>/dev/null || echo '?')"
+      msha="$(git -C "$REPO" rev-parse --short main 2>/dev/null || echo '?')"
+      ahead="$(git -C "$REPO" rev-list --count "$dsha..main" 2>/dev/null || echo '?')"
+      echo "deployed $dsha ($DEPLOY); main is $msha, $ahead commit(s) ahead"
+    else
+      echo "deployed: not yet (services run from $REPO); scripts/prod.sh deploy [sha] moves them to $DEPLOY"
+    fi
     for u in "${UNITS[@]}"; do
       if info="$(launchctl print "gui/$UID_/com.agent-infra.$u" 2>&1)"; then
         st="$(printf '%s\n' "$info" | grep -E '^[[:space:]]*state =' | head -1 | sed 's/^[[:space:]]*//')"
@@ -148,6 +163,117 @@ case "$cmd" in
     done
     exit "${rc:-0}"
     ;;
+  deploy)
+    # TASK-176 (incident 2026-11-24 13:3x: prod read templates from the dev tree that a merge had just changed, every chat page 500'd).
+    # Production runs from $DEPLOY, a detached git worktree changed ONLY here. Services are switched one at a time, each health-checked.
+    dry=0; sha=""; unmerged=0
+    for a in "$@"; do
+      case "$a" in --dry-run) dry=1 ;; --allow-unmerged) unmerged=1 ;; -*) die "unknown flag $a" ;; *) sha="$a" ;; esac
+    done
+    git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git checkout"
+    if [ -e "$DEPLOY/.git" ] && [ "$REPO" = "$(cd "$DEPLOY" && pwd -P)" ]; then die "run deploy from the dev checkout, not from $DEPLOY"; fi
+    want="$(git -C "$REPO" rev-parse --verify "${sha:-main}^{commit}" 2>/dev/null)" || die "unknown revision ${sha:-main}"
+    if [ "$unmerged" = 0 ] && ! git -C "$REPO" merge-base --is-ancestor "$want" main 2>/dev/null; then
+      die "${want:0:7} is not on main: production only runs merged code (--allow-unmerged to override)"
+    fi
+    # the dev tree prod ran from before: the MAIN checkout of this repo (this script may run from another worktree)
+    MAIN="$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^worktree //p')"; MAIN="${MAIN:-$REPO}"
+    # a path match must end at a boundary (/ < " ') so /x/agent-infra-wt/eng3 is never rewritten as if it were /x/agent-infra
+    MAIN_RE="$(printf '%s' "$MAIN" | sed 's/[][\.*^$|(){}+?\/]/\\&/g')"; MAIN_RE="($MAIN_RE)([/<\"'\''])"
+    DEPLOY_REP="$(printf '%s' "$DEPLOY" | sed 's/[\&|]/\\&/g')"
+    mentions_main() { grep -Eq -e "$MAIN_RE" "$1"; }
+    repoint_main() { sed -E "s|$MAIN_RE|$DEPLOY_REP\\2|g" "$1"; }
+    prev=""; [ -e "$DEPLOY/.git" ] && prev="$(git -C "$DEPLOY" rev-parse HEAD)"
+    [ "$prev" != "$want" ] || echo ">> ${want:0:7} is already deployed; re-running the switch (renders plists, restarts, health-checks)"
+    EXTRAS=(team-supervisor librarian hub-node selftest)
+    if [ "$dry" = 1 ]; then
+      echo ">> dry run: nothing is changed"
+      echo "   deploy dir      : $DEPLOY $([ -n "$prev" ] && echo "(now ${prev:0:7})" || echo '(does not exist yet: git worktree add)')"
+      echo "   target sha      : ${want:0:7}  $(git -C "$REPO" log -1 --format=%s "$want" | cut -c1-80)"
+      if [ -n "$prev" ]; then
+        echo "   files changed   : $(git -C "$REPO" diff --name-only "$prev" "$want" | wc -l | tr -d ' ')"
+        mig="$(git -C "$REPO" diff --name-only "$prev" "$want" -- hub/db/migrations | tr '\n' ' ')"
+        echo "   new migrations  : ${mig:-none} (applied by the hub at its start, after a backup)"
+      else
+        echo "   migrations      : whatever the hub has not applied yet (backup first)"
+      fi
+      echo "   steps           : uv sync --frozen --no-dev in the deploy dir; backup; re-render plists; restart ${SERVICES[*]} one by one with health checks; roll back to ${prev:+${prev:0:7}}${prev:-the dev tree $MAIN} on a failed check"
+      for u in "${UNITS[@]}"; do
+        pl="$AGENTS/com.agent-infra.$u.plist"
+        [ -f "$pl" ] && echo "   plist (render)  : $pl: repo path $(grep -o '/[^<]*agent-infra[^<]*' "$pl" | grep -v -E 'Logs|Application Support|/\.' | sort -u | head -1 || true) -> $DEPLOY" || echo "   plist (render)  : $pl (missing; rendered, not loaded)"
+      done
+      for u in "${EXTRAS[@]}"; do
+        pl="$AGENTS/com.agent-infra.$u.plist"
+        if [ -f "$pl" ] && mentions_main "$pl"; then echo "   plist (repoint) : $pl: $MAIN -> $DEPLOY, then reload"; else echo "   plist (repoint) : $u: nothing to do ($( [ -f "$pl" ] && echo 'does not mention this checkout' || echo 'not installed'))"; fi
+      done
+      lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
+      [ -f "$lib" ] && mentions_main "$lib" && echo "   config          : $lib (brain_write): $MAIN -> $DEPLOY (a running librarian session reads it at its next start)"
+      echo "   NOT touched     : ~/.zshenv HUB_REPO (dev shells and hub_channel in dev sessions), Neo4j, the data dir"
+      exit 0
+    fi
+    mkdirs
+    mkdir "$DATA/deploy.lock" 2>/dev/null || die "another deploy is running ($DATA/deploy.lock); remove it if it is stale"
+    trap 'rmdir "$DATA/deploy.lock" 2>/dev/null || true' EXIT
+    dlog="$LOGS/deploy.log"
+    say() { echo ">> $*"; printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$dlog"; }
+    in_deploy() { ( cd "$DEPLOY" && "$@" ); }
+    render_from() {  # $1 = a checkout: write the prod plists pointing at it
+      ( cd "$1" && uv run --frozen --no-dev python -m ops render --out "$AGENTS" --uv "$UV" >/dev/null )
+    }
+    switch_to() {  # $1 = sha: the deploy dir at that sha with its env synced
+      if [ -e "$DEPLOY/.git" ]; then
+        [ -z "$(git -C "$DEPLOY" status --porcelain)" ] || die "$DEPLOY has local changes: nothing there is ever edited by hand; clean it first"
+        git -C "$DEPLOY" checkout -q --detach "$1"
+      else
+        git -C "$REPO" worktree add -q --detach "$DEPLOY" "$1"
+      fi
+      in_deploy uv sync --frozen --no-dev >/dev/null
+    }
+    restart_all() {  # $1 = checkout whose prod.sh does the restarts; returns the first failing service on stdout's last line
+      local s
+      for s in "${SERVICES[@]}"; do
+        "$1/scripts/prod.sh" restart "$s" || { echo "$s" >"$DATA/deploy.failed"; return 1; }
+      done
+    }
+    drop_deploy_dir() {  # no deploy existed before this one: a failed first deploy must not leave the bad sha behind as "deployed"
+      git -C "$REPO" worktree remove --force "$DEPLOY" >/dev/null 2>&1 || true
+    }
+    rollback() {
+      say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
+      if [ -n "$prev" ]; then
+        switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY" && say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)" \
+          || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
+      else
+        render_from "$MAIN" && restart_all "$MAIN" && { drop_deploy_dir; say "rolled back to the dev tree $MAIN; all services healthy (deploy dir removed: nothing is deployed yet)"; } \
+          || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs"
+      fi
+    }
+    say "deploy ${prev:+${prev:0:7} -> }${want:0:7} (deploy dir $DEPLOY)"
+    switch_to "$want" || die "could not switch the deploy dir to ${want:0:7}"
+    mkdir -p "$DATA/deploy-plists.prev"; cp -p "$AGENTS"/com.agent-infra.*.plist "$DATA/deploy-plists.prev/" 2>/dev/null || true
+    say "backup (before anything restarts or migrates)"
+    if ! in_deploy scripts/prod.sh backup; then
+      if [ -n "$prev" ]; then switch_to "$prev" >/dev/null 2>&1 || true; else drop_deploy_dir; fi
+      die "backup failed: nothing was restarted"
+    fi
+    render_from "$DEPLOY"
+    rm -f "$DATA/deploy.failed"
+    if ! restart_all "$DEPLOY"; then rollback; exit 1; fi
+    say "hub, brain-mcp and brain-indexer healthy on ${want:0:7}"
+    for u in "${EXTRAS[@]}"; do
+      pl="$AGENTS/com.agent-infra.$u.plist"
+      if [ -f "$pl" ] && mentions_main "$pl"; then
+        repoint_main "$pl" >"$pl.new" && plutil -lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
+        if launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi
+      fi
+    done
+    lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
+    if [ -f "$lib" ] && mentions_main "$lib"; then
+      repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
+    fi
+    say "deployed ${want:0:7}"
+    exit "${rc:-0}"
+    ;;
   logs)
     t="${1:-}"
     if [ -n "$t" ]; then
@@ -181,7 +307,7 @@ case "$cmd" in
     ops hub "$@"
     ;;
   *)
-    sed -n "2,15p" "$0" | sed 's/^# \{0,1\}//'
+    sed -n "2,18p" "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

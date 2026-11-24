@@ -1,0 +1,265 @@
+"""`scripts/prod.sh deploy` (TASK-176): production runs from its own detached worktree, changed only by `deploy`; services are switched one at a
+time with a health check each; a failed check rolls back to the previous sha. Fakes only: launchctl, uv (sync/backup/check are recorded, ops
+render/ports/url run the REAL ops of the checkout being deployed), curl (unhealthy while the deploy dir sits on the sha in the file `bad_sha`),
+and a throwaway git repo that holds a copy of scripts/, ops/ and integrations/."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.scripts import fake_launchctl
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVICES = ("hub", "brain-mcp", "brain-indexer")
+
+
+def git(repo: Path, *a: str) -> str:
+    env = {
+        **os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+    }  # fmt: skip
+    return subprocess.run(
+        ["git", "-C", str(repo), *a], capture_output=True, text=True, check=True, env=env
+    ).stdout.strip()
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.src = tmp / "dev" / "agent-infra"  # the "main" checkout prod used to run from
+        for d in ("scripts", "ops", "integrations"):
+            shutil.copytree(
+                ROOT / d, self.src / d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+            )
+        (self.src / "hub" / "db" / "migrations").mkdir(parents=True)
+        (self.src / "hub" / "db" / "migrations" / "001_a.sql").write_text("-- a\n")
+        (self.src / ".gitignore").write_text("__pycache__/\n.venv/\n")  # as the real repo
+        git(self.src, "init", "-q", "-b", "main")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "A")
+        self.a = git(self.src, "rev-parse", "HEAD")
+        (self.src / "hub" / "db" / "migrations" / "002_b.sql").write_text("-- b\n")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "B")
+        self.b = git(self.src, "rev-parse", "HEAD")
+        self.bin, self.agents, self.data = (
+            tmp / "bin",
+            tmp / "LaunchAgents",
+            tmp / "data dir",
+        )  # a space, like Application Support
+        self.deploy = self.data / "deploy"
+        for d in (self.bin, self.agents, tmp / "logs", tmp / "home"):
+            d.mkdir(parents=True, exist_ok=True)
+        (tmp / "logs").chmod(0o700)
+        self.state, self.log = tmp / "lcstate", tmp / "lclog"
+        fake_launchctl.install(self.bin / "launchctl", self.state, self.log)
+        (self.state / "loaded").mkdir(parents=True, exist_ok=True)
+        (self.bin / "uv").write_text(
+            "#!/bin/bash\n"
+            f'echo "$PWD :: $*" >> "{tmp}/uvlog"\n'
+            'args=("$@"); i=0\n'
+            'for a in "${args[@]}"; do [ "$a" = ops ] && break; i=$((i+1)); done\n'
+            '[ "$i" = "${#args[@]}" ] && exit 0\n'  # uv sync: nothing to do
+            'rest=("${args[@]:$((i+1))}")\n'
+            f'[ "${{rest[0]}}" = check ] && exit 0\n'
+            f'[ "${{rest[0]}}" = backup ] && {{ [ -f "{tmp}/backup_fails" ] && exit 1; echo "$PWD" >> "{tmp}/backups"; exit 0; }}\n'
+            f'PYTHONPATH="$PWD" exec {sys.executable} -m ops "${{rest[@]}}"\n'
+        )
+        (self.bin / "probe").write_text("#!/bin/sh\nexit 1\n")  # every port is free
+        (self.bin / "pgrep").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "curl").write_text(
+            f'#!/bin/sh\necho "$(git -C "{self.deploy}" rev-parse HEAD 2>/dev/null) $*" >> "{tmp}/curled"\n'
+            f'[ -f "{tmp}/bad_sha" ] && [ "$(git -C "{self.deploy}" rev-parse HEAD)" = "$(cat "{tmp}/bad_sha")" ] \\\n'
+            f'  && grep -qF "{self.deploy}" "{self.agents}/com.agent-infra.hub.plist" && exit 22\nexit 0\n'  # unhealthy only while the plist runs the bad deploy
+        )
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+
+    def plist(self, unit: str) -> str:
+        return (self.agents / f"com.agent-infra.{unit}.plist").read_text()
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        e = {
+            **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(self.tmp / "home"),
+            "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents), "AGENT_INFRA_LOGS": str(self.tmp / "logs"),
+            "LAUNCHD_PORT_PROBE": str(self.bin / "probe"), "PGREP": str(self.bin / "pgrep"), "CURL": str(self.bin / "curl"),
+            "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2", "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0",
+            "LIBRARIAN_DIR": str(self.tmp / "librarian"), **env,
+        }  # fmt: skip
+        e.pop("AGENT_INFRA_DEPLOY", None)
+        return subprocess.run(
+            ["bash", str(self.src / "scripts" / "prod.sh"), *args],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            cwd=self.src,
+        )
+
+    def head(self) -> str:
+        return git(self.deploy, "rev-parse", "HEAD")
+
+    def verbs(self) -> list[str]:
+        t = self.log.read_text() if self.log.exists() else ""
+        return [x.split()[1] for x in t.splitlines()]
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def test_dry_run_changes_nothing_and_lists_the_paths(rig):
+    (rig.agents / "com.agent-infra.team-supervisor.plist").write_text(f"<plist>{rig.src}</plist>")
+    r = rig.run("deploy", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not rig.deploy.exists() and not (rig.tmp / "uvlog").exists() and rig.verbs() == []
+    assert str(rig.deploy) in r.stdout and rig.b[:7] in r.stdout
+    assert "com.agent-infra.team-supervisor.plist" in r.stdout and "repoint" in r.stdout
+    assert list(rig.agents.iterdir()) == [
+        rig.agents / "com.agent-infra.team-supervisor.plist"
+    ]  # no plist was rendered
+
+
+def test_first_deploy_creates_the_worktree_renders_plists_at_it_and_restarts_in_order(rig):
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.head() == rig.a and (rig.deploy / ".git").exists()
+    for u in (*SERVICES, "backup"):
+        assert str(rig.deploy) in rig.plist(u) and str(rig.src) not in rig.plist(u).replace(
+            str(rig.deploy), ""
+        )
+    v = rig.verbs()
+    assert "kickstart" not in v and v.count("bootstrap") == 3
+    order = [r.stdout.index(f">> {s}: restarted") for s in SERVICES]
+    assert order == sorted(order)
+    assert (
+        str(rig.deploy) in (rig.tmp / "backups").read_text()
+    )  # the backup ran from the NEW checkout, before any restart
+    assert (rig.data / "deploy-plists.prev").is_dir() and not (rig.data / "deploy.lock").exists()
+    assert "deployed " + rig.a[:7] in r.stdout
+
+
+def test_second_deploy_moves_the_same_dir_and_status_prints_the_deployed_sha(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.head() == rig.b and rig.src != rig.deploy
+    assert git(rig.src, "rev-parse", "HEAD") == rig.b  # the dev tree was never touched
+    out = rig.run("status").stdout
+    assert f"deployed {rig.b[:7]}" in out and "0 commit(s) ahead" in out
+
+
+def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.tmp / "bad_sha").write_text(rig.b)  # brain-mcp... every service is unhealthy on B
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert rig.head() == rig.a  # back on A
+    assert "ROLLBACK" in (rig.tmp / "logs" / "deploy.log").read_text()
+    assert "rolled back to " + rig.a[:7] in (rig.tmp / "logs" / "deploy.log").read_text()
+    assert str(rig.deploy) in rig.plist("hub")  # still at the deploy dir, not the dev tree
+    assert not (rig.data / "deploy.lock").exists()
+
+
+def test_a_failed_first_deploy_rolls_back_to_the_dev_tree(rig):
+    (rig.tmp / "bad_sha").write_text(rig.a)
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 1, r.stdout + r.stderr
+    for u in SERVICES:
+        assert str(rig.src) in rig.plist(u) and str(rig.deploy) not in rig.plist(u)
+    assert "rolled back to the dev tree" in (rig.tmp / "logs" / "deploy.log").read_text()
+
+
+def test_a_failed_backup_restarts_nothing_and_keeps_the_previous_sha(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    before = rig.verbs().count("bootstrap")
+    (rig.tmp / "backup_fails").write_text("")
+    r = rig.run("deploy", rig.b)
+    assert r.returncode != 0 and "backup failed" in r.stderr
+    assert rig.verbs().count("bootstrap") == before and rig.head() == rig.a
+
+
+def test_only_merged_code_deploys_and_a_dirty_deploy_dir_is_refused(rig):
+    git(rig.src, "switch", "-q", "-c", "feature")
+    (rig.src / "x.txt").write_text("x")
+    git(rig.src, "add", "x.txt")
+    git(rig.src, "commit", "-q", "-m", "C")
+    c = git(rig.src, "rev-parse", "HEAD")
+    r = rig.run("deploy", c)
+    assert r.returncode != 0 and "not on main" in r.stderr and not rig.deploy.exists()
+    assert rig.run("deploy", "no-such-rev").returncode != 0
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.deploy / "scripts" / "stray.txt").write_text("hand edit")
+    r = rig.run("deploy", rig.b)
+    assert r.returncode != 0 and "local changes" in r.stderr and rig.head() == rig.a
+
+
+def test_install_from_the_dev_tree_is_refused_once_a_deploy_exists(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    r = rig.run("install")
+    assert r.returncode != 0 and "production runs from" in r.stderr
+
+
+def test_extra_units_and_the_librarian_mcp_config_are_repointed(rig):
+    (rig.tmp / "librarian").mkdir()
+    (rig.tmp / "librarian" / ".mcp.json").write_text(f'{{"args": ["--directory", "{rig.src}"]}}')
+    sup = rig.agents / "com.agent-infra.team-supervisor.plist"
+    sup.write_text(f"<plist><dict><key>k</key><string>{rig.src}</string></dict></plist>")
+    other = rig.agents / "com.agent-infra.hub-node.plist"
+    other.write_text("<plist><dict><key>k</key><string>/somewhere/else</string></dict></plist>")
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert str(rig.deploy) in sup.read_text() and str(rig.src) not in sup.read_text()
+    assert (
+        other.read_text()
+        == "<plist><dict><key>k</key><string>/somewhere/else</string></dict></plist>"
+    )  # not ours: untouched
+    assert str(rig.deploy) in (rig.tmp / "librarian" / ".mcp.json").read_text()
+
+
+def test_a_failed_first_deploy_leaves_nothing_deployed_and_a_second_failure_still_rolls_back_to_the_dev_tree(
+    rig,
+):
+    (rig.tmp / "bad_sha").write_text(rig.a)
+    assert rig.run("deploy", rig.a).returncode == 1
+    assert not rig.deploy.exists()  # the worktree on the bad sha is gone
+    assert "deployed: not yet" in rig.run("status").stdout
+    assert (
+        rig.run("deploy", rig.a).returncode == 1
+    )  # fails again: back to the dev tree, not to the bad sha
+    for u in SERVICES:
+        assert str(rig.src) in rig.plist(u) and str(rig.deploy) not in rig.plist(u)
+    assert not rig.deploy.exists() and "deployed: not yet" in rig.run("status").stdout
+
+
+def test_a_failed_backup_on_the_first_deploy_removes_the_deploy_dir(rig):
+    (rig.tmp / "backup_fails").write_text("")
+    r = rig.run("deploy", rig.a)
+    assert r.returncode != 0 and "backup failed" in r.stderr
+    assert not rig.deploy.exists() and "deployed: not yet" in rig.run("status").stdout
+    assert rig.verbs().count("bootstrap") == 0
+
+
+def test_the_path_rewrite_leaves_sibling_paths_alone(rig):
+    wt = f"{rig.src}-wt/eng3"  # like agent-infra-wt/eng3 next to agent-infra
+    sup = rig.agents / "com.agent-infra.team-supervisor.plist"
+    sup.write_text(
+        f"<plist><dict><key>a</key><string>{rig.src}</string><key>b</key><string>{wt}/x</string></dict></plist>"
+    )
+    assert rig.run("deploy", rig.a).returncode == 0
+    t = sup.read_text()
+    assert f"<string>{rig.deploy}</string>" in t and f"<string>{wt}/x</string>" in t
+    other = (
+        rig.agents / "com.agent-infra.selftest.plist"
+    )  # only a sibling path: not ours, not touched, not reloaded
+    other.write_text(f"<plist><dict><key>a</key><string>{wt}</string></dict></plist>")
+    before = rig.verbs().count("bootstrap")
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert other.read_text() == f"<plist><dict><key>a</key><string>{wt}</string></dict></plist>"
+    assert rig.verbs().count("bootstrap") == before + 3  # the three services only

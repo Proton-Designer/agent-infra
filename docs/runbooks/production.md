@@ -24,6 +24,33 @@ Google Drive credential for the indexer: the service-account key `~/.config/agen
 5. `cp integrations/launchd/prod/prod.env.example "$HOME/Library/Application Support/agent-infra/prod.env"; chmod 600 …` and fill `BRAIN_ROOT_FOLDER_ID` (NU-3), `HUB_MCP_ALLOWED_HOSTS`/`BRAIN_MCP_ALLOWED_HOSTS` (the Tailscale Serve host name). `scripts/prod.sh restart`.
 6. `scripts/prod.sh status` must show every line `ok`.
 
+## Deploying: prod runs from its own checkout (TASK-176)
+
+**Why.** On 2026-11-24 13:3x production ran from the main working tree. Jinja reads templates from disk on every render, Python only at restart, so merging
+TASK-172 (templates using a new `t12` filter) without restarting made every chat page 500 for ~25 minutes. Merging must never change what production runs.
+
+**Rule.** Production runs from `~/Library/Application Support/agent-infra/deploy`, a detached git worktree of this repo that ONLY `scripts/prod.sh deploy` changes.
+`~/dev/agent-infra` stays free for merges. Every prod LaunchAgent (hub, brain-mcp, brain-indexer, backup, and team-supervisor, librarian, hub-node, selftest when
+installed) and the librarian's brain_write config point at the deploy dir.
+
+```
+scripts/prod.sh deploy --dry-run      # lists every path that changes; changes nothing. Always first.
+scripts/prod.sh deploy [<sha>]        # default: main. Only commits on main deploy (--allow-unmerged overrides).
+scripts/prod.sh status                # first line: the deployed sha, and how many commits main is ahead
+```
+
+`deploy` does, in order: check out the sha in the deploy dir (refuses if someone edited it); `uv sync --frozen --no-dev` there; **backup** (a failed backup stops
+everything before any restart); re-render the plists at the deploy dir; restart hub, then brain-mcp, then brain-indexer, one at a time, each waiting for its
+`/healthz`; then repoint the extra units (path rewrite only, then reload) and `.mcp.json` of the librarian. Migrations apply when the hub starts, after the backup.
+Each step is appended to `logs/deploy.log`; the old plists are kept in `deploy-plists.prev/`.
+
+**Rollback is automatic.** If a service fails its health check the deploy checks the previous sha back out (the first deploy rolls back to the dev tree), re-renders
+and restarts all three, and exits 1. Migrations are forward-only: a rollback restores the code, not the database; the pre-deploy backup is in `backups/hub/`.
+
+**Not changed by deploy:** `~/.zshenv` `HUB_REPO` (dev shells and the `hub_channel` MCP server of Claude sessions started from them keep the dev tree; production
+team members get the deploy dir through the supervisor), Neo4j, data and secrets. `prod.sh install` refuses to run from the dev tree once a deploy dir exists.
+Running agent sessions (team members, the librarian's claude) read their MCP config at their next start.
+
 ## Day to day
 - `scripts/prod.sh status`: launchd state, every `/healthz`, Neo4j bolt, and RSS per group against the docs/30 §5 budget (Neo4j ≤ 1536 MB, hub+brain ≈ 450 MB, helpers ≈ 400 MB; whole stack 1.5–3.5 GB; Activity Monitor → Memory sorted by "Memory" shows the same). Exit status 1 if anything is down.
 - `scripts/prod.sh restart [hub|brain-mcp|brain-indexer]` (re-checks secrets, then bootout, waits until the job AND its ports are gone, bootstrap, waits for `/healthz`; see "Restarting the hub"), `scripts/prod.sh logs [service]`, `scripts/prod.sh uninstall` (removes plists; data and logs stay).
