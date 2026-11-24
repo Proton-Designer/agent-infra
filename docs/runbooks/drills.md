@@ -49,7 +49,7 @@ scripts/drill-restart.sh --yes
 Services are discovered from `~/Library/LaunchAgents` (`com.agent-infra.*`, `com.agent-infra.neo4j` (legacy brew labels `sh.brew.neo4j|homebrew.mxcl.neo4j` still recognised), `sh.brew.ollama|homebrew.mxcl.ollama`); ones that are not loaded are SKIPped and never started.
 
 - **Phase A**: bootout in reverse install order, bootstrap in install order (tailscaled, neo4j, ollama, hub, brain-mcp, brain-indexer, hub-node, mini-worker, others, backup), then wait (up to 240 s) for `prod.sh status` = ok and `tailscale-expose.sh check --require` plus `--require-neo4j/--require-ssh/--require-vnc` for every private forward that was up before the drill (`tailscale-expose.sh ports` is recorded first): the Funnel and the remote-access forwards must all be back, not merely absent.
-- **Phase B**: `kill -9` the main pid of every service whose plist has `KeepAlive`; launchd must give it a new pid (ThrottleInterval is 30 s; waits up to 90 s). `backup` is a scheduled job (no KeepAlive) and is SKIPped. Final `status` + exposure check again.
+- **Phase B**: `kill -9` the main pid of every service whose plist has `KeepAlive`; launchd must give it a new pid (ThrottleInterval is 10 s; waits up to 90 s). `backup` is a scheduled job (no KeepAlive) and is SKIPped. Final `status` + exposure check again.
 
 Anything booted out is bootstrapped again on exit, even on Ctrl-C/errors. If something is left down: `scripts/prod.sh restart`, `launchctl kickstart -k gui/$(id -u)/com.agent-infra.neo4j`, `brew services restart ollama`, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist`.
 
