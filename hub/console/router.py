@@ -38,12 +38,13 @@ async def overview_page(request: Request) -> Response:
     db = get_db(request)
     async with db.write() as c:
         await audit(c, got.agent_id, "dashboard.view", "overview", {"ip": client_ip(request)})
-    view = await service.overview(db, request.app.state, got)
+    from hub.console.home_page import _mentionable
+
     return render(
         request,
         "console/overview.html",
-        view=view,
-        **await _chrome(request, got, "overview", view["needs"]),
+        mentionable=await _mentionable(db),
+        **await _chrome(request, got, "overview"),
     )
 
 

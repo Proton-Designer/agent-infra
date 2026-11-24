@@ -1,0 +1,595 @@
+"""Home briefing (TASK-171, server half): the Needs-you AGGREGATOR and the deterministic briefing text. Contract: wip/contract-171.md.
+
+Read-mostly SQL over data the hub already has. One card per AGENT: its input_required tasks, owner blockers, unread DMs to the owner and
+the #ops notices that name it merge into `agent:<id>`; hub-level things (paused, OAuth, DoD, ring) stay separate small cards. Test and system
+traffic is hidden and only counted. Snooze/done live in ui_acks (kinds needs_snooze: acked_at = the time it returns; needs_done: acked_at =
+when, the card returns on newer activity). No model call: every sentence is fixed text filled with real numbers. Titles, summaries and
+names are peer content: plain text here, autoescaped by the page, hidden characters revealed."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from hub.auth.deps import AuthContext
+from hub.console import service as svc
+from hub.console.text import reveal
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.rooms.errors import HubError
+
+TEST_AGENT = re.compile(
+    r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)|[-_](e2e|selftest|redteam|scratch)",
+    re.I,
+)  # also ids like cloud-e2e139
+TEST_TEXT = re.compile(
+    r"\be2e\b|\(ignore\)|\bselftest\b|\bredteam\b|\bzz-|\bval-", re.I
+)  # a notice about throwaway test data
+SYSTEM_LINE = re.compile(r"^(connected:|agent \S{1,80} left\b)", re.I)
+HUB_KINDS = ("paused", "oauth", "dod", "ring")  # the non-agent cards, taken from service.needs_you
+SNOOZE = "needs_snooze"
+DONE = "needs_done"
+SUMMARY_MAX = 200
+OPS_HOURS = 24
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _parse(ts: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat((ts or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _zone(app_state: Any) -> ZoneInfo:
+    try:
+        return ZoneInfo(str(getattr(app_state.settings, "wake_timezone", "UTC") or "UTC"))
+    except Exception:
+        return ZoneInfo("UTC")
+
+
+def _text(s: str | None, n: int = SUMMARY_MAX) -> str:
+    one = " ".join(reveal(s or "").split())
+    return one if len(one) <= n else one[: n - 1] + "…"
+
+
+def is_test(agent_id: str | None, revoked: bool = False) -> bool:
+    return bool(revoked or (agent_id and TEST_AGENT.search(agent_id)))
+
+
+# ---------------------------------------------------------------------------------------------- the aggregator
+async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
+    """agent id -> {revoked, team: {id, name, status} | None} (a member's newest non-archived team wins)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in await db.fetchall("SELECT id, revoked_at FROM agents"):
+        out[r["id"]] = {"revoked": bool(r["revoked_at"]), "team": None}
+    for r in await db.fetchall(
+        "SELECT tm.agent_id, t.id, t.name, t.status FROM team_members tm JOIN teams t ON t.id=tm.team_id WHERE tm.removed_at IS NULL"
+        " ORDER BY (t.status='archived'), t.created_at DESC"
+    ):
+        info = out.setdefault(r["agent_id"], {"revoked": False, "team": None})
+        if info["team"] is None:
+            info["team"] = {"id": r["id"], "name": r["name"], "status": r["status"]}
+    return out
+
+
+def _asks(data_json: str | None) -> list[str]:
+    try:
+        d = json.loads(data_json) if data_json else None
+    except ValueError:
+        return []
+    asks = (d.get("asks") or (d.get("task") or {}).get("asks")) if isinstance(d, dict) else None
+    return (
+        [_text(a, 80) for a in asks[:6] if isinstance(a, str) and a.strip()]
+        if isinstance(asks, list)
+        else []
+    )
+
+
+async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
+    from hub.dashboard.router import _task_title
+
+    info = await _agent_info(db)
+    cards: dict[str, dict[str, Any]] = {}
+    hidden = {"test": 0, "system": 0, "items": []}
+
+    def card(agent: str) -> dict[str, Any]:
+        i = info.get(agent, {})
+        t = i.get("team")
+        return cards.setdefault(
+            f"agent:{agent}",
+            {
+                "key": f"agent:{agent}", "kind": "agent", "agent": agent,
+                "team": {"id": t["id"], "name": t["name"]} if t else None,
+                "count": 0, "since": None, "latest_at": None, "summary": "", "asks": [],
+                "parts": [], "href": "/dashboard/work", "_dm_room": None, "_dm_top": 0, "_ops": [],
+            },
+        )  # fmt: skip
+
+    def hide(agent: str, why: str, n: int, at: str | None, title: str) -> None:
+        hidden[why] += n
+        hidden["items"].append(
+            {"key": f"{why}:{agent}", "kind": why, "title": title, "count": n, "at": at}
+        )
+
+    def usable(agent: str | None) -> bool:
+        """False (and the caller hides it) for test agents, revoked agents and archived teams' agents."""
+        i = info.get(agent or "", {})
+        t = i.get("team")
+        return not (is_test(agent, i.get("revoked", False)) or (t and t["status"] == "archived"))
+
+    def add(c: dict[str, Any], typ: str, text: str, ref: str, at: str | None, n: int = 1) -> None:
+        c["parts"].append({"type": typ, "text": text, "ref": ref})
+        c["count"] += n
+        if at:
+            if not c["since"] or at < c["since"]:
+                c["since"] = at
+            if not c["latest_at"] or at >= c["latest_at"]:
+                c["latest_at"] = at
+                c["summary"] = text
+
+    # 1. tasks waiting for input
+    for r in await db.fetchall(
+        "SELECT t.message_id, t.assignee_id, t.updated_at, m.sender_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
+        " WHERE t.state='input_required' ORDER BY t.updated_at DESC LIMIT 50"
+    ):
+        who = r["assignee_id"] or (r["sender_id"] if r["sender_id"] != owner else None)
+        title = _text(_task_title(r["body"], r["data"]))
+        if not who:
+            continue
+        if not usable(who):
+            hide(who, "test", 1, r["updated_at"], title)
+            continue
+        c = card(who)
+        add(c, "task", f"Task “{title}” is waiting for input", r["message_id"], r["updated_at"])
+        for a in _asks(r["data"]):
+            if a not in c["asks"]:
+                c["asks"].append(a)
+    # 2. unresolved blockers that wait on the owner
+    for r in await db.fetchall(
+        "SELECT b.id, b.reason, b.created_at, t.assignee_id, m.body, m.data FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
+        " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at DESC LIMIT 50"
+    ):
+        who = r["assignee_id"]
+        if not who:
+            continue
+        if not usable(who):
+            hide(who, "test", 1, r["created_at"], _text(r["reason"], 80))
+            continue
+        add(card(who), "blocker", f"Blocked on you: {_text(r['reason'])}", r["id"], r["created_at"])
+    # 3. unread DMs to the owner, one group per sender
+    for r in await db.fetchall(
+        "SELECT m.sender_id AS id, mb.room_id AS room, COUNT(*) AS n, MIN(m.created_at) AS first, MAX(m.created_at) AS last,"
+        " MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " WHERE mb.agent_id=? GROUP BY m.sender_id, mb.room_id",
+        (owner,),
+    ):
+        who = r["id"]
+        if not usable(who):
+            hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
+            continue
+        newest = await db.fetchone("SELECT body FROM messages WHERE seq=?", (r["top"],))
+        if newest and TEST_TEXT.search(newest["body"] or ""):  # a probe says so in its text
+            hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
+            continue
+        c = card(who)
+        add(c, "dm", _text(newest["body"] if newest else ""), r["room"], r["last"], r["n"])
+        if r["first"] and (not c["since"] or r["first"] < c["since"]):
+            c["since"] = r["first"]
+        c["_dm_room"], c["_dm_top"] = r["room"], max(c["_dm_top"], r["top"])
+        c["href"] = f"/dashboard/channels/{r['room']}"
+    # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
+    acked = await _acked(db, owner, "ops_alert")
+    since = _iso(now - timedelta(hours=OPS_HOURS))
+    standalone: list[dict[str, Any]] = []
+    known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
+    for r in await db.fetchall(
+        "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id='room-ops' AND kind='system'"
+        " AND created_at > ? ORDER BY seq DESC LIMIT 80",
+        (since,),
+    ):
+        body = r["body"] or ""
+        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+            continue
+        if SYSTEM_LINE.match(body.strip()):
+            hide("ops", "system", 1, r["created_at"], _text(body, 80))
+            continue
+        if TEST_TEXT.search(body):
+            hide("ops", "test", 1, r["created_at"], _text(body, 80))
+            continue
+        named = next(
+            (
+                a
+                for a in known
+                if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(a)}(?![A-Za-z0-9_-])", body)
+            ),
+            None,
+        )
+        if named and f"agent:{named}" in cards:
+            c = cards[f"agent:{named}"]
+            add(c, "notice", _text(body), r["id"], r["created_at"])
+            c["_ops"].append(r["id"])
+        else:
+            standalone.append(
+                {
+                    "key": f"ops:{r['id']}", "kind": "ops", "agent": None, "team": None, "count": 1,
+                    "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
+                    "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
+                    "href": "", "_ops": [r["id"]],
+                }
+            )  # fmt: skip
+    return {"agents": list(cards.values()), "standalone": standalone, "hidden": hidden}
+
+
+async def _acked(db: Database, owner: str, kind: str) -> set[str]:
+    return {
+        r["ref"]
+        for r in await db.fetchall(
+            "SELECT ref FROM ui_acks WHERE owner_id=? AND kind=?", (owner, kind)
+        )
+    }
+
+
+async def _ack_times(db: Database, owner: str, kind: str) -> dict[str, str]:
+    return {
+        r["ref"]: r["acked_at"]
+        for r in await db.fetchall(
+            "SELECT ref, acked_at FROM ui_acks WHERE owner_id=? AND kind=?", (owner, kind)
+        )
+    }
+
+
+def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
+    ag = c.get("agent")
+    t = c.get("team")
+    n = c["count"]
+    if c["kind"] == "agent":
+        who = f"{ag}" + (f" ({t['name']})" if t else "")
+        has_task = any(p["type"] in ("task", "blocker") for p in c["parts"])
+        c["title"] = f"{who} {'is waiting for your answer' if has_task else 'wrote to you'}"
+    else:
+        c["title"] = c.get("title") or c["summary"]
+    c["age"] = svc.ago(c["since"], now) if c["since"] else "now"
+    c["count"] = n
+    c["actions"] = {"answer": c["href"], "snooze": ["tonight", "tomorrow"], "done": True}
+    return {k: v for k, v in c.items() if not k.startswith("_")}
+
+
+# ---------------------------------------------------------------------------------------------- the build
+async def build(
+    db: Database,
+    app_state: Any,
+    ctx: AuthContext,
+    now: datetime | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    owner = ctx.agent_id
+    zone = _zone(app_state)
+    local = now.astimezone(zone)
+    g = await _gather(db, owner, now)
+    # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
+    hubby: list[dict[str, Any]] = []
+    for it in await svc.needs_you(db, app_state, owner):
+        if it["kind"] in HUB_KINDS:
+            hubby.append(
+                {
+                    "key": it["kind"], "kind": it["kind"], "agent": None, "team": None, "count": 1, "since": None, "latest_at": None,
+                    "summary": _text(it["text"]), "title": _text(it["text"]), "asks": [], "parts": [], "href": it.get("href") or "",
+                    "_ops": [],
+                }
+            )  # fmt: skip
+    snoozes, dones = await _ack_times(db, owner, SNOOZE), await _ack_times(db, owner, DONE)
+    visible, snoozed = [], 0
+    for c in g["agents"] + g["standalone"] + hubby:
+        until = snoozes.get(c["key"])
+        if until and until > _iso(now):
+            snoozed += 1
+            continue
+        d = dones.get(c["key"])
+        if d and c["latest_at"] and c["latest_at"] <= d:
+            continue
+        if d and not c["latest_at"] and c["kind"] in HUB_KINDS:
+            continue
+        visible.append(c)
+    visible.sort(
+        key=lambda c: c["latest_at"] or "", reverse=True
+    )  # hub-level cards (no time) come last
+    items = [_finish(c, now) for c in visible]
+    hid = g["hidden"]
+    from hub.console.setup import steps_left
+
+    left = await steps_left(db, app_state)
+    teams = await _teams(db)
+    online = await _online_count(db)
+    done_today = await _done_today(db, now, zone)
+    pass_n = await _librarian_passes(db, now, zone)
+    health = await _health(db, app_state, owner)
+    needs = {
+        "items": items,
+        "hidden": {
+            "count": hid["test"] + hid["system"], "test": hid["test"], "system": hid["system"],
+            "items": hid["items"][:60] if include_hidden else [],
+        },
+        "snoozed": snoozed,
+        "setup": {"steps_left": left, "href": "/dashboard/setup"} if left else None,
+    }  # fmt: skip
+    return {
+        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local:%H:%M}",
+        "briefing": briefing(items, done_today, pass_n, online, health),
+        "needs": needs, "teams": teams,
+        "earlier": await _earlier(db, now, zone, done_today),
+        "online_count": online, "health": health,
+    }  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------- briefing text
+def headline(n: int) -> str:
+    if n == 0:
+        return "Nothing needs you."
+    if n == 1:
+        return "One thing needs you. Everything else is running."
+    return f"{n} things need you."
+
+
+def briefing(
+    items: list[dict[str, Any]],
+    done_today: list[dict[str, Any]],
+    passes: int,
+    online: int,
+    health: list[dict[str, Any]],
+) -> dict[str, Any]:
+    parts: list[str] = []
+    if items:
+        names = [i["title"] for i in items[:3]]
+        more = len(items) - 3
+        parts.append(
+            "Waiting on you: " + "; ".join(names) + (f"; and {more} more." if more > 0 else ".")
+        )
+    else:
+        parts.append("No one is waiting on you.")
+    if done_today:
+        titles = ", ".join(f"“{d['title']}”" for d in done_today[:3])
+        n = len(done_today)
+        parts.append(
+            f"{n} directive{'s' if n != 1 else ''} completed today: {titles}{' and more' if n > 3 else ''}."
+        )
+    if passes:
+        parts.append(
+            f"The librarian finished {passes} review pass{'es' if passes != 1 else ''} today."
+        )
+    parts.append(
+        f"{online} agent{'s' if online != 1 else ''} {'are' if online != 1 else 'is'} online."
+    )
+    for h in health:
+        parts.append(h["text"] + ("" if h["text"].endswith(".") else "."))
+    return {
+        "headline": headline(len(items)), "needs_count": len(items),
+        "tone": "attention" if items else "quiet", "paragraph": " ".join(parts),
+    }  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------- the rest of the page data
+async def _teams(db: Database) -> list[dict[str, Any]]:
+    out = []
+    for t in await db.fetchall(
+        "SELECT id, name, status, lead_agent_id FROM teams WHERE status != 'archived' ORDER BY created_at"
+    ):
+        mem = await db.fetchone(
+            "SELECT COUNT(*) n, SUM(CASE WHEN p.status IN ('idle','busy','blocked') THEN 1 ELSE 0 END) up FROM team_members tm"
+            " LEFT JOIN presence p ON p.agent_id=tm.agent_id WHERE tm.team_id=? AND tm.removed_at IS NULL",
+            (t["id"],),
+        )
+        d = await db.fetchone(
+            "SELECT g.id, g.title FROM goals g WHERE g.team_id=? AND g.archived_at IS NULL AND g.status='active'"
+            " ORDER BY g.updated_at DESC LIMIT 1",
+            (t["id"],),
+        )
+        directive = None
+        if d:
+            pr = await db.fetchone(
+                "SELECT COUNT(*) total, SUM(CASE WHEN state='completed' THEN 1 ELSE 0 END) done FROM tasks WHERE goal_id=?",
+                (d["id"],),
+            )
+            total, done = (pr["total"] or 0, pr["done"] or 0) if pr else (0, 0)
+            directive = {
+                "title": _text(d["title"], 120),
+                "done": done,
+                "total": total,
+                "pct": round(100 * done / total) if total else 0,
+            }
+        out.append(
+            {
+                "id": t["id"], "name": _text(t["name"], 80), "status": t["status"], "lead": t["lead_agent_id"],
+                "members": (mem["n"] if mem else 0) or 0, "online": (mem["up"] if mem else 0) or 0,
+                "href": f"/dashboard/work/teams/{t['id']}", "directive": directive,
+            }
+        )  # fmt: skip
+    return out
+
+
+async def _online_count(db: Database) -> int:
+    rows = await svc.online_agents(db)
+    return sum(1 for a in rows if not is_test(a["id"]))
+
+
+def _today_start(now: datetime, zone: ZoneInfo) -> str:
+    local = now.astimezone(zone)
+    return _iso(local.replace(hour=0, minute=0, second=0, microsecond=0))
+
+
+async def _done_today(db: Database, now: datetime, zone: ZoneInfo) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT id, title, updated_at, team_id FROM goals WHERE status='done' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 10",
+        (_today_start(now, zone),),
+    )
+    return [{"id": r["id"], "title": _text(r["title"], 90), "at": r["updated_at"]} for r in rows]
+
+
+async def _librarian_passes(db: Database, now: datetime, zone: ZoneInfo) -> int:
+    r = await db.fetchone(
+        "SELECT COUNT(*) n FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.name='#brain-updates' AND m.sender_id='librarian'"
+        " AND m.created_at >= ?",
+        (_today_start(now, zone),),
+    )
+    return int(r["n"]) if r else 0
+
+
+async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
+    """Problems only, in plain words; [] when all is well."""
+    bar = await svc.status_bar(db, app_state, owner, needs=[])
+    words = {
+        "hub": "The hub is paused", "neo4j": "The knowledge graph is down", "brain-indexer": "The Brain indexer is down",
+        "exposure": "Public exposure is failing", "slack": "Slack needs a look", "ring": "The Spectre ring session expired",
+        "email": "Email needs a look",
+    }  # fmt: skip
+    out: list[dict[str, Any]] = []
+    for it in bar["items"]:
+        if it["state"] not in (svc.WARN, svc.BAD) or it["key"] == "online":
+            continue
+        if it["key"] == "backup":
+            text = (
+                "Backups have not run yet"
+                if it["text"] == "none"
+                else f"The last backup was {it['text']} ago"
+            )
+        else:
+            text = words.get(it["key"]) or f"{it['label']}: {it['text']}"
+        out.append({"label": it["label"], "state": it["state"], "text": text})
+    return out
+
+
+async def _earlier(
+    db: Database, now: datetime, zone: ZoneInfo, done_today: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    items = [
+        {
+            "kind": "directive",
+            "text": f"Directive done: {d['title']}",
+            "at": d["at"],
+            "href": "/dashboard/work",
+        }
+        for d in done_today
+    ]
+    start = _today_start(now, zone)
+    for r in await db.fetchall(
+        "SELECT m.created_at, m.body FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.name='#brain-updates'"
+        " AND m.sender_id='librarian' AND m.created_at >= ? ORDER BY m.seq DESC LIMIT 3",
+        (start,),
+    ):
+        items.append(
+            {
+                "kind": "librarian",
+                "text": "Librarian: " + _text(r["body"], 110),
+                "at": r["created_at"],
+                "href": "/dashboard/brain",
+            }
+        )
+    for r in await db.fetchall(
+        "SELECT t.updated_at, m.body, m.data, t.assignee_id FROM tasks t JOIN messages m ON m.id=t.message_id"
+        " WHERE t.state='completed' AND t.team_id IS NOT NULL AND t.updated_at >= ? ORDER BY t.updated_at DESC LIMIT 5",
+        (start,),
+    ):
+        from hub.dashboard.router import _task_title
+
+        if not is_test(r["assignee_id"]):
+            items.append(
+                {
+                    "kind": "task",
+                    "text": "Task done: " + _text(_task_title(r["body"], r["data"]), 100),
+                    "at": r["updated_at"],
+                    "href": "/dashboard/work",
+                }
+            )
+    items.sort(key=lambda i: i["at"] or "", reverse=True)
+    return items[:3]
+
+
+# ---------------------------------------------------------------------------------------------- actions
+def _until(kind: str, now: datetime, zone: ZoneInfo) -> datetime:
+    local = now.astimezone(zone)
+    if kind == "tonight":
+        t = local.replace(hour=18, minute=0, second=0, microsecond=0)
+        return t if t > local + timedelta(minutes=30) else local + timedelta(hours=3)
+    if kind == "tomorrow":
+        return (local + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    raise HubError(422, "until must be tonight or tomorrow")
+
+
+def _check_key(key: str) -> None:
+    if not (
+        re.fullmatch(
+            r"(agent:[A-Za-z0-9._-]{1,64}|ops:[A-Za-z0-9]{10,40}|paused|oauth|dod|ring)", key or ""
+        )
+    ):
+        raise HubError(422, "unknown item key")
+
+
+async def _put(db: Database, ctx: AuthContext, kind: str, key: str, at: str) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO ui_acks(owner_id, kind, ref, acked_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(owner_id, kind, ref) DO UPDATE SET acked_at=excluded.acked_at",
+            (ctx.agent_id, kind, key, at),
+        )
+        await audit(c, ctx.agent_id, f"home.{kind}", key, {"until": at} if kind == SNOOZE else None)
+
+
+async def snooze(
+    db: Database,
+    ctx: AuthContext,
+    key: str,
+    until: str,
+    now: datetime | None = None,
+    app_state: Any = None,
+) -> str:
+    if ctx.tier != "owner":
+        raise HubError(403, "only the owner can snooze items")
+    _check_key(key)
+    when = _iso(
+        _until(until, now or datetime.now(UTC), _zone(app_state) if app_state else ZoneInfo("UTC"))
+    )
+    await _put(db, ctx, SNOOZE, key, when)
+    return when
+
+
+async def done(db: Database, ctx: AuthContext, key: str, now: datetime | None = None) -> None:
+    """Hide the card until NEWER activity, mark that agent's DMs read (the owner's cursor only) and its #ops notices seen."""
+    if ctx.tier != "owner":
+        raise HubError(403, "only the owner can mark items done")
+    _check_key(key)
+    stamp = _iso(now or datetime.now(UTC))
+    await _put(db, ctx, DONE, key, stamp)
+    owner = ctx.agent_id
+    if key.startswith("agent:"):
+        agent = key[6:]
+        rows = await db.fetchall(
+            "SELECT mb.room_id AS room, MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+            " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id=? WHERE mb.agent_id=? GROUP BY mb.room_id",
+            (agent, owner),
+        )
+        like = "%" + agent.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        notices = await db.fetchall(
+            "SELECT id FROM messages WHERE room_id='room-ops' AND kind='system' AND body LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT 50",
+            (like,),
+        )
+        async with db.write() as c:
+            for r in rows:
+                await c.execute(
+                    "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE room_id=? AND agent_id=?",
+                    (r["top"], r["room"], owner),
+                )
+            for n in notices:
+                await c.execute(
+                    "INSERT INTO ui_acks(owner_id, kind, ref, acked_at) VALUES (?,?,?,?) ON CONFLICT(owner_id, kind, ref) DO UPDATE SET acked_at=excluded.acked_at",
+                    (owner, "ops_alert", n["id"], stamp),
+                )
+    elif key.startswith("ops:"):
+        await _put(db, ctx, "ops_alert", key[4:], stamp)

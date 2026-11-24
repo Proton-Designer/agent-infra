@@ -1,0 +1,161 @@
+"""TASK-171 page half: the new Home (briefing, command bar, cards, live fragments), command routing (jarvis-orch by default, @agent),
+snooze/done through the page, owner only, and the old Home kept at /dashboard/activity."""
+
+from __future__ import annotations
+
+import pytest
+
+from hub.console.home_cmd import DEFAULT_TARGET, CommandError, parse_command
+from tests.console.test_calm import dm
+from tests.console.test_console import HX, client, fake_probe, login
+from tests.delivery.conftest import add_message
+
+pytestmark = pytest.mark.asyncio
+
+
+def test_command_parsing_defaults_to_jarvis_and_routes_at_mentions():
+    assert parse_command("what is going on today?") == (DEFAULT_TARGET, "what is going on today?")
+    assert DEFAULT_TARGET == "jarvis-orch"
+    assert parse_command("@spectre please check the ledger") == (
+        "spectre",
+        "please check the ledger",
+    )
+    assert parse_command("  @duet, hello\nsecond line") == ("duet", "hello\nsecond line")
+    assert parse_command("@imessage-gtm-tracker-lead-1: any news?") == (
+        "imessage-gtm-tracker-lead-1",
+        "any news?",
+    )
+    assert parse_command("mail me@home about it") == (
+        DEFAULT_TARGET,
+        "mail me@home about it",
+    )  # an @ in the middle is just text
+    for bad, msg in (
+        ("", "Type a message"),
+        ("   ", "Type a message"),
+        ("@spectre", "Add a message after @spectre"),
+        ("@spectre   ", "Add a message"),
+    ):
+        with pytest.raises(CommandError, match=msg):
+            parse_command(bad)
+
+
+async def page(hub):
+    hub.app.state.console_probe = fake_probe()
+    return await login(hub)
+
+
+async def test_home_page_shell_has_the_command_bar_live_regions_and_no_old_clutter(hub):
+    await hub.make("spectre", "local")
+    c = await page(hub)
+    html = (await c.get("/dashboard")).text
+    for needle in (
+        'id="hm-cmd"',
+        "data-composer",
+        "data-mentions=",
+        "spectre",
+        'hx-post="/dashboard/home/command"',
+        'id="hm-brief-region"',
+        'id="hm-cards-region"',
+        'id="hm-reply"',
+        "home.css",
+        "home.js",
+        "aria-busy",
+    ):
+        assert needle in html, needle
+    assert (
+        "launcher" not in html and "kpis" not in html and 'id="feed"' not in html
+    )  # the old Home moved to /dashboard/activity
+    old = (await c.get("/dashboard/activity")).text
+    assert 'id="feed"' in old and "All activity" in old and "← Home" in old
+
+
+async def test_fragments_render_the_briefing_cards_and_earlier_line_and_are_owner_only(hub):
+    c = await page(hub)
+    frag = (await c.get("/dashboard/fragments/home")).text
+    assert 'id="hm-brief"' in frag and "Nothing needs you." in frag and 'id="hm-cards"' in frag
+    assert (
+        "NEEDS YOU" in frag
+        and "YOUR TEAMS" in frag
+        and "Earlier today" in frag
+        and 'href="/dashboard/activity"' in frag
+    )
+    anon = client(hub.app)
+    for path in ("/dashboard/fragments/home", "/dashboard/fragments/home/reply"):
+        assert (await anon.get(path)).status_code in (302, 303, 401, 403)
+    assert (
+        await anon.post("/dashboard/home/command", data={"body": "hi"}, headers=HX)
+    ).status_code in (302, 303, 401, 403)
+
+
+async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work(hub):
+    c = await page(hub)
+    await dm(hub, "real1-lead-1", 3)
+    await dm(hub, "redteam", 5)  # test traffic: hidden, counted
+    frag = (await c.get("/dashboard/fragments/home")).text
+    assert "One thing needs you. Everything else is running." in frag
+    assert frag.count('class="hm-item"') == 1 and 'data-key="agent:real1-lead-1"' in frag
+    assert (
+        "Answer" in frag and "Remind me tonight" in frag and "Tomorrow" in frag and ">Done<" in frag
+    )
+    assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]
+    shown = (await c.get("/dashboard/fragments/home?hidden=1")).text
+    assert "redteam" in shown and "Hide them again" in shown
+    r = await c.post(
+        "/dashboard/home/snooze", data={"key": "agent:real1-lead-1", "until": "tonight"}, headers=HX
+    )
+    assert r.status_code == 200 and "Nothing needs you." in r.text and "1 snoozed" in r.text
+    r2 = await c.post("/dashboard/home/done", data={"key": "agent:real1-lead-1"}, headers=HX)
+    assert r2.status_code == 200
+    bad = await c.post(
+        "/dashboard/home/snooze", data={"key": "agent:real1-lead-1", "until": "never"}, headers=HX
+    )
+    assert bad.status_code == 422
+
+
+async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows_the_reply(hub):
+    c = await page(hub)
+    await hub.make("jarvis-orch", "local")
+    await hub.make("spectre", "local")
+    r = await c.post("/dashboard/home/command", data={"body": "what needs me today?"}, headers=HX)
+    assert (
+        r.status_code == 200
+        and "Waiting for jarvis-orch" in r.text
+        and "/dashboard/channels/dm:ayman:jarvis-orch" in r.text
+    )
+    row = await hub.db.fetchone(
+        "SELECT sender_id, body FROM messages WHERE room_id='dm:ayman:jarvis-orch' ORDER BY seq DESC LIMIT 1"
+    )
+    assert (row["sender_id"], row["body"]) == ("ayman", "what needs me today?")
+    r = await c.post(
+        "/dashboard/home/command", data={"body": "@spectre check the ledger"}, headers=HX
+    )
+    assert "Waiting for spectre" in r.text
+    row = await hub.db.fetchone(
+        "SELECT sender_id, body FROM messages WHERE room_id='dm:ayman:spectre' ORDER BY seq DESC LIMIT 1"
+    )
+    assert (row["sender_id"], row["body"]) == ("ayman", "check the ledger")
+    assert not await hub.db.fetchone(
+        "SELECT 1 FROM messages WHERE room_id='dm:ayman:jarvis-orch' AND body LIKE '%ledger%'"
+    )
+    await add_message(
+        hub, "spectre", room="dm:ayman:spectre", body="Ledger checked: all 12 facts hold."
+    )
+    reply = (await c.get("/dashboard/fragments/home/reply")).text
+    assert (
+        "spectre</b> replied" in reply
+        and "Ledger checked" in reply
+        and "Open the conversation" in reply
+    )
+    for body, msg in (
+        ("@nobody hi", "No agent called @nobody"),
+        ("@spectre", "Add a message after @spectre"),
+        ("", "Type a message first"),
+    ):
+        r = await c.post("/dashboard/home/command", data={"body": body}, headers=HX)
+        assert r.status_code == 200 and msg in r.text and 'class="hm-reply err"' in r.text
+
+
+async def test_command_to_a_missing_jarvis_orch_says_so(hub):
+    c = await page(hub)
+    r = await c.post("/dashboard/home/command", data={"body": "hello"}, headers=HX)
+    assert "not available on this hub" in r.text

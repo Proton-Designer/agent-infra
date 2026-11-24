@@ -1,35 +1,16 @@
 {% extends "console/base_console.html" %}
-{% block title %}Overview · Agent Hub{% endblock %}
+{% from "console/teams/_macros.html" import skel %}
+{% block title %}Home · Agent Hub{% endblock %}
 {% block content %}
-{% set n_online = view.online|length %}{% set n_needs = view.needs|length %}{% set n_goals = view.goals|length %}
-<section class="wide bare"><nav class="launcher" aria-label="Apps">
-<a class="app" href="/dashboard/channels"><span class="app-ic c1"><svg class="ic" aria-hidden="true"><use href="#os-chat"/></svg></span><b>Chat</b><small>rooms &amp; DMs</small></a>
-<a class="app" href="/dashboard/agents"><span class="app-ic c2"><svg class="ic" aria-hidden="true"><use href="#os-agents"/></svg></span><b>Agents</b><small>{{ n_online }} online</small></a>
-<a class="app" href="/dashboard/work"><span class="app-ic c3"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg></span><b>Work</b><small>{{ n_goals }} goal{{ "s" if n_goals != 1 }}</small></a>
-<a class="app" href="/dashboard/brain"><span class="app-ic c4"><svg class="ic" aria-hidden="true"><use href="#os-brain"/></svg></span><b>Brain</b><small>notes &amp; search</small></a>
-<div class="app jarvis {{ view.jarvis.state }}" title="{{ view.jarvis.detail }}"><span class="app-ic c5"><svg class="ic" aria-hidden="true"><use href="#os-mic"/></svg></span><b>Jarvis</b><small><span class="dot {{ 'idle' if view.jarvis.state == 'ok' else ('busy' if view.jarvis.state == 'warn' else '') }}"></span> {{ view.jarvis.text }}</small></div>
-<a class="app" href="/dashboard/security"><span class="app-ic c6"><svg class="ic" aria-hidden="true"><use href="#os-shield"/></svg></span><b>Security</b><small>{{ view.ops|length }} alert{{ "s" if view.ops|length != 1 }}</small></a>
-</nav></section>
-<section class="wide bare"><div class="kpis">
-<a class="kpi {{ 'ok' if n_online else '' }}" href="/dashboard/agents"><div class="n">{{ n_online }}</div><div class="l">agents online</div></a>
-<a class="kpi {{ 'bad' if n_needs else 'ok' }}" href="#needs"><div class="n">{{ n_needs }}</div><div class="l">need you</div></a>
-<a class="kpi" href="/dashboard/work"><div class="n">{{ n_goals }}</div><div class="l">active goals</div></a>
-<a class="kpi {{ 'warn' if view.ops else '' }}" href="/dashboard/security"><div class="n">{{ view.ops|length }}</div><div class="l">recent alerts</div></a>
-</div></section>
-<section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}<div class="hx-region quiet" id="team-needs" hx-get="/dashboard/fragments/needs-you" hx-trigger="load, refresh"></div></section>
-<section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
-<section><h2>Goals</h2>
-{% for g in view.goals %}
-<div class="goal"><div>{{ g.title }}</div><progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress><div class="muted">{{ g.done }}/{{ g.total }} tasks</div></div>
-{% else %}<p class="empty">No active goals yet. <a href="/dashboard/work">Create one on the Work page</a> and file tasks under it to see progress here.</p>{% endfor %}
-</section>
-<section><h2>#ops</h2>
-{% for a in view.ops %}<div class="line"><span class="muted" title="{{ a.at }}">{{ a.ago }} ago</span> {% if a.text|length > 200 %}<details class="long"><summary>{{ a.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ a.text }}</span></details>{% else %}{{ a.text }}{% endif %}</div>{% else %}<p class="empty">All quiet: no alerts in #ops.</p>{% endfor %}
-</section>
-<section class="wide"><h2>Live activity <span id="feed-state" class="muted">connecting…</span> <span class="muted">untrusted peer content, shown as plain text</span></h2>
-<ul id="feed">
-{% for m in view.messages %}<li><div class="meta"><span class="who">{{ m.room }} · {{ m.from }}</span> · <time class="ts" datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at[11:16] }}Z</time></div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
-</ul>
-</section>
+<div class="hm" id="home">
+<div id="hm-brief-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="load, refresh, every 30s" hx-select="#hm-brief" hx-swap="innerHTML"><header class="hm-brief hm-skel" aria-busy="true"><i class="sk l1"></i><i class="sk h1"></i><i class="sk l2"></i><i class="sk l3"></i></header></div>
+<form id="hm-cmd" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
+<input type="hidden" name="mentions" value="">
+<textarea name="body" rows="1" maxlength="16000" placeholder="Message an agent… type @ to pick one, or ask Jarvis" aria-label="Ask Jarvis or message an agent" required></textarea>
+<button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
+</form>
+<div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="load, refresh, every 8s" hx-swap="innerHTML"></div>
+<div id="hm-cards-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="load, refresh, every 30s" hx-select="#hm-cards" hx-swap="innerHTML"><div class="hm-cards hm-skel" aria-busy="true">{{ skel("cards", 2) }}</div></div>
+</div>
 {% endblock %}
-{% block scripts %}<link rel="stylesheet" href="/dashboard/static/teams.css"><script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="/dashboard/static/teams.css"><link rel="stylesheet" href="/dashboard/static/home.css"><script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script><script src="/dashboard/static/home.js"></script>{% endblock %}

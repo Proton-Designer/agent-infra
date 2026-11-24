@@ -41,12 +41,12 @@ def fake_probe(**ok):
 async def test_overview_renders_the_shell_and_the_status_bar(hub):
     hub.app.state.console_probe = fake_probe(hub=True, neo4j=True, **{"brain-indexer": True})
     c = await login(hub)
-    r = await c.get("/dashboard")
+    r = await c.get("/dashboard/activity")
     assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
     html = r.text
     for want in (
         "AGENT HUB",
-        "Overview",
+        "Activity",
         "Agents",
         "Work",
         "Chat",
@@ -66,7 +66,7 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
         time.monotonic(),
         0,
     )  # nothing left to set up: the empty state returns
-    assert "Nothing needs you" in (await c.get("/dashboard")).text
+    assert "Nothing needs you" in (await c.get("/dashboard/activity")).text
     assert "Pause all sends" in html  # pause control lives in the bar
     assert (await c.get("/dashboard/classic")).status_code == 200  # the old page keeps working
 
@@ -184,7 +184,7 @@ async def test_online_strip_shows_presence_and_goals_progress(hub):
     async with hub.db.write() as c:
         await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (t1,))
     c = await login(hub)
-    html = (await c.get("/dashboard")).text
+    html = (await c.get("/dashboard/activity")).text
     assert (
         "w1" in html and "mini" in html and "busy" in html and "TASK-9 &lt;i&gt;x&lt;/i&gt;" in html
     )
@@ -290,7 +290,7 @@ async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
     hub.app.state.console_probe = fake_probe()
     await _ops(hub, "A" * 15000, "x_alert")
     c = await login(hub)
-    top = (await c.get("/dashboard")).text.split("Live activity")[
+    top = (await c.get("/dashboard/activity")).text.split("Live activity")[
         0
     ]  # needs + #ops (the feed has its own 400 cap)
     assert "A" * 281 not in top and "A" * 270 in top and len(top) < 16000

@@ -1,0 +1,308 @@
+"""TASK-171 server half: the Needs-you aggregator (group per agent, dedupe, hide test/system traffic, snooze, done), the deterministic
+briefing sentences for 0 / 1 / N, the JSON routes (owner only, CSRF) and no model call."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub.auth.deps import AuthContext
+from hub.console import home
+from tests.console.test_calm import dm, unread
+from tests.console.test_console import HX, client, fake_probe, login
+from tests.delivery.conftest import add_message
+
+pytestmark = pytest.mark.asyncio
+NOW = datetime(2026, 11, 24, 15, 0, tzinfo=UTC)
+
+
+def owner() -> AuthContext:
+    return AuthContext(
+        agent_id="ayman", kind="human", tier="owner", lifecycle="permanent", parent_id=None,
+        scopes=frozenset({"hub:read", "hub:send", "admin"}), token_id="t",
+    )  # fmt: skip
+
+
+async def build(hub, **kw):
+    hub.app.state.console_probe = fake_probe()
+    return await home.build(hub.db, hub.app.state, owner(), now=NOW, **kw)
+
+
+async def waiting_task(hub, agent: str, title="Which approach?", asks=None) -> str:
+    mid, _ = await add_message(hub, agent, body=title, kind="task", task=True)
+    data = json.dumps({"task": {"title": title}, **({"asks": asks} if asks else {})})
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET data=? WHERE id=?", (data, mid))
+        await c.execute(
+            "UPDATE tasks SET state='input_required', assignee_id=? WHERE message_id=?",
+            (agent, mid),
+        )
+    return mid
+
+
+async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hub):
+    await hub.make("lead-a")
+    await waiting_task(hub, "lead-a", "Pick the sender name", asks=["Option A", "Option B"])
+    await dm(hub, "lead-a", 3, make=False)
+    await add_message(
+        hub, "system", room="room-ops", kind="system", body="lead-a is blocked: needs a decision"
+    )
+    d = await build(hub)
+    (it,) = d["needs"]["items"]
+    assert it["key"] == "agent:lead-a" and it["kind"] == "agent" and it["agent"] == "lead-a"
+    assert it["count"] == 5 and {p["type"] for p in it["parts"]} == {
+        "task",
+        "dm",
+        "notice",
+    }  # 1 task + 3 DMs + 1 notice, ONE card
+    assert it["asks"] == ["Option A", "Option B"] and it["actions"]["snooze"] == [
+        "tonight",
+        "tomorrow",
+    ]
+    assert (
+        it["href"].startswith("/dashboard/channels/dm:")
+        and "waiting for your answer" in it["title"]
+    )
+    assert (
+        d["briefing"]["headline"] == "One thing needs you. Everything else is running."
+        and d["briefing"]["tone"] == "attention"
+    )
+
+
+async def test_test_revoked_archived_and_system_traffic_is_hidden_but_counted(hub):
+    await hub.make("real-x")
+    await dm(hub, "real-x", 1, make=False)
+    for t in ("selftest", "redteam-1", "val-2", "zz-3", "e2e-4", "scratch-5"):
+        await dm(hub, t, 2)
+    await hub.make("gone")
+    await dm(hub, "gone", 1, make=False)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET revoked_at='2026-11-24T00:00:00Z' WHERE id='gone'")
+    await add_message(
+        hub,
+        "system",
+        room="room-ops",
+        kind="system",
+        body="connected: Claude (claude.ai) as cloud-e2e139",
+    )
+    await add_message(hub, "system", room="room-ops", kind="system", body="agent s1 left (expired)")
+    await add_message(
+        hub,
+        "system",
+        room="room-ops",
+        kind="system",
+        body="Needs you: e2e probe B (ignore) (E2E Night): pretend",
+    )
+    d = await build(hub, include_hidden=True)
+    assert [i["agent"] for i in d["needs"]["items"]] == ["real-x"]
+    h = d["needs"]["hidden"]
+    assert h["test"] == 6 * 2 + 1 + 1 and h["system"] == 2 and h["count"] == 16
+    assert len(h["items"]) >= 8 and {i["kind"] for i in h["items"]} == {"test", "system"}
+    assert (await build(hub))["needs"]["hidden"]["items"] == []  # the list only with ?hidden=1
+
+
+async def test_a_team_task_of_an_archived_team_is_hidden_and_the_team_is_named_on_live_cards(hub):
+    await hub.make("lead-b")
+    await hub.make("lead-old")
+    async with hub.db.write() as c:
+        for tid, name, st in (("tb", "Team B", "running"), ("told", "Old team", "archived")):
+            await c.execute(
+                "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES (?,?,?,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+                (tid, name, "mini", st),
+            )
+        for tid, ag in (("tb", "lead-b"), ("told", "lead-old")):
+            await c.execute(
+                "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,'Lead','sonnet','2026-01-01T00:00:00Z')",
+                (tid, ag),
+            )
+    await waiting_task(hub, "lead-b")
+    await waiting_task(hub, "lead-old")
+    d = await build(hub)
+    (it,) = d["needs"]["items"]
+    assert (
+        it["agent"] == "lead-b"
+        and it["team"] == {"id": "tb", "name": "Team B"}
+        and "(Team B)" in it["title"]
+    )
+    assert d["needs"]["hidden"]["test"] == 1  # the archived team's leftover
+
+
+async def test_snooze_hides_until_the_time_and_done_hides_until_newer_activity_and_marks_dms_read(
+    hub,
+):
+    await hub.make("lead-c")
+    room = await dm(hub, "lead-c", 2, make=False)
+    assert len((await build(hub))["needs"]["items"]) == 1
+    until = await home.snooze(hub.db, owner(), "agent:lead-c", "tomorrow", now=NOW)
+    assert until.startswith("2026-11-25T08:00")  # UTC zone in tests: tomorrow 08:00 local
+    d = await build(hub)
+    assert (
+        d["needs"]["items"] == []
+        and d["needs"]["snoozed"] == 1
+        and d["briefing"]["headline"] == "Nothing needs you."
+    )
+    d2 = await home.build(hub.db, hub.app.state, owner(), now=NOW + timedelta(days=2))
+    assert len(d2["needs"]["items"]) == 1  # the snooze ran out
+    await home.done(hub.db, owner(), "agent:lead-c")
+    assert await unread(hub, room) == 0
+    far = NOW + timedelta(days=3)
+    assert (await home.build(hub.db, hub.app.state, owner(), now=far))["needs"]["items"] == []
+    await dm_more(hub, room, "lead-c")
+    again = (await home.build(hub.db, hub.app.state, owner(), now=far))["needs"]["items"]
+    assert len(again) == 1 and again[0]["count"] == 1  # new activity brings it back
+
+
+async def dm_more(hub, room: str, sender: str) -> None:
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('01DMNEWNEWNEWNEWNEWNEWNEW1',?,?,'text','one more', strftime('%Y-%m-%dT%H:%M:%fZ','now', '+1 hour'))",
+            (room, sender),
+        )
+
+
+async def test_done_acks_the_ops_notices_that_name_the_agent_and_validates_keys_and_owner(hub):
+    await hub.make("lead-d")
+    nid, _ = await add_message(
+        hub, "system", room="room-ops", kind="system", body="lead-d hit a limit"
+    )
+    await dm(hub, "lead-d", 1, make=False)
+    await home.done(hub.db, owner(), "agent:lead-d", now=NOW)
+    ack = await hub.db.fetchone("SELECT 1 FROM ui_acks WHERE kind='ops_alert' AND ref=?", (nid,))
+    assert ack is not None
+    from hub.rooms.errors import HubError
+
+    for bad in ("", "agent:", "agent:a b", "x", "ops:short"):
+        with pytest.raises(HubError):
+            await home.done(hub.db, owner(), bad)
+    with pytest.raises(HubError):
+        await home.snooze(hub.db, owner(), "paused", "next-week")
+    nobody = AuthContext(
+        agent_id="bob",
+        kind="claude_code",
+        tier="local",
+        lifecycle="session",
+        parent_id=None,
+        scopes=frozenset(),
+        token_id="t",
+    )
+    with pytest.raises(HubError) as e:
+        await home.done(hub.db, nobody, "paused")
+    assert e.value.status_code == 403
+
+
+def test_briefing_sentences_for_zero_one_and_many():
+    assert home.headline(0) == "Nothing needs you."
+    assert home.headline(1) == "One thing needs you. Everything else is running."
+    assert home.headline(3) == "3 things need you."
+    quiet = home.briefing([], [], 0, 1, [])
+    assert (
+        quiet["tone"] == "quiet"
+        and quiet["paragraph"] == "No one is waiting on you. 1 agent is online."
+    )
+    items = [{"title": f"T{i}"} for i in range(5)]
+    b = home.briefing(
+        items,
+        [{"title": "Ship it"}, {"title": "Fix it"}],
+        2,
+        6,
+        [{"text": "Backups have not run yet"}],
+    )
+    assert b["headline"] == "5 things need you." and b["tone"] == "attention"
+    p = b["paragraph"]
+    assert (
+        "Waiting on you: T0; T1; T2; and 2 more." in p
+        and "2 directives completed today: “Ship it”, “Fix it”." in p
+    )
+    assert (
+        "The librarian finished 2 review passes today." in p
+        and "6 agents are online." in p
+        and p.endswith("Backups have not run yet.")
+    )
+
+
+async def test_build_shape_teams_directive_progress_librarian_and_problems_only(hub):
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('t1','Tracker','mini','running','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')"
+        )
+        await c.execute(
+            "INSERT INTO goals(id, title, status, created_at, updated_at, team_id) VALUES ('g1','Ship the tracker','active','2026-11-20T00:00:00Z','2026-11-24T10:00:00Z','t1')"
+        )
+        await c.execute(
+            "INSERT INTO goals(id, title, status, created_at, updated_at, team_id) VALUES ('g2','Old thing','done','2026-11-20T00:00:00Z','2026-11-24T09:00:00Z','t1')"
+        )
+    await hub.make("librarian")
+    rid = await hub.db.fetchone("SELECT id FROM rooms WHERE name='#brain-updates'")
+    if rid:
+        await add_message(hub, "librarian", room=rid["id"], body="Pass: checked 12, fixed 4")
+    d = await build(hub)
+    assert d["date_label"] == "Tuesday 24 November" and d["time_label"] == "15:00"
+    (t,) = d["teams"]
+    assert (
+        t["id"] == "t1"
+        and t["directive"]["title"] == "Ship the tracker"
+        and t["href"].endswith("/t1")
+    )
+    assert "1 directive completed today: “Old thing”." in d["briefing"]["paragraph"]
+    assert (
+        d["earlier"]
+        and d["earlier"][0]["kind"] in ("directive", "librarian")
+        and len(d["earlier"]) <= 3
+    )
+    assert isinstance(d["health"], list) and all(h["state"] in ("warn", "bad") for h in d["health"])
+    assert set(d) >= {"now", "briefing", "needs", "teams", "earlier", "online_count", "health"}
+
+
+async def test_json_routes_are_owner_only_csrf_protected_and_snooze_then_done_work(hub):
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("lead-e")
+    await dm(hub, "lead-e", 2, make=False)
+    anon = client(hub.app)
+    assert (await anon.get("/dashboard/api/home")).status_code == 401
+    c = await login(hub)
+    r = await c.get("/dashboard/api/home")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert [i["key"] for i in r.json()["needs"]["items"]] == ["agent:lead-e"]
+    assert (
+        await c.post("/dashboard/api/home/snooze", data={"key": "agent:lead-e", "until": "tonight"})
+    ).status_code in (400, 403)  # no HX header
+    s = await c.post(
+        "/dashboard/api/home/snooze", headers=HX, json={"key": "agent:lead-e", "until": "tonight"}
+    )
+    assert s.status_code == 200 and s.json()["ok"] is True
+    assert (await c.get("/dashboard/api/home")).json()["needs"]["snoozed"] == 1
+    bad = await c.post(
+        "/dashboard/api/home/snooze", headers=HX, data={"key": "agent:lead-e", "until": "never"}
+    )
+    assert bad.status_code == 422 and bad.json()["ok"] is False
+    d = await c.post("/dashboard/api/home/done", headers=HX, data={"key": "agent:lead-e"})
+    assert d.status_code == 200
+    assert (await c.get("/dashboard/api/home?hidden=1")).status_code == 200
+
+
+async def test_peer_text_stays_plain_and_hidden_characters_are_revealed(hub):
+    await hub.make("lead-f")
+    await waiting_task(hub, "lead-f", "<script>alert(1)</script>‮ evil")
+    d = await build(hub)
+    s = d["needs"]["items"][0]["summary"]
+    assert (
+        "<script>" in s and "‮" not in s
+    )  # returned as DATA (the page autoescapes); the bidi override is revealed, not live
+
+
+async def test_probe_ids_with_e2e_inside_and_probe_texts_are_hidden_and_hub_cards_have_an_age(hub):
+    await hub.make("cloud-e2e139")
+    await dm(hub, "cloud-e2e139", 1, make=False)
+    await hub.make("some-agent")
+    room = await dm(hub, "some-agent", 1, make=False)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET body='e2e probe B (ignore)' WHERE room_id=?", (room,))
+    await hub.make("real-y")
+    await dm(hub, "real-y", 1, make=False)
+    d = await build(hub)
+    assert [i["agent"] for i in d["needs"]["items"]] == ["real-y"] and d["needs"]["hidden"][
+        "test"
+    ] == 2
+    assert all(i["age"] for i in d["needs"]["items"])
