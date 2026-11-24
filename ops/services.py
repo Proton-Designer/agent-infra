@@ -98,7 +98,7 @@ def age(then: datetime | None, now: datetime) -> str:
 
 
 # ---------------------------------------------------------------- row builders (pure)
-# launchd `state =` values of a KeepAlive job between exit and respawn (a few seconds, up to the 30 s ThrottleInterval): not a
+# launchd `state =` values of a KeepAlive job between exit and respawn (a few seconds, up to the 10 s ThrottleInterval): not a
 # failure to report as DOWN. A job that is simply "not running" with no respawn pending still is (TASK-089).
 RESTARTING = frozenset({"spawn scheduled", "waiting", "inactive"})
 

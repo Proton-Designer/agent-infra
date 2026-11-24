@@ -133,7 +133,9 @@ def rss_mb() -> dict[str, float]:
         mb, cmd = int(parts[0]) / 1024, parts[1]
         if "neo4j" in cmd and "java" in cmd.lower():
             groups["neo4j"] += mb
-        elif any(x in cmd for x in ("hub.app:app", "brain.mcp", "-m brain", "ops run")):
+        elif any(
+            x in cmd for x in ("hub.app:app", "hub.serve", "brain.mcp", "-m brain", "ops run")
+        ):
             groups["hub+brain"] += mb
         elif any(
             x in cmd for x in ("hub_node", "mini_worker", "cloudflared", "tailscaled", "ollama")

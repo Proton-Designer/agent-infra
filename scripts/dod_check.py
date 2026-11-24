@@ -654,7 +654,7 @@ def check_redteam(
 # --------------------------------------------------------------------------- RAM
 RAM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("neo4j", ("neo4j",)),  # also requires "java" (below)
-    ("hub", ("hub.app:app", "ops run hub", "-m hub ")),
+    ("hub", ("hub.app:app", "hub.serve", "ops run hub", "-m hub ")),
     ("brain-mcp", ("brain.mcp.__main__", "ops run brain-mcp")),
     ("brain-indexer", ("-m brain run", "ops run brain-indexer")),
     ("hub-node", ("hub_node",)),

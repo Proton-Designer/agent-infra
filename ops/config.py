@@ -205,7 +205,7 @@ def argv(name: str, uv: str) -> list[str]:
     """The command line of each service. Hosts are literals: nothing can widen them."""
     base = [uv, "run", "--frozen", "--no-dev", "--project", str(REPO)]
     if name == "hub":
-        return [*base, "uvicorn", "hub.app:app", "--host", "127.0.0.1", "--port", "8700"]
+        return [*base, "python", "-m", "hub.serve", "--host", "127.0.0.1", "--port", "8700"]
     if name == "brain-mcp":
         return [
             *base,
