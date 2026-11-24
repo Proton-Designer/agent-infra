@@ -64,7 +64,7 @@ MCP tools (snake_case, typed, capped): `list_teams`, `team_info(team)` (members,
 `my_role()` (role, reports_to, direct reports, team, policies: what a freshly compacted agent calls first),
 `list_directives(team?, status?)`, `create_directive` (scope hub:directives), `update_directive`,
 `add_pipeline_task(team, title, details, assignee?)`, `move_task(stage)`, `block_task(on, reason)`, `unblock_task`,
-`team_post(team, text)` (team room). Jarvis's orchestrator uses `list_teams` + `team_post` for "open the X team and pass on…".
+`team_post(team, text)` (team room). Room notification policy (Ayman, 2026-11-24): every team member is in its team room with notify `all` (any message there reaches and wakes them); the shared channels (#general, #ops, #work-queue, #brain-updates, #announcements) are `mentions` only, so tag who you need; DMs always notify. Jarvis's orchestrator uses `list_teams` + `team_post` for "open the X team and pass on…".
 
 **Blocked notifications:** `block_task` notifies the blocker: agent → DM + wake (existing doorbell); team → the team lead
 (DM + wake) and the team room; owner (`ayman`) → the console "Needs you" list + an `#ops` line + (if Jarvis is up and not quiet
