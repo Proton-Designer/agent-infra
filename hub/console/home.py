@@ -22,8 +22,9 @@ from hub.db.conn import Database
 from hub.rooms.errors import HubError
 
 TEST_AGENT = re.compile(
-    r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)", re.I
-)
+    r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)|[-_](e2e|selftest|redteam|scratch)",
+    re.I,
+)  # also ids like cloud-e2e139
 TEST_TEXT = re.compile(
     r"\be2e\b|\(ignore\)|\bselftest\b|\bredteam\b|\bzz-|\bval-", re.I
 )  # a notice about throwaway test data
@@ -59,7 +60,7 @@ def _text(s: str | None, n: int = SUMMARY_MAX) -> str:
 
 
 def is_test(agent_id: str | None, revoked: bool = False) -> bool:
-    return bool(revoked or (agent_id and TEST_AGENT.match(agent_id)))
+    return bool(revoked or (agent_id and TEST_AGENT.search(agent_id)))
 
 
 # ---------------------------------------------------------------------------------------------- the aggregator
@@ -175,6 +176,9 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
             continue
         newest = await db.fetchone("SELECT body FROM messages WHERE seq=?", (r["top"],))
+        if newest and TEST_TEXT.search(newest["body"] or ""):  # a probe says so in its text
+            hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
+            continue
         c = card(who)
         add(c, "dm", _text(newest["body"] if newest else ""), r["room"], r["last"], r["n"])
         if r["first"] and (not c["since"] or r["first"] < c["since"]):
@@ -252,7 +256,7 @@ def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
         c["title"] = f"{who} {'is waiting for your answer' if has_task else 'wrote to you'}"
     else:
         c["title"] = c.get("title") or c["summary"]
-    c["age"] = svc.ago(c["since"], now) if c["since"] else ""
+    c["age"] = svc.ago(c["since"], now) if c["since"] else "now"
     c["count"] = n
     c["actions"] = {"answer": c["href"], "snooze": ["tonight", "tomorrow"], "done": True}
     return {k: v for k, v in c.items() if not k.startswith("_")}
