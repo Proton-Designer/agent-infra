@@ -123,13 +123,11 @@ async def test_expired_session_agent_lines_collapse_into_one_item_and_one_seen_c
 
 
 async def test_status_pills_put_problems_first_and_the_rest_in_a_popover(hub):
-    hub.app.state.console_probe = fake_probe()
+    hub.app.state.console_probe = fake_probe(neo4j=True, **{"brain-indexer": True})
     c = await login(hub)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
-    inline = bar.split('<ul class="chips">')[1].split("</ul>")[0]
-    assert inline.count('<li class="chip') <= 4
-    pop = bar.split('<ul class="pop">')[1].split("</ul>")[0]
-    assert pop.count('<li class="chip') >= inline.count(
-        '<li class="chip'
-    )  # the popover lists every pill
-    assert 'class="pill-more"' in bar and "sum-txt" in bar
+    # TASK-178: ONE pill, opening a grouped panel with plain labels (no chip soup, no codes)
+    assert bar.count('class="sys-sum') == 1 and 'class="chip' not in bar
+    for title in ("CORE SERVICES", "SAFETY", "BRIDGES", "AGENTS"):
+        assert title in bar
+    assert "Brain graph" in bar and "Hub (messaging)" in bar and "Last backup" in bar

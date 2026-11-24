@@ -21,14 +21,15 @@
 </head>
 <body>
 {% include "console/_os_icons.html" %}
-{% set nav = [("overview","Home","/dashboard","os-home"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("work","Work","/dashboard/work","os-work"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
+{% set nav = [("overview","Home","/dashboard","os-home"),("work","Work","/dashboard/work","os-work"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
 <div class="os">
 <aside class="side">
 <div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
 <nav class="nav" aria-label="Main">
-{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" and bar and bar.needs %}<b class="badge-n" title="needs you">{{ bar.needs }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" and bar and bar.needs %}<b class="badge-n" title="needs you">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 </nav>
 <div class="side-foot">
+{% include "_pause.html" %}
 <button type="button" class="ghost" data-act="palette" title="Search (Ctrl/Cmd-K)"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="label">Search</span></button>
 <button type="button" class="ghost" data-act="theme" title="Light / dark"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label">Theme</span></button>
 <button type="button" class="ghost" hx-post="/dashboard/logout" title="Sign out"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg><span class="label">Sign out</span></button>
@@ -46,7 +47,7 @@
 </div>
 </div>
 <nav class="tabbar" aria-label="Main">
-{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" and bar and bar.needs %}<b class="badge-n">{{ bar.needs }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" and bar and bar.needs %}<b class="badge-n">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 <button type="button" data-act="more"{% if active in ("brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
 </nav>
 <div class="sheet-backdrop" data-act="sheet-close"></div>
@@ -56,6 +57,7 @@
 <a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
 <button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
 <button type="button" class="row-btn" data-act="theme"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg>Light / dark</button>
+{% if paused %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/resume" hx-target="this" hx-swap="outerHTML">Resume sends</button>{% else %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/pause" hx-confirm="Pause all sends except ayman's?" hx-target="this" hx-swap="outerHTML">Pause all sends</button>{% endif %}
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
 </div>
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>

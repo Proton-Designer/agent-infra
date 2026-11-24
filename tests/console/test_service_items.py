@@ -189,7 +189,9 @@ async def test_the_overview_page_shows_the_new_items(hub, agents):
     hub.app.state.console_probe = fake_probe(hub=True, neo4j=True, **{"brain-indexer": True})
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/statusbar")).text
-    assert "node: down" in html  # installed, no node connected
+    assert (
+        'Host node (wakes, tmux)</span><span class="sys-v bad">down' in html
+    )  # installed, no node connected
     # TASK-089: a chip built from files and the DB says so in its tooltip (launchd is never asked on a request path)
     assert "launchd not asked" in html and "read from the hub DB and files" in html
 

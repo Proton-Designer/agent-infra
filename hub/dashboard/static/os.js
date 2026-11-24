@@ -249,3 +249,20 @@
     d.replaceChildren();
   });
 })();
+/* TASK-178: the System pill's panel stays open across the 15 s refresh, and closes on an outside click or Escape. */
+(function () {
+  "use strict";
+  var doc = document;
+  doc.body.addEventListener("htmx:beforeSwap", function (e) {
+    var t = e.detail && e.detail.target;
+    if (t && t.id === "statusbar" && t.querySelector(".sys-pill[open]")) e.detail.shouldSwap = false;
+  });
+  doc.addEventListener("click", function (e) {
+    var d = doc.querySelector(".sys-pill[open]");
+    if (d && !d.contains(e.target)) d.removeAttribute("open");
+  });
+  doc.addEventListener("keydown", function (e) {
+    var d = doc.querySelector(".sys-pill[open]");
+    if (e.key === "Escape" && d) d.removeAttribute("open");
+  });
+})();

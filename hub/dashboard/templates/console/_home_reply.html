@@ -1,5 +1,5 @@
 {% if error %}<p class="hm-reply err" role="alert">{{ error }}</p>
 {% elif reply %}<div class="hm-reply" role="status">
-{% if reply.text %}<div class="hm-rhead"><b title="{{ reply["from"] }}">{{ reply.name }}</b> replied · {{ reply.ago }} ago</div><div class="hm-rbody">{{ reply.text }}</div>
-{% else %}<div class="hm-rhead">{% if sent %}Sent. {% endif %}Waiting for <span title="{{ reply["from"] or "" }}">{{ reply.name or "a reply" }}</span>…</div>{% endif %}
-<a class="hm-link" href="{{ reply.href }}">Open the conversation →</a></div>{% endif %}
+{% if reply.text %}<span class="hm-rtxt"><b title="{{ reply["from"] }}">{{ reply.name }}</b> replied {{ reply.ago }} ago: {{ reply.text|truncate(140) }}</span>
+{% else %}<span class="hm-rtxt">{% if sent %}Sent. {% endif %}Waiting for <b title="{{ reply["from"] or "" }}">{{ reply.name or "a reply" }}</b>…</span>{% endif %}
+<a class="hm-link acc" href="{{ reply.href }}">Open the conversation →</a></div>{% endif %}

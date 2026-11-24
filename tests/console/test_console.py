@@ -50,15 +50,15 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
         "Agents",
         "Work",
         "Chat",
-        "graph",
-        "indexer",
-        "backup",
-        "online",
+        "Brain graph",
+        "Brain indexer",
+        "Last backup",
+        "Online now",
         "Needs you",
         "os.css",
     ):
         assert want in html, want
-    assert 'class="chip ok"' in html  # graph/indexer ok
+    assert 'class="sys-sum' in html and "sys-v ok" in html  # graph/indexer ok
     assert (
         "Setup: " in html and "/dashboard/setup" in html
     )  # TASK-057: nothing is set up in an empty hub
@@ -75,10 +75,17 @@ async def test_status_bar_colours_follow_the_probes_and_pause(hub):
     hub.app.state.console_probe = fake_probe(neo4j=False, **{"brain-indexer": True})
     c = await login(hub)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
-    assert re.search(r'chip bad" title="graph: down( · [^"]*)?"', bar) and "indexer: ✓" in bar
+    assert re.search(r'Brain graph</span><span class="sys-v bad">down', bar)
+    assert re.search(r'Brain indexer \(Drive sync\)</span><span class="sys-v ok">OK', bar)
+    assert (
+        "Brain graph" in bar.split("NEEDS A LOOK")[1].split("CORE SERVICES")[0]
+    )  # a problem is listed first, in plain words
     await c.post("/dashboard/pause", headers=HX)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
-    assert 'chip warn" title="hub: paused"' in bar and "Resume sends" in bar
+    assert 'sys-v warn">paused' in bar
+    assert (
+        "Resume sends" in (await c.get("/dashboard")).text
+    )  # the pause control lives at the bottom of the sidebar
     # a paused hub is also a needs-you item
     assert "The hub is paused" in (await c.get("/dashboard/fragments/needs")).text
 
@@ -101,7 +108,10 @@ async def test_needs_you_lists_ops_alerts_tasks_and_dms_and_ack_clears_an_alert(
     assert "Public exposure check FAILED" in frag and "waiting for input (w1)" in frag
     assert "&lt;b&gt;dentist" in frag and "<b>dentist" not in frag  # peer text is escaped
     bar = (await cl.get("/dashboard/fragments/statusbar")).text
-    assert 'class="needs has"' in bar
+    assert (
+        'class="needs' not in bar
+    )  # TASK-178: the red flag is gone; Home's badge counts the Needs-you list
+    assert 'title="needs you">' in (await cl.get("/dashboard")).text
     # ack needs CSRF + the owner; then the alert is gone but the task stays
     assert (
         await cl.post("/dashboard/ack", data={"kind": "ops_alert", "ref": OPS})
@@ -338,16 +348,12 @@ async def test_exposure_chip_uses_the_watch_state(hub):
     hub.app.state.settings = hub.app.state.settings.model_copy(update={"public_enabled": True})
     c = await login(hub)
     hub.app.state.exposure_watch = SimpleNamespace(last_ok=None)
-    assert "not checked yet" in (await c.get("/dashboard/fragments/statusbar")).text
+    exp = 'Exposure (nothing public)</span><span class="sys-v '
+    assert exp + 'warn">needs a look' in (await c.get("/dashboard/fragments/statusbar")).text
     hub.app.state.exposure_watch = SimpleNamespace(last_ok=False)
-    assert (
-        'chip bad" title="exposure: FAILING"'
-        in (await c.get("/dashboard/fragments/statusbar")).text
-    )
+    assert exp + 'bad">down' in (await c.get("/dashboard/fragments/statusbar")).text
     hub.app.state.exposure_watch = SimpleNamespace(last_ok=True)
-    assert (
-        'chip ok" title="exposure: \u2713"' in (await c.get("/dashboard/fragments/statusbar")).text
-    )
+    assert exp + 'ok">OK' in (await c.get("/dashboard/fragments/statusbar")).text
 
 
 def _htmx_eval_uses(root=None) -> list[tuple[str, str]]:
