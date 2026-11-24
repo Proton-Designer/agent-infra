@@ -352,6 +352,10 @@ async def test_team_page_stats_pipeline_blocked_review_and_moves(hub):
     ).status_code == 200
     assert (await mv("t3", stage="backlog")).status_code == 422
     assert (await mv("nope", stage="review")).status_code == 404
+    other = await c.post(
+        "/dashboard/work/teams/platform/tasks/t3/move", headers=HX, data={"stage": "review"}
+    )
+    assert other.status_code == 404  # t3 belongs to kg2: another team's URL cannot move it
     assert (
         await c.post("/dashboard/work/teams/kg2/tasks/t3/move", data={"stage": "review"})
     ).status_code == 403
@@ -416,3 +420,27 @@ async def test_pages_are_owner_only(hub):
         "/dashboard/agents/teams/new",
     ):
         assert (await anon.get(path)).status_code in (303, 401), path
+
+
+async def test_ctx_bars_use_classes_not_inline_styles_and_file_links_are_http_only(hub):
+    c = await fx(hub)
+    for url in ("/dashboard/fragments/teams/kg2/hierarchy", "/dashboard/work/teams/kg2"):
+        assert (
+            'style="' not in (await c.get(url)).text
+        )  # the console CSP blocks inline style attributes
+    assert 'class="w40"' in (await c.get("/dashboard/fragments/teams/kg2/hierarchy")).text
+    hub.app.state.teams.db["links"]["kg2"] = [{"label": "evil", "url": "javascript:alert(1)"}]
+    files = (await c.get("/dashboard/fragments/work/teams/kg2/files")).text
+    assert 'href="javascript' not in files
+
+
+async def test_a_slow_live_reader_gets_a_resync_instead_of_going_silent():
+    bus = td.Bus()
+    q = bus.subscribe()
+    for i in range(300):
+        bus.publish(kind="task", id=str(i))
+    assert q in bus.subs  # still subscribed
+    seen = []
+    while not q.empty():
+        seen.append(q.get_nowait())
+    assert any(e["kind"] == "resync" for e in seen)

@@ -17,8 +17,8 @@
 <section class="t-card wide-card" id="pipe-card"><input type="hidden" id="pipe-who" name="who" value=""><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-include="#pipe-who">{{ skel("board", 4) }}</div></section>
 <h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
 </div>
-<aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
-<div class="t-modal" id="blockdlg" hidden role="dialog" aria-label="Block this task"><form class="t-card"><h3>Blocked on…</h3>
+<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
+<div class="t-modal" id="blockdlg" hidden role="dialog" aria-modal="true" aria-label="Block this task"><form class="t-card"><h3>Blocked on…</h3>
 <label>Who <select name="on"><option value="owner:ayman">Ayman</option>{% for m in team.members %}<option value="agent:{{ m.agent_id }}">{{ m.agent_id }}</option>{% endfor %}<option value="team:{{ team.id }}">the team lead</option></select></label>
 <label>Why <input name="reason" maxlength="300" placeholder="What is it waiting for?" required></label><div class="row"><button type="button" class="t-btn" data-cancel>Cancel</button><button class="t-btn primary">Block</button></div></form></div>
 {% endblock %}

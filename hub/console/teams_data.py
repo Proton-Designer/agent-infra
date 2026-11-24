@@ -224,7 +224,10 @@ class Bus:
             try:
                 q.put_nowait(ev)
             except asyncio.QueueFull:
-                self.subs.discard(q)
+                # a slow reader: drop its backlog and tell it to refetch everything (it stays subscribed)
+                while not q.empty():
+                    q.get_nowait()
+                q.put_nowait({"kind": "resync"})
 
 
 class TeamsSource:
@@ -891,10 +894,16 @@ class FixtureTeams(TeamsSource):
 
     # ---- writes -----------------------------------------------------------------------------------
     async def move_task(
-        self, task_id: str, stage: str, on_kind: str = "", on_id: str = "", reason: str = ""
+        self,
+        task_id: str,
+        stage: str,
+        on_kind: str = "",
+        on_id: str = "",
+        reason: str = "",
+        team_id: str = "",
     ) -> dict[str, Any]:
         t = next((x for x in self.db["tasks"] if x["id"] == task_id), None)
-        if t is None:
+        if t is None or (team_id and t["team_id"] != team_id):
             raise NotFound("no such task")
         if stage not in STAGES or stage not in MOVES[t["stage"]]:
             raise TeamsError(

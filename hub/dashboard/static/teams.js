@@ -17,8 +17,10 @@
 
   // ---------------------------------------------------------------- drawers
   var drawer = $("#t-drawer"), scrim = $(".t-scrim");
+  var opener = null, lastMoved = "";
   function openDrawer(url) {
     if (!drawer || !window.htmx) return;
+    opener = document.activeElement;
     htmx.ajax("GET", url, { target: "#t-drawer", swap: "innerHTML" }).then(function () {
       drawer.hidden = false; if (scrim) scrim.hidden = false;
       requestAnimationFrame(function () { drawer.classList.add("open"); });
@@ -28,6 +30,7 @@
   }
   function closeDrawer() {
     if (!drawer) return; drawer.classList.remove("open");
+    if (opener && opener.focus && doc.contains(opener)) opener.focus(); opener = null;
     setTimeout(function () { drawer.hidden = true; if (scrim) scrim.hidden = true; drawer.replaceChildren(); }, 240);
   }
   doc.addEventListener("click", function (e) {
@@ -50,13 +53,14 @@
   });
 
   // ---------------------------------------------------------------- live regions (SSE, no polling)
-  var MAP = { task: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#drows,#health,#tdirs,#stats", team: "#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "#disc" };
+  var MAP = { all: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#disc,#files", task: "#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#drows,#health,#tdirs,#stats", team: "#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "#disc" };
   if (window.EventSource && $$(".hx-region").length) {
     var timer = null, pend = {};
-    var es = new EventSource("/dashboard/teams/stream");
+    var es = new EventSource("/dashboard/teams/stream"), seen = false;
+    es.addEventListener("hello", function () { if (seen) refresh(MAP.all); seen = true; });  // a reconnect: whatever was missed is refetched
     es.addEventListener("ev", function (e) {
       var ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
-      pend[ev.kind] = true;
+      pend[ev.kind === "resync" ? "all" : ev.kind] = true;
       if (timer) return;
       timer = setTimeout(function () { var k = Object.keys(pend); pend = {}; timer = null; k.forEach(function (kind) { if (MAP[kind]) refresh(MAP[kind]); }); }, 150);
     });
@@ -235,7 +239,18 @@
     f.onsubmit = function (e) { e.preventDefault(); var on = f.elements.on.value.split(":"); dlg.hidden = true; moveCard(card, "blocked", { on_kind: on[0], on_id: on.slice(1).join(":"), reason: r.value }); };
     $("[data-cancel]", dlg).onclick = function () { dlg.hidden = true; };
   }
+  // keep keyboard focus on the moved card across the #pipeline re-render, and trap Tab inside the blocked dialog
+  doc.body.addEventListener("htmx:afterSwap", function (e) {
+    if (e.target && e.target.id === "pipeline" && lastMoved) { var c = $('.tcard[data-task="' + CSS.escape(lastMoved) + '"]'); lastMoved = ""; if (c) c.focus(); }
+  });
+  doc.addEventListener("keydown", function (e) {
+    var dlg = $("#blockdlg"); if (e.key !== "Tab" || !dlg || dlg.hidden) return;
+    var f = $$("input,select,button,textarea", dlg).filter(function (x) { return !x.disabled; });
+    if (!f.length) return; var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && doc.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
   function requestMove(card, stage) {
+    lastMoved = card.getAttribute("data-task") || "";
     var allowed = (card.getAttribute("data-moves") || "").split(",");
     if (allowed.indexOf(stage) < 0) { toast("A task in " + LABEL[card.getAttribute("data-stage")] + " cannot move to " + LABEL[stage] + "."); return; }
     if (stage === "blocked") askBlock(card); else moveCard(card, stage);
@@ -245,7 +260,7 @@
   doc.addEventListener("dragover", function (e) { var col = e.target.closest ? e.target.closest(".t-board .col") : null; if (col) { e.preventDefault(); $$(".col.over").forEach(function (x) { if (x !== col) x.classList.remove("over"); }); col.classList.add("over"); } });
   doc.addEventListener("drop", function (e) {
     var col = e.target.closest ? e.target.closest(".t-board .col") : null; if (!col) return; e.preventDefault(); col.classList.remove("over");
-    var id = e.dataTransfer.getData("text/plain"), card = $('.tcard[data-task="' + id + '"]'); if (card && card.getAttribute("data-stage") !== col.getAttribute("data-stage")) requestMove(card, col.getAttribute("data-stage"));
+    var id = e.dataTransfer.getData("text/plain"), card = $('.tcard[data-task="' + CSS.escape(id) + '"]'); if (card && card.getAttribute("data-stage") !== col.getAttribute("data-stage")) requestMove(card, col.getAttribute("data-stage"));
   });
   doc.addEventListener("keydown", function (e) {
     var c = e.target.closest ? e.target.closest(".tcard") : null; if (!c || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
@@ -264,5 +279,5 @@
     var f = e.target; if (f && f.classList && f.classList.contains("t-addtask")) { var ok = e.detail.successful; if (ok) { f.reset(); f.hidden = true; refresh("#pipeline,#stats"); } else { $(".err", f).textContent = errText(e.detail.xhr.responseText); } }
   });
   doc.body.addEventListener("htmx:beforeSwap", function (e) { var t = e.target; if (t && t.id === "disc" && e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; toast(errText(e.detail.xhr.responseText)); } });
-  if (location.hash.indexOf("#task-") === 0) { doc.body.addEventListener("htmx:afterSwap", function once(e) { if (e.target.id !== "pipeline") return; var c = $('.tcard[data-task="' + location.hash.slice(6) + '"]'); if (c) { c.focus(); c.scrollIntoView({ block: "center" }); } doc.body.removeEventListener("htmx:afterSwap", once); }); }
+  if (location.hash.indexOf("#task-") === 0) { doc.body.addEventListener("htmx:afterSwap", function once(e) { if (e.target.id !== "pipeline") return; var c = $('.tcard[data-task="' + CSS.escape(location.hash.slice(6)) + '"]'); if (c) { c.focus(); c.scrollIntoView({ block: "center" }); } doc.body.removeEventListener("htmx:afterSwap", once); }); }
 })();

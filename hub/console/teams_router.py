@@ -462,7 +462,7 @@ async def move_task(
         return _err("The teams service is not available on this hub yet.", 503)
     try:
         t = await src.move_task(
-            _ok(task_id), stage, on_kind, on_id if ID.match(on_id) else "", reason
+            _ok(task_id), stage, on_kind, on_id if ID.match(on_id) else "", reason, _ok(tid)
         )
     except td.NotFound as e:
         return _err(str(e), 404)

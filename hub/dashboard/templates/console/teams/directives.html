@@ -15,6 +15,6 @@
 <input type="search" id="dq" name="q" placeholder="Search directives" aria-label="Search"><span class="muted right" id="dcount"></span></form>
 <div id="drows" class="hx-region" hx-get="/dashboard/fragments/directives" hx-include="#dfilters" hx-trigger="load, refresh from:body">{{ skel("rows", 3) }}</div>
 </div>
-<aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
+<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
 {% block scripts %}<script src="/dashboard/static/teams.js"></script>{% endblock %}

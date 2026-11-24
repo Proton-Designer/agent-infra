@@ -6,4 +6,4 @@
 <h4>Hub identity</h4><p><code>{{ m.agent_id }}</code></p>
 <h4>Reports to</h4><p>{% if boss %}{{ boss.name }} <span class="muted">({{ boss.role_title }})</span>{% else %}<span class="muted">Nobody: this is the lead.</span>{% endif %}</p>
 {% if reports %}<h4>Direct reports</h4>{% for x in reports %}<div class="row"><span>{{ x.name }}</span><span class="muted">{{ x.role_title }}</span></div>{% endfor %}{% endif %}
-<p><a class="t-btn sm" href="/dashboard/work/teams/{{ team.id }}">Open team pipeline</a></p></div></div>
+<p><a class="t-btn sm" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open team pipeline</a></p></div></div>

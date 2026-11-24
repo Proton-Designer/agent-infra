@@ -12,7 +12,7 @@
 <div class="hx-region" id="hier" hx-get="/dashboard/fragments/teams/{{ team.id }}/hierarchy" hx-trigger="load, refresh">{{ skel("rows", 3) }}</div></section>
 <section class="t-card"><h3>Policies</h3><dl class="t-pol">{% for k, v in td.describe_policies(team.policies) %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></section>
 </div>
-<aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
+<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 <div data-ctx-team="{{ team.id }}" hidden></div>
 {% endblock %}
 {% block scripts %}<script src="/dashboard/static/teams.js"></script>{% endblock %}
