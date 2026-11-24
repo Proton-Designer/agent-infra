@@ -25,7 +25,7 @@
 .hm-sub { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
 .hm-sum { font-size:13px; color:var(--muted); overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .hm-asks { display:flex; flex-wrap:wrap; gap:6px; } .hm-chip { font-size:12px; padding:2px 9px; border-radius:99px; background:var(--s2); color:var(--fg); overflow-wrap:anywhere; } .hm-chip.off { opacity:.6; }
-.hm-acts { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; font-size:13px; padding-top:2px; } .hm-acts form { display:inline; margin:0; }
+.hm-acts { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; font-size:13px; padding-top:2px; } .hm-acts form, .hm-acts form.inline { display:inline-flex; width:auto; flex:none; margin:0; }
 .hm-answer { font-weight:600; color:var(--accent); } .hm-link { all:unset; cursor:pointer; color:var(--muted); font-size:13px; } .hm-link:hover, .hm-link:focus-visible { color:var(--fg); text-decoration:underline; }
 a.hm-link { color:var(--accent); }
 .hm-quiet { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; font-size:12px; color:var(--muted); } .hm-quiet:empty { display:none; } .hm-note { color:var(--muted); font-size:12px; }
