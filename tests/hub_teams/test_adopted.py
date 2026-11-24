@@ -302,3 +302,20 @@ def test_a_managed_spec_is_unchanged_by_the_new_fields(tmp_path):
         and s.members[0].window == "lead-0"
         and s.members[0].existing is False
     )
+
+
+def test_a_lead_running_claude_under_a_bash_wrapper_is_up_not_down(rig):
+    """The build team's lead runs `claude` under lead-restart.sh: tmux's foreground command is `bash`, but its status line is there."""
+    assert rig.run().ok
+    rig.reg.set_status("agent-hub", "running")
+    rig.tmux.pane_command = lambda s, w: "bash" if w == "lead" else "claude"  # type: ignore[method-assign]
+    rig.now += 100
+    rig.sup.tick()
+    got = {m["agent_id"]: m["state"] for m in rig.hub.states[-1][2]}
+    assert got[LEAD] == "idle"
+    rig.tmux.win["lead"] = "$ \n"  # a bare shell with no Claude status line really is down
+    rig.now += 100
+    rig.sup.tick()
+    assert {m["agent_id"]: m["state"] for m in rig.hub.states[-1][2]}[
+        LEAD
+    ] == "down" and rig.tmux.mutations == []
