@@ -321,7 +321,7 @@ async def create_team(
     db: Database, state: Any, ctx: AuthContext, spec: dict[str, Any], *, dry_run: bool = False
 ) -> dict[str, Any]:
     if not cm.sees_all(ctx):
-        raise HubError(403, "creating a team needs the owner, admin or hub:directives")
+        raise HubError(403, "creating a team needs the owner, admin or hub:teams")
     errs: list[dict[str, str]] = []
     name = str(spec.get("name") or "").strip()
     if not (1 <= len(name) <= 80):

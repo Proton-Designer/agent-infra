@@ -43,7 +43,10 @@ async def make_team(
     if "outsider" not in hub.__dict__.setdefault("_made", set()):
         hub._made.add("outsider")
         tok["outsider"] = await hub.make("outsider", scopes=WORK)
-        tok["director"] = await hub.make("director", scopes=[*WORK, "hub:directives"])
+        tok["director"] = await hub.make("director", scopes=[*WORK, "hub:directives", "hub:teams"])
+        tok["lead_b"] = await hub.make(
+            "zz-lead-1", scopes=LEAD_SCOPES
+        )  # lead of ANOTHER team: hub:directives, never hub:teams
         from hub.agents import service
 
         tok["admin"] = (

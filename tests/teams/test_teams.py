@@ -75,7 +75,7 @@ async def test_permission_matrix_teams(hub):
     for who, code in (
         ("outsider", 403),
         ("e1", 403),
-        ("lead", 201),
+        ("lead", 403),
         ("director", 201),
         ("admin", 201),
     ):
@@ -503,3 +503,102 @@ async def test_scope_exists_and_tiers():
         and "hub:directives" not in sc.TIER_MAX_SCOPES["external"]
     )
     assert "hub:directives" not in sc.SESSION_DEFAULT_SCOPES
+
+
+async def test_lead_of_team_a_has_no_reach_into_team_b(hub):
+    """eng3 review HIGH: hub:directives (held by every lead) is NOT cross-team power; only owner/admin/hub:teams are."""
+    t = await make_team(hub)
+    other = {
+        "id": "zz",
+        "name": "Other Team",
+        "host": "mini",
+        "members": [{"key": "l", "role_title": "Lead", "role_key": "lead", "model": "opus"}],
+    }
+    assert (await t.call("owner", "POST", "/v1/teams", json=other)).status_code == 201
+    await t.call("owner", "POST", "/v1/teams/zz/room/sync")
+    k = (await t.call("lead_b", "POST", "/v1/teams/zz/tasks", json={"title": "b work"})).json()[
+        "id"
+    ]
+    d = {"title": "D", "definition_of_done": "x", "assign": {"team_id": "kg2"}}
+    # the lead of kg2 against team zz: invisible and untouchable (404, same as a missing team)
+    calls = [
+        ("GET", "/v1/teams/zz", None), ("PATCH", "/v1/teams/zz", {"focus": "x"}), ("POST", "/v1/teams/zz/stop", None),
+        ("POST", "/v1/teams/zz/post", {"text": "hi"}), ("POST", "/v1/teams/zz/tasks", {"title": "x"}),
+        ("GET", "/v1/teams/zz/pipeline", None), ("GET", "/v1/teams/zz/files", None), ("POST", "/v1/teams/zz/members", {"role_title": "x", "parent_agent_id": "zz-lead-1", "model": "opus"}),
+        ("DELETE", "/v1/teams/zz", None), ("PUT", f"/v1/tasks/{k}/stage", {"stage": "in_progress"}), ("POST", f"/v1/tasks/{k}/block", {"on_kind": "owner", "on_id": "ayman", "reason": "x"}),
+        ("GET", "/v1/teams/zz/stats", None), ("POST", "/v1/teams/zz/room/sync", None),
+    ]  # fmt: skip
+    for method, path, body in calls:
+        r = await t.call("lead", method, path, **({"json": body} if body is not None else {}))
+        assert r.status_code in (403, 404), (method, path, r.status_code)
+    assert (await t.call("lead", "GET", "/v1/teams")).json()["teams"][0]["id"] == "kg2"
+    assert len((await t.call("lead", "GET", "/v1/teams")).json()["teams"]) == 1
+    # directives: own team yes, another team's lead's team no, agents of another team no
+    assert (await t.call("lead", "POST", "/v1/directives", json=d)).status_code == 201
+    assert (
+        await t.call("lead", "POST", "/v1/directives", json={**d, "assign": {"team_id": "zz"}})
+    ).status_code == 404
+    assert (
+        await t.call(
+            "lead", "POST", "/v1/directives", json={**d, "assign": {"agent_ids": ["zz-lead-1"]}}
+        )
+    ).status_code == 404
+    rr = await t.call(
+        "lead", "POST", "/v1/directives", json={**d, "assign": {"agent_ids": ["kg2-engineer-1"]}}
+    )
+    assert rr.status_code == 201, rr.text
+    own = (await t.call("lead", "POST", "/v1/directives", json=d)).json()["id"]
+    zd = (
+        await t.call("owner", "POST", "/v1/directives", json={**d, "assign": {"team_id": "zz"}})
+    ).json()["id"]
+    for method, path, body in (
+        ("PATCH", f"/v1/directives/{zd}", {"title": "x"}),
+        ("PUT", f"/v1/directives/{zd}/assign", {"team_id": "kg2"}),
+        ("DELETE", f"/v1/directives/{zd}", None),
+        ("GET", f"/v1/directives/{zd}", None),
+    ):
+        r = await t.call("lead", method, path, **({"json": body} if body is not None else {}))
+        assert r.status_code == 404, (method, path)
+    assert (
+        await t.call("lead", "PATCH", f"/v1/directives/{own}", json={"title": "mine"})
+    ).status_code == 200
+    assert (
+        await t.call("lead", "PUT", f"/v1/directives/{own}/assign", json={"team_id": "zz"})
+    ).status_code == 404  # cannot hand it to a team it does not lead
+    ids = {
+        x["id"]
+        for x in (await t.call("lead", "GET", "/v1/directives?status=all")).json()["directives"]
+    }
+    assert zd not in ids and own in ids
+    # the reverse direction, and the positive control: hub:teams (director) and the owner do reach team zz
+    assert (await t.call("lead_b", "GET", "/v1/teams/kg2")).status_code == 404
+    assert (await t.call("lead_b", "POST", "/v1/teams/kg2/pause")).status_code == 404
+    assert (await t.call("director", "GET", "/v1/teams/zz")).status_code == 200
+    assert (
+        await t.call("director", "PATCH", "/v1/teams/zz", json={"focus": "x"})
+    ).status_code == 200
+    assert (
+        await t.call("director", "POST", "/v1/teams/zz/post", json={"text": "hi from Jarvis"})
+    ).status_code == 200
+    assert (
+        await t.call("lead_b", "PATCH", "/v1/teams/zz", json={"focus": "own"})
+    ).status_code == 200  # a lead edits its OWN team
+    assert (
+        await t.call("director", "PATCH", f"/v1/directives/{zd}", json={"title": "ok"})
+    ).status_code == 200
+    # a lead cannot read run specs / report member state / list runs (host and engine identities only)
+    assert (await t.call("lead", "GET", "/v1/provision-runs")).status_code == 403
+    assert (
+        await t.call("lead", "PUT", "/v1/teams/kg2/member-state", json={"members": []})
+    ).status_code == 403
+
+
+async def test_hub_teams_scope_tiers():
+    from hub.auth import scopes as sc
+
+    assert "hub:teams" in sc.TIER_MAX_SCOPES["owner"] and "hub:teams" in sc.TIER_MAX_SCOPES["local"]
+    assert (
+        "hub:teams" not in sc.TIER_MAX_SCOPES["public"]
+        and "hub:teams" not in sc.TIER_MAX_SCOPES["external"]
+    )
+    assert "hub:teams" not in sc.SESSION_DEFAULT_SCOPES

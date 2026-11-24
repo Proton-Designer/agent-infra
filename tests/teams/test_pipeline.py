@@ -329,7 +329,7 @@ async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
     ).status_code == 422
 
 
-async def test_quiet_hours_suppress_the_spoken_line_only(hub, monkeypatch):
+async def test_quiet_hours_queue_the_spoken_line_and_send_it_once_when_they_end(hub, monkeypatch):
     from datetime import UTC, datetime
 
     from hub.teams import pipeline
@@ -351,7 +351,8 @@ async def test_quiet_hours_suppress_the_spoken_line_only(hub, monkeypatch):
     )
     t = await make_team(hub)
     await hub.make("jarvis-mini", scopes=WORK)
-    monkeypatch.setattr(pipeline, "_in_quiet_hours", lambda *a, **k: True)
+    quiet = {"on": True}
+    monkeypatch.setattr(pipeline, "_in_quiet_hours", lambda *a, **k: quiet["on"])
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
     r = await t.call(
@@ -362,8 +363,63 @@ async def test_quiet_hours_suppress_the_spoken_line_only(hub, monkeypatch):
     )
     assert r.json()["notified"] == [
         "ops"
-    ]  # Needs-you and #ops still happen, the voice line does not
+    ]  # Needs-you and #ops still happen at night, the voice line is queued
     assert await dms(hub, "jarvis-mini") == []
+    assert (
+        await pipeline.sweep_notifications(hub.db, hub.app.state) == 0
+    )  # still quiet: nothing, and nothing is lost
+    quiet["on"] = False
+    assert (
+        await pipeline.sweep_notifications(hub.db, hub.app.state) == 1
+    )  # quiet hours ended: one line
+    assert len(await dms(hub, "jarvis-mini", "needs_you")) == 1
+    assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 0  # de-duplicated
+    assert len(await dms(hub, "jarvis-mini", "needs_you")) == 1
+    # a task unblocked while it was still queued never speaks
+    k2 = (await add(t, assignee="kg2-engineer-1"))["id"]
+    await t.call("e1", "PUT", f"/v1/tasks/{k2}/stage", json={"stage": "in_progress"})
+    quiet["on"] = True
+    await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k2}/block",
+        json={"on_kind": "owner", "on_id": "ayman", "reason": "q2"},
+    )
+    await t.call("owner", "POST", f"/v1/tasks/{k2}/unblock")
+    quiet["on"] = False
+    assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 0
+    assert len(await dms(hub, "jarvis-mini", "needs_you")) == 1
+
+
+async def test_failed_send_is_retried_and_a_success_is_not(hub, monkeypatch):
+    from hub.teams import pipeline
+
+    t = await make_team(hub)
+    k = (await add(t, assignee="kg2-engineer-1"))["id"]
+    await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    real = pipeline._dm
+    calls = {"n": 0}
+
+    async def flaky(*a, **kw):
+        calls["n"] += 1
+        return False if calls["n"] == 1 else await real(*a, **kw)
+
+    monkeypatch.setattr(pipeline, "_dm", flaky)
+    r = await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "r"},
+    )
+    assert r.json()["notified"] == [] and await dms(hub, "kg2-engineer-2", "task_blocked") == []
+    row = await hub.db.fetchone("SELECT notified_at FROM task_blockers WHERE task_id=?", (k,))
+    assert row["notified_at"] is None  # a failed send is not stamped
+    assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 1
+    assert len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 1
+    assert (
+        await pipeline.sweep_notifications(hub.db, hub.app.state) == 0
+    )  # a success is never repeated
+    assert len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 1
 
 
 async def test_sweep_resends_only_unsent_notifications(hub):

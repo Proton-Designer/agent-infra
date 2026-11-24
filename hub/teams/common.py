@@ -40,17 +40,33 @@ def is_admin(ctx: AuthContext) -> bool:
 
 
 def is_director(ctx: AuthContext) -> bool:
-    """Holds hub:directives (only the owner and local tiers can)."""
+    """Holds hub:directives: may write directives for the team(s) it leads (see can_write_directive)."""
     return "hub:directives" in ctx.scopes and ctx.tier in PRIVILEGED
 
 
+def has_teams_scope(ctx: AuthContext) -> bool:
+    """Holds hub:teams (owner/local tiers only): team-wide powers over EVERY team (Jarvis orchestrator, the provisioner)."""
+    return "hub:teams" in ctx.scopes and ctx.tier in PRIVILEGED
+
+
 def sees_all(ctx: AuthContext) -> bool:
-    return is_owner(ctx) or is_admin(ctx) or is_director(ctx)
+    """Team-wide powers: owner, admin or hub:teams. A lead's hub:directives does NOT give this."""
+    return is_owner(ctx) or is_admin(ctx) or has_teams_scope(ctx)
 
 
 def need_tasks(ctx: AuthContext) -> None:
     if not is_owner(ctx) and "hub:tasks" not in ctx.scopes:
         raise HubError(403, "missing scope hub:tasks")
+
+
+async def can_write_directive(db: Database, ctx: AuthContext, team_id: str | None) -> bool:
+    """Owner/admin/hub:teams: any. hub:directives alone: only for a team the caller LEADS."""
+    if sees_all(ctx):
+        return True
+    if not is_director(ctx) or not team_id:
+        return False
+    t = await team_row(db, team_id)
+    return t is not None and await is_lead(db, ctx, t)
 
 
 async def member_of(db: Database, team_id: str, agent_id: str) -> Any:

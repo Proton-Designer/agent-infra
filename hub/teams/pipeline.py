@@ -381,8 +381,41 @@ async def _ops_line(db: Database, state: Any, text: str, alert: str) -> None:
             cm.log.exception("ops notify failed")
 
 
+async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> bool:
+    """The one spoken line to jarvis-mini for an owner blocker. Outside quiet hours only; stamps voice_notified_at on success
+    (so exactly one line), leaves it NULL when quiet or when the send failed (the sweep retries)."""
+    if b["voice_notified_at"] or b["resolved_at"]:
+        return False
+    if not await db.fetchone("SELECT 1 FROM agents WHERE id='jarvis-mini' AND revoked_at IS NULL"):
+        return False
+    r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (b["task_id"],))
+    team = await cm.team_row(db, r["team_id"])
+    tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
+    if _in_quiet_hours(cm.loads(team["policies"], {}), tz):
+        return False
+    title = _task_json(r, lite=True)["title"]
+    async with db.write() as c:  # claim first: two sweeps/requests can never both speak it
+        cur = await c.execute(
+            "UPDATE task_blockers SET voice_notified_at=? WHERE id=? AND voice_notified_at IS NULL AND resolved_at IS NULL",
+            (now(), b["id"]),
+        )
+    if cur.rowcount != 1:
+        return False
+    ok = await _dm(
+        db, state, ctx, "jarvis-mini", f"{team['name']} needs you: {title}. {b['reason']}",
+        {"kind": "needs_you", "task_id": b["task_id"]},
+    )  # fmt: skip
+    if not ok:  # a failed send is retried, a successful one never
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE task_blockers SET voice_notified_at=NULL WHERE id=?", (b["id"],)
+            )
+    return ok
+
+
 async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id: str) -> list[str]:
-    """Send the block notifications for one blocker row, once (claimed by setting notified_at in a transaction)."""
+    """Send the block notifications for one blocker row, once: claimed by stamping notified_at in a transaction; if every send
+    failed the stamp is cleared again so the sweep retries (a success is never repeated)."""
     async with db.write() as c:
         cur = await c.execute(
             "UPDATE task_blockers SET notified_at=? WHERE id=? AND notified_at IS NULL AND resolved_at IS NULL",
@@ -394,18 +427,13 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
     r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (b["task_id"],))
     team = await cm.team_row(db, r["team_id"])
     title = _task_json(r, lite=True)["title"]
-    actor = ctx
     sent: list[str] = []
     data = {"kind": "task_blocked", "task_id": b["task_id"], "team_id": team["id"]}
     if b["on_kind"] == "agent":
         if await _dm(
-            db,
-            state,
-            actor,
-            b["on_id"],
-            f"Blocked: '{title}' ({team['name']}) is blocked on you. {b['reason']} (task {b['task_id']})",
-            data,
-        ):
+            db, state, ctx, b["on_id"],
+            f"Blocked: '{title}' ({team['name']}) is blocked on you. {b['reason']} (task {b['task_id']})", data,
+        ):  # fmt: skip
             sent.append(f"dm:{b['on_id']}")
     elif b["on_kind"] == "team":
         target = await db.fetchone(
@@ -414,7 +442,7 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
         if target:
             text = f"Blocked: '{title}' ({team['name']}) is blocked on team {target['name']}. {b['reason']} (task {b['task_id']})"
             if target["lead_agent_id"] and await _dm(
-                db, state, actor, target["lead_agent_id"], text, data
+                db, state, ctx, target["lead_agent_id"], text, data
             ):
                 sent.append(f"dm:{target['lead_agent_id']}")
             if target["room_id"]:
@@ -428,19 +456,11 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
             f"needs-you:{b['task_id']}",
         )
         sent.append("ops")
-        policies = cm.loads(team["policies"], {})
-        jm = await db.fetchone("SELECT 1 FROM agents WHERE id='jarvis-mini' AND revoked_at IS NULL")
-        tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
-        if jm and not _in_quiet_hours(policies, tz):
-            if await _dm(
-                db,
-                state,
-                actor,
-                "jarvis-mini",
-                f"{team['name']} needs you: {title}. {b['reason']}",
-                {"kind": "needs_you", "task_id": b["task_id"]},
-            ):
-                sent.append("jarvis")
+        if await _send_voice(db, state, ctx, b):
+            sent.append("jarvis")
+    if not sent:  # nothing went out: leave it claimable for the sweep
+        async with db.write() as c:
+            await c.execute("UPDATE task_blockers SET notified_at=NULL WHERE id=?", (blocker_id,))
     return sent
 
 
@@ -648,28 +668,39 @@ async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     return [{"task_id": r["task_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200], "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
 
 
+async def _actor(db: Database, agent_id: str | None) -> AuthContext | None:
+    row = await db.fetchone(
+        "SELECT id, kind, trust_tier AS tier, lifecycle, parent_id FROM agents WHERE id=?",
+        (agent_id,),
+    )
+    if row is None:
+        return None
+    return AuthContext(row["id"], row["kind"], row["tier"], row["lifecycle"], row["parent_id"], frozenset({"hub:send", "hub:tasks"}), "sweep")  # fmt: skip
+
+
 async def sweep_notifications(db: Database, state: Any) -> int:
-    """Retry notifications for blockers whose first attempt never ran (crash between commit and notify). Called from the reaper."""
-    rows = await db.fetchall(
-        "SELECT b.id, b.created_by FROM task_blockers b WHERE b.notified_at IS NULL AND b.resolved_at IS NULL AND b.created_at < ?",
-        (now(),),
+    """Retry notifications whose first attempt sent nothing (failed or never ran), for blockers under an hour old, and send the
+    queued Jarvis line of owner blockers once quiet hours have ended. Called every minute from the teams sweep."""
+    from datetime import timedelta
+
+    cutoff = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
     )
     n = 0
+    rows = await db.fetchall(
+        "SELECT id, created_by FROM task_blockers WHERE notified_at IS NULL AND resolved_at IS NULL AND created_at > ?",
+        (cutoff,),
+    )
     for b in rows:
-        row = await db.fetchone(
-            "SELECT a.id, a.kind, a.trust_tier AS tier, a.lifecycle, a.parent_id FROM agents a WHERE a.id=?",
-            (b["created_by"],),
-        )
-        if row is None:
-            continue
-        ctx = AuthContext(
-            row["id"],
-            row["kind"],
-            row["tier"],
-            row["lifecycle"],
-            row["parent_id"],
-            frozenset({"hub:send", "hub:tasks"}),
-            "sweep",
-        )
-        n += len(await notify_blocker(db, state, ctx, b["id"]))
+        ctx = await _actor(db, b["created_by"])
+        if ctx:
+            n += len(await notify_blocker(db, state, ctx, b["id"]))
+    for b in await db.fetchall(
+        "SELECT * FROM task_blockers WHERE on_kind='owner' AND voice_notified_at IS NULL AND resolved_at IS NULL AND notified_at IS NOT NULL"
+    ):
+        ctx = await _actor(db, b["created_by"])
+        if ctx and await _send_voice(db, state, ctx, b):
+            n += 1
     return n

@@ -25,35 +25,39 @@ The console never talks REST to itself; it calls these. Every function takes `(d
 
 ## 1. Scopes and permissions
 
-New scope **`hub:directives`**: tier-max `owner` and `local` only (never public/external, never in `SESSION_DEFAULT_SCOPES`,
-never delegated to spawned sessions). Granted to admin agents (chief of staff), team leads/managers, the Jarvis orchestrator
-and `team-supervisor` / node identities.
+Two new scopes, both tier-max `owner` and `local` only (never public/external, never in `SESSION_DEFAULT_SCOPES`, never delegated
+to spawned sessions):
 
-Roles used below: **owner** = `ctx.tier == "owner"` (console session or Ayman's token): can do everything. **member** = an
-active (`removed_at IS NULL`) row in `team_members` for that team. **lead** = member whose agent is `teams.lead_agent_id`.
-**director** = holds `hub:directives` (tier owner/local). **admin** = holds `admin`.
+- **`hub:teams`** = cross-team powers: see, edit, start/stop/pause/resume ANY team, create teams, create/edit directives for any
+  team, post to any team room, host/engine calls. Held only by the owner, admins, the Jarvis orchestrator, the
+  `team-provisioner` identity and an explicitly created chief-of-staff agent. **Leads never get it.**
+- **`hub:directives`** WITHOUT `hub:teams` = create/update/assign/archive directives for the holder's OWN team(s) only (a team it
+  leads). Leads and managers get this.
 
-| action | owner | admin | director | lead of team | member | non-member / no scope |
-|---|---|---|---|---|---|---|
-| list/get teams | all | all | all | own | own team only | `list` returns only own teams (empty), `get` 404 |
-| create team | yes | yes | yes | n/a | no | 403 |
-| edit team, members, links, files-delete | yes | yes | yes (any) | own team | no (files/links: add allowed) | 403 |
-| start/stop/pause/resume | yes | yes | yes | own team | no | 403 |
-| list/get directives | all | all | all | own team's | directives assigned to me or my team | 404 |
-| create/update/assign/archive directive | yes | no | yes (needs scope) | only if it also holds `hub:directives` | no | 403 |
-| archive directive only (stuck-directive cleanup) | yes | yes | yes | no | no | 403 |
-| add pipeline task | yes | yes | yes | yes | yes (needs `hub:tasks`) | 403 |
-| move task | yes | yes | yes | any task of the team | the assignee, or any task if unassigned | 403 |
-| block / unblock | yes | yes | yes | yes | assignee or lead | 403 |
-| team_post | yes | yes | yes (auto-joined to the team room) | yes | yes | 403 |
-| provision runs: claim, step, finish, spec, member-state | yes | yes | yes (host/supervisor identities) | no | no | 403 |
-| agent create / token rotate | yes | `admin` only | no | no | no | 403 |
+**sees_all = owner | admin | `hub:teams`.** (`admin` can only be held by the owner tier, so an admin identity is also an
+owner-tier identity.)
 
-Note: the `admin` scope can only be held by the owner tier (`TIER_MAX_SCOPES`), so in practice every admin identity is also an owner-tier identity and gets the owner column.
+Roles: **owner** = `ctx.tier == "owner"` (console session / Ayman's token). **member** = active (`removed_at IS NULL`) row in
+`team_members`. **lead** = member whose agent is `teams.lead_agent_id`. **teams-holder** = owner, admin or `hub:teams`.
 
-"Needs `hub:tasks`" means the token must carry that scope as everywhere else. Probing: a team you cannot see answers 404, same
-as a missing one. Every mutation is audited (`team.*`, `directive.*`, `task.stage`, `task.block`, `task.unblock`,
-`provision.*`).
+| action | teams-holder | lead of the team (hub:directives) | member | non-member / no scope |
+|---|---|---|---|---|
+| list/get teams | all | own team | own team | `list` returns only own teams (empty), `get` 404 |
+| create team | yes | no (403) | no (403) | 403 |
+| edit team, members, files-delete, links-delete | yes | own team | no (files/links: add allowed) | 404 (unseen) / 403 (seen) |
+| start/stop/pause/resume | yes | own team | no (403) | 404 / 403 |
+| list/get directives | all | own team's, ones it created, ones assigned to it | assigned to me or my team | 404 |
+| create/update/assign/archive directive | any team (owner/admin/`hub:teams`) | only for a team it leads, and agents on such teams (else 404) | no (403) | 403 |
+| add pipeline task | yes (auto-joined to the room) | own team | yes (needs `hub:tasks`) | 404 |
+| move task | any | any task of own team | the assignee, or any unassigned task | 404 / 403 |
+| block / unblock | any | own team | assignee (or whoever it is blocked on, to unblock) | 404 / 403 |
+| team_post | yes (auto-joined to the room) | own team | own team | **404** (an unseen team is indistinguishable from a missing one) |
+| provision runs: list, claim, step, finish, spec, member-state, room sync | yes (host/supervisor/provisioner identities) | no (403) | no (403) | 403 |
+| agent create / token rotate | `admin` scope only | no | no | 403 |
+
+"Needs `hub:tasks`" means the token must carry that scope as everywhere else. **Probing rule:** a team (or directive) the caller
+may not see answers 404, exactly as a missing one does; a visible-but-forbidden action answers 403. Every mutation is audited
+(`team.*`, `directive.*`, `task.stage`, `task.block`, `task.unblock`, `provision.*`).
 
 ## 2. Team
 
@@ -143,7 +147,7 @@ date part of due_at). `status` filter for lists: `active` (active+paused, not ar
 | method path | body → result |
 |---|---|
 | `GET /v1/directives?team=&status=active|completed|archived|all&assignee=&limit=` | `{directives:[Directive], counts:{active,completed,archived,all}}` |
-| `POST /v1/directives` | `{title(1–200), definition_of_done(≤2000), due_at?, details?(≤8000), rank?, assign:{team_id}|{agent_ids:[…]}}` → **201** Directive. `assign` must name an existing team / existing agents (404). Scope `hub:directives` (or owner). Rank defaults to max+1 within the team. |
+| `POST /v1/directives` | `{title(1–200), definition_of_done(≤2000), due_at?, details?(≤8000), rank?, assign:{team_id}|{agent_ids:[…]}}` → **201** Directive. `assign` must name an existing team / existing agents (404). Scope `hub:teams` (any team) or `hub:directives` (a team the caller leads); owner/admin any. Rank defaults to max+1 within the team. |
 | `GET /v1/directives/{id}` | Directive (full) |
 | `PATCH /v1/directives/{id}` | `title definition_of_done details due_at status rank` → Directive |
 | `PUT /v1/directives/{id}/assign` | `{team_id}` or `{agent_ids:[…]}` (replaces) → Directive |
@@ -214,12 +218,15 @@ so a retry/duplicate request can't repeat it):
   carries no content).
 - `on_kind=team` → DM + wake to that team's lead, plus a message in the team room (`kind:"system"`, mentions the lead).
 - `on_kind=owner` (`ayman`) → appears in `/v1/needs-you`; a `#ops` system line `"Needs you: <title> (<team>): <reason>"` with
-  `data {alert:"needs-you:<task_id>"}`; and, if `jarvis-mini` exists and local time (hub `wake_timezone`, quiet hours from the team
-  policy, default 23:00–07:00) is outside quiet hours, **one** DM to `jarvis-mini` `"<team> needs you: <title>. <reason>"`
-  (`data {kind:"needs_you", task_id}`) that Jarvis speaks.
+  `data {alert:"needs-you:<task_id>"}`; and, if `jarvis-mini` exists, **one** DM to it `"<team> needs you: <title>. <reason>"`
+  (`data {kind:"needs_you", task_id}`) that Jarvis speaks. Inside the team's quiet hours (policy, default 23:00–07:00, hub
+  `wake_timezone`) the voice line is **queued, not dropped**: `task_blockers.voice_notified_at` stays NULL and the sweep sends it
+  once, when quiet hours end (never if the task was unblocked meanwhile). Needs-you and #ops are not delayed.
+Delivery is at-most-once per success: the row is claimed (`notified_at` / `voice_notified_at`) before sending; if a send fails (or
+nothing went out) the claim is cleared and the sweep (every minute, blockers under an hour old) retries; a successful send is never
+repeated.
 `unblock_task` (or a move out of `blocked`) resolves the row and notifies the task's assignee by DM + wake
-(`data {kind:"task_unblocked"}`); no assignee → the team room. Notifications failing never fail the request (logged, retried
-once by `hub/teams/notify.py::sweep`, called from the existing reaper loop for rows with `notified_at IS NULL`).
+(`data {kind:"task_unblocked"}`); no assignee → the team room. Notifications failing never fail the request (logged; retried by `hub/teams/sweep.py`).
 
 ## 6. Stats (`team_stats`)
 ```jsonc
@@ -265,7 +272,7 @@ step is marked `failed` ("engine went silent") by the sweep.
 `async def (run: Run, state) -> None`, the hub awaits it on a background task whenever a run is created (eng3 may register it in
 `hub/app.py`); (b) out-of-process (host node, supervisor): poll `GET /v1/provision-runs?state=requested&host=<node>` (cheap) or
 `GET /v1/teams?host=<node>&status=running,paused,stopped,provisioning` and read the team's intent from its runs; the SSE event
-`provision.requested` on `/v1/stream` is also emitted to agents with `hub:directives`.
+`provision.requested` on `/v1/stream` is also emitted (to the owner and the team's members; engines should poll).
 
 ## 8. SSE / notifier events
 Provision progress, team-scoped: `GET /v1/teams/{id}/provision-runs/stream` emits (`event:` name, `data:` JSON):
@@ -282,7 +289,7 @@ to the owner and to the team's members; the console's own SSE endpoint re-stream
 | `directive.updated` | `{directive_id, team_id|null}` |
 | `task.stage` | `{task_id, team_id, stage, from_stage, assignee_id}` |
 | `task.blocked` / `task.unblocked` | `{task_id, team_id, on_kind, on_id}` |
-| `provision.requested` | `{run_id, team_id, action, host}` (to `hub:directives` holders) |
+| `provision.requested` | `{run_id, team_id, action, host}` (to the owner and the team's members) |
 | `provision.step` / `provision.done` | as `step` / `done` above |
 
 ## 9. Files (team_files)
@@ -302,7 +309,7 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 | `team_info` | `team` (id or name) | `{team: Team (members, hierarchy), my_role: Member|null, open_directives:[Directive-lite], pipeline_counts}` |
 | `my_role` | – | `{team_id, team_name, agent_id, role_title, role_key, reports_to, direct_reports:[{agent_id,role_title}], model, effort, policies, status, lead_agent_id, room_id}`; an agent in several teams gets `{teams:[…]}` with one such object each; not in a team → `{team:null}` |
 | `list_directives` | `team?, status? (active|completed|archived|all), limit≤100` | `{directives:[Directive-lite]}` (own team's / assigned to me; director: all) |
-| `create_directive` | `title, definition_of_done, due_at?, details?, team?, agents?:[…]` | Directive (scope `hub:directives`) |
+| `create_directive` | `title, definition_of_done, due_at?, details?, team?, agents?:[…]` | Directive (`hub:teams`, or `hub:directives` for a team it leads) |
 | `update_directive` | `directive_id, title?, definition_of_done?, details?, due_at?, status?, rank?` | Directive (same scope) |
 | `add_pipeline_task` | `team, title, details, assignee?, directive_id?, priority?` | `{id, stage, assignee_id}` |
 | `move_task` | `task_id, stage, note?` | `{id, stage, state}` |
@@ -322,10 +329,10 @@ public MCP tool. Directive files: a directive may reference team files by id in 
   team room itself** at `create_team` time (`#team-<slug>`, owner = `ayman`, lead + every member joined as their identities become
   ready via `POST /v1/teams/{id}/room/sync` (director/host; idempotent: joins every ready active member, lead gets role
   `admin`). So eng3 only calls `…/room/sync` after identities exist.
-- Scopes for the provisioning identities: the host's node/supervisor identity needs `hub:directives` (+ `admin` only for the
-  agent-create/rotate calls; a dedicated `team-provisioner` identity with `admin` + `hub:directives` is recommended, kept in the
+- Scopes for the provisioning identities: the host's node/supervisor identity needs `hub:teams` (+ `admin` only for the
+  agent-create/rotate calls; a dedicated `team-provisioner` identity with `admin` + `hub:teams` is recommended, kept in the
   host Keychain, never given to team members). Member scopes by role: lead/manager `hub:read hub:send hub:rooms hub:tasks
-  hub:directives`; engineers `hub:read hub:send hub:tasks`.
+  hub:directives` (own team only; never `hub:teams`); engineers `hub:read hub:send hub:tasks`.
 
 ## 12. Deviations from docs/80 (so nobody is surprised)
 1. `team_members.agent_id` has no FK (identities are created by the run). 2. `provision_runs` gains `run_id` and `action`.

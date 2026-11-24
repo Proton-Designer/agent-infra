@@ -101,7 +101,8 @@ CREATE TABLE task_blockers (
   resolved_at TEXT,
   resolved_by TEXT,
   notified_at TEXT,
-  unblock_notified_at TEXT
+  unblock_notified_at TEXT,
+  voice_notified_at TEXT
 );
 CREATE UNIQUE INDEX idx_task_blockers_open ON task_blockers(task_id) WHERE resolved_at IS NULL;
 CREATE INDEX idx_task_blockers_on ON task_blockers(on_kind, on_id) WHERE resolved_at IS NULL;

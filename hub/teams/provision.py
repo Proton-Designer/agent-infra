@@ -30,7 +30,7 @@ DEFAULT_STATUS = {
 
 def _can_drive(ctx: AuthContext) -> bool:
     """Engine / host / supervisor identities: owner, admin or a director."""
-    return cm.is_owner(ctx) or cm.is_admin(ctx) or cm.is_director(ctx)
+    return cm.sees_all(ctx)
 
 
 async def create_run(c: Any, team_id: str, action: str, by: str | None) -> dict[str, Any]:

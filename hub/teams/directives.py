@@ -20,7 +20,7 @@ _UNSET: Any = object()
 
 
 def _need_write(ctx: AuthContext) -> None:
-    if not cm.is_owner(ctx) and not cm.is_director(ctx):
+    if not cm.sees_all(ctx) and not cm.is_director(ctx):
         raise HubError(403, "missing scope hub:directives")
 
 
@@ -86,6 +86,9 @@ async def _json(db: Database, r: Any) -> dict[str, Any]:
 async def _can_see(db: Database, ctx: AuthContext, gid: str, team_id: str | None) -> bool:
     if cm.sees_all(ctx):
         return True
+    own = await db.fetchone("SELECT 1 FROM goals WHERE id=? AND created_by=?", (gid, ctx.agent_id))
+    if own:
+        return True
     if team_id and await cm.member_of(db, team_id, ctx.agent_id):
         return True
     if await db.fetchone(
@@ -123,12 +126,12 @@ async def list_directives(
         args.append(assignee)
     if not cm.sees_all(ctx):
         base += (
-            " AND (EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
+            " AND (g.created_by=? OR EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
             " OR g.team_id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
             " OR EXISTS (SELECT 1 FROM goal_assignees x JOIN team_members m ON m.team_id=x.team_id AND m.removed_at IS NULL"
             " WHERE x.goal_id=g.id AND m.agent_id=?))"
         )
-        args += [ctx.agent_id] * 3
+        args += [ctx.agent_id] * 4
     counts = {}
     for f in FILTERS:
         counts[f] = (
@@ -184,6 +187,33 @@ async def _resolve_assign(
     return None, [(a, None) for a in dict.fromkeys(ids)]
 
 
+async def _check_targets(
+    db: Database,
+    ctx: AuthContext,
+    team_id: str | None,
+    targets: list[tuple[str | None, str | None]],
+) -> None:
+    """hub:directives alone reaches only teams the caller leads (and agents on them). Same answer as a missing team."""
+    if cm.sees_all(ctx):
+        return
+    if team_id is not None:
+        if not await cm.can_write_directive(db, ctx, team_id):
+            raise HubError(404, "team not found")
+        return
+    for a, _ in targets:
+        mine = await db.fetchall(
+            "SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL", (a,)
+        )
+        if not any([await cm.can_write_directive(db, ctx, m["team_id"]) for m in mine]):
+            raise HubError(404, f"agent {a} not found")
+
+
+async def _check_goal(db: Database, ctx: AuthContext, r: Any) -> None:
+    if cm.sees_all(ctx) or await cm.can_write_directive(db, ctx, r["team_id"]):
+        return
+    raise HubError(404, "directive not found")
+
+
 async def create_directive(
     db: Database,
     state: Any,
@@ -205,6 +235,7 @@ async def create_directive(
         raise HubError(422, "details are at most 8000 characters")
     due = _parse_due(due_at)
     team_id, targets = await _resolve_assign(db, assign)
+    await _check_targets(db, ctx, team_id, targets)
     if rank is None:
         m = await db.fetchone(
             "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
@@ -240,6 +271,7 @@ async def update_directive(
     r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
     if r is None:
         raise HubError(404, "directive not found")
+    await _check_goal(db, ctx, r)
     sets: dict[str, Any] = {}
     for k, v in f.items():
         if k == "title":
@@ -284,7 +316,9 @@ async def assign_directive(
     r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
     if r is None:
         raise HubError(404, "directive not found")
+    await _check_goal(db, ctx, r)
     team_id, targets = await _resolve_assign(db, assign)
+    await _check_targets(db, ctx, team_id, targets)
     async with db.write() as c:
         await c.execute("DELETE FROM goal_assignees WHERE goal_id=?", (did,))
         for a, t in targets:
@@ -308,11 +342,14 @@ async def assign_directive(
 
 
 async def archive_directive(db: Database, state: Any, ctx: AuthContext, did: str) -> None:
-    if not (cm.is_owner(ctx) or cm.is_admin(ctx) or cm.is_director(ctx)):
-        raise HubError(403, "only the owner, an admin or a director can archive a directive")
+    if not (cm.sees_all(ctx) or cm.is_director(ctx)):
+        raise HubError(
+            403, "only the owner, an admin, hub:teams or a directive writer can archive a directive"
+        )
     r = await db.fetchone("SELECT team_id FROM goals WHERE id=?", (did,))
     if r is None:
         raise HubError(404, "directive not found")
+    await _check_goal(db, ctx, r)
     async with db.write() as c:
         await c.execute(
             "UPDATE goals SET archived_at=COALESCE(archived_at, ?), updated_at=? WHERE id=?",
