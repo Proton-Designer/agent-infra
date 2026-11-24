@@ -46,6 +46,14 @@ class FakeLink:
             return self.responses.pop(0)
         return {"content": [{"type": "text", "text": "{}"}], "isError": False}
 
+    async def upload(self, path, *, room=None, to_agent=None):
+        self.calls.append(("upload", {"path": path, "room": room, "to_agent": to_agent}))
+        if self.fail:
+            raise HubUnavailable("no hub")
+        if path.endswith("missing"):
+            raise ValueError("no such file")
+        return {"id": "A1", "name": "f.txt", "mime": "text/plain", "size": 3, "image": False}
+
     async def inbox(self, since, wait_s, *, mentions_only=True, limit=20):
         self.inbox_calls.append({"since": since, "wait_s": wait_s, "mentions_only": mentions_only})
         if self.fail:
@@ -135,7 +143,7 @@ async def test_bad_messages_are_rejected_without_crashing():
 async def test_tools_list_proxies_and_degrades_to_empty_with_a_later_list_changed():
     s, link, out = make_server()
     r = await rpc(s, out, "tools/list")
-    assert [t["name"] for t in r["result"]["tools"]] == ["send"]
+    assert [t["name"] for t in r["result"]["tools"]] == ["send", "upload_attachment"]
     link.tools = None
     r = await rpc(s, out, "tools/list")
     assert r["result"] == {"tools": []}
@@ -152,6 +160,40 @@ async def test_tools_call_proxies_and_hub_outage_is_a_tool_error_not_a_hang():
     assert r["result"]["content"][0]["text"] == "ok" and link.calls == [("send", {"text": "hi"})]
     link.fail = True
     r = await rpc(s, out, "tools/call", {"name": "send", "arguments": {}})
+    assert r["result"]["isError"] is True and "hub unavailable" in r["result"]["content"][0]["text"]
+
+
+async def test_upload_attachment_is_a_local_tool_not_proxied():
+    s, link, out = make_server()
+    r = await rpc(
+        s,
+        out,
+        "tools/call",
+        {"name": "upload_attachment", "arguments": {"path": "/x/f.txt", "to_agent": "bob"}},
+    )
+    assert (
+        r["result"]["isError"] is False
+        and json.loads(r["result"]["content"][0]["text"])["id"] == "A1"
+    )
+    assert link.calls == [
+        ("upload", {"path": "/x/f.txt", "room": None, "to_agent": "bob"})
+    ]  # never forwarded to the hub's /mcp
+    r = await rpc(
+        s,
+        out,
+        "tools/call",
+        {"name": "upload_attachment", "arguments": {"path": "/x/missing", "room": "r"}},
+    )
+    assert r["result"]["isError"] is True and "no such file" in r["result"]["content"][0]["text"]
+    r = await rpc(s, out, "tools/call", {"name": "upload_attachment", "arguments": {"room": "r"}})
+    assert r["error"]["code"] == -32602
+    link.fail = True
+    r = await rpc(
+        s,
+        out,
+        "tools/call",
+        {"name": "upload_attachment", "arguments": {"path": "/x/f.txt", "room": "r"}},
+    )
     assert r["result"]["isError"] is True and "hub unavailable" in r["result"]["content"][0]["text"]
 
 

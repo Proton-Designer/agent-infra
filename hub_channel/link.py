@@ -23,7 +23,21 @@ log = logging.getLogger("hub_channel.link")
 
 BACKOFF_START_S = 1.0
 BACKOFF_CAP_S = 30.0
+MAX_UPLOAD = 25 * 1024 * 1024
 CALL_TIMEOUT_S = 75.0  # above the hub's 50 s long-poll cap
+
+
+def _check_upload_path(path: str) -> Any:
+    from pathlib import Path
+
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        raise ValueError("path must be absolute")
+    if not p.is_file():
+        raise ValueError("no such file")
+    if not 0 < p.stat().st_size <= MAX_UPLOAD:
+        raise ValueError("file must be 1 byte to 25 MB")
+    return p
 
 
 class HubUnavailable(Exception):
@@ -211,4 +225,45 @@ class HubLink:
             raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
         if r.status_code != 200:
             raise HubUnavailable(f"hub answered {r.status_code}")
+        return r.json()
+
+    async def upload(
+        self, path: str, *, room: str | None = None, to_agent: str | None = None
+    ) -> dict[str, Any]:
+        """TASK-165: upload a LOCAL file (this session's machine) as a message attachment: `POST /v1/rooms/{room}/attachments` or
+        `/v1/dm/{agent}/attachments` with this session's token. Returns the hub's {id, name, mime, size, image}; the id goes in
+        `attachments` of the next `send`. Raises ValueError for a bad path, HubUnavailable like `inbox`."""
+        import mimetypes
+        import os
+        from urllib.parse import quote
+
+        if (room is None) == (to_agent is None):
+            raise ValueError("give exactly one of room or to_agent")
+        p = await asyncio.to_thread(_check_upload_path, path)
+        try:
+            token = self._token_source()
+        except TokenError:
+            raise HubUnavailable("token file unusable (see the hub_channel log)") from None
+        if not token:
+            raise HubUnavailable("no session token yet")
+        url = self.base_url + (
+            f"/v1/rooms/{quote(room or '', safe='')}/attachments"
+            if room is not None
+            else f"/v1/dm/{quote(to_agent or '', safe='')}/attachments"
+        )
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        try:
+            with p.open("rb") as fh:
+                async with self._http_factory({"authorization": f"Bearer {token}"}) as http:
+                    r = await http.post(url, files={"file": (os.path.basename(p.name), fh, mime)})
+        except Exception as e:
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+        if r.status_code != 201:
+            try:
+                d = r.json().get("detail")
+                msg = d if isinstance(d, str) else (d or {}).get("message", "")
+            except Exception:
+                msg = ""
+            raise ValueError(f"hub answered {r.status_code}: {msg}"[:200])
+        self._worked = True
         return r.json()
