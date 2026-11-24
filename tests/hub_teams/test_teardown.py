@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -313,3 +314,31 @@ def test_heartbeat_reports_while_the_tick_is_busy(rig):
     assert len(rig.hub.states) == before + 1
     states = {f["agent_id"]: f["state"] for f in rig.hub.states[-1][2]}
     assert set(states) == {rig.lead, rig.eng} and set(states.values()) <= {"idle", "busy", "down"}
+
+
+@needs_tmux
+def test_a_crash_loop_is_reported_once_per_window(rig):
+    spec = provisioned(rig)
+    eng = spec.member(rig.eng)
+    mem: dict = {
+        "restarts": {rig.eng: [rig.now - 10 * i for i in (5, 4, 3, 2, 1)]}
+    }  # 5 crashes in the last 5 minutes
+    rig.now += 100  # past the backoff
+    rig.sup._restart(spec, eng, mem, rig.now)
+    alerts = [d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]
+    assert len(alerts) == 1 and alerts[0][0] == rig.lead and alerts[0][2]["agent_id"] == rig.eng
+    rig.now += 330
+    rig.sup._restart(spec, eng, mem, rig.now)
+    assert (
+        len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 1
+    )  # not again inside 10 min
+    rig.now += 700
+    mem["restarts"][rig.eng] = [rig.now - 10 * i for i in (5, 4, 3, 2, 1)]
+    rig.sup._restart(spec, eng, mem, rig.now + 400)
+    assert len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 2
+
+
+def test_launch_script_honours_claude_config_dir():
+    from hub_teams import launcher
+
+    assert "CLAUDE_CONFIG_DIR:-$HOME/.claude" in Path(launcher.__file__).read_text()

@@ -132,7 +132,7 @@ HUB_TOKEN="$({get_token} 2>/dev/null || true)"
 [ -n "$HUB_TOKEN" ] || {{ echo "{m.agent_id}: no token in Keychain item {KEYCHAIN_ITEM}"; sleep 30; exit 3; }}
 export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
 SID={q(m.session_id)}
-if ls "$HOME"/.claude/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else SESS=(--session-id "$SID" --name {q(m.agent_id)}); fi
+if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else SESS=(--session-id "$SID" --name {q(m.agent_id)}); fi
 exec {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\
   --setting-sources project,local --settings {q(str(md / "settings.json"))} \\
   --strict-mcp-config --mcp-config {q(str(md / "mcp.json"))} --dangerously-load-development-channels server:hub

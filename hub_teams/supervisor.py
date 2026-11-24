@@ -36,6 +36,7 @@ REPORT_EVERY_S = 30.0
 CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
 BACKOFF_CAP_S = 300.0
+CRASHLOOP_N = 4  # more than this many restarts inside 10 minutes = a crash loop
 
 
 class TeamSupervisor:
@@ -466,6 +467,10 @@ class TeamSupervisor:
             return
         times.append(now)
         mem["restarts"][m.agent_id] = times
+        if (
+            len(times) > CRASHLOOP_N
+        ):  # a member that keeps dying: say so once per window instead of restarting in silence
+            self._crashloop_alert(spec, m, mem, now, len(times))
         ok = self.launcher.start_member(spec, m)
         settled = self.launcher.settle_member(spec, m) if ok else False
         self.log(
@@ -475,6 +480,27 @@ class TeamSupervisor:
             crashes_10min=len(times) - 1,
             ok=ok and settled,
         )
+
+    def _crashloop_alert(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float, crashes: int
+    ) -> None:
+        last = float(mem.setdefault("crashloop_alert", {}).get(m.agent_id, 0))
+        if now - last < 600:
+            return
+        mem["crashloop_alert"][m.agent_id] = now
+        to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+        try:
+            self.api.send_dm(
+                to,
+                f"{m.agent_id} ({m.role_title}) has crashed {crashes} times in 10 minutes and is being restarted with backoff. "
+                "It shows as down until it stays up; check its window in tmux session "
+                + spec.tmux_session
+                + ".",
+                {"kind": "team_member_crashloop", "team_id": spec.slug, "agent_id": m.agent_id},
+            )
+        except ApiError as e:
+            self.log("crashloop_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+        self.log("member_crashloop", team=spec.slug, member=m.agent_id, crashes_10min=crashes)
 
     # ------------------------------------------------------------------ compaction state machine (never blocks the loop)
     def _advance_op(
