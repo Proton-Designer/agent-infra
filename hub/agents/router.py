@@ -11,8 +11,10 @@ from hub.agents import passport, service
 from hub.agents.service import AgentError
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
+from hub.auth.deps import _deny as deps_deny
 from hub.db.conn import Database
 from hub.delivery.presence import SETTABLE
+from hub.teams import identities
 
 router = APIRouter(prefix="/v1/agents", tags=["agents"])
 
@@ -72,9 +74,18 @@ def _http(e: AgentError) -> HTTPException:
 async def create_agent(
     body: CreateAgent,
     request: Request,
-    ctx: AuthContext = Depends(require_scope("admin")),
+    ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
+    if "admin" not in ctx.scopes:
+        if not identities.is_provisioner(ctx):
+            await deps_deny(db, request, "missing_scope:admin", ctx.agent_id, fail=False)
+            raise HTTPException(
+                403, detail={"code": "forbidden", "message": "requires scope admin"}
+            )
+        return await identities.create_agent(
+            db, ctx, body.model_dump(), wake_policy=request.app.state.wake_policy
+        )
     try:
         c = await service.create_permanent(
             db,
@@ -98,10 +109,17 @@ async def create_agent(
 @router.post("/{agent_id}/token/rotate")
 async def rotate_agent_token(
     agent_id: str,
-    ctx: AuthContext = Depends(require_scope("admin")),
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    """Revoke the agent's live tokens and issue a fresh one, shown once (TASK-150: the team provisioner)."""
+    """Revoke the agent's live tokens and issue a fresh one, shown once (TASK-150). Admin: any agent. The team
+    provisioner (hub:provision): only agents it created."""
+    if "admin" not in ctx.scopes and not (
+        identities.is_provisioner(ctx) and await identities.may_manage(db, ctx, agent_id)
+    ):
+        await deps_deny(db, request, "missing_scope:admin", ctx.agent_id, fail=False)
+        raise HTTPException(403, detail={"code": "forbidden", "message": "requires scope admin"})
     try:
         c = await service.rotate_token(db, ctx.agent_id, agent_id)
     except AgentError as e:
@@ -294,7 +312,10 @@ async def _revoke(
     revokes its own token). Revoking a session also revokes its children."""
     if "admin" not in ctx.scopes and agent_id != ctx.agent_id:
         target = await service.get_agent(db, agent_id)
-        if target is None or target["parent_id"] != ctx.agent_id:
+        provisioned = identities.is_provisioner(ctx) and await identities.may_manage(
+            db, ctx, agent_id
+        )
+        if not provisioned and (target is None or target["parent_id"] != ctx.agent_id):
             async with db.write() as c:
                 await audit(
                     c,

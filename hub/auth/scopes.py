@@ -14,6 +14,7 @@ ALL_SCOPES: frozenset[str] = frozenset(
         "hub:goals",
         "hub:directives",
         "hub:teams",
+        "hub:provision",
         "agents:spawn",
         "brain:read",
         "brain:read_content",
@@ -38,6 +39,7 @@ TIER_MAX_SCOPES: dict[str, frozenset[str]] = {
             "hub:goals",
             "hub:directives",
             "hub:teams",
+            "hub:provision",
             "agents:spawn",
             "brain:read",
             "brain:read_content",
@@ -50,7 +52,7 @@ TIER_MAX_SCOPES: dict[str, frozenset[str]] = {
 
 # Scopes that are never handed down: not to spawned sessions, not to child agents.
 NEVER_DELEGATED: frozenset[str] = frozenset(
-    {"admin", "brain:admin", "agents:spawn", "auth:introspect"}
+    {"admin", "brain:admin", "agents:spawn", "auth:introspect", "hub:teams", "hub:provision"}
 )
 
 SESSION_DEFAULT_SCOPES: tuple[str, ...] = (

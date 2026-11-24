@@ -142,3 +142,6 @@ CREATE TABLE provision_runs (
 );
 CREATE INDEX idx_provision_runs_run ON provision_runs(run_id, at);
 CREATE INDEX idx_provision_runs_team ON provision_runs(team_id, at);
+
+-- who created an agent (the team provisioner may only rotate/revoke agents it created)
+ALTER TABLE agents ADD COLUMN created_by TEXT;

@@ -34,6 +34,14 @@ to spawned sessions):
 - **`hub:directives`** WITHOUT `hub:teams` = create/update/assign/archive directives for the holder's OWN team(s) only (a team it
   leads). Leads and managers get this.
 
+- **`hub:provision`** = the team provisioner's identity power (tier local, **no `admin`**): `POST /v1/agents` ONLY for `kind
+  claude_code`, `tier local`, `scopes` a subset of `{hub:read, hub:send, hub:rooms, hub:tasks, hub:directives}` (never
+  admin / hub:teams / hub:provision / anything else), no `wake`/`agent_card`/`contact_policy`, and an `id` that starts with
+  `<slug>-` of an existing, unarchived team; `POST /v1/agents/{id}/token/rotate` and `DELETE /v1/agents/{id}` only for agents it
+  created (`agents.created_by`). Every refusal is a 403 and is audited (`auth.deny`, reason `provision:…`). Never delegated to
+  spawned sessions (`NEVER_DELEGATED`, like `hub:teams`). The provisioner identity holds `hub:read, hub:send, hub:teams,
+  hub:directives, hub:provision`. An identity that also holds `admin` is simply an admin.
+
 **sees_all = owner | admin | `hub:teams`.** (`admin` can only be held by the owner tier, so an admin identity is also an
 owner-tier identity.)
 
@@ -53,7 +61,7 @@ Roles: **owner** = `ctx.tier == "owner"` (console session / Ayman's token). **me
 | block / unblock | any | own team | assignee (or whoever it is blocked on, to unblock) | 404 / 403 |
 | team_post | yes (auto-joined to the room) | own team | own team | **404** (an unseen team is indistinguishable from a missing one) |
 | provision runs: list, claim, step, finish, spec, member-state, room sync | yes (host/supervisor/provisioner identities) | no (403) | no (403) | 403 |
-| agent create / token rotate | `admin` scope only | no | no | 403 |
+| agent create / token rotate / revoke | `admin`: any; `hub:provision`: only as described above | no | no | 403 |
 
 "Needs `hub:tasks`" means the token must carry that scope as everywhere else. **Probing rule:** a team (or directive) the caller
 may not see answers 404, exactly as a missing one does; a visible-but-forbidden action answers 403. Every mutation is audited
@@ -320,9 +328,9 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 `update_task` gains `review` in its `task_state` description. `post_task` unchanged (Unfiled work).
 
 ## 11. Agent and room calls eng3 needs (existing unless noted)
-- `POST /v1/agents {id, kind, tier, scopes, display_name?, machine?, wake?, contact_policy?}` (scope `admin`) → `{id, token}`
+- `POST /v1/agents {id, kind, tier, scopes, display_name?, machine?, wake?, contact_policy?}` (scope `admin`; or `hub:provision` with the limits in §1) → `{id, token}`
   (token shown once). **Existing.** `parent` is not a field: team membership is `team_members`.
-- `POST /v1/agents/{id}/token/rotate` (scope `admin`) → `{id, token}`, revokes the previous tokens of that agent. **New in 150.**
+- `POST /v1/agents/{id}/token/rotate` (scope `admin`, or `hub:provision` for agents it created) → `{id, token}`, revokes the previous tokens of that agent. **New in 150.** `DELETE /v1/agents/{id}` follows the same rule (plus the existing parent/self rules).
 - `POST /v1/rooms {name, topic?, kind:"group", post_policy?}` + `POST /v1/rooms/{room}/members {agent_id, role}` **existing**;
   the creator becomes room owner, so create the team room with the lead's token or call `set_team_room(room_id)` via
   `PATCH /v1/teams/{id} {room_id}` (director/owner; new accepted field, room must exist). For convenience the **hub creates the
