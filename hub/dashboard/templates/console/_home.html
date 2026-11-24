@@ -11,7 +11,7 @@
 {% for i in h.needs["items"] %}{% if loop.index0 == 3 and loop.length > 3 %}<details class="hm-more"><summary>{{ loop.length - 3 }} more</summary>{% endif %}
 <article class="hm-item" data-key="{{ i.key }}">
 <div class="hm-title">{{ i.title }}</div>
-<div class="hm-sub">{% if i.team %}{{ i.team.name }} · {% endif %}{{ i.count }} item{{ "s" if i.count != 1 }} · {{ i.age }} ago</div>
+<div class="hm-sub">{% if i.team %}{{ i.team.name }} · {% endif %}{{ i.count }} item{{ "s" if i.count != 1 }}{% if i.age %} · {{ i.age }} ago{% endif %}</div>
 {% if i.summary and i.summary != i.title %}<div class="hm-sum">{{ i.summary }}</div>{% endif %}
 {% if i.asks %}<div class="hm-asks">{% for a in i.asks[:5] %}<span class="hm-chip">{{ a }}</span>{% endfor %}</div>{% endif %}
 <div class="hm-acts"><a class="hm-answer" href="{{ i.actions.answer }}">Answer</a>
