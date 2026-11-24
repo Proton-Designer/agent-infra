@@ -56,7 +56,15 @@ SECRET_SHAPES = re.compile(
 EXCLUDED_KINDS = ("human", "system", "subagent")
 EXCLUDED_IDS = ("redteam",)
 # plumbing identities (service/launcher/node tokens), not agents Ayman talks to: no DM round trip is meaningful.
-INFRA_ID_PATTERNS = ("brain-svc", "console-brain", "selftest", "launcher-*", "node-*", "hub-node*", "team-provisioner")
+INFRA_ID_PATTERNS = (
+    "brain-svc",
+    "console-brain",
+    "selftest",
+    "launcher-*",
+    "node-*",
+    "hub-node*",
+    "team-provisioner",
+)
 
 # Cloud connector agents (OAuth, public tier): ChatGPT / Gemini / Perplexity / claude.ai. They have no wake path, so our red-team harness
 # cannot drive them, and their short-lived tokens (1 h) are normally expired between uses: both are INFO, never FAIL (TASK-107).
