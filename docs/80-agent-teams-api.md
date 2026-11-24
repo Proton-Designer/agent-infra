@@ -41,6 +41,7 @@ active (`removed_at IS NULL`) row in `team_members` for that team. **lead** = me
 | start/stop/pause/resume | yes | yes | yes | own team | no | 403 |
 | list/get directives | all | all | all | own team's | directives assigned to me or my team | 404 |
 | create/update/assign/archive directive | yes | no | yes (needs scope) | only if it also holds `hub:directives` | no | 403 |
+| archive directive only (stuck-directive cleanup) | yes | yes | yes | no | no | 403 |
 | add pipeline task | yes | yes | yes | yes | yes (needs `hub:tasks`) | 403 |
 | move task | yes | yes | yes | any task of the team | the assignee, or any task if unassigned | 403 |
 | block / unblock | yes | yes | yes | yes | assignee or lead | 403 |
