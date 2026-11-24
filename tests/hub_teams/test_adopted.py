@@ -96,7 +96,7 @@ class Rig:
         (self.home / "CLAUDE.md").write_text("# the repo's checked-in rules\n")
         self.hub, self.store, self.tmux = FakeHub(), FakeStore(), RecTmux()
         self.launcher = launcher.TeamLauncher(
-            self.tmux,
+            self.tmux,  # type: ignore[arg-type]
             "http://127.0.0.1:8700",
             Path(__file__).resolve().parents[2],
             "claude",
@@ -113,7 +113,7 @@ class Rig:
             self.reg,
             self.launcher,
             self.prov,
-            self.tmux,
+            self.tmux,  # type: ignore[arg-type]
             tmp / "usage.json",
             tmp / "projects",
             (tmp,),
