@@ -557,6 +557,10 @@ async def upload_file(
     src = source(request, ctx)
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)
+    if (
+        await src.team(_ok(tid)) is None
+    ):  # an unseen or missing team costs nothing: nothing is spooled
+        return _err("no such team", 404)
     raw = request.headers.get("content-length", "")
     if not raw.isdigit():
         return _err("Content-Length is required.", 411)

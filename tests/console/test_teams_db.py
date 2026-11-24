@@ -283,3 +283,91 @@ async def test_team_files_upload_download_and_the_refusals(hub):
     assert (await c.get("/dashboard/work/teams/real1/files/NOPE")).status_code == 404
     name = (await up("../../evil.md", b"# x\n")).json()["name"]
     assert "/" not in name and ".." not in name
+
+
+async def test_upload_needs_a_length_is_capped_and_an_unseen_team_is_refused_before_anything_is_read(
+    hub,
+):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
+    url = "/dashboard/work/teams/real1/files"
+
+    async def chunks():  # no Content-Length: chunked body
+        yield b"# hello\n"
+
+    assert (await c.post(url, headers=HX, content=chunks())).status_code == 411
+    big = b"a" * (10 * 1024 * 1024 + 70 * 1024)
+    assert (await c.post(url, headers=HX, files={"file": ("big.txt", big)})).status_code == 413
+    # a team that does not exist is 404 before the body is parsed (even a tiny file)
+    r = await c.post(
+        "/dashboard/work/teams/ghost/files", headers=HX, files={"file": ("a.md", b"x")}
+    )
+    assert r.status_code == 404
+    # and an oversized body for an unseen team is 404, not 413: the team is checked first
+    r = await c.post(
+        "/dashboard/work/teams/ghost/files", headers=HX, files={"file": ("big.txt", big)}
+    )
+    assert r.status_code == 404
+
+
+async def test_directory_picker_skips_symlinks(hub, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    (tmp_path / "dev" / "real-dir").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "dev" / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    opts = (await c.get("/dashboard/agents/teams/dirs?host=mini")).text
+    assert "~/dev/real-dir" in opts and "linked" not in opts
+
+
+async def test_every_new_teams_route_refuses_anonymous_and_non_owner_tokens(hub):
+    from tests.console.test_console import client
+
+    hub.app.state.console_probe = fake_probe()
+    owner = await login(hub)
+    await make_team(owner)
+    tok = await hub.make("w1")
+    anon, other = client(hub.app), client(hub.app, cookies={"hub_session": tok})
+    gets = [
+        "/dashboard/teams/stream",
+        "/dashboard/fragments/teams-grid",
+        "/dashboard/agents/teams/new",
+        "/dashboard/agents/teams/dirs",
+        "/dashboard/agents/teams/runs/x/stream",
+        "/dashboard/agents/teams/real1",
+        "/dashboard/agents/teams/real1/members/real1-lead-1",
+        "/dashboard/fragments/teams/real1/hierarchy",
+        "/dashboard/work",
+        "/dashboard/fragments/directives",
+        "/dashboard/fragments/teams-health",
+        "/dashboard/work/directives/new",
+        "/dashboard/work/directives/x",
+        "/dashboard/work/teams/real1",
+        "/dashboard/fragments/needs-you",
+        "/dashboard/work/teams/real1/files/x",
+    ] + [
+        f"/dashboard/fragments/work/teams/real1/{p}"
+        for p in ("stats", "directives", "pipeline", "discussion", "files", "agents")
+    ]
+    posts = [
+        "/dashboard/agents/teams",
+        "/dashboard/agents/teams/real1/pause",
+        "/dashboard/work/directives",
+        "/dashboard/work/teams/real1/tasks",
+        "/dashboard/work/teams/real1/tasks/x/move",
+        "/dashboard/work/teams/real1/discussion",
+        "/dashboard/work/teams/real1/files",
+    ]
+    for who, cl in (("anonymous", anon), ("agent token", other)):
+        for p in gets:
+            r = await cl.get(p)
+            assert r.status_code in (303, 401, 403), (who, p, r.status_code)
+        for p in posts:
+            r = await cl.post(p, headers=HX, data={"title": "x"})
+            assert r.status_code in (303, 401, 403), (who, p, r.status_code)
+    # the owner session still gets in (the list is not just broken)
+    assert (await owner.get("/dashboard/fragments/teams-grid")).status_code == 200
