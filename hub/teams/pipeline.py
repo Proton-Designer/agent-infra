@@ -293,9 +293,7 @@ async def move_task(
             and r["assignee_id"] is None
             and not await cm.member_of(db, team["id"], who)
         ):
-            raise HubError(
-                403, "only a team member can take a task"
-            )  # owner claims without becoming assignee? no: refuse
+            raise HubError(403, "only a team member can take a task")
         await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True)
     elif (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
@@ -396,8 +394,7 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
     r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (b["task_id"],))
     team = await cm.team_row(db, r["team_id"])
     title = _task_json(r, lite=True)["title"]
-    by = b["created_by"] or ctx.agent_id
-    actor = ctx if ctx.agent_id == by else ctx
+    actor = ctx
     sent: list[str] = []
     data = {"kind": "task_blocked", "task_id": b["task_id"], "team_id": team["id"]}
     if b["on_kind"] == "agent":

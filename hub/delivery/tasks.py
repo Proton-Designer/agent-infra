@@ -255,6 +255,8 @@ async def my_open_tasks(
     task text), so a restarted worker can release what a crash left behind. `team`/`stage`/`assignee`: pipeline tasks the
     caller may see (docs/80-agent-teams-api.md §4)."""
     if claimed_by is None:
+        if team is None and stage is None and assignee is None:
+            raise _err(422, "invalid_filter", "claimed_by=me, or team/stage/assignee, is required")
         from hub.teams import pipeline
 
         return {

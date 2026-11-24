@@ -270,7 +270,7 @@ step is marked `failed` ("engine went silent") by the sweep.
 ## 8. SSE / notifier events
 Provision progress, team-scoped: `GET /v1/teams/{id}/provision-runs/stream` emits (`event:` name, `data:` JSON):
 `run` `{run}` (first frame, current state) · `step` `{run_id, step, state, detail, at}` · `done` `{run_id, state, team_status}`.
-Keep-alive comment every 15 s. Auth: bearer **or** the console session cookie.
+Keep-alive ping every 15 s. Auth: bearer token. The console does not use this endpoint: it iterates `hub.teams.provision.stream(db, ctx, team_id, run_id)` (an async generator of `(event, data)`) in its own SSE route, and re-streams `hub.teams.common.BUS` (`BUS.open()` / `BUS.close(q)`, items `(type, data)`) for the live events below.
 
 Live push for the console on the existing notifier (`Notifier.emit(type, data, recipients)`, ids only, no content), broadcast
 to the owner and to the team's members; the console's own SSE endpoint re-streams these as HTMX triggers:
