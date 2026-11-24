@@ -6,22 +6,27 @@ import json
 
 import pytest
 
-from tests.teams.conftest import WORK, hub, make_team  # noqa: F401
+from tests.teams.conftest import WORK, make_team
 
 
 async def add(t, who="lead", title="Wire the API", **kw):
-    r = await t.call(who, "POST", "/v1/teams/kg2/tasks", json={"title": title, "details": "do it", **kw})
+    r = await t.call(
+        who, "POST", "/v1/teams/kg2/tasks", json={"title": title, "details": "do it", **kw}
+    )
     assert r.status_code == 201, r.text
     return r.json()
 
 
 async def stage(t, tid, who="owner"):
-    return (await t.call(who, "GET", f"/v1/teams/kg2/pipeline")).json()["counts"], tid
+    return (await t.call(who, "GET", "/v1/teams/kg2/pipeline")).json()["counts"], tid
 
 
 async def dms(hub, to, kind=None):
     """Messages in DM rooms addressed to `to` (data.kind filter)."""
-    rows = await hub.db.fetchall("SELECT m.body, m.data, m.sender_id FROM messages m JOIN rooms r ON r.id=m.room_id JOIN members x ON x.room_id=r.id AND x.agent_id=? WHERE r.kind='dm' AND m.sender_id != ?", (to, to))
+    rows = await hub.db.fetchall(
+        "SELECT m.body, m.data, m.sender_id FROM messages m JOIN rooms r ON r.id=m.room_id JOIN members x ON x.room_id=r.id AND x.agent_id=? WHERE r.kind='dm' AND m.sender_id != ?",
+        (to, to),
+    )
     out = [(r["sender_id"], r["body"], json.loads(r["data"] or "null")) for r in rows]
     return [o for o in out if kind is None or (o[2] or {}).get("kind") == kind]
 
@@ -29,18 +34,40 @@ async def dms(hub, to, kind=None):
 async def test_add_task_and_stage_mapping(hub):
     t = await make_team(hub)
     k = await add(t, assignee="kg2-engineer-1", priority="high", due_at="2030-01-01T00:00:00Z")
-    assert k["stage"] == "backlog" and k["state"] == "submitted" and k["assignee_id"] == "kg2-engineer-1" and k["priority"] == "high"
+    assert (
+        k["stage"] == "backlog"
+        and k["state"] == "submitted"
+        and k["assignee_id"] == "kg2-engineer-1"
+        and k["priority"] == "high"
+    )
     assert k["team_id"] == "kg2" and k["details"] == "do it" and k["blocker"] is None
     # the assignee was mentioned (woken through the usual doorbell)
     row = await hub.db.fetchone("SELECT mentions FROM messages WHERE id=?", (k["id"],))
     assert "kg2-engineer-1" in json.loads(row["mentions"])
     p = (await t.call("e2", "GET", "/v1/teams/kg2/pipeline")).json()
-    assert p["counts"]["backlog"] == 1 and p["stages"]["backlog"][0]["id"] == k["id"] and "details" not in p["stages"]["backlog"][0]
+    assert (
+        p["counts"]["backlog"] == 1
+        and p["stages"]["backlog"][0]["id"] == k["id"]
+        and "details" not in p["stages"]["backlog"][0]
+    )
     # permissions and validation
-    assert (await t.call("outsider", "POST", "/v1/teams/kg2/tasks", json={"title": "x"})).status_code == 404
-    assert (await t.call("noscope", "POST", "/v1/teams/kg2/tasks", json={"title": "x"})).status_code == 404  # not a member
-    for bad in ({"title": ""}, {"title": "x", "assignee": "outsider"}, {"title": "x", "priority": "asap"}, {"title": "x", "due_at": "soon"}, {"title": "x", "directive_id": "ghost"}):
-        assert (await t.call("lead", "POST", "/v1/teams/kg2/tasks", json=bad)).status_code in (404, 422), bad
+    assert (
+        await t.call("outsider", "POST", "/v1/teams/kg2/tasks", json={"title": "x"})
+    ).status_code == 404
+    assert (
+        await t.call("noscope", "POST", "/v1/teams/kg2/tasks", json={"title": "x"})
+    ).status_code == 404  # not a member
+    for bad in (
+        {"title": ""},
+        {"title": "x", "assignee": "outsider"},
+        {"title": "x", "priority": "asap"},
+        {"title": "x", "due_at": "soon"},
+        {"title": "x", "directive_id": "ghost"},
+    ):
+        assert (await t.call("lead", "POST", "/v1/teams/kg2/tasks", json=bad)).status_code in (
+            404,
+            422,
+        ), bad
     assert (await t.call("outsider", "GET", "/v1/teams/kg2/pipeline")).status_code == 404
 
 
@@ -51,7 +78,11 @@ async def test_moves_review_and_transition_rules(hub):
     assert (await mv("e2", "in_progress")).status_code == 403  # assigned to someone else
     assert (await mv("outsider", "in_progress")).status_code == 404
     r = await mv("e1", "in_progress")
-    assert r.status_code == 200 and r.json()["stage"] == "in_progress" and r.json()["assignee_id"] == "kg2-engineer-1"
+    assert (
+        r.status_code == 200
+        and r.json()["stage"] == "in_progress"
+        and r.json()["assignee_id"] == "kg2-engineer-1"
+    )
     assert (await mv("e1", "blocked")).status_code == 422
     assert (await mv("e1", "backlog")).status_code == 409
     assert (await mv("e1", "bogus")).status_code == 422
@@ -78,8 +109,12 @@ async def test_update_task_rest_accepts_review_and_old_flow_unchanged(hub):
     assert (await t.call("e1", "POST", f"/v1/tasks/{k}/claim")).status_code == 200
     r = await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "review"})
     assert r.status_code == 200
-    assert (await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "working"})).status_code == 200
-    assert (await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "completed"})).status_code == 200  # working -> completed still legal
+    assert (
+        await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "working"})
+    ).status_code == 200
+    assert (
+        await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "completed"})
+    ).status_code == 200  # working -> completed still legal
     # a claimed pre-assigned task: only the assignee may claim
     k2 = (await add(t, assignee="kg2-engineer-2"))["id"]
     assert (await t.call("e1", "POST", f"/v1/tasks/{k2}/claim")).status_code == 409
@@ -96,72 +131,153 @@ async def test_block_on_agent_dm_dedupe_and_unblock(hub):
     t = await make_team(hub)
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
-    blk = lambda who, **kw: t.call(who, "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "need the schema", **kw})  # noqa: E731
+
+    def blk(who, **kw):
+        body = {"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "need the schema", **kw}
+        return t.call(who, "POST", f"/v1/tasks/{k}/block", json=body)
+
     assert (await blk("e2")).status_code == 403  # not the assignee, not lead
     assert (await blk("outsider")).status_code == 404
-    assert (await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "ghost", "reason": "x"})).status_code == 404
-    assert (await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "wat", "on_id": "x", "reason": "x"})).status_code == 422
-    assert (await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": ""})).status_code == 422
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{k}/block",
+            json={"on_kind": "agent", "on_id": "ghost", "reason": "x"},
+        )
+    ).status_code == 404
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{k}/block",
+            json={"on_kind": "wat", "on_id": "x", "reason": "x"},
+        )
+    ).status_code == 422
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{k}/block",
+            json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": ""},
+        )
+    ).status_code == 422
     r = await blk("e1")
     assert r.status_code == 200
     j = r.json()
-    assert j["stage"] == "blocked" and j["state"] == "input_required" and j["blocker"]["on_id"] == "kg2-engineer-2" and j["notified"] == ["dm:kg2-engineer-2"]
+    assert (
+        j["stage"] == "blocked"
+        and j["state"] == "input_required"
+        and j["blocker"]["on_id"] == "kg2-engineer-2"
+        and j["notified"] == ["dm:kg2-engineer-2"]
+    )
     got = await dms(hub, "kg2-engineer-2", "task_blocked")
-    assert len(got) == 1 and "need the schema" in got[0][1] and got[0][2]["task_id"] == k and got[0][0] == "kg2-engineer-1"
+    assert (
+        len(got) == 1
+        and "need the schema" in got[0][1]
+        and got[0][2]["task_id"] == k
+        and got[0][0] == "kg2-engineer-1"
+    )
     # exactly once: a duplicate block is a 409, a re-run of the notifier sends nothing
     assert (await blk("e1")).status_code == 409
     from hub.teams import pipeline
 
     bid = (await hub.db.fetchone("SELECT id FROM task_blockers WHERE task_id=?", (k,)))["id"]
-    assert await pipeline.notify_blocker(hub.db, hub.app.state, await _ctx(hub, "kg2-engineer-1"), bid) == []
+    assert (
+        await pipeline.notify_blocker(hub.db, hub.app.state, await _ctx(hub, "kg2-engineer-1"), bid)
+        == []
+    )
     assert len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 1
     # cannot finish a blocked task; stage is blocked in the pipeline
-    assert (await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "completed"})).status_code == 409
-    assert (await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "complete"})).status_code == 409
+    assert (
+        await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "completed"})
+    ).status_code == 409
+    assert (
+        await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "complete"})
+    ).status_code == 409
     assert (await t.call("e1", "GET", "/v1/teams/kg2/pipeline")).json()["counts"]["blocked"] == 1
     # the agent it is blocked on can unblock; the assignee is told once
     assert (await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")).status_code == 200
     row = await hub.db.fetchone("SELECT resolved_by FROM task_blockers WHERE task_id=?", (k,))
     assert row["resolved_by"] == "kg2-engineer-1"
     assert (await t.call("e1", "POST", f"/v1/tasks/{k}/unblock")).status_code == 409
-    assert (await t.call("e1", "GET", f"/v1/teams/kg2/pipeline")).json()["counts"]["in_progress"] == 1
+    assert (await t.call("e1", "GET", "/v1/teams/kg2/pipeline")).json()["counts"][
+        "in_progress"
+    ] == 1
 
 
 async def test_unblock_by_blocker_notifies_assignee_once(hub):
     t = await make_team(hub)
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
-    await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "schema"})
+    await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "schema"},
+    )
     assert (await t.call("outsider", "POST", f"/v1/tasks/{k}/unblock")).status_code == 404
     r = await t.call("e2", "POST", f"/v1/tasks/{k}/unblock", json={"note": "schema is in docs/"})
-    assert r.status_code == 200 and r.json()["stage"] == "in_progress" and r.json()["blocker"] is None
+    assert (
+        r.status_code == 200 and r.json()["stage"] == "in_progress" and r.json()["blocker"] is None
+    )
     got = await dms(hub, "kg2-engineer-1", "task_unblocked")
     assert len(got) == 1 and "schema is in docs" in got[0][1]
     assert (await t.call("e2", "POST", f"/v1/tasks/{k}/unblock")).status_code == 409
     assert len(await dms(hub, "kg2-engineer-1", "task_unblocked")) == 1
     # blocking again after an unblock works (a new blocker row)
-    assert (await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "again"})).status_code == 200
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{k}/block",
+            json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "again"},
+        )
+    ).status_code == 200
     assert len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 2
 
 
 async def test_block_on_team_notifies_its_lead_and_room(hub):
     t = await make_team(hub)
     await hub.make("o2-lead-1", scopes=WORK)  # the other team's lead identity
-    other = {"id": "o2", "name": "Other Team", "host": "mini", "members": [{"key": "l", "role_title": "Lead", "role_key": "lead", "model": "opus"}]}
+    other = {
+        "id": "o2",
+        "name": "Other Team",
+        "host": "mini",
+        "members": [{"key": "l", "role_title": "Lead", "role_key": "lead", "model": "opus"}],
+    }
     assert (await t.call("owner", "POST", "/v1/teams", json=other)).status_code == 201
     await t.call("owner", "POST", "/v1/teams/o2/room/sync")
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
-    r = await t.call("lead", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "team", "on_id": "o2", "reason": "needs your API"})
+    r = await t.call(
+        "lead",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "team", "on_id": "o2", "reason": "needs your API"},
+    )
     assert r.json()["notified"] == ["dm:o2-lead-1", "room:o2"]
     assert len(await dms(hub, "o2-lead-1", "task_blocked")) == 1
     room = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='o2'"))["room_id"]
-    msgs = await hub.db.fetchall("SELECT body, mentions FROM messages WHERE room_id=? AND kind='system'", (room,))
-    assert len(msgs) == 1 and "needs your API" in msgs[0]["body"] and "o2-lead-1" in msgs[0]["mentions"]
+    msgs = await hub.db.fetchall(
+        "SELECT body, mentions FROM messages WHERE room_id=? AND kind='system'", (room,)
+    )
+    assert (
+        len(msgs) == 1
+        and "needs your API" in msgs[0]["body"]
+        and "o2-lead-1" in msgs[0]["mentions"]
+    )
     assert (await t.call("lead", "POST", f"/v1/tasks/{k}/unblock")).status_code == 200
     bad = (await add(t))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{bad}/stage", json={"stage": "in_progress"})
-    assert (await t.call("e1", "POST", f"/v1/tasks/{bad}/block", json={"on_kind": "team", "on_id": "ghost", "reason": "x"})).status_code == 404
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{bad}/block",
+            json={"on_kind": "team", "on_id": "ghost", "reason": "x"},
+        )
+    ).status_code == 404
 
 
 async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
@@ -172,24 +288,45 @@ async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
     k = (await add(t, assignee="kg2-engineer-1", title="Pick the DB"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
     monkeypatch.setattr(pipeline, "_in_quiet_hours", lambda *a, **k: False)
-    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "owner", "on_id": "ayman", "reason": "Neo4j or SQLite?"})
+    r = await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "owner", "on_id": "ayman", "reason": "Neo4j or SQLite?"},
+    )
     assert r.status_code == 200 and r.json()["notified"] == ["ops", "jarvis"]
     # Needs-you list: owner only
     items = (await t.call("owner", "GET", "/v1/needs-you")).json()["items"]
-    assert [(i["task_id"], i["title"], i["team_id"], i["blocked_by"]) for i in items] == [(k, "Pick the DB", "kg2", "kg2-engineer-1")]
+    assert [(i["task_id"], i["title"], i["team_id"], i["blocked_by"]) for i in items] == [
+        (k, "Pick the DB", "kg2", "kg2-engineer-1")
+    ]
     assert (await t.call("lead", "GET", "/v1/needs-you")).status_code == 403
     # an #ops system line with an alert key, and exactly one spoken line to jarvis-mini
-    ops = await hub.db.fetchall("SELECT body, data FROM messages WHERE room_id='room-ops' AND kind='system'")
-    assert any("Needs you: Pick the DB" in o["body"] and json.loads(o["data"])["alert"] == f"needs-you:{k}" for o in ops)
+    ops = await hub.db.fetchall(
+        "SELECT body, data FROM messages WHERE room_id='room-ops' AND kind='system'"
+    )
+    assert any(
+        "Needs you: Pick the DB" in o["body"] and json.loads(o["data"])["alert"] == f"needs-you:{k}"
+        for o in ops
+    )
     spoken = await dms(hub, "jarvis-mini", "needs_you")
     assert len(spoken) == 1 and "Neo4j or SQLite?" in spoken[0][1]
     # unblock clears the list
-    assert (await t.call("owner", "POST", f"/v1/tasks/{k}/unblock", json={"note": "SQLite"})).status_code == 200
+    assert (
+        await t.call("owner", "POST", f"/v1/tasks/{k}/unblock", json={"note": "SQLite"})
+    ).status_code == 200
     assert (await t.call("owner", "GET", "/v1/needs-you")).json()["items"] == []
     # on_id must be the owner agent
     k2 = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k2}/stage", json={"stage": "in_progress"})
-    assert (await t.call("e1", "POST", f"/v1/tasks/{k2}/block", json={"on_kind": "owner", "on_id": "kg2-lead-1", "reason": "x"})).status_code == 422
+    assert (
+        await t.call(
+            "e1",
+            "POST",
+            f"/v1/tasks/{k2}/block",
+            json={"on_kind": "owner", "on_id": "kg2-lead-1", "reason": "x"},
+        )
+    ).status_code == 422
 
 
 async def test_quiet_hours_suppress_the_spoken_line_only(hub, monkeypatch):
@@ -197,18 +334,35 @@ async def test_quiet_hours_suppress_the_spoken_line_only(hub, monkeypatch):
 
     from hub.teams import pipeline
 
-    assert pipeline._in_quiet_hours({}, "UTC", datetime(2026, 11, 24, 23, 30, tzinfo=UTC))  # default 23-07
+    assert pipeline._in_quiet_hours(
+        {}, "UTC", datetime(2026, 11, 24, 23, 30, tzinfo=UTC)
+    )  # default 23-07
     assert pipeline._in_quiet_hours({}, "UTC", datetime(2026, 11, 24, 3, 0, tzinfo=UTC))
     assert not pipeline._in_quiet_hours({}, "UTC", datetime(2026, 11, 24, 12, 0, tzinfo=UTC))
-    assert not pipeline._in_quiet_hours({"quiet_hours": {"start": "01:00", "end": "02:00"}}, "UTC", datetime(2026, 11, 24, 12, 0, tzinfo=UTC))
-    assert pipeline._in_quiet_hours({"quiet_hours": {"start": "01:00", "end": "02:00"}}, "UTC", datetime(2026, 11, 24, 1, 30, tzinfo=UTC))
+    assert not pipeline._in_quiet_hours(
+        {"quiet_hours": {"start": "01:00", "end": "02:00"}},
+        "UTC",
+        datetime(2026, 11, 24, 12, 0, tzinfo=UTC),
+    )
+    assert pipeline._in_quiet_hours(
+        {"quiet_hours": {"start": "01:00", "end": "02:00"}},
+        "UTC",
+        datetime(2026, 11, 24, 1, 30, tzinfo=UTC),
+    )
     t = await make_team(hub)
     await hub.make("jarvis-mini", scopes=WORK)
     monkeypatch.setattr(pipeline, "_in_quiet_hours", lambda *a, **k: True)
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
-    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "owner", "on_id": "ayman", "reason": "q"})
-    assert r.json()["notified"] == ["ops"]  # Needs-you and #ops still happen, the voice line does not
+    r = await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "owner", "on_id": "ayman", "reason": "q"},
+    )
+    assert r.json()["notified"] == [
+        "ops"
+    ]  # Needs-you and #ops still happen, the voice line does not
     assert await dms(hub, "jarvis-mini") == []
 
 
@@ -218,36 +372,72 @@ async def test_sweep_resends_only_unsent_notifications(hub):
     t = await make_team(hub)
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
-    await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "r"})
+    await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "agent", "on_id": "kg2-engineer-2", "reason": "r"},
+    )
     assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 0  # already sent
     await hub.db.conn.execute("UPDATE task_blockers SET notified_at=NULL")
     await hub.db.conn.commit()
     assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 1
     assert await pipeline.sweep_notifications(hub.db, hub.app.state) == 0
-    assert len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 2  # the first one plus the retry
+    assert (
+        len(await dms(hub, "kg2-engineer-2", "task_blocked")) == 2
+    )  # the first one plus the retry
 
 
 async def test_directive_progress_follows_linked_tasks(hub):
     t = await make_team(hub)
-    d = (await t.call("owner", "POST", "/v1/directives", json={"title": "D", "definition_of_done": "done", "assign": {"team_id": "kg2"}})).json()
+    d = (
+        await t.call(
+            "owner",
+            "POST",
+            "/v1/directives",
+            json={"title": "D", "definition_of_done": "done", "assign": {"team_id": "kg2"}},
+        )
+    ).json()
     k = (await add(t, assignee="kg2-engineer-1", directive_id=d["id"]))["id"]
     await add(t, title="second", directive_id=d["id"])
     got = (await t.call("owner", "GET", f"/v1/directives/{d['id']}")).json()
-    assert got["progress"] == {"done": 0, "total": 2} and {x["stage"] for x in got["tasks"]} == {"backlog"}
+    assert got["progress"] == {"done": 0, "total": 2} and {x["stage"] for x in got["tasks"]} == {
+        "backlog"
+    }
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "complete"})
-    assert (await t.call("owner", "GET", f"/v1/directives/{d['id']}")).json()["progress"] == {"done": 1, "total": 2}
+    assert (await t.call("owner", "GET", f"/v1/directives/{d['id']}")).json()["progress"] == {
+        "done": 1,
+        "total": 2,
+    }
 
 
 async def _ctx(hub, agent_id):
     from hub.auth.deps import AuthContext
 
     r = await hub.db.fetchone("SELECT * FROM agents WHERE id=?", (agent_id,))
-    return AuthContext(agent_id, r["kind"], r["trust_tier"], r["lifecycle"], None, frozenset(json.loads(r["scopes"])), "t")
+    return AuthContext(
+        agent_id,
+        r["kind"],
+        r["trust_tier"],
+        r["lifecycle"],
+        None,
+        frozenset(json.loads(r["scopes"])),
+        "t",
+    )
 
 
 @pytest.mark.parametrize("path", ["/v1/tasks/x/stage", "/v1/tasks/x/block", "/v1/tasks/x/unblock"])
 async def test_unauthenticated_and_unknown_task(hub, path):
     t = await make_team(hub)
-    assert (await hub.client.post(path, json={})).status_code in (401, 405) or (await hub.client.put(path, json={})).status_code == 401
-    assert (await t.call("owner", "PUT" if path.endswith("stage") else "POST", path, json={"stage": "review", "on_kind": "owner", "on_id": "ayman", "reason": "r"})).status_code == 404
+    assert (await hub.client.post(path, json={})).status_code in (401, 405) or (
+        await hub.client.put(path, json={})
+    ).status_code == 401
+    assert (
+        await t.call(
+            "owner",
+            "PUT" if path.endswith("stage") else "POST",
+            path,
+            json={"stage": "review", "on_kind": "owner", "on_id": "ayman", "reason": "r"},
+        )
+    ).status_code == 404

@@ -139,6 +139,7 @@ async def create_directive(
     agents: Annotated[list[str] | None, Field(max_length=20)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
+    directives._need_write(who)  # the scope check comes before any lookup: no probing of team names
     if (team is None) == (agents is None):
         raise HubError(422, "give exactly one of team or agents")
     assign = (

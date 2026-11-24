@@ -31,17 +31,32 @@ class Team:
         return await self.hub.client.request(method, path, headers=self.h(who), **kw)
 
 
-async def make_team(hub: Any, team_id: str = "kg2", name: str = "Knowledge Graph 2.0", **kw: Any) -> Team:
+async def make_team(
+    hub: Any, team_id: str = "kg2", name: str = "Knowledge Graph 2.0", **kw: Any
+) -> Team:
     tok = {"owner": hub.admin}
     for who, scopes in (("lead", LEAD_SCOPES), ("e1", WORK), ("e2", WORK)):
-        tok[who] = await hub.make(f"{team_id}-{'lead' if who == 'lead' else 'engineer'}-{1 if who != 'e2' else 2}", scopes=scopes)
+        tok[who] = await hub.make(
+            f"{team_id}-{'lead' if who == 'lead' else 'engineer'}-{1 if who != 'e2' else 2}",
+            scopes=scopes,
+        )
     if "outsider" not in hub.__dict__.setdefault("_made", set()):
         hub._made.add("outsider")
         tok["outsider"] = await hub.make("outsider", scopes=WORK)
         tok["director"] = await hub.make("director", scopes=[*WORK, "hub:directives"])
         from hub.agents import service
 
-        tok["admin"] = (await service.create_permanent(hub.db, "test", id="adm", kind="sdk_worker", tier="owner", scopes=[*WORK, "admin"], allow_owner=True)).token  # admin is only holdable by the owner tier
+        tok["admin"] = (
+            await service.create_permanent(
+                hub.db,
+                "test",
+                id="adm",
+                kind="sdk_worker",
+                tier="owner",
+                scopes=[*WORK, "admin"],
+                allow_owner=True,
+            )
+        ).token  # admin is only holdable by the owner tier
         tok["noscope"] = await hub.make("noscope", scopes=["hub:read"])
     t = Team(hub, tok)
     s = spec(id=team_id, name=name, **kw)
