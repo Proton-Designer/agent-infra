@@ -62,7 +62,9 @@ class Rig:
     def busy(self, port: int, probes: int) -> None:
         (self.tmp / f"busy_{port}").write_text(str(probes))
 
-    def run(self, *args: str, real_timings: bool = False, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, real_timings: bool = False, **env: str
+    ) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
             "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents),
@@ -70,8 +72,16 @@ class Rig:
             "CURL": str(self.bin / "curl"), "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2",
             "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0", **env,
         }  # fmt: skip
-        if real_timings:  # the production poll/verify/wait defaults (1 s polls), not the test-speed ones
-            for k in ("LAUNCHD_POLL_S", "LAUNCHD_GONE_S", "LAUNCHD_FREE_PORTS_S", "LAUNCHD_HEALTHY_S", "LAUNCHD_VERIFY_S"):
+        if (
+            real_timings
+        ):  # the production poll/verify/wait defaults (1 s polls), not the test-speed ones
+            for k in (
+                "LAUNCHD_POLL_S",
+                "LAUNCHD_GONE_S",
+                "LAUNCHD_FREE_PORTS_S",
+                "LAUNCHD_HEALTHY_S",
+                "LAUNCHD_VERIFY_S",
+            ):
                 e.pop(k, None)
         return subprocess.run(
             ["bash", str(PROD), "restart", *args],
