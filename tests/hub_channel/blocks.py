@@ -6,7 +6,7 @@ from hub_channel.push import OWNER_LINE
 
 
 def parse(content: str) -> tuple[str, list[str], str]:
-    s = content.replace("\\u003c", "<").replace("\\u003e", ">").replace("\\u0026", "&")
+    s = content.replace("\\u003c", "<").replace("\\u003e", ">")
     lines = s.split("\n")
     if OWNER_LINE in lines:
         i = lines.index(OWNER_LINE)

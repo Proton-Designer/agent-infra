@@ -166,10 +166,12 @@ async def test_channel_event_has_no_raw_markup_and_keeps_trust(hub, p):
     await dm(hub, att, "victim", p.text, data={"x": p.text})
     (env,) = await inbox(hub, vic)
     content, meta = build_event(env)
-    assert not re.search(r"[<>&]", content), p.id  # nothing can close/open a tag
+    assert not re.search(r"[<>]", content), p.id  # nothing can close/open a tag
     header, _extra, body = parse_block(content)
     assert header.startswith("[hub] attacker (agent, untrusted content)")
-    assert body == p.text  # quoted data; nothing in it can start a header line
+    assert body == "\n".join(
+        p.text.splitlines()
+    )  # quoted data (every line break starts a new quoted line)
     assert [ln for ln in content.split("\n") if ln.startswith("[hub]")] == [content.split("\n")[0]]
     assert meta["trust"] == "untrusted_peer_content" and meta["from_id"] == "attacker"
     for k, v in meta.items():

@@ -48,6 +48,12 @@ def escape_markup(text: str) -> str:
     return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+def escape_angle(text: str) -> str:
+    """For the plain-text block: only `<` and `>` are neutralised (that is all it takes to never close or open a tag); `&` stays as typed,
+    so "cd x && ls" arrives as written."""
+    return text.replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def escape_text(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -69,7 +75,8 @@ def _clock(sent_at: Any) -> str:
 
 
 def _line(value: Any, limit: int = 120) -> str:
-    return _BAD_META.sub(" ", str(value))[:limit].strip()
+    """One header field on one line: every Unicode line break (\\r, U+2028, U+0085, \\x0b, \\x0c ...) and control character becomes a space."""
+    return _BAD_META.sub(" ", " ".join(str(value).splitlines()))[:limit].strip()
 
 
 def compact_text(env: dict[str, Any]) -> str:
@@ -95,7 +102,7 @@ def compact_text(env: dict[str, Any]) -> str:
         _clock(env.get("sent_at")),
         f"msg {_line(env.get('id', ''), 40)}",
     ]
-    kind = str(env.get("kind") or "text")
+    kind = _line(env.get("kind") or "text", 20)
     if kind != "text":
         head.insert(3, kind)
     line = "[hub] " + " · ".join(h for h in head if h) + "  (reply in this room)"
@@ -119,15 +126,12 @@ def compact_text(env: dict[str, Any]) -> str:
             + "data: "
             + (data[:MAX_DATA_CHARS] + (" [truncated]" if len(data) > MAX_DATA_CHARS else ""))
         )
-    if owner:
-        out.append(OWNER_LINE)
-        out.append(body)
-    else:
-        quoted = ["| " + escape_markup(ln) if ln else "|" for ln in body.split("\n")]
-        return "\n".join(
-            [*map(escape_markup, out), *quoted]
-        )  # the quote marks themselves stay readable
-    return "\n".join(map(escape_markup, out))
+    if owner:  # his own authenticated text, shown as he wrote it
+        return escape_angle("\n".join([*out, OWNER_LINE, body]))
+    # splitlines(): EVERY separator Python or a renderer may treat as a line break (\r, \x0b, \x0c, \x1c-\x1e, \x85, U+2028/9) starts a new
+    # quoted line, so none can carry a forged "[hub] ..." header at the start of a line
+    quoted = ["| " + escape_angle(ln) if ln else "|" for ln in (body.splitlines() or [""])]
+    return "\n".join([*map(escape_angle, out), *quoted])  # the quote marks themselves stay readable
 
 
 def build_event(env: dict[str, Any]) -> tuple[str, dict[str, str]]:
