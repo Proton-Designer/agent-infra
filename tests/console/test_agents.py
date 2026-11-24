@@ -315,3 +315,25 @@ async def test_sessions_are_collapsed_and_plumbing_is_marked(hub):
     assert "agent-card plumbing" not in html and "brain-svc" not in html
     sec = (await (await agents_page(hub)).get("/dashboard/security")).text
     assert 'id="services"' in sec and "brain-svc" in sec and "Brain search server" in sec
+
+
+async def test_channel_agent_reads_push_channel_and_seen_follows_token_use(hub):
+    """TASK-166: an agent kept online by its inbox long-poll (hub_channel) shows 'push (channel)', not 'wake: none';
+    an agent with no heartbeat at all still shows when its token was last used."""
+    tok = await hub.make("chan-1", "local")
+    await hub.client.get("/v1/inbox", headers=hub.h(tok), params={"wait": 0.05})
+    await hub.make("quiet-1", "local")  # never polled: offline, no heartbeat
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tokens SET last_used_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE agent_id='quiet-1'"
+        )
+    html = (await (await agents_page(hub)).get("/dashboard/agents")).text
+    chan = html[html.index("chan-1") :]
+    assert (
+        "wake: push (channel)" in chan.split("quiet-1")[0]
+        and "wake: none" not in chan.split("quiet-1")[0]
+    )
+    quiet = html[html.index("quiet-1") :]
+    assert (
+        "seen never" not in quiet.split("wake:")[0]
+    )  # the token use counts as a sign of life for "seen"

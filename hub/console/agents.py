@@ -134,6 +134,11 @@ async def agent_cards(
         tk = (tokens.get(aid) or [None])[0]
         w = (wakes.get(aid) or [None])[0]
         task = (tasks.get(aid) or [None])[0]
+        # "seen" is the latest sign of life: a heartbeat, a stream, or just a token being used
+        seen_at = max(
+            (x for x in (a["presence"]["heartbeat_at"], tk["used"] if tk else None) if x),
+            default=None,
+        )
         card = {
             "id": aid,
             "name": trunc(a.get("display_name") or aid, 40),
@@ -150,9 +155,15 @@ async def agent_cards(
                 else None
             ),
             "pp": await passports.passport(db, aid),
-            "seen": ago(a["presence"]["heartbeat_at"], now),
-            "seen_at": a["presence"]["heartbeat_at"],
-            "wake": _wake_type(wake_raw.get(aid)) or "none",
+            "seen": ago(seen_at, now),
+            "seen_at": seen_at,
+            "wake": _wake_type(wake_raw.get(aid))
+            or (
+                "push (channel)"
+                if a["presence"].get("connection_kind") == "channel"
+                and a["presence"]["status"] != "offline"
+                else "none"
+            ),
             "wake_last": (
                 {"ok": bool(w["ok"]), "type": trunc(w["type"], 20), "ago": ago(w["at"], now), "error": trunc(w["error"], 60)}
                 if w

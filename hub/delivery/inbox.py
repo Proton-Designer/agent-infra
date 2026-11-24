@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, get_db, require_scope
@@ -60,6 +60,7 @@ async def fetch_inbox(
 
 @router.get("/inbox")
 async def inbox(
+    request: Request,
     since: int | None = Query(default=None, ge=0),
     wait: float = Query(default=0, ge=0),
     room: str | None = None,
@@ -72,7 +73,13 @@ async def inbox(
     """Long-poll. Returns as soon as anything arrives; `retry: true` when `wait` elapsed empty.
 
     At-least-once: without `since`, messages stay until `POST /inbox/read` advances the cursor.
+    A long-poll (`wait` > 0) is how hub_channel stays connected, so it counts as presence (kind `channel`):
+    the agent shows online with a fresh "seen" for as long as it keeps polling (TASK-166).
     """
+    if wait > 0:
+        presence = getattr(request.app.state, "presence", None)
+        if presence is not None:
+            await presence.heartbeat(ctx.agent_id, "channel")
     deadline = time.monotonic() + min(wait, MAX_WAIT_S)
     while True:
         # Read the notifier cursor BEFORE querying: a publish after this point makes wait()

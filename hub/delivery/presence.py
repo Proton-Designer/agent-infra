@@ -6,6 +6,7 @@ An agent is effectively `offline` when it has no live stream AND no heartbeat in
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from hub.auth.tokens import in_seconds
@@ -14,6 +15,7 @@ from hub.db.util import now
 from hub.delivery.notify import Notifier
 
 STALE_S = 120
+POLL_THROTTLE_S = 5.0  # an inbox long-poll loop refreshes presence at most this often
 SESSION_TTL_S = 12 * 3600
 SETTABLE = ("idle", "busy", "blocked", "away")
 # public/external identities get a reduced view: no presence events (docs/50 §3)
@@ -38,6 +40,7 @@ class Presence:
     def __init__(self, db: Database, notifier: Notifier) -> None:
         self.db, self.notifier = db, notifier
         self._conns: dict[str, int] = {}
+        self._polled: dict[str, float] = {}  # agent id -> monotonic time of the last poll heartbeat
 
     async def reset(self) -> None:
         """Process start: no connections survive a restart."""
@@ -103,28 +106,41 @@ class Presence:
         await self._announce(agent_id)
         return {"agent_id": agent_id, "status": status, "task": task, "eta": eta}
 
-    async def heartbeat(self, agent_id: str) -> None:
+    async def heartbeat(self, agent_id: str, kind: str | None = None) -> None:
+        """A sign of life. `kind` (e.g. 'channel' for an inbox long-poll) is recorded as the connection kind
+        unless a real stream is open; polls are throttled so a busy loop writes at most every POLL_THROTTLE_S."""
+        if kind is not None:
+            t = time.monotonic()
+            if t - self._polled.get(agent_id, -1e9) < POLL_THROTTLE_S:
+                return
+            self._polled[agent_id] = t
         before = await self.db.fetchone(
             "SELECT status, connected, heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
         )
         was_live = before is not None and (
             bool(before["connected"]) or (before["heartbeat_at"] or "") > stale_cutoff()
         )
-        await self._touch(agent_id, None, None, None)
+        await self._touch(agent_id, None, None, None, kind)
         if not was_live:
             await self._announce(agent_id)
 
     async def _touch(
-        self, agent_id: str, status: str | None, task: str | None, eta: str | None
+        self,
+        agent_id: str,
+        status: str | None,
+        task: str | None,
+        eta: str | None,
+        kind: str | None = None,
     ) -> None:
         ts = now()
         async with self.db.write() as c:
             if status is None:
                 await c.execute(
                     "UPDATE presence SET heartbeat_at=?,"
-                    " status=CASE WHEN status='offline' THEN 'idle' ELSE status END"
+                    " status=CASE WHEN status='offline' THEN 'idle' ELSE status END,"
+                    " connection_kind=CASE WHEN connected=0 AND ? IS NOT NULL THEN ? ELSE connection_kind END"
                     " WHERE agent_id=?",
-                    (ts, agent_id),
+                    (ts, kind, kind, agent_id),
                 )
             else:
                 await c.execute(

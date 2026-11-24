@@ -197,3 +197,52 @@ async def test_a_new_agent_does_not_see_the_hubs_backlog_as_unread_but_can_still
         "messages"
     ]
     assert [m["content"] for m in mine] == ["hello newcomer", "RESUME-1"]
+
+
+async def _pres(h, agent):
+    return await h.db.fetchone(
+        "SELECT status, connected, connection_kind, heartbeat_at FROM presence WHERE agent_id=?",
+        (agent,),
+    )
+
+
+async def test_inbox_long_poll_registers_presence_as_channel(hub):
+    """TASK-166: hub_channel long-polls /v1/inbox (no SSE stream), so the poll itself must show the agent online."""
+    a = await hub.make("a")
+    before = await _pres(hub, "a")
+    assert before["heartbeat_at"] is None
+    await hub.client.get(
+        "/v1/inbox", headers=hub.h(a), params={"wait": 0}
+    )  # a plain read is not presence
+    assert (await _pres(hub, "a"))["heartbeat_at"] is None
+    await hub.client.get("/v1/inbox", headers=hub.h(a), params={"wait": 0.05})
+    p = await _pres(hub, "a")
+    assert p["heartbeat_at"] and p["status"] == "idle" and p["connection_kind"] == "channel"
+    assert (
+        p["connected"] == 0
+    )  # no stream is open: the heartbeat window (120 s) keeps it live between polls
+    rows = {r["id"]: r for r in await hub.db.fetchall("SELECT id FROM agents")}
+    assert "a" in rows
+    from hub.agents import service
+
+    listed = {x["id"]: x for x in await service.list_agents(hub.db)}
+    assert (
+        listed["a"]["presence"]["status"] == "idle"
+        and listed["a"]["presence"]["connection_kind"] == "channel"
+    )
+
+
+async def test_inbox_poll_heartbeat_is_throttled_and_never_downgrades_a_stream(hub):
+    a = await hub.make("a")
+    await hub.client.get("/v1/inbox", headers=hub.h(a), params={"wait": 0.05})
+    first = (await _pres(hub, "a"))["heartbeat_at"]
+    await hub.client.get("/v1/inbox", headers=hub.h(a), params={"wait": 0.05})
+    assert (await _pres(hub, "a"))[
+        "heartbeat_at"
+    ] == first  # within POLL_THROTTLE_S: no extra write
+    # a real stream wins: kind stays what the stream registered
+    await hub.app.state.presence.connect("a", "sse")
+    hub.app.state.presence._polled.clear()
+    await hub.client.get("/v1/inbox", headers=hub.h(a), params={"wait": 0.05})
+    p = await _pres(hub, "a")
+    assert p["connected"] == 1 and p["connection_kind"] == "sse"

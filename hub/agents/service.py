@@ -491,7 +491,7 @@ async def list_agents(
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
         f" a.scopes, a.agent_card, a.wake, a.created_at, a.expires_at, {eff} AS status,"
-        " p.task, p.eta, p.heartbeat_at, p.connected"
+        " p.task, p.eta, p.heartbeat_at, p.connected, p.connection_kind"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.revoked_at IS NULL"
     )
     params: dict[str, Any] = {"cut": in_seconds(-120)}
@@ -571,6 +571,7 @@ def _row(r: aiosqlite.Row) -> dict[str, Any]:
         "eta": d.pop("eta"),
         "heartbeat_at": d.pop("heartbeat_at"),
         "connected": bool(d.pop("connected") or 0),
+        "connection_kind": d.pop("connection_kind", None),
     }
     d["presence"]["reachability"] = reachability(
         d["kind"], wake_raw, d["presence"]["status"], d["id"]
