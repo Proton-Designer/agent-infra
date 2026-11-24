@@ -355,12 +355,14 @@ def test_settings_is_an_explicit_allow_list_and_denies_the_drive_tools_that_shar
         assert f"{drive}__{tool}" in perms["deny"] and f"{drive}__{tool}" not in perms["allow"]
     assert {"Bash", "WebFetch", "WebSearch"} <= set(perms["deny"])
     text = (ROOT / "integrations" / "librarian" / "CLAUDE.md").read_text()
+    # Ayman 2026-11-24: notes are edited IN PLACE with brain_write (stale-edit guard), moves stay inside the Brain folder,
+    # new notes still go through the connector's create_file, and nothing is ever shared.
     assert (
         "only WITHIN the Brain folder" in text
-        and "Content is never overwritten in place" in text
+        and "update_note(file_id, markdown, expected_modified_time)" in text
         and "create_file" in text
+        and "Never share" in text
     )
-    assert "If the create succeeds but the trash fails, leave BOTH" in text
 
 
 # ---------------------------------------------------------------- a fresh conversation once a day
