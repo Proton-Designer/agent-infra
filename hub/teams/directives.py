@@ -1,0 +1,324 @@
+# pyright: reportOptionalSubscript=false
+
+"""Directives = rows of `goals` extended (docs/80-agent-teams-api.md §3)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import new_id, now
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+
+STATUSES = ("active", "paused", "done", "dropped")
+FILTERS = ("active", "completed", "archived", "all")
+_UNSET: Any = object()
+
+
+def _need_write(ctx: AuthContext) -> None:
+    if not cm.is_owner(ctx) and not cm.is_director(ctx):
+        raise HubError(403, "missing scope hub:directives")
+
+
+def _parse_due(v: str | None) -> str | None:
+    if v is None:
+        return None
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise HubError(422, "due_at must be ISO-8601") from None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=UTC)
+    return d.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _where_filter(f: str) -> str:
+    return {
+        "active": "g.archived_at IS NULL AND g.status IN ('active','paused')",
+        "completed": "g.archived_at IS NULL AND g.status='done'",
+        "archived": "(g.archived_at IS NOT NULL OR g.status='dropped')",
+        "all": "1=1",
+    }[f]
+
+
+async def _assignees(db: Database, gid: str) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT agent_id, team_id FROM goal_assignees WHERE goal_id=? ORDER BY rowid", (gid,)
+    )
+    return [
+        {"kind": "agent", "agent_id": r["agent_id"]}
+        if r["agent_id"]
+        else {"kind": "team", "team_id": r["team_id"]}
+        for r in rows
+    ]
+
+
+async def _progress(db: Database, gid: str) -> dict[str, int]:
+    r = await db.fetchone(
+        "SELECT SUM(state='completed') AS done, SUM(state!='canceled') AS total FROM tasks WHERE goal_id=?",
+        (gid,),
+    )
+    return {"done": r["done"] or 0, "total": r["total"] or 0}
+
+
+async def _json(db: Database, r: Any) -> dict[str, Any]:
+    due = r["due_at"]
+    overdue = 0
+    if due and r["status"] in ("active", "paused") and not r["archived_at"]:
+        d = datetime.fromisoformat(due.replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=UTC)
+        secs = (datetime.now(UTC) - d).total_seconds()
+        overdue = int(secs // 86400) + 1 if secs > 0 else 0
+    return {
+        "id": r["id"], "title": r["title"], "definition_of_done": r["definition_of_done"], "details": r["details"],
+        "due_at": due, "status": r["status"], "archived": r["archived_at"] is not None, "archived_at": r["archived_at"],
+        "rank": r["rank"], "team_id": r["team_id"], "assignees": await _assignees(db, r["id"]),
+        "created_by": r["created_by"] or r["owner_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
+        "overdue_days": overdue, "progress": await _progress(db, r["id"]),
+    }  # fmt: skip
+
+
+async def _can_see(db: Database, ctx: AuthContext, gid: str, team_id: str | None) -> bool:
+    if cm.sees_all(ctx):
+        return True
+    if team_id and await cm.member_of(db, team_id, ctx.agent_id):
+        return True
+    if await db.fetchone(
+        "SELECT 1 FROM goal_assignees WHERE goal_id=? AND agent_id=?", (gid, ctx.agent_id)
+    ):
+        return True
+    return bool(
+        await db.fetchone(
+            "SELECT 1 FROM goal_assignees a JOIN team_members m ON m.team_id=a.team_id AND m.removed_at IS NULL"
+            " WHERE a.goal_id=? AND m.agent_id=?",
+            (gid, ctx.agent_id),
+        )
+    )
+
+
+async def list_directives(
+    db: Database,
+    ctx: AuthContext,
+    *,
+    team: str | None = None,
+    status: str = "active",
+    assignee: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    if status not in FILTERS:
+        raise HubError(422, f"status one of {FILTERS}")
+    base = "FROM goals g WHERE (g.team_id IS NOT NULL OR g.definition_of_done IS NOT NULL OR EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id))"
+    args: list[Any] = []
+    if team:
+        t = await cm.visible_team(db, ctx, team)
+        base += " AND (g.team_id=? OR EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.team_id=?))"
+        args += [t["id"], t["id"]]
+    if assignee:
+        base += " AND EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
+        args.append(assignee)
+    if not cm.sees_all(ctx):
+        base += (
+            " AND (EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
+            " OR g.team_id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
+            " OR EXISTS (SELECT 1 FROM goal_assignees x JOIN team_members m ON m.team_id=x.team_id AND m.removed_at IS NULL"
+            " WHERE x.goal_id=g.id AND m.agent_id=?))"
+        )
+        args += [ctx.agent_id] * 3
+    counts = {}
+    for f in FILTERS:
+        counts[f] = (
+            await db.fetchone(f"SELECT COUNT(*) n {base} AND {_where_filter(f)}", tuple(args))
+        )["n"]
+    rows = await db.fetchall(
+        f"SELECT g.* {base} AND {_where_filter(status)} ORDER BY g.rank, g.due_at IS NULL, g.due_at, g.created_at DESC LIMIT ?",
+        (*args, max(1, min(limit, 200))),
+    )
+    return {"directives": [await _json(db, r) for r in rows], "counts": counts}
+
+
+async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, Any]:
+    r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
+    if r is None or not await _can_see(db, ctx, did, r["team_id"]):
+        raise HubError(404, "directive not found")
+    from hub.teams.pipeline import stage_of
+
+    tasks = await db.fetchall(
+        "SELECT t.message_id, t.title, t.state, t.assignee_id, (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blk"
+        " FROM tasks t WHERE t.goal_id=? ORDER BY t.updated_at DESC LIMIT 200",
+        (did,),
+    )
+    hist = await db.fetchall(
+        "SELECT at, agent_id AS actor, action, detail FROM audit_log WHERE target=? AND action LIKE 'directive.%' ORDER BY at DESC LIMIT 50",
+        (did,),
+    )
+    return {
+        **await _json(db, r),
+        "tasks": [{"id": t["message_id"], "title": t["title"], "stage": stage_of(t["state"], bool(t["blk"])), "assignee_id": t["assignee_id"]} for t in tasks],
+        "history": [{"at": h["at"], "actor": h["actor"], "action": h["action"], "detail": cm.loads(h["detail"], {})} for h in hist],
+    }  # fmt: skip
+
+
+async def _resolve_assign(
+    db: Database, assign: Any
+) -> tuple[str | None, list[tuple[str | None, str | None]]]:
+    if not isinstance(assign, dict) or (("team_id" in assign) == ("agent_ids" in assign)):
+        raise HubError(422, "assign must be {team_id} or {agent_ids:[…]}")
+    if "team_id" in assign:
+        t = await db.fetchone(
+            "SELECT id FROM teams WHERE id=? AND status!='archived'", (assign["team_id"],)
+        )
+        if t is None:
+            raise HubError(404, "team not found")
+        return t["id"], [(None, t["id"])]
+    ids = assign["agent_ids"]
+    if not isinstance(ids, list) or not ids or len(ids) > 20:
+        raise HubError(422, "agent_ids: 1-20 agents")
+    for a in ids:
+        if not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (a,)):
+            raise HubError(404, f"agent {a} not found")
+    return None, [(a, None) for a in dict.fromkeys(ids)]
+
+
+async def create_directive(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    *,
+    title: str,
+    definition_of_done: str,
+    due_at: str | None = None,
+    details: str | None = None,
+    rank: int | None = None,
+    assign: Any = None,
+) -> dict[str, Any]:
+    _need_write(ctx)
+    if not (1 <= len(title.strip()) <= 200):
+        raise HubError(422, "title must be 1-200 characters")
+    if not (1 <= len(definition_of_done.strip()) <= 2000):
+        raise HubError(422, "definition_of_done must be 1-2000 characters")
+    if details is not None and len(details) > 8000:
+        raise HubError(422, "details are at most 8000 characters")
+    due = _parse_due(due_at)
+    team_id, targets = await _resolve_assign(db, assign)
+    if rank is None:
+        m = await db.fetchone(
+            "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
+        )
+        rank = m["r"]
+    gid, ts = new_id(), now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
+            " definition_of_done, details, rank, created_by, due_at) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?)",
+            (gid, title.strip(), ctx.agent_id, "active", due[:10] if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due),
+        )  # fmt: skip
+        for a, t in targets:
+            await c.execute(
+                "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (gid, a, t)
+            )
+        await audit(
+            c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
+        )
+    await cm.emit(
+        state, db, "directive.updated", {"directive_id": gid, "team_id": team_id}, team_id
+    )
+    return await get_directive(db, ctx, gid)
+
+
+async def update_directive(
+    db: Database, state: Any, ctx: AuthContext, did: str, **f: Any
+) -> dict[str, Any]:
+    _need_write(ctx)
+    allowed = {"title", "definition_of_done", "details", "due_at", "status", "rank"}
+    if not f or set(f) - allowed:
+        raise HubError(422, f"changeable: {sorted(allowed)}")
+    r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
+    if r is None:
+        raise HubError(404, "directive not found")
+    sets: dict[str, Any] = {}
+    for k, v in f.items():
+        if k == "title":
+            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 200):
+                raise HubError(422, "title must be 1-200 characters")
+            sets[k] = v.strip()
+        elif k == "definition_of_done":
+            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 2000):
+                raise HubError(422, "definition_of_done must be 1-2000 characters")
+            sets[k] = v.strip()
+        elif k == "details":
+            if v is not None and len(v) > 8000:
+                raise HubError(422, "details are at most 8000 characters")
+            sets[k] = v
+        elif k == "due_at":
+            due = _parse_due(v)
+            sets["due_at"], sets["target_date"] = due, due[:10] if due else None
+        elif k == "status":
+            if v not in STATUSES:
+                raise HubError(422, f"status one of {STATUSES}")
+            sets[k] = v
+        elif k == "rank":
+            if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 100000):
+                raise HubError(422, "rank must be a non-negative integer")
+            sets[k] = v
+    cols = ", ".join(f"{k}=?" for k in sets)  # keys validated above
+    async with db.write() as c:
+        await c.execute(
+            f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), did)
+        )
+        await audit(c, ctx.agent_id, "directive.update", did, {"fields": sorted(sets)})
+    await cm.emit(
+        state, db, "directive.updated", {"directive_id": did, "team_id": r["team_id"]}, r["team_id"]
+    )
+    return await get_directive(db, ctx, did)
+
+
+async def assign_directive(
+    db: Database, state: Any, ctx: AuthContext, did: str, assign: Any
+) -> dict[str, Any]:
+    _need_write(ctx)
+    r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
+    if r is None:
+        raise HubError(404, "directive not found")
+    team_id, targets = await _resolve_assign(db, assign)
+    async with db.write() as c:
+        await c.execute("DELETE FROM goal_assignees WHERE goal_id=?", (did,))
+        for a, t in targets:
+            await c.execute(
+                "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (did, a, t)
+            )
+        await c.execute(
+            "UPDATE goals SET team_id=?, updated_at=? WHERE id=?", (team_id, now(), did)
+        )
+        await audit(
+            c,
+            ctx.agent_id,
+            "directive.assign",
+            did,
+            {"team": team_id, "agents": [a for a, _ in targets if a]},
+        )
+    await cm.emit(
+        state, db, "directive.updated", {"directive_id": did, "team_id": team_id}, team_id
+    )
+    return await get_directive(db, ctx, did)
+
+
+async def archive_directive(db: Database, state: Any, ctx: AuthContext, did: str) -> None:
+    if not (cm.is_owner(ctx) or cm.is_admin(ctx) or cm.is_director(ctx)):
+        raise HubError(403, "only the owner, an admin or a director can archive a directive")
+    r = await db.fetchone("SELECT team_id FROM goals WHERE id=?", (did,))
+    if r is None:
+        raise HubError(404, "directive not found")
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE goals SET archived_at=COALESCE(archived_at, ?), updated_at=? WHERE id=?",
+            (now(), now(), did),
+        )
+        await audit(c, ctx.agent_id, "directive.archive", did)
+    await cm.emit(
+        state, db, "directive.updated", {"directive_id": did, "team_id": r["team_id"]}, r["team_id"]
+    )

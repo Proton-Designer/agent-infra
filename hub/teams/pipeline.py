@@ -1,0 +1,678 @@
+# pyright: reportOptionalSubscript=false
+
+"""Team pipeline: tasks with stages, review, blockers (docs/80-agent-teams-api.md §4–§5). Tasks stay messages of kind
+`task` in the team room plus a `tasks` row; the task id is the message id."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.delivery import tasks as dtasks
+from hub.limits import get_limits
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+
+PIPELINE_SELECT = (
+    "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
+    " t.blocked_since, t.title, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at"
+    " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+)
+
+
+def stage_of(state: str, has_open_blocker: bool) -> str:
+    if state == "submitted":
+        return "backlog"
+    if state == "working":
+        return "in_progress"
+    if state == "input_required":
+        return "blocked" if has_open_blocker else "in_progress"
+    if state == "review":
+        return "review"
+    return "complete"
+
+
+def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
+    stage = stage_of(r["state"], r["on_kind"] is not None)
+    created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+    out = {
+        "id": r["message_id"], "team_id": r["team_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200],
+        "stage": stage, "state": r["state"], "outcome": r["state"] if stage == "complete" else None,
+        "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": r["due_at"], "directive_id": r["goal_id"],
+        "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
+        "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
+        "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"]} if r["on_kind"] else None,
+    }  # fmt: skip
+    if not lite:
+        body = r["body"] or ""
+        out["details"] = body.split("\n\n", 1)[1] if "\n\n" in body else ""
+    return out
+
+
+async def get_task(
+    db: Database, ctx: AuthContext, task_id: str, *, lite: bool = False
+) -> dict[str, Any]:
+    r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
+    if r is None or r["team_id"] is None:
+        raise HubError(404, "task not found")
+    await cm.visible_team(db, ctx, r["team_id"])
+    return _task_json(r, lite=lite)
+
+
+async def list_pipeline(
+    db: Database,
+    ctx: AuthContext,
+    team_ref: str,
+    *,
+    assignee: str | None = None,
+    stages: list[str] | None = None,
+    include_complete: str = "recent",
+) -> dict[str, Any]:
+    team = await cm.visible_team(db, ctx, team_ref)
+    for s in stages or []:
+        if s not in cm.STAGES:
+            raise HubError(422, f"stage one of {cm.STAGES}")
+    q, args = PIPELINE_SELECT + " WHERE t.team_id=?", [team["id"]]
+    if assignee:
+        q += " AND t.assignee_id=?"
+        args.append(assignee)
+    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 1000", tuple(args))
+    out: dict[str, list[dict[str, Any]]] = {s: [] for s in cm.STAGES}
+    counts = dict.fromkeys(cm.STAGES, 0)
+    for r in rows:
+        j = _task_json(r, lite=True)
+        counts[j["stage"]] += 1
+        if stages and j["stage"] not in stages:
+            continue
+        if len(out[j["stage"]]) < 200:
+            out[j["stage"]].append(j)
+    if include_complete != "all":
+        out["complete"] = out["complete"][:20]
+    return {"stages": out, "counts": counts}
+
+
+async def list_tasks(
+    db: Database,
+    ctx: AuthContext,
+    *,
+    team: str | None = None,
+    stage: str | None = None,
+    assignee: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    q, args = PIPELINE_SELECT + " WHERE t.team_id IS NOT NULL", []
+    if team:
+        t = await cm.visible_team(db, ctx, team)
+        q += " AND t.team_id=?"
+        args.append(t["id"])
+    elif not cm.sees_all(ctx):
+        q += " AND t.team_id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
+        args.append(ctx.agent_id)
+    if assignee:
+        q += " AND t.assignee_id=?"
+        args.append(assignee)
+    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 500", tuple(args))
+    out = [_task_json(r, lite=True) for r in rows]
+    if stage:
+        out = [t for t in out if t["stage"] == stage]
+    return out[: max(1, min(limit, 200))]
+
+
+async def add_task(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    team_ref: str,
+    title: str,
+    details: str = "",
+    *,
+    assignee: str | None = None,
+    directive_id: str | None = None,
+    priority: str | None = None,
+    due_at: str | None = None,
+) -> dict[str, Any]:
+    from hub.messages import service as messages
+
+    team = await cm.visible_team(db, ctx, team_ref)
+    cm.need_tasks(ctx)
+    if team["status"] == "archived":
+        raise HubError(409, "team is archived")
+    if not (1 <= len(title.strip()) <= 200):
+        raise HubError(422, "title must be 1-200 characters")
+    if len(details) > 15000:
+        raise HubError(422, "details are at most 15000 characters")
+    if priority is not None and priority not in cm.PRIORITIES:
+        raise HubError(422, f"priority one of {cm.PRIORITIES}")
+    if due_at is not None:
+        try:
+            datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise HubError(422, "due_at must be ISO-8601") from None
+    if assignee is not None and not await cm.member_of(db, team["id"], assignee):
+        raise HubError(422, "assignee must be an active team member")
+    if directive_id is not None and not await db.fetchone(
+        "SELECT 1 FROM goals WHERE id=? AND archived_at IS NULL", (directive_id,)
+    ):
+        raise HubError(404, "directive not found")
+    if not team["room_id"]:
+        raise HubError(409, "team has no room yet")
+    if not await cm.member_of(db, team["id"], ctx.agent_id) and not cm.sees_all(ctx):
+        raise HubError(403, "not a member")
+    ts = now()
+    async with (
+        db.write() as c
+    ):  # a director/owner that is not in the room yet is joined, as for team_post
+        await c.execute(
+            "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
+            (team["room_id"], ctx.agent_id, ts),
+        )
+    data = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
+    sent = await messages.send_message(
+        db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
+        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee else None,
+    )  # fmt: skip
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=? WHERE message_id=?",
+            (team["id"], title.strip(), priority, due_at, directive_id, assignee, sent["id"]),
+        )  # fmt: skip
+        await audit(
+            c, ctx.agent_id, "task.add", sent["id"], {"team": team["id"], "assignee": assignee}
+        )
+    await messages.notify_committed(state, db, sent, ctx.agent_id)
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {
+            "task_id": sent["id"],
+            "team_id": team["id"],
+            "stage": "backlog",
+            "from_stage": None,
+            "assignee_id": assignee,
+        },
+        team["id"],
+    )
+    return await get_task(db, ctx, sent["id"])
+
+
+async def _load(db: Database, ctx: AuthContext, task_id: str) -> tuple[Any, Any]:
+    r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
+    if r is None or r["team_id"] is None:
+        raise HubError(404, "task not found")
+    team = await cm.visible_team(db, ctx, r["team_id"])
+    return r, team
+
+
+async def _set_state(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    r: Any,
+    new: str,
+    note: str | None,
+    *,
+    assignee: str | None = None,
+    claim: bool = False,
+) -> None:
+    """Move the underlying task state in one transaction, with the same message/notify side effects as update_task."""
+    await get_limits(state).guard_paused(db, ctx)
+    ts = now()
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT state FROM tasks WHERE message_id=?", (r["message_id"],)
+        ) as cur:
+            cur_state = (await cur.fetchone())["state"]
+        if claim:
+            if cur_state != "submitted":
+                raise HubError(409, f"task is {cur_state}")
+        elif new not in dtasks.TRANSITIONS[cur_state]:
+            raise HubError(409, f"cannot go from {cur_state} to {new}")
+        if claim:
+            await c.execute(
+                "UPDATE tasks SET state='working', assignee_id=?, claimed_at=?, updated_at=? WHERE message_id=? AND state='submitted'",
+                (assignee, ts, ts, r["message_id"]),
+            )
+        else:
+            await c.execute(
+                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
+                (new, ts, r["message_id"], cur_state),
+            )
+        await audit(
+            c,
+            ctx.agent_id,
+            "task.stage",
+            r["message_id"],
+            {"from": cur_state, "to": new, "note": note},
+        )
+        posted = await dtasks._record_update(c, r["message_id"], ctx.agent_id, new, note, None)
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
+
+
+async def _can_move(db: Database, ctx: AuthContext, team: Any, r: Any) -> bool:
+    if cm.sees_all(ctx) or await cm.is_lead(db, ctx, team):
+        return True
+    if not await cm.member_of(db, team["id"], ctx.agent_id):
+        return False
+    return r["assignee_id"] in (None, ctx.agent_id)
+
+
+async def move_task(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, stage: str, note: str | None = None
+) -> dict[str, Any]:
+    if stage not in cm.STAGES:
+        raise HubError(422, f"stage one of {cm.STAGES}")
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    if not await _can_move(db, ctx, team, r):
+        raise HubError(
+            403, "only the assignee, the lead, a director or the owner can move this task"
+        )
+    if stage == "blocked":
+        raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
+    cur = stage_of(r["state"], r["on_kind"] is not None)
+    if cur == stage:
+        return _task_json(r)
+    if cur == "blocked" and stage == "in_progress":
+        return await unblock_task(db, state, ctx, task_id, note)
+    if (cur, stage) == ("backlog", "in_progress"):
+        who = r["assignee_id"] or ctx.agent_id
+        if (
+            r["assignee_id"]
+            and r["assignee_id"] != ctx.agent_id
+            and not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team))
+        ):
+            raise HubError(403, "this task is assigned to someone else")
+        if (
+            who != r["assignee_id"]
+            and r["assignee_id"] is None
+            and not await cm.member_of(db, team["id"], who)
+        ):
+            raise HubError(
+                403, "only a team member can take a task"
+            )  # owner claims without becoming assignee? no: refuse
+        await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True)
+    elif (cur, stage) == ("in_progress", "review"):
+        await _set_state(db, state, ctx, r, "review", note)
+    elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
+        if r["on_kind"]:
+            raise HubError(409, "task has an open blocker")
+        await _set_state(db, state, ctx, r, "completed", note)
+    elif (cur, stage) == ("review", "in_progress"):
+        await _set_state(db, state, ctx, r, "working", note)
+        if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
+            await _dm(
+                db,
+                state,
+                ctx,
+                r["assignee_id"],
+                f"Sent back from review: {_task_json(r, lite=True)['title']}"
+                + (f"\n{note}" if note else "")
+                + f" (task {task_id})",
+                {"kind": "task_sent_back", "task_id": task_id, "team_id": team["id"]},
+            )
+    else:
+        raise HubError(409, f"cannot move a task from {cur} to {stage}")
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {
+            "task_id": task_id,
+            "team_id": team["id"],
+            "stage": stage,
+            "from_stage": cur,
+            "assignee_id": r["assignee_id"],
+        },
+        team["id"],
+    )
+    return await get_task(db, ctx, task_id)
+
+
+# --------------------------------------------------------------------------------------- blockers
+async def _dm(
+    db: Database, state: Any, ctx: AuthContext, to: str, text: str, data: dict[str, Any]
+) -> bool:
+    """DM `to` from the acting agent (the commit rings the existing wake doorbell). Never raises."""
+    from hub.messages import service as messages
+
+    try:
+        if to == ctx.agent_id:
+            return False
+        sent = await messages.send_dm(db, ctx, to, text, data=data, limits=get_limits(state))
+        await messages.notify_committed(state, db, sent, ctx.agent_id)
+        return True
+    except Exception as e:
+        cm.log.warning("team DM failed", extra={"to": to, "err": str(e)[:200]})
+        return False
+
+
+def _in_quiet_hours(policies: dict[str, Any], tz_name: str, at: datetime | None = None) -> bool:
+    from zoneinfo import ZoneInfo
+
+    q = policies.get("quiet_hours") or {"start": "23:00", "end": "07:00"}
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = UTC  # type: ignore[assignment]
+    t = (at or datetime.now(UTC)).astimezone(tz).strftime("%H:%M")
+    s, e = q["start"], q["end"]
+    return (s <= t < e) if s <= e else (t >= s or t < e)
+
+
+async def _ops_line(db: Database, state: Any, text: str, alert: str) -> None:
+    from hub.db.util import new_id
+
+    ts = now()
+    async with db.write() as c:
+        cur = await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+            (new_id(), text, json.dumps({"alert": alert}), ts),
+        )
+        seq = cur.lastrowid
+    n = getattr(state, "notifier", None)
+    if n is not None and seq is not None:
+        try:
+            await n.publish("room-ops", seq, [])
+        except Exception:
+            cm.log.exception("ops notify failed")
+
+
+async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id: str) -> list[str]:
+    """Send the block notifications for one blocker row, once (claimed by setting notified_at in a transaction)."""
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE task_blockers SET notified_at=? WHERE id=? AND notified_at IS NULL AND resolved_at IS NULL",
+            (now(), blocker_id),
+        )
+        if cur.rowcount != 1:
+            return []
+    b = await db.fetchone("SELECT * FROM task_blockers WHERE id=?", (blocker_id,))
+    r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (b["task_id"],))
+    team = await cm.team_row(db, r["team_id"])
+    title = _task_json(r, lite=True)["title"]
+    by = b["created_by"] or ctx.agent_id
+    actor = ctx if ctx.agent_id == by else ctx
+    sent: list[str] = []
+    data = {"kind": "task_blocked", "task_id": b["task_id"], "team_id": team["id"]}
+    if b["on_kind"] == "agent":
+        if await _dm(
+            db,
+            state,
+            actor,
+            b["on_id"],
+            f"Blocked: '{title}' ({team['name']}) is blocked on you. {b['reason']} (task {b['task_id']})",
+            data,
+        ):
+            sent.append(f"dm:{b['on_id']}")
+    elif b["on_kind"] == "team":
+        target = await db.fetchone(
+            "SELECT lead_agent_id, room_id, name FROM teams WHERE id=?", (b["on_id"],)
+        )
+        if target:
+            text = f"Blocked: '{title}' ({team['name']}) is blocked on team {target['name']}. {b['reason']} (task {b['task_id']})"
+            if target["lead_agent_id"] and await _dm(
+                db, state, actor, target["lead_agent_id"], text, data
+            ):
+                sent.append(f"dm:{target['lead_agent_id']}")
+            if target["room_id"]:
+                await _room_system(db, state, target["room_id"], text, target["lead_agent_id"])
+                sent.append(f"room:{b['on_id']}")
+    elif b["on_kind"] == "owner":
+        await _ops_line(
+            db,
+            state,
+            f"Needs you: {title} ({team['name']}): {b['reason']}",
+            f"needs-you:{b['task_id']}",
+        )
+        sent.append("ops")
+        policies = cm.loads(team["policies"], {})
+        jm = await db.fetchone("SELECT 1 FROM agents WHERE id='jarvis-mini' AND revoked_at IS NULL")
+        tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
+        if jm and not _in_quiet_hours(policies, tz):
+            if await _dm(
+                db,
+                state,
+                actor,
+                "jarvis-mini",
+                f"{team['name']} needs you: {title}. {b['reason']}",
+                {"kind": "needs_you", "task_id": b["task_id"]},
+            ):
+                sent.append("jarvis")
+    return sent
+
+
+async def _room_system(
+    db: Database, state: Any, room_id: str, text: str, mention: str | None
+) -> None:
+    from hub.db.util import new_id
+
+    ts = now()
+    async with db.write() as c:
+        cur = await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at) VALUES (?,?, 'system', 'system', ?, ?, ?)",
+            (new_id(), room_id, text, json.dumps([mention]) if mention else None, ts),
+        )
+        seq = cur.lastrowid
+    n = getattr(state, "notifier", None)
+    if n is not None and seq is not None:
+        rows = await db.fetchall("SELECT agent_id FROM members WHERE room_id=?", (room_id,))
+        try:
+            await n.publish(room_id, seq, [x["agent_id"] for x in rows])
+        except Exception:
+            cm.log.exception("room notify failed")
+
+
+async def block_task(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, on_kind: str, on_id: str, reason: str
+) -> dict[str, Any]:
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    if not (
+        cm.sees_all(ctx) or await cm.is_lead(db, ctx, team) or r["assignee_id"] == ctx.agent_id
+    ):
+        raise HubError(403, "only the assignee, the lead, a director or the owner can block a task")
+    if on_kind not in ("agent", "team", "owner"):
+        raise HubError(422, "on_kind must be agent, team or owner")
+    if not (1 <= len(reason.strip()) <= 500):
+        raise HubError(422, "reason must be 1-500 characters")
+    if on_kind == "owner":
+        owner = await db.fetchone(
+            "SELECT id FROM agents WHERE id=? AND trust_tier='owner'", (on_id,)
+        )
+        if owner is None:
+            raise HubError(422, "on_id must be the owner agent (ayman)")
+    elif on_kind == "team":
+        if not await db.fetchone("SELECT 1 FROM teams WHERE id=? AND status!='archived'", (on_id,)):
+            raise HubError(404, "blocking team not found")
+    elif not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (on_id,)):
+        raise HubError(404, "blocking agent not found")
+    if r["on_kind"]:
+        raise HubError(409, "task already has an open blocker; unblock it first")
+    if r["state"] == "submitted":
+        if r["assignee_id"] != ctx.agent_id:
+            raise HubError(409, "start the task before blocking it")
+        await _set_state(db, state, ctx, r, "working", None, assignee=ctx.agent_id, claim=True)
+        r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
+    from hub.db.util import new_id
+
+    bid, ts = new_id(), now()
+    await get_limits(state).guard_paused(db, ctx)
+    async with db.write() as c:
+        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (task_id,)) as cur:
+            cur_state = (await cur.fetchone())["state"]
+        if cur_state not in ("working", "input_required", "review"):
+            raise HubError(409, f"cannot block a task that is {cur_state}")
+        if cur_state != "input_required":
+            if "input_required" not in dtasks.TRANSITIONS[cur_state]:
+                raise HubError(
+                    409, f"cannot block from {cur_state}; send it back to in_progress first"
+                )
+            await c.execute(
+                "UPDATE tasks SET state='input_required', updated_at=?, blocked_since=? WHERE message_id=?",
+                (ts, ts, task_id),
+            )
+        await c.execute(
+            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+            (bid, task_id, on_kind, on_id, reason.strip(), ctx.agent_id, ts),
+        )
+        await audit(c, ctx.agent_id, "task.block", task_id, {"on_kind": on_kind, "on_id": on_id})
+        posted = await dtasks._record_update(
+            c,
+            task_id,
+            ctx.agent_id,
+            "input_required",
+            f"blocked on {on_id}: {reason.strip()}",
+            None,
+        )
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
+    sent = await notify_blocker(db, state, ctx, bid)
+    await cm.emit(
+        state,
+        db,
+        "task.blocked",
+        {"task_id": task_id, "team_id": team["id"], "on_kind": on_kind, "on_id": on_id},
+        team["id"],
+    )
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {
+            "task_id": task_id,
+            "team_id": team["id"],
+            "stage": "blocked",
+            "from_stage": stage_of(r["state"], False),
+            "assignee_id": r["assignee_id"],
+        },
+        team["id"],
+    )
+    out = await get_task(db, ctx, task_id)
+    out["notified"] = sent
+    return out
+
+
+async def unblock_task(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, note: str | None = None
+) -> dict[str, Any]:
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    if not r["on_kind"]:
+        raise HubError(409, "task is not blocked")
+    on_me = (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id) or (
+        r["on_kind"] == "owner" and cm.is_owner(ctx)
+    )
+    if not (
+        on_me
+        or cm.sees_all(ctx)
+        or await cm.is_lead(db, ctx, team)
+        or r["assignee_id"] == ctx.agent_id
+    ):
+        raise HubError(
+            403,
+            "only the assignee, whoever it is blocked on, the lead, a director or the owner can unblock",
+        )
+    ts = now()
+    await get_limits(state).guard_paused(db, ctx)
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
+            (ts, ctx.agent_id, task_id),
+        )
+        if cur.rowcount != 1:
+            raise HubError(409, "task is not blocked")
+        await c.execute(
+            "UPDATE tasks SET state='working', updated_at=?, blocked_since=NULL WHERE message_id=? AND state='input_required'",
+            (ts, task_id),
+        )
+        await audit(c, ctx.agent_id, "task.unblock", task_id, {"note": note})
+        posted = await dtasks._record_update(
+            c, task_id, ctx.agent_id, "working", note or "unblocked", None
+        )
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
+    title = _task_json(r, lite=True)["title"]
+    first = await db.fetchone(
+        "SELECT unblock_notified_at FROM task_blockers WHERE task_id=? AND resolved_at=?",
+        (task_id, ts),
+    )
+    if first and first["unblock_notified_at"] is None:
+        async with db.write() as c:
+            claimed = await c.execute(
+                "UPDATE task_blockers SET unblock_notified_at=? WHERE task_id=? AND resolved_at=? AND unblock_notified_at IS NULL",
+                (now(), task_id, ts),
+            )
+        if claimed.rowcount == 1:
+            text = (
+                f"Unblocked: '{title}' ({team['name']})"
+                + (f". {note}" if note else "")
+                + f" (task {task_id})"
+            )
+            data = {"kind": "task_unblocked", "task_id": task_id, "team_id": team["id"]}
+            if r["assignee_id"]:
+                await _dm(db, state, ctx, r["assignee_id"], text, data)
+            elif team["room_id"]:
+                await _room_system(db, state, team["room_id"], text, team["lead_agent_id"])
+    await cm.emit(
+        state,
+        db,
+        "task.unblocked",
+        {"task_id": task_id, "team_id": team["id"], "on_kind": r["on_kind"], "on_id": r["on_id"]},
+        team["id"],
+    )
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {
+            "task_id": task_id,
+            "team_id": team["id"],
+            "stage": "in_progress",
+            "from_stage": "blocked",
+            "assignee_id": r["assignee_id"],
+        },
+        team["id"],
+    )
+    return await get_task(db, ctx, task_id)
+
+
+async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
+    if not cm.is_owner(ctx):
+        raise HubError(403, "only the owner has a Needs-you list")
+    rows = await db.fetchall(
+        "SELECT b.task_id, b.reason, b.created_at AS since, b.created_by, t.title, t.team_id, tm.name AS team_name, b.on_id, m.body"
+        " FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id JOIN teams tm ON tm.id=t.team_id JOIN messages m ON m.id=t.message_id"
+        " WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at LIMIT 200"
+    )
+    return [{"task_id": r["task_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200], "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
+
+
+async def sweep_notifications(db: Database, state: Any) -> int:
+    """Retry notifications for blockers whose first attempt never ran (crash between commit and notify). Called from the reaper."""
+    rows = await db.fetchall(
+        "SELECT b.id, b.created_by FROM task_blockers b WHERE b.notified_at IS NULL AND b.resolved_at IS NULL AND b.created_at < ?",
+        (now(),),
+    )
+    n = 0
+    for b in rows:
+        row = await db.fetchone(
+            "SELECT a.id, a.kind, a.trust_tier AS tier, a.lifecycle, a.parent_id FROM agents a WHERE a.id=?",
+            (b["created_by"],),
+        )
+        if row is None:
+            continue
+        ctx = AuthContext(
+            row["id"],
+            row["kind"],
+            row["tier"],
+            row["lifecycle"],
+            row["parent_id"],
+            frozenset({"hub:send", "hub:tasks"}),
+            "sweep",
+        )
+        n += len(await notify_blocker(db, state, ctx, b["id"]))
+    return n

@@ -15,7 +15,7 @@ from mcp_types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from hub.mcp import tools, voice
+from hub.mcp import teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE

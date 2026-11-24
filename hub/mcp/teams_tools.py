@@ -1,0 +1,299 @@
+"""MCP tools for agent teams (docs/80-agent-teams-api.md §10). Private endpoint only: none is `public`."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from mcp.server.mcpserver import Context
+from pydantic import Field
+
+from hub.mcp.tools import hub_ctx, tool
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+from hub.teams import directives, pipeline, service
+
+CAP = 60  # rows returned per list
+
+
+def _lite_team(t: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "id",
+        "name",
+        "color",
+        "status",
+        "focus",
+        "lead_agent_id",
+        "host",
+        "member_count",
+        "room_id",
+    )
+    return {k: t[k] for k in keys}
+
+
+def _lite_dir(d: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "id",
+        "title",
+        "definition_of_done",
+        "due_at",
+        "status",
+        "team_id",
+        "rank",
+        "overdue_days",
+        "progress",
+        "assignees",
+    )
+    return {k: d[k] for k in keys}
+
+
+@tool(
+    "List the agent teams I may see (a director with hub:directives sees all; others only their own). Optional `status`.",
+    read_only=True,
+    public=False,
+)
+async def list_teams(ctx: Context, status: str | None = None) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    teams = await service.list_teams(state.db, who, status=status)
+    return {"teams": [_lite_team(t) for t in teams[:CAP]]}
+
+
+@tool(
+    "One team by id or exact name: members and hierarchy, MY role in it, open directives, pipeline counts.",
+    read_only=True,
+    public=False,
+)
+async def team_info(ctx: Context, team: Annotated[str, Field(max_length=80)]) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    t = await service.get_team(state.db, who, team)
+    mine = next((m for m in t["members"] if m["agent_id"] == who.agent_id), None)
+    ds = await directives.list_directives(state.db, who, team=t["id"], status="active", limit=20)
+    pl = await pipeline.list_pipeline(state.db, who, t["id"], stages=["backlog"])
+    return {
+        "team": t,
+        "my_role": mine,
+        "open_directives": [_lite_dir(d) for d in ds["directives"]],
+        "pipeline_counts": pl["counts"],
+    }
+
+
+async def _role(state: Any, who: Any, row: Any) -> dict[str, Any]:
+    t = await cm.team_row(state.db, row["team_id"])
+    members = await service._members(state.db, row["team_id"])
+    reports = [
+        {"agent_id": m["agent_id"], "role_title": m["role_title"]}
+        for m in members
+        if m["parent_agent_id"] == who.agent_id
+    ]
+    me = next(m for m in members if m["agent_id"] == who.agent_id)
+    return {
+        "team_id": t["id"], "team_name": t["name"], "agent_id": who.agent_id, "role_title": me["role_title"], "role_key": me["role_key"],
+        "reports_to": me["parent_agent_id"], "direct_reports": reports, "model": me["model"], "effort": me["effort"],
+        "policies": cm.loads(t["policies"], {}), "status": me["status"], "lead_agent_id": t["lead_agent_id"], "room_id": t["room_id"],
+    }  # fmt: skip
+
+
+@tool(
+    "My role: team, role title, who I report to, my direct reports, model, the team's policies. A freshly compacted agent calls this first.",
+    read_only=True,
+    public=False,
+)
+async def my_role(ctx: Context) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    rows = await state.db.fetchall(
+        "SELECT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status!='archived' ORDER BY m.added_at",
+        (who.agent_id,),
+    )
+    if not rows:
+        return {"team": None}
+    roles = [await _role(state, who, r) for r in rows]
+    return roles[0] if len(roles) == 1 else {"teams": roles}
+
+
+@tool(
+    "List directives (objectives with a definition of done). `status`: active|completed|archived|all. Own team's / assigned to me; a director sees all.",
+    read_only=True,
+    public=False,
+)
+async def list_directives(
+    ctx: Context,
+    team: str | None = None,
+    status: str = "active",
+    limit: Annotated[int, Field(ge=1, le=100)] = 50,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    out = await directives.list_directives(state.db, who, team=team, status=status, limit=limit)
+    return {"directives": [_lite_dir(d) for d in out["directives"]], "counts": out["counts"]}
+
+
+@tool(
+    "Create a directive for a team (`team`) or for agents (`agents`). Needs scope hub:directives. Returns the directive.",
+    public=False,
+)
+async def create_directive(
+    ctx: Context,
+    title: Annotated[str, Field(min_length=1, max_length=200)],
+    definition_of_done: Annotated[str, Field(min_length=1, max_length=2000)],
+    due_at: str | None = None,
+    details: Annotated[str | None, Field(max_length=8000)] = None,
+    team: str | None = None,
+    agents: Annotated[list[str] | None, Field(max_length=20)] = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    if (team is None) == (agents is None):
+        raise HubError(422, "give exactly one of team or agents")
+    assign = (
+        {"team_id": (await cm.visible_team(state.db, who, team))["id"]}
+        if team
+        else {"agent_ids": agents}
+    )
+    return await directives.create_directive(
+        state.db,
+        state,
+        who,
+        title=title,
+        definition_of_done=definition_of_done,
+        due_at=due_at,
+        details=details,
+        assign=assign,
+    )
+
+
+@tool(
+    "Update a directive (title, definition_of_done, details, due_at, status active|paused|done|dropped, rank). Needs scope hub:directives.",
+    public=False,
+)
+async def update_directive(
+    ctx: Context,
+    directive_id: str,
+    title: str | None = None,
+    definition_of_done: str | None = None,
+    details: str | None = None,
+    due_at: str | None = None,
+    status: str | None = None,
+    rank: int | None = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    f = {
+        k: v
+        for k, v in dict(
+            title=title,
+            definition_of_done=definition_of_done,
+            details=details,
+            due_at=due_at,
+            status=status,
+            rank=rank,
+        ).items()
+        if v is not None
+    }
+    return await directives.update_directive(state.db, state, who, directive_id, **f)
+
+
+@tool(
+    "Add a task to a team's pipeline (starts in Backlog; the assignee, if any, is woken). Needs hub:tasks.",
+    public=False,
+)
+async def add_pipeline_task(
+    ctx: Context,
+    team: str,
+    title: Annotated[str, Field(min_length=1, max_length=200)],
+    details: Annotated[str, Field(max_length=15000)] = "",
+    assignee: str | None = None,
+    directive_id: str | None = None,
+    priority: str | None = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    t = await pipeline.add_task(
+        state.db,
+        state,
+        who,
+        team,
+        title,
+        details,
+        assignee=assignee,
+        directive_id=directive_id,
+        priority=priority,
+    )
+    return {"id": t["id"], "stage": t["stage"], "assignee_id": t["assignee_id"]}
+
+
+@tool(
+    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress. To block use block_task.",
+    public=False,
+)
+async def move_task(
+    ctx: Context,
+    task_id: str,
+    stage: str,
+    note: Annotated[str | None, Field(max_length=2000)] = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    t = await pipeline.move_task(state.db, state, who, task_id, stage, note)
+    return {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+
+
+@tool(
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, #ops, a spoken line).',
+    public=False,
+)
+async def block_task(
+    ctx: Context,
+    task_id: str,
+    on: Annotated[str, Field(max_length=80)],
+    reason: Annotated[str, Field(min_length=1, max_length=500)],
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    if on.startswith("team:"):
+        kind, oid = "team", on[5:]
+    elif on == "ayman":
+        kind, oid = "owner", "ayman"
+    else:
+        kind, oid = "agent", on
+    t = await pipeline.block_task(state.db, state, who, task_id, kind, oid, reason)
+    return {
+        "id": t["id"],
+        "stage": t["stage"],
+        "blocker": t["blocker"],
+        "notified": t.get("notified", []),
+    }
+
+
+@tool(
+    "Unblock a task I am blocked on or own (the assignee is told). Returns the new stage.",
+    public=False,
+)
+async def unblock_task(
+    ctx: Context, task_id: str, note: Annotated[str | None, Field(max_length=2000)] = None
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    t = await pipeline.unblock_task(state.db, state, who, task_id, note)
+    return {"id": t["id"], "stage": t["stage"]}
+
+
+@tool(
+    "A team's pipeline (counts + tasks), optionally one `stage` or one `assignee`: a freshly compacted agent sees its queue here.",
+    read_only=True,
+    public=False,
+)
+async def list_pipeline(
+    ctx: Context, team: str, stage: str | None = None, assignee: str | None = None
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    out = await pipeline.list_pipeline(
+        state.db, who, team, assignee=assignee, stages=[stage] if stage else None
+    )
+    tasks = [t for s in cm.STAGES for t in out["stages"][s]][:CAP]
+    return {"counts": out["counts"], "tasks": tasks}
+
+
+@tool(
+    "Post to a team's room, addressed to `mention` (default: the lead). A director that is not a member is joined first.",
+    public=False,
+)
+async def team_post(
+    ctx: Context,
+    team: str,
+    text: Annotated[str, Field(min_length=1, max_length=4000)],
+    mention: str | None = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    return await service.team_post(state.db, state, who, team, text, mention)

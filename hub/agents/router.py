@@ -95,6 +95,20 @@ async def create_agent(
     return {"id": c.id, "token": c.token}
 
 
+@router.post("/{agent_id}/token/rotate")
+async def rotate_agent_token(
+    agent_id: str,
+    ctx: AuthContext = Depends(require_scope("admin")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Revoke the agent's live tokens and issue a fresh one, shown once (TASK-150: the team provisioner)."""
+    try:
+        c = await service.rotate_token(db, ctx.agent_id, agent_id)
+    except AgentError as e:
+        raise _http(e) from e
+    return {"id": c.id, "token": c.token}
+
+
 @router.post("/spawn", status_code=201)
 async def spawn(
     body: SpawnSession,
