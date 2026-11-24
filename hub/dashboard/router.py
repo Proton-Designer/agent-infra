@@ -46,7 +46,6 @@ DONE_STATES = ("completed", "failed", "canceled")
 BOARD_ACTIVE_LIMIT = 100
 BOARD_DONE_LIMIT = 15
 TITLE_MAX = 120
-SNIPPET = 400
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Frame-Options": "DENY",
@@ -77,7 +76,9 @@ def _short(env_row: Any) -> dict[str, Any]:
         "kind": env_row["kind"],
         "thread_root": env_row["thread_root"],
         "sent_at": env_row["created_at"],
-        "content": reveal(body if len(body) <= SNIPPET else body[:SNIPPET] + "…"),
+        # Full body (bodies are capped at 16 KB on write). The page collapses long ones behind "show all"; cutting here made
+        # the rest unrecoverable in the live feed.
+        "content": reveal(body),
     }
 
 
