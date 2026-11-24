@@ -16,12 +16,10 @@
   }
   function hue(id) { var h = 0, s = String(id || ""); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
-  function clock(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function clock(d) { return window.Fmt ? window.Fmt.time(d) : ""; }  // 12-hour local ("1:29 PM"), fmt.js
   function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
   function dayLabel(d) {
-    var now = new Date(), y = new Date(now.getTime() - 864e5);
-    if (dayKey(d) === dayKey(now)) return "Today"; if (dayKey(d) === dayKey(y)) return "Yesterday";
-    return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+    return window.Fmt ? window.Fmt.date(d) : dayKey(d);  // "Today" / "Yesterday" / "Nov 24"
   }
   function when(li) { var t = Date.parse(li.getAttribute("data-ts") || ""); return isNaN(t) ? null : new Date(t); }
 
@@ -77,7 +75,7 @@
     var body = el("div", "mbody"), head = el("div", "mhead"), who = el("b", "who", m.from || "");
     head.appendChild(who);
     if (opts.room) head.appendChild(el("span", "mroom", opts.room));
-    var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = m.sent_at || ""; tm.textContent = String(m.sent_at || "").slice(11, 16) + "Z"; head.appendChild(tm);
+    var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = m.sent_at || ""; tm.textContent = window.Fmt ? window.Fmt.time(m.sent_at) : ""; head.appendChild(tm);
     body.appendChild(head);
     if (m.reply_to) { var q = el("div", "quote"); q.appendChild(el("b", null, m.reply_to.from || "")); q.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); body.appendChild(q); }
     if (m.content) body.appendChild(el("div", "mtext", m.content));
@@ -95,7 +93,7 @@
     var body = li.querySelector(".mbody"); if (!body) return;
     var sys = li.classList.contains("sys"), from = li.getAttribute("data-from") || "";
     var d = when(li), tm = li.querySelector("time.ts");
-    if (d && tm) { tm.textContent = clock(d); tm.title = d.toLocaleString() + " · " + (li.getAttribute("data-ts") || ""); }
+    if (d && tm) { tm.textContent = clock(d); tm.title = window.Fmt ? window.Fmt.full(d) : ""; }
     var txt = li.querySelector(".mtext");
     if (txt) { var raw = txt.textContent; txt.__raw = raw; render(txt, raw); }
     if (sys) return;

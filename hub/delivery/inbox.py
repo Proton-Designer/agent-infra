@@ -49,8 +49,10 @@ async def fetch_inbox(
         sql += " AND (m.room_id = :room OR r.name = :room)"
         params["room"] = room
     if mentions_only:
+        # a DM, an @mention, or (TASK-172) ANY message in a room where I hear everything (members.notify='all': team rooms, the
+        # librarian room), whoever sent it. Shared channels (#general, #ops, ...) stay 'mentions', so they only push @mentions.
         sql += (
-            " AND (r.kind = 'dm' OR EXISTS"
+            " AND (r.kind = 'dm' OR mem.notify = 'all' OR EXISTS"
             " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value = :me))"
         )
     sql += " ORDER BY m.seq LIMIT :limit"
