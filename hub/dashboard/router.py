@@ -33,6 +33,7 @@ from hub.limits import Limits, get_limits
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
 from hub.oauth import service as oauth
+from hub.oauth import slots as cloud_slots
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
@@ -357,7 +358,21 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
 
 
 # ---------------------------------------------------------------- OAuth connections (TASK-023)
-def oauth_signature(pending: list[dict[str, Any]], connections: list[dict[str, Any]]) -> str:
+def _public_origin(request: Request) -> str:
+    """The https origin the connectors use (HUB_PUBLIC_BASE_URL), '' when the public endpoint is not configured."""
+    from hub.public.app import PublicConfigError, public_origin
+
+    try:
+        return public_origin(request.app.state.settings)
+    except PublicConfigError:
+        return ""
+
+
+def oauth_signature(
+    pending: list[dict[str, Any]],
+    connections: list[dict[str, Any]],
+    slots_: list[dict[str, Any]] | None = None,
+) -> str:
     """What the owner SEES in the panel, as a short hash: the pending requests (id, changed) and the connections (agent,
     active, scopes). Not live_tokens (it moves with every token refresh) and not ages. The 5 s poll sends the signature it
     last rendered; an unchanged panel is answered 204 and NOT swapped, so ticked boxes and typed domains survive (TASK-095)."""
@@ -365,6 +380,7 @@ def oauth_signature(pending: list[dict[str, Any]], connections: list[dict[str, A
         [
             [(p["id"], bool(p["changed"])) for p in pending],
             [(c["agent_id"], bool(c["active"]), c["scopes"]) for c in connections],
+            [(x["slug"], x["agent_id"], x["active"], x["legacy_grants"]) for x in slots_ or []],
         ],
         sort_keys=True,
     )
@@ -372,30 +388,44 @@ def oauth_signature(pending: list[dict[str, Any]], connections: list[dict[str, A
 
 
 async def _oauth_view(
-    db: Database, error: str | None = None, allow: list[str] | tuple[str, ...] = ()
+    db: Database,
+    error: str | None = None,
+    allow: list[str] | tuple[str, ...] = (),
+    origin: str = "",
 ) -> dict[str, Any]:
     pending, connections = await oauth.pending(db), await oauth.connections(db)
+    slots_list = await cloud_slots.listing(db, origin) if origin else []
     for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
         c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
     return {
         "pending": pending,
         "connections": connections,
         "kinds": oauth.CLIENT_KINDS,
+        "slots": slots_list,
+        "slot_kinds": cloud_slots.KINDS,
         "error": error,
-        "sig": oauth_signature(pending, connections),
+        "sig": oauth_signature(pending, connections, slots_list),
     }
 
 
 async def _oauth_panel(request: Request, error: str | None = None) -> HTMLResponse:
     allow = request.app.state.settings.oauth_auto_approve
-    return render(request, "_oauth.html", oauth=await _oauth_view(get_db(request), error, allow))
+    return render(
+        request,
+        "_oauth.html",
+        oauth=await _oauth_view(get_db(request), error, allow, _public_origin(request)),
+    )
 
 
 @router.get("/fragments/oauth", response_class=HTMLResponse)
 async def oauth_fragment(
     request: Request, sig: str | None = None, ctx: AuthContext = Depends(auth.owner)
 ) -> Response:
-    view = await _oauth_view(get_db(request), allow=request.app.state.settings.oauth_auto_approve)
+    view = await _oauth_view(
+        get_db(request),
+        allow=request.app.state.settings.oauth_auto_approve,
+        origin=_public_origin(request),
+    )
     if sig and sig == view["sig"]:
         return Response(
             status_code=204
@@ -444,4 +474,32 @@ async def oauth_revoke(
         await oauth.revoke_connection(get_db(request), ctx.agent_id, agent_id)
     except oauth.OAuthError as e:
         return await _oauth_panel(request, f"{e.error}: {e.description}")
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/slots", response_class=HTMLResponse)
+async def oauth_slot_add(
+    request: Request,
+    name: str = Form(default="", max_length=80),
+    kind: str = Form(default="claude_app", max_length=20),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """TASK-139: the owner adds a cloud agent: it gets its own connector address (/a/<slug>/mcp) and, on its first sign-in, its own identity."""
+    auth.check_csrf(request)
+    try:
+        await cloud_slots.create(get_db(request), ctx.agent_id, name, kind)
+    except cloud_slots.SlotError as e:
+        return await _oauth_panel(request, str(e))
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/slots/{slug}/finish-move", response_class=HTMLResponse)
+async def oauth_slot_finish_move(
+    slug: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    try:
+        await cloud_slots.finish_move(get_db(request), ctx.agent_id, slug)
+    except cloud_slots.SlotError as e:
+        return await _oauth_panel(request, str(e))
     return await _oauth_panel(request)

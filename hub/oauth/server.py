@@ -27,7 +27,7 @@ from starlette.routing import Route
 
 from hub.auth.limiter import client_ip
 from hub.limits.ratelimit import RateLimiter
-from hub.oauth import service
+from hub.oauth import service, slots
 from hub.oauth.cimd import ClientMetadataError, fetch_client_metadata, valid_redirect_uri
 from hub.public.app import SCOPES_SUPPORTED, PublicGate
 
@@ -199,6 +199,10 @@ def oauth_routes(
             return back("invalid_request", "PKCE with code_challenge_method=S256 is required")
         try:
             resource = service.normalize_resource(origin, q.get("resource"))
+            if (slug := slots.slot_of(origin, resource)) and await slots.get(db, slug) is None:
+                raise service.OAuthError(
+                    "invalid_target", "unknown resource"
+                )  # TASK-139: only owner-created slots exist
             rid, secret = await service.create_request(
                 db, client=client, redirect_uri=redirect_uri, state=state, scope=q.get("scope", ""),
                 resource=resource, code_challenge=q.get("code_challenge", ""), ip=client_ip(request),
