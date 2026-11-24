@@ -25,6 +25,7 @@ from hub.console.cc6_router import router as console_cc6_router
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
 from hub.console.setup_router import router as console_setup_router
+from hub.console.teams_router import router as console_teams_router
 from hub.console.work_router import router as console_work_router
 from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
@@ -186,6 +187,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)
     app.include_router(console_setup_router)
+    app.include_router(console_teams_router)
     app.include_router(console_work_router)
     app.include_router(dashboard_router)
     app.include_router(os_router)

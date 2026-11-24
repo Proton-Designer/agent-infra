@@ -1,0 +1,24 @@
+{% extends "console/base_console.html" %}
+{% from "console/teams/_macros.html" import pill, stack, skel %}
+{% block title %}{{ team.name }} · Work · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/teams.css">
+<div class="t-page c-{{ team.color }}" data-team="{{ team.id }}">
+<nav class="t-crumb"><a href="/dashboard/work">Directives</a> › {{ team.name }}</nav>
+<section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% if team.late %}<span class="t-pill p-late">⚠ {{ team.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}{{ pill(team.status) }}<span class="grow"></span>{{ stack(team.members, 5) }}<a class="t-btn" href="/dashboard/agents/teams/{{ team.id }}">Edit team</a><button type="button" class="t-btn primary" data-drawer="/dashboard/work/directives/new?team={{ team.id }}">+ New team Directive</button></div>
+<p class="muted">{{ team.focus or "No focus set for this week." }}</p><div class="muted">Lead: <b>{{ team.lead_agent_id or "—" }}</b></div></section>
+<div class="hx-region" id="stats" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/stats" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
+<div class="t-cols"><div class="main-col">
+<section class="t-card"><div class="hx-region" id="tdirs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/directives" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
+<section class="t-card" id="pipe-card"><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-vals='js:{who: window.pipeWho || ""}'>{{ skel("board", 4) }}</div></section>
+<h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
+</div><div class="side-col">
+<section class="t-card"><div class="hx-region" id="disc" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/discussion" hx-trigger="load, refresh">{{ skel("rows", 2) }}</div></section>
+<section class="t-card"><div class="hx-region" id="files" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/files" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
+</div></div></div>
+<aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
+<div class="t-modal" id="blockdlg" hidden role="dialog" aria-label="Block this task"><form class="t-card"><h3>Blocked on…</h3>
+<label>Who <select name="on"><option value="owner:ayman">Ayman</option>{% for m in team.members %}<option value="agent:{{ m.agent_id }}">{{ m.agent_id }}</option>{% endfor %}<option value="team:{{ team.id }}">the team lead</option></select></label>
+<label>Why <input name="reason" maxlength="300" placeholder="What is it waiting for?" required></label><div class="row"><button type="button" class="t-btn" data-cancel>Cancel</button><button class="t-btn primary">Block</button></div></form></div>
+{% endblock %}
+{% block scripts %}<script src="/dashboard/static/teams.js"></script>{% endblock %}

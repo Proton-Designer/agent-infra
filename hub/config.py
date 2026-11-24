@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself
+    teams_fixtures: bool = False  # TASK-152: show the demo teams (fixtures) in the console until the teams service is installed
     public_oauth_enabled: bool = False  # TASK-023: the hub's own authorization server
     # TASK-095: Client ID Metadata Document URLs whose authorization requests are approved WITHOUT the owner (apps Ayman uses:
     # claude.ai, ChatGPT; Gemini/Perplexity ids are added when seen). Comma list in HUB_OAUTH_AUTO_APPROVE; set it EMPTY to

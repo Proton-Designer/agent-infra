@@ -1,0 +1,18 @@
+{% extends "console/base_console.html" %}
+{% from "console/teams/_macros.html" import pill, skel, stack %}
+{% block title %}{{ team.name }} · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/teams.css">
+<div class="t-page c-{{ team.color }}">
+<nav class="t-crumb"><a href="/dashboard/agents">Agents</a> › {{ team.name }}</nav>
+<section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% include "console/teams/_controls.html" %}</div>
+<p class="muted">{{ team.focus or "No focus set this week." }}</p>
+<div class="row meta"><span>Lead <b>{{ team.lead_agent_id }}</b></span><span>Host <b>{{ team.host }}</b></span><span>Directory <code>{{ team.home_dir }}</code></span><span>Room <a href="/dashboard/channels/{{ team.room_id }}">{{ team.room_id }}</a></span></div></section>
+<section class="t-card"><h3>Hierarchy <span class="muted">click a node for the agent</span></h3>
+<div class="hx-region" id="hier" hx-get="/dashboard/fragments/teams/{{ team.id }}/hierarchy" hx-trigger="load, refresh">{{ skel("rows", 3) }}</div></section>
+<section class="t-card"><h3>Policies</h3><dl class="t-pol">{% for k, v in team.policies.items() %}<div><dt>{{ k|replace("_", " ") }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></section>
+</div>
+<aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
+<div data-ctx-team="{{ team.id }}" hidden></div>
+{% endblock %}
+{% block scripts %}<script src="/dashboard/static/teams.js"></script>{% endblock %}

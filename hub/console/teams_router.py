@@ -1,0 +1,484 @@
+"""Console routes for agent teams, directives and the team pipeline (docs/80-agent-teams.md §6, TASK-152).
+
+Owner cookie + CSRF like the rest of the console; PRIVATE app only. All data comes from `request.app.state.teams`
+(a `TeamsSource`): fixtures while the teams service (TASK-150) is not merged, an empty source otherwise. Nothing is invented for
+a hub that has no teams. Free text is rendered autoescaped; JSON bodies are parsed defensively."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from sse_starlette.sse import EventSourceResponse
+
+from hub.auth.deps import AuthContext, get_db
+from hub.console import service
+from hub.console import teams_data as td
+from hub.dashboard import auth
+from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+
+router = APIRouter(prefix="/dashboard", tags=["teams"], include_in_schema=False)
+SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
+
+
+def source(request: Request) -> td.TeamsSource:
+    src = getattr(request.app.state, "teams", None)
+    if src is None:
+        s = request.app.state.settings
+        src = request.app.state.teams = (
+            td.FixtureTeams() if getattr(s, "teams_fixtures", False) else td.EmptyTeams()
+        )
+    return src
+
+
+def _ok(v: str) -> str:
+    if not ID.match(v or ""):
+        raise HTTPException(404, detail={"code": "not_found", "message": "not found"})
+    return v
+
+
+async def chrome(request: Request, ctx: AuthContext, active: str) -> dict[str, Any]:
+    bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
+    return {"bar": bar, "paused": bar["paused"], "active": active, "src": source(request)}
+
+
+def _err(msg: str, status: int = 422) -> HTMLResponse:
+    return HTMLResponse(
+        f'<p class="err" role="alert">{_esc(msg)}</p>', status_code=status, headers=SECURITY_HEADERS
+    )
+
+
+def _esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+# ---------------------------------------------------------------- live updates (SSE, no polling)
+@router.get("/teams/stream")
+async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> EventSourceResponse:
+    src = source(request)
+    q = src.bus.subscribe()
+    db = get_db(request)
+
+    async def events() -> AsyncIterator[dict[str, str]]:
+        try:
+            yield {"event": "hello", "data": "{}"}
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), 25)
+                except TimeoutError:
+                    if not await _still_valid(db, ctx.token_id, ctx.agent_id):
+                        return
+                    continue
+                yield {"event": "ev", "data": json.dumps(ev)}
+        finally:
+            src.bus.unsubscribe(q)
+
+    return EventSourceResponse(events(), ping=15, headers=SECURITY_HEADERS)
+
+
+# ---------------------------------------------------------------- Agents tab: teams grid, team overview, wizard
+@router.get("/fragments/teams-grid", response_class=HTMLResponse)
+async def teams_grid(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    src = source(request)
+    return render(request, "console/teams/_grid.html", teams=await src.teams(), src=src)
+
+
+@router.get("/agents/teams/new", response_class=HTMLResponse)
+async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    src = source(request)
+    return render(
+        request,
+        "console/teams/_wizard.html",
+        src=src,
+        td=td,
+        colors=td.COLORS,
+        hosts=td.HOSTS,
+        templates=td.TEMPLATES,
+        policies=td.POLICY_DEFAULTS,
+        templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
+    )
+
+
+@router.post("/agents/teams", response_class=HTMLResponse)
+async def create_team(
+    request: Request,
+    slug: str = Form("", max_length=40),
+    name: str = Form("", max_length=80),
+    color: str = Form("", max_length=12),
+    purpose: str = Form("", max_length=600),
+    focus: str = Form("", max_length=200),
+    host: str = Form("", max_length=12),
+    home_dir: str = Form("", max_length=140),
+    members: str = Form("[]", max_length=20000),
+    policies: str = Form("{}", max_length=4000),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        ms = json.loads(members)
+        pol = json.loads(policies)
+        if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > 30:
+            raise ValueError
+        ms = [
+            {
+                "role_title": str(m.get("role_title", ""))[:40] or "Member",
+                "role_key": str(m.get("role_key", "custom"))
+                if str(m.get("role_key", ""))
+                in ("lead", "manager", "engineer", "reviewer", "researcher", "custom")
+                else "custom",
+                "parent": m.get("parent"),
+                "model": m.get("model"),
+                "effort": m.get("effort", "high") if m.get("effort") in td.EFFORTS else "high",
+            }
+            for m in ms
+            if isinstance(m, dict)
+        ]
+    except (ValueError, TypeError, AttributeError):
+        return _err("The hierarchy could not be read: reload the wizard.")
+    try:
+        run = await src.create_team(
+            {
+                "slug": slug,
+                "name": name.strip() or slug,
+                "color": color,
+                "purpose": purpose,
+                "focus": focus,
+                "host": host,
+                "home_dir": home_dir,
+                "members": ms,
+                "policies": {k: str(v)[:40] for k, v in pol.items()},
+            }
+        )
+    except td.TeamsError as e:
+        return _err(str(e))
+    return render(request, "console/teams/_progress.html", run=run, team_id=slug)
+
+
+@router.get("/agents/teams/runs/{run_id}/stream")
+async def run_stream(
+    run_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> EventSourceResponse:
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams) or src.run(_ok(run_id)) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such run"})
+
+    async def events() -> AsyncIterator[dict[str, str]]:
+        while True:
+            run = src.advance_run(run_id)
+            yield {"event": "run", "data": json.dumps(run)}
+            if run is None or run["i"] >= len(run["steps"]):
+                return
+            await asyncio.sleep(0.7)
+
+    return EventSourceResponse(events(), ping=15, headers=SECURITY_HEADERS)
+
+
+@router.get("/agents/teams/{tid}", response_class=HTMLResponse)
+async def team_overview(tid: str, request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    src = source(request)
+    team = await src.team(_ok(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    return render(
+        request,
+        "console/teams/overview.html",
+        team=team,
+        td=td,
+        **await chrome(request, got, "agents"),
+    )
+
+
+@router.get("/fragments/teams/{tid}/hierarchy", response_class=HTMLResponse)
+async def hierarchy(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    team = await source(request).team(_ok(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    return render(request, "console/teams/_hierarchy.html", team=team)
+
+
+@router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)
+async def team_action(
+    tid: str, action: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        await src.set_team_status(_ok(tid), action)
+    except td.TeamsError as e:
+        return _err(str(e))
+    team = await src.team(tid)
+    return render(request, "console/teams/_controls.html", team=team)
+
+
+# ---------------------------------------------------------------- Work tab: directives
+@router.get("/work", response_class=HTMLResponse)
+async def directives_page(request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    src = source(request)
+    if (
+        not src.available
+    ):  # no teams service on this hub: the classic goals/tasks board stays the Work page
+        from hub.console.work_router import work_page
+
+        return await work_page(request)
+    return render(
+        request,
+        "console/teams/directives.html",
+        teams=await src.teams(),
+        assignable=await src.assignable(),
+        **await chrome(request, got, "work"),
+    )
+
+
+@router.get("/fragments/directives", response_class=HTMLResponse)
+async def directive_rows(
+    request: Request,
+    status: str = "active",
+    team: str = "",
+    agent: str = "",
+    q: str = "",
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    if status not in ("active", "completed", "archived", "all"):
+        status = "active"
+    src = source(request)
+    rows = await src.directives(
+        status=status,
+        team=team if ID.match(team) else "",
+        agent=agent if ID.match(agent) else "",
+        q=q[:80],
+    )
+    return render(request, "console/teams/_directive_rows.html", rows=rows, status=status)
+
+
+@router.get("/fragments/teams-health", response_class=HTMLResponse)
+async def teams_health(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    src = source(request)
+    return render(request, "console/teams/_health_cards.html", teams=await src.teams(), src=src)
+
+
+@router.get("/work/directives/new", response_class=HTMLResponse)
+async def new_directive(
+    request: Request, team: str = "", ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    src = source(request)
+    return render(
+        request,
+        "console/teams/_new_directive.html",
+        assignable=await src.assignable(),
+        preset=team if ID.match(team) else "",
+        src=src,
+    )
+
+
+@router.post("/work/directives", response_class=HTMLResponse)
+async def create_directive(
+    request: Request,
+    scope: str = Form("people", max_length=8),
+    title: str = Form("", max_length=200),
+    done: str = Form("", max_length=4000),
+    due: str = Form("", max_length=10),
+    details: str = Form("", max_length=8000),
+    assignees: list[str] = Form(default=[]),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        d = await src.create_directive(
+            scope="team" if scope == "team" else "people",
+            title=title,
+            done=done,
+            due=due,
+            details=details,
+            assignees=[a for a in assignees if ID.match(a)][:20],
+        )
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True, "id": d["id"]}, headers=SECURITY_HEADERS)
+
+
+@router.get("/work/directives/{did}", response_class=HTMLResponse)
+async def directive_drawer(
+    did: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    d = await source(request).directive(_ok(did))
+    if d is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such directive"})
+    return render(request, "console/teams/_directive_drawer.html", d=d, td=td)
+
+
+# ---------------------------------------------------------------- Work tab: team page (control panel)
+@router.get("/work/teams/{tid}", response_class=HTMLResponse)
+async def team_page(tid: str, request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    src = source(request)
+    team = await src.team(_ok(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    return render(
+        request,
+        "console/teams/team_page.html",
+        team=team,
+        td=td,
+        **await chrome(request, got, "work"),
+    )
+
+
+@router.get("/fragments/work/teams/{tid}/{part}", response_class=HTMLResponse)
+async def team_part(
+    tid: str, part: str, request: Request, who: str = "", ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    src = source(request)
+    team = await src.team(_ok(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    if part == "stats":
+        return render(request, "console/teams/_stats.html", team=team, st=team["stats"])
+    if part == "directives":
+        return render(
+            request,
+            "console/teams/_team_directives.html",
+            team=team,
+            rows=await src.directives(status="active", team=tid),
+        )
+    if part == "pipeline":
+        tasks = await src.tasks(tid)
+        who = who if who in ("", "mine", "open") or ID.match(who) else ""
+        return render(
+            request,
+            "console/teams/_pipeline.html",
+            team=team,
+            tasks=_filter_tasks(tasks, who),
+            who=who,
+            td=td,
+            all_count=len(tasks),
+        )
+    if part == "discussion":
+        return render(
+            request, "console/teams/_discussion.html", team=team, messages=await src.messages(tid)
+        )
+    if part == "files":
+        return render(
+            request,
+            "console/teams/_files.html",
+            team=team,
+            f=await src.files(tid)
+            if hasattr(src, "files")
+            else {"files": [], "links": [], "used_mb": 0, "quota_mb": td.TEAM_QUOTA_MB},
+            td=td,
+        )
+    if part == "agents":
+        return render(request, "console/teams/_agents_grid.html", team=team)
+    raise HTTPException(404, detail={"code": "not_found", "message": "no such part"})
+
+
+def _filter_tasks(tasks: list[dict[str, Any]], who: str) -> list[dict[str, Any]]:
+    if who == "open":
+        return [t for t in tasks if t["stage"] != "complete"]
+    if who == "mine":
+        return [
+            t
+            for t in tasks
+            if t["assignee"] == "ayman" or (t["blocker"] and t["blocker"]["on_id"] == "ayman")
+        ]
+    if who:
+        return [t for t in tasks if t["assignee"] == who]
+    return tasks
+
+
+@router.post("/work/teams/{tid}/tasks", response_class=HTMLResponse)
+async def add_task(
+    tid: str,
+    request: Request,
+    title: str = Form("", max_length=200),
+    assignee: str = Form("", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        await src.add_task(_ok(tid), title, assignee if ID.match(assignee) else "")
+    except td.TeamsError as e:
+        return _err(str(e))
+    return HTMLResponse(
+        "", headers={**SECURITY_HEADERS, "HX-Trigger": json.dumps({"pipeline-refresh": True})}
+    )
+
+
+@router.post("/work/teams/{tid}/tasks/{task_id}/move", response_class=HTMLResponse)
+async def move_task(
+    tid: str,
+    task_id: str,
+    request: Request,
+    stage: str = Form("", max_length=20),
+    on_kind: str = Form("", max_length=8),
+    on_id: str = Form("", max_length=64),
+    reason: str = Form("", max_length=300),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Drag / keyboard / buttons all land here: the same transitions the API allows; a refusal returns 422 + the reason so the UI rolls back."""
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        t = await src.move_task(
+            _ok(task_id), stage, on_kind, on_id if ID.match(on_id) else "", reason
+        )
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True, "stage": t["stage"]}, headers=SECURITY_HEADERS)
+
+
+@router.post("/work/teams/{tid}/discussion", response_class=HTMLResponse)
+async def post_discussion(
+    tid: str,
+    request: Request,
+    text: str = Form("", max_length=4000),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    src = source(request)
+    if not isinstance(src, td.FixtureTeams):
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        await src.post_message(_ok(tid), text)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return render(
+        request,
+        "console/teams/_discussion.html",
+        team=await src.team(tid),
+        messages=await src.messages(tid),
+    )
+
+
+# ---------------------------------------------------------------- overview: "Needs you"
+@router.get("/fragments/needs-you", response_class=HTMLResponse)
+async def needs_you(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return render(request, "console/teams/_needs_you.html", items=await source(request).needs_you())

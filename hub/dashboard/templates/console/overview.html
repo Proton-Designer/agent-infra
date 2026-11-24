@@ -16,7 +16,7 @@
 <a class="kpi" href="/dashboard/work"><div class="n">{{ n_goals }}</div><div class="l">active goals</div></a>
 <a class="kpi {{ 'warn' if view.ops else '' }}" href="/dashboard/security"><div class="n">{{ view.ops|length }}</div><div class="l">recent alerts</div></a>
 </div></section>
-<section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}</section>
+<section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}<div class="hx-region quiet" id="team-needs" hx-get="/dashboard/fragments/needs-you" hx-trigger="load, refresh"></div></section>
 <section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
 <section><h2>Goals</h2>
 {% for g in view.goals %}
@@ -32,3 +32,4 @@
 </ul>
 </section>
 {% endblock %}
+{% block scripts %}<link rel="stylesheet" href="/dashboard/static/teams.css"><script src="/dashboard/static/teams.js"></script>{% endblock %}

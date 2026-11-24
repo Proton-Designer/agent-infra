@@ -2,7 +2,7 @@
 {% block title %}Work · Agent Hub{% endblock %}
 {% block content %}
 <section class="wide"><h2>Filters</h2>
-<form method="get" action="/dashboard/work" class="filters">
+<form method="get" action="/dashboard/work/board" class="filters">
 <label>Goal <select name="goal"><option value="">all</option><option value="none"{% if view.filters.goal == "none" %} selected{% endif %}>unfiled only</option>{% for g in view.goal_options %}<option value="{{ g.id }}"{% if view.filters.goal == g.id %} selected{% endif %}>{{ g.title }}</option>{% endfor %}</select></label>
 <label>Agent <select name="agent"><option value="">any</option>{% for a in view.agents %}<option{% if view.filters.agent == a %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
 <label>Device <select name="device"><option value="">any</option>{% for d in view.devices %}<option{% if view.filters.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>

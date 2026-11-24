@@ -1,0 +1,4 @@
+<div class="row"><h3>Files</h3><span class="grow"></span><span class="muted small">{{ f.used_mb }} MB of {{ f.quota_mb }} MB</span></div>
+{% for x in f.files %}<div class="row"><span>{{ x.name }}</span><span class="muted small">{{ (x.size / 1024)|round(1) }} KB</span></div>{% else %}<p class="muted">No files yet.</p>{% endfor %}
+<p class="muted small">Up to 10 MB each: {{ td.ALLOWED_FILES|join(", ") }}.</p>
+<h3>Links</h3>{% for l in f.links %}<div><a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.label }}</a></div>{% else %}<p class="muted">No links.</p>{% endfor %}

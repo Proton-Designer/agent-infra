@@ -1,0 +1,13 @@
+<form class="t-wiz" id="dform" hx-post="/dashboard/work/directives" hx-swap="none" data-need>
+<header class="dr-head"><h3>New Directive</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<div class="dr-body">
+<div class="seg wide" role="group" aria-label="Assign to"><label><input type="radio" name="scope" value="people"{% if not preset %} checked{% endif %}><span>People</span></label><label><input type="radio" name="scope" value="team"{% if preset %} checked{% endif %}><span>Team</span></label></div>
+<label>Title <input name="title" maxlength="200" required autofocus autocomplete="off"></label>
+<label>Definition of done <textarea name="done" rows="3" maxlength="4000" placeholder="How will we know this is finished?" required></textarea></label>
+<div class="two"><label>Deadline (optional) <input type="date" name="due"></label></div>
+<label>Details <textarea name="details" rows="4" maxlength="8000" placeholder="Background, links, how to start. Shown to the assignee when they open the directive."></textarea></label>
+<div class="t-drop" data-drop tabindex="0"><b>Drop files here</b> or <u>choose files</u><span class="muted small">png, pdf, md, txt, csv, docx, xlsx, zip · up to 10 MB each</span></div>
+<fieldset data-assign="people"{% if preset %} hidden{% endif %}><legend>Assign to</legend>{% for a in assignable.agents %}<label class="opt"><input type="checkbox" name="assignees" value="{{ a.id }}" data-kind="people"> {{ a.name }} <span class="muted">{{ a.queue }} in queue</span></label>{% endfor %}</fieldset>
+<fieldset data-assign="team"{% if not preset %} hidden{% endif %}><legend>Assign to a team</legend>{% for t in assignable.teams %}<label class="opt"><input type="radio" name="assignees" value="{{ t.id }}" data-kind="team"{% if preset == t.id %} checked{% endif %}> {{ t.name }}</label>{% endfor %}</fieldset>
+<p class="err" id="dform-err" role="alert" hidden></p></div>
+<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-close>Cancel</button><button class="t-btn primary" data-create disabled>Create Directive</button></footer></form>
