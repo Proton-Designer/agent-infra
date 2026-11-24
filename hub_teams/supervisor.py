@@ -23,7 +23,7 @@ from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
-from hub_teams.tmuxio import Tmux
+from hub_teams.tmuxio import SHELLS, Tmux
 
 CHECKPOINT = (
     "Checkpoint: save your work now. Update RESUME_PLAN-{agent}.md (current task and stage, commits, uncommitted files, exact next step, "
@@ -111,12 +111,22 @@ class TeamSupervisor:
         tr = launcher.transcript_for(m.session_id, self.projects_dir)
         return policies.context_pct(tr) if tr else None
 
+    def _adopted_alive(self, spec: TeamSpec, m: Member) -> bool:
+        """An adopted window is up when it exists AND either its foreground process is not a bare shell or its pane shows Claude's status
+        line. The build team's lead runs claude under a restart script (foreground `bash`), which the managed check would call down."""
+        s = spec.tmux_session
+        if not self.t.has_session(s) or m.window not in self.t.windows(s):
+            return False
+        if self.t.pane_command(s, m.window) not in SHELLS:
+            return True
+        return policies.statusline_pct(self._pane(spec, m)) is not None
+
     def observe(self, spec: TeamSpec, status: str, now: float) -> None:
         """OBSERVE ONLY (adopted teams, TASK-173): report presence, busy/idle and ctx % to the hub. No restarts, no compaction, no usage
         pause, no typing into any window: the overnight-session scripts own those for this team."""
         facts: list[dict[str, Any]] = []
         for m in spec.members:
-            if not self.launcher.member_alive(spec, m):
+            if not self._adopted_alive(spec, m):
                 facts.append(
                     {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
                 )
