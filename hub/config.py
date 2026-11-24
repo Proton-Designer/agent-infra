@@ -65,14 +65,14 @@ class Settings(BaseSettings):
         "spectre",
     ]
     # Brain domains a public-tier agent is granted (brain:read_content + brain:read:<domain>) when an OAuth grant is approved and by
-    # `hub agent sync-brain-scopes`: HUB_BRAIN_DOMAINS (comma list of top-level domains), minus `deen` unless the agent id is in
-    # HUB_BRAIN_DEEN_AGENTS (prod: oauth-claude-ai-cb7f,spectre). Default empty allow-list = nobody gets deen.
+    # `hub agent sync-brain-scopes`: HUB_BRAIN_DOMAINS (comma list of top-level domains). Deen lives at `personal/deen` (TASK-163) and
+    # stays restricted: `personal` never covers it (brain/mcp/access.py); only the agent ids in HUB_BRAIN_DEEN_AGENTS (prod:
+    # oauth-claude-ai-cb7f,spectre) get the explicit `brain:read:personal/deen`. Default empty allow-list = nobody gets deen.
     brain_domains: Annotated[list[str], NoDecode] = [
         "business",
         "build",
-        "deen",
         "inbox",
-        "people",
+        "network",
         "personal",
         "projects",
         "research",

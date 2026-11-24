@@ -279,3 +279,75 @@ def test_prefix_vocabulary_matches_the_hubs_and_never_forms_system_prefixes():
         ), bad
     ok = from_introspection(intro("public", "brain:read:business/my-home", "brain:read:build"))
     assert ok and ok.domains == ("build", "business/my-home")
+
+
+# --- TASK-163: personal/deen stays restricted under Personal -----------------------------------------
+def test_personal_reader_without_the_deen_grant_does_not_see_personal_deen():
+    a = from_introspection(intro("public", "brain:read:personal", "brain:read_content"))
+    assert a and a.deny == ("personal/deen",)
+    assert domain_visible(a, "personal") and domain_visible(a, "personal/health")
+    assert not domain_visible(a, "personal/deen") and not domain_visible(a, "personal/deen/x")
+    assert not domain_visible(a, "Personal/Deen")  # case-folded
+    assert domain_visible(a, "personal/deenx")  # a different folder, not the restricted one
+    from brain.mcp.access import content_allowed
+
+    assert content_allowed(a, "personal/health") and not content_allowed(a, "personal/deen")
+    cd = from_introspection(intro("public", "brain:read:personal", "brain:read_content:personal"))
+    assert cd and not content_allowed(cd, "personal/deen") and content_allowed(cd, "personal/x")
+
+
+def test_allow_listed_reader_sees_both_and_the_old_deen_scope_is_an_alias():
+    both = from_introspection(
+        intro("public", "brain:read:personal", "brain:read:personal/deen", "brain:read_content")
+    )
+    assert both and both.deny == ()
+    assert domain_visible(both, "personal/deen") and domain_visible(both, "personal/x")
+    only = from_introspection(intro("public", "brain:read:personal/deen", "brain:read_content"))
+    assert only and domain_visible(only, "personal/deen") and not domain_visible(only, "personal/x")
+    legacy = from_introspection(intro("public", "brain:read:deen", "brain:read_content"))
+    assert legacy and legacy.domains == ("personal/deen",) and legacy.deny == ()
+    assert domain_visible(legacy, "personal/deen/y") and not domain_visible(legacy, "personal")
+
+
+def test_network_and_privileged_access():
+    net = from_introspection(intro("public", "brain:read:network"))
+    assert (
+        net
+        and domain_visible(net, "network/people")
+        and domain_visible(net, "network/organizations")
+    )
+    assert not domain_visible(net, "people")  # the old top-level name no longer exists
+    # a reader with no personal grant at all still has the deny listed (harmless) and sees nothing there
+    assert not domain_visible(net, "personal/deen")
+    for who in (
+        intro("local", "brain:read", "brain:read_content"),  # the librarian / local agents
+        intro("owner", "brain:admin"),  # Ayman / console
+    ):
+        full = from_introspection(who)
+        assert full and full.deny == () and domain_visible(full, "personal/deen")
+
+
+async def test_every_query_excludes_the_restricted_domain_for_a_personal_reader():
+    drv = RecDriver()
+    pr = from_introspection(intro("public", "brain:read:personal", "brain:read:business"))
+    assert pr
+    await _exercise(rd.Neo4jReader(drv), pr)  # type: ignore[arg-type]
+    assert drv.log
+    for query, params in drv.log:
+        if query.startswith("RETURN 1"):
+            continue
+        assert "NOT any(dd IN $deny" in query, (
+            query
+        )  # search/read/list/neighbours/graph/recent: all of them
+        assert params["deny"] == ["personal/deen"]
+    # the path query names its node alias `x`: the deny loop variable must not shadow it
+    drv2 = RecDriver()
+    await rd.Neo4jReader(drv2).path(pr, "a", "b", 3)  # type: ignore[arg-type]
+    q = drv2.log[0][0]
+    assert "all(x IN nodes(pth) WHERE x:Note AND" in q and "x.domain" in q and "dd.domain" not in q
+    # an allow-listed reader gets no deny parameter
+    drv3 = RecDriver()
+    ok = from_introspection(intro("public", "brain:read:personal", "brain:read:personal/deen"))
+    assert ok
+    await _exercise(rd.Neo4jReader(drv3), ok)  # type: ignore[arg-type]
+    assert all("$deny" not in q for q, _ in drv3.log)

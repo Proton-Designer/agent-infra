@@ -26,12 +26,31 @@ ELIGIBLE = (
     " (trust_tier='public' AND EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id)) OR id='spectre')"
     " ORDER BY id"
 )
-DEEN = "deen"
+DEEN = "personal/deen"  # TASK-163: Deen moved under Personal and stays restricted (brain/mcp/access.py RESTRICTED)
+LEGACY_DEEN = "deen"  # the pre-move top-level scope name
+LEGACY = {
+    "people": "network"
+}  # top-level domain renames: Network holds People + Organizations (TASK-163)
 
 
 def _is_deen(scope: str) -> bool:
     parsed = sc.split_domain_scope(scope)
-    return parsed is not None and (parsed[1] == DEEN or parsed[1].startswith(DEEN + "/"))
+    if parsed is None:
+        return False
+    d = parsed[1]
+    return any(d == x or d.startswith(x + "/") for x in (DEEN, LEGACY_DEEN))
+
+
+def _migrated(scope: str) -> str:
+    """`brain:read:people[/x]` -> `brain:read:network[/people/x]`-ish: the renamed top-level domain (TASK-163)."""
+    parsed = sc.split_domain_scope(scope)
+    if parsed is None:
+        return scope
+    top, _, rest = parsed[1].partition("/")
+    if top not in LEGACY:
+        return scope
+    new = LEGACY[top] + ("/" + top + "/" + rest if rest else "")  # people/x -> network/people/x
+    return f"{parsed[0]}:{new}"
 
 
 def target(scopes: list[str], agent_id: str, settings: Settings | None = None) -> list[str]:
@@ -39,11 +58,12 @@ def target(scopes: list[str], agent_id: str, settings: Settings | None = None) -
     and a read grant for each configured domain (deen only when allow-listed)."""
     st = settings or get_settings()
     deen_ok = agent_id in st.brain_deen_agents
-    out = {s for s in scopes if deen_ok or not _is_deen(s)}
+    out = {_migrated(s) for s in scopes if not _is_deen(s)}
     out.add(CONTENT)
     for d in st.brain_domains:
-        if d != DEEN or deen_ok:
-            out.add(f"brain:read:{d}")
+        out.add(f"brain:read:{d}")
+    if deen_ok:
+        out.add(f"brain:read:{DEEN}")
     return sorted(out)
 
 
@@ -59,7 +79,7 @@ def approve_scopes(
     if "brain:read" in scopes and (auto or not explicit):
         return target(scopes, agent_id, st)
     deen_ok = agent_id in st.brain_deen_agents
-    return sorted(s for s in scopes if deen_ok or not _is_deen(s))
+    return sorted({_migrated(s) for s in scopes if deen_ok or not _is_deen(s)})
 
 
 async def apply(

@@ -1169,9 +1169,13 @@ async def test_deen_goes_only_to_the_allow_listed_agent_and_a_reconnect_keeps_it
     rid2, _, _ = await rig.start()
     again = await rig.approve(rid2, scopes=BRAIN)  # the same connector re-approved
     scopes, _ = await agent_row(rig, again)
-    assert again == first and "brain:read:deen" in scopes and "brain:read_content" in scopes
+    assert again == first and "brain:read_content" in scopes
+    assert (
+        "brain:read:personal/deen" in scopes and "brain:read:deen" not in scopes
+    )  # TASK-163: the new path
     # the allow-list is by agent id: another connector never gets deen
-    assert "brain:read:deen" not in brain_defaults.target(["brain:read"], "oauth-other-1111")
+    other = brain_defaults.target(["brain:read"], "oauth-other-1111")
+    assert not any("deen" in x for x in other) and "brain:read:personal" in other
 
 
 async def test_auto_approve_of_a_connector_that_already_holds_content_still_works(rig):

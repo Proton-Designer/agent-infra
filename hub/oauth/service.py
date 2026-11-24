@@ -404,7 +404,7 @@ async def _approve_row(
             )
     else:
         agent_id = await _create_agent(db, actor, row, granted, kind, uris)
-    # TASK-121: the Brain defaults (content + every domain except deen, deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
+    # TASK-121: the Brain defaults (content + the configured domains, personal/deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
     granted = brain_defaults.approve_scopes(granted, agent_id, auto=action == "oauth.auto_approve")
     async with db.write() as c:
         await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
@@ -442,7 +442,7 @@ def ops_text(
     shown = [s for s in scopes if not s.startswith("brain:read:")]
     if domains:  # keep the #ops line short: the domain list is in the audit entry and the console
         shown.append(
-            f"brain domains ({len(domains)}{'' if 'deen' not in domains else ', incl. deen'})"
+            f"brain domains ({len(domains)}{'' if 'personal/deen' not in domains else ', incl. deen'})"
         )
     return (
         f"connected: {name} ({host}) as {agent_id} \u00b7 scopes {', '.join(shown)} \u00b7 auto-approved (allow-listed app)"

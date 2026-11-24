@@ -279,3 +279,23 @@ async def test_docs_are_embedded_from_pointer_fields_only_and_a_private_doc_neve
         "Hidden" not in sent and "hidden-title-body" not in sent
     )  # a private Doc is never embedded
     assert {n["title"] for n in store.notes.values() if n["embedding"]} == {"Roadmap", "Auto"}
+
+
+async def test_network_and_personal_deen_folders_get_their_domains(env):  # noqa: F811
+    d, g = env.drive, env.graph
+    network = d.add_folder("Network", env.root)
+    people, orgs = d.add_folder("People", network), d.add_folder("Organizations", network)
+    d.add_file("Ayman.md", "---\ntype: person\n---\nAyman", people)
+    d.add_file("Acme Corp.md", "---\ntype: company\n---\nAcme", orgs)
+    personal = d.add_folder("Personal", env.root)
+    deen = d.add_folder("Deen", personal)
+    lib = d.add_folder("Deen Knowledge Library", deen)
+    d.add_file("00-INDEX.md", "Index of the Deen library", lib)
+    d.add_file("Journal.md", "journal", personal)
+    await env.idx.bootstrap()
+    assert g.by_title("Ayman").domain == "network/people"
+    assert g.by_title("Acme Corp").domain == "network/organizations"
+    assert (
+        g.by_title("00-INDEX").domain == "personal/deen"
+    )  # 2 levels: Personal/Deen/Deen Knowledge Library -> personal/deen
+    assert g.by_title("Journal").domain == "personal"

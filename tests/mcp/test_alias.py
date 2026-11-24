@@ -163,23 +163,40 @@ def settings(**kw) -> Settings:
     return Settings(db_path=":memory:", **kw)
 
 
-def test_brain_targets_give_every_domain_but_deen_and_deen_only_to_the_allow_list():
+def test_brain_targets_give_every_domain_and_personal_deen_only_to_the_allow_list():
     st = settings(brain_deen_agents=["oauth-claude-ai-cb7f", "spectre"])
     base = ["brain:read", "hub:read", "hub:send"]
     other = brain_defaults.target(base, "oauth-chatgpt-1234", st)
     assert "brain:read_content" in other and "brain:read" in other and "hub:read" in other
     assert "brain:read:business" in other and "brain:read:research" in other
-    assert "brain:read:deen" not in other
+    assert "brain:read:network" in other and "brain:read:personal" in other  # TASK-163
+    assert "brain:read:people" not in other and "brain:read:deen" not in other
+    assert "brain:read:personal/deen" not in other
     ok = brain_defaults.target(base, "spectre", st)
-    assert "brain:read:deen" in ok and len(ok) == len(other) + 1
-    # deen is also STRIPPED from an agent that is not allow-listed (sub-domains too), content-scoped or not
-    dirty = [*base, "brain:read:deen", "brain:read:deen/notes", "brain:read_content:deen"]
+    assert "brain:read:personal/deen" in ok and len(ok) == len(other) + 1
+    # deen is also STRIPPED from an agent that is not allow-listed (sub-domains too, old and new path), content-scoped or not
+    dirty = [
+        *base,
+        "brain:read:deen",
+        "brain:read:deen/notes",
+        "brain:read_content:deen",
+        "brain:read:personal/deen",
+    ]
     assert not any("deen" in s for s in brain_defaults.target(dirty, "someone", st))
-    assert brain_defaults.target(brain_defaults.target(base, "x", st), "x", st) == other or True
+    # the old top-level scopes of an allow-listed agent MOVE to the new path (no duplicate deen scope left behind)
+    moved = brain_defaults.target([*base, "brain:read:deen"], "spectre", st)
+    assert "brain:read:personal/deen" in moved and "brain:read:deen" not in moved
+    # people -> network
+    legacy = brain_defaults.target(
+        [*base, "brain:read:people", "brain:read_content:people"], "x", st
+    )
+    assert "brain:read:people" not in legacy and "brain:read_content:people" not in legacy
+    assert "brain:read:network" in legacy and "brain:read_content:network" in legacy
     assert brain_defaults.target(other, "oauth-chatgpt-1234", st) == other  # idempotent
+    assert brain_defaults.target(ok, "spectre", st) == ok
     assert all(s in sc.ALL_SCOPES or sc.split_domain_scope(s) for s in other)
     # nobody is allow-listed by default
-    assert "brain:read:deen" not in brain_defaults.target(base, "spectre", settings())
+    assert "brain:read:personal/deen" not in brain_defaults.target(base, "spectre", settings())
 
 
 @with_env
@@ -205,6 +222,10 @@ async def test_sync_brain_scopes_brings_public_agents_in_line_and_reports_the_di
         )
         await c.execute(
             "UPDATE agents SET scopes=? WHERE id='oauth-gemini-aaaa'",
+            (json.dumps(["brain:read", "brain:read:deen", "brain:read:people", "hub:read"]),),
+        )
+        await c.execute(  # spectre still holds the OLD top-level deen scope: it must MOVE to personal/deen
+            "UPDATE agents SET scopes=? WHERE id='spectre'",
             (json.dumps(["brain:read", "brain:read:deen", "hub:read"]),),
         )
     dry = await brain_defaults.sync(db, "cli", st, contacts=True, dry_run=True)
@@ -216,19 +237,25 @@ async def test_sync_brain_scopes_brings_public_agents_in_line_and_reports_the_di
         "brain:read:deen" in row["scopes"] and row["contact_policy"] == "contacts_only"
     )  # dry run changed nothing
     diff = {d["agent"]: d for d in await brain_defaults.sync(db, "cli", st, contacts=True)}
-    assert diff["oauth-gemini-aaaa"]["removed"] == ["brain:read:deen"]
+    assert diff["oauth-gemini-aaaa"]["removed"] == ["brain:read:deen", "brain:read:people"]
+    assert "brain:read:network" in diff["oauth-gemini-aaaa"]["added"]
+    assert diff["spectre"]["removed"] == ["brain:read:deen"]  # the old scope goes ...
+    assert "brain:read:personal/deen" in diff["spectre"]["added"]  # ... the new one comes
     assert (
         "brain:read_content" in diff["oauth-gemini-aaaa"]["added"]
         and diff["spectre"]["contact"] == "contacts_only -> open"
     )
     spectre = await db.fetchone("SELECT scopes, contact_policy FROM agents WHERE id='spectre'")
     assert (
-        "brain:read:deen" in json.loads(spectre["scopes"]) and spectre["contact_policy"] == "open"
+        "brain:read:personal/deen" in json.loads(spectre["scopes"])
+        and "brain:read:deen" not in json.loads(spectre["scopes"])
+        and spectre["contact_policy"] == "open"
     )
     gem = json.loads(
         (await db.fetchone("SELECT scopes FROM agents WHERE id='oauth-gemini-aaaa'"))["scopes"]
     )
-    assert "brain:read:deen" not in gem and "brain:read:business" in gem
+    assert not any("deen" in x or x == "brain:read:people" for x in gem)
+    assert "brain:read:business" in gem and "brain:read:network" in gem
     assert json.loads(
         (await db.fetchone("SELECT scopes FROM agents WHERE id='localbot'"))["scopes"]
     ) == sorted(sc.TIER_MAX_SCOPES["local"] - {"agents:spawn"})
