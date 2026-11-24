@@ -538,3 +538,16 @@ async def test_owner_or_lead_moving_an_unassigned_task_assigns_it(hub):
     assert (
         await t.call("outsider", "PUT", f"/v1/tasks/{k6}/stage", json={"stage": "in_progress"})
     ).status_code == 404
+
+
+async def test_owner_moving_an_unassigned_task_on_a_team_without_a_lead_is_409(hub):
+    t = await make_team(hub)
+    k = (await add(t))["id"]
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET lead_agent_id=NULL WHERE id='kg2'")
+    r = await t.call("owner", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 409 and "no lead" in r.text
+    row = await hub.db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (k,))
+    assert row["assignee_id"] is None  # nothing was assigned or moved
+    row = await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (k,))
+    assert row["state"] == "submitted"  # still backlog
