@@ -113,6 +113,7 @@ async def test_only_the_documented_paths_exist(rig):
                 assert r.status_code == 404 or path in ("/mcp/", "//mcp"), (method, path)
     assert {r.path for r in rig.app.routes} == {
         "/mcp", PRM_PATH, PRM_PATH + "/mcp", "/brain/mcp", PRM_PATH + "/brain/mcp",
+        "/a/{slug}/mcp", PRM_PATH + "/a/{slug}/mcp", "/a/{slug}/brain/mcp", PRM_PATH + "/a/{slug}/brain/mcp",
         "/os", "/os/{rest:path}", "/dashboard", "/dashboard/{rest:path}",
     }  # fmt: skip
     # the console paths exist on the public host only as the PIN-gated passthrough: without a session they redirect to /os/login

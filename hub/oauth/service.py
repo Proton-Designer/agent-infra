@@ -24,6 +24,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import hash_token, in_seconds, issue_token
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.oauth import slots
 
 ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 30 * 24 * 3600
@@ -53,6 +54,15 @@ AUTO_KINDS = (
     ("gemini.google.com", "gemini"),
     ("perplexity.ai", "perplexity"),
 )
+
+
+CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+
+
+def _slot_of(resource: str) -> str:
+    """The cloud-agent slot a stored resource URL names ('' = the classic /mcp and /brain/mcp)."""
+    m = re.search(r"/a/([a-z][a-z0-9-]{1,30})/(?:brain/)?mcp$", resource or "")
+    return m.group(1) if m else ""
 
 
 def auto_kind(client_id: str, allow: list[str] | tuple[str, ...]) -> str | None:
@@ -100,8 +110,8 @@ def normalize_resource(origin: str, value: str | None) -> str:
     v = value.rstrip("/")
     if v == origin:
         return f"{origin}/mcp"
-    if v in (f"{origin}/mcp", f"{origin}/brain/mcp"):
-        return v
+    if v in (f"{origin}/mcp", f"{origin}/brain/mcp") or slots.slot_of(origin, v):
+        return v  # TASK-139: /a/<slug>/mcp names a cloud-agent slot (its existence is checked by the caller)
     raise OAuthError("invalid_target", "unknown resource")
 
 
@@ -223,8 +233,8 @@ async def create_request(
     doc_hash = client_hash(client)
     grant = await db.fetchone(
         "SELECT g.doc_hash FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
-        " WHERE g.client_id=? AND a.revoked_at IS NULL",
-        (client["client_id"],),
+        " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
+        (client["client_id"], _slot_of(resource)),
     )
     changed = int(grant is not None and grant["doc_hash"] != doc_hash)
     rid, secret = new_id(), secrets.token_urlsafe(32)
@@ -334,9 +344,18 @@ async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
         raise OAuthError("invalid_request", "no such pending request")
     grant = await db.fetchone(
         "SELECT a.scopes FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
-        " WHERE g.client_id=? AND a.revoked_at IS NULL",
-        (row["client_id"],),
+        " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
+        (row["client_id"], _slot_of(row["resource"])),
     )
+    if (
+        grant is None
+        and (slot := await slots.get(db, _slot_of(row["resource"])))
+        and slot["agent_id"]
+    ):
+        # TASK-139: a slot pre-bound to an existing agent (Duet) keeps that agent's current scopes
+        grant = await db.fetchone(
+            "SELECT scopes FROM agents WHERE id=? AND revoked_at IS NULL", (slot["agent_id"],)
+        )
     existing = json.loads(grant["scopes"]) if grant else []
     existing = [
         s for s in existing if s != brain_defaults.CONTENT
@@ -356,22 +375,32 @@ async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
 async def _approve_row(
     db: Database, actor: str | None, row: Any, granted: list[str], kind: str, action: str
 ) -> str:
+    slot_slug = _slot_of(row["resource"])
+    slot = await slots.get(db, slot_slug) if slot_slug else None
+    if (
+        slot_slug and slot is None
+    ):  # the owner removed nothing, but never mint an identity for an address that is not a slot
+        raise OAuthError("invalid_target", "unknown resource")
     grant = await db.fetchone(
         "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
-        " WHERE g.client_id=? AND a.revoked_at IS NULL",
-        (row["client_id"],),
+        " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
+        (row["client_id"], slot_slug),
     )
     client = await cached_client(db, row["client_id"])
     uris = json.dumps(client["redirect_uris"] if client else [row["redirect_uri"]])
-    if grant:
+    if (
+        slot is not None and not grant
+    ):  # TASK-139: the slot's identity is reused by every client that signs in on it
+        agent_id = await _slot_agent(db, actor, row, granted, slot, uris)
+    elif grant:
         agent_id = grant["agent_id"]
         async with db.write() as c:
             await c.execute(
                 "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id)
             )
             await c.execute(
-                "UPDATE oauth_grants SET client_name=?, redirect_uris=?, doc_hash=? WHERE client_id=?",
-                (row["client_name"], uris, row["doc_hash"], row["client_id"]),
+                "UPDATE oauth_grants SET client_name=?, redirect_uris=?, doc_hash=? WHERE client_id=? AND slot=?",
+                (row["client_name"], uris, row["doc_hash"], row["client_id"], slot_slug),
             )
     else:
         agent_id = await _create_agent(db, actor, row, granted, kind, uris)
@@ -422,33 +451,88 @@ def ops_text(
     )
 
 
-async def _create_agent(
-    db: Database, owner_id: str | None, row: Any, scopes: list[str], kind: str, uris_json: str
-) -> str:
-    host = re.sub(
-        r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()
-    ).strip("-")
-    for _ in range(5):
-        agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
-        if not await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
-            break
+async def _upsert_grant(c: Any, row: Any, agent_id: str, uris_json: str, slot: str) -> None:
+    await c.execute(
+        "INSERT INTO oauth_grants(client_id,slot,agent_id,client_name,redirect_uris,doc_hash,created_at)"
+        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(client_id,slot) DO UPDATE SET agent_id=excluded.agent_id,"
+        " client_name=excluded.client_name, redirect_uris=excluded.redirect_uris,"
+        " doc_hash=excluded.doc_hash, created_at=excluded.created_at",
+        (row["client_id"], slot, agent_id, row["client_name"], uris_json, row["doc_hash"], now()),
+    )
+
+
+async def _new_agent(
+    db: Database,
+    owner_id: str | None,
+    agent_id: str,
+    kind: str,
+    scopes: list[str],
+    display_name: str,
+) -> None:
     created = await agents.create_permanent(
-        db, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes,
-        display_name=row["client_name"],
+        db, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes, display_name=display_name,
     )  # fmt: skip
     async with db.write() as c:  # the static token create_permanent minted is never handed out
         await c.execute(
             "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NULL",
             (now(), agent_id),
         )
-        await c.execute(
-            "INSERT INTO oauth_grants(client_id,agent_id,client_name,redirect_uris,doc_hash,created_at)"
-            " VALUES (?,?,?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET agent_id=excluded.agent_id,"
-            " client_name=excluded.client_name, redirect_uris=excluded.redirect_uris,"
-            " doc_hash=excluded.doc_hash, created_at=excluded.created_at",
-            (row["client_id"], agent_id, row["client_name"], uris_json, row["doc_hash"], now()),
-        )
     assert created
+
+
+async def _slot_agent(
+    db: Database,
+    owner_id: str | None,
+    row: Any,
+    scopes: list[str],
+    slot: dict[str, Any],
+    uris_json: str,
+) -> str:
+    """First sign-in on a slot creates its agent (`cloud-<slug>`, name and kind from the slot); a slot that is already bound
+    reuses its agent (Duet's slot is pre-bound to its existing agent). A slot whose agent was revoked stays revoked."""
+    agent_id = slot["agent_id"]
+    if agent_id:
+        if not await _live_agent(db, agent_id):
+            raise OAuthError(
+                "invalid_request", "this cloud agent was revoked; create a new one in the console"
+            )
+    else:
+        agent_id = f"cloud-{slot['slug']}"
+        if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
+            raise OAuthError("invalid_request", "an agent with this slot's id already exists")
+        await _new_agent(db, owner_id, agent_id, slot["kind"], scopes, slot["display_name"])
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE cloud_slots SET agent_id=?, bound_at=COALESCE(bound_at, ?) WHERE slug=?",
+            (agent_id, now(), slot["slug"]),
+        )
+        await _upsert_grant(c, row, agent_id, uris_json, slot["slug"])
+        await audit(c, owner_id, "cloud_slot.bind", slot["slug"], {"agent_id": agent_id})
+    return agent_id
+
+
+async def _create_agent(
+    db: Database, owner_id: str | None, row: Any, scopes: list[str], kind: str, uris_json: str
+) -> str:
+    host = re.sub(
+        r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()
+    ).strip("-")
+    name = row["client_name"]
+    agent_id = ""
+    if row["client_id"] == CLAUDE_CLIENT_ID and not await db.fetchone(
+        "SELECT 1 FROM agents WHERE id=?", (slots.CHAT_AGENT_ID,)
+    ):
+        # TASK-139: a plain /mcp claude.ai sign-in that has no grant (Duet's was detached) is a low-key "Claude chat", not Duet
+        agent_id, name = slots.CHAT_AGENT_ID, "Claude chat"
+    for _ in range(5):
+        if agent_id:
+            break
+        agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
+        if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
+            agent_id = ""
+    await _new_agent(db, owner_id, agent_id, kind, scopes, name)
+    async with db.write() as c:
+        await _upsert_grant(c, row, agent_id, uris_json, "")
     return agent_id
 
 
@@ -467,6 +551,9 @@ async def pending(db: Database) -> list[dict[str, Any]]:
         "SELECT r.id, r.client_id, r.client_name, r.redirect_uri, r.scope_requested, r.resource,"
         " r.created_at, r.changed, g.client_name AS old_name, g.redirect_uris AS old_uris"
         " FROM oauth_requests r LEFT JOIN oauth_grants g ON g.client_id = r.client_id"
+        "  AND g.slot = CASE WHEN r.resource LIKE '%/a/%' THEN"
+        "   substr(r.resource, instr(r.resource, '/a/') + 3, instr(substr(r.resource, instr(r.resource, '/a/') + 3), '/') - 1)"
+        "   ELSE '' END"
         " WHERE r.status='pending' ORDER BY r.created_at"
     )
     out = []
@@ -491,7 +578,7 @@ async def pending(db: Database) -> list[dict[str, Any]]:
 
 async def connections(db: Database) -> list[dict[str, Any]]:
     rows = await db.fetchall(
-        "SELECT g.client_id, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at,"
+        "SELECT g.client_id, g.slot, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at,"
         " (SELECT COUNT(*) FROM tokens t WHERE t.agent_id=a.id AND t.audience IS NOT NULL"
         "   AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)) AS live_tokens"
         " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC",

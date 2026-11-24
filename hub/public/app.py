@@ -6,6 +6,8 @@ It serves exactly four paths and 404s everything else (no dashboard, no admin, n
   POST /brain/mcp             brain-mcp reached through a narrow proxy (its own per-token access rules
                               still apply: public tokens hold no `read_content`)
   GET  /.well-known/oauth-protected-resource[/mcp|/brain/mcp]   RFC 9728 metadata
+  POST /a/<slug>/mcp, /a/<slug>/brain/mcp   (TASK-139) one address per owner-created cloud-agent slot; its PRM under
+                              /.well-known/oauth-protected-resource/a/<slug>/...; unknown slug = 404
 
 Authorization follows the MCP authorization specification 2026-07-28
 (https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): the server is an
@@ -41,6 +43,7 @@ from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.config import Settings
 from hub.limits.ratelimit import RateLimiter
 from hub.mcp.hub import McpHub
+from hub.oauth import slots
 
 log = logging.getLogger("hub.public")
 
@@ -85,7 +88,9 @@ class PublicGate:
         return f"{self.origin}{PRM_PATH}{path}"
 
     def challenge(self, path: str, error: str | None = None) -> str:
-        scope = "brain:read" if path == "/brain/mcp" else "hub:read"  # least privilege per resource
+        scope = (
+            "brain:read" if path.endswith("/brain/mcp") else "hub:read"
+        )  # least privilege per resource
         parts = [f'resource_metadata="{self.metadata_url(path)}"', f'scope="{scope}"']
         if error:
             parts.insert(0, f'error="{error}"')
@@ -109,8 +114,18 @@ class PublicGate:
             and not proxied
         )
 
-    async def authenticate(self, scope: dict[str, Any], path: str) -> AuthContext | Response:
-        """AuthContext, or the 401/403/429 response to send."""
+    async def slot_route(self, scope: MutableMapping[str, Any], brain: bool) -> str | None:
+        """TASK-139: the resource path of a `/a/<slug>/...` request, or None when the slug is not an owner-created slot (404)."""
+        slug = (scope.get("path_params") or {}).get("slug", "")
+        if await slots.get(self.hub_app.state.db, slug) is None:
+            return None
+        return slots.slot_path(slug, brain)
+
+    async def authenticate(
+        self, scope: dict[str, Any], path: str, slotted: bool = False
+    ) -> AuthContext | Response:
+        """AuthContext, or the 401/403/429 response to send. A slot address accepts ONLY tokens issued for that very slot
+        resource (no static tokens, no /mcp or other-slot tokens)."""
         request = Request(scope)
         db = self.hub_app.state.db
         header = request.headers.get("authorization", "")
@@ -122,7 +137,9 @@ class PublicGate:
             )
         resource = self.resource(path)
         try:
-            ctx = await authenticate_token(request, db, token, audiences=(None, resource))
+            ctx = await authenticate_token(
+                request, db, token, audiences=(resource,) if slotted else (None, resource)
+            )
         except HTTPException as e:
             if e.status_code == 429:
                 return JSONResponse({"error": "rate_limited"}, 429, headers=e.headers)
@@ -238,8 +255,8 @@ class PublicMcpEndpoint:
 
     path = "/mcp"
 
-    def __init__(self, gate: PublicGate, mcp: McpHub) -> None:
-        self.gate, self.mcp = gate, mcp
+    def __init__(self, gate: PublicGate, mcp: McpHub, slotted: bool = False) -> None:
+        self.gate, self.mcp, self.slotted = gate, mcp, slotted
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -248,7 +265,11 @@ class PublicMcpEndpoint:
         if not g.host_ok(scope):
             await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
             return
-        ctx = await g.authenticate(scope, self.path)
+        path = self.path
+        if self.slotted and (path := await g.slot_route(scope, False) or "") == "":
+            await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
+            return
+        ctx = await g.authenticate(scope, path, self.slotted)
         if isinstance(ctx, Response):
             await ctx(scope, receive, send)
             return
@@ -268,7 +289,10 @@ class PublicMcpEndpoint:
         if _TRACE_KINDS and ctx.kind in _TRACE_KINDS:
             rx, tx = _trace(scope, ctx, rx, tx)
         try:
-            await self.mcp.public_app(ctx)(scope, rx, tx)  # reduced
+            inner = scope
+            if self.slotted:  # the MCP app serves /mcp only: the slot is already in ctx (the identity), not in the path
+                inner = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
+            await self.mcp.public_app(ctx)(inner, rx, tx)  # reduced
         except* _TooLarge:  # chunked bodies without a Content-Length (the SDK wraps in a group)
             if not started:
                 await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
@@ -279,8 +303,14 @@ class BrainProxyEndpoint:
 
     path = "/brain/mcp"
 
-    def __init__(self, gate: PublicGate, upstream: str, client: httpx.AsyncClient | None = None):
-        self.gate, self.upstream, self._client = gate, upstream, client
+    def __init__(
+        self,
+        gate: PublicGate,
+        upstream: str,
+        client: httpx.AsyncClient | None = None,
+        slotted: bool = False,
+    ):
+        self.gate, self.upstream, self._client, self.slotted = gate, upstream, client, slotted
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -289,7 +319,11 @@ class BrainProxyEndpoint:
         if not self.upstream or not g.host_ok(scope):
             await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
             return
-        ctx = await g.authenticate(scope, self.path)
+        path = self.path
+        if self.slotted and (path := await g.slot_route(scope, True) or "") == "":
+            await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
+            return
+        ctx = await g.authenticate(scope, path, self.slotted)
         if isinstance(ctx, Response):
             await ctx(scope, receive, send)
             return
@@ -311,7 +345,7 @@ class BrainProxyEndpoint:
         # the key proves the assertion comes from the hub, not from a client of the private listener.
         key = g.brain_proxy_key()
         if key:
-            headers["x-hub-resource"] = g.resource(self.path)
+            headers["x-hub-resource"] = g.resource(path)
             headers["x-hub-proxy-key"] = key
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0))
         try:
@@ -327,7 +361,7 @@ class BrainProxyEndpoint:
         try:
             out = {k: v for k, v in resp.headers.items() if k.lower() in PROXY_RESPONSE_HEADERS}
             if resp.status_code == 401:
-                out["WWW-Authenticate"] = g.challenge(self.path, "invalid_token")
+                out["WWW-Authenticate"] = g.challenge(path, "invalid_token")
             await send(
                 {
                     "type": "http.response.start",
@@ -405,12 +439,19 @@ def create_public_app(
         [gate.origin] if settings.public_oauth_enabled else []
     )  # the hub's own AS only once it is switched on (TASK-023); until then static tokens
 
-    def prm(path: str, resource: str | None = None) -> Any:
+    def prm(
+        path: str, resource: str | None = None, slotted: bool = False, brain: bool = False
+    ) -> Any:
         async def handler(request: Request) -> Response:
             if not gate.host_ok(request.scope):
                 return JSONResponse({"error": "not_found"}, 404)
+            where = path
+            if slotted:  # TASK-139: only an owner-created slot has metadata
+                where = await gate.slot_route(request.scope, brain) or ""
+                if not where:
+                    return JSONResponse({"error": "not_found"}, 404)
             doc = {
-                "resource": resource or gate.resource(path),
+                "resource": resource or gate.resource(where),
                 "authorization_servers": servers,
                 "scopes_supported": SCOPES_SUPPORTED,
                 "bearer_methods_supported": ["header"],
@@ -431,8 +472,23 @@ def create_public_app(
         ),  # the origin itself
         Route(f"{PRM_PATH}/mcp", endpoint=prm("/mcp"), methods=["GET", "HEAD"]),
     ]
+    routes += [  # TASK-139: per-agent addresses (the slug must be an owner-created slot, else 404)
+        Route("/a/{slug}/mcp", endpoint=PublicMcpEndpoint(gate, mcp, True)),
+        Route(
+            f"{PRM_PATH}/a/{{slug}}/mcp", endpoint=prm("", slotted=True), methods=["GET", "HEAD"]
+        ),
+    ]
     if settings.public_brain_url:
         routes += [
+            Route(
+                "/a/{slug}/brain/mcp",
+                endpoint=BrainProxyEndpoint(gate, settings.public_brain_url, brain_client, True),
+            ),
+            Route(
+                f"{PRM_PATH}/a/{{slug}}/brain/mcp",
+                endpoint=prm("", slotted=True, brain=True),
+                methods=["GET", "HEAD"],
+            ),
             Route(
                 "/brain/mcp",
                 endpoint=BrainProxyEndpoint(gate, settings.public_brain_url, brain_client),

@@ -28,10 +28,30 @@ Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_
 <p class="muted">No connector is waiting for approval.</p>
 {% endif %}
 {% if oauth.error %}<p class="danger">{{ oauth.error }}</p>{% endif %}
+<h3>Cloud agents <span class="muted">one address per agent: each gets its own identity</span></h3>
+{% if oauth.slots is defined and oauth.slots is not none %}
+{% for x in oauth.slots %}
+<div class="card">
+<b>{{ x.display_name }}</b> <span class="badge">{{ x.kind }}</span> <span class="muted">{{ x.slug }}</span>
+· {% if x.agent_id %}agent <code>{{ x.agent_id }}</code>{% if not x.active %} <span class="badge">revoked</span>{% endif %}{% else %}<span class="muted">not signed in yet</span>{% endif %}
+· <span class="muted">last used {{ x.last_used or "never" }}</span>
+<div><code>{{ x.url }}</code> <button type="button" class="copy" data-copy="{{ x.url }}" aria-label="Copy the connector URL">Copy URL</button></div>
+{% if x.legacy_grants %}<div class="muted">This agent is still reachable through the old shared /mcp connector.
+<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Detach {{ x.display_name }} from the old /mcp connector? Its old connector stops working." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button></div>{% endif %}
+</div>
+{% else %}
+<p class="muted">No cloud agent addresses yet.</p>
+{% endfor %}
+<form class="card" hx-post="/dashboard/oauth/slots" hx-target="#oauth-panel" hx-swap="outerHTML">
+<label>Name <input name="name" maxlength="60" placeholder="Research Claude" required></label>
+<label>Kind <select name="kind">{% for k in oauth.slot_kinds %}<option>{{ k }}</option>{% endfor %}</select></label>
+<button>Add cloud agent</button>
+</form>
+{% endif %}
 <h3>Connected</h3>
 {% for c in oauth.connections %}
 <div class="card">
-<b>{{ c.client_name }}</b>{% if c.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %} <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
+<b>{{ c.client_name }}</b>{% if c.slot %} <span class="badge">/a/{{ c.slot }}</span>{% endif %}{% if c.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %} <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
 {% if c.active %}· {{ c.scopes|join(", ") }} · {{ c.live_tokens }} live token(s)
 <button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}?" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
 {% if c.auto_listed %}<div class="muted">auto-approved app: to block it, remove it from HUB_OAUTH_AUTO_APPROVE (revoking only ends its current tokens: it is approved again the next time it connects)</div>{% endif %}
