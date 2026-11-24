@@ -101,6 +101,9 @@ class Pusher:
         self.pushed = deque[float]()
         self.suppressed = 0
         self.me: str | None = None
+        self.react_cursor: int | None = (
+            None  # TASK-142: the last reaction id seen (None = not baselined yet)
+        )
 
     def _remember(self, mid: str) -> None:
         self.seen[mid] = None
@@ -141,6 +144,41 @@ class Pusher:
             )
         return new
 
+    async def push_reactions(self) -> int:
+        """TASK-142: tell Claude when someone reacted to one of MY messages (one short event each, same cap as messages).
+        The first call only records where we are (an old backlog is not pushed). A hub without the endpoint is ignored."""
+        try:
+            res = await self.link.reactions(self.react_cursor)
+        except HubUnavailable:
+            return 0
+        items = [r for r in res.get("reactions", []) if isinstance(r, dict) and "id" in r]
+        nxt = res.get("next_since")
+        first = self.react_cursor is None
+        if nxt is not None:
+            self.react_cursor = max(self.react_cursor or 0, int(nxt))
+        if first:
+            return 0
+        sent = 0
+        for r in items:
+            if not self._allow():
+                self.suppressed += 1
+                continue
+            self.pushed.append(self.clock())
+            body = escape_markup(json.dumps(r, ensure_ascii=False))
+            meta = {
+                "kind": "reaction",
+                "trust": r.get("trust")
+                if r.get("trust") == "owner_verified"
+                else "untrusted_peer_content",
+                "from_id": _meta_value(r.get("by", "")),
+                "room": _meta_value(r.get("room", "")),
+                "seq": _meta_value(r.get("seq", "")),
+                "id": _meta_value(r.get("message_id", "")),
+            }
+            await self.server.notify_channel(body, meta)
+            sent += 1
+        return sent
+
     async def _baseline(self) -> int | None:
         """Skip what was already unread when the session started (SessionStart reported the
         count; pushing a backlog at once would only flood the context). Returns the cursor."""
@@ -169,6 +207,7 @@ class Pusher:
             try:
                 if not based:
                     cursor = await self._baseline()
+                    await self.push_reactions()  # records the reaction cursor (pushes nothing)
                     based = True
                     delay = 1.0
                 if self.me is None:
@@ -178,6 +217,7 @@ class Pusher:
                 delay = 1.0  # reset only after a successful answer
                 envs = [m for m in res.get("messages", []) if isinstance(m, dict) and "id" in m]
                 await self.push_batch(envs)
+                await self.push_reactions()
                 if res.get("next_since") is not None:
                     cursor = max(cursor or 0, int(res["next_since"]))
             except HubUnavailable:

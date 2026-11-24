@@ -99,14 +99,76 @@
   });
 
   // ---- live feed (overview) and live chat (room page) over the dashboard SSE stream ----
+  // TASK-142: local-time stamps ("3:07 PM", "Mon 11:42 PM" when not today; the ISO time is the tooltip) and emoji reactions
+  var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  function fmtTs(iso) {
+    var d = new Date(iso); if (isNaN(d.getTime())) return "";
+    var h = d.getHours(), mm = ("0" + d.getMinutes()).slice(-2), t = (h % 12 || 12) + ":" + mm + " " + (h < 12 ? "AM" : "PM"), n = new Date();
+    return d.toDateString() === n.toDateString() ? t : DAYS[d.getDay()] + " " + t;
+  }
+  function stamp(el) { var t = fmtTs(el.getAttribute("datetime")); if (t) el.textContent = t; }
+  function stampAll(scope) { $$("time.ts", scope).forEach(stamp); }
+  function tsEl(iso) { var t = doc.createElement("time"); t.className = "ts"; t.setAttribute("datetime", iso || ""); t.title = iso || ""; t.textContent = fmtTs(iso); return t; }
+  stampAll();
+  function renderReacts(box, id, list, can) {
+    box.replaceChildren();
+    (list || []).forEach(function (r) {
+      var b = doc.createElement("button"); b.type = "button"; b.className = "rchip" + ((r.by || []).indexOf("ayman") >= 0 ? " mine" : "");
+      b.setAttribute("data-react", id); b.setAttribute("data-emoji", r.emoji); b.title = (r.by || []).join(", "); if (!can) b.disabled = true;
+      b.appendChild(doc.createTextNode(r.emoji + " ")); var s = doc.createElement("span"); s.textContent = String(r.count); b.appendChild(s); box.appendChild(b);
+    });
+    if (can) { var a = doc.createElement("button"); a.type = "button"; a.className = "addr"; a.setAttribute("data-pick", id); a.setAttribute("aria-label", "Add a reaction"); a.title = "React"; a.textContent = "☺"; box.appendChild(a); }
+  }
+  function csrfPost(url, fields) {
+    var f = new URLSearchParams(fields);
+    return fetch(url, { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded" }, body: f.toString() });
+  }
+  function react(id, emoji) {
+    csrfPost("/dashboard/messages/" + encodeURIComponent(id) + "/react", { emoji: emoji }).then(function (r) { return r.ok ? r.json() : r.json().then(function (j) { throw new Error((j && (j.detail && (j.detail.message || j.detail))) || r.status); }); }).then(function (j) {
+      var box = doc.querySelector('.reacts[data-for="' + id + '"]'); if (box) renderReacts(box, id, j.reactions, true);
+    }).catch(function (e) { toast("could not react: " + (e && e.message ? e.message : "error")); });
+  }
+  var pickerFor = null;
+  function closePicker() { var p = doc.getElementById("picker"); if (p) p.hidden = true; pickerFor = null; }
+  function openPicker(id, anchor) {
+    var p = doc.getElementById("picker"); if (!p) return;
+    pickerFor = id; p.hidden = false;
+    var r = anchor.getBoundingClientRect(), w = p.offsetWidth || 260, left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left)), top = r.top - p.offsetHeight - 6;
+    if (top < 8) top = r.bottom + 6;
+    p.style.left = left + "px"; p.style.top = top + "px";
+  }
+  doc.addEventListener("click", function (e) {
+    var chip = e.target.closest ? e.target.closest("[data-react]") : null;
+    if (chip) { react(chip.getAttribute("data-react"), chip.getAttribute("data-emoji")); return; }
+    var add = e.target.closest ? e.target.closest("[data-pick]") : null;
+    if (add) { var same = pickerFor === add.getAttribute("data-pick") && !doc.getElementById("picker").hidden; closePicker(); if (!same) openPicker(add.getAttribute("data-pick"), add); return; }
+    var pe = e.target.closest ? e.target.closest("[data-pickemoji]") : null;
+    if (pe && pickerFor) { var id = pickerFor; closePicker(); react(id, pe.getAttribute("data-pickemoji")); return; }
+    if (!e.target.closest || !e.target.closest("#picker")) closePicker();
+  });
+  doc.addEventListener("keydown", function (e) { if (e.key === "Escape") closePicker(); });
+  // long-press on a bubble (touch) opens the picker; a normal tap or a scroll does not
+  (function () {
+    var timer = null;
+    function cancel() { if (timer) { clearTimeout(timer); timer = null; } }
+    doc.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "mouse" || !e.target.closest) return;
+      var li = e.target.closest("#feed li[data-id]"); if (!li || e.target.closest("button,a,summary")) return;
+      var add = li.querySelector("[data-pick]"); if (!add) return;
+      cancel(); timer = setTimeout(function () { timer = null; openPicker(li.getAttribute("data-id"), add); }, 450);
+    });
+    ["pointerup", "pointermove", "pointercancel", "scroll"].forEach(function (n) { doc.addEventListener(n, cancel, true); });
+  })();
   function bubble(m, mine) {
     var li = doc.createElement("li"); if (mine) li.className = "me"; if (m.kind === "system" || m.kind === "status") li.className = "sys";
-    var meta = doc.createElement("div"); meta.className = "meta"; meta.textContent = (m.from || "") + (m.kind ? " · " + m.kind : ""); meta.title = m.sent_at || "";
+    if (m.id) li.setAttribute("data-id", m.id);
+    var meta = doc.createElement("div"); meta.className = "meta"; var who = doc.createElement("span"); who.className = "who"; who.textContent = (m.from || "") + (m.kind ? " · " + m.kind : ""); meta.appendChild(who); meta.appendChild(doc.createTextNode(" · ")); meta.appendChild(tsEl(m.sent_at));
     var quote = null; if (m.reply_to) { quote = doc.createElement("div"); quote.className = "quote"; var qb = doc.createElement("b"); qb.textContent = m.reply_to.from || ""; quote.appendChild(qb); quote.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); }
     var body = doc.createElement("div"); body.textContent = m.content;
     if ((m.content || "").length > 240) { var d = doc.createElement("details"); d.className = "long"; var sm = doc.createElement("summary"); sm.textContent = m.content.slice(0, 140) + "… show all"; d.appendChild(sm); d.appendChild(body); body = d; }
     li.appendChild(meta); if (quote) li.appendChild(quote); li.appendChild(body);
     if (m.id && m.kind !== "system" && m.kind !== "status" && doc.getElementById("thread-root")) { var rb = doc.createElement("button"); rb.type = "button"; rb.className = "reply"; rb.textContent = "Reply"; rb.setAttribute("data-reply", m.id); rb.setAttribute("data-from", m.from || ""); li.appendChild(rb); }
+    if (m.id && m.kind !== "system" && m.kind !== "status" && doc.getElementById("picker")) { var box = doc.createElement("div"); box.className = "reacts"; box.setAttribute("data-for", m.id); renderReacts(box, m.id, m.reactions, !!doc.getElementById("thread-root")); li.appendChild(box); }
     return li;
   }
   var feed = $("#feed"), state = $("#feed-state");
@@ -121,9 +183,14 @@
       if (room && m.room_id !== room) return;
       var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
       var li = bubble(m, m.from === "ayman");
-      if (!room) { var meta = li.firstChild; meta.textContent = (m.room || "") + " · " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
+      if (!room) { li.firstChild.firstChild.textContent = (m.room || "") + " \u00b7 " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
       while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
       if (room && stick) toBottom();
+    });
+    es.addEventListener("reaction", function (e) {  // TASK-142: the chips of one message changed (anyone, any side): no reload
+      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      if (!room || m.room_id !== room) return;
+      var box = feed.querySelector('.reacts[data-for="' + m.message_id + '"]'); if (box) renderReacts(box, m.message_id, m.reactions, !!doc.getElementById("thread-root"));
     });
     es.addEventListener("lagging", function () { if (state) state.textContent = "lagging: reload the page"; es.close(); });
     es.onerror = function () { if (state) state.textContent = "reconnecting…"; };

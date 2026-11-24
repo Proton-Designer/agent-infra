@@ -15,6 +15,7 @@ from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.limits import Limits
 from hub.limits.manager import HOP_LIMIT
+from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -340,7 +341,7 @@ async def history(
         params["q"] = _fts_phrase(q)
     sql += " ORDER BY m.seq DESC LIMIT :limit"
     rows = await db.fetchall(sql, params)
-    msgs = [to_envelope(r) for r in reversed(rows)]
+    msgs = await reactions.attach(db, [to_envelope(r) for r in reversed(rows)])
     return {
         "messages": msgs,
         "next_before": msgs[0]["seq"] if len(msgs) == limit else None,

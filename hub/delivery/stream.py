@@ -1,7 +1,7 @@
 """Push: SSE `GET /v1/stream` and WebSocket `GET /v1/ws` (docs/20 §6).
 
 Both deliver the same events, each as `{event, id?, data}`:
-  hello, message (full §9 envelope), presence, task_update, member_joined, member_left.
+  hello, message (full §9 envelope), reaction (TASK-142), presence, task_update, member_joined, member_left.
 Message content is fetched at delivery time with a membership check, never carried by the
 notifier. Reconnect with `?since=<seq>` (or `Last-Event-ID` on SSE) to replay missed messages.
 """
@@ -25,6 +25,7 @@ from hub.db.util import now
 from hub.delivery.inbox import fetch_inbox
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
+from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["stream"])
@@ -42,7 +43,7 @@ async def _envelope(db: Database, agent_id: str, seq: int) -> dict[str, Any] | N
         " WHERE m.seq = ?",
         (agent_id, seq),
     )
-    return to_envelope(row) if row else None
+    return (await reactions.attach(db, [to_envelope(row)]))[0] if row else None
 
 
 QUEUE_MAX = 1000

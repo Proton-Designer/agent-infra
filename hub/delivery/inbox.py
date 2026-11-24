@@ -12,6 +12,7 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.notify import Notifier, get_notifier
+from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["inbox"])
@@ -54,7 +55,7 @@ async def fetch_inbox(
         )
     sql += " ORDER BY m.seq LIMIT :limit"
     params["limit"] = limit
-    return [to_envelope(r) for r in await db.fetchall(sql, params)]
+    return await reactions.attach(db, [to_envelope(r) for r in await db.fetchall(sql, params)])
 
 
 @router.get("/inbox")
@@ -83,7 +84,9 @@ async def inbox(
         if msgs:
             return {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= 0 or notifier.take_poke(
+            ctx.agent_id
+        ):  # a reaction poked me: answer now so the caller looks at /v1/reactions
             return {"messages": [], "next_since": since, "retry": True}
         await notifier.wait(ctx.agent_id, mark, remaining)
 

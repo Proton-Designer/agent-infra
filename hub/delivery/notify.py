@@ -39,6 +39,10 @@ class Notifier:
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
         self._subs: dict[str, set[Subscription]] = defaultdict(set)
         self._taps: set[Subscription] = set()
+        self._pokes: set[str] = set()
+        self._rtaps: set[Subscription] = (
+            set()
+        )  # reaction events for the dashboard only (the message taps feed wakes: never mix)
 
     def is_listening(self, agent_id: str) -> bool:
         """A push stream or a long-poll is open for this agent right now."""
@@ -77,6 +81,34 @@ class Notifier:
             for sub in self._subs.get(agent_id, ()):
                 if tiers is None or sub.tier in tiers:
                     sub.offer((type_, data))
+
+    async def publish_reaction(
+        self, room_id: str, event: dict[str, Any], member_ids: list[str], poke: str | None = None
+    ) -> None:
+        """A reaction changed (TASK-142): a `reaction` event to the room's members and to the dashboard taps. `poke` names the
+        author whose long-poll should return early (it carries no seq: reactions are read from their own cursor)."""
+        for tap in self._rtaps:
+            tap.offer(("reaction", event))
+        await self.emit("reaction", event, member_ids)
+        if poke:
+            self._pokes.add(poke)
+            for ev in self._waiters.get(poke, ()):
+                ev.set()
+
+    def tap_reactions(self, maxsize: int = 1000) -> Subscription:
+        sub = Subscription("*", "owner", maxsize)
+        self._rtaps.add(sub)
+        return sub
+
+    def untap_reactions(self, sub: Subscription) -> None:
+        self._rtaps.discard(sub)
+
+    def take_poke(self, agent_id: str) -> bool:
+        """True once after a reaction poked this agent (it must look at its reactions now)."""
+        if agent_id in self._pokes:
+            self._pokes.discard(agent_id)
+            return True
+        return False
 
     def tap(self, maxsize: int = 1000) -> Subscription:
         """Every committed message, regardless of recipients. Owner dashboard only. Overflow is

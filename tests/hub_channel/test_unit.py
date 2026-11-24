@@ -55,6 +55,11 @@ class FakeLink:
         await self.inbox_sleep(wait_s)  # a long-poll with nothing newer than the cursor
         return {"messages": [], "next_since": since, "retry": True}
 
+    async def reactions(
+        self, since
+    ):  # TASK-142: nothing reacted (the push tests do not look at reactions)
+        return {"reactions": [], "next_since": since or 0}
+
     async def inbox_sleep(self, wait_s: float) -> None:
         self.waited.append(wait_s)
         raise asyncio.CancelledError  # stop the loop after one empty window

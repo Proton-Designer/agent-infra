@@ -16,6 +16,7 @@ from hub.rooms.errors import HubError, RateLimited
 AGENT_SENDS_PER_MIN = 30
 ROOM_MSGS_PER_MIN = 120
 TOOL_CALLS_PER_MIN = 120  # MCP tool calls of any kind, per agent (owner exempt)
+REACTS_PER_MIN = 30  # emoji reactions, per agent (the same budget as sends)
 ROOM_OPS_PER_MIN = 20  # create_room / invite / opening a new DM, per agent
 HOP_LIMIT = max(
     2, int(os.environ.get("HUB_HOP_LIMIT", "6"))
@@ -30,11 +31,13 @@ class Limits:
         room_per_min: int = ROOM_MSGS_PER_MIN,
         room_ops_per_min: int = ROOM_OPS_PER_MIN,
         tool_calls_per_min: int = TOOL_CALLS_PER_MIN,
+        reacts_per_min: int = REACTS_PER_MIN,
     ) -> None:
         self.agent_sends = RateLimiter(agent_per_min, 60, clock)
         self.room_msgs = RateLimiter(room_per_min, 60, clock)
         self.room_ops = RateLimiter(room_ops_per_min, 60, clock)
         self.tool_calls = RateLimiter(tool_calls_per_min, 60, clock)
+        self.reacts = RateLimiter(reacts_per_min, 60, clock)
 
     # --- global pause (persisted in hub_state) -------------------------------------------
     @staticmethod
@@ -86,6 +89,14 @@ class Limits:
         if hit is not None:
             idx, wait = hit
             await self._refuse(db, ctx.agent_id, room_id, ("agent", "room")[idx], wait)
+
+    async def check_react(self, db: Database, ctx: Any, room_id: str) -> None:
+        """Per-agent 30/min for reactions (owner exempt, like sends); audited on deny."""
+        if ctx.tier == "owner":
+            return
+        wait = self.reacts.try_acquire(ctx.agent_id)
+        if wait > 0:
+            await self._refuse(db, ctx.agent_id, room_id, "react", wait)
 
     async def peek_send(self, db: Database, ctx: Any) -> None:
         """Refuse an exhausted sender early (before a DM room is created) without consuming."""

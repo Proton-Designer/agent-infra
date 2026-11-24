@@ -23,7 +23,7 @@ async def test_voice_token_lists_exactly_the_subset(env: Env):
         assert "never blocks" in (tl["wait_for_message"].description or "")
         assert "never an approval" in (tl["read_inbox"].description or "")
     async with env.session("alice") as s:  # other kinds keep the full list
-        assert len((await s.list_tools()).tools) == 24
+        assert len((await s.list_tools()).tools) == 25
 
 
 @with_env

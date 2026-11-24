@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sse_starlette.sse import EventSourceResponse
 
@@ -30,6 +30,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.stream import RECHECK_S, _still_valid
 from hub.limits import Limits, get_limits
+from hub.messages import reactions
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
 from hub.oauth import service as oauth
@@ -159,7 +160,7 @@ async def recent_messages(db: Database) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         ENVELOPE_SELECT + " ORDER BY m.seq DESC LIMIT ?", (RECENT,)
     )  # all rooms: the owner sees everything, and page views are audited
-    return [_short(r) for r in rows]
+    return await reactions.attach(db, [_short(r) for r in rows])
 
 
 async def _owner_or_redirect(request: Request) -> AuthContext | Response:
@@ -321,39 +322,69 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
     notifier = request.app.state.notifier
     async with db.write() as c:
         await audit(c, ctx.agent_id, "dashboard.stream", None, {"ip": client_ip(request)})
-    tap = notifier.tap()
+    tap, rtap = notifier.tap(), notifier.tap_reactions()
 
     async def events() -> AsyncIterator[dict[str, str]]:
+        getters: dict[str, asyncio.Task[Any]] = {}
         try:
             yield {"event": "hello", "data": json.dumps({"server_time": now()})}
             while True:
                 if tap.overflowed and tap.queue.empty():
                     yield {"event": "lagging", "data": "{}"}  # events were dropped: reload
                     return
-                try:
-                    _type, data = await asyncio.wait_for(tap.queue.get(), RECHECK_S)
-                except TimeoutError:
-                    data = None
+                for name, q in (("m", tap.queue), ("r", rtap.queue)):
+                    if name not in getters:
+                        getters[name] = asyncio.ensure_future(q.get())
+                done, _ = await asyncio.wait(
+                    getters.values(), timeout=RECHECK_S, return_when=asyncio.FIRST_COMPLETED
+                )
                 # The cookie token may have been revoked since the stream opened.
                 if not await _still_valid(db, ctx.token_id, ctx.agent_id):
                     return
-                if data is None:
-                    continue
-                row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (data["seq"],))
-                if row is not None:
-                    short = _short(row)
-                    if short.get(
-                        "thread_root"
-                    ):  # a live reply quotes what it answers (TASK-114), same as a page load
-                        root = await db.fetchone(
-                            ENVELOPE_SELECT + " WHERE m.id = ?", (short["thread_root"],)
-                        )
-                        if root is not None:
-                            rs = _short(root)
-                            short["reply_to"] = {"from": rs["from"], "snippet": rs["content"][:90]}
-                    yield {"event": "message", "data": json.dumps(short)}
+                for name in [n for n, t in getters.items() if t in done]:
+                    _type, data = getters.pop(name).result()
+                    if (
+                        name == "r"
+                    ):  # TASK-142: a reaction changed: the chips of that one message, nothing else
+                        yield {
+                            "event": "reaction",
+                            "data": json.dumps(
+                                {
+                                    k: data[k]
+                                    for k in (
+                                        "message_id",
+                                        "room_id",
+                                        "reactions",
+                                        "emoji",
+                                        "added",
+                                        "by",
+                                    )
+                                }
+                            ),
+                        }
+                        continue
+                    row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (data["seq"],))
+                    if row is not None:
+                        short = _short(row)
+                        short["reactions"] = []
+                        if short.get(
+                            "thread_root"
+                        ):  # a live reply quotes what it answers (TASK-114), same as a page load
+                            root = await db.fetchone(
+                                ENVELOPE_SELECT + " WHERE m.id = ?", (short["thread_root"],)
+                            )
+                            if root is not None:
+                                rs = _short(root)
+                                short["reply_to"] = {
+                                    "from": rs["from"],
+                                    "snippet": rs["content"][:90],
+                                }
+                        yield {"event": "message", "data": json.dumps(short)}
         finally:
+            for t in getters.values():
+                t.cancel()
             notifier.untap(tap)
+            notifier.untap_reactions(rtap)
 
     return EventSourceResponse(events(), ping=15, headers=SECURITY_HEADERS)
 
@@ -504,3 +535,18 @@ async def oauth_slot_finish_move(
     except cloud_slots.SlotError as e:
         return await _oauth_panel(request, str(e))
     return await _oauth_panel(request)
+
+
+@router.post("/messages/{message_id}/react")
+async def console_react(
+    message_id: str,
+    request: Request,
+    emoji: str = Form(max_length=16),
+    ctx: AuthContext = Depends(auth.owner),
+) -> JSONResponse:
+    """TASK-142: Ayman reacts from the console (toggle). The reaction is HIS (identity from the console session)."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    res = await reactions.toggle(db, ctx, message_id, emoji, limits=get_limits(request.app.state))
+    await reactions.publish(request.app.state, db, res, ctx.kind)
+    return JSONResponse({k: res[k] for k in ("message_id", "emoji", "added", "reactions")})

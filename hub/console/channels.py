@@ -9,6 +9,7 @@ from typing import Any
 
 from hub.console.service import ago
 from hub.db.conn import Database
+from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT
 
 FEED_LIMIT = 50
@@ -142,7 +143,7 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
     msgs = await db.fetchall(
         ENVELOPE_SELECT + " WHERE m.room_id=? ORDER BY m.seq DESC LIMIT ?", (room_id, FEED_LIMIT)
     )
-    shown = [_short(r) for r in reversed(msgs)]
+    shown = await reactions.attach(db, [_short(r) for r in reversed(msgs)])
     by_id = {m["id"]: m for m in shown}
     for m in shown:  # a reply names what it answers (when that message is in the window)
         root = by_id.get(m["thread_root"]) if m.get("thread_root") else None
