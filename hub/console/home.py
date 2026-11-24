@@ -29,7 +29,12 @@ TEST_TEXT = re.compile(
     r"\be2e\b|\(ignore\)|\bselftest\b|\bredteam\b|\bzz-|\bval-", re.I
 )  # a notice about throwaway test data
 SYSTEM_LINE = re.compile(r"^(connected:|agent \S{1,80} left\b)", re.I)
-HUB_KINDS = ("paused", "oauth", "dod", "ring")  # the non-agent cards, taken from service.needs_you
+HUB_KINDS = (
+    "paused",
+    "oauth",
+    "ring",
+)  # the non-agent cards (a human must decide or act); the DoD check is a health problem, not a card
+HEALTH_HREF = "/dashboard/security"
 SNOOZE = "needs_snooze"
 DONE = "needs_done"
 SUMMARY_MAX = 200
@@ -67,16 +72,37 @@ def is_test(agent_id: str | None, revoked: bool = False) -> bool:
 async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
     """agent id -> {revoked, team: {id, name, status} | None} (a member's newest non-archived team wins)."""
     out: dict[str, dict[str, Any]] = {}
-    for r in await db.fetchall("SELECT id, revoked_at FROM agents"):
-        out[r["id"]] = {"revoked": bool(r["revoked_at"]), "team": None}
+    for r in await db.fetchall("SELECT id, revoked_at, display_name FROM agents"):
+        out[r["id"]] = {
+            "revoked": bool(r["revoked_at"]),
+            "team": None,
+            "display": r["display_name"],
+            "role": None,
+        }
     for r in await db.fetchall(
-        "SELECT tm.agent_id, t.id, t.name, t.status FROM team_members tm JOIN teams t ON t.id=tm.team_id WHERE tm.removed_at IS NULL"
+        "SELECT tm.agent_id, tm.role_title, t.id, t.name, t.status FROM team_members tm JOIN teams t ON t.id=tm.team_id WHERE tm.removed_at IS NULL"
         " ORDER BY (t.status='archived'), t.created_at DESC"
     ):
-        info = out.setdefault(r["agent_id"], {"revoked": False, "team": None})
+        info = out.setdefault(
+            r["agent_id"], {"revoked": False, "team": None, "display": None, "role": None}
+        )
         if info["team"] is None:
             info["team"] = {"id": r["id"], "name": r["name"], "status": r["status"]}
+            info["role"] = r["role_title"]
     return out
+
+
+def friendly_name(agent: str, info: dict[str, Any] | None) -> str:
+    """A person-readable name: "iMessage GTM tracker lead" for a team member, the display name, else the id with spaces."""
+    if agent == "jarvis-orch":
+        return "Jarvis"
+    i = info or {}
+    t, role = i.get("team"), (i.get("role") or "").strip()
+    if t and role:
+        return f"{t['name']} {role[:1].lower() + role[1:]}"
+    if i.get("display"):
+        return _text(i["display"], 60)
+    return agent.replace("-", " ").replace("_", " ")
 
 
 def _asks(data_json: str | None) -> list[str]:
@@ -105,7 +131,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         return cards.setdefault(
             f"agent:{agent}",
             {
-                "key": f"agent:{agent}", "kind": "agent", "agent": agent,
+                "key": f"agent:{agent}", "kind": "agent", "agent": agent, "name": friendly_name(agent, i),
                 "team": {"id": t["id"], "name": t["name"]} if t else None,
                 "count": 0, "since": None, "latest_at": None, "summary": "", "asks": [],
                 "parts": [], "href": "/dashboard/work", "_dm_room": None, "_dm_top": 0, "_ops": [],
@@ -248,12 +274,13 @@ async def _ack_times(db: Database, owner: str, kind: str) -> dict[str, str]:
 
 def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
     ag = c.get("agent")
-    t = c.get("team")
     n = c["count"]
     if c["kind"] == "agent":
-        who = f"{ag}" + (f" ({t['name']})" if t else "")
         has_task = any(p["type"] in ("task", "blocker") for p in c["parts"])
-        c["title"] = f"{who} {'is waiting for your answer' if has_task else 'wrote to you'}"
+        c["title"] = (
+            f"Your {c['name']} {'is waiting for your answer' if has_task else 'wrote to you'}"
+        )
+        c["tip"] = ag
     else:
         c["title"] = c.get("title") or c["summary"]
     c["age"] = svc.ago(c["since"], now) if c["since"] else "now"
@@ -322,7 +349,7 @@ async def build(
         "setup": {"steps_left": left, "href": "/dashboard/setup"} if left else None,
     }  # fmt: skip
     return {
-        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local:%H:%M}",
+        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local.hour % 12 or 12}:{local:%M} {local:%p}",
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
         "earlier": await _earlier(db, now, zone, done_today),
@@ -339,6 +366,19 @@ def headline(n: int) -> str:
     return f"{n} things need you."
 
 
+def _join(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def health_sentence(health: list[dict[str, Any]]) -> str:
+    """One plain sentence about what is wrong ("The Brain indexer is down and backups haven't run yet."), "" when nothing is."""
+    clauses = [h["text"] for h in health if h.get("text")]
+    if not clauses:
+        return ""
+    s = _join(clauses)
+    return s[:1].upper() + s[1:] + "."
+
+
 def briefing(
     items: list[dict[str, Any]],
     done_today: list[dict[str, Any]],
@@ -346,21 +386,24 @@ def briefing(
     online: int,
     health: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    """Short sentences in a fixed order: what needs you (by team) -> what got done today -> who is online -> problems."""
     parts: list[str] = []
     if items:
-        names = [i["title"] for i in items[:3]]
-        more = len(items) - 3
-        parts.append(
-            "Waiting on you: " + "; ".join(names) + (f"; and {more} more." if more > 0 else ".")
-        )
+        who = [f"your {i['name']}" if i.get("name") else i["title"] for i in items]
+        shown = who[:3]
+        more = len(who) - 3
+        if len(items) == 1 and items[0].get("name"):
+            parts.append(items[0]["title"] + ".")
+        else:
+            parts.append(
+                "Waiting on you: " + _join(shown + ([f"{more} more"] if more > 0 else [])) + "."
+            )
     else:
         parts.append("No one is waiting on you.")
     if done_today:
         titles = ", ".join(f"“{d['title']}”" for d in done_today[:3])
         n = len(done_today)
-        parts.append(
-            f"{n} directive{'s' if n != 1 else ''} completed today: {titles}{' and more' if n > 3 else ''}."
-        )
+        parts.append(f"Finished today: {titles}{' and more' if n > 3 else ''}.")
     if passes:
         parts.append(
             f"The librarian finished {passes} review pass{'es' if passes != 1 else ''} today."
@@ -368,11 +411,13 @@ def briefing(
     parts.append(
         f"{online} agent{'s' if online != 1 else ''} {'are' if online != 1 else 'is'} online."
     )
-    for h in health:
-        parts.append(h["text"] + ("" if h["text"].endswith(".") else "."))
+    problems = health_sentence(health)
+    if problems:
+        parts.append(problems)
     return {
         "headline": headline(len(items)), "needs_count": len(items),
         "tone": "attention" if items else "quiet", "paragraph": " ".join(parts),
+        "health": problems, "health_href": HEALTH_HREF,
     }  # fmt: skip
 
 
@@ -442,28 +487,61 @@ async def _librarian_passes(db: Database, now: datetime, zone: ZoneInfo) -> int:
     return int(r["n"]) if r else 0
 
 
+# plain-words clause for each status-bar key (a problem only; healthy and "off" items never get here)
+HEALTH_WORDS = {
+    "neo4j": "the knowledge graph is down", "brain-indexer": "the Brain indexer is down",
+    "exposure": "public access is failing", "slack": "Slack needs a look", "email": "email needs a look",
+    "hub-node": "the agent launcher on the Mac Mini is down", "mini-worker": "the helper worker is down",
+    "selftest": "the nightly self-check is failing", "neo4j-agent": "the agents' knowledge graph is down",
+    "tailscaled": "Tailscale is down", "dod": "a definition-of-done check is failing",
+}  # fmt: skip
+
+
 async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
-    """Problems only, in plain words; [] when all is well."""
+    """Problems only, in plain words ("text" is a clause that starts lower-case); [] when all is well. Never a raw "label: value"."""
     bar = await svc.status_bar(db, app_state, owner, needs=[])
-    words = {
-        "hub": "The hub is paused", "neo4j": "The knowledge graph is down", "brain-indexer": "The Brain indexer is down",
-        "exposure": "Public exposure is failing", "slack": "Slack needs a look", "ring": "The Spectre ring session expired",
-        "email": "Email needs a look",
-    }  # fmt: skip
     out: list[dict[str, Any]] = []
     for it in bar["items"]:
-        if it["state"] not in (svc.WARN, svc.BAD) or it["key"] == "online":
+        # the hub being paused and the expired ring session are Needs-you cards (a person must act), so not repeated here
+        if it["state"] not in (svc.WARN, svc.BAD) or it["key"] in ("online", "hub", "ring"):
             continue
         if it["key"] == "backup":
             text = (
-                "Backups have not run yet"
+                "backups haven't run yet"
                 if it["text"] == "none"
-                else f"The last backup was {it['text']} ago"
+                else f"the last backup was {it['text']} ago"
             )
         else:
-            text = words.get(it["key"]) or f"{it['label']}: {it['text']}"
-        out.append({"label": it["label"], "state": it["state"], "text": text})
-    return out
+            text = HEALTH_WORDS.get(it["key"]) or "a background service needs a look"
+        out.append(
+            {
+                "key": it["key"],
+                "label": it["label"],
+                "state": it["state"],
+                "text": text,
+                "href": it.get("href") or HEALTH_HREF,
+            }
+        )
+    try:
+        from hub.console.dod import dod_view
+
+        n = (await dod_view(db, app_state))["bad"]
+    except Exception:  # an unreadable DoD must not break Home
+        n = 0
+    if n:
+        out.append(
+            {
+                "key": "dod",
+                "label": "definition of done",
+                "state": svc.WARN,
+                "text": HEALTH_WORDS["dod"]
+                if n == 1
+                else f"{n} definition-of-done checks are failing",
+                "href": "/dashboard/security#dod",
+            }
+        )
+    seen: set[str] = set()
+    return [h for h in out if not (h["text"] in seen or seen.add(h["text"]))]
 
 
 async def _earlier(

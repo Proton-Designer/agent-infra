@@ -54,8 +54,11 @@ async def latest_reply(db: Any, owner_id: str) -> dict[str, Any] | None:
         "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ? LIMIT 1",
         (cmd["room_id"], owner_id),
     )
+    who = row["sender_id"] if row else (peer["agent_id"] if peer else None)
+    info = await home._agent_info(db) if who else {}
     return {
         "room": cmd["room_id"],
+        "name": home.friendly_name(who, info.get(who)) if who else None,
         "href": f"/dashboard/channels/{cmd['room_id']}",
         "from": row["sender_id"] if row else (peer["agent_id"] if peer else None),
         "text": service.trunc((row["body"] if row else "") or "", REPLY_MAX) if row else None,

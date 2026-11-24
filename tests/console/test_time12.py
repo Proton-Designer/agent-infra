@@ -54,7 +54,12 @@ async def test_chat_and_home_render_12_hour_times_server_side(hub, chicago):
     await hub.make("w1")
     await add_message(hub, "w1", body="hello there")
     c = await login(hub)
-    for path in ("/dashboard/channels/room-general", "/dashboard"):
+    home = (
+        await c.get("/dashboard/fragments/home")
+    ).text  # the new Home: a date line (loaded as a fragment), no <time> tags
+    m = re.search(r'class="hm-date">[^<]*· (\d{1,2}:\d{2} [AP]M)<', home)
+    assert m, home[:400]
+    for path in ("/dashboard/channels/room-general", "/dashboard/activity"):
         page = (await c.get(path)).text
         times = re.findall(r"<time[^>]*>([^<]*)</time>", page)
         assert times, path
