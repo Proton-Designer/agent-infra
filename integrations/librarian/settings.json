@@ -1,4 +1,5 @@
 {
+  "idleCompaction": false,
   "enabledMcpjsonServers": ["brain_write"],
   "permissions": {
     "allow": [

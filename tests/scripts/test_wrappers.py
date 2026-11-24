@@ -41,6 +41,7 @@ def run(
 OTHER = {
     "brain-dev.sh",
     "hub-dev.sh",
+    "librarian.sh",  # TASK-168: runs hub_teams.librarian_compact each watchdog tick; tests/scripts/test_librarian.py covers it
     "drill-neo4j.sh",
     "drill-restart.sh",
     "prod.sh",
