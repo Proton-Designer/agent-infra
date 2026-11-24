@@ -13,6 +13,14 @@ from hub.teams import common as cm
 from hub.teams import directives, pipeline, service
 
 CAP = 60  # rows returned per list
+STAGE_ORDER = ("in_progress", "blocked", "review", "backlog", "complete")
+STAGE_CAP = {
+    "in_progress": 25,
+    "blocked": 25,
+    "review": 25,
+    "backlog": 25,
+    "complete": 10,
+}  # per stage: no stage can starve another
 
 
 def _lite_team(t: dict[str, Any]) -> dict[str, Any]:
@@ -51,7 +59,9 @@ def _lite_dir(d: dict[str, Any]) -> dict[str, Any]:
     read_only=True,
     public=False,
 )
-async def list_teams(ctx: Context, status: str | None = None) -> dict[str, Any]:
+async def list_teams(
+    ctx: Context, status: Annotated[str | None, Field(max_length=60)] = None
+) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     teams = await service.list_teams(state.db, who, status=status)
     return {"teams": [_lite_team(t) for t in teams[:CAP]]}
@@ -116,7 +126,7 @@ async def my_role(ctx: Context) -> dict[str, Any]:
 )
 async def list_directives(
     ctx: Context,
-    team: str | None = None,
+    team: Annotated[str | None, Field(max_length=80)] = None,
     status: str = "active",
     limit: Annotated[int, Field(ge=1, le=100)] = 50,
 ) -> dict[str, Any]:
@@ -133,9 +143,9 @@ async def create_directive(
     ctx: Context,
     title: Annotated[str, Field(min_length=1, max_length=200)],
     definition_of_done: Annotated[str, Field(min_length=1, max_length=2000)],
-    due_at: str | None = None,
+    due_at: Annotated[str | None, Field(max_length=40)] = None,
     details: Annotated[str | None, Field(max_length=8000)] = None,
-    team: str | None = None,
+    team: Annotated[str | None, Field(max_length=80)] = None,
     agents: Annotated[list[str] | None, Field(max_length=20)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
@@ -165,12 +175,12 @@ async def create_directive(
 )
 async def update_directive(
     ctx: Context,
-    directive_id: str,
+    directive_id: Annotated[str, Field(max_length=80)],
     title: str | None = None,
     definition_of_done: str | None = None,
     details: str | None = None,
-    due_at: str | None = None,
-    status: str | None = None,
+    due_at: Annotated[str | None, Field(max_length=40)] = None,
+    status: Annotated[str | None, Field(max_length=20)] = None,
     rank: int | None = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
@@ -195,12 +205,12 @@ async def update_directive(
 )
 async def add_pipeline_task(
     ctx: Context,
-    team: str,
+    team: Annotated[str, Field(max_length=80)],
     title: Annotated[str, Field(min_length=1, max_length=200)],
     details: Annotated[str, Field(max_length=15000)] = "",
-    assignee: str | None = None,
-    directive_id: str | None = None,
-    priority: str | None = None,
+    assignee: Annotated[str | None, Field(max_length=80)] = None,
+    directive_id: Annotated[str | None, Field(max_length=80)] = None,
+    priority: Annotated[str | None, Field(max_length=10)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     t = await pipeline.add_task(
@@ -223,7 +233,7 @@ async def add_pipeline_task(
 )
 async def move_task(
     ctx: Context,
-    task_id: str,
+    task_id: Annotated[str, Field(max_length=80)],
     stage: str,
     note: Annotated[str | None, Field(max_length=2000)] = None,
 ) -> dict[str, Any]:
@@ -238,7 +248,7 @@ async def move_task(
 )
 async def block_task(
     ctx: Context,
-    task_id: str,
+    task_id: Annotated[str, Field(max_length=80)],
     on: Annotated[str, Field(max_length=80)],
     reason: Annotated[str, Field(min_length=1, max_length=500)],
 ) -> dict[str, Any]:
@@ -276,14 +286,25 @@ async def unblock_task(
     public=False,
 )
 async def list_pipeline(
-    ctx: Context, team: str, stage: str | None = None, assignee: str | None = None
+    ctx: Context,
+    team: Annotated[str, Field(max_length=80)],
+    stage: Annotated[str | None, Field(max_length=20)] = None,
+    assignee: Annotated[str | None, Field(max_length=80)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     out = await pipeline.list_pipeline(
         state.db, who, team, assignee=assignee, stages=[stage] if stage else None
     )
-    tasks = [t for s in cm.STAGES for t in out["stages"][s]][:CAP]
-    return {"counts": out["counts"], "tasks": tasks}
+    tasks: list[dict[str, Any]] = []
+    truncated: dict[str, int] = {}
+    # what is being worked on and what is stuck come first, so a long backlog cannot hide them
+    for st in [stage] if stage else STAGE_ORDER:
+        rows = out["stages"][st]
+        cap = STAGE_CAP[st]
+        tasks += rows[:cap]
+        if out["counts"][st] > min(len(rows), cap):
+            truncated[st] = out["counts"][st] - min(len(rows), cap)
+    return {"counts": out["counts"], "tasks": tasks, "truncated": truncated}
 
 
 @tool(
@@ -292,9 +313,9 @@ async def list_pipeline(
 )
 async def team_post(
     ctx: Context,
-    team: str,
+    team: Annotated[str, Field(max_length=80)],
     text: Annotated[str, Field(min_length=1, max_length=4000)],
-    mention: str | None = None,
+    mention: Annotated[str | None, Field(max_length=80)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     return await service.team_post(state.db, state, who, team, text, mention)

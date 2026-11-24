@@ -339,10 +339,11 @@ async def create_team(
     if not cm.HOST.match(host):
         errs.append(_bad("host", "a node id like mini, macbook"))
     home = spec.get("home_dir")
-    if home is not None and (
-        not isinstance(home, str) or len(home) > 400 or ".." in home.split("/")
-    ):
-        errs.append(_bad("home_dir", "an absolute path without .."))
+    if home is not None:
+        try:
+            cm.check_home_dir_value(home)
+        except HubError as e:
+            errs.append(_bad("home_dir", str(e.detail)))
     for f, lim in (("purpose", 2000), ("focus", 500)):
         if spec.get(f) is not None and len(str(spec[f])) > lim:
             errs.append(_bad(f, f"at most {lim} characters"))
@@ -454,6 +455,8 @@ async def update_team(
             raise HubError(422, f"color one of {cm.COLORS}")
         elif k == "host" and not cm.HOST.match(str(v)):
             raise HubError(422, "bad host")
+        elif k == "home_dir" and v is not None:
+            cm.check_home_dir_value(v)
         elif k == "status":
             if v not in cm.TEAM_STATUSES:
                 raise HubError(422, "bad status")
@@ -509,26 +512,61 @@ async def update_team(
     return await get_team(db, ctx, team["id"])
 
 
-async def delete_team(db: Database, state: Any, ctx: AuthContext, ref: str) -> None:
+async def delete_team(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    ref: str,
+    *,
+    delete_files: bool = False,
+    confirm: bool = False,
+) -> dict[str, Any] | None:
+    """Archive a team. A team the host never provisioned is archived at once (returns None). A provisioned one gets a run
+    `archive` (or `delete`, which also removes the home directory when `confirm`): the host stops it, revokes its agents,
+    wipes its Keychain items and keeps the charter, and `finish_run(succeeded)` completes the archive (members and room)."""
     team = await cm.visible_team(db, ctx, ref)
-    if not (cm.sees_all(ctx)):
-        raise HubError(403, "only the owner, an admin or a director can archive a team")
+    if not cm.sees_all(ctx):
+        raise HubError(403, "only the owner, an admin or hub:teams can archive a team")
+    if team["status"] == "archived":
+        raise HubError(409, "team is already archived")
+    if delete_files and not confirm:
+        raise HubError(422, "delete_files needs confirm=1 (it removes the team's home directory)")
     ts = now()
+    run = None
     async with db.write() as c:
-        await c.execute(
-            "UPDATE teams SET status='archived', updated_at=? WHERE id=?", (ts, team["id"])
-        )
-        await c.execute(
-            "UPDATE team_members SET removed_at=? WHERE team_id=? AND removed_at IS NULL",
-            (ts, team["id"]),
-        )
-        if team["room_id"]:
-            await c.execute(
-                "UPDATE rooms SET archived_at=? WHERE id=? AND archived_at IS NULL",
-                (ts, team["room_id"]),
+        if await _ever_provisioned(c, team["id"]):
+            async with c.execute(
+                "SELECT 1 FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
+                " AND p.action IN ('archive','delete') AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id"
+                " AND q.step='_run' AND q.state IN ('running','succeeded','failed'))",
+                (team["id"],),
+            ) as cur:
+                if await cur.fetchone():
+                    raise HubError(409, "an archive run is already waiting for the host")
+            run = await provision.create_run(
+                c,
+                team["id"],
+                "delete" if delete_files else "archive",
+                ctx.agent_id,
+                {"confirm_delete": bool(delete_files and confirm)},
             )
-        await audit(c, ctx.agent_id, "team.archive", team["id"])
+        else:
+            await provision.archive_now(c, team["id"], ts)
+        await audit(
+            c,
+            ctx.agent_id,
+            "team.archive",
+            team["id"],
+            {"run": run["id"] if run else None, "delete_files": delete_files},
+        )
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+    if run:
+        await provision.announce_run(state, db, run, team["host"])
+        return {
+            "team": await get_team(db, ctx, team["id"]),
+            "run": await provision.get_run_internal(db, run["id"]),
+        }
+    return None
 
 
 async def lifecycle(
@@ -624,6 +662,11 @@ async def add_member(
             agent_id = f"{team['id']}-{rk}-{n}"
     if not cm.AGENT_ID.match(agent_id):
         raise HubError(422, "bad agent_id")
+    if not agent_id.startswith(team["id"] + "-"):
+        raise HubError(
+            422,
+            f"agent_id must start with the team slug ({team['id']}-): the provisioner can only create such ids",
+        )
     taken = await db.fetchone(
         "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
         (team["id"], agent_id),

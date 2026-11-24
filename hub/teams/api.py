@@ -9,13 +9,14 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, File, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Body, Depends, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from sse_starlette.sse import EventSourceResponse
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
+from hub.teams import common as cm
 from hub.teams import directives, files, pipeline, provision, service, stats
 
 router = APIRouter(tags=["teams"])
@@ -85,15 +86,23 @@ async def patch_team(
     return await service.update_team(db, _st(request), ctx, team, **body)
 
 
-@router.delete("/v1/teams/{team}", status_code=204)
+@router.delete("/v1/teams/{team}", response_model=None)
 async def delete_team(
     team: str,
     request: Request,
+    delete_files: int = 0,
+    confirm: int = 0,
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
-) -> Response:
-    await service.delete_team(db, _st(request), ctx, team)
-    return Response(status_code=204)
+) -> Any:
+    """204 when archived at once; 202 + {team, run} when the host has to tear it down first (`archive`, or `delete` with
+    `?delete_files=1&confirm=1`, which also removes the home directory the host created)."""
+    out = await service.delete_team(
+        db, _st(request), ctx, team, delete_files=bool(delete_files), confirm=bool(confirm)
+    )
+    if out is None:
+        return Response(status_code=204)
+    return JSONResponse(out, status_code=202)
 
 
 @router.get("/v1/teams/{team}/stats")
@@ -237,12 +246,23 @@ async def upload_file(
     team: str,
     request: Request,
     response: Response,
-    file: UploadFile = File(...),
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    data = await file.read(files.MAX_FILE + 1)  # never buffer more than the cap
-    out, created = await files.save_file(db, _st(request), ctx, team, file.filename or "file", data)
+    """multipart/form-data, field `file`. The size is checked from Content-Length BEFORE the body is parsed (parsing spools to a
+    temporary file), and the team is authorised first, so an outsider or an oversized upload costs nothing."""
+    await cm.visible_team(db, ctx, team)
+    raw = request.headers.get("content-length", "")
+    if not raw.isdigit():
+        raise HubError(411, "Content-Length is required")
+    if int(raw) > files.MAX_FILE + 64 * 1024:  # the file cap plus room for the multipart framing
+        raise HubError(413, "file exceeds 10 MB")
+    form = await request.form(max_files=1, max_fields=4)
+    up = form.get("file")
+    if up is None or isinstance(up, str):
+        raise HubError(422, "multipart field `file` is required")
+    data = await up.read(files.MAX_FILE + 1)  # never buffer more than the cap
+    out, created = await files.save_file(db, _st(request), ctx, team, up.filename or "file", data)
     if not created:
         response.status_code = 200
     return out

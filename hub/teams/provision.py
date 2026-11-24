@@ -19,7 +19,7 @@ from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 
-ACTIONS = ("create", "start", "stop", "pause", "resume", "edit")
+ACTIONS = ("create", "start", "stop", "pause", "resume", "edit", "archive", "delete")
 STEP_STATES = ("pending", "running", "ok", "failed", "skipped")
 STEP = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 SILENT_AFTER = timedelta(minutes=30)
@@ -33,14 +33,29 @@ def _can_drive(ctx: AuthContext) -> bool:
     return cm.sees_all(ctx)
 
 
-async def create_run(c: Any, team_id: str, action: str, by: str | None) -> dict[str, Any]:
+async def create_run(
+    c: Any, team_id: str, action: str, by: str | None, options: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Insert the header row on an open write transaction. Returns {id, ...}."""
     rid, ts = new_id(), now()
     await c.execute(
         "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
-        (new_id(), team_id, rid, action, "_run", "requested", json.dumps({"requested_by": by}), ts),
+        (new_id(), team_id, rid, action, "_run", "requested", json.dumps({"requested_by": by, "options": options or {}}), ts),
     )  # fmt: skip
     return {"id": rid, "team_id": team_id, "action": action}
+
+
+async def archive_now(c: Any, team_id: str, ts: str) -> None:
+    """Archive on an open write transaction: status, members soft-removed (states dropped), room archived."""
+    await c.execute("UPDATE teams SET status='archived', updated_at=? WHERE id=?", (ts, team_id))
+    await c.execute(
+        "UPDATE team_members SET removed_at=? WHERE team_id=? AND removed_at IS NULL", (ts, team_id)
+    )
+    await c.execute("DELETE FROM team_member_state WHERE team_id=?", (team_id,))
+    await c.execute(
+        "UPDATE rooms SET archived_at=? WHERE id=(SELECT room_id FROM teams WHERE id=?) AND archived_at IS NULL",
+        (ts, team_id),
+    )
 
 
 async def announce_run(state: Any, db: Database, run: dict[str, Any], host: str) -> None:
@@ -100,6 +115,7 @@ def _fold(rows: list[Any]) -> dict[str, Any] | None:
     return {
         "id": first["run_id"], "team_id": first["team_id"], "action": first["action"], "state": last["state"],
         "requested_by": info.get("requested_by") if isinstance(info, dict) else None,
+        "options": (info.get("options") if isinstance(info, dict) else None) or {},
         "created_at": first["at"], "started_at": started, "finished_at": fin, "claimed_by": claimed,
         "steps": steps,
     }  # fmt: skip
@@ -276,6 +292,10 @@ async def finish_run(
                 "UPDATE teams SET status=?, updated_at=? WHERE id=?",
                 (team_status, ts, run["team_id"]),
             )
+        if run["action"] in ("archive", "delete") and result == "succeeded":
+            await archive_now(
+                c, run["team_id"], ts
+            )  # the host tore the team down: now the hub forgets its members
         await audit(
             c,
             ctx.agent_id,
@@ -363,6 +383,11 @@ async def stream(
             except TimeoutError:
                 yield "ping", {}
                 continue
+            if (
+                type_ == cm.RESYNC
+            ):  # events were dropped for us: end the stream, the client reconnects and gets the full state
+                yield "resync", data
+                return
             if data.get("run_id") != run_id:
                 continue
             if type_ == "provision.step":

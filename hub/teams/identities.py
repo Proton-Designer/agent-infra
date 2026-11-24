@@ -47,9 +47,18 @@ async def create_agent(
     for f in REFUSED_FIELDS:
         if body.get(f):
             raise await _deny(db, ctx, aid, f"{f} cannot be set by the provisioner")
-    teams = await db.fetchall("SELECT id FROM teams WHERE status != 'archived'")
-    if not any(aid.startswith(t["id"] + "-") for t in teams):
-        raise await _deny(db, ctx, aid, "id must start with the slug of an existing team")
+    reserved = await db.fetchone(
+        "SELECT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived'"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL",
+        (aid,),
+    )
+    if reserved is None or not aid.startswith(reserved["team_id"] + "-"):
+        raise await _deny(
+            db,
+            ctx,
+            aid,
+            "id must be a reserved member of an existing team (and start with its slug)",
+        )
     try:
         c = await service.create_permanent(
             db, ctx.agent_id, id=aid, kind="claude_code", tier="local", scopes=scopes,
@@ -62,6 +71,9 @@ async def create_agent(
 
 
 async def may_manage(db: Database, ctx: AuthContext, agent_id: str) -> bool:
-    """A provisioner may rotate/revoke only agents it created."""
+    """A provisioner may rotate/revoke only agents it created. A target that does not exist raises 404 (the provisioner
+    already knows the member ids it reserved; teardown treats 404 as already gone), one it did not create stays 403."""
     r = await db.fetchone("SELECT created_by FROM agents WHERE id=?", (agent_id,))
-    return r is not None and r["created_by"] == ctx.agent_id
+    if r is None:
+        raise HubError(404, {"code": "not_found", "message": "no such agent"})
+    return r["created_by"] == ctx.agent_id

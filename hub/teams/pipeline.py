@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.deps import AuthContext
@@ -17,6 +17,24 @@ from hub.delivery import tasks as dtasks
 from hub.limits import get_limits
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
+
+VOICE_MAX_AGE_S = (
+    12 * 3600
+)  # an owner blocker older than this is never spoken (it would be old news)
+VOICE_MAX_ATTEMPTS = 5
+
+
+def _age_s(iso: str) -> float:
+    return (datetime.now(UTC) - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds()
+
+
+def _ago(seconds: float) -> str:
+    return (
+        (datetime.now(UTC) - timedelta(seconds=seconds))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
@@ -386,6 +404,8 @@ async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> boo
     (so exactly one line), leaves it NULL when quiet or when the send failed (the sweep retries)."""
     if b["voice_notified_at"] or b["resolved_at"]:
         return False
+    if b["voice_attempts"] >= VOICE_MAX_ATTEMPTS or _age_s(b["created_at"]) > VOICE_MAX_AGE_S:
+        return False  # never speak an old blocker as news, never retry a failing send forever
     if not await db.fetchone("SELECT 1 FROM agents WHERE id='jarvis-mini' AND revoked_at IS NULL"):
         return False
     r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (b["task_id"],))
@@ -405,10 +425,11 @@ async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> boo
         db, state, ctx, "jarvis-mini", f"{team['name']} needs you: {title}. {b['reason']}",
         {"kind": "needs_you", "task_id": b["task_id"]},
     )  # fmt: skip
-    if not ok:  # a failed send is retried, a successful one never
+    if not ok:  # a failed send is retried (a few times), a successful one never
         async with db.write() as c:
             await c.execute(
-                "UPDATE task_blockers SET voice_notified_at=NULL WHERE id=?", (b["id"],)
+                "UPDATE task_blockers SET voice_notified_at=NULL, voice_attempts=voice_attempts+1 WHERE id=?",
+                (b["id"],),
             )
     return ok
 
@@ -500,15 +521,37 @@ async def block_task(
         raise HubError(422, "reason must be 1-500 characters")
     if on_kind == "owner":
         owner = await db.fetchone(
-            "SELECT id FROM agents WHERE id=? AND trust_tier='owner'", (on_id,)
+            "SELECT id FROM agents WHERE id=? AND trust_tier='owner' AND revoked_at IS NULL",
+            (on_id,),
         )
         if owner is None:
             raise HubError(422, "on_id must be the owner agent (ayman)")
     elif on_kind == "team":
-        if not await db.fetchone("SELECT 1 FROM teams WHERE id=? AND status!='archived'", (on_id,)):
+        # a member may block on its own team, a lead on any team, a teams-holder on any; an unseen team is a 404
+        target = await db.fetchone(
+            "SELECT id FROM teams WHERE id=? AND status!='archived'", (on_id,)
+        )
+        allowed = target is not None and (
+            cm.sees_all(ctx)
+            or on_id == team["id"]
+            or await cm.is_lead(db, ctx, team)
+            or bool(await cm.member_of(db, on_id, ctx.agent_id))
+        )
+        if not allowed:
             raise HubError(404, "blocking team not found")
-    elif not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (on_id,)):
-        raise HubError(404, "blocking agent not found")
+    else:
+        # an agent that exists AND is reachable through the team structure: a member of this team, a lead of any team, or the owner
+        ok = await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (on_id,))
+        reach = cm.sees_all(ctx) or bool(
+            await db.fetchone(
+                "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived'"
+                " WHERE m.agent_id=? AND m.removed_at IS NULL AND (m.team_id=? OR t.lead_agent_id=m.agent_id)",
+                (on_id, team["id"]),
+            )
+            or await db.fetchone("SELECT 1 FROM agents WHERE id=? AND trust_tier='owner'", (on_id,))
+        )
+        if not (ok and reach):
+            raise HubError(404, "blocking agent not found")
     if r["on_kind"]:
         raise HubError(409, "task already has an open blocker; unblock it first")
     if r["state"] == "submitted":
@@ -699,6 +742,8 @@ async def sweep_notifications(db: Database, state: Any) -> int:
             n += len(await notify_blocker(db, state, ctx, b["id"]))
     for b in await db.fetchall(
         "SELECT * FROM task_blockers WHERE on_kind='owner' AND voice_notified_at IS NULL AND resolved_at IS NULL AND notified_at IS NOT NULL"
+        " AND voice_attempts < ? AND created_at > ?",
+        (VOICE_MAX_ATTEMPTS, _ago(VOICE_MAX_AGE_S)),
     ):
         ctx = await _actor(db, b["created_by"])
         if ctx and await _send_voice(db, state, ctx, b):

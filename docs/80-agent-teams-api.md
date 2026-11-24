@@ -36,9 +36,8 @@ to spawned sessions):
 
 - **`hub:provision`** = the team provisioner's identity power (tier local, **no `admin`**): `POST /v1/agents` ONLY for `kind
   claude_code`, `tier local`, `scopes` a subset of `{hub:read, hub:send, hub:rooms, hub:tasks, hub:directives}` (never
-  admin / hub:teams / hub:provision / anything else), no `wake`/`agent_card`/`contact_policy`, and an `id` that starts with
-  `<slug>-` of an existing, unarchived team; `POST /v1/agents/{id}/token/rotate` and `DELETE /v1/agents/{id}` only for agents it
-  created (`agents.created_by`). Every refusal is a 403 and is audited (`auth.deny`, reason `provision:…`). Never delegated to
+  admin / hub:teams / hub:provision / anything else), no `wake`/`agent_card`/`contact_policy`, and an `id` that is a **reserved active member** of an existing, unarchived team (a `team_members` row, hence also starts with `<slug>-`); `POST /v1/agents/{id}/token/rotate` and `DELETE /v1/agents/{id}` only for agents it
+  created (`agents.created_by`); an agent that does not exist is **404** (teardown treats it as already gone), one it did not create is 403. Every refusal is a 403 and is audited (`auth.deny`, reason `provision:…`). Never delegated to
   spawned sessions (`NEVER_DELEGATED`, like `hub:teams`). The provisioner identity holds `hub:read, hub:send, hub:teams,
   hub:directives, hub:provision`. An identity that also holds `admin` is simply an admin.
 
@@ -124,9 +123,9 @@ identity (step 2). `agent_ready` tells the console which are real yet.
 | `GET /v1/teams?host=&status=a,b&mine=1` | `{teams:[Team]}` (no members) |
 | `POST /v1/teams` | `{id?, name, color?, purpose?, focus?, kind?, host, home_dir, policies?, members:[{key, role_title, role_key, parent_key, model, effort?}]}` → **201** `{team: Team, run: Run}`. `id` defaults to a slug of `name` (409 if taken). `members[].key` is a local handle; `parent_key` references another `key` (null for the single lead). The hub validates: exactly one root (→ `lead_agent_id`), no cycles, ≥1 member ≤ 40, role_key valid, model non-empty. It assigns `agent_id = <team>-<role_key>-<n>` (n counts per role from 1) and returns them in `team.members`. Status `provisioning`; a `Run` with `action:"create"`, `state:"requested"` is created. `?dry_run=true` validates only and returns `{ok:true, planned:{id, members:[{key,agent_id,…}]}}` (422 lists every problem as `errors:[{field,message}]`). |
 | `GET /v1/teams/{id}` | `Team` with members + hierarchy |
-| `PATCH /v1/teams/{id}` | any of `name color purpose focus policies home_dir host lead_agent_id status`; `kind`/`id` immutable. Changing `policies/home_dir/host` creates a Run `action:"edit"`. |
-| `DELETE /v1/teams/{id}` | archives (status `archived`, room archived by the engine, members soft-removed). 204 |
-| `POST /v1/teams/{id}/members` | `{agent_id?, role_title, role_key, parent_agent_id, model, effort?, position?}` → Member. `agent_id` omitted = reserved like at create. Parent must be an active member. Creates Run `action:"edit"` |
+| `PATCH /v1/teams/{id}` | any of `name color purpose focus policies home_dir host lead_agent_id status` (`home_dir`: absolute, no `..`, no NUL, ≤ 400 chars, on create and on edit; the host re-validates against its allowed roots); `kind`/`id` immutable. Changing `policies/home_dir/host` creates a Run `action:"edit"`. |
+| `DELETE /v1/teams/{id}[?delete_files=1&confirm=1]` | archives. A team the host never provisioned is archived at once (**204**). A provisioned team answers **202** `{team, run}`: run `action:"archive"` (or `"delete"` with `options.confirm_delete:true`, which also removes the home directory the host created; `delete_files` without `confirm` is 422). The team and its members stay as they are until the host calls `finish(succeeded)`, which sets `archived`, soft-removes the members and archives the room; a failed run leaves the team `failed` and retryable. 409 if already archived or a run is already waiting. |
+| `POST /v1/teams/{id}/members` | `{agent_id?, role_title, role_key, parent_agent_id, model, effort?, position?}` → Member. `agent_id` omitted = reserved like at create; if given it must start with `<team>-` (the provisioner can only create such ids). Parent must be an active member. Creates Run `action:"edit"` |
 | `PATCH /v1/teams/{id}/members/{agent_id}` | any of `role_title role_key parent_agent_id model effort position tmux_target session_id`. Re-parenting is cycle-checked; the lead cannot be re-parented or removed (409; change `lead_agent_id` first). `tmux_target`/`session_id` may be written by a director/host identity. |
 | `DELETE /v1/teams/{id}/members/{agent_id}` | soft remove (`removed_at`); direct reports are re-parented to the removed member's parent. 204 |
 | `POST /v1/teams/{id}/start` `/stop` `/pause` `/resume` | 202 `{team, run}`. Legal: start from `stopped|failed|provisioning`, stop from `running|paused|failed`, pause from `running`, resume from `paused`; otherwise 409. Creates Run `action:<verb>`, `state:"requested"`. **The hub does not flip `status` itself**: the engine calls `finish_run(... team_status=…)` (§7). Exception: `stop` of a team that never provisioned → `stopped` immediately. |
@@ -207,7 +206,7 @@ Cancel/fail stay `update_task` (canceled/failed).
 | `POST /v1/teams/{id}/tasks` | `{title(1–200), details(≤15000), assignee?, directive_id?, priority?, due_at?}` → **201** PipelineTask (stage backlog; assignee gets a mention → wake) |
 | `GET /v1/tasks?team=&stage=&assignee=&limit=` | `{tasks:[PipelineTask]}` (team tasks visible to the caller; plus today's `claimed_by=me`, unchanged) |
 | `PUT /v1/tasks/{id}/stage` | `{stage, note?}` → PipelineTask |
-| `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Task must be `working` (or `input_required`); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
+| `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. **Reachability:** `agent` must exist and be a member of this team, the lead of any team, or the owner (a teams-holder may name any existing agent); `team` must be this team, a team the blocker belongs to, or any team when the blocker is a lead / teams-holder; otherwise **404** (no probing). `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Task must be `working` (or `input_required`); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
 | `POST /v1/tasks/{id}/unblock` | `{note?}` → PipelineTask (state back to `working`) |
 | `GET /v1/needs-you` | owner only → `{items:[{task_id,title,team_id,team_name,on_id:"ayman",reason,since,blocked_by:"<agent>"}]}` |
 
@@ -230,7 +229,7 @@ so a retry/duplicate request can't repeat it):
   (`data {kind:"needs_you", task_id}`) that Jarvis speaks. Inside the team's quiet hours (policy, default 23:00–07:00, hub
   `wake_timezone`) the voice line is **queued, not dropped**: `task_blockers.voice_notified_at` stays NULL and the sweep sends it
   once, when quiet hours end (never if the task was unblocked meanwhile). Needs-you and #ops are not delayed.
-Delivery is at-most-once per success: the row is claimed (`notified_at` / `voice_notified_at`) before sending; if a send fails (or
+The voice line is retried at most 5 times and never after the blocker is 12 h old (`voice_attempts`). Delivery is at-most-once per success: the row is claimed (`notified_at` / `voice_notified_at`) before sending; if a send fails (or
 nothing went out) the claim is cleared and the sweep (every minute, blockers under an hour old) retries; a successful send is never
 repeated.
 `unblock_task` (or a move out of `blocked`) resolves the row and notifies the task's assignee by DM + wake
@@ -253,7 +252,7 @@ TeamStats = {
 
 ## 7. Provisioning runs (eng3 writes the steps; the hub stores and streams them)
 ```jsonc
-Run = { "id": "01J…", "team_id": "kg2", "action": "create|start|stop|pause|resume|edit",
+Run = { "id": "01J…", "team_id": "kg2", "action": "create|start|stop|pause|resume|edit|archive|delete", "options": {},   // archive/delete: {"confirm_delete": bool}
         "state": "requested|running|succeeded|failed", "requested_by": "ayman", "created_at": "…", "started_at": null,
         "finished_at": null, "claimed_by": null, "steps": [ {"step":"validate","state":"ok","detail":"…","at":"…"} ] }
 ```
@@ -284,7 +283,7 @@ step is marked `failed` ("engine went silent") by the sweep.
 
 ## 8. SSE / notifier events
 Provision progress, team-scoped: `GET /v1/teams/{id}/provision-runs/stream` emits (`event:` name, `data:` JSON):
-`run` `{run}` (first frame, current state) · `step` `{run_id, step, state, detail, at}` · `done` `{run_id, state, team_status}`.
+`run` `{run}` (first frame, current state) · `step` `{run_id, step, state, detail, at}` · `done` `{run_id, state, team_status}` · `resync` `{reason}` (this subscriber fell behind and lost events: the stream ends, reconnect to get the full state; the same sentinel ends a console `BUS` queue, type `resync`).
 Keep-alive ping every 15 s. Auth: bearer token. The console does not use this endpoint: it iterates `hub.teams.provision.stream(db, ctx, team_id, run_id)` (an async generator of `(event, data)`) in its own SSE route, and re-streams `hub.teams.common.BUS` (`BUS.open()` / `BUS.close(q)`, items `(type, data)`) for the live events below.
 
 Live push for the console on the existing notifier (`Notifier.emit(type, data, recipients)`, ids only, no content), broadcast
@@ -301,7 +300,7 @@ to the owner and to the team's members; the console's own SSE endpoint re-stream
 | `provision.step` / `provision.done` | as `step` / `done` above |
 
 ## 9. Files (team_files)
-`POST /v1/teams/{id}/files` — `multipart/form-data`, field `file`. ≤ 10 MB each, ≤ 50 MB per team, ≤ 200 files. Allowlist by
+`POST /v1/teams/{id}/files` — `multipart/form-data`, field `file`, `Content-Length` required (411) and checked before the body is parsed (413); the team is authorised first (404 for an outsider). ≤ 10 MB each, ≤ 50 MB per team, ≤ 200 files. Allowlist by
 extension **and** sniffed magic: `.md .txt .json .csv .yaml .yml .pdf .png .jpg .jpeg .gif .webp .zip` (413 / 415 / 409 quota).
 Stored under `<hub data dir>/team-files/<team_id>/<file_id>` (name sanitised, never a path component), `sha256` recorded,
 dedup by sha256 per team (the existing row is returned, 200). `File = {id, team_id, name, size, sha256, mime, uploaded_by,
@@ -323,7 +322,7 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 | `move_task` | `task_id, stage, note?` | `{id, stage, state}` |
 | `block_task` | `task_id, on` (`"ayman"`, an agent id, or `"team:<slug>"`), `reason` | `{id, stage:"blocked", blocker, notified:[…]}` |
 | `unblock_task` | `task_id, note?` | `{id, stage}` |
-| `list_pipeline` | `team, stage?, assignee?` | `{counts, tasks:[PipelineTask-lite]}` (so a freshly compacted agent sees its queue) |
+| `list_pipeline` | `team, stage?, assignee?` | `{counts, tasks:[PipelineTask-lite], truncated:{stage:n}}`: stages in the order in_progress, blocked, review, backlog, complete, at most 25 per stage (10 for complete), so a long backlog cannot hide active work; `truncated` says how many were left out |
 | `team_post` | `team, text, mention?` | `{id, seq}`; `team` = id or exact name; the message goes to the team room addressed to `mention` (default: the lead). Non-member directors are auto-joined to the room. |
 `update_task` gains `review` in its `task_state` description. `post_task` unchanged (Unfiled work).
 

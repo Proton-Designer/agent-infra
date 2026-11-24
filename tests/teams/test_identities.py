@@ -15,6 +15,26 @@ async def setup(hub):
     t = await make_team(hub)
     t.tok["prov"] = await hub.make("team-provisioner", scopes=PROV)
     t.tok["prov2"] = await hub.make("other-provisioner", scopes=PROV)
+    for aid, role in (
+        ("kg2-engineer-9", "engineer"),
+        ("kg2-lead-9", "manager"),
+        ("kg2-engineer-8", "engineer"),
+    ):
+        r = await t.call(
+            "owner",
+            "POST",
+            "/v1/teams/kg2/members",
+            json={
+                "agent_id": aid,
+                "role_title": "x",
+                "role_key": role,
+                "parent_agent_id": "kg2-lead-1",
+                "model": "sonnet",
+            },
+        )
+        assert r.status_code == 201, (
+            r.text
+        )  # reserved by the hub: the only ids the provisioner may create
     return t
 
 
@@ -83,7 +103,7 @@ async def test_provisioner_creates_a_member_identity_and_records_who(setup, hub)
         {"scopes": ["admin"]}, {"scopes": ["hub:teams"]}, {"scopes": ["hub:provision"]}, {"scopes": ["hub:goals"]},
         {"scopes": ["hub:read", "agents:spawn"]}, {"scopes": ["brain:admin"]}, {"scopes": ["hub:read", "hub:teams"]}, {"scopes": "hub:read"},
         {"id": "jarvis-orch"}, {"id": "ayman"}, {"id": "nosuchteam-engineer-1"}, {"id": "kg2engineer"}, {"id": "kg-engineer-1"},
-        {"id": "kg2"},
+        {"id": "kg2"}, {"id": "kg2-engineer-77"},  # right prefix, never reserved
         {"wake": {"type": "http", "target": {"url": "https://evil.example/"}}}, {"agent_card": {"name": "x"}}, {"contact_policy": "open"},
     ],
 )  # fmt: skip
@@ -144,7 +164,8 @@ async def test_rotate_and_revoke_only_what_it_created(setup, hub):
     ).status_code == 403  # created by `prov`, not prov2
     assert (
         await t.call("prov", "POST", "/v1/agents/ghost/token/rotate")
-    ).status_code == 403  # no probing
+    ).status_code == 404  # missing: teardown treats 404 as already gone
+    assert (await t.call("prov", "DELETE", "/v1/agents/ghost")).status_code == 404
     assert (await t.call("e1", "POST", "/v1/agents/kg2-engineer-9/token/rotate")).status_code == 403
     # revoke
     for target in (

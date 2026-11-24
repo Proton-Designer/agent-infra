@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -110,6 +111,15 @@ async def need_manage(db: Database, ctx: AuthContext, team: Any) -> None:
         raise HubError(403, "only the owner, an admin, a director or the team lead can do this")
 
 
+def check_home_dir_value(v: Any) -> str:
+    """Hub-side shape check of a team home_dir (the host re-validates against its allowed roots): absolute, no NUL, no `..`."""
+    if not isinstance(v, str) or not v.startswith("/") or len(v) > 400 or "\x00" in v:
+        raise HubError(422, "home_dir must be an absolute path of at most 400 characters")
+    if ".." in v.split("/"):
+        raise HubError(422, "home_dir must not contain '..'")
+    return v
+
+
 def loads(s: str | None, default: Any) -> Any:
     try:
         return json.loads(s) if s else default
@@ -118,6 +128,9 @@ def loads(s: str | None, default: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------------------- events
+RESYNC = "resync"  # sentinel event type: this subscriber lost events and must reconnect
+
+
 class Bus:
     """In-process fan-out of team events to the console / SSE (ids only, no content). Bounded queues:
     a slow subscriber is flagged overflowed instead of growing without limit."""
@@ -130,7 +143,12 @@ class Bus:
             try:
                 q.put_nowait((type_, data))
             except asyncio.QueueFull:
-                self._subs.discard(q)  # the consumer must reconnect and resync
+                # A slow consumer: events were lost, so it must resync. Drop the oldest item to make room for a sentinel
+                # and unsubscribe it; every consumer ends its stream on the sentinel and the client reconnects.
+                self._subs.discard(q)
+                with contextlib.suppress(asyncio.QueueEmpty, asyncio.QueueFull):
+                    q.get_nowait()
+                    q.put_nowait((RESYNC, {"reason": "overflow"}))
 
     def open(self) -> asyncio.Queue[tuple[str, dict[str, Any]]]:
         q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(500)
