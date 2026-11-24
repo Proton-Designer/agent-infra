@@ -131,7 +131,7 @@ cd {q(str(spec.home_dir))} || {{ echo "no team home {spec.home_dir}"; sleep 30; 
 HUB_TOKEN="$({get_token} 2>/dev/null || true)"
 [ -n "$HUB_TOKEN" ] || {{ echo "{m.agent_id}: no token in Keychain item {KEYCHAIN_ITEM}"; sleep 30; exit 3; }}
 export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
-SID={q(m.session_id)}
+SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else SESS=(--session-id "$SID" --name {q(m.agent_id)}); fi
 exec {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\
   --setting-sources project,local --settings {q(str(md / "settings.json"))} \\
@@ -157,6 +157,17 @@ def write_member_files(
     sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd))
     _exe(sh)
     return sh
+
+
+class AdoptedTeam(RuntimeError):
+    """An adopted team's windows belong to someone else: launching, restarting or killing them is refused here, whatever called."""
+
+
+def _never_adopted(spec: TeamSpec) -> None:
+    if spec.adopted:
+        raise AdoptedTeam(
+            f"{spec.slug} is adopted: its tmux windows are never launched, restarted or killed by the host"
+        )
 
 
 @dataclass
@@ -190,6 +201,7 @@ class TeamLauncher:
         return self.t.pane_command(s, m.window) not in SHELLS
 
     def start_member(self, spec: TeamSpec, m: Member) -> bool:
+        _never_adopted(spec)
         sh = write_member_files(spec, m, self.hub_url, self.hub_repo, self.claude, self.token_cmd)
         cmd = f"bash {shlex.quote(str(sh))}"
         s = spec.tmux_session
@@ -218,6 +230,7 @@ class TeamLauncher:
         on_member: Callable[[Member, str], None] | None = None,
     ) -> LaunchResult:
         """Start every (or the given) member that is not already running. Idempotent: a running member is left alone."""
+        _never_adopted(spec)
         install_bin(spec)
         res = LaunchResult([], [], [])
         for m in members if members is not None else list(spec.members):
@@ -238,6 +251,7 @@ class TeamLauncher:
         return res
 
     def stop(self, spec: TeamSpec) -> None:
+        _never_adopted(spec)
         self.t.kill_session(spec.tmux_session)
 
 

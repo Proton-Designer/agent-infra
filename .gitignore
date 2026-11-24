@@ -31,3 +31,6 @@ __pycache__/
 .claude/overnight/
 .claude/settings.json
 .claude/settings.local.json
+
+# TASK-173: the adopted build team writes its charter/hooks here (never checked in)
+.agent-team/

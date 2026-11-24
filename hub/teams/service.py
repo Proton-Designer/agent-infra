@@ -201,6 +201,7 @@ def team_json(r: Any, member_count: int) -> dict[str, Any]:
         "host": r["host"], "home_dir": r["home_dir"], "room_id": r["room_id"], "lead_agent_id": r["lead_agent_id"],
         "policies": cm.loads(r["policies"], {}), "status": r["status"], "created_by": r["created_by"],
         "created_at": r["created_at"], "updated_at": r["updated_at"], "member_count": member_count,
+        "mode": r["mode"], "tmux_session": r["tmux_session"],
     }  # fmt: skip
 
 
@@ -249,7 +250,9 @@ async def get_team(db: Database, ctx: AuthContext, ref: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------------------- create
-def _plan_members(slug: str, specs: Any) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def _plan_members(
+    slug: str, specs: Any, adopted: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     errs: list[dict[str, str]] = []
     if not isinstance(specs, list) or not specs:
         return [], [_bad("members", "at least one member (the lead) is required")]
@@ -279,7 +282,18 @@ def _plan_members(slug: str, specs: Any) -> tuple[list[dict[str, Any]], list[dic
         if s.get("effort") is not None and s["effort"] not in cm.EFFORTS:
             errs.append(_bad(f"members[{i}].effort", f"one of {cm.EFFORTS}"))
         counts[rk] = counts.get(rk, 0) + 1
-        m = {"key": key, "agent_id": f"{slug}-{rk}-{counts[rk]}", "role_title": title, "role_key": rk, "model": model,
+        aid, window = f"{slug}-{rk}-{counts[rk]}", None
+        if adopted:  # the members already run: the caller names their ids (existing hub agents or ids to create) and tmux windows
+            aid, window = str(s.get("agent_id") or ""), str(s.get("window") or "")
+            if not cm.AGENT_ID.match(aid):
+                errs.append(
+                    _bad(f"members[{i}].agent_id", "required for an adopted team (a-z 0-9 . _ -)")
+                )
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", window):
+                errs.append(
+                    _bad(f"members[{i}].window", "the existing tmux window name is required")
+                )
+        m = {"key": key, "agent_id": aid, "role_title": title, "role_key": rk, "model": model, "window": window,
              "effort": s.get("effort"), "parent_key": s.get("parent_key"), "position": i}  # fmt: skip
         keys[key] = m
         plan.append(m)
@@ -352,8 +366,35 @@ async def create_team(
     except HubError as e:
         errs.append(_bad("policies", json.dumps(e.detail)))
         policies = dict(DEFAULT_POLICIES)
-    plan, merrs = _plan_members(slug or "t", spec.get("members"))
+    mode = spec.get("mode") or "managed"
+    if mode not in ("managed", "adopted"):
+        errs.append(_bad("mode", "managed or adopted"))
+    tsession = spec.get("tmux_session")
+    if mode == "adopted" and not (
+        isinstance(tsession, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,60}", tsession)
+    ):
+        errs.append(
+            _bad("tmux_session", "the existing tmux session name is required for an adopted team")
+        )
+    if mode != "adopted":
+        tsession = None
+    plan, merrs = _plan_members(slug or "t", spec.get("members"), mode == "adopted")
     errs += merrs
+    if mode == "adopted" and not errs:
+        ids = [m["agent_id"] for m in plan]
+        if len(set(ids)) != len(ids):
+            errs.append(_bad("members", "duplicate agent_id"))
+        taken = (
+            await db.fetchone(
+                "SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived' WHERE m.removed_at IS NULL"
+                f" AND m.agent_id IN ({','.join('?' * len(ids))})",
+                tuple(ids),
+            )
+            if ids
+            else None
+        )
+        if taken:
+            errs.append(_bad("members", f"{taken['agent_id']} already belongs to another team"))
     if not errs and await db.fetchone("SELECT 1 FROM teams WHERE id=?", (slug,)):
         raise HubError(409, {"code": "conflict", "message": f"team id {slug} is already taken"})
     if not errs and await db.fetchone(
@@ -399,14 +440,14 @@ async def create_team(
             )
             await c.execute(
                 "INSERT INTO teams(id, name, color, purpose, focus, kind, host, home_dir, room_id, lead_agent_id, policies,"
-                " status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (slug, name, color, spec.get("purpose"), spec.get("focus"), kind, host, home, room_id, lead, json.dumps(policies), "provisioning", ctx.agent_id, ts, ts),
+                " status, created_by, created_at, updated_at, mode, tmux_session) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (slug, name, color, spec.get("purpose"), spec.get("focus"), kind, host, home, room_id, lead, json.dumps(policies), "provisioning", ctx.agent_id, ts, ts, mode, tsession),
             )  # fmt: skip
             for m in plan:
                 await c.execute(
-                    "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?)",
-                    (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts),
+                    "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at, tmux_target)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts, f"{tsession}:{m['window']}" if m.get("window") else None),
                 )  # fmt: skip
             run = await provision.create_run(c, slug, "create", ctx.agent_id)
             await audit(c, ctx.agent_id, "team.create", slug, {"members": len(plan), "host": host})
@@ -534,7 +575,9 @@ async def delete_team(
     ts = now()
     run = None
     async with db.write() as c:
-        if await _ever_provisioned(c, team["id"]):
+        if team["mode"] != "adopted" and await _ever_provisioned(
+            c, team["id"]
+        ):  # adopted: nothing on the host to stop, revoke or wipe
             async with c.execute(
                 "SELECT 1 FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
                 " AND p.action IN ('archive','delete') AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id"
@@ -576,6 +619,11 @@ async def lifecycle(
     await cm.need_manage(db, ctx, team)
     if team["status"] == "archived":
         raise HubError(409, "team is archived")
+    if team["mode"] == "adopted":
+        raise HubError(
+            409,
+            "an adopted team is not started, stopped, paused or resumed from the hub: it already runs and the host only observes it",
+        )
     if team["status"] not in LIFECYCLE[action]:
         raise HubError(409, f"cannot {action} a team that is {team['status']}")
     ts = now()

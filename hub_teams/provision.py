@@ -148,6 +148,14 @@ class Provisioner:
         d["run_id"] = run_id or d.get("run_id")
         spec = parse_spec(d, self.roots)
         if (
+            spec.adopted
+        ):  # the team's directory is the live repo: it must exist and we never create or mark it
+            if not spec.home_dir.is_dir():
+                raise StepFailed(
+                    "validate", f"adopted team directory {spec.home_dir} does not exist"
+                )
+            spec.team_dir.mkdir(exist_ok=True)
+        elif (
             not spec.home_dir.exists()
         ):  # remember that WE created it: only such a directory may ever be removed by `delete`
             spec.home_dir.mkdir(parents=True)
@@ -162,6 +170,9 @@ class Provisioner:
         spec: TeamSpec = box["spec"]
         made = kept = rotated = 0
         for m in spec.members:
+            if spec.adopted and m.existing:
+                kept += 1  # an adopted member's identity is never created, rotated or revoked here (the lead keeps its own token and scopes)
+                continue
             if self.store.get(m.agent_id):
                 kept += 1
                 continue
@@ -202,8 +213,30 @@ class Provisioner:
             verify_hook(spec, m.agent_id)
         return f"hooks, gates, settings and launch scripts for {len(spec.members)} members; session hook verified"
 
+    def _adopt(self, spec: TeamSpec) -> str:
+        """The adopted counterpart of `launch`: prove the existing windows are there and record them; start NOTHING."""
+        t = self.launcher.t
+        if not t.has_session(spec.tmux_session):
+            raise StepFailed("launch", f"tmux session {spec.tmux_session} does not exist")
+        have = set(t.windows(spec.tmux_session))
+        missing = [m.window for m in spec.members if m.window not in have]
+        if missing:
+            raise StepFailed(
+                "launch", f"no tmux window named {', '.join(missing)} in {spec.tmux_session}"
+            )
+        for m in spec.members:
+            try:
+                self.api.set_member_tmux(
+                    spec.slug, m.agent_id, f"{spec.tmux_session}:{m.window}", m.session_id
+                )
+            except ApiError:
+                pass
+        return f"adopted {len(spec.members)} existing windows in {spec.tmux_session}; nothing was started"
+
     def _launch(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]
+        if spec.adopted:
+            return self._adopt(spec)
         res = self.launcher.launch(spec)
         if res.failed:
             raise StepFailed("launch", "did not come up: " + ", ".join(res.failed))
@@ -218,6 +251,8 @@ class Provisioner:
 
     def _kickoff(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]
+        if spec.adopted:
+            return "skipped: the adopted lead is already working"
         marker = spec.team_dir / "kickoff.json"
         old: dict[str, Any] = {}
         try:

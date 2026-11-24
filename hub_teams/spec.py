@@ -116,7 +116,8 @@ class Member:
     effort: str = ""
     position: int = 0
     session_id: str = ""  # fixed uuid; derived from team+agent when the hub did not set one
-    window: str = ""  # tmux window name (the role key + position); derived
+    window: str = ""  # tmux window name (the role key + position); derived (adopted teams: the existing window's name)
+    existing: bool = False  # adopted teams: the hub identity already exists (never created, rotated or revoked by the host)
 
     @property
     def is_lead(self) -> bool:
@@ -138,6 +139,12 @@ class TeamSpec:
         dict[str, Any], ...
     ] = ()  # active directives shown in the kickoff (titles, done-when, due)
     allow_desktop: bool = False
+    mode: str = "managed"  # "adopted": the team already runs in `session`; the host observes it and never launches/kills/types (TASK-173)
+    session: str = ""  # adopted: the existing tmux session name
+
+    @property
+    def adopted(self) -> bool:
+        return self.mode == "adopted"
 
     @property
     def lead(self) -> Member:
@@ -145,7 +152,7 @@ class TeamSpec:
 
     @property
     def tmux_session(self) -> str:
-        return f"team-{self.slug}"
+        return self.session or f"team-{self.slug}"
 
     @property
     def team_dir(self) -> Path:
@@ -232,6 +239,14 @@ def parse_spec(
         raise SpecError(
             "slug must be 3-40 chars: lowercase letters, digits, hyphens, starting with a letter"
         )
+    mode = str(d.get("mode") or "managed")
+    if mode not in ("managed", "adopted"):
+        raise SpecError("mode must be managed or adopted")
+    session = _text(d, "tmux_session", 60)
+    if mode == "adopted" and not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", session):
+        raise SpecError("an adopted team needs the existing tmux_session")
+    if mode != "adopted":
+        session = ""
     if str(d.get("kind", "claude_code")) != "claude_code":
         raise SpecError("only kind claude_code runs on a host (cloud teams are not built yet)")
     home_dir = check_home_dir(
@@ -275,6 +290,12 @@ def parse_spec(
             except ValueError as e:
                 raise SpecError(f"members[{i}].session_id is not a uuid") from e
         window = re.sub(r"[^a-z0-9-]", "-", f"{role_key}-{pos}".lower())
+        if mode == "adopted":
+            window = _text(m, "window", 40, True)
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", window):
+                raise SpecError(
+                    f"members[{i}].window must be the existing tmux window name (A-Z a-z 0-9 _ -)"
+                )
         members.append(
             Member(
                 aid,
@@ -286,6 +307,7 @@ def parse_spec(
                 pos,
                 sid or session_uuid(slug, aid),
                 window,
+                bool(m.get("existing")),
             )
         )
     roots_ = [m for m in members if m.parent is None]
@@ -321,6 +343,8 @@ def parse_spec(
         policies=pol,
         directives=tuple(dict(x) for x in dirs if isinstance(x, dict))[:20],
         allow_desktop=bool(pol.desktop_roles),
+        mode=mode,
+        session=session,
     )
 
 
@@ -403,6 +427,8 @@ def spec_dict_from_hub(
                 "effort": m.get("effort") or "",
                 "position": m.get("position") or 0,
                 "session_id": m.get("session_id") or "",
+                "window": str(m.get("tmux_target") or "").partition(":")[2],
+                "existing": bool(m.get("agent_ready")),
             }
         )
     pol = payload.get("policies") or team.get("policies")
@@ -413,6 +439,8 @@ def spec_dict_from_hub(
         "purpose": team.get("purpose"),
         "focus": team.get("focus"),
         "kind": team.get("kind", "claude_code"),
+        "mode": team.get("mode") or "managed",
+        "tmux_session": team.get("tmux_session") or "",
         "host": payload.get("host") or team.get("host"),
         "home_dir": payload.get("home_dir") or team.get("home_dir"),
         "members": members,
@@ -431,6 +459,8 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
         "purpose": spec.purpose,
         "focus": spec.focus,
         "kind": "claude_code",
+        "mode": spec.mode,
+        "tmux_session": spec.session,
         "host": spec.host,
         "home_dir": str(spec.home_dir),
         "members": [
@@ -443,6 +473,8 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
                 "effort": m.effort,
                 "position": m.position,
                 "session_id": m.session_id,
+                "window": m.window,
+                "existing": m.existing,
             }
             for m in spec.members
         ],

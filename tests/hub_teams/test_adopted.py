@@ -1,0 +1,304 @@
+"""TASK-173: an ADOPTED team (it already runs in tmux): provisioning creates identities only for members without one, writes the charter
+without touching the repo's CLAUDE.md, never launches/kills/types into the windows; the supervisor only observes (no restarts, compaction,
+usage pause); start/stop/archive runs are refused or harmless. A recording fake tmux proves no mutating call is ever made."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hub_teams import launcher
+from hub_teams.provision import Provisioner
+from hub_teams.registry import Registry
+from hub_teams.secrets import FakeStore
+from hub_teams.spec import SpecError, parse_spec, spec_dict_from_hub, spec_to_dict
+from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import FakeHub
+
+LEAD, E1, E2 = "lead", "agent-hub-eng1", "agent-hub-eng2"
+STATUS = "  me ~/dev/agent-infra | Sonnet 5.5 | ctx 41% | 5h 38%\n"
+
+
+class RecTmux:
+    """A tmux that only answers questions and RECORDS every mutating call (there must be none)."""
+
+    def __init__(self) -> None:
+        self.session = "agent-infra"
+        self.win = {
+            "lead": "❯ \n" + STATUS,
+            "eng1": "✢ Reading… (2m · esc to interrupt)\n" + STATUS.replace("41", "73"),
+            "eng2": "❯ \n" + STATUS.replace("41", "12"),
+        }
+        self.mutations: list[tuple[Any, ...]] = []
+
+    def has_session(self, s: str) -> bool:
+        return s == self.session
+
+    def windows(self, s: str) -> list[str]:
+        return list(self.win) if s == self.session else []
+
+    def pane(self, s: str, w: str, lines: int = 60) -> str:
+        return self.win.get(w, "")
+
+    def pane_command(self, s: str, w: str) -> str:
+        return "claude"
+
+    def type(self, *a: Any) -> None:
+        self.mutations.append(("type", *a))
+
+    def key(self, *a: Any) -> None:
+        self.mutations.append(("key", *a))
+
+    def new_window(self, *a: Any) -> bool:
+        self.mutations.append(("new_window", *a))
+        return True
+
+    def new_session(self, *a: Any) -> bool:
+        self.mutations.append(("new_session", *a))
+        return True
+
+    def kill_window(self, *a: Any) -> None:
+        self.mutations.append(("kill_window", *a))
+
+    def kill_session(self, *a: Any) -> None:
+        self.mutations.append(("kill_session", *a))
+
+
+def payload(home: Path, run_id: str = "RUN1", action: str = "create") -> dict[str, Any]:
+    def m(aid, title, role, parent, model, pos, window, ready):
+        return {"agent_id": aid, "role_title": title, "role_key": role, "parent_agent_id": parent, "model": model, "effort": "high",
+                "position": pos, "tmux_target": f"agent-infra:{window}", "session_id": None, "agent_ready": ready}  # fmt: skip
+
+    ms = [
+        m(LEAD, "Team lead", "lead", None, "opus", 0, "lead", True),
+        m(E1, "Engineer 1 (Agent Hub)", "engineer", LEAD, "sonnet", 1, "eng1", False),
+        m(E2, "Engineer 2 (Agent Hub)", "engineer", LEAD, "sonnet", 2, "eng2", False),
+    ]
+    team = {"id": "agent-hub", "name": "Agent Hub", "purpose": "build", "focus": "build", "kind": "claude_code", "host": "mini",
+            "home_dir": str(home), "mode": "adopted", "tmux_session": "agent-infra", "policies": {}, "members": ms}  # fmt: skip
+    return {
+        "run": {"id": run_id, "action": action, "state": "running"},
+        "team": team,
+        "members": ms,
+        "host": "mini",
+        "home_dir": str(home),
+        "policies": {},
+    }
+
+
+class Rig:
+    def __init__(self, tmp: Path) -> None:
+        self.home = tmp / "repo"
+        self.home.mkdir()
+        (self.home / "CLAUDE.md").write_text("# the repo's checked-in rules\n")
+        self.hub, self.store, self.tmux = FakeHub(), FakeStore(), RecTmux()
+        self.launcher = launcher.TeamLauncher(
+            self.tmux,
+            "http://127.0.0.1:8700",
+            Path(__file__).resolve().parents[2],
+            "claude",
+            token_cmd="echo t",
+        )  # type: ignore[arg-type]
+        self.reg = Registry(tmp / "state", roots=(tmp,))
+        self.prov = Provisioner(
+            self.hub, self.store, self.launcher, self.reg, "http://127.0.0.1:8700", roots=(tmp,)
+        )
+        self.now = 1_000_000.0
+        self.sup = TeamSupervisor(
+            "mini",
+            self.hub,
+            self.reg,
+            self.launcher,
+            self.prov,
+            self.tmux,
+            tmp / "usage.json",
+            tmp / "projects",
+            (tmp,),
+            clock=lambda: self.now,
+        )  # type: ignore[arg-type]
+        self.hub.existing.add(LEAD)  # the lead already has a hub identity
+
+    def run(self, action="create", run_id="RUN1"):
+        p = payload(self.home, run_id, action)
+        self.hub.payloads[run_id] = p
+        return self.prov.create(run_id, p)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def test_spec_parses_adopted_windows_session_and_existing_flags_and_round_trips(tmp_path):
+    d = spec_dict_from_hub(payload(tmp_path))
+    d["run_id"] = "R"
+    s = parse_spec(d, (tmp_path.parent,))
+    assert (
+        s.adopted
+        and s.tmux_session == "agent-infra"
+        and [m.window for m in s.members] == ["lead", "eng1", "eng2"]
+    )
+    assert [m.existing for m in s.members] == [True, False, False]
+    assert parse_spec(spec_to_dict(s), (tmp_path.parent,)) == s
+    for bad in ({"tmux_session": ""}, {"mode": "weird"}):
+        with pytest.raises(SpecError):
+            parse_spec({**d, **bad}, (tmp_path.parent,))
+    nowin = json.loads(json.dumps(d))
+    nowin["members"][1]["window"] = ""
+    with pytest.raises(SpecError):
+        parse_spec(nowin, (tmp_path.parent,))
+
+
+def test_provisioning_creates_only_missing_identities_reuses_the_lead_and_never_touches_windows_or_claude_md(
+    rig,
+):
+    out = rig.run()
+    assert out.ok, out
+    assert [c for c in rig.hub.calls if c[0] == "create_agent"] == [
+        ("create_agent", E1),
+        ("create_agent", E2),
+    ]
+    assert not [
+        c for c in rig.hub.calls if c[0] in ("rotate", "revoke")
+    ]  # the lead is never rotated or revoked
+    assert rig.store.get(E1) and rig.store.get(E2) and not rig.store.get(LEAD)
+    assert rig.hub.agents[E1] == ["hub:read", "hub:send", "hub:tasks"]  # the normal worker scopes
+    assert rig.tmux.mutations == []  # no launch, no kill, no typing
+    assert (
+        rig.home / "CLAUDE.md"
+    ).read_text() == "# the repo's checked-in rules\n"  # no managed block
+    adopted = (rig.home / ".agent-team" / "ADOPTED.md").read_text()
+    assert "agent-infra:eng1" in adopted and "TEAM_SESSION_ID" in adopted and "launch.sh" in adopted
+    for f in ("TEAM.md", "hierarchy.json", f"ROLE-{E1}.md"):
+        assert (rig.home / ".agent-team" / f).exists()
+    assert (
+        rig.home / ".agent-team" / "members" / E1 / "mcp.json"
+    ).exists()  # per-member hub_channel config for the later restart
+    launch = (rig.home / ".agent-team" / "members" / E1 / "launch.sh").read_text()
+    assert (
+        "TEAM_SESSION_ID" in launch
+        and "hub_channel" in (rig.home / ".agent-team" / "members" / E1 / "mcp.json").read_text()
+    )
+    assert (
+        "tmux",
+        E1,
+        "agent-infra:eng1",
+    ) in rig.hub.calls and rig.hub.dms == []  # windows recorded, no kickoff DM
+    steps = {s[1]: s[3] for s in rig.hub.steps if s[2] == "ok"}
+    assert "nothing was started" in steps["launch"] and steps["kickoff"].startswith("skipped")
+
+
+def test_a_missing_window_or_session_fails_the_launch_step_without_starting_anything(rig):
+    del rig.tmux.win["eng2"]
+    out = rig.run()
+    assert not out.ok and out.failed_step == "launch" and "eng2" in out.detail
+    assert rig.tmux.mutations == []
+    rig.tmux.session = "other"
+    assert rig.run(run_id="RUN2").failed_step == "launch"
+    assert rig.tmux.mutations == []
+
+
+def test_retry_is_idempotent_existing_identities_are_kept(rig):
+    assert rig.run().ok
+    p = payload(rig.home, "RUN2")
+    for m in p["members"]:
+        m["agent_ready"] = True
+    rig.hub.payloads["RUN2"] = p
+    assert rig.prov.create("RUN2", p).ok
+    assert len([c for c in rig.hub.calls if c[0] == "create_agent"]) == 2 and not [
+        c for c in rig.hub.calls if c[0] == "rotate"
+    ]
+    assert rig.tmux.mutations == []
+
+
+def test_supervisor_observes_only_reports_state_and_ctx_from_the_status_line_and_never_acts(rig):
+    assert rig.run().ok
+    rig.reg.set_status("agent-hub", "running")
+    for _ in range(
+        3
+    ):  # a busy member at 73% would be compacted by a managed team; a window could even be "down"
+        rig.now += 100
+        rig.sup.tick()
+    assert rig.tmux.mutations == []
+    (team, host, members) = rig.hub.states[-1]
+    got = {m["agent_id"]: (m["state"], m["ctx_pct"]) for m in members}
+    assert got == {LEAD: ("idle", 41), E1: ("busy", 73), E2: ("idle", 12)}
+    rig.hub.states.clear()
+    rig.now += 100
+    rig.sup.heartbeat()  # the heartbeat thread path reports the same facts, still read-only
+    assert rig.hub.states and rig.tmux.mutations == []
+    del rig.tmux.win["eng1"]  # a window that vanished is reported down, NOT restarted
+    rig.now += 100
+    rig.sup.tick()
+    assert {m["agent_id"]: m["state"] for m in rig.hub.states[-1][2]}[
+        E1
+    ] == "down" and rig.tmux.mutations == []
+
+
+def test_start_stop_pause_resume_runs_are_refused_and_archive_touches_nothing(rig):
+    assert rig.run().ok
+    for action in ("stop", "pause", "start", "resume"):
+        rig.hub.payloads["R-" + action] = payload(rig.home, "R-" + action, action)
+        rig.hub.requested.append({"id": "R-" + action, "action": action})
+        rig.sup.handle_runs()
+    states = {f[0]: f[1] for f in rig.hub.finished if f[0].startswith("R-")}
+    assert states == {
+        "R-stop": "failed",
+        "R-pause": "failed",
+        "R-start": "failed",
+        "R-resume": "failed",
+    }
+    rig.hub.payloads["R-arch"] = payload(rig.home, "R-arch", "archive")
+    rig.hub.requested.append({"id": "R-arch", "action": "archive"})
+    rig.sup.handle_runs()
+    assert ("R-arch", "succeeded", "archived", "") in rig.hub.finished
+    assert (
+        rig.tmux.mutations == []
+        and not [c for c in rig.hub.calls if c[0] == "revoke"]
+        and (rig.home / "CLAUDE.md").exists()
+    )
+
+
+def test_the_launcher_itself_refuses_an_adopted_team(rig):
+    assert rig.run().ok
+    spec = rig.reg.load("agent-hub")[0]
+    for call in (
+        lambda: rig.launcher.launch(spec),
+        lambda: rig.launcher.stop(spec),
+        lambda: rig.launcher.start_member(spec, spec.members[1]),
+    ):
+        with pytest.raises(launcher.AdoptedTeam):
+            call()
+    assert rig.tmux.mutations == []
+
+
+def test_a_managed_spec_is_unchanged_by_the_new_fields(tmp_path):
+    d = spec_dict_from_hub(
+        {
+            "run": {"id": "R"},
+            "team": {
+                "id": "tmx",
+                "name": "T",
+                "host": "mini",
+                "home_dir": str(tmp_path / "dev" / "p"),
+            },
+            "members": [
+                {
+                    "agent_id": "tmx-lead-1",
+                    "role_key": "lead",
+                    "model": "opus",
+                    "role_title": "Lead",
+                }
+            ],
+        }
+    )
+    s = parse_spec(d, (tmp_path,))
+    assert (
+        not s.adopted
+        and s.tmux_session == "team-tmx"
+        and s.members[0].window == "lead-0"
+        and s.members[0].existing is False
+    )

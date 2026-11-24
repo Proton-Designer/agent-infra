@@ -99,14 +99,43 @@ class TeamSupervisor:
     def _pane(self, spec: TeamSpec, m: Member) -> str:
         return self.t.pane(spec.tmux_session, m.window, 40)
 
-    def _pct(self, m: Member, pane: str = "") -> float | None:
+    def _pct(self, m: Member, pane: str = "", spec: TeamSpec | None = None) -> float | None:
         """Context % of a member: the status line's own `ctx NN%` first, else the transcript over the model's real window, else None
-        (unknown). Unknown is reported as unknown and NEVER triggers a compaction (TASK-175)."""
+        (unknown). Unknown is reported as unknown and NEVER triggers a compaction (TASK-175). An adopted member's session id is not
+        known, so its status line is the only source."""
         s = policies.statusline_pct(pane)
         if s is not None:
             return s
+        if spec is not None and spec.adopted:
+            return None
         tr = launcher.transcript_for(m.session_id, self.projects_dir)
         return policies.context_pct(tr) if tr else None
+
+    def observe(self, spec: TeamSpec, status: str, now: float) -> None:
+        """OBSERVE ONLY (adopted teams, TASK-173): report presence, busy/idle and ctx % to the hub. No restarts, no compaction, no usage
+        pause, no typing into any window: the overnight-session scripts own those for this team."""
+        facts: list[dict[str, Any]] = []
+        for m in spec.members:
+            if not self.launcher.member_alive(spec, m):
+                facts.append(
+                    {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
+                )
+                continue
+            pane = self._pane(spec, m)
+            state = (
+                "compacting"
+                if policies.pane_compacting(pane)
+                else ("busy" if policies.pane_busy(pane) else "idle")
+            )
+            facts.append(
+                {
+                    "agent_id": m.agent_id,
+                    "state": state,
+                    "ctx_pct": self._pct(m, pane, spec),
+                    "at": _iso(now),
+                }
+            )
+        self._report(spec, now, status, facts)
 
     def _idle(self, spec: TeamSpec, m: Member, checks: int = 2, gap: float = 0.0) -> bool:
         for _ in range(checks):
@@ -154,6 +183,13 @@ class TeamSupervisor:
             )
             self.log("run_done", run=rid, action=action, ok=out.ok, step=out.failed_step)
             return
+        pre = self.reg.load(slug) if slug else None
+        if pre is not None and pre[0].adopted and action in ("archive", "delete"):
+            # nothing to stop, revoke or wipe: the windows, identities and directory belong to the running team
+            self.reg.set_status(slug, "archived")
+            self.api.finish_run(rid, "succeeded", "archived", "")
+            self.log("run_done", run=rid, action=action, ok=True, adopted=True)
+            return
         if (
             action in ("archive", "delete")
         ):  # archive = stop + revoke + Keychain + charter kept; delete adds the confirmed directory removal
@@ -176,6 +212,17 @@ class TeamSupervisor:
             self.log("run_done", run=rid, action=action, ok=out.ok, step=out.failed_step)
             return
         loaded = self.reg.load(slug)
+        if (
+            loaded is not None
+            and loaded[0].adopted
+            and action in ("start", "stop", "pause", "resume")
+        ):
+            self._finish(
+                rid,
+                "an adopted team is only observed: start/stop/pause/resume are not done by the host",
+                action,
+            )
+            return
         if action == "edit":
             self._finish(rid, self.apply_edit(rid, payload), "edit")
             return
@@ -297,9 +344,9 @@ class TeamSupervisor:
         for m in new.members:
             prev = old_ids.get(m.agent_id)
             if prev is None:
-                if status == "running":
+                if status == "running" and not new.adopted:
                     self.launcher.launch(new, [m])
-            elif prev.model != m.model or prev.effort != m.effort:
+            elif (prev.model != m.model or prev.effort != m.effort) and not new.adopted:
                 mem.setdefault("restart_at_idle", []).append(m.agent_id)
             elif changed and self.launcher.member_alive(new, m):
                 try:
@@ -312,6 +359,8 @@ class TeamSupervisor:
                     pass
         if old:
             for m in old.members:
+                if new.adopted:
+                    break  # a member removed from an adopted team keeps its window and identity
                 if m.agent_id not in {x.agent_id for x in new.members}:
                     self.t.kill_window(old.tmux_session, m.window)
                     try:  # the identity must not outlive the member: revoke on the hub (404 = already gone) and drop the Keychain item
@@ -337,6 +386,9 @@ class TeamSupervisor:
             if status not in ("running", "paused", "stopped"):
                 continue
             try:
+                if spec.adopted:
+                    self.observe(spec, status, now)
+                    continue
                 mem = self.reg.memory(slug)
                 facts = []
                 for m in spec.members:
@@ -394,6 +446,9 @@ class TeamSupervisor:
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
+        if spec.adopted:
+            self.observe(spec, status, now)
+            return
         mem = self.reg.memory(spec.slug)
         pol = spec.policies
         # hard stop
