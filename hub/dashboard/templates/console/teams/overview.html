@@ -10,7 +10,7 @@
 <div class="row meta"><span>Lead <b>{{ team.lead_agent_id }}</b></span><span>Host <b>{{ team.host }}</b></span><span>Directory <code>{{ team.home_dir }}</code></span><span>Room <a href="/dashboard/channels/{{ team.room_id }}">{{ team.room_id }}</a></span></div></section>
 <section class="t-card"><h3>Hierarchy <span class="muted">click a node for the agent</span></h3>
 <div class="hx-region" id="hier" hx-get="/dashboard/fragments/teams/{{ team.id }}/hierarchy" hx-trigger="load, refresh">{{ skel("rows", 3) }}</div></section>
-<section class="t-card"><h3>Policies</h3><dl class="t-pol">{% for k, v in team.policies.items() %}<div><dt>{{ k|replace("_", " ") }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></section>
+<section class="t-card"><h3>Policies</h3><dl class="t-pol">{% for k, v in td.describe_policies(team.policies) %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></section>
 </div>
 <aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
 <div data-ctx-team="{{ team.id }}" hidden></div>

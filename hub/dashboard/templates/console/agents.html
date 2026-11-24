@@ -8,7 +8,7 @@
 <header class="t-hero"><div><div class="eyebrow">TEAM</div><h2>Agents</h2><p class="muted">Teams of agents with a hierarchy, and everyone on the hub.</p></div>
 <div class="row"><a class="t-btn" href="/dashboard/security#connections">Register agent</a><button type="button" class="t-btn primary" data-drawer="/dashboard/agents/teams/new">+ New team</button></div></header>
 <div class="hx-region" id="teams-region" hx-get="/dashboard/fragments/teams-grid" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
-<h3 class="sub">Everyone</h3>{% endif %}
+{% endif %}
 <section class="wide" id="agents-top"><h2>{% if src and src.available %}Everyone{% else %}Agents{% endif %} <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
 <div class="filterbar"><input type="search" id="agent-q" placeholder="Search agents (name, id, kind)…" autocomplete="off" aria-label="Search agents">
 <div class="seg" role="group" aria-label="Presence filter"><button type="button" data-f="" class="on">All</button><button type="button" data-f="online">Online</button><button type="button" data-f="offline">Offline</button></div><span id="agent-count" class="muted"></span>{% if src and src.available %}<select id="agent-team" aria-label="Team"><option value="">All teams</option>{% for t in team_of.values()|unique %}<option>{{ t }}</option>{% endfor %}</select><select id="agent-kind" aria-label="Kind"><option value="">All kinds</option><option>claude_code</option><option>claude_app</option><option>sdk_worker</option><option>voice</option></select><div class="seg" role="group" aria-label="Layout"><button type="button" data-layout="cards" class="on">Cards</button><button type="button" data-layout="table">Table</button></div>{% endif %}</div>

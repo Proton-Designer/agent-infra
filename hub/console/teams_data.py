@@ -72,6 +72,98 @@ POLICY_DEFAULTS: dict[str, Any] = {
     "quiet_hours": "23:00-07:00",
     "hard_stop": "none",
 }
+
+
+def _clock(v: str) -> str:
+    """'23:00' -> '11 PM', '07:30' -> '7:30 AM'."""
+    try:
+        h, m = (int(x) for x in v.strip().split(":")[:2])
+    except ValueError:
+        return v
+    mins = f":{m:02d}" if m else ""
+    return f"{h % 12 or 12}{mins} {'AM' if h < 12 else 'PM'}"
+
+
+def describe_policies(p: dict[str, Any]) -> list[tuple[str, str]]:
+    """The policies as sentences a person reads (label, text); the raw values stay in the data."""
+
+    def g(k: str) -> str:
+        return str(p.get(k, POLICY_DEFAULTS.get(k, ""))).strip()
+
+    out: list[tuple[str, str]] = []
+    lead, mem, mode = g("compaction_lead"), g("compaction_members"), g("compaction_mode")
+    if mode == "off" or lead == "off" and mem == "off":
+        out.append(("Compaction", "Never compacts on its own"))
+    else:
+        out.append(
+            (
+                "Compaction",
+                f"Compacts at {lead}% of context"
+                if lead == mem
+                else f"Lead compacts at {lead}% of context, members at {mem}%",
+            )
+        )
+        out.append(
+            (
+                "On compaction",
+                {
+                    "checkpoint": "Checkpoint, then compact",
+                    "rotate": "Checkpoint, then start fresh",
+                }.get(mode, mode.replace("_", " ").capitalize()),
+            )
+        )
+    u = g("usage_monitor")
+    out.append(
+        (
+            "Usage",
+            "No usage pause"
+            if u in ("", "off")
+            else f"Pauses at {u}% of the 5-hour limit, resumes after reset",
+        )
+    )
+    w = g("weekly_guard")
+    out.append(
+        ("Weekly limit", "No weekly guard" if w in ("", "off") else "Pauses near the weekly limit")
+    )
+    out.append(
+        (
+            "Permissions",
+            {
+                "bypass_gate": "Bypass with the safety gate",
+                "accept_edits": "Edits accepted, commands asked",
+                "default": "Asks before acting",
+            }.get(g("permission"), g("permission").replace("_", " ").capitalize()),
+        )
+    )
+    d = g("desktop")
+    out.append(
+        (
+            "Desktop",
+            "Desktop control: off" if d in ("", "denied", "off") else f"Desktop control: {d}",
+        )
+    )
+    b = g("max_busy")
+    out.append(
+        (
+            "Parallel work",
+            "Every member may work at once"
+            if b in ("", "all")
+            else f"At most {b} members work at once",
+        )
+    )
+    r = g("reports_to")
+    out.append(("Reports", f"Reports to {r[:1].upper()}{r[1:]}" if r else "No report recipient"))
+    q = g("quiet_hours")
+    if "-" in q and q != "none":
+        a, _, z = q.partition("-")
+        out.append(("Quiet hours", f"Quiet {_clock(a)}\u2013{_clock(z)}"))
+    else:
+        out.append(("Quiet hours", "No quiet hours"))
+    h = g("hard_stop")
+    out.append(("Hard stop", "No hard stop" if h in ("", "none") else f"Hard stop at {h}"))
+    return out
+
+
 ALLOWED_FILES = (
     "png",
     "jpg",

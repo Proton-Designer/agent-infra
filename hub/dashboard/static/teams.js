@@ -88,7 +88,7 @@
     var step = 1, members = [], dragIdx = null;
     var name = f.elements.name, slug = f.elements.slug, dirpick = f.elements.dirpick, home = f.elements.home_dir, need = $("#need", f);
     function homeDir() { var base = dirpick.value, s = slug.value; return base.slice(-1) === "/" ? base + s : base; }
-    function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; }
+    function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; }
     name.addEventListener("input", function () { sync(); gate(); }); dirpick.addEventListener("change", function () { sync(); gate(); });
     function loadTpl(k) {
       members = (tpls[k] || []).map(function (m) { return { role_key: m[0], role_title: m[1], parent: m[2], model: m[3], effort: "high" }; }); drawBuilder();

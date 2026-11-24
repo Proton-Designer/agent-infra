@@ -80,7 +80,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .seg.wide { margin-bottom:12px; }
 /* pipeline board */
 .ph { margin-bottom:12px; } .ph h3 { margin:0; } .t-addtask { display:flex; gap:8px; margin-bottom:10px; } .t-addtask[hidden] { display:none; } .t-addtask input { flex:1; }
-.t-board { display:grid; grid-template-columns:repeat(5,minmax(150px,1fr)); gap:10px; overflow-x:auto; } .t-board .col { background:var(--s2); border-radius:10px; padding:8px; min-height:120px; min-width:150px; transition:background var(--d2); }
+.t-board { display:grid; grid-template-columns:repeat(5,minmax(180px,1fr)); gap:10px; overflow-x:auto; } .t-board .col { background:var(--s2); border-radius:10px; padding:8px; min-height:120px; min-width:180px; transition:background var(--d2); }
 .t-board .col header { display:flex; justify-content:space-between; padding:4px 6px 8px; } .t-board .n { color:var(--muted); font-weight:600; } .t-board .col.over { background:var(--accent-soft); outline:2px dashed var(--accent); }
 .t-board .col.s-blocked header b { color:var(--bad); } .t-board .col.s-review header b { color:var(--warn); } .t-board .cards { display:flex; flex-direction:column; gap:8px; min-height:60px; } .t-board .cards.collapsed { display:none; } .t-board .none { text-align:center; padding:14px 0; }
 .tcard { background:var(--t-card); border:1px solid var(--t-line); border-radius:8px; padding:10px; cursor:grab; box-shadow:var(--t-pop); transition:transform var(--d2) var(--ease), box-shadow var(--d2); }
@@ -131,3 +131,13 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-btn[hidden], .t-wiz [hidden] { display:none !important; }
 .t-wiz input:not([type=radio]):not([type=checkbox]), .t-wiz textarea, .t-wiz select, .t-addtask input { box-sizing:border-box; max-width:100%; }
 .t-wiz label.f, .t-wiz fieldset + label { margin-top:6px; }
+
+/* team page: the pipeline spans the full width under directives + discussion; its header stays on one line */
+.t-page > .t-cols { margin-bottom:14px; } .t-page > #pipe-card { margin-bottom:14px; }
+.ph { flex-wrap:nowrap; align-items:center; gap:10px; } .ph h3 { white-space:nowrap; margin:0; } .ph .t-btn, .ph .seg { flex:none; white-space:nowrap; }
+@media (max-width:900px) { .ph { flex-wrap:wrap; } }
+
+/* wizard rhythm: 6px between a label and its field, 18px between groups; the step rail shows one label (the current step) so it never clips */
+.dr-body { gap:18px; } .dr-body label { gap:6px; } .t-wiz legend { margin-bottom:8px; } .t-wiz fieldset { margin:0; }
+.t-rail { overflow:hidden; } .t-rail li { flex:0 0 auto; } .t-rail li:not(.on) span { display:none; } .t-rail li.on { flex:1 1 auto; } .t-rail { gap:10px; }
+.t-chip.warn { background:var(--warn-soft, rgba(217,119,6,.16)); color:var(--warn); text-transform:none; margin-left:2px; }

@@ -10,12 +10,13 @@
 <div class="hx-region" id="stats" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/stats" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
 <div class="t-cols"><div class="main-col">
 <section class="t-card"><div class="hx-region" id="tdirs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/directives" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
-<section class="t-card" id="pipe-card"><input type="hidden" id="pipe-who" name="who" value=""><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-include="#pipe-who">{{ skel("board", 4) }}</div></section>
-<h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
+<section class="t-card"><div class="hx-region" id="files" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/files" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
 </div><div class="side-col">
 <section class="t-card"><div class="hx-region" id="disc" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/discussion" hx-trigger="load, refresh">{{ skel("rows", 2) }}</div></section>
-<section class="t-card"><div class="hx-region" id="files" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/files" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
-</div></div></div>
+</div></div>
+<section class="t-card wide-card" id="pipe-card"><input type="hidden" id="pipe-who" name="who" value=""><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-include="#pipe-who">{{ skel("board", 4) }}</div></section>
+<h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
+</div>
 <aside id="t-drawer" class="t-drawer" aria-live="polite" hidden></aside><div class="t-scrim" hidden></div>
 <div class="t-modal" id="blockdlg" hidden role="dialog" aria-label="Block this task"><form class="t-card"><h3>Blocked on…</h3>
 <label>Who <select name="on"><option value="owner:ayman">Ayman</option>{% for m in team.members %}<option value="agent:{{ m.agent_id }}">{{ m.agent_id }}</option>{% endfor %}<option value="team:{{ team.id }}">the team lead</option></select></label>

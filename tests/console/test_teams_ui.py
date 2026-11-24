@@ -63,7 +63,7 @@ async def test_agents_tab_teams_grid_hierarchy_and_everyone(hub):
         and "Paused" in grid
         and "Failed" in grid
         and "busy" in grid
-        and "ctx high" in grid
+        and "context high" in grid
         and "newteam" in grid
     )
     team = (await c.get("/dashboard/agents/teams/kg2")).text
@@ -85,6 +85,29 @@ async def test_agents_tab_teams_grid_hierarchy_and_everyone(hub):
     )  # parents before children
     assert (await c.get("/dashboard/agents/teams/nope")).status_code == 404
     assert (await c.get("/dashboard/agents/teams/../x")).status_code in (404, 422)
+
+
+async def test_policies_read_as_sentences_not_raw_values(hub):
+    c = await fx(hub)
+    page = (await c.get("/dashboard/agents/teams/kg2")).text
+    for words in (
+        "Compacts at 55% of context",
+        "Checkpoint, then compact",
+        "Pauses at 95% of the 5-hour limit, resumes after reset",
+        "Bypass with the safety gate",
+        "Desktop control: off",
+        "Reports to Ayman",
+        "Quiet 11 PM\u20137 AM",
+    ):
+        assert words in page, words
+    assert "bypass_gate" not in page and "23:00-07:00" not in page
+    lines = dict(
+        td.describe_policies(
+            {"compaction_lead": "50", "compaction_members": "70", "usage_monitor": "off"}
+        )
+    )
+    assert lines["Compaction"] == "Lead compacts at 50% of context, members at 70%"
+    assert lines["Usage"] == "No usage pause"
 
 
 async def test_member_drawer_shows_role_model_and_reports_and_404s_for_strangers(hub):

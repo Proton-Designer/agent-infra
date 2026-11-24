@@ -1,13 +1,13 @@
 {% from "console/teams/_macros.html" import model %}
 <form class="t-wiz" id="wiz" hx-post="/dashboard/agents/teams" hx-target="#wiz-body" hx-swap="innerHTML" data-templates='{{ templates_json }}' data-nolive>
 <header class="dr-head"><h3>New team</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
-<ol class="t-rail" aria-label="Steps">{% for i, s in [(1,"Basics"),(2,"Type & place"),(3,"Hierarchy"),(4,"Policies"),(5,"Review")] %}<li data-step="{{ i }}"{% if i == 1 %} class="on"{% endif %}><i>{{ i }}</i><span>{{ s }}</span></li>{% endfor %}</ol>
+<ol class="t-rail" aria-label="Steps">{% for i, s in [(1,"Basics"),(2,"Type & place"),(3,"Hierarchy"),(4,"Policies"),(5,"Review")] %}<li data-step="{{ i }}" title="{{ s }}"{% if i == 1 %} class="on"{% endif %}><i>{{ i }}</i><span>{{ s }}</span></li>{% endfor %}</ol>
 <div id="wiz-body" class="dr-body">
 {% if not src.available %}<p class="err">The teams service is not available on this hub yet, so a team cannot be created here.</p>{% endif %}
 <section data-pane="1">
 <label>Name <input name="name" maxlength="60" placeholder="Knowledge Graph 2.0" required autocomplete="off"></label>
 <input type="hidden" name="slug" value="">
-<p class="muted small">Address: <code data-slug>-</code></p>
+<p class="muted small">Room address <code data-room>#team-…</code> <span class="muted">· id <code data-slug>-</code></span></p>
 <fieldset class="t-colors"><legend>Color</legend>{% for c in colors %}<label class="sw c-{{ c }}" title="{{ c }}"><input type="radio" name="color" value="{{ c }}"{% if loop.first %} checked{% endif %}><i></i></label>{% endfor %}</fieldset>
 <label>Purpose <textarea name="purpose" rows="3" maxlength="600" placeholder="What is this team for?"></textarea></label>
 <label>Focus this week (optional) <input name="focus" maxlength="200"></label></section>
