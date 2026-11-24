@@ -49,6 +49,8 @@ active (`removed_at IS NULL`) row in `team_members` for that team. **lead** = me
 | provision runs: claim, step, finish, spec, member-state | yes | yes | yes (host/supervisor identities) | no | no | 403 |
 | agent create / token rotate | yes | `admin` only | no | no | no | 403 |
 
+Note: the `admin` scope can only be held by the owner tier (`TIER_MAX_SCOPES`), so in practice every admin identity is also an owner-tier identity and gets the owner column.
+
 "Needs `hub:tasks`" means the token must carry that scope as everywhere else. Probing: a team you cannot see answers 404, same
 as a missing one. Every mutation is audited (`team.*`, `directive.*`, `task.stage`, `task.block`, `task.unblock`,
 `provision.*`).
