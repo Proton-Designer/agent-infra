@@ -42,14 +42,15 @@ def _is_deen(scope: str) -> bool:
 
 
 def _migrated(scope: str) -> str:
-    """`brain:read:people[/x]` -> `brain:read:network[/people/x]`-ish: the renamed top-level domain (TASK-163)."""
+    """The renamed top-level domain (TASK-163): `people` -> `network`; `people/x` -> `network/people` (a domain has at most two
+    segments, so the sub-folder collapses to the People folder's domain)."""
     parsed = sc.split_domain_scope(scope)
     if parsed is None:
         return scope
     top, _, rest = parsed[1].partition("/")
     if top not in LEGACY:
         return scope
-    new = LEGACY[top] + ("/" + top + "/" + rest if rest else "")  # people/x -> network/people/x
+    new = LEGACY[top] + ("/" + top if rest else "")
     return f"{parsed[0]}:{new}"
 
 

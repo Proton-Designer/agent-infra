@@ -102,9 +102,21 @@ def check_tier(tier: str, scopes: Iterable[str]) -> None:
         raise ScopeError(f"tier {tier} cannot hold scopes: {sorted(excess)}")
 
 
+# Restricted Brain domains (TASK-163): a grant on an ANCESTOR (`personal`) never covers them; only a grant at or below the
+# restricted domain does. The same rule lives in brain/mcp/access.py (RESTRICTED): the two services keep their own copy on purpose.
+RESTRICTED_DOMAINS = ("personal/deen",)
+DOMAIN_ALIASES = {"deen": "personal/deen"}  # the pre-TASK-163 top-level name
+
+
+def _canon(domain: str) -> str:
+    top, _, rest = domain.partition("/")
+    return DOMAIN_ALIASES[top] + ("/" + rest if rest else "") if top in DOMAIN_ALIASES else domain
+
+
 def covers(held: Iterable[str], scope: str) -> bool:
     """Does the set `held` grant `scope`? Exact match, or for a domain scope: the unscoped base
-    scope (`brain:read` covers `brain:read:x`) or a grant on the same domain or an ancestor."""
+    scope (`brain:read` covers `brain:read:x`) or a grant on the same domain or an ancestor. An ancestor grant does not
+    cover a restricted domain (`brain:read:personal` does not cover `brain:read:personal/deen`)."""
     held = set(held)
     if scope in held:
         return True
@@ -114,10 +126,20 @@ def covers(held: Iterable[str], scope: str) -> bool:
     base, domain = parsed
     if base in held:
         return True
+    domain = _canon(domain)
+    restricted = next(
+        (r for r in RESTRICTED_DOMAINS if domain == r or domain.startswith(r + "/")), None
+    )
     for h in held:
         hp = split_domain_scope(h)
-        if hp and hp[0] == base and (domain == hp[1] or domain.startswith(hp[1] + "/")):
-            return True
+        if not (hp and hp[0] == base):
+            continue
+        hd = _canon(hp[1])
+        if not (domain == hd or domain.startswith(hd + "/")):
+            continue
+        if restricted and not (hd == restricted or hd.startswith(restricted + "/")):
+            continue  # an ancestor grant (e.g. `personal`) does not open a restricted domain
+        return True
     return False
 
 

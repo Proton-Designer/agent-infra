@@ -192,6 +192,10 @@ def test_brain_targets_give_every_domain_and_personal_deen_only_to_the_allow_lis
     )
     assert "brain:read:people" not in legacy and "brain:read_content:people" not in legacy
     assert "brain:read:network" in legacy and "brain:read_content:network" in legacy
+    # a sub-folder of the old People domain collapses to a VALID two-segment scope (L1)
+    sub = brain_defaults.target([*base, "brain:read:people/friends"], "x", st)
+    assert "brain:read:network/people" in sub and not any(x.count("/") > 1 for x in sub)
+    assert all(sc.split_domain_scope(x) for x in sub if x.startswith("brain:read:"))
     assert brain_defaults.target(other, "oauth-chatgpt-1234", st) == other  # idempotent
     assert brain_defaults.target(ok, "spectre", st) == ok
     assert all(s in sc.ALL_SCOPES or sc.split_domain_scope(s) for s in other)

@@ -765,3 +765,28 @@ async def test_introspection_applies_the_audience_binding(hub):
     async with hub.db.write() as c:
         await c.execute("UPDATE tokens SET audience=? WHERE agent_id='conn'", (brain_aud,))
     assert (await ask(tok, mcp_aud))["active"] is False and (await ask(tok, brain_aud))["active"]
+
+
+def test_an_ancestor_grant_never_covers_a_restricted_domain():
+    """TASK-163: `personal` does not cover `personal/deen` in subset checks (spawn/child), the old `deen` name is an alias."""
+    held = {"brain:read:personal", "brain:read_content:personal"}
+    assert sc.covers(held, "brain:read:personal/health")
+    assert not sc.covers(held, "brain:read:personal/deen")
+    assert not sc.covers(held, "brain:read_content:personal/deen")
+    assert not sc.covers(held, "brain:read:deen")  # the alias is the same restricted domain
+    with pytest.raises(sc.ScopeError):
+        sc.check_subset(["brain:read:personal/deen"], held)
+    assert sc.covers({*held, "brain:read:personal/deen"}, "brain:read:personal/deen")
+    assert sc.covers(
+        {"brain:read:deen"}, "brain:read:personal/deen"
+    )  # explicit grants still cover (old alias too)
+    assert sc.covers({"brain:read:personal/deen"}, "brain:read:deen")
+    assert not sc.covers(
+        {"brain:read:personal/deen"}, "brain:read:personal"
+    )  # narrower never covers wider
+    assert sc.covers(
+        {"brain:read"}, "brain:read:personal/deen"
+    )  # plain base scope: unchanged (owner/local)
+    from brain.mcp.access import RESTRICTED
+
+    assert tuple(sc.RESTRICTED_DOMAINS) == tuple(RESTRICTED)  # the two copies must not drift
