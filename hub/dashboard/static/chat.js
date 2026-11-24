@@ -1,0 +1,175 @@
+/* The one chat look for the whole console (TASK-170): room and DM feeds, the team Messages panel and the Brain librarian chat.
+   Server templates (console/_chat_msg.html) and live events (Chat.bubble) produce the same minimal <li>; Chat.enhance() then adds
+   everything else, so both paths look identical: grouping by sender within 5 minutes, day separators, avatar + name + local time,
+   safe markdown-ish text, long-message clamp, hover/focus action bar (react, reply, copy), "New messages" divider, and a
+   "Jump to latest" pill (auto-scroll only when already at the bottom).
+   Message text is untrusted peer content: it is ONLY ever put into the page through textContent / text nodes. Never innerHTML. */
+(function () {
+  "use strict";
+  var doc = document, GROUP_MS = 5 * 60 * 1000, CLAMP_PX = 220;
+  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  // ---------------------------------------------------------------- small helpers
+  function initials(id) {
+    var p = String(id || "?").replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+    return ((p[0] || "?").charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : (p[0] || "").charAt(1))).toUpperCase().slice(0, 2);
+  }
+  function hue(id) { var h = 0, s = String(id || ""); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function clock(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function dayLabel(d) {
+    var now = new Date(), y = new Date(now.getTime() - 864e5);
+    if (dayKey(d) === dayKey(now)) return "Today"; if (dayKey(d) === dayKey(y)) return "Yesterday";
+    return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  }
+  function when(li) { var t = Date.parse(li.getAttribute("data-ts") || ""); return isNaN(t) ? null : new Date(t); }
+
+  // ---------------------------------------------------------------- safe markdown-ish rendering (text nodes only)
+  var LINK = /https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?]/;
+  function inline(parent, text) {
+    // `code`, **bold**, *italic*, [label](http…), bare http(s) links, @mentions: found left to right, everything else is a text node
+    var re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?])|(@[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?)/g, last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(doc.createTextNode(text.slice(last, m.index)));
+      var t = m[0];
+      if (m[1]) parent.appendChild(el("code", null, t.slice(1, -1)));
+      else if (m[2]) parent.appendChild(el("strong", null, t.slice(2, -2)));
+      else if (m[3]) parent.appendChild(el("em", null, t.slice(1, -1)));
+      else if (m[4]) { var k = t.indexOf("]("), a = el("a", null, t.slice(1, k)); a.href = t.slice(k + 2, -1); a.target = "_blank"; a.rel = "noopener noreferrer nofollow"; parent.appendChild(a); }
+      else if (m[6]) { if (m.index > 0 && /[A-Za-z0-9_.@\/\\]/.test(text.charAt(m.index - 1))) parent.appendChild(doc.createTextNode(t)); else parent.appendChild(el("span", "mention", t)); }  // @name (not inside an email or a word)
+      else { var b = el("a", null, t); b.href = t; b.target = "_blank"; b.rel = "noopener noreferrer nofollow"; parent.appendChild(b); }
+      last = m.index + t.length;
+    }
+    if (last < text.length) parent.appendChild(doc.createTextNode(text.slice(last)));
+  }
+  function render(host, raw) {
+    host.replaceChildren();
+    var lines = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n").split("\n"), i = 0, para = [];
+    function flush() { if (!para.length) return; var p = el("p"); para.forEach(function (ln, n) { if (n) p.appendChild(doc.createElement("br")); inline(p, ln); }); host.appendChild(p); para = []; }
+    while (i < lines.length) {
+      var ln = lines[i], fence = /^```\s*([A-Za-z0-9_+-]*)\s*$/.exec(ln);
+      if (fence) {
+        flush(); var code = []; i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        i++; var pre = el("pre"), c = el("code", null, code.join("\n")); pre.appendChild(c); host.appendChild(pre); continue;
+      }
+      var li = /^\s{0,3}([-*•]|\d+[.)])\s+(.*)$/.exec(ln);
+      if (li) {
+        flush(); var ordered = /\d/.test(li[1]), list = el(ordered ? "ol" : "ul");
+        while (i < lines.length && (li = /^\s{0,3}([-*•]|\d+[.)])\s+(.*)$/.exec(lines[i]))) { var item = el("li"); inline(item, li[2]); list.appendChild(item); i++; }
+        host.appendChild(list); continue;
+      }
+      var hd = /^(#{1,3})\s+(.*)$/.exec(ln);
+      if (hd) { flush(); var h = el("p", "mh"); inline(h, hd[2]); host.appendChild(h); i++; continue; }
+      if (!ln.trim()) { flush(); i++; continue; }
+      para.push(ln); i++;
+    }
+    flush();
+  }
+
+  // ---------------------------------------------------------------- the minimal <li> a live event becomes (same shape as the template)
+  function bubble(m, opts) {
+    opts = opts || {};
+    var sys = m.kind === "system" || m.kind === "status", li = el("li", "msg" + (m.from === "ayman" ? " me" : "") + (sys ? " sys" : ""));
+    if (m.id) li.setAttribute("data-id", m.id);
+    li.setAttribute("data-from", m.from || ""); li.setAttribute("data-ts", m.sent_at || ""); li.setAttribute("data-seq", m.seq != null ? m.seq : ""); li.setAttribute("data-kind", m.kind || "");
+    var body = el("div", "mbody"), head = el("div", "mhead"), who = el("b", "who", m.from || "");
+    head.appendChild(who);
+    if (opts.room) head.appendChild(el("span", "mroom", opts.room));
+    var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = m.sent_at || ""; tm.textContent = String(m.sent_at || "").slice(11, 16) + "Z"; head.appendChild(tm);
+    body.appendChild(head);
+    if (m.reply_to) { var q = el("div", "quote"); q.appendChild(el("b", null, m.reply_to.from || "")); q.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); body.appendChild(q); }
+    if (m.content) body.appendChild(el("div", "mtext", m.content));
+    var at = window.Composer && window.Composer.renderAtts(m.attachments); if (at) body.appendChild(at);
+    if (m.id && !sys) { var rx = el("div", "reacts"); rx.setAttribute("data-for", m.id); body.appendChild(rx); }
+    li.appendChild(body);
+    return li;
+  }
+
+  // ---------------------------------------------------------------- enhancement of a feed (<ul class="bubbles">)
+  function atBottom(ul) { return ul.scrollHeight - ul.scrollTop - ul.clientHeight < 80; }
+  function enhanceOne(ul, li) {
+    if (li.__chat) return; li.__chat = true;
+    if (li.classList.contains("empty")) return;
+    var body = li.querySelector(".mbody"); if (!body) return;
+    var sys = li.classList.contains("sys"), from = li.getAttribute("data-from") || "";
+    var d = when(li), tm = li.querySelector("time.ts");
+    if (d && tm) { tm.textContent = clock(d); tm.title = d.toLocaleString() + " · " + (li.getAttribute("data-ts") || ""); }
+    var txt = li.querySelector(".mtext");
+    if (txt) { var raw = txt.textContent; txt.__raw = raw; render(txt, raw); }
+    if (sys) return;
+    // avatar (first line of a group only; CSS hides it on continuation lines)
+    var av = el("span", "av", initials(from)); av.setAttribute("aria-hidden", "true"); av.style.setProperty("--h", hue(from)); li.insertBefore(av, body);
+    // long messages: clamp with Show more
+    if (txt) requestAnimationFrame(function () {
+      if (txt.scrollHeight > CLAMP_PX + 40) {
+        txt.classList.add("clamp"); var b = el("button", "more", "Show more"); b.type = "button"; b.setAttribute("aria-expanded", "false");
+        b.addEventListener("click", function () { var open = txt.classList.toggle("clamp") === false; b.textContent = open ? "Show less" : "Show more"; b.setAttribute("aria-expanded", open ? "true" : "false"); });
+        txt.insertAdjacentElement("afterend", b);
+      }
+    });
+    // actions: react, reply, copy; id only here (hover/focus), copyable
+    var id = li.getAttribute("data-id"), bar = el("div", "mact"); bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Message actions");
+    if (id && doc.getElementById("picker")) { var r = el("button", "act", "☺"); r.type = "button"; r.setAttribute("data-pick", id); r.title = "React"; r.setAttribute("aria-label", "Add a reaction"); bar.appendChild(r); }
+    if (id && ul.hasAttribute("data-can-reply")) { var rp = el("button", "act", "↩"); rp.type = "button"; rp.setAttribute("data-reply", id); rp.setAttribute("data-from", from); rp.title = "Reply"; rp.setAttribute("aria-label", "Reply to " + from); bar.appendChild(rp); }
+    var cp = el("button", "act", "⧉"); cp.type = "button"; cp.title = "Copy text"; cp.setAttribute("aria-label", "Copy the message text");
+    cp.addEventListener("click", function () { copy(txt ? (txt.__raw || txt.textContent) : "", cp); }); bar.appendChild(cp);
+    if (id) { var ib = el("button", "act mid", "#" + (li.getAttribute("data-seq") || id.slice(-6))); ib.type = "button"; ib.title = "Copy the message id: " + id; ib.setAttribute("aria-label", "Copy the message id"); ib.addEventListener("click", function () { copy(id, ib); }); bar.appendChild(ib); }
+    li.appendChild(bar);
+  }
+  function copy(text, btn) {
+    function done(ok) { var t = btn.textContent; btn.textContent = ok ? "✓" : "!"; setTimeout(function () { btn.textContent = t; }, 900); }
+    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); return; }
+    var ta = el("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"; doc.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = doc.execCommand("copy"); } catch (x) { /* none */ } doc.body.removeChild(ta); done(ok);
+  }
+  // grouping + day separators are recomputed over the whole list (cheap: <= 200 rows)
+  function relayout(ul) {
+    var prev = null, prevDay = "";
+    Array.prototype.forEach.call(ul.children, function (li) {
+      if (li.classList.contains("daysep")) { li.remove(); return; }
+    });
+    Array.prototype.forEach.call(ul.querySelectorAll(":scope > li.msg"), function (li) {
+      var d = when(li), day = d ? dayKey(d) : "";
+      if (day && day !== prevDay) { var sep = el("li", "daysep", dayLabel(d)); sep.setAttribute("role", "separator"); ul.insertBefore(sep, li); prevDay = day; prev = null; }
+      var sys = li.classList.contains("sys"), from = li.getAttribute("data-from");
+      var cont = !!(prev && !sys && !prev.classList.contains("sys") && d && when(prev) && from === prev.getAttribute("data-from") && d - when(prev) < GROUP_MS && !li.querySelector(".quote"));
+      li.classList.toggle("cont", cont);
+      prev = li;
+    });
+  }
+  function jumpPill(ul) {
+    var host = ul.parentNode, pill = host.querySelector(".jump"); if (pill) return pill;
+    pill = el("button", "jump", "↓ Jump to latest"); pill.type = "button"; pill.hidden = true; pill.addEventListener("click", function () { ul.scrollTop = ul.scrollHeight; pill.hidden = true; pill.__n = 0; });
+    host.style.position = host.style.position || "relative"; ul.insertAdjacentElement("afterend", pill);
+    ul.addEventListener("scroll", function () { if (atBottom(ul)) { pill.hidden = true; pill.__n = 0; } }, { passive: true });
+    return pill;
+  }
+  function enhance(ul) {
+    if (!ul || ul.__chatLive) { if (ul) pass(ul, false); return; }
+    ul.__chatLive = true; ul.classList.add("chat-feed");
+    var pill = jumpPill(ul), first = true;
+    pass(ul, false);
+    // newly appended rows (live events, the composer's own send): enhance, regroup, follow only when at the bottom
+    new MutationObserver(function (muts) {
+      var added = false, stick = atBottom(ul);
+      muts.forEach(function (mu) { Array.prototype.forEach.call(mu.addedNodes, function (n) { if (n.nodeType === 1 && n.matches("li.msg")) added = true; }); });
+      if (!added) return;
+      var mine = ul.lastElementChild && ul.lastElementChild.classList.contains("me");
+      pass(ul, true);
+      if (stick || mine) ul.scrollTop = ul.scrollHeight; else { pill.__n = (pill.__n || 0) + 1; pill.textContent = "↓ " + pill.__n + " new · Jump to latest"; pill.hidden = false; }
+    }).observe(ul, { childList: true });
+    ul.scrollTop = ul.scrollHeight; first = false;
+  }
+  function pass(ul) {
+    Array.prototype.forEach.call(ul.querySelectorAll(":scope > li.msg"), function (li) { enhanceOne(ul, li); });
+    relayout(ul);
+    var nm = ul.querySelector(".newdiv"); if (nm && !nm.__ok) nm.__ok = true;
+  }
+  function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("ul.bubbles[data-chat]"), enhance); }
+  doc.addEventListener("DOMContentLoaded", function () { scan(); });
+  if (doc.readyState !== "loading") scan();
+  doc.addEventListener("htmx:afterSwap", function (e) { scan(e.target && e.target.parentNode ? e.target.parentNode : doc); });
+  window.Chat = { bubble: bubble, enhance: enhance, scan: scan, render: render };
+})();

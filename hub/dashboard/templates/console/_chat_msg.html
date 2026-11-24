@@ -1,0 +1,12 @@
+{# TASK-170: the one message row for every chat surface (room, DM, team Messages, librarian). Produces the minimal <li> that chat.js
+   enhances (avatar, grouping, markdown, actions); Chat.bubble() builds the same shape for live events. All text is peer content: autoescaped. #}
+{% import "console/_reacts.html" as rx %}
+{% macro msg(m, can) -%}
+{%- set sys = m.kind in ('system', 'status') -%}
+<li class="msg{{ ' me' if m.from == 'ayman' else '' }}{{ ' sys' if sys else '' }}" data-id="{{ m.id }}" data-from="{{ m.from }}" data-ts="{{ m.sent_at }}" data-seq="{{ m.seq }}" data-kind="{{ m.kind }}"><div class="mbody"><div class="mhead"><b class="who">{{ m.from }}</b><time class="ts" datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at[11:16] }}Z</time></div>
+{%- if m.reply_to %}<div class="quote"><b>{{ m.reply_to.from }}</b> {{ m.reply_to.snippet }}</div>{% elif m.thread_root %}<div class="quote muted">reply in a thread</div>{% endif -%}
+{%- if m.content %}<div class="mtext">{{ m.content }}</div>{% endif -%}
+{%- include "console/_attachments.html" -%}
+{%- if not sys %}{{ rx.reacts(m, can) }}{% endif -%}
+</div></li>
+{%- endmacro %}

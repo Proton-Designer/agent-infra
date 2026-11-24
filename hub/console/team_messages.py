@@ -71,5 +71,6 @@ async def thread(
         "room_id": room_id,
         "messages": room["messages"] if room else [],
         "pills": await pills(db, team, owner),
+        "mentionable": room["mentionable"] if room else [],
         "title": "the team room" if kind == "room" else ident,
     }

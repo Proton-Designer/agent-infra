@@ -863,8 +863,8 @@
     es.addEventListener("message", function (e) {
       var m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.room_id !== room) return;
       var empty = feed.querySelector(".empty"); if (empty) empty.remove();
-      var li = h("li", m.from === "ayman" ? "me" : (m.kind === "system" || m.kind === "status" ? "sys" : "")), meta = h("div", "meta", m.from + " · #" + m.seq); meta.title = m.sent_at; li.appendChild(meta); li.appendChild(h("div", "", m.content)); var at = window.Composer && window.Composer.renderAtts(m.attachments); if (at) li.appendChild(at); feed.appendChild(li);
-      while (feed.children.length > 80) feed.removeChild(feed.firstChild); feed.scrollTop = feed.scrollHeight;
+      if (feed.querySelector("[data-id='" + m.id + "']")) return; feed.appendChild(window.Chat.bubble(m));  // chat.js enhances it; the feed keeps its last 80
+      while (feed.querySelectorAll(":scope > li.msg").length > 80) { var f0 = feed.querySelector(":scope > li.msg"); if (f0) f0.remove(); else break; }
     });
   }
   document.body.addEventListener("htmx:afterSettle", libFeed);

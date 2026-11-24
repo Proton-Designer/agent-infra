@@ -624,9 +624,8 @@ def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
             "the live feed to connect",
         )
         state = p.js("document.getElementById('feed-state').textContent.trim()")
-        p.type_text("#post-form textarea[name=body]", marker)
-        p.type_text("#post-form input[name=mentions]", "cc-mini-dev")
-        p.click("#post-form button", "Send")
+        p.type_text("#post-form textarea[name=body]", "@cc-mini-dev " + marker)
+        p.click("#post-form button.primary")
         until(
             p,
             f"document.getElementById('feed').innerText.includes({json.dumps(marker)})",

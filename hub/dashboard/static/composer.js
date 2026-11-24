@@ -23,34 +23,93 @@
     if (form.__composer) return; form.__composer = true;
     var ta = form.querySelector("textarea"); if (!ta) return;
     var base = form.getAttribute("data-attach-url") || "/dashboard/attachments";
-    var items = [];   // {key, name, mime, size, id, state: "up"|"ok"|"err", pct, chip}
+    var cands = []; try { cands = JSON.parse(form.getAttribute("data-mentions") || "[]"); } catch (e) { /* none */ }
+    var items = [];   // {name, mime, size, id, state: "up"|"ok"|"err", pct, image, preview}
+    var send = form.querySelector("button.primary, button[type=submit]");
     var holder = el("span"); holder.hidden = true; form.appendChild(holder);  // one hidden `attachments` input per uploaded id (repeated form field)
     function ids() { return items.filter(function (i) { return i.state === "ok"; }).map(function (i) { return i.id; }); }
-    var hidden = { get value() { return ids().join(","); } };
-    var strip = el("div", "cmp-chips"); strip.setAttribute("aria-label", "Attachments"); strip.hidden = true;
-    var bar = el("div", "cmp-tools");
+    var mentionsInput = form.querySelector("input[name=mentions]");
+    // ---- ONE seamless bar: chips on top, then [attach][mic] [text] [send] inside a single rounded container
+    var box = el("div", "cmp"), strip = el("div", "cmp-chips"); strip.setAttribute("aria-label", "Attachments"); strip.hidden = true;
+    var row = el("div", "cmp-row"), left = el("div", "cmp-left"), field = el("div", "cmp-field"), mirror = el("div", "cmp-mirror"), right = el("div", "cmp-right");
+    mirror.setAttribute("aria-hidden", "true");
     var file = el("input"); file.type = "file"; file.multiple = true; file.hidden = true;
     var clip = el("button", "cmp-btn", "📎"); clip.type = "button"; clip.title = "Attach files or images"; clip.setAttribute("aria-label", "Attach a file");
     clip.addEventListener("click", function () { file.click(); });
-    bar.appendChild(clip); bar.appendChild(file);
-    var mic = null;
+    left.appendChild(clip); left.appendChild(file);
     if (SR && DICTATE) {
-      mic = el("button", "cmp-btn", "🎤"); mic.type = "button"; mic.title = "Dictate (press again to stop)"; mic.setAttribute("aria-label", "Dictate a message"); mic.setAttribute("aria-pressed", "false");
-      bar.appendChild(mic); dictation(mic, ta);
+      var mic = el("button", "cmp-btn", "🎤"); mic.type = "button"; mic.title = "Dictate (press again to stop)"; mic.setAttribute("aria-label", "Dictate a message"); mic.setAttribute("aria-pressed", "false");
+      left.appendChild(mic); dictation(mic, ta);
     }
-    var hint = el("span", "cmp-hint muted small", "Drop, paste or attach files"); bar.appendChild(hint);
-    // the tool row goes right above the textarea; the chips above that
-    ta.parentNode.insertBefore(strip, ta); ta.parentNode.insertBefore(bar, ta.nextSibling);
+    ta.parentNode.insertBefore(box, ta);
+    field.appendChild(mirror); field.appendChild(ta); row.appendChild(left); row.appendChild(field);
+    if (send) { send.classList.add("cmp-send"); right.appendChild(send); }
+    row.appendChild(right); box.appendChild(strip); box.appendChild(row);
+    var pop = el("ul", "cmp-pop"); pop.setAttribute("role", "listbox"); pop.setAttribute("aria-label", "Mention someone"); pop.hidden = true; field.appendChild(pop);
+    var hint = el("div", "cmp-hint muted small", "Enter to send · Shift+Enter for a new line" + (cands.length ? " · @ to mention" : "")); box.insertAdjacentElement("afterend", hint);
+    ta.rows = 1;
 
-    var wasRequired = ta.required;  // a message with only attachments is allowed: the box is not required while files are attached
+    // ---- auto-grow (1 line -> about 8) and the mention highlight behind the text
+    function grow() {
+      ta.style.height = "auto"; var cs = getComputedStyle(ta), lh = parseFloat(cs.lineHeight) || 20, max = lh * 8 + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      ta.style.height = Math.min(ta.scrollHeight, max) + "px"; ta.style.overflowY = ta.scrollHeight > max ? "auto" : "hidden"; mirror.scrollTop = ta.scrollTop;
+    }
+    function paint() {
+      mirror.replaceChildren(); if (!cands.length || !window.Mentions) return;
+      var t = ta.value, at = 0;
+      window.Mentions.tokens(t, cands).forEach(function (k) {
+        if (k.start > at) mirror.appendChild(doc.createTextNode(t.slice(at, k.start)));
+        mirror.appendChild(el("mark", null, t.slice(k.start, k.end))); at = k.end;
+      });
+      mirror.appendChild(doc.createTextNode(t.slice(at) + "\u200b"));
+    }
+    var wasRequired = ta.required;
     function sync() {
+      var busy = items.some(function (i) { return i.state === "up"; }), has = ta.value.trim().length > 0 || ids().length > 0;
       if (wasRequired) ta.required = !items.some(function (i) { return i.state === "ok"; });
       holder.replaceChildren.apply(holder, ids().map(function (id) { var h = el("input"); h.type = "hidden"; h.name = "attachments"; h.value = id; return h; }));
+      if (mentionsInput && window.Mentions) mentionsInput.value = window.Mentions.parse(ta.value, cands).join(",");
       strip.hidden = !items.length;
-      var busy = items.some(function (i) { return i.state === "up"; });
-      $submit().disabled = busy; if (busy) $submit().setAttribute("data-busy", "1"); else $submit().removeAttribute("data-busy");
+      if (send) { send.disabled = busy || !has; if (busy) send.setAttribute("data-busy", "1"); else send.removeAttribute("data-busy"); }
     }
-    function $submit() { return form.querySelector("button.primary, button[type=submit]") || { disabled: false, setAttribute: function () {}, removeAttribute: function () {} }; }
+    function refresh() { grow(); paint(); sync(); }
+    ta.addEventListener("input", function () { refresh(); suggest(); });
+    ta.addEventListener("scroll", function () { mirror.scrollTop = ta.scrollTop; }, { passive: true });
+    ta.addEventListener("focus", function () { box.classList.add("focus"); });
+    ta.addEventListener("blur", function () { box.classList.remove("focus"); setTimeout(closePop, 120); });
+    if (window.ResizeObserver) new ResizeObserver(grow).observe(ta);
+
+    // ---- @ autocomplete
+    var shown = [], sel = 0, act = null;
+    function closePop() { pop.hidden = true; shown = []; act = null; ta.removeAttribute("aria-activedescendant"); }
+    function drawPop() {
+      pop.replaceChildren();
+      shown.forEach(function (c, n) {
+        var li = el("li", "cmp-opt" + (n === sel ? " on" : "")); li.id = "mo" + n; li.setAttribute("role", "option"); li.setAttribute("aria-selected", n === sel ? "true" : "false");
+        li.appendChild(el("b", null, "@" + c.name)); if (c.alias) li.appendChild(el("span", "muted small", " → " + c.id));
+        li.addEventListener("mousedown", function (e) { e.preventDefault(); pick(n); });
+        pop.appendChild(li);
+      });
+      pop.hidden = !shown.length; if (shown.length) ta.setAttribute("aria-activedescendant", "mo" + sel);
+    }
+    function suggest() {
+      if (!cands.length || !window.Mentions) return;
+      act = window.Mentions.active(ta.value, ta.selectionStart);
+      shown = act ? window.Mentions.filter(cands, act.query, 6) : []; sel = 0; drawPop();
+    }
+    function pick(n) {
+      var c = shown[n]; if (!c || !act) return;
+      var r = window.Mentions.insert(ta.value, act, ta.selectionStart, c.name); ta.value = r.text; ta.setSelectionRange(r.caret, r.caret);
+      closePop(); refresh(); ta.focus();
+    }
+    ta.addEventListener("keydown", function (e) {
+      if (pop.hidden || !shown.length) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = (sel + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length; drawPop(); }
+      else if (e.key === "Enter" || e.key === "Tab") { if (e.isComposing) return; e.preventDefault(); e.stopPropagation(); pick(sel); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePop(); }
+    }, true);
+
+    // ---- attachments
     function chipFor(it) {
       var c = el("div", "cmp-chip" + (it.state === "err" ? " err" : "")), label = el("span", "cmp-name", it.name);
       if (it.state === "ok" && (it.image || it.preview || isImage(it.mime))) { var im = el("img"); im.alt = ""; im.src = base + "/" + encodeURIComponent(it.id) + (it.preview && !it.image ? "?preview=1" : ""); im.loading = "lazy"; c.appendChild(im); }
@@ -79,34 +138,30 @@
       x.onload = function () {
         var j = null; try { j = JSON.parse(x.responseText); } catch (e) { /* not json */ }
         if (x.status >= 200 && x.status < 300 && j && j.id) { it.id = j.id; it.name = j.name || it.name; it.mime = j.mime || it.mime; it.size = j.size || it.size; it.image = !!j.image; it.preview = !!j.preview; it.state = "ok"; }
-        else { it.state = "err"; it.why = (j && j.detail && (j.detail.message || j.detail)) || ("not uploaded (" + x.status + ")"); }
+        else { it.state = "err"; it.why = (j && j.detail && (j.detail.message || j.detail)) || (j && j.error) || ("not uploaded (" + x.status + ")"); }
         draw();
       };
       x.onerror = function () { it.state = "err"; it.why = "the hub did not answer"; draw(); };
       x.send(fd);
     }
     file.addEventListener("change", function () { add(file.files); file.value = ""; });
-    // Enter sends, Shift+Enter is a newline (the older chat boxes, #post-form and #lib-form, have their own handler in os.js / brain-viz.js)
+    // Enter sends, Shift+Enter is a newline (#post-form and #lib-form have their own older handler in os.js / brain-viz.js)
     if (form.id !== "post-form" && form.id !== "lib-form") ta.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault(); if (!ta.value.trim() && !hidden.value) return;
-      if (form.requestSubmit) form.requestSubmit(); else { var b = form.querySelector("button.primary"); if (b) b.click(); }
+      e.preventDefault(); if (send && send.disabled) return;
+      if (form.requestSubmit) form.requestSubmit(); else if (send) send.click();
     });
-    // paste images (and files) straight into the box
-    ta.addEventListener("paste", function (e) {
-      var fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); add(fs); }
-    });
-    // drag and drop onto the whole chat (or just the form when there is no wrapper)
+    ta.addEventListener("paste", function (e) { var fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); add(fs); } });
     var zone = form.closest("[data-dropzone], .chat, .lib-chat") || form;
     ["dragenter", "dragover"].forEach(function (ev) { zone.addEventListener(ev, function (e) { if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], "Files") >= 0) { e.preventDefault(); zone.classList.add("cmp-drop"); } }); });
     ["dragleave", "drop"].forEach(function (ev) { zone.addEventListener(ev, function () { zone.classList.remove("cmp-drop"); }); });
     zone.addEventListener("drop", function (e) { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) { e.preventDefault(); add(e.dataTransfer.files); } });
-    // a send that is still uploading must not go out without its files
     form.addEventListener("submit", function (e) { if (items.some(function (i) { return i.state === "up"; })) { e.preventDefault(); e.stopImmediatePropagation(); toast("Still uploading…"); } }, true);
     form.addEventListener("htmx:beforeRequest", function (e) { if (items.some(function (i) { return i.state === "up"; })) { e.preventDefault(); toast("Still uploading…"); } });
-    form.__composerClear = function () { items.length = 0; draw(); };
+    form.addEventListener("htmx:configRequest", function (e) { if (mentionsInput && e.detail && e.detail.parameters) e.detail.parameters.mentions = mentionsInput.value; });
+    form.__composerClear = function () { items.length = 0; draw(); refresh(); };
     form.__attachments = function () { return ids(); };
-    sync();
+    refresh();
   }
 
   // ---- dictation: live interim text into the box; the second press (or silence) stops it

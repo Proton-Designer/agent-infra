@@ -117,7 +117,6 @@
       b.setAttribute("data-react", id); b.setAttribute("data-emoji", r.emoji); b.title = (r.by || []).join(", "); if (!can) b.disabled = true;
       b.appendChild(doc.createTextNode(r.emoji + " ")); var s = doc.createElement("span"); s.textContent = String(r.count); b.appendChild(s); box.appendChild(b);
     });
-    if (can) { var a = doc.createElement("button"); a.type = "button"; a.className = "addr"; a.setAttribute("data-pick", id); a.setAttribute("aria-label", "Add a reaction"); a.title = "React"; a.textContent = "☺"; box.appendChild(a); }
   }
   function csrfPost(url, fields) {
     var f = new URLSearchParams(fields);
@@ -182,7 +181,8 @@
       var m; try { m = JSON.parse(e.data); } catch (x) { return; }
       if (room && m.room_id !== room) return;
       var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
-      var li = bubble(m, m.from === "ayman");
+      var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
+      if (room && li.querySelector) { var rb = li.querySelector(".reacts"); if (rb && m.id) renderReacts(rb, m.id, m.reactions, !!doc.getElementById("thread-root")); }
       if (!room) { li.firstChild.firstChild.textContent = (m.room || "") + " \u00b7 " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
       while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
       if (room && stick) toBottom();
