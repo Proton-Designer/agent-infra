@@ -235,3 +235,55 @@ async def test_policy_mapping_round_trips_the_contract_shape():
     assert (
         nested_policies({"compaction_lead": "999"}) == {}
     )  # out of range: left to the service default
+
+
+async def test_wizard_directory_choices_and_host_state_come_from_the_machine_not_a_static_list(
+    hub, tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    (tmp_path / "dev" / "proj-a").mkdir(parents=True)
+    (tmp_path / "dev" / ".hidden").mkdir()
+    (tmp_path / "dev" / "a file.txt").write_text("x")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    opts = (await c.get("/dashboard/agents/teams/dirs?host=mini")).text
+    assert "~/dev/proj-a" in opts and ".hidden" not in opts and "a file" not in opts
+    assert "~/dev/proj-a" not in (await c.get("/dashboard/agents/teams/dirs?host=macbook")).text
+    wiz = (await c.get("/dashboard/agents/teams/new")).text
+    assert "this machine" in wiz and "never seen" in wiz  # the macbook has not been seen by the hub
+
+
+async def test_team_files_upload_download_and_the_refusals(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
+    up = lambda name, data: c.post(  # noqa: E731
+        "/dashboard/work/teams/real1/files",
+        headers=HX,
+        files={"file": (name, data, "application/octet-stream")},
+    )
+    ok = await up("notes.md", b"# hello\n")
+    assert ok.status_code == 200 and ok.json()["name"] == "notes.md"
+    listing = (await c.get("/dashboard/fragments/work/teams/real1/files")).text
+    assert "notes.md" in listing and "/files/" in listing and 'name="file"' in listing
+    fid = listing.split("/dashboard/work/teams/real1/files/")[1].split('"')[0]
+    dl = await c.get(f"/dashboard/work/teams/real1/files/{fid}")
+    assert dl.status_code == 200 and dl.content == b"# hello\n"
+    assert (
+        "attachment" in dl.headers["content-disposition"]
+        and dl.headers["x-content-type-options"] == "nosniff"
+    )
+    assert (await up("x.exe", b"MZ0000")).status_code == 422
+    assert (await up("fake.png", b"not a png")).status_code == 422
+    assert (
+        await c.post("/dashboard/work/teams/real1/files", files={"file": ("a.md", b"x")})
+    ).status_code == 403  # csrf
+    assert (await c.get("/dashboard/work/teams/real1/files/NOPE")).status_code == 404
+    name = (await up("../../evil.md", b"# x\n")).json()["name"]
+    assert "/" not in name and ".." not in name
+        "evil.md",
+        ".._.._evil.md",
+        "evil.md".strip(),
+    )

@@ -67,6 +67,18 @@
   }
   doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Directives"; } if (t && t.id === "agent-groups") applyEveryone(); });
 
+  // ---------------------------------------------------------------- team files: upload one file, refresh the list
+  doc.addEventListener("change", function (e) {
+    var inp = e.target; if (!inp || inp.type !== "file" || !inp.form || !inp.form.hasAttribute("data-upload")) return;
+    var form = inp.form, f = inp.files && inp.files[0], err = $(".err", form); if (!f) return; err.textContent = "";
+    if (f.size > 10 * 1024 * 1024) { err.textContent = "A file can be at most 10 MB."; inp.value = ""; return; }
+    var fd = new FormData(); fd.append("file", f);
+    fetch(form.getAttribute("data-upload"), { method: "POST", body: fd, headers: { "HX-Request": "true" }, credentials: "same-origin" })
+      .then(function (r) { return r.text().then(function (t) { return [r.ok, t]; }); })
+      .then(function (x) { inp.value = ""; if (x[0]) refresh("#files"); else err.textContent = errText(x[1]); })
+      .catch(function () { err.textContent = "Upload failed."; });
+  });
+
   // ---------------------------------------------------------------- Everyone filters (Agents tab)
   function applyEveryone() {
     var team = ($("#agent-team") || {}).value || "", kind = ($("#agent-kind") || {}).value || "";
@@ -166,7 +178,7 @@
     f.addEventListener("htmx:beforeSwap", function (e) {
       if (e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; need.textContent = errText(e.detail.xhr.responseText); need.classList.add("err"); }
     });
-    f.addEventListener("htmx:afterSwap", function () { var pr = $("#prog"); if (pr) { $(".dr-foot", f).hidden = true; $(".t-rail", f).hidden = true; watchRun(pr); } });
+    f.addEventListener("htmx:afterSwap", function (ev) { if (ev.target === dirpick) { sync(); gate(); return; } var pr = $("#prog"); if (pr) { $(".dr-foot", f).hidden = true; $(".t-rail", f).hidden = true; watchRun(pr); } });
     loadTpl("lead2"); sync(); show(1);
   }
   function watchRun(pr) {

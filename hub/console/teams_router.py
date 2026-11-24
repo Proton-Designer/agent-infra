@@ -10,10 +10,11 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
 from hub.auth.deps import AuthContext, get_db
@@ -104,10 +105,43 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
         src=src,
         td=td,
         colors=td.COLORS,
-        hosts=td.HOSTS,
+        hosts=await src.hosts(),
         templates=td.TEMPLATES,
         policies=td.POLICY_DEFAULTS,
         templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
+    )
+
+
+@router.get("/agents/teams/dirs", response_class=HTMLResponse)
+async def wizard_dirs(
+    request: Request, host: str = "mini", ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The directory choices for the wizard: new folder under ~/dev named after the team, or an existing folder (listed from this
+    machine, names only, never hidden or linked entries). A host other than this machine offers only the typed defaults."""
+    home = Path.home()
+    base = home / "dev"
+    opts = ["~/dev/"]
+    if host == "mini" and base.is_dir():
+        try:
+            names = sorted(
+                p.name
+                for p in base.iterdir()
+                if not p.name.startswith(".")
+                and p.is_dir()
+                and not p.is_symlink()
+                and ID.match(p.name)
+            )
+        except OSError:
+            names = []
+        opts += [f"~/dev/{n}" for n in names[:60]]
+    opts.append("~/Jarvis/teams/")
+    labels = {
+        "~/dev/": "~/dev/ (new folder named after the team)",
+        "~/Jarvis/teams/": "~/Jarvis/teams/ (new folder)",
+    }
+    return HTMLResponse(
+        "".join(f'<option value="{_esc(o)}">{_esc(labels.get(o, o))}</option>' for o in opts),
+        headers=SECURITY_HEADERS,
     )
 
 
@@ -409,6 +443,7 @@ async def team_part(
             team=team,
             f=await src.files(tid),
             td=td,
+            can_dl=not src.fixtures,
         )
     if part == "agents":
         return render(request, "console/teams/_agents_grid.html", team=team)
@@ -505,4 +540,54 @@ async def post_discussion(
 async def needs_you(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     return render(
         request, "console/teams/_needs_you.html", items=await source(request, ctx).needs_you()
+    )
+
+
+# ---------------------------------------------------------------- team files (upload and download)
+MAX_UPLOAD = 10 * 1024 * 1024
+
+
+@router.post("/work/teams/{tid}/files", response_class=HTMLResponse)
+async def upload_file(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    """One file per request (multipart field `file`). The size is checked from Content-Length BEFORE the body is parsed, then the
+    source applies the type/size/quota rules; a refusal comes back as a readable 4xx."""
+    auth.check_csrf(request)
+    src = source(request, ctx)
+    if not src.writable:
+        return _err("The teams service is not available on this hub yet.", 503)
+    raw = request.headers.get("content-length", "")
+    if not raw.isdigit():
+        return _err("Content-Length is required.", 411)
+    if int(raw) > MAX_UPLOAD + 64 * 1024:
+        return _err("A file can be at most 10 MB.", 413)
+    form = await request.form(max_files=1, max_fields=4)
+    up = form.get("file")
+    if up is None or isinstance(up, str):
+        return _err("Choose a file to upload.")
+    data = await up.read(MAX_UPLOAD + 1)
+    try:
+        row = await src.save_file(_ok(tid), up.filename or "file", data)
+    except td.NotFound as e:
+        return _err(str(e), 404)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True, "name": row["name"]}, headers=SECURITY_HEADERS)
+
+
+@router.get("/work/teams/{tid}/files/{fid}")
+async def download_file(
+    tid: str, fid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    got = await source(request, ctx).open_file(_ok(tid), _ok(fid))
+    if got is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such file"})
+    meta, path = got
+    return FileResponse(
+        path,
+        media_type=meta["mime"],
+        filename=meta["name"],
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff", **SECURITY_HEADERS},
     )

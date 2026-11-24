@@ -245,6 +245,24 @@ class TeamsSource:
     async def run_events(self, run_id: str) -> Any:
         return None
 
+    async def hosts(self) -> list[dict[str, Any]]:
+        """Where a team can run: id, label and whether the hub knows the host is reachable."""
+        return [
+            {
+                "id": h,
+                "label": label,
+                "online": h == "mini",
+                "state": "this machine" if h == "mini" else "not checked",
+            }
+            for h, label in HOSTS
+        ]
+
+    async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def open_file(self, tid: str, fid: str) -> tuple[dict[str, Any], Any] | None:
+        return None
+
     async def teams(self) -> list[dict[str, Any]]:
         return []
 
@@ -1149,6 +1167,19 @@ class FixtureTeams(TeamsSource):
         self.runs[run["id"]] = run
         self.bus.publish(kind="team", team=slug)
         return run
+
+    async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext not in ALLOWED_FILES:
+            raise TeamsError("that file type is not allowed")
+        if len(data) > 10 * 1024 * 1024:
+            raise TeamsError("a file can be at most 10 MB")
+        if not data:
+            raise TeamsError("that file is empty")
+        row = {"id": self._id("f"), "name": name.replace("/", "_")[:120], "size": len(data)}
+        self.db["files"].setdefault(tid, []).append(row)
+        self.bus.publish(kind="team", team=tid)
+        return row
 
     async def run_events(self, run_id: str) -> Any:
         if self.run(run_id) is None:

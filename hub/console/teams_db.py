@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from hub.auth.deps import AuthContext
@@ -49,6 +50,12 @@ def _parse(iso: str | None) -> datetime | None:
 def _hours_since(iso: str | None) -> float:
     d = _parse(iso)
     return max(0.0, (_now() - d).total_seconds() / 3600) if d else 0.0
+
+
+def _expand_home(p: Any) -> Any:
+    """'~/dev/x' -> the absolute path the service wants (the hub runs as the same user as the hosts)."""
+    s = str(p or "")
+    return str(Path.home()) + s[1:] if s == "~" or s.startswith("~/") else p
 
 
 def _wrap(e: HubError) -> td.TeamsError:
@@ -430,6 +437,43 @@ class DbTeams(td.TeamsSource):
             "teams": [{"id": t["id"], "name": t["name"], "color": t["color"]} for t in teams],
         }
 
+    async def hosts(self) -> list[dict[str, Any]]:
+        out = []
+        for h, label in td.HOSTS:
+            if h == "mini":  # the hub runs on the mini
+                out.append({"id": h, "label": label, "online": True, "state": "this machine"})
+                continue
+            r = await self.db.fetchone(
+                "SELECT MAX(p.heartbeat_at) AS hb FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.machine=? AND a.revoked_at IS NULL",
+                (h,),
+            )
+            hrs = _hours_since(r["hb"]) if r and r["hb"] else None
+            online = hrs is not None and hrs < 5 / 60
+            out.append(
+                {
+                    "id": h,
+                    "label": label,
+                    "online": online,
+                    "state": "online"
+                    if online
+                    else (f"last seen {td.ago(hrs)} ago" if hrs is not None else "never seen"),
+                }
+            )
+        return out
+
+    async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
+        try:
+            row, _created = await tfiles.save_file(self.db, self.state, self.ctx, tid, name, data)
+        except HubError as e:
+            raise _wrap(e) from None
+        return row
+
+    async def open_file(self, tid: str, fid: str) -> tuple[dict[str, Any], Any] | None:
+        try:
+            return await tfiles.open_file(self.db, self.state, self.ctx, tid, fid)
+        except HubError:
+            return None
+
     # ---- writes ------------------------------------------------------------------------------------------
     async def move_task(
         self,
@@ -532,7 +576,7 @@ class DbTeams(td.TeamsSource):
             "focus": spec.get("focus") or "",
             "kind": "claude_code",
             "host": spec.get("host"),
-            "home_dir": spec.get("home_dir"),
+            "home_dir": _expand_home(spec.get("home_dir")),
             "policies": nested_policies(spec.get("policies") or {}),
             "members": members,
         }
