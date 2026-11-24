@@ -17,10 +17,10 @@ class FakeTmux:
     def has_session(self, session: str) -> bool:
         return self.alive
 
-    def pane(self, session: str, window: str = "", lines: int = 60) -> str:
+    def session_pane(self, session: str, lines: int = 60) -> str:
         return self.pane_text
 
-    def type(self, session: str, window: str, text: str) -> None:
+    def session_type(self, session: str, text: str) -> None:
         self.typed.append(text)
 
 
@@ -65,6 +65,17 @@ class Rig:
     def step(self, advance: float = 60) -> str:
         self.clock += advance
         return self.c.step()
+
+
+def test_the_statusline_ctx_percent_wins_over_the_transcript_estimate(tmp_path):
+    r = Rig(
+        tmp_path, pct=63
+    )  # the transcript says 63 % of 200k, the statusline knows the window is 1M
+    r.t.pane_text = "x\n  aymanmohammed ~/lib | Sonnet 5.5 | ctx 13% | 5h 38%\n"
+    assert "below" in r.step() and r.t.typed == []
+    r.t.pane_text = "x\n  me | Sonnet 5.5 | ctx 57% | 5h 38%\n"
+    r.step()
+    assert r.t.typed and r.t.typed[0].startswith("CONTEXT CHECKPOINT")
 
 
 def test_below_threshold_does_nothing(tmp_path):

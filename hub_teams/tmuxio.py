@@ -75,5 +75,16 @@ class Tmux:
         self.sleep(0.8)  # a long paste needs a moment before Enter
         self._run("send-keys", "-t", t, "Enter")
 
+    def session_pane(self, session: str, lines: int = 60) -> str:
+        """The active pane of a single-window session (the librarian), whatever its window is called."""
+        r = self._run("capture-pane", "-p", "-t", self.target(session) + ":", "-S", f"-{lines}")
+        return r.stdout if r.returncode == 0 else ""
+
+    def session_type(self, session: str, text: str) -> None:
+        t = self.target(session) + ":"
+        self._run("send-keys", "-t", t, "-l", text)
+        self.sleep(0.8)
+        self._run("send-keys", "-t", t, "Enter")
+
     def key(self, session: str, window: str, k: str) -> None:
         self._run("send-keys", "-t", self.target(session, window), k)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -22,6 +23,7 @@ DEFAULT_PCT = 55
 COOLDOWN_S = 900  # never twice within 15 minutes
 CHECKPOINT_WAIT_S = 20 * 60  # the state note write may take a while (Drive calls)
 COMPACT_WAIT_S = 25 * 60
+CTX_RE = re.compile(r"ctx (\d{1,3})%")
 MIN_TURN_S = 8  # after typing a prompt the pane needs a moment to show it is busy
 
 CHECKPOINT = (
@@ -76,7 +78,12 @@ class Compactor:
         tmp.replace(self.path)
 
     # facts ------------------------------------------------------------------------------
-    def pct(self) -> float:
+    def pct(self, pane: str = "") -> float:
+        """The statusline's own `ctx NN%` when the pane shows it (authoritative: it knows the real window, 1M for Sonnet 5.5), else the
+        transcript over LIBRARIAN_CTX_WINDOW / the default window."""
+        m = CTX_RE.findall(pane)
+        if m:
+            return float(m[-1])
         tr = newest_transcript(self.projects_dir, self.folder)
         if tr is None:
             return 0.0
@@ -84,7 +91,7 @@ class Compactor:
         return round(100.0 * tokens / window(model), 1)
 
     def _pane(self) -> str:
-        return self.t.pane(self.session, "", 40)
+        return self.t.session_pane(self.session, 40)
 
     # the one step ------------------------------------------------------------------------
     def step(self) -> str:
@@ -99,7 +106,7 @@ class Compactor:
             return "not running"
         pane = self._pane()
         busy, compacting = policies.pane_busy(pane), policies.pane_compacting(pane)
-        pct = self.pct()
+        pct = self.pct(pane)
         phase = st.get("phase")
 
         if not phase:
@@ -109,7 +116,7 @@ class Compactor:
                 return "compacted recently"
             if busy:
                 return f"{pct:.0f}% >= {self.threshold:.0f}%, mid-turn: waiting for it to go idle"
-            self.t.type(self.session, "", CHECKPOINT.format(pct=pct))
+            self.t.session_type(self.session, CHECKPOINT.format(pct=pct))
             self._save({"phase": "checkpoint", "since": now, "pct": pct, "last": st.get("last", 0)})
             return f"{pct:.0f}% >= {self.threshold:.0f}%: asked for the state note"
 
@@ -121,7 +128,7 @@ class Compactor:
                     self._save({"last": now})
                     return "checkpoint turn never finished: gave up, will retry after the cooldown"
                 return "waiting for the state note turn to end"
-            self.t.type(self.session, "", COMPACT)
+            self.t.session_type(self.session, COMPACT)
             self._save({**st, "phase": "compacting", "at": now})
             return "state note turn ended: sent /compact"
 
@@ -131,7 +138,7 @@ class Compactor:
                 not busy and not compacting and now - st["at"] > 30 and pct < before * 0.6
             )
             if done and not busy and not compacting:
-                self.t.type(self.session, "", RESUME)
+                self.t.session_type(self.session, RESUME)
                 self._save({"phase": "resuming", "at": now, "last": now, "pct": before})
                 return f"compacted {before:.0f}% -> {pct:.0f}%: told it to re-read CLAUDE.md and the state note"
             if now - st["at"] > COMPACT_WAIT_S:
