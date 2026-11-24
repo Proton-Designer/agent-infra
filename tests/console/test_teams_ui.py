@@ -22,6 +22,9 @@ async def fx(hub):
 
 async def test_without_the_teams_service_the_classic_pages_stay_and_nothing_is_invented(hub):
     hub.app.state.console_probe = fake_probe()
+    hub.app.state.teams = (
+        td.EmptyTeams()
+    )  # a hub without the teams service (the default now is the real one)
     c = await login(hub)
     agents = (await c.get("/dashboard/agents")).text
     assert "+ New team" not in agents and "Knowledge Graph" not in agents

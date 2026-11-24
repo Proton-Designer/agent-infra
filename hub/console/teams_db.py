@@ -1,0 +1,607 @@
+"""TASK-152c: the console's TeamsSource on the REAL teams service (hub/teams/*, docs/80-agent-teams-api.md §0).
+
+One short-lived DbTeams per request, bound to the signed-in owner's AuthContext: every read and write goes through the same
+service functions (and so the same permission checks, audit rows and notifications) as REST and MCP. The templates keep the shapes
+the fixture source defined; this module is the only place that knows the contract's field names."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.console import teams_data as td
+from hub.db.conn import Database
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+from hub.teams import directives as dirs
+from hub.teams import files as tfiles
+from hub.teams import pipeline as pipe
+from hub.teams import provision as prov
+from hub.teams import service as svc
+from hub.teams import stats as tstats
+
+RUN_STEPS = ("validate", "identities", "charter", "grounding", "launch", "kickoff", "supervisor")
+STEP_STATE = {
+    "ok": "done",
+    "skipped": "done",
+    "running": "running",
+    "failed": "failed",
+    "pending": "pending",
+}
+ROLE_TITLES = {"lead": "Lead", "manager": "Manager", "engineer": "Engineer", "reviewer": "Reviewer"}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parse(iso: str | None) -> datetime | None:
+    if not iso:
+        return None
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _hours_since(iso: str | None) -> float:
+    d = _parse(iso)
+    return max(0.0, (_now() - d).total_seconds() / 3600) if d else 0.0
+
+
+def _wrap(e: HubError) -> td.TeamsError:
+    detail = e.detail
+    if isinstance(detail, dict):
+        errs = detail.get("errors")
+        if isinstance(errs, list) and errs:
+            msg = "; ".join(
+                f"{x.get('field', '')}: {x.get('message', '')}".strip(": ") for x in errs[:4]
+            )
+        else:
+            msg = str(detail.get("message") or detail.get("code") or "refused")
+    else:
+        msg = str(detail)
+    return (td.NotFound if e.status_code == 404 else td.TeamsError)(msg)
+
+
+def flat_policies(p: dict[str, Any]) -> dict[str, Any]:
+    """The contract's nested policy JSON (§2.1) as the flat strings describe_policies() reads."""
+
+    def pct(d: Any, key_off: str = "off") -> str:
+        if isinstance(d, dict):
+            if d.get("enabled") is False or d.get("mode") == "off":
+                return key_off
+            if d.get("mode") in ("task_boundary", "lead"):
+                return str(d["mode"])
+            return str(d.get("percent", ""))
+        return str(d if d is not None else key_off)
+
+    cl, cmem, um, wg = (
+        p.get("compaction_lead"),
+        p.get("compaction_members"),
+        p.get("usage_monitor"),
+        p.get("weekly_guard"),
+    )
+    dc = p.get("desktop_control") or {}
+    rt = p.get("reports_to") or {}
+    qh = p.get("quiet_hours") or {}
+    return {
+        "compaction_lead": pct(cl),
+        "compaction_members": pct(cmem),
+        "compaction_mode": {"checkpoint_compact": "checkpoint"}.get(
+            str(p.get("compaction_mode")), str(p.get("compaction_mode") or "checkpoint")
+        ),
+        "usage_monitor": pct(um),
+        "weekly_guard": pct(wg),
+        "permission": str(p.get("permission_mode") or "bypass_gate"),
+        "desktop": ", ".join(dc.get("allowed_roles") or []) or "denied",
+        "max_busy": str(p.get("max_busy") or "all"),
+        "reports_to": "ayman"
+        if rt.get("kind") in (None, "owner")
+        else str(rt.get("team_id") or "nobody"),
+        "quiet_hours": f"{qh['start']}-{qh['end']}"
+        if qh.get("start") and qh.get("end")
+        else "none",
+        "hard_stop": str(p.get("hard_stop") or "none"),
+    }
+
+
+def nested_policies(flat: dict[str, Any]) -> dict[str, Any]:
+    """The wizard's flat values as the contract's JSON; keys the wizard did not set keep the service's defaults."""
+    out: dict[str, Any] = {}
+
+    def num(v: Any, lo: int, hi: int) -> int | None:
+        try:
+            n = int(str(v))
+        except ValueError:
+            return None
+        return n if lo <= n <= hi else None
+
+    if (n := num(flat.get("compaction_lead"), 40, 80)) is not None:
+        out["compaction_lead"] = {"mode": "percent", "percent": n}
+    elif flat.get("compaction_lead") in ("off", "task_boundary"):
+        out["compaction_lead"] = {"mode": flat["compaction_lead"]}
+    if (n := num(flat.get("compaction_members"), 40, 80)) is not None:
+        out["compaction_members"] = {"mode": "percent", "percent": n}
+    elif flat.get("compaction_members") in ("off", "lead"):
+        out["compaction_members"] = {"mode": flat["compaction_members"]}
+    if flat.get("compaction_mode") in ("checkpoint", "checkpoint_compact"):
+        out["compaction_mode"] = "checkpoint_compact"
+    elif flat.get("compaction_mode") == "rotate":
+        out["compaction_mode"] = "rotate"
+    if flat.get("usage_monitor") == "off":
+        out["usage_monitor"] = {"enabled": False, "percent": 95}
+    elif (n := num(flat.get("usage_monitor"), 90, 99)) is not None:
+        out["usage_monitor"] = {"enabled": True, "percent": n}
+    if flat.get("permission") in ("default", "accept_edits", "bypass_gate"):
+        out["permission_mode"] = flat["permission"]
+    return out
+
+
+class RealBus:
+    """The service's event bus seen as the console's: a queue of {'kind': ...} dicts (the page refetches the named regions)."""
+
+    class _Q:
+        def __init__(self) -> None:
+            self.q = cm.BUS.open()
+
+        async def get(self) -> dict[str, Any]:
+            type_, data = await self.q.get()
+            if type_ == cm.RESYNC:
+                return {"kind": "resync"}
+            head = type_.split(".")[0]
+            return {
+                "kind": {"directive": "directive", "task": "task"}.get(head, "team"),
+                "team": data.get("team_id"),
+                "id": data.get("task_id") or data.get("directive_id"),
+            }
+
+    def subscribe(self) -> Any:
+        return RealBus._Q()
+
+    def unsubscribe(self, q: Any) -> None:
+        cm.BUS.close(q.q)
+
+    def publish(self, **ev: Any) -> None:  # events come from the service itself
+        return None
+
+
+class DbTeams(td.TeamsSource):
+    """Console source backed by hub/teams/*. `available` is True; `real` marks it for the routes that must not touch fixtures."""
+
+    real = True
+    writable = True
+    available = True
+    bus = RealBus()  # type: ignore[assignment]
+
+    def __init__(self, db: Database, state: Any, ctx: AuthContext) -> None:
+        self.db, self.state, self.ctx = db, state, ctx
+
+    # ---- shaping -----------------------------------------------------------------------------------------
+    async def _names(self, ids: list[str]) -> dict[str, str]:
+        if not ids:
+            return {}
+        rows = await self.db.fetchall(
+            f"SELECT id, display_name FROM agents WHERE id IN ({','.join('?' * len(ids))})",
+            tuple(ids),
+        )
+        return {r["id"]: (r["display_name"] or "") for r in rows}
+
+    def _member(self, m: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+        status = m.get("status") or "offline"
+        if status == "down":
+            status = "offline"
+        return {
+            **m,
+            "name": names.get(m["agent_id"]) or m["role_title"],
+            "status": status,
+            "ctx_pct": int(m.get("ctx_pct") or 0),
+            "working_on": m.get("working_on"),
+            "last_active_h": _hours_since(m.get("last_active") or m.get("reported_at")),
+            "last_active": (
+                td.ago(_hours_since(m.get("last_active") or m.get("reported_at"))) + " ago"
+            )
+            if (m.get("last_active") or m.get("reported_at"))
+            else "never",
+        }
+
+    async def _team_view(
+        self, t: dict[str, Any], stats: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        members = t.get("members") or []
+        names = await self._names([m["agent_id"] for m in members])
+        ms = [self._member(m, names) for m in members]
+        out = {
+            **t,
+            "members": ms,
+            "policies": flat_policies(t.get("policies") or {}),
+            "busy": sum(1 for m in ms if m["status"] == "busy"),
+            "warn_ctx": any(m["ctx_pct"] >= 75 for m in ms),
+        }
+        st = self._stats_view(stats) if stats else {}
+        out["stats"] = st
+        out["late"] = st.get("late", 0)
+        out["health"] = "late" if out["late"] else "ok"
+        return out
+
+    @staticmethod
+    def _stats_view(s: dict[str, Any]) -> dict[str, Any]:
+        ot = s.get("on_time") or {"n": 0, "m": 0}
+        cap = s.get("capacity") or {}
+        return {
+            "on_time": ot["n"],
+            "on_time_of": ot["m"],
+            "on_time_pct": round(100 * ot["n"] / ot["m"]) if ot["m"] else 100,
+            "finished_4w": s.get("finished_4w", 0),
+            "series": s.get("finished_series") or [0] * 8,
+            "avg_days": s.get("avg_days_to_finish") or 0.0,
+            "capacity_used": cap.get("busy", 0),
+            "capacity_total": cap.get("limit") or cap.get("total", 0),
+            "late": s.get("late", 0),
+            "active": 0,
+        }
+
+    # ---- reads -------------------------------------------------------------------------------------------
+    async def teams(self) -> list[dict[str, Any]]:
+        out = []
+        for card in await tstats.all_team_cards(self.db, self.ctx):
+            try:
+                full = await svc.get_team(self.db, self.ctx, card["team"]["id"])
+            except HubError:
+                continue
+            out.append(await self._team_view(full, card["stats"]))
+        return out
+
+    async def team(self, tid: str) -> dict[str, Any] | None:
+        try:
+            t = await svc.get_team(self.db, self.ctx, tid)
+            return await self._team_view(t, await tstats.team_stats(self.db, self.ctx, tid))
+        except HubError:
+            return None
+
+    async def stats(self, tid: str) -> dict[str, Any]:
+        try:
+            return self._stats_view(await tstats.team_stats(self.db, self.ctx, tid))
+        except HubError:
+            return {}
+
+    async def everyone_extra(self) -> dict[str, Any]:
+        rows = await self.db.fetchall(
+            "SELECT m.agent_id, m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id "
+            "WHERE m.removed_at IS NULL AND t.status!='archived'"
+        )
+        return {"team_of": {r["agent_id"]: r["team_id"] for r in rows}}
+
+    async def _team_names(self) -> dict[str, tuple[str, str]]:
+        rows = await self.db.fetchall("SELECT id, name, color FROM teams")
+        return {r["id"]: (r["name"], r["color"]) for r in rows}
+
+    def _directive_view(
+        self, d: dict[str, Any], tnames: dict[str, tuple[str, str]]
+    ) -> dict[str, Any]:
+        due = _parse(d.get("due_at"))
+        status = (
+            "archived"
+            if d.get("archived") or d["status"] == "dropped"
+            else "completed"
+            if d["status"] == "done"
+            else "active"
+        )
+        name, color = tnames.get(d.get("team_id") or "", (None, "slate"))
+        prog = d.get("progress") or {"done": 0, "total": 0}
+        return {
+            **d,
+            "status": status,
+            "done": prog["done"],
+            "total": prog["total"],
+            "assignees": [
+                {"kind": a["kind"], "id": a.get("agent_id") or a.get("team_id")}
+                for a in d.get("assignees", [])
+            ],
+            "due_in_days": (due - _now()).days + 1 if due and due >= _now() else None,
+            "team_name": name,
+            "team_color": color,
+            "files": d.get("files", []),
+        }
+
+    async def directives(
+        self, status: str = "active", team: str = "", agent: str = "", q: str = ""
+    ) -> list[dict[str, Any]]:
+        try:
+            r = await dirs.list_directives(
+                self.db,
+                self.ctx,
+                team=team or None,
+                status=status or "active",
+                assignee=agent or None,
+                limit=100,
+            )
+        except HubError:
+            return []
+        tn = await self._team_names()
+        rows = [self._directive_view(d, tn) for d in r["directives"]]
+        if q:
+            rows = [d for d in rows if q.lower() in d["title"].lower()]
+        return rows
+
+    async def directive(self, did: str) -> dict[str, Any] | None:
+        try:
+            d = await dirs.get_directive(self.db, self.ctx, did)
+        except HubError:
+            return None
+        v = self._directive_view(d, await self._team_names())
+        v["tasks"] = [
+            {"title": t["title"], "stage": t["stage"], "id": t["id"]} for t in d.get("tasks", [])
+        ]
+        v["history"] = [
+            (str(h.get("at", ""))[:10], f"{h.get('action', '')} by {h.get('actor', '')}".strip())
+            for h in d.get("history", [])
+        ]
+        return v
+
+    async def tasks(self, tid: str) -> list[dict[str, Any]]:
+        try:
+            r = await pipe.list_pipeline(self.db, self.ctx, tid, include_complete="recent")
+        except HubError:
+            return []
+        out = []
+        for st in cm.STAGES:
+            for t in r["stages"].get(st, []):
+                out.append(
+                    {
+                        "id": t["id"],
+                        "team_id": t["team_id"],
+                        "title": t["title"],
+                        "stage": st,
+                        "assignee": t.get("assignee_id"),
+                        "age": td.ago(float(t.get("age_s") or 0) / 3600),
+                        "age_h": float(t.get("age_s") or 0) / 3600,
+                        "directive_id": t.get("directive_id"),
+                        "blocker": t.get("blocker"),
+                        "priority": t.get("priority", "normal"),
+                        "moves": list(td.MOVES[st]),
+                    }
+                )
+        return out
+
+    async def messages(self, tid: str) -> list[dict[str, Any]]:
+        t = await self.db.fetchone("SELECT room_id FROM teams WHERE id=?", (tid,))
+        if t is None or not t["room_id"]:
+            return []
+        rows = await self.db.fetchall(
+            "SELECT sender_id, body, created_at FROM messages WHERE room_id=? AND kind='text' ORDER BY seq DESC LIMIT 40",
+            (t["room_id"],),
+        )
+        return [
+            {
+                "from": r["sender_id"],
+                "text": r["body"],
+                "at": td.ago(_hours_since(r["created_at"])) + " ago",
+                "at_h": _hours_since(r["created_at"]),
+            }
+            for r in reversed(rows)
+        ]
+
+    async def files(self, tid: str) -> dict[str, Any]:
+        try:
+            f = await tfiles.list_files(self.db, self.ctx, tid)
+            links = await svc.list_links(self.db, self.ctx, tid)
+        except HubError:
+            return {"files": [], "links": [], "used_mb": 0, "quota_mb": td.TEAM_QUOTA_MB}
+        return {
+            "files": f["files"],
+            "links": [{"label": x["label"], "url": x["url"]} for x in links],
+            "used_mb": round(f.get("used_bytes", 0) / 1_048_576, 1),
+            "quota_mb": round(f.get("quota_bytes", td.TEAM_QUOTA_MB * 1_048_576) / 1_048_576),
+        }
+
+    async def needs_you(self) -> list[dict[str, Any]]:
+        try:
+            items = await pipe.needs_you(self.db, self.ctx)
+        except HubError:
+            return []
+        return [
+            {
+                "task_id": i["task_id"],
+                "team_id": i["team_id"],
+                "title": i["title"],
+                "reason": i["reason"],
+                "age": td.ago(_hours_since(i.get("since"))),
+            }
+            for i in items
+        ]
+
+    async def assignable(self) -> dict[str, Any]:
+        rows = await self.db.fetchall(
+            "SELECT a.id, a.display_name, "
+            "(SELECT COUNT(*) FROM tasks t WHERE t.assignee_id=a.id AND t.state IN ('submitted','working','input_required','review')) AS queue "
+            "FROM agents a WHERE a.revoked_at IS NULL AND a.kind NOT IN ('human','voice') ORDER BY a.id LIMIT 200"
+        )
+        teams = await self.db.fetchall(
+            "SELECT id, name, color FROM teams WHERE status!='archived' ORDER BY name"
+        )
+        return {
+            "agents": [
+                {"id": r["id"], "name": r["display_name"] or r["id"], "queue": r["queue"]}
+                for r in rows
+            ],
+            "teams": [{"id": t["id"], "name": t["name"], "color": t["color"]} for t in teams],
+        }
+
+    # ---- writes ------------------------------------------------------------------------------------------
+    async def move_task(
+        self,
+        task_id: str,
+        stage: str,
+        on_kind: str = "",
+        on_id: str = "",
+        reason: str = "",
+        team_id: str = "",
+    ) -> dict[str, Any]:
+        try:
+            cur = await pipe.get_task(self.db, self.ctx, task_id)
+            if team_id and cur["team_id"] != team_id:
+                raise td.NotFound("no such task")
+            if stage == "blocked":
+                if on_kind not in ("agent", "team", "owner") or not on_id or not reason.strip():
+                    raise td.TeamsError("blocked needs who it is blocked on and why")
+                t = await pipe.block_task(
+                    self.db, self.state, self.ctx, task_id, on_kind, on_id, reason.strip()[:500]
+                )
+            else:
+                t = await pipe.move_task(self.db, self.state, self.ctx, task_id, stage)
+        except HubError as e:
+            raise _wrap(e) from None
+        return {"id": t["id"], "stage": t["stage"]}
+
+    async def add_task(self, team_id: str, title: str, assignee: str = "") -> dict[str, Any]:
+        title = " ".join((title or "").split())[:200]
+        if not title:
+            raise td.TeamsError("a task needs a title")
+        try:
+            return await pipe.add_task(
+                self.db, self.state, self.ctx, team_id, title, "", assignee=assignee or None
+            )
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def create_directive(
+        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str]
+    ) -> dict[str, Any]:
+        missing = []
+        if not " ".join((title or "").split()):
+            missing.append("a title")
+        if not (done or "").strip():
+            missing.append("a definition of done")
+        if not assignees:
+            missing.append("someone to assign it to")
+        if missing:
+            raise td.TeamsError("Still needed: " + ", ".join(missing))
+        assign: dict[str, Any] = (
+            {"team_id": assignees[0]} if scope == "team" else {"agent_ids": assignees}
+        )
+        try:
+            return await dirs.create_directive(
+                self.db,
+                self.state,
+                self.ctx,
+                title=" ".join(title.split())[:200],
+                definition_of_done=done.strip()[:2000],
+                due_at=f"{due}T23:59:00.000Z" if due else None,
+                details=(details or "").strip()[:8000] or None,
+                assign=assign,
+            )
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def post_message(self, tid: str, text: str) -> None:
+        try:
+            await svc.team_post(self.db, self.state, self.ctx, tid, text.strip()[:4000])
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def set_team_status(self, tid: str, action: str) -> dict[str, Any]:
+        if action not in ("start", "stop", "pause", "resume"):
+            raise td.TeamsError("unknown action")
+        try:
+            return await svc.lifecycle(self.db, self.state, self.ctx, tid, action)
+        except HubError as e:
+            raise _wrap(e) from None
+
+    def _spec(self, spec: dict[str, Any]) -> dict[str, Any]:
+        ms = spec.get("members") or []
+        members = [
+            {
+                "key": str(i),
+                "role_title": m.get("role_title")
+                or ROLE_TITLES.get(m.get("role_key", ""), "Member"),
+                "role_key": m.get("role_key", "custom"),
+                "parent_key": None if m.get("parent") in (None, "") else str(m["parent"]),
+                "model": m.get("model") or "sonnet",
+                "effort": m.get("effort"),
+            }
+            for i, m in enumerate(ms)
+        ]
+        return {
+            "id": spec.get("slug"),
+            "name": spec.get("name"),
+            "color": spec.get("color") or "blue",
+            "purpose": spec.get("purpose") or "",
+            "focus": spec.get("focus") or "",
+            "kind": "claude_code",
+            "host": spec.get("host"),
+            "home_dir": spec.get("home_dir"),
+            "policies": nested_policies(spec.get("policies") or {}),
+            "members": members,
+        }
+
+    async def create_team(self, spec: dict[str, Any]) -> dict[str, Any]:
+        try:
+            r = await svc.create_team(self.db, self.state, self.ctx, self._spec(spec))
+        except HubError as e:
+            raise _wrap(e) from None
+        return {
+            "id": r["run"]["id"],
+            "steps": [{"step": s, "state": "pending", "detail": ""} for s in RUN_STEPS],
+            "i": 0,
+        }
+
+    # ---- provisioning progress -----------------------------------------------------------------------------
+    async def run_events(self, run_id: str) -> AsyncIterator[dict[str, Any]] | None:
+        try:
+            run = await prov.get_run(self.db, self.ctx, run_id)
+        except HubError:
+            return None
+        return self._stream(run["team_id"], run_id)
+
+    async def _stream(self, team_id: str, run_id: str) -> AsyncIterator[dict[str, Any]]:
+        steps: dict[str, dict[str, str]] = {
+            s: {"state": "pending", "detail": ""} for s in RUN_STEPS
+        }
+
+        def view(done: bool = False, failed: str = "") -> dict[str, Any]:
+            lst = [
+                {"step": k, "state": v["state"], "detail": v["detail"]} for k, v in steps.items()
+            ]
+            return {
+                "id": run_id,
+                "steps": lst,
+                "i": sum(1 for s in lst if s["state"] == "done"),
+                "failed": failed,
+            }
+
+        try:
+            async for ev, data in prov.stream(self.db, self.ctx, team_id, run_id):
+                if ev == "run":
+                    for r in data["run"].get("steps", []):
+                        steps[r["step"]] = {
+                            "state": STEP_STATE.get(r["state"], "pending"),
+                            "detail": str(r.get("detail") or ""),
+                        }
+                elif ev == "step":
+                    steps[data["step"]] = {
+                        "state": STEP_STATE.get(data["state"], "pending"),
+                        "detail": str(data.get("detail") or ""),
+                    }
+                elif ev == "done":
+                    if data.get("state") == "succeeded":
+                        for v in steps.values():
+                            v["state"] = "done"
+                    elif not any(v["state"] == "failed" for v in steps.values()):
+                        nxt = next((k for k, v in steps.items() if v["state"] != "done"), None)
+                        if nxt:
+                            steps[nxt] = {"state": "failed", "detail": "the run failed"}
+                    yield view(True)
+                    return
+                elif ev == "resync":
+                    return
+                else:
+                    continue
+                yield view()
+        except HubError:
+            return
+
+
+__all__ = ["DbTeams", "RealBus", "flat_policies", "nested_policies"]

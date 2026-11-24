@@ -1,0 +1,237 @@
+"""TASK-152c: the console on the REAL teams service (hub/teams/*), no fixtures: wizard -> team, directives, the pipeline through its stages
+(block on Ayman -> Needs you -> unblock), discussion, live events, and the policy mapping. Everything goes through the console's own routes."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from hub.console.teams_db import flat_policies, nested_policies
+from hub.teams import common as cm
+from tests.console.test_console import HX, fake_probe, login
+
+pytestmark = pytest.mark.asyncio
+
+MEMBERS = [
+    {"role_key": "lead", "role_title": "Lead", "parent": None, "model": "opus", "effort": "high"},
+    {
+        "role_key": "engineer",
+        "role_title": "Engineer",
+        "parent": 0,
+        "model": "sonnet",
+        "effort": "high",
+    },
+]
+
+
+async def make_team(c, slug="real1", name="Real One"):
+    r = await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": slug,
+            "name": name,
+            "color": "teal",
+            "purpose": "prove the real service",
+            "host": "mini",
+            "home_dir": f"/Users/someone/dev/{slug}",
+            "members": json.dumps(MEMBERS),
+            "policies": json.dumps({"compaction_lead": "60", "usage_monitor": "92"}),
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r
+
+
+async def test_wizard_creates_a_real_team_in_provisioning_with_a_run(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    r = await make_team(c)
+    assert 'data-run="' in r.text and "validate" in r.text and "kickoff" in r.text
+    grid = (await c.get("/dashboard/fragments/teams-grid")).text
+    assert "Real One" in grid and "Provisioning" in grid
+    page = (await c.get("/dashboard/agents/teams/real1")).text
+    assert "Real One" in page
+    hier = (await c.get("/dashboard/fragments/teams/real1/hierarchy")).text
+    assert "real1-lead-1" in hier and "real1-engineer-1" in hier
+    row = await hub.db.fetchone("SELECT policies, status FROM teams WHERE id='real1'")
+    pol = json.loads(row["policies"])
+    assert row["status"] == "provisioning" and pol["compaction_lead"]["percent"] == 60
+    assert pol["usage_monitor"]["percent"] == 92
+
+
+async def test_wizard_refusals_come_back_as_readable_text(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    r = await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": "bad1",
+            "name": "Bad",
+            "color": "teal",
+            "host": "mini",
+            "home_dir": "relative/dir",
+            "members": json.dumps(MEMBERS),
+        },
+    )
+    assert r.status_code == 422 and "home_dir" in r.text
+    assert (await make_team(c)).status_code == 200
+    again = await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": "real1",
+            "name": "Other",
+            "color": "teal",
+            "host": "mini",
+            "home_dir": "/Users/someone/dev/other",
+            "members": json.dumps(MEMBERS),
+        },
+    )
+    assert again.status_code == 422 and "taken" in again.text
+
+
+async def test_directives_and_pipeline_through_the_stages_with_blocker_and_needs_you(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
+    # the engine would create the identities; the console only needs the agents to exist for assignment
+    await hub.make("real1-engineer-1", scopes=["hub:read", "hub:send", "hub:tasks"])
+    d = await c.post(
+        "/dashboard/work/directives",
+        headers=HX,
+        data={
+            "scope": "team",
+            "title": "Ship it",
+            "done": "merged",
+            "due": "2031-01-31",
+            "assignees": ["real1"],
+        },
+    )
+    assert d.status_code == 200 and d.json()["ok"] is True
+    rows = (await c.get("/dashboard/fragments/directives")).text
+    assert "Ship it" in rows and "Real One" in rows
+    drawer = (await c.get(f"/dashboard/work/directives/{d.json()['id']}")).text
+    assert "merged" in drawer
+    assert (
+        await c.post(
+            "/dashboard/work/directives",
+            headers=HX,
+            data={"scope": "team", "title": "x", "done": "d", "assignees": ["nope"]},
+        )
+    ).status_code in (404, 422)
+    # pipeline
+    add = await c.post(
+        "/dashboard/work/teams/real1/tasks",
+        headers=HX,
+        data={"title": "First task", "assignee": "real1-engineer-1"},
+    )
+    assert add.status_code == 200, add.text
+    pipe = (await c.get("/dashboard/fragments/work/teams/real1/pipeline")).text
+    assert "First task" in pipe
+    tid = pipe.split('data-task="')[1].split('"')[0]
+
+    async def mv(stage, **extra):
+        return await c.post(
+            f"/dashboard/work/teams/real1/tasks/{tid}/move",
+            headers=HX,
+            data={"stage": stage, **extra},
+        )
+
+    assert (await mv("in_progress")).status_code == 200
+    assert (await mv("blocked")).status_code == 422  # who + why are required
+    blocked = await mv(
+        "blocked", on_kind="owner", on_id="ayman", reason="needs the real prod snapshot"
+    )
+    assert blocked.status_code == 200, blocked.text
+    needs = (await c.get("/dashboard/fragments/needs-you")).text
+    assert "First task" in needs and "needs the real prod snapshot" in needs
+    assert (
+        "blocked on Ayman" in (await c.get("/dashboard/fragments/work/teams/real1/pipeline")).text
+    )
+    assert (await mv("in_progress")).status_code == 200  # unblock
+    assert "First task" not in (await c.get("/dashboard/fragments/needs-you")).text
+    assert (await mv("review")).status_code == 200 and (await mv("complete")).status_code == 200
+    assert (await mv("backlog")).status_code == 422  # complete is final
+    assert (
+        await c.post(
+            "/dashboard/work/teams/nope/tasks/x/move", headers=HX, data={"stage": "review"}
+        )
+    ).status_code == 404
+    stats = (await c.get("/dashboard/fragments/work/teams/real1/stats")).text
+    assert "Finished" in stats or "FINISHED" in stats.upper()
+
+
+async def test_a_task_of_another_team_cannot_be_moved_through_this_teams_url(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c, "alpha1", "Alpha One")
+    await make_team(c, "beta1", "Beta One")
+    await c.post("/dashboard/work/teams/alpha1/tasks", headers=HX, data={"title": "Alpha task"})
+    pipe = (await c.get("/dashboard/fragments/work/teams/alpha1/pipeline")).text
+    tid = pipe.split('data-task="')[1].split('"')[0]
+    r = await c.post(
+        f"/dashboard/work/teams/beta1/tasks/{tid}/move", headers=HX, data={"stage": "in_progress"}
+    )
+    assert r.status_code == 404
+
+
+async def test_discussion_posts_to_the_team_room_and_lifecycle_creates_a_run(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
+    # the room is created with the team; the owner is auto-joined to post
+    r = await c.post(
+        "/dashboard/work/teams/real1/discussion", headers=HX, data={"text": "hello team"}
+    )
+    assert r.status_code == 200, r.text
+    assert "hello team" in (await c.get("/dashboard/fragments/work/teams/real1/discussion")).text
+    # a never-provisioned team can be stopped at once; an illegal move is a readable 422
+    assert "Stopped" in (await c.post("/dashboard/agents/teams/real1/stop", headers=HX)).text
+    bad = await c.post("/dashboard/agents/teams/real1/pause", headers=HX)
+    assert bad.status_code == 422
+
+
+async def test_live_bus_adapter_turns_service_events_into_region_refreshes(hub):
+    from hub.console.teams_db import RealBus
+
+    bus = RealBus()
+    q = bus.subscribe()
+    cm.BUS.publish("task.stage", {"task_id": "T1", "team_id": "x"})
+    cm.BUS.publish("directive.updated", {"directive_id": "D1", "team_id": None})
+    cm.BUS.publish("team.updated", {"team_id": "x"})
+    assert (await q.get())["kind"] == "task"
+    assert (await q.get())["kind"] == "directive"
+    assert (await q.get())["kind"] == "team"
+    bus.unsubscribe(q)
+    assert not cm.BUS._subs
+
+
+async def test_policy_mapping_round_trips_the_contract_shape():
+    nested = {
+        "compaction_lead": {"mode": "percent", "percent": 55},
+        "compaction_members": {"mode": "lead"},
+        "compaction_mode": "checkpoint_compact",
+        "usage_monitor": {"enabled": True, "percent": 95},
+        "weekly_guard": {"enabled": False, "percent": 90},
+        "permission_mode": "bypass_gate",
+        "desktop_control": {"allowed_roles": []},
+        "max_busy": None,
+        "reports_to": {"kind": "owner", "team_id": None},
+        "quiet_hours": {"start": "23:00", "end": "07:00"},
+        "hard_stop": None,
+    }
+    flat = flat_policies(nested)
+    assert flat["compaction_lead"] == "55" and flat["compaction_members"] == "lead"
+    assert flat["usage_monitor"] == "95" and flat["weekly_guard"] == "off"
+    assert flat["desktop"] == "denied" and flat["quiet_hours"] == "23:00-07:00"
+    back = nested_policies(
+        {"compaction_lead": "60", "usage_monitor": "off", "permission": "accept_edits"}
+    )
+    assert back["compaction_lead"] == {"mode": "percent", "percent": 60}
+    assert back["usage_monitor"]["enabled"] is False and back["permission_mode"] == "accept_edits"
+    assert (
+        nested_policies({"compaction_lead": "999"}) == {}
+    )  # out of range: left to the service default

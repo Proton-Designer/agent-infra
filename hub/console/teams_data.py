@@ -237,9 +237,13 @@ class TeamsSource:
 
     available = True
     fixtures = False
+    writable = False  # True where create/move/post work (fixtures, the real service)
 
     def __init__(self) -> None:
         self.bus = Bus()
+
+    async def run_events(self, run_id: str) -> Any:
+        return None
 
     async def teams(self) -> list[dict[str, Any]]:
         return []
@@ -273,6 +277,35 @@ class TeamsSource:
 
     async def assignable(self) -> dict[str, Any]:
         return {"agents": [], "teams": []}
+
+    # writes: a source that cannot write says so (the routes answer 503 before they get here)
+    async def move_task(
+        self,
+        task_id: str,
+        stage: str,
+        on_kind: str = "",
+        on_id: str = "",
+        reason: str = "",
+        team_id: str = "",
+    ) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def add_task(self, team_id: str, title: str, assignee: str = "") -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def create_directive(
+        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str]
+    ) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def post_message(self, tid: str, text: str) -> None:
+        raise TeamsError("the teams service is not available")
+
+    async def set_team_status(self, tid: str, action: str) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def create_team(self, spec: dict[str, Any]) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
 
 
 class EmptyTeams(TeamsSource):
@@ -710,6 +743,7 @@ class FixtureTeams(TeamsSource):
     """In-memory teams. Mutations publish bus events like the real service would; state is per instance (one per app)."""
 
     fixtures = True
+    writable = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -1115,6 +1149,20 @@ class FixtureTeams(TeamsSource):
         self.runs[run["id"]] = run
         self.bus.publish(kind="team", team=slug)
         return run
+
+    async def run_events(self, run_id: str) -> Any:
+        if self.run(run_id) is None:
+            return None
+
+        async def gen() -> Any:
+            while True:
+                run = self.advance_run(run_id)
+                yield run
+                if run is None or run["i"] >= len(run["steps"]):
+                    return
+                await asyncio.sleep(0.7)
+
+        return gen()
 
     def advance_run(self, run_id: str) -> dict[str, Any] | None:
         """Fixture stand-in for the provisioning engine: each call completes one step (the UI polls the progress stream)."""
