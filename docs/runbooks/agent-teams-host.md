@@ -29,6 +29,18 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * **Forbidden-ops gate always on** (vendored from the overnight-session skill) plus the **pause gate** (denies real-work tools while `.agent-team/PAUSE` exists). Desktop control (`mcp__cua-driver__*`, `macctl`, `cua-driver`) denied unless the policy names the member or its role.
 * First-run dialogs (folder trust, bypass mode, MCP checklist, development channels) are answered by the launcher (`hub_teams/dialogs.py`; the cursor starts on "No, exit", and Enter on the MCP checklist toggles a row, so it walks to "Enable selected").
 
+## Who hears what (room policy, Ayman 2026-11-24, TASK-172)
+
+- **Team rooms: every member hears every message** (`members.notify = 'all'`), plain, with no sender filtering: the owner's "everyone,
+  react to this" needs no @mention. The hub sets it when it syncs the room (`POST /v1/teams/{id}/room/sync`, run by provisioning);
+  migration `019_team_room_notify.sql` repaired rooms that existed before. A member who deliberately chose `none` keeps it.
+- **Shared channels** (#general, #ops, #work-queue, #brain-updates, #announcements) stay on `mentions`: only @mentions and DMs push.
+- **DMs always** reach their recipient.
+- What `notify='all'` does: the wake (doorbell) rings for any message in the room, and hub_channel's push (`mentions_only`) now also
+  passes every message of a room where the member is on `all`; the full `read_inbox` always showed everything.
+- Prod fix for a room created before this: `sqlite3 <hub.db> ".backup <copy>"`, then restart the hub (migration 019 applies on start)
+  or run the one-liner `UPDATE members SET notify='all' WHERE room_id=<team room> AND notify='mentions' AND role!='owner'`.
+
 ## Supervisor behaviour (docs/80 §5)
 * **Crash restart**: a missing window, or a window whose foreground process is a shell, is restarted: 0 s the first time, then 5 s, 10 s, 20 s ... up to 5 min (per member, 10-minute window).
 * **Compaction**: lead and members have their own rule (off / at N% of context / task boundary / lead decides). At the threshold, at an idle moment, one member at a time (stagger), 10-minute cooldown:

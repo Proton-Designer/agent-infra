@@ -52,5 +52,5 @@ def test_chat_and_mentions_in_a_browser() -> None:
     )
     assert out != "PENDING", "the script did not finish"
     res = json.loads(out)
-    assert res["n"] > 50, res
+    assert res["n"] > 70, res
     assert res["fails"] == [], res["fails"]
