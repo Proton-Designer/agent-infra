@@ -82,7 +82,7 @@ class Rig:
         e.update(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin", FAKE_TMUX_DIR=str(self.ft),
                  TMUX_BIN=str(self.bin / "tmux"), CLAUDE_BIN=str(self.claude), SECURITY=str(self.security),
                  LAUNCHCTL=str(self.bin / "launchctl"), RESOLVER_SHELL="sh -c", RESOLVE_DIRS=str(self.local),
-                 USER="tester")  # fmt: skip
+                 USER="tester", LIBRARIAN_COMPACT_CMD="true")  # fmt: skip
         e.update(kw)
         return e
 
@@ -474,3 +474,35 @@ def test_librarian_enables_only_the_brain_write_server_and_it_has_no_create_tras
         "generateIds",
     ):
         assert word not in src, word
+
+
+def test_ensure_runs_one_compaction_step_only_for_a_running_current_session_and_the_compact_command_too(
+    rig,
+):
+    marker = rig.tmp / "steps"
+    cmd = f'echo "$LIBRARIAN_SESSION $LIBRARIAN_DIR" >> {marker}'
+    assert rig.lib("ensure", LIBRARIAN_COMPACT_CMD=cmd).returncode == 0  # starts it: no step yet
+    assert not marker.exists()
+    rig.lib("ensure", LIBRARIAN_COMPACT_CMD=cmd)  # running, current: one step per tick
+    assert marker.read_text().split() == ["librarian", str(rig.dir)]
+    r = rig.lib("compact", LIBRARIAN_COMPACT_CMD=cmd)
+    assert r.returncode == 0 and len(marker.read_text().splitlines()) == 2
+    rig.lib("stop")
+    r = rig.lib("compact", LIBRARIAN_COMPACT_CMD=cmd)
+    assert "not running" in r.stdout and len(marker.read_text().splitlines()) == 2
+    # a failing step never fails the watchdog
+    rig.lib("ensure")
+    assert rig.lib("ensure", LIBRARIAN_COMPACT_CMD="exit 3").returncode == 0
+
+
+def test_librarian_settings_turn_idle_compaction_off_and_claude_md_has_the_context_rules():
+    s = json.loads((ROOT / "integrations" / "librarian" / "settings.json").read_text())
+    assert s["idleCompaction"] is False
+    md = (ROOT / "integrations" / "librarian" / "CLAUDE.md").read_text()
+    sect = md.split("## Context", 1)[1].split("\n## ", 1)[0]
+    assert (
+        "state note" in sect
+        and "after every batch of 10" in sect
+        and "before any long step" in sect
+    )
+    assert "without waiting to be nudged" in sect and "55 %" in sect

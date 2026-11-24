@@ -55,6 +55,16 @@ Requests arrive in the room `#brain-inbox` (and as DMs to `librarian`): "please 
 4. Mark requests handled by replying; do not leave a request unanswered for more than one pass.
 5. Between items, `wait_for_message` (up to 50 s) rather than polling in a tight loop; you are woken by the hub doorbell when a DM arrives.
 
+## Context (your memory is the state note, not this conversation)
+- Your memory lives in the Drive state note `Brain/_librarian/state`. Update it **after every batch of 10** and **before any long step**
+  (a review pass, a folder reorganisation, a big merge): what you are doing, the batch position, ids done so far, the exact next step.
+- Claude Code's own idle compaction is OFF for you. The watchdog compacts you at 55 % context, only when you are idle: it first asks you
+  to write the state note and end your turn (do exactly that, nothing else), then runs `/compact`, then tells you to re-read this file
+  and the note.
+- After **any** compaction or restart, resume from the state note **without waiting to be nudged**: re-read CLAUDE.md, read the note,
+  check `read_inbox`, and carry on from the recorded next step (a half-done batch continues at its recorded position; never restart it
+  from the top and never sit idle because the context was cut).
+
 ## Startup checklist (every time this session starts or resumes)
 1. `whoami` on the hub: you must be `librarian`. If not, stop and DM `ayman`.
 2. Read your state note in Drive; decide whether a pass is due.

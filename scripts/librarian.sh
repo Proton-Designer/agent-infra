@@ -4,6 +4,8 @@
 #   scripts/librarian.sh stop       end the tmux session (Claude exits; its hub presence goes away)
 #   scripts/librarian.sh status     running or not (exit 0 / 1), conversation, Keychain token
 #   scripts/librarian.sh ensure     start it only when it is not running (quiet when it is); what the watchdog calls
+#   scripts/librarian.sh compact    one step of the managed compaction (TASK-168; `ensure` runs it every tick): at >= LIBRARIAN_COMPACT_PCT (55) context,
+#                                   when idle: checkpoint to the Drive state note, /compact, re-read CLAUDE.md + the state note. 0 = off
 #   scripts/librarian.sh watch      forever: ensure, sleep LIBRARIAN_INTERVAL (60 s); the LaunchAgent runs this
 # The session runs in ~/.agent-infra/librarian (instructions installed there by integrations/launchd/install-librarian.sh, OUTSIDE
 # the repo so the build CLAUDE.md does not load). tmux starts claude WITHOUT a shell, so ~/.zshenv is not read: PATH (with ~/.local/bin),
@@ -11,7 +13,7 @@
 # plugin's SessionStart hook) are passed explicitly. CLAUDE_CONFIG_DIR is never set (it loses the Keychain login). A previous
 # conversation in that folder is continued (--continue); the first start gets a short brief. No token is ever on a command line.
 # Env overrides (tests): TMUX_BIN, CLAUDE_BIN, SECURITY, LIBRARIAN_DIR, LIBRARIAN_SESSION, LIBRARIAN_MODEL, LIBRARIAN_INTERVAL, LIBRARIAN_MAX_LOOPS,
-#   CLAUDE_PROJECTS_DIR, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
+#   LIBRARIAN_COMPACT_PCT, LIBRARIAN_COMPACT_CMD (tests), CLAUDE_PROJECTS_DIR, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SESSION="${LIBRARIAN_SESSION:-librarian}"
@@ -65,6 +67,17 @@ stamp_stale() { # 0 = stale, 1 = fine, 2 = no stamp
 }
 mark_fresh() { now_s > "$STAMP"; }
 
+# Managed compaction (TASK-168): the python state machine in hub_teams/librarian_compact.py, one step per call; never fails the watchdog.
+compact_step() {
+  local uv; uv="$(resolve_bin uv 2>/dev/null)" || uv=""
+  if [ -n "${LIBRARIAN_COMPACT_CMD:-}" ]; then
+    LIBRARIAN_DIR="$DIR" LIBRARIAN_SESSION="$SESSION" TMUX_BIN="$TMUX_CMD" bash -c "$LIBRARIAN_COMPACT_CMD" || true
+  elif [ -n "$uv" ]; then
+    LIBRARIAN_DIR="$DIR" LIBRARIAN_SESSION="$SESSION" TMUX_BIN="$TMUX_CMD" LIBRARIAN_COMPACT_PCT="${LIBRARIAN_COMPACT_PCT:-55}" \
+      "$uv" run --quiet --project "$REPO" python -m hub_teams.librarian_compact || true
+  fi
+}
+
 start() {
   resolve claude
   if running; then echo "librarian: already running (tmux session $SESSION)"; return 0; fi
@@ -96,13 +109,14 @@ case "${1:-}" in
     if running; then
       stamp_stale && rc=0 || rc=$?
       case "$rc" in
-        2) mark_fresh; exit 0 ;;  # a session that predates the stamp: adopt it as of now
+        2) mark_fresh; compact_step; exit 0 ;;  # a session that predates the stamp: adopt it as of now
         0) echo "librarian: the conversation is from before the daily refresh: ending it for a fresh one"
            tmx kill-session -t "=$SESSION" ;;
-        *) exit 0 ;;
+        *) compact_step; exit 0 ;;
       esac
     fi
     start ;;
+  compact) resolve; running && compact_step || echo "librarian: not running" ;;
   stop)
     resolve
     if running; then tmx kill-session -t "=$SESSION"; echo "librarian: stopped"; else echo "librarian: not running"; fi ;;
