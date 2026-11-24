@@ -44,7 +44,7 @@ def newest_transcript(projects_dir: Path, folder: Path) -> Path | None:
     return hits[-1] if hits else None
 
 
-def window(model: str) -> int:
+def window(model: str) -> int | None:
     env = os.environ.get("LIBRARIAN_CTX_WINDOW")
     return int(env) if env and env.isdigit() else policies.window_for(model)
 
@@ -88,7 +88,10 @@ class Compactor:
         if tr is None:
             return 0.0
         tokens, model = policies.context_tokens(tr)
-        return round(100.0 * tokens / window(model), 1)
+        win = window(model)
+        return (
+            round(100.0 * tokens / win, 1) if win else 0.0
+        )  # unknown window: 0, never a guess that compacts
 
     def _pane(self) -> str:
         return self.t.session_pane(self.session, 40)

@@ -99,9 +99,14 @@ class TeamSupervisor:
     def _pane(self, spec: TeamSpec, m: Member) -> str:
         return self.t.pane(spec.tmux_session, m.window, 40)
 
-    def _pct(self, m: Member) -> float:
+    def _pct(self, m: Member, pane: str = "") -> float | None:
+        """Context % of a member: the status line's own `ctx NN%` first, else the transcript over the model's real window, else None
+        (unknown). Unknown is reported as unknown and NEVER triggers a compaction (TASK-175)."""
+        s = policies.statusline_pct(pane)
+        if s is not None:
+            return s
         tr = launcher.transcript_for(m.session_id, self.projects_dir)
-        return policies.context_pct(tr) if tr else 0.0
+        return policies.context_pct(tr) if tr else None
 
     def _idle(self, spec: TeamSpec, m: Member, checks: int = 2, gap: float = 0.0) -> bool:
         for _ in range(checks):
@@ -347,7 +352,9 @@ class TeamSupervisor:
                         {
                             "agent_id": m.agent_id,
                             "state": state,
-                            "ctx_pct": self._pct(m) if state != "down" else None,
+                            "ctx_pct": self._pct(m, self._pane(spec, m))
+                            if state != "down"
+                            else None,
                             "at": _iso(now),
                         }
                     )
@@ -417,7 +424,7 @@ class TeamSupervisor:
                 continue
             pane = self._pane(spec, m)
             busy, compacting = policies.pane_busy(pane), policies.pane_compacting(pane)
-            pct = self._pct(m)
+            pct = self._pct(m, pane)
             op = mem.get("ops", {}).get(m.agent_id)
             if op:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
@@ -426,7 +433,9 @@ class TeamSupervisor:
                 self.launcher.start_member(spec, m)
                 self.launcher.settle_member(spec, m)
                 self.log("model_restart", team=spec.slug, member=m.agent_id)
-            elif status == "running":
+            elif (
+                status == "running" and pct is not None
+            ):  # an unknown context is never compacted on a guess
                 last = float(mem.get("last_compaction", {}).get(m.agent_id, 0))
                 dec = policies.compaction_decision(m, pct, not busy, pol, now, last, compacting_now)
                 if dec.kind != "none":
@@ -509,7 +518,7 @@ class TeamSupervisor:
         m: Member,
         op: dict[str, Any],
         mem: dict[str, Any],
-        pct: float,
+        pct: float | None,
         busy: bool,
         now: float,
     ) -> None:
@@ -528,8 +537,8 @@ class TeamSupervisor:
                 op.update(phase="compacting", at=now)
             elif now - op["since"] > CHECKPOINT_WAIT_S:
                 self.log("checkpoint_timeout", team=spec.slug, member=m.agent_id, mode=op["mode"])
-                if (
-                    op["mode"] == "rotate" or pct >= policies.HARD_PCT
+                if op["mode"] == "rotate" or (
+                    pct is not None and pct >= policies.HARD_PCT
                 ):  # context is nearly full: do it anyway, the hook reloads the charter
                     self.t.type(
                         spec.tmux_session,
@@ -543,9 +552,12 @@ class TeamSupervisor:
                         now - policies.COOLDOWN_S + 600
                     )  # retry in 10 min
         elif op["phase"] == "compacting":
-            done = pct <= max(op["pct"] - 15, 5) or (
-                not busy and now - op["at"] > 20 and pct < op["pct"] * 0.6
-            )
+            if pct is None:  # no reading: the pane going quiet for a minute is the only signal
+                done = not busy and now - op["at"] > 60
+            else:
+                done = pct <= max(op["pct"] - 15, 5) or (
+                    not busy and now - op["at"] > 20 and pct < op["pct"] * 0.6
+                )
             if done or now - op["at"] > COMPACT_WAIT_S:
                 mem["ops"].pop(m.agent_id, None)
                 mem.setdefault("last_compaction", {})[m.agent_id] = now

@@ -95,7 +95,7 @@ class Rig:
         sid = self.spec().member(agent).session_id
         d = self.projects / "p"
         d.mkdir(exist_ok=True)
-        tokens = int(pct * 2000)
+        tokens = int(pct * 10_000)  # the 5.x models run with a 1M window (TASK-175)
         (d / f"{sid}.jsonl").write_text(
             json.dumps(
                 {

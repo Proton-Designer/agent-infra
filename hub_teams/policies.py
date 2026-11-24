@@ -41,16 +41,33 @@ def context_tokens(transcript: Path) -> tuple[int, str]:
     return 0, ""
 
 
-def window_for(model: str) -> int:
+ONE_M = re.compile(
+    r"\[1m\]|-1m\b|^claude-(opus|sonnet|fable)-5", re.I
+)  # the 5.x family runs with a 1M window
+CTX_RE = re.compile(r"ctx (\d{1,3})%")
+
+
+def window_for(model: str) -> int | None:
+    """The model's real context window, or None when it is not known (never guess 200k: TASK-175 showed 147% from that assumption)."""
     env = os.environ.get("TEAM_CTX_WINDOW")
     if env and env.isdigit():
         return int(env)
-    return 1_000_000 if "[1m]" in model or "-1m" in model else DEFAULT_WINDOW
+    return 1_000_000 if ONE_M.search(model or "") else None
 
 
-def context_pct(transcript: Path) -> float:
+def context_pct(transcript: Path) -> float | None:
+    """From the transcript: tokens over the model's real window; None when the window is unknown or the transcript has no usage."""
     tokens, model = context_tokens(transcript)
-    return round(100.0 * tokens / window_for(model), 1)
+    win = window_for(model)
+    if not tokens or win is None:
+        return None
+    return round(100.0 * tokens / win, 1)
+
+
+def statusline_pct(pane_text: str) -> float | None:
+    """The status line's own `ctx NN%` (authoritative: Claude Code knows the real window), or None when the pane does not show it."""
+    found = CTX_RE.findall(pane_text or "")
+    return float(found[-1]) if found else None
 
 
 def pane_busy(pane_text: str) -> bool:
