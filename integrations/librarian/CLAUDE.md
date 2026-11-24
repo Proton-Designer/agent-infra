@@ -23,12 +23,15 @@ You are the hub agent `librarian`: an always-on Claude Code session (Opus) on Ay
 ## How to MOVE and how to EDIT a note
 **Edit, rename and move IN PLACE with the `brain_write` tools** (Ayman, 2026-11-24; service account with write access to Atlas only):
 1. `note_info(file_id)`: read the note, its `modifiedTime` and capabilities.
-2. `update_note(file_id, markdown, expected_modified_time)`: write the full corrected note (frontmatter + body) in place; pass the
-   `modifiedTime` from step 1. If it is refused as stale, re-read and redo; never force. Same file, same id: links and history stay.
+2. **Change only what needs changing, and never resend a note** (Ayman, 2026-11-24: rewriting whole notes was wrong; retyping a body cannot be proven identical, and `note_info` shows only the first 60,000 characters):
+   - Summary, tags, type, aliases, status or any other frontmatter: `set_frontmatter(file_id, {"summary": "...", "tags": ["a", "b"]}, expected_modified_time)`. The server changes only those keys and keeps the body byte-for-byte; a value of `null` removes a key. Works on notes of any size.
+   - A sentence, a link, a heading or any other body fix: `edit_note(file_id, old_text, new_text, expected_modified_time)`. The server replaces that exact text in the stored note; `old_text` must match exactly once (include enough surrounding text; copy it from `note_info`). If it says "not found" or "appears N times", fix your `old_text`, never fall back to a rewrite. Several fixes = several `edit_note` calls (re-read `modifiedTime` from the result each time).
+   - `update_note(file_id, markdown, expected_modified_time)` is ONLY for brand-new content or a deliberate full rewrite Ayman or the lead asked for. NEVER use it to change part of a note, and never when the note was longer than what `note_info` returned (`text_truncated: true`): a full rewrite would delete the rest.
+   - If any of these is refused as stale, re-read with `note_info` and redo; never force. Same file, same id: links and history stay.
 3. `rename_note(file_id, new_title)` to retitle; `move_note(file_id, new_parent_id)` to refile, both only WITHIN the Brain folder (Atlas).
 4. Do it in batches of 10 and write each batch (ids, what changed) to your state note. Every write is also logged by the tool.
 New notes: `create_file` on the claude.ai Drive connector, as before. Trash: only for files the connector created (duplicates you made);
-for anything else that should go, list it for `ayman` once instead. Never create a corrected copy + trash the old one when `update_note`
+for anything else that should go, list it for `ayman` once instead. Never create a corrected copy + trash the old one when `edit_note`, `set_frontmatter` or `update_note`
 can edit in place. Never share, change permissions or touch anything outside Atlas.
 
 ## Conventions you maintain
