@@ -517,3 +517,95 @@ async def test_wizard_accepts_exactly_the_hubs_member_cap_and_serves_the_levels_
     assert page.index("teams_tree.js") < page.index(
         "teams.js"
     )  # the model loads before the wizard that uses it
+
+
+async def test_wizard_policy_choices_all_reach_the_api_and_read_back(hub):
+    """TASK-164: Desktop control, Quiet hours and Permission mode used to be dropped by the flat -> API conversion."""
+    from hub.console.teams_db import DESKTOP_ROLES
+
+    # conversion for every option
+    for flat, roles in (("denied", []), ("lead", ["lead"]), ("lead_managers", ["lead", "manager"])):
+        n = nested_policies({"desktop": flat})
+        assert n["desktop_control"] == {"allowed_roles": roles} and DESKTOP_ROLES[flat] == tuple(
+            roles
+        )
+        assert flat_policies({"desktop_control": n["desktop_control"]})["desktop"] == flat
+    assert "desktop_control" not in nested_policies(
+        {"desktop": "everyone"}
+    )  # unknown: the service default stays
+    for q, want in (
+        ("23:00-07:00", ("23:00", "07:00")),
+        ("22:00-08:00", ("22:00", "08:00")),
+        ("none", ("00:00", "00:00")),
+    ):
+        n = nested_policies({"quiet_hours": q})
+        assert (n["quiet_hours"]["start"], n["quiet_hours"]["end"]) == want
+        assert flat_policies({"quiet_hours": n["quiet_hours"]})["quiet_hours"] == (
+            q if q != "none" else "none"
+        )
+    assert "quiet_hours" not in nested_policies({"quiet_hours": "25:00-99:99"})
+    for mode in ("auto", "bypass_gate", "accept_edits", "default"):
+        assert nested_policies({"permission": mode})["permission_mode"] == mode
+    assert "permission_mode" not in nested_policies({"permission": "yolo"})
+    # through the real wizard POST and the real service
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    r = await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": "pol1", "name": "Pol One", "color": "teal", "host": "mini", "home_dir": "/Users/someone/dev/pol1",
+            "members": json.dumps(MEMBERS),
+            "policies": json.dumps({"permission": "auto", "desktop": "lead_managers", "quiet_hours": "none"}),
+        },
+    )  # fmt: skip
+    assert r.status_code == 200, r.text
+    page = (await c.get("/dashboard/agents/teams/pol1")).text
+    assert (
+        "Auto mode" in page
+        and "Desktop control: lead + managers" in page
+        and "No quiet hours" in page
+    )
+    bad = await c.post(
+        "/dashboard/agents/teams",
+        headers=HX,
+        data={
+            "slug": "pol2", "name": "Pol Two", "color": "teal", "host": "mini", "home_dir": "/Users/someone/dev/pol2",
+            "members": json.dumps(MEMBERS), "policies": json.dumps({"permission": "yolo"}),
+        },
+    )  # fmt: skip
+    assert (
+        bad.status_code == 200
+    )  # an unknown value is not sent: the service default (bypass + gate) applies, nothing silently wrong
+    wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+    assert (
+        wiz.index("Auto mode (recommended)")
+        < wiz.index("Bypass + forbidden-ops gate")
+        < wiz.index("Accept edits")
+        < wiz.index("Default (asks)")
+    )
+    for needle in (
+        "Lead + managers",
+        "None (speak any time)",
+        "10 PM - 8 AM",
+        "does not block Claude in Chrome",
+        "console and hub notices still arrive at once",
+    ):
+        assert needle in wiz, needle
+
+
+async def test_api_validates_the_permission_mode_auto():
+    from hub.teams import service as ts
+    from hub.teams.common import HubError
+
+    for mode in ("auto", "bypass_gate", "accept_edits", "default"):
+        assert ts.normalize_policies({"permission_mode": mode})["permission_mode"] == mode
+    with pytest.raises(HubError) as e:
+        ts.normalize_policies({"permission_mode": "yolo"})
+    assert e.value.status_code == 422 and "auto" in str(e.value.detail)
+    assert ts.normalize_policies({"quiet_hours": {"start": "00:00", "end": "00:00"}})[
+        "quiet_hours"
+    ] == {"start": "00:00", "end": "00:00"}
+    assert ts.normalize_policies({"desktop_control": {"allowed_roles": ["manager", "lead"]}})[
+        "desktop_control"
+    ] == {"allowed_roles": ["lead", "manager"]}

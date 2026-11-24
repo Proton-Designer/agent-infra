@@ -551,3 +551,20 @@ async def test_owner_moving_an_unassigned_task_on_a_team_without_a_lead_is_409(h
     assert row["assignee_id"] is None  # nothing was assigned or moved
     row = await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (k,))
     assert row["state"] == "submitted"  # still backlog
+
+
+def test_quiet_hours_none_is_start_equals_end_and_never_quiet():
+    """TASK-164: the wizard's "None (speak any time)" is {start == end}: never quiet, at any hour and in any zone."""
+    from datetime import UTC, datetime
+
+    from hub.teams import pipeline
+
+    none = {"quiet_hours": {"start": "00:00", "end": "00:00"}}
+    for h in range(24):
+        assert not pipeline._in_quiet_hours(none, "UTC", datetime(2026, 11, 24, h, 30, tzinfo=UTC))
+        assert not pipeline._in_quiet_hours(
+            none, "Asia/Dubai", datetime(2026, 11, 24, h, 30, tzinfo=UTC)
+        )
+    assert pipeline._in_quiet_hours(
+        {}, "UTC", datetime(2026, 11, 24, 3, 0, tzinfo=UTC)
+    )  # the default window still applies

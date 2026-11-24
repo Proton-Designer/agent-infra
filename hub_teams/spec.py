@@ -20,7 +20,12 @@ ROLE_KEYS = ("lead", "manager", "engineer", "reviewer", "researcher", "custom")
 MODELS = ("opus", "sonnet", "haiku")
 EXPLICIT_MODEL_RE = re.compile(r"^claude-[a-z0-9.\-\[\]]{2,60}$")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-PERMISSION_MODES = ("default", "acceptEdits", "bypassPermissions")
+PERMISSION_MODES = (
+    "auto",
+    "default",
+    "acceptEdits",
+    "bypassPermissions",
+)  # the claude CLI names; `auto` = Claude decides what needs a check
 UUID_NS = uuid.UUID(
     "5b0a1c7e-6f5e-4c63-9a52-0f0d6d6f6a11"
 )  # fixed namespace: session ids are derived, so a retry reuses them
@@ -93,7 +98,7 @@ class Policies:
             raise SpecError("policies.weekly_guard_pct must be 0-100")
         if self.permission_mode not in PERMISSION_MODES:
             raise SpecError(
-                "policies.permission_mode must be default, acceptEdits or bypassPermissions"
+                "policies.permission_mode must be auto, default, acceptEdits or bypassPermissions"
             )
         if not 0 <= self.max_busy <= 8:
             raise SpecError("policies.max_busy must be 0-8")
@@ -325,7 +330,12 @@ def scopes_for(m: Member) -> tuple[str, ...]:
 
 
 # ---------------------------------------------------------------------------- the hub's wire format (docs/80-agent-teams-api.md §2, §7)
-_PERM = {"default": "default", "accept_edits": "acceptEdits", "bypass_gate": "bypassPermissions"}
+_PERM = {
+    "auto": "auto",
+    "default": "default",
+    "accept_edits": "acceptEdits",
+    "bypass_gate": "bypassPermissions",
+}  # hub API value -> claude --permission-mode
 
 
 def policies_from_hub(p: dict[str, Any] | None) -> dict[str, Any]:

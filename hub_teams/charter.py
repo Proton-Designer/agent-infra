@@ -44,21 +44,23 @@ def _plain_policies(p: Policies) -> str:
         if p.weekly_guard_pct
         else "- Weekly guard: off.",
         f"- Permission mode: {p.permission_mode}"
-        + (
-            " (a forbidden-operations hook still blocks destructive commands)."
-            if p.permission_mode == "bypassPermissions"
-            else "."
-        ),
+        + " (the forbidden-operations hook is always on and blocks destructive commands, whatever the mode).",
         "- Desktop control (mouse/keyboard, cua-driver): "
         + (
-            "allowed only for: " + ", ".join(p.desktop_roles) + "."
+            "allowed only for: "
+            + ", ".join(p.desktop_roles)
+            + ", one GUI task at a time (take the team GUI lock first, see your role file)."
             if p.desktop_roles
             else "denied for everyone."
         ),
         f"- Busy limit: at most {p.max_busy} members work at the same time."
         if p.max_busy
         else "- Busy limit: none.",
-        f"- Spoken notices stay quiet {p.quiet_hours}.",
+        (
+            "- Spoken notices: no quiet hours (spoken any time)."
+            if _never_quiet(p.quiet_hours)
+            else f"- Spoken notices stay quiet {p.quiet_hours}."
+        ),
         f"- Hard stop: {p.hard_stop}." if p.hard_stop else "- Hard stop: none.",
     ]
     return "\n".join(lines)
@@ -123,11 +125,21 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 """
 
 
+def _never_quiet(spec: str) -> bool:
+    """`start-end` with start == end is the wizard's "None": spoken notices are never held back."""
+    a, _, b = spec.partition("-")
+    return bool(a) and a == b
+
+
 def render_role_md(spec: TeamSpec, m: Member) -> str:
     parent = spec.member(m.parent).agent_id if m.parent else None
     reports = [c.agent_id for c in spec.children(m.agent_id)]
     desk = (
-        "You MAY use desktop control (cua-driver) when a task needs it, one GUI task at a time."
+        "You MAY use desktop control (cua-driver) when a task needs it, one GUI task at a time. "
+        f"Take the team GUI lock first: `mkdir {spec.team_dir}/gui.lock && echo {m.agent_id} > {spec.team_dir}/gui.lock/owner` "
+        "(it fails if another member holds it: wait a minute and retry). When your GUI task is done, release it: "
+        f"`rm {spec.team_dir}/gui.lock/owner && rmdir {spec.team_dir}/gui.lock`. A lock older than 15 minutes whose owner is not working is stale: "
+        "ask the owner on the hub, and take over only if there is no answer."
         if m.agent_id in spec.policies.desktop_roles or m.role_key in spec.policies.desktop_roles
         else "You may NOT use desktop control (no mouse/keyboard automation)."
     )
