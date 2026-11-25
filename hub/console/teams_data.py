@@ -209,6 +209,37 @@ def ago(hours: float) -> str:
     return f"{int(hours // 24)} d"
 
 
+def hours_since(v: Any) -> float:
+    from hub.console.timefmt import _parse
+
+    d = _parse(v)
+    return max(0.0, (datetime.now(UTC) - d).total_seconds() / 3600) if d else 0.0
+
+
+def task_view(
+    t: dict[str, Any], events: list[dict[str, Any]], directive: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The task popup (TASK-195): only what is known. `events` = [{at, to, note}] stage changes oldest first. The title, stage, assignee
+    and priority are the header; the timeline never repeats them."""
+    started = next((e["at"] for e in events if e.get("to") == "working"), None) or t.get(
+        "claimed_at"
+    )
+    last = events[-1] if events else None
+    notes = [e for e in events if e.get("note")]
+    rows = [("Created", t.get("created_at")), ("Started", started)]
+    if last and last["at"] != started:
+        rows.append(("Last change", last["at"]))
+    if t["stage"] == "complete":
+        rows.append(("Completed", t.get("updated_at")))
+    return {
+        "id": t["id"], "team_id": t.get("team_id"), "title": t["title"], "stage": t["stage"], "assignee": t.get("assignee"),
+        "priority": t.get("priority") if t.get("priority") not in (None, "", "normal") else None,
+        "details": (t.get("details") or "").strip(), "directive": directive, "due_at": t.get("due_at"),
+        "note": notes[-1]["note"] if notes else None, "blocker": t.get("blocker"),
+        "timeline": [{"label": k, "at": v, "rel": ago(hours_since(v)) + " ago"} for k, v in rows if v],
+    }  # fmt: skip
+
+
 class Bus:
     """In-process fan-out for live UI updates (SSE). Events are small: {kind, team?, id?}; the page refetches the region."""
 
@@ -287,6 +318,9 @@ class TeamsSource:
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
         return []
+
+    async def task(self, task_id: str) -> dict[str, Any] | None:
+        return None
 
     async def stats(self, tid: str) -> dict[str, Any]:
         return {}
@@ -891,6 +925,18 @@ class FixtureTeams(TeamsSource):
         if d:
             d["tasks"] = [t for t in self.db["tasks"] if t["directive_id"] == did]
         return d
+
+    async def task(self, task_id: str) -> dict[str, Any] | None:
+        t = next((x for x in self.db["tasks"] if x["id"] == task_id), None)
+        if t is None:
+            return None
+        d = next((x for x in self.db["directives"] if x["id"] == t.get("directive_id")), None)
+        at = (datetime.now(UTC) - timedelta(hours=t["age_h"])).isoformat()
+        return task_view(
+            {**t, "created_at": at, "updated_at": at, "details": t.get("details", "")},
+            [],
+            {"id": d["id"], "title": d["title"]} if d else None,
+        )
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
         out = []

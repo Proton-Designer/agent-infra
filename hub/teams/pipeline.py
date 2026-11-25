@@ -194,8 +194,7 @@ async def add_task(
     cm.need_tasks(ctx)
     if team["status"] == "archived":
         raise HubError(409, "team is archived")
-    if not (1 <= len(title.strip()) <= 200):
-        raise HubError(422, "title must be 1-200 characters")
+    cm.check_title(title)
     if len(details) > 15000:
         raise HubError(422, "details are at most 15000 characters")
     if priority is not None and priority not in cm.PRIORITIES:

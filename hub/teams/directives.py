@@ -227,8 +227,7 @@ async def create_directive(
     assign: Any = None,
 ) -> dict[str, Any]:
     _need_write(ctx)
-    if not (1 <= len(title.strip()) <= 200):
-        raise HubError(422, "title must be 1-200 characters")
+    cm.check_title(title)
     if not (1 <= len(definition_of_done.strip()) <= 2000):
         raise HubError(422, "definition_of_done must be 1-2000 characters")
     if details is not None and len(details) > 8000:
@@ -275,9 +274,7 @@ async def update_directive(
     sets: dict[str, Any] = {}
     for k, v in f.items():
         if k == "title":
-            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 200):
-                raise HubError(422, "title must be 1-200 characters")
-            sets[k] = v.strip()
+            sets[k] = cm.check_title(v)
         elif k == "definition_of_done":
             if not isinstance(v, str) or not (1 <= len(v.strip()) <= 2000):
                 raise HubError(422, "definition_of_done must be 1-2000 characters")

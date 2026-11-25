@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>task popup tests</title>
+<pre id="out">PENDING</pre>
+<div class="t-board" data-team="t1"><div class="col" data-stage="backlog"><div class="cards">
+<article class="tcard" tabindex="0" role="button" data-task="T1" data-stage="backlog" data-task-popup="/p/T1"><b>One</b><a href="#x" id="inner">link</a></article>
+<article class="tcard" tabindex="0" role="button" data-task="T2" data-stage="backlog" data-task-popup="/p/T2"><b>Two</b></article>
+</div></div></div>
+<script>
+window.htmx = { ajax: function (m, url, o) { var t = document.querySelector(o.target); t.innerHTML = '<header><h3 id="tp-title">Title ' + url + '</h3><button data-tp-close>x</button></header>'; return Promise.resolve(); }, trigger: function () {} };
+</script>
+<script src="../../../hub/dashboard/static/teams.js"></script>
+<script>
+(function () {
+  var fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  var c1 = document.querySelector('[data-task="T1"]'), c2 = document.querySelector('[data-task="T2"]');
+  (async function () {
+    try {
+      c1.focus(); c1.click(); await wait(50);
+      var d = document.getElementById("t-taskdlg");
+      ok(d && d.open, "click opens the dialog"); ok(d && d.getAttribute("aria-labelledby") === "tp-title", "labelled by the title");
+      ok(d && d.textContent.indexOf("/p/T1") >= 0, "loaded the card's url");
+      d.close(); await wait(30);
+      ok(document.activeElement === c1, "focus returns to the card after close");
+      c2.focus(); c2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await wait(50);
+      ok(d.open && d.textContent.indexOf("/p/T2") >= 0, "Enter on a focused card opens it");
+      d.querySelector("[data-tp-close]").click(); await wait(30);
+      ok(!d.open && document.activeElement === c2, "the close button closes it and returns focus");
+      document.getElementById("inner").addEventListener("click", function (e) { e.preventDefault(); });
+      document.getElementById("inner").click(); await wait(30);
+      ok(!d.open, "a link inside the card does not open the popup");
+      c1.focus(); c1.click(); await wait(50);
+      var r = d.getBoundingClientRect(); d.dispatchEvent(new MouseEvent("click", { bubbles: true }));  // a click whose target is the dialog box itself = the backdrop
+      await wait(30); ok(!d.open, "clicking the backdrop closes it");
+      c2.focus(); c2.click(); await wait(50);  // the board re-renders (SSE) while the popup is open: the old card node is gone
+      var fresh = c2.cloneNode(true); c2.replaceWith(fresh); fresh.focus(); d.querySelector("[data-tp-close]").click(); await wait(30);
+      ok(document.activeElement === fresh, "focus goes to the re-rendered card with the same task id ");
+      c1.focus(); var ev = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }); c1.dispatchEvent(ev);
+      ok(ev.defaultPrevented, "arrow keys on cards still move them (handled by the board, not the popup)");
+    } catch (e) { fails.push("exception: " + e); }
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  })();
+})();
+</script>

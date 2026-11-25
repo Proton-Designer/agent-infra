@@ -52,6 +52,39 @@
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".t-node[data-drawer]")) { e.preventDefault(); openDrawer(e.target.getAttribute("data-drawer")); }
   });
 
+  // ---------------------------------------------------------------- task popup (TASK-195): a centered <dialog>, server-rendered partial
+  var tpOpener = null, tpTask = "", tpPending = false;
+  function taskDlg() {
+    var d = $("#t-taskdlg"); if (d) return d;
+    d = doc.createElement("dialog"); d.id = "t-taskdlg"; d.className = "t-taskdlg t-card"; d.setAttribute("aria-labelledby", "tp-title");
+    d.addEventListener("click", function (e) { if (e.target === d) closeTask(); });   // the backdrop is the dialog box itself
+    d.addEventListener("close", finishTask);   // Esc closes natively
+    doc.body.appendChild(d); return d;
+  }
+  function finishTask() {   // idempotent: runs once per open, whichever of the close paths comes first
+    var d = $("#t-taskdlg"); if (!d || !tpPending) return; tpPending = false;
+    var o = tpOpener; tpOpener = null; d.replaceChildren();
+    if (!o || !doc.contains(o)) o = tpTask ? $('.tcard[data-task="' + CSS.escape(tpTask) + '"]') : null;   // the board may have re-rendered meanwhile
+    if (o && o.focus) o.focus();
+  }
+  function closeTask() { var d = $("#t-taskdlg"); if (d && d.open) d.close(); finishTask(); }
+  function openTask(url, from) {
+    if (!window.htmx) return; var d = taskDlg();
+    tpPending = true; tpOpener = from || doc.activeElement; tpTask = from && from.getAttribute ? (from.getAttribute("data-task") || "") : "";
+    htmx.ajax("GET", url, { target: "#t-taskdlg", swap: "innerHTML" }).then(function () { if (!d.open) d.showModal(); });
+  }
+  doc.addEventListener("click", function (e) {
+    var t = e.target.closest ? e.target : null; if (!t) return;
+    if (t.closest("[data-tp-close]")) closeTask();
+    var c = t.closest("[data-task-popup]"); if (!c) return;
+    if (t.closest("a,button,input,select,textarea") && !t.closest("button[data-task-popup]")) return;
+    openTask(c.getAttribute("data-task-popup"), c);
+  });
+  doc.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || e.target !== (e.target.closest && e.target.closest(".tcard[data-task-popup]"))) return;
+    e.preventDefault(); openTask(e.target.getAttribute("data-task-popup"), e.target);
+  });
+
   // ---------------------------------------------------------------- live regions (SSE, no polling)
   var MAP = { all: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#files", task: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#hm-brief-region,#hm-cards-region,#hm-reply,#drows,#health,#tdirs,#stats", team: "#hm-brief-region,#hm-cards-region,#hm-reply,#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "" };  // the Messages panel is live through its own stream (team-messages.js): a re-render would eat the composer
   if (window.EventSource && $$(".hx-region").length) {

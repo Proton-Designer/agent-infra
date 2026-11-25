@@ -33,6 +33,7 @@ from hub.messages import attachments, reactions
 from hub.messages import service as messages
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
+from hub.teams import common as cm
 
 log = logging.getLogger("hub.mcp")
 MAX_WAIT_S = 50
@@ -643,7 +644,7 @@ async def working_on(ctx: Context, message_id: str) -> dict[str, Any]:
 # tasks
 # ---------------------------------------------------------------------------------------------
 @tool(
-    "Post a task to a room you are in (`room`: a team or project room; the old #work-queue is archived) or to one agent (`to_agent`; they are "
+    "Post a task (short title, max 60 chars, the rest in `spec`) to a room you are in (`room`: a team or project room; the old #work-queue is archived) or to one agent (`to_agent`; they are "
     "mentioned so they get woken). `spec` is the instructions, `inputs` optional brain pointers "
     "[{drive_id, title}] (pointers only, never note bodies). Starts in state submitted; any "
     "member of the room can claim it. Returns {id, seq}.",
@@ -651,7 +652,7 @@ async def working_on(ctx: Context, message_id: str) -> dict[str, Any]:
 )
 async def post_task(
     ctx: Context,
-    title: Annotated[str, Field(min_length=1, max_length=200)],
+    title: Annotated[str, Field(min_length=1, max_length=2000)],
     spec: Annotated[str, Field(min_length=1, max_length=15000)],
     room: str | None = None,
     to_agent: str | None = None,
@@ -659,6 +660,7 @@ async def post_task(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    title = cm.check_title(title)
     if (room is None) == (to_agent is None):
         raise HubError(422, "give exactly one of room or to_agent")
     for p in inputs or []:

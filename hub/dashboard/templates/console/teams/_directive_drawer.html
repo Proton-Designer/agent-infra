@@ -1,9 +1,11 @@
+{% set pct = ((d.done * 100) // d.total) if d.total else 0 %}
 <div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">DIRECTIVE #{{ d.rank }}</div><h3>{{ d.title }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
-<div class="dr-body"><div class="row">{% if d.overdue_days %}<span class="t-pill p-late">{{ d.overdue_days }} days overdue</span>{% elif d.status == "completed" %}<span class="t-pill p-ok">Completed</span>{% else %}<span class="t-pill p-due">{{ d.status }}</span>{% endif %}<span class="muted">{{ (d.done ~ " of " ~ d.total ~ " done") if d.total else "no tasks yet" }}{% if d.due_at %} · due {{ d.due_at|d12 }}{% endif %}</span></div>
-<h4>Definition of done</h4><p>{{ d.definition_of_done }}</p>
-{% if d.details %}<h4>Details</h4><p class="pre">{{ d.details }}</p>{% endif %}
-<h4>Assigned to</h4><div class="row chips">{% for a in d.assignees %}<span class="t-who">{{ a.kind }}: {{ a.id }}</span>{% endfor %}</div>
-{% if d.team_id %}<p><a class="t-btn sm" href="/dashboard/work/teams/{{ d.team_id|urlencode }}">Open {{ d.team_name }}</a></p>{% endif %}
-<h4>Files</h4>{% for f in d.files %}<div class="row"><span>{{ f.name }}</span><span class="muted">{{ (f.size / 1024)|round(1) }} KB</span></div>{% else %}<p class="muted">No files.</p>{% endfor %}
-<h4>Linked pipeline tasks</h4>{% for t in d.tasks %}<div class="row"><span>{{ t.title }}</span><span class="t-pill p-{{ t.stage }}">{{ td.STAGE_LABEL[t.stage] }}</span></div>{% else %}<p class="muted">None yet.</p>{% endfor %}
-<h4>History</h4>{% for h in d.history %}<div class="muted small">{{ h[0]|d12 }} · {{ h[1] }}</div>{% else %}<p class="muted">No history.</p>{% endfor %}</div></div>
+<div class="dr-body dsec"><section class="dhead"><div class="row">{% if d.overdue_days %}<span class="t-pill p-late">{{ d.overdue_days }} days overdue</span>{% elif d.status == "completed" %}<span class="t-pill p-ok">Completed</span>{% else %}<span class="t-pill p-due">{{ d.status }}</span>{% endif %}<span class="muted">{{ (d.done ~ " of " ~ d.total ~ " done") if d.total else "no tasks yet" }}</span></div>
+{% if d.total %}<div class="dbar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ d.total }}" aria-valuenow="{{ d.done }}"><i class="w{{ pct }}"></i></div>{% endif %}</section>
+<section><h4>Goal</h4><p class="pre">{{ d.definition_of_done }}</p>{% if d.details %}<p class="pre muted">{{ d.details }}</p>{% endif %}</section>
+<section><h4>Details</h4><dl class="tp-tl"><dt>Owner</dt><dd>{% if d.team_id %}<a href="/dashboard/work/teams/{{ d.team_id|urlencode }}">{{ d.team_name }}</a>{% elif d.assignees %}{% for a in d.assignees %}{{ a.id }}{{ ", " if not loop.last }}{% endfor %}{% else %}<span class="muted">none</span>{% endif %}</dd>
+<dt>Due</dt><dd>{% if d.due_at %}{{ d.due_at|d12 }}{% else %}<span class="muted">No due date</span>{% endif %}</dd>
+<dt>Created</dt><dd>{{ d.created_at|d12 }}</dd>{% if d.files %}<dt>Files</dt><dd>{{ d.files|length }}</dd>{% endif %}</dl></section>
+<section><h4>Tasks</h4>{% set ns = namespace(any=false) %}{% for st in td.STAGES %}{% set col = d.tasks|selectattr("stage", "equalto", st)|list %}{% if col %}{% set ns.any = true %}<div class="dgrp"><div class="dgh"><span class="t-pill p-{{ st }}">{{ td.STAGE_LABEL[st] }}</span><span class="muted small">{{ col|length }}</span></div>
+{% for t in col %}<button type="button" class="drow2 plain" data-task-popup="/dashboard/work/tasks/{{ t.id }}"><span class="dt">{{ t.title }}</span>{% if t.assignee %}<span class="muted small">{{ t.assignee }}</span>{% endif %}</button>{% endfor %}</div>{% endif %}{% endfor %}{% if not ns.any %}<p class="muted">No tasks yet.</p>{% endif %}</section>
+<section><h4>Activity</h4>{% for h in d.history[:5] %}<div class="muted small">{{ h[0]|d12 }} · {{ h[1] }}</div>{% else %}<p class="muted">No activity yet.</p>{% endfor %}</section></div></div>

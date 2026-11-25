@@ -1,0 +1,9 @@
+{% from "console/teams/_macros.html" import avatar %}
+<header class="dr-head"><h3 id="tp-title">{{ t.title }}</h3><button type="button" class="t-x" data-tp-close aria-label="Close">×</button></header>
+<div class="dr-body tp-body"><div class="row tp-line"><span class="t-pill p-{{ t.stage }}">{{ td.STAGE_LABEL[t.stage] }}</span>{% if t.assignee %}<span class="row">{{ avatar(t.assignee) }}<span>{{ t.assignee }}</span></span>{% else %}<span class="muted">unassigned</span>{% endif %}{% if t.priority %}<span class="t-chip">{{ t.priority }}</span>{% endif %}</div>
+{% if t.blocker %}<p class="tp-blocked"><b>Blocked on {{ "Ayman" if t.blocker.on_id == "ayman" else t.blocker.on_id }}</b>{% if t.blocker.reason %}: {{ t.blocker.reason }}{% endif %}</p>{% endif %}
+{% if t.details %}<section><h4>Details</h4><p class="pre">{{ t.details }}</p></section>{% endif %}
+{% if t.note %}<section><h4>Latest note</h4><p class="pre">{{ t.note }}</p></section>{% endif %}
+{% if t.directive %}<section><h4>Directive</h4><p><a href="#" data-drawer="/dashboard/work/directives/{{ t.directive.id }}" data-tp-close>{{ t.directive.title }}</a></p></section>{% endif %}
+{% if t.due_at %}<section><h4>Due</h4><p>{{ t.due_at|d12 }}</p></section>{% endif %}
+{% if t.timeline %}<section><h4>Timeline</h4><dl class="tp-tl">{% for e in t.timeline %}<dt>{{ e.label }}</dt><dd title="{{ e.at|w12 }}">{{ e.rel }}</dd>{% endfor %}</dl></section>{% endif %}</div>

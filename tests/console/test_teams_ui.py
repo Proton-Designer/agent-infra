@@ -247,10 +247,10 @@ async def test_directives_page_filters_rows_overdue_and_new_directive_validation
     )
     d = (await c.get("/dashboard/work/directives/d1")).text
     assert (
-        "Definition of done" in d
-        and "Linked pipeline tasks" in d
+        "<h4>Goal</h4>" in d
+        and "<h4>Tasks</h4>" in d
         and "Label fader hysteresis tuning" in d
-        and "History" in d
+        and "<h4>Activity</h4>" in d
     )
     assert (await c.get("/dashboard/work/directives/nope")).status_code == 404
     nd = (await c.get("/dashboard/work/directives/new")).text
