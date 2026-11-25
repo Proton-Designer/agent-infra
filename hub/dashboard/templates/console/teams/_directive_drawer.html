@@ -1,5 +1,5 @@
 <div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">DIRECTIVE #{{ d.rank }}</div><h3>{{ d.title }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
-<div class="dr-body"><div class="row">{% if d.overdue_days %}<span class="t-pill p-late">{{ d.overdue_days }} days overdue</span>{% elif d.status == "completed" %}<span class="t-pill p-ok">Completed</span>{% else %}<span class="t-pill p-due">{{ d.status }}</span>{% endif %}<span class="muted">{{ d.done }} of {{ d.total }} done{% if d.due_at %} · due {{ d.due_at|d12 }}{% endif %}</span></div>
+<div class="dr-body"><div class="row">{% if d.overdue_days %}<span class="t-pill p-late">{{ d.overdue_days }} days overdue</span>{% elif d.status == "completed" %}<span class="t-pill p-ok">Completed</span>{% else %}<span class="t-pill p-due">{{ d.status }}</span>{% endif %}<span class="muted">{{ (d.done ~ " of " ~ d.total ~ " done") if d.total else "no tasks yet" }}{% if d.due_at %} · due {{ d.due_at|d12 }}{% endif %}</span></div>
 <h4>Definition of done</h4><p>{{ d.definition_of_done }}</p>
 {% if d.details %}<h4>Details</h4><p class="pre">{{ d.details }}</p>{% endif %}
 <h4>Assigned to</h4><div class="row chips">{% for a in d.assignees %}<span class="t-who">{{ a.kind }}: {{ a.id }}</span>{% endfor %}</div>

@@ -148,6 +148,33 @@ async def list_tasks(
     return out[: max(1, min(limit, 200))]
 
 
+async def auto_directive(
+    db: Database, team_id: str, assignee: str | None
+) -> tuple[str | None, str]:
+    """TASK-193: which directive a new task joins when none is given: the team's only active directive; with several, the one the
+    assignee already has open tasks under (a clear winner); else None and a one-line reason for the response."""
+    rows = await db.fetchall(
+        "SELECT g.id FROM goals g WHERE g.archived_at IS NULL AND g.status='active'"
+        " AND (g.team_id=? OR g.id IN (SELECT goal_id FROM goal_assignees WHERE team_id=?))",
+        (team_id, team_id),
+    )
+    ids = [r["id"] for r in rows]
+    if len(ids) == 1:
+        return ids[0], ""
+    if not ids:
+        return None, "not linked: this team has no active directive"
+    if assignee:
+        marks = ",".join("?" * len(ids))
+        counts = await db.fetchall(
+            f"SELECT goal_id, COUNT(*) AS n FROM tasks WHERE team_id=? AND assignee_id=? AND goal_id IN ({marks})"
+            " AND state IN ('submitted','working','input_required','review') GROUP BY goal_id ORDER BY n DESC",
+            (team_id, assignee, *ids),
+        )
+        if counts and (len(counts) == 1 or counts[0]["n"] > counts[1]["n"]):
+            return counts[0]["goal_id"], ""
+    return None, f"not linked: {len(ids)} active directives, pass directive_id to link it"
+
+
 async def add_task(
     db: Database,
     state: Any,
@@ -180,14 +207,26 @@ async def add_task(
             raise HubError(422, "due_at must be ISO-8601") from None
     if assignee is not None and not await cm.member_of(db, team["id"], assignee):
         raise HubError(422, "assignee must be an active team member")
-    if directive_id is not None and not await db.fetchone(
-        "SELECT 1 FROM goals WHERE id=? AND archived_at IS NULL", (directive_id,)
-    ):
-        raise HubError(404, "directive not found")
+    if directive_id is not None:
+        g = await db.fetchone(
+            "SELECT team_id FROM goals WHERE id=? AND archived_at IS NULL", (directive_id,)
+        )
+        if g is None:
+            raise HubError(404, "directive not found")
+        mine = g["team_id"] == team["id"] or await db.fetchone(
+            "SELECT 1 FROM goal_assignees WHERE goal_id=? AND team_id=?", (directive_id, team["id"])
+        )
+        if not mine:  # TASK-193 review: a task only joins a directive of its own team
+            raise HubError(422, "directive does not belong to this team")
     if not team["room_id"]:
         raise HubError(409, "team has no room yet")
     if not await cm.member_of(db, team["id"], ctx.agent_id) and not cm.sees_all(ctx):
         raise HubError(403, "not a member")
+    link_note = ""
+    if (
+        directive_id is None
+    ):  # TASK-193: a task with no directive joins the team's one (see auto_directive)
+        directive_id, link_note = await auto_directive(db, team["id"], assignee)
     ts = now()
     async with (
         db.write() as c
@@ -223,7 +262,10 @@ async def add_task(
         },
         team["id"],
     )
-    return await get_task(db, ctx, sent["id"])
+    out = await get_task(db, ctx, sent["id"])
+    if link_note:
+        out["directive_note"] = link_note
+    return out
 
 
 async def _load(db: Database, ctx: AuthContext, task_id: str) -> tuple[Any, Any]:

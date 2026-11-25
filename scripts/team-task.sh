@@ -38,10 +38,10 @@ jq_str() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
 cmd="${1:-}"; shift || true
 case "$cmd" in
   add)
-    [ $# -ge 2 ] || die "add <team> \"<title>\" [assignee] [priority]"
-    team="$1"; title="$2"; asg="${3:-${TEAM_TASK_AGENT:-}}"; pri="${4:-}"
-    body=$(python3 -c 'import json,sys; t,a,p=sys.argv[1:4]; d={"title":t}; d.update({"assignee":a} if a else {}); d.update({"priority":p} if p else {}); print(json.dumps(d))' "$title" "$asg" "$pri")
-    call POST "/v1/teams/$team/tasks" "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' ;;
+    [ $# -ge 2 ] || die "add <team> \"<title>\" [assignee] [priority] [directive-id]"
+    team="$1"; title="$2"; asg="${3:-${TEAM_TASK_AGENT:-}}"; pri="${4:-}"; dir="${5:-}"
+    body=$(python3 -c 'import json,sys; t,a,p,g=sys.argv[1:5]; d={"title":t}; d.update({"assignee":a} if a else {}); d.update({"priority":p} if p else {}); d.update({"directive_id":g} if g else {}); print(json.dumps(d))' "$title" "$asg" "$pri" "$dir")
+    call POST "/v1/teams/$team/tasks" "$body" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["id"]); n=r.get("directive_note"); n and print("team-task: "+n, file=sys.stderr)' ;;
   stage)
     [ $# -ge 2 ] || die "stage <task-id> in_progress|review|complete [note]"
     body=$(python3 -c 'import json,sys; d={"stage":sys.argv[1]}; d.update({"note":sys.argv[2]} if len(sys.argv)>2 and sys.argv[2] else {}); print(json.dumps(d))' "$2" "${3:-}")

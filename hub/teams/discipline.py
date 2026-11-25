@@ -25,7 +25,7 @@ OPEN_STATES = ("submitted", "working", "input_required", "review")
 TEAM_STATUSES = ("running", "paused")
 RULE = (
     "RULE (hard, for leads and members): every piece of work is a pipeline task. add_pipeline_task before you start it "
-    "(assignee = you), move_task as it moves (in_progress, review, complete when merged/done), block_task when you wait on someone. "
+    "(assignee = you; it joins the team's active directive, pass directive_id if the team has several), move_task as it moves (in_progress, review, complete when merged/done), block_task when you wait on someone. "
     "The hub checks this: active with no open task triggers a reminder and a warning on the team page."
 )
 REMINDER = (
