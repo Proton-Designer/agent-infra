@@ -46,6 +46,7 @@ OTHER = {
     "drill-restart.sh",
     "prod.sh",
     "selftest.sh",
+    "redteam-due.sh",  # runs uv run python scripts/redteam_due.py; tested in test_redteam_due.py + test_selftest.py
     "tailscale-expose.sh",
 }
 
