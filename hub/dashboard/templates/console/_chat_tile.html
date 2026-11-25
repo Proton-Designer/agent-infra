@@ -1,0 +1,5 @@
+{# a pinned tile (TASK-191): round avatar (rounded square for a channel), unread badge, online dot, "working…" from the receipts #}
+<div class="tile-w"><a class="tile{% if r.id == open %} active{% endif %}{% if r.working %} wk{% endif %}" data-id="{{ r.id }}" href="/dashboard/channels/{{ r.id }}" hx-get="/dashboard/chat/pane/{{ r.id }}" hx-target="#cpane" hx-swap="innerHTML" hx-push-url="/dashboard/channels/{{ r.id }}" aria-label="{{ r.title }}{% if r.unread %}, {{ r.unread }} unread{% endif %}">
+<span class="cav t{{ (r.title|length) % 5 }}{% if not r.dm %} ch{% endif %}" aria-hidden="true">{{ r.avatar }}{% if r.online %}<i class="od"></i>{% endif %}{% if r.unread %}<span class="ub">{{ r.unread }}</span>{% endif %}</span>
+<span class="tname">{{ r.title }}</span><span class="tsub{% if r.working %} wk{% endif %}">{% if r.working %}working…{% else %}{{ r.last_ts|ctime }}{% endif %}</span></a>
+<button type="button" class="tmenu" aria-label="Unpin {{ r.title }}" title="Unpin" hx-post="/dashboard/chat/pin/{{ r.id }}" hx-vals='{"on":"0"}' hx-swap="none">✕</button></div>

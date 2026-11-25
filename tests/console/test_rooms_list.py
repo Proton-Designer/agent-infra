@@ -225,22 +225,27 @@ async def test_the_page_renders_sections_archive_collapsed_and_filter_hooks(hub)
     html = (await c.get("/dashboard/channels")).text
     order = [
         html.index(t)
-        for t in ('data-sec="agents"', 'data-sec="system"', 'data-sec="a2a"', 'data-sec="archive"')
+        for t in (
+            'class="rl-sec cgroup"',
+            'data-sec="system"',
+            'data-sec="a2a"',
+            'data-sec="archive"',
+        )
     ]
     assert order == sorted(order)
     assert (
         'id="rl-filter"' in html
         and "/dashboard/dm" in html
-        and "+ New DM" in html
+        and 'id="new-dm"' in html
         and "+ New channel" in html
     )
     for sec in (
         "archive",
         "a2a",
     ):  # TASK-187: the Archive AND the agent-to-agent DMs are collapsed by default
-        tag = html[html.index(f'<details class="rl-sec rl-fold rl-{sec}"') :].split(">", 1)[0]
+        tag = html[html.index(f'<details class="rl-sec rl-fold cfold rl-{sec}"') :].split(">", 1)[0]
         assert "open" not in tag.split()
-    row = next(x for x in html.split('<li class="rl-row') if "You ↔ Duet" in x)
+    row = next(x for x in html.split('<li class="rl-row') if '<b class="ctitle">Duet</b>' in x)
     assert (
         'data-q="' in row and "oauth-claude-ai-cb7f" in row.split('data-q="')[1].split('"')[0]
     )  # typing the id or alias finds it
@@ -275,7 +280,9 @@ async def test_filter_text_names_members_of_small_rooms_but_not_the_big_feeds(hu
     html = (await (await login(hub)).get("/dashboard/channels")).text
 
     def q_of(label):
-        row = next(x for x in html.split('<li class="rl-row') if f"<b>{label}</b>" in x)
+        row = next(
+            x for x in html.split('<li class="rl-row') if f'<b class="ctitle">{label}</b>' in x
+        )
         return row.split('data-q="')[1].split('"')[0]
 
     assert "duet" in q_of("agents-direct") and "lead" in q_of(

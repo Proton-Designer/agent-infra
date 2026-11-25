@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import channels, rooms_view, service
+from hub.console import channels, chat, service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -114,22 +114,47 @@ async def _bridge_statuses(request: Request) -> dict:
     }
 
 
+async def _chat_page(request: Request, got: AuthContext, open_id: str) -> Response:
+    """The Chat tab (TASK-191): the chat list on the left, the open conversation on the right. With no id it opens the most
+    recent pinned chat (else the most recent one); a deep link /channels/<id> opens that room."""
+    db = get_db(request)
+    if open_id and await channels.room_detail(db, open_id, got.agent_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    view = await chat.chat_view(db, got.agent_id, open_id)
+    chosen = view["open"]
+    async with (
+        db.write() as c
+    ):  # the owner can read every room, DMs between agents included: audited
+        await audit(
+            c,
+            got.agent_id,
+            "dashboard.view",
+            f"room:{chosen}" if chosen else "channels",
+            {"ip": client_ip(request)},
+        )
+    pane = (  # the landing may show only the list (phone): then nothing was read; the client confirms (POST /chat/read/<id>)
+        await chat.pane(db, got.agent_id, chosen, view["rows"].get(chosen), mark=bool(open_id))
+        if chosen
+        else None
+    )
+    panels = channels.bridge_panels(request.app.state, await _bridge_statuses(request))
+    return render(
+        request,
+        "console/chat.html",
+        view=view,
+        pane=pane,
+        landing=not open_id,
+        panels=panels,
+        **await _chrome(request, got, "channels"),
+    )
+
+
 @router.get("/channels", response_class=HTMLResponse)
 async def channels_page(request: Request) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
-    db = get_db(request)
-    async with db.write() as c:
-        await audit(c, got.agent_id, "dashboard.view", "channels", {"ip": client_ip(request)})
-    panels = channels.bridge_panels(request.app.state, await _bridge_statuses(request))
-    return render(
-        request,
-        "console/channels.html",
-        view=await rooms_view.build(db, got.agent_id),
-        panels=panels,
-        **await _chrome(request, got, "channels"),
-    )
+    return await _chat_page(request, got, "")
 
 
 @router.get("/fragments/bridges", response_class=HTMLResponse)
@@ -145,29 +170,7 @@ async def room_page(room_id: str, request: Request) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
-    db = get_db(request)
-    room = await channels.room_detail(db, room_id)
-    if room is None:
-        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
-    async with (
-        db.write() as c
-    ):  # the owner can read every room, DMs between agents included: audited
-        await audit(
-            c, got.agent_id, "dashboard.view", f"room:{room_id}", {"ip": client_ip(request)}
-        )
-    if (
-        room["i_am_member"] and room["messages"]
-    ):  # looking at the room is reading it: unread counts clear
-        await channels.mark_room_read(
-            db, room_id, got.agent_id, max(m["seq"] for m in room["messages"])
-        )
-    return render(
-        request,
-        "console/room.html",
-        room=room,
-        result=None,
-        **await _chrome(request, got, "channels"),
-    )
+    return await _chat_page(request, got, room_id)
 
 
 @router.post("/channels/{room_id}/post", response_class=HTMLResponse)

@@ -70,3 +70,19 @@ def w12(v: Any) -> str:
         if d.date() == today - timedelta(days=1)
         else f"{day(d.date(), today)}, {clock(d)}"
     )
+
+
+def ctime(v: Any) -> str:
+    """A chat list time (TASK-191): '1:29 PM' today, 'Yesterday', 'Mon' within a week, else 'Nov 24'. Same as chat-split.js."""
+    d = _parse(v)
+    if not d:
+        return ""
+    today = datetime.now().astimezone().date()
+    age = (today - d.date()).days
+    if age <= 0:
+        return clock(d)
+    if age == 1:
+        return "Yesterday"
+    if age < 7:
+        return ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[d.weekday()]
+    return day(d.date(), today)

@@ -14,7 +14,9 @@ from typing import Any
 
 from hub.agents import alias as alias_mod
 from hub.agents import services
+from hub.console import pins as pins_mod
 from hub.console.service import ago
+from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
 
@@ -49,6 +51,23 @@ KIND_LABEL = {
 }
 
 
+def _preview(r: Any, owner_id: str) -> str:
+    """One line of the newest message for the chat list: 'You: ...' for the owner's own. Peer text: autoescaped by the template."""
+    body = " ".join(str(r["last_body"] or "").split())
+    if not body:
+        return ""
+    body = reveal(body[:110] + ("…" if len(body) > 110 else ""))
+    return ("You: " if r["last_sender"] == owner_id else "") + body
+
+
+def _kind_line(r: Any, others: list[Any]) -> str:
+    """The conversation header's second line: what the chat is (kind and machine for a DM, member count for a room)."""
+    if r["kind"] == "dm" and others:
+        o = others[0]
+        return " · ".join(x for x in (o.chip, o.machine) if x)
+    return "channel" if r["kind"] == "channel" else "group"
+
+
 def is_test_agent(agent_id: str) -> bool:
     return bool(TEST_AGENT.match(agent_id))
 
@@ -78,6 +97,7 @@ class Who:
 
     def __init__(self, row: Any, aliases: list[str], owner_id: str) -> None:
         self.id: str = row["agent_id"]
+        self.machine: str = (row["machine"] or "") if "machine" in row.keys() else ""
         self.kind: str = row["kind"]
         self.owner = self.id == owner_id
         dn = (row["display_name"] or "").strip()
@@ -141,7 +161,11 @@ def _rule_reason(
 
 
 async def build(
-    db: Database, owner_id: str, now: datetime | None = None, cfg: Any = None
+    db: Database,
+    owner_id: str,
+    now: datetime | None = None,
+    cfg: Any = None,
+    only: str | None = None,
 ) -> dict[str, Any]:
     from hub.console import retention
 
@@ -152,19 +176,29 @@ async def build(
         " EXISTS(SELECT 1 FROM teams t WHERE t.room_id = r.id AND t.status != 'archived') AS team_live,"
         " (SELECT COUNT(*) FROM messages y WHERE y.room_id = r.id) AS n_messages,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
+        " (SELECT substr(b.body, 1, 160) FROM messages b WHERE b.room_id = r.id AND b.kind IN ('text','task','handoff') ORDER BY b.seq DESC LIMIT 1) AS last_body,"
+        " (SELECT b.sender_id FROM messages b WHERE b.room_id = r.id AND b.kind IN ('text','task','handoff') ORDER BY b.seq DESC LIMIT 1) AS last_sender,"
         " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = :me) AS my_read,"
         " (SELECT COUNT(*) FROM messages u WHERE u.room_id = r.id AND u.sender_id != :me AND "
         + services.not_automatic("u.sender_id")
         + " AND u.seq >"
         "   COALESCE((SELECT last_read_seq FROM members o2 WHERE o2.room_id = r.id AND o2.agent_id = :me), 2147483647)) AS unread"
-        " FROM rooms r WHERE r.archived_at IS NULL",
-        {"me": owner_id},
+        " FROM rooms r WHERE r.archived_at IS NULL AND (:only IS NULL OR r.id = :only)",
+        {"me": owner_id, "only": only},
     )
     member_rows = await db.fetchall(
-        "SELECT m.room_id, m.agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at"
-        " FROM members m JOIN agents a ON a.id = m.agent_id ORDER BY m.agent_id"
+        "SELECT m.room_id, m.agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at, a.machine"
+        " FROM members m JOIN agents a ON a.id = m.agent_id WHERE (:only IS NULL OR m.room_id = :only) ORDER BY m.agent_id",
+        {"only": only},
     )
     aliases = await alias_mod.aliases_of(db)
+    pinned = set(await pins_mod.pinned_ids(db, owner_id))
+    online = {
+        r["agent_id"]
+        for r in await db.fetchall(
+            "SELECT agent_id FROM presence WHERE status != 'offline' AND connected = 1"
+        )
+    }
     by_room: dict[str, list[Who]] = {}
     for m in member_rows:
         by_room.setdefault(m["room_id"], []).append(
@@ -197,9 +231,11 @@ async def build(
         )
         if reopened:
             state = None
+        is_pinned = r["id"] in pinned
         rule = (
             None
             if state in ("archived", "visible")
+            or is_pinned  # TASK-191: a pinned chat is never filed away by a rule
             else _rule_reason(r, members, unread, last, now, section, cfg)
         )
         if state == "archived":
@@ -244,6 +280,12 @@ async def build(
             "protected": protected, "n_messages": r["n_messages"], "owner_in": any(m.owner for m in members),
             "note": "Reopened by a new message" if reopened else "", "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
             "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),
+            "title": others[0].name if (r["kind"] == "dm" and section == "agents" and others) else label,
+            "pinned": is_pinned,
+            "preview": _preview(r, owner_id),
+            "peer": others[0].id if (r["kind"] == "dm" and others) else "",
+            "online": bool(r["kind"] == "dm" and any(m.id in online for m in others)),
+            "kind_line": _kind_line(r, others),
         }  # fmt: skip
         sections["archive" if reason else section].append(row)
 
@@ -282,6 +324,8 @@ async def set_state(db: Database, actor: str, room_id: str, state: str) -> bool:
         )
         if cur.rowcount != 1:
             return False
+        if state == "archived":  # TASK-191: a chat you file away is no longer pinned
+            await c.execute("DELETE FROM chat_pins WHERE room_id = ?", (room_id,))
         await audit(
             c,
             actor,

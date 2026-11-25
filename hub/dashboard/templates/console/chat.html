@@ -1,0 +1,12 @@
+{% extends "console/base_console.html" %}
+{% block title %}Chat · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/rooms-list.css">
+<link rel="stylesheet" href="/dashboard/static/chat-split.css">
+{% set open = view.open %}
+<section class="wide bare cs" id="chat" data-view="{{ 'list' if landing else 'pane' }}" data-landing="{{ 1 if landing else 0 }}">
+{% include "console/_chat_list.html" %}
+<div class="cs-pane" id="cpane" aria-live="off">{% include "console/_chat_pane.html" %}</div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/dashboard/static/rooms-list.js"></script><script src="/dashboard/static/chat-split.js"></script>{% endblock %}

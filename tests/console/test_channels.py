@@ -36,10 +36,10 @@ async def test_rooms_list_shows_dms_unread_and_rate(hub):
     await add_message(hub, "w1", body="dm for you", room=room)
     c = await login(hub)
     html = (await c.get("/dashboard/channels")).text
-    assert "#general" in html and "You ↔ w1" in html
+    assert "#general" in html and '<b class="ctitle">w1</b>' in html
     assert f"/dashboard/channels/{room}" in html
-    row = next(x for x in html.split('<li class="rl-row') if "You ↔ w1" in x)
-    assert '<span class="unread">1</span>' in row  # one unread DM for ayman
+    row = next(x for x in html.split('<li class="rl-row') if '<b class="ctitle">w1</b>' in x)
+    assert '<span class="unread" title="unread">1</span>' in row  # one unread DM for ayman
 
 
 async def test_bridge_panel_shows_status_but_only_whitelisted_fields(hub):
@@ -193,7 +193,7 @@ async def test_no_post_box_for_a_room_ayman_is_not_in(hub):
     assert (
         "not a member of this room" in html
         and "post-form" in html
-        and "<form" not in html.split("Live feed")[1]
+        and "<form" not in html.split('id="feed"')[1]  # no composer, no invite form after the feed
     )
     assert "<textarea" not in html
 

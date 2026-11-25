@@ -159,8 +159,8 @@ async def test_chat_composer_stacks_under_a_scrolling_feed_and_enter_sends(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
     page = (await c.get("/dashboard/channels/room-general")).text
-    chat = page.split('<div class="chat">')[1]
-    assert chat.index('id="feed"') < chat.index('id="post-form"') < chat.index("</div></section>")
+    chat = page.split('<div class="chat cp-chat">')[1]
+    assert chat.index('id="feed"') < chat.index('id="post-form"') < chat.index("</div>")
     css, js = _static("os.css"), _static("os.js")
     assert "position:sticky; bottom" not in css and ".chat > #feed.bubbles" in css
     assert 'e.key !== "Enter"' in js and "e.shiftKey" in js and "e.isComposing" in js
