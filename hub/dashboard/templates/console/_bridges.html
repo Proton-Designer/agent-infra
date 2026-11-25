@@ -1,6 +1,11 @@
-<div id="bridges" hx-get="/dashboard/fragments/bridges" hx-trigger="every 15s" hx-swap="outerHTML">
-{% for p in panels %}
-<div class="card bridge {{ p.state }}"><h3><span class="chip {{ p.state }}">{{ p.state }}</span> {{ p.name }}</h3>
-<table>{% for k, v in p.rows %}<tr><td class="muted">{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table></div>
+<div id="bridges" class="br" hx-get="/dashboard/fragments/bridges" hx-trigger="every 15s" hx-swap="outerHTML">
+<ul class="br-list">
+{% for p in panels %}<li class="br-row {{ p.state }}">
+<span class="br-name">{{ p.name }}</span>
+<span class="chip {{ p.state }}">{{ p.pill }}</span>
+<span class="br-sum muted">{{ p.summary }}</span>
+{% if p.rows %}<details class="br-more"><summary>Details</summary><dl class="br-dl">{% for k, v in p.rows %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl></details>{% elif p.href %}<a class="br-act" href="{{ p.href }}">Set up</a>{% else %}<span class="br-act"></span>{% endif %}
+</li>
 {% endfor %}
+</ul>
 </div>

@@ -1,4 +1,4 @@
-"""Phase 3 demo (TASK-040): post a task to #work-queue as the admin and watch mini-worker take it.
+"""Phase 3 demo (TASK-040): post a task addressed to mini-worker (TASK-190: not the archived #work-queue) and watch it take it.
 
     HUB_TOKEN_ADMIN=... uv run python scripts/demo_phase3.py [--url URL] [--worker mini-worker] [--timeout-s 300]
     (or scripts/demo-phase3.sh, which finds the token for you)
@@ -59,21 +59,26 @@ async def run_demo(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Demo:
     d = Demo(marker="PHASE3-" + secrets.token_hex(3).upper())
+    if me is None:
+        me = str((await call("whoami", {})).get("id", ""))
+    room = "dm:" + ":".join(
+        sorted((me, worker))
+    )  # where a task addressed to the worker (and its updates) live
     t0 = clock()
     posted = await call(
         "post_task",
         {
-            "room": "#work-queue",
+            "to_agent": worker,  # TASK-190: #work-queue is archived; a task goes to the worker directly (its DM with the poster)
             "title": f"phase 3 demo {d.marker}",
             "spec": f"Reply with exactly the single word {d.marker} and nothing else. Do not use any tools.",
         },
     )
     d.task_id = str(posted["id"])
-    d.mark(0.0, "posted to #work-queue")
+    d.mark(0.0, f"task posted to {worker}")
     deadline, settled = t0 + timeout_s, None
     while clock() < deadline:
         now = clock() - t0
-        hist = await call("get_history", {"room": "#work-queue", "limit": 30})
+        hist = await call("get_history", {"room": room, "limit": 30})
         for m in hist.get("messages", []):
             data = m.get("data") or {}
             if m.get("kind") == "task_update" and data.get("task") == d.task_id:
@@ -113,9 +118,7 @@ async def run_demo(
             break
         await sleep(poll_s)
     if "working" not in d.states and "completed" not in d.states:
-        d.problems.append(
-            "the worker never claimed the task (is it running, and a member of #work-queue?)"
-        )
+        d.problems.append("the worker never claimed the task (is it running?)")
     if "completed" not in d.states:
         failed = d.states.keys() & {"failed", "canceled"}
         d.problems.append(

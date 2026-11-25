@@ -30,3 +30,26 @@
 }
 /* the agent picker (New DM) */
 .rl-picker .rl-t small { color:var(--muted); font-size:12px; }
+/* TASK-190: the Bridges box: one compact row per bridge (name, status pill, one line, action) */
+.br-list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:var(--r); background:var(--s1); overflow:hidden; }
+.br-row { display:grid; grid-template-columns:130px 118px minmax(0,1fr) auto; align-items:center; gap:4px 12px; padding:10px 14px; border-top:1px solid var(--line); min-height:48px; }
+.br-row:first-child { border-top:0; }
+.br-name { font-weight:600; }
+.br-row .chip { justify-self:start; }
+.br-sum { font-size:13px; overflow-wrap:anywhere; min-width:0; }
+.br-act { justify-self:end; font-size:13px; font-weight:600; white-space:nowrap; min-width:56px; text-align:right; }
+.br-more { grid-column:1 / -1; justify-self:end; text-align:right; margin-top:-26px; }
+.br-more > summary { cursor:pointer; list-style:none; font-size:13px; font-weight:600; color:var(--accent); display:inline-block; }
+.br-more > summary::-webkit-details-marker { display:none; }
+.br-more[open] { margin-top:0; grid-column:1 / -1; justify-self:stretch; text-align:left; }
+.br-more[open] > summary { float:right; }
+.br-dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 16px; margin:8px 0 0; font-size:13px; clear:both; }
+.br-dl dt { color:var(--muted); } .br-dl dd { margin:0; overflow-wrap:anywhere; }
+@media (max-width:700px) {
+  .br-row { grid-template-columns:minmax(0,1fr) auto; row-gap:6px; }
+  .br-sum { grid-column:1 / -1; }
+  .br-act { grid-column:1 / -1; justify-self:start; text-align:left; min-width:0; }
+  .br-act:empty { display:none; }
+  .br-more, .br-more[open] { grid-column:1 / -1; justify-self:stretch; text-align:left; margin-top:0; }
+  .br-more[open] > summary { float:none; }
+}

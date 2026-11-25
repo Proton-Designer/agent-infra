@@ -66,6 +66,30 @@ def _row(label: str, value: Any) -> tuple[str, str]:
     return label, "never" if value is None else str(value)
 
 
+def _p(
+    name: str,
+    state: str,
+    pill: str,
+    summary: str,
+    rows: list[tuple[str, str]] | None = None,
+    href: str = "",
+) -> dict[str, Any]:
+    """One compact bridge row (TASK-190): name, a status pill (state = ok | warn | bad | off), ONE line, an action link, and the
+    full status rows behind a Details disclosure."""
+    return {
+        "name": name,
+        "state": state,
+        "pill": pill,
+        "summary": summary,
+        "rows": rows or [],
+        "href": href,
+    }
+
+
+def _line(*parts: str) -> str:
+    return " · ".join(x for x in parts if x)
+
+
 def bridge_panels(
     app_state: Any, statuses: dict[str, dict[str, Any] | None]
 ) -> list[dict[str, Any]]:
@@ -73,12 +97,20 @@ def bridge_panels(
     panels: list[dict[str, Any]] = []
     s = statuses.get("slack")
     if s is None:
-        panels.append({"name": "Slack bridge", "state": "off", "rows": [("state", "off")]})
+        panels.append(
+            _p("Slack bridge", "off", "off", "Not enabled in this hub.", href="/dashboard/setup")
+        )
     else:
         bad = bool(s.get("error") or s.get("refused") or s.get("failures_24h"))
-        panels.append({
-            "name": "Slack bridge", "state": "warn" if bad else "ok",
-            "rows": [
+        errs = s.get("failures_24h")
+        panels.append(_p(
+            "Slack bridge", "warn" if bad else "ok", "needs a look" if bad else "on",
+            _line(
+                f"channel {s['channel']}" if s.get("channel") else "",
+                f"last in {ago(s['last_in'])}" if s.get("last_in") else "no messages in yet",
+                f"{errs} errors in 24 h" if errs else "",
+            ),
+            [
                 _row("channel", s.get("channel")), _row("peer configured", _flag(s.get("peer_configured"))),
                 _row("last in", ago(s["last_in"]) if s.get("last_in") else None),
                 _row("last out", ago(s["last_out"]) if s.get("last_out") else None),
@@ -86,36 +118,65 @@ def bridge_panels(
                 _row("errors (24 h)", s.get("failures_24h")),
                 _row("send / poll failures", f"{s.get('send_failures', 0)} / {s.get('poll_failures', 0)}"),
             ],
-        })  # fmt: skip
+        ))  # fmt: skip
         ring = s.get("ring")
         if ring is None:
-            panels.append({"name": "Spectre ring", "state": "off", "rows": [("enabled", "no")]})
+            panels.append(
+                _p(
+                    "Spectre ring",
+                    "off",
+                    "off",
+                    "Not enabled in this hub.",
+                    href="/dashboard/setup",
+                )
+            )
         else:
             dead = ring.get("session") == "expired"
-            panels.append({
-                "name": "Spectre ring", "state": "bad" if dead else "ok",
-                "rows": [
+            panels.append(_p(
+                "Spectre ring", "bad" if dead else "ok", "sign-in expired" if dead else "on",
+                _line(
+                    f"session {ring.get('session', '?')}",
+                    f"last ring {ago(ring['last_ring'])}" if ring.get("last_ring") else "never rung",
+                    f"rings today {ring.get('rings_today', 0)} / {ring.get('daily_cap', '?')}",
+                    "held" if ring.get("held") else "",
+                ),
+                [
                     ("enabled", "yes"), ("session", ring.get("session", "?")),
                     _row("last ring", ago(ring["last_ring"]) if ring.get("last_ring") else None),
                     ("rings today", f"{ring.get('rings_today', 0)} / {ring.get('daily_cap', '?')}"),
                     ("held", _flag(ring.get("held"))),
                 ],
-            })  # fmt: skip
+                "/dashboard/setup" if dead else "",
+            ))  # fmt: skip
     m = statuses.get("email")
     if m is None:
-        panels.append({"name": "Email bridge", "state": "off", "rows": [("state", "off")]})
+        panels.append(
+            _p("Email bridge", "off", "off", "Not enabled in this hub.", href="/dashboard/setup")
+        )
     else:
-        panels.append({
-            "name": "Email bridge", "state": "warn" if m.get("error") or m.get("failures_24h") else "ok",
-            "rows": [
+        bad = bool(m.get("error") or m.get("failures_24h"))
+        panels.append(_p(
+            "Email bridge", "warn" if bad else "ok", "needs a look" if bad else "on",
+            _line(
+                f"last in {ago(m['last_in'])}" if m.get("last_in") else "no mail in yet",
+                f"{m.get('awaiting_reply')} awaiting reply" if m.get("awaiting_reply") else "",
+                f"{m.get('failures_24h')} errors in 24 h" if m.get("failures_24h") else "",
+            ),
+            [
                 _row("last in", ago(m["last_in"]) if m.get("last_in") else None),
                 _row("last out", ago(m["last_out"]) if m.get("last_out") else None),
                 _row("queue depth", m.get("queue_depth")), _row("awaiting reply", m.get("awaiting_reply")),
                 _row("errors (24 h)", m.get("failures_24h")),
             ],
-        })  # fmt: skip
+        ))  # fmt: skip
     panels.append(
-        {"name": "ntfy", "state": "off", "rows": [("state", "not configured in this hub")]}
+        _p(
+            "ntfy",
+            "off",
+            "not configured",
+            "Push notifications are not set up in this hub.",
+            href="/dashboard/setup",
+        )
     )
     return panels
 

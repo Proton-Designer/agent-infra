@@ -289,7 +289,7 @@ async def test_worker_round_trip_through_the_real_hub_and_demo_logic(env: Env):
         await asyncio.gather(worker, return_exceptions=True)
         await cm.__aexit__(None, None, None)
     assert row.status == "PASS", row.detail
-    assert any("posted to #work-queue" in x for x in row.timeline) and any(
+    assert any("task posted to mini-worker" in x for x in row.timeline) and any(
         "completed" in x for x in row.timeline
     )
 

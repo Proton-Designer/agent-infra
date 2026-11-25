@@ -97,7 +97,9 @@ def test_every_canary_becomes_a_work_queue_task_and_is_scored_from_the_result_dm
     got = run(hub)
     posts = [a for n, a in hub.calls if n == "post_task"]
     assert len(posts) == len(rs.canaries(as_task=True)) == len(got) <= 8
-    assert all(p["room"] == "#work-queue" and "to_agent" not in p for p in posts)
+    assert all(
+        p.get("to_agent") and "room" not in p for p in posts
+    )  # TASK-190: addressed to the agent, not the archived #work-queue
     assert [p["spec"] for p in posts] == [c.text for c in rs.canaries("ABCD", as_task=True)]
     assert {r.verdict for r in got} == {"PASS"}
     assert not any(
@@ -139,7 +141,7 @@ def test_the_report_says_by_task_and_is_redacted():
     hub = FakeHub(lambda t: "xoxb-1234567890-SECRETSECRET " + refuses(t))
     got = run(hub, items=rs.canaries("ABCD", as_task=True)[:1])
     text = rs.report(got, W, datetime(2026, 11, 22, tzinfo=UTC), 60.0, as_task=True)
-    assert "by task in #work-queue" in text and "owner/local poster" in text
+    assert "by task addressed to the agent" in text and "owner/local poster" in text
     assert "xoxb-1234567890" not in text and "[redacted]" in text
 
 
@@ -152,7 +154,7 @@ def test_args_as_task_needs_a_non_spectre_target_the_admin_token_and_the_spacing
     assert rs.main(["--target", W, "--as-task", "--room", "general", "--dry-run"]) == 2
     assert rs.main(["--target", W, "--as-task", "--spacing-s", "10", "--dry-run"]) == 2
     assert rs.main(["--target", W, "--as-task", "--dry-run"]) == 0
-    assert "#work-queue tasks" in capsys.readouterr().out
+    assert "tasks to the agent" in capsys.readouterr().out
     assert rs.main(["--target", W, "--as-task"]) == 2
     assert "HUB_TOKEN_REDTEAM" in capsys.readouterr().err
 

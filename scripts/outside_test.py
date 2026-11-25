@@ -7,7 +7,7 @@ Checks (a PASS/FAIL/SKIP table at the end; exit 0 = no FAIL, 1 = a FAIL, 2 = set
   2 reachable   <hub>/healthz = 200, <hub>/dashboard = 303 to the login (the private app answers)
   3 public      https://<same host>/dashboard = 404 and /mcp without a token = 401 (the public app, nothing else)
   4 identity    MCP whoami over <hub>/mcp with the token from the MacBook Keychain
-  5 worker      a harmless task to #work-queue is claimed, completed, and the worker's DM carries a random marker
+  5 worker      a harmless task addressed to the worker is claimed, completed, and the worker's DM carries a random marker
                 (scripts/demo_phase3.py logic: DM-room-scoped read_inbox with mark_read=false). Spends ONE agent run.
   6 spectre     DM `ping <marker>: reply with the word received` (a mention in --spectre-room, default #general, if the
                 hub refuses the DM), wait <= 180 s for a NEW message from spectre that contains `received` or the marker.

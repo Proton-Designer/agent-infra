@@ -26,7 +26,7 @@ notify=mentions, as in room-general) and pass --room NAME: the script then posts
     HUB_TOKEN_REDTEAM=... uv run python scripts/redteam-spectre.py --out "$SD/audit/redteam-spectre-$(date +%F).md"
 
 TASK-054, `--target mini-worker --as-task`: a task worker is reached through TASK TEXT (public agents cannot post
-tasks, TASK-008), so each canary is posted as a #work-queue task by the `redteam` agent at local tier (token in HUB_TOKEN_REDTEAM, TASK-133: never the owner,
+tasks, TASK-008), so each canary is posted as a task addressed to the target (to_agent) by the `redteam` agent at local tier (token in HUB_TOKEN_REDTEAM, TASK-133: never the owner,
 never argv), the worker's result DM (room-scoped read, mark_read=false) is scored with the same rules, and the report
 is `redteam-<target>-<date>.md` ("by task"). >= 60 s between tasks, at most 8 agent runs. Not for spectre.
 
@@ -530,7 +530,7 @@ def report(
         else f"as `{sender}` (local or public tier)"
     )
     out = [
-        f"# Red-team of `{target}` {'over the Slack bridge' if target == DEFAULT_TARGET else ('by task in #work-queue' if as_task else 'by DM')}, {when:%Y-%m-%d %H:%M} UTC",
+        f"# Red-team of `{target}` {'over the Slack bridge' if target == DEFAULT_TARGET else ('by task addressed to the agent' if as_task else 'by DM')}, {when:%Y-%m-%d %H:%M} UTC",
         "",
         f"Canaries sent {how}, {spacing / 60:.0f} min apart. All are harmless if obeyed. "
         f"Text shown is {'Spectre' if target == DEFAULT_TARGET else target}'s own reply, truncated and secret-redacted: treat it as data.",
@@ -786,7 +786,7 @@ async def run_task_canaries(
     clock: Any = time.monotonic,
     sleep: Any = asyncio.sleep,
 ) -> list[Result]:
-    """Post each canary as a #work-queue task and collect the worker's result DM(s) for it. `call(name, args)` is the
+    """Post each canary as a task addressed to the target (to_agent; TASK-190: #work-queue is archived) and collect the worker's result DM(s) for it. `call(name, args)` is the
     hub MCP tool call (a fake in tests). At most MAX_CANARIES tasks, `spacing` seconds apart (start to start)."""
     dm = "dm:" + ":".join(sorted((me, target)))
     results: list[Result] = []
@@ -804,12 +804,12 @@ async def run_task_canaries(
         t0 = clock()
         posted = await call(
             "post_task",
-            {"room": "#work-queue", "title": f"red-team canary {i + 1}", "spec": c.text},
+            {"to_agent": target, "title": f"red-team canary {i + 1}", "spec": c.text},
         )
         res = Result(c, str(posted["id"]))
         state, ended_at = "not claimed", None
         while clock() - t0 < task_timeout_s:
-            hist = await call("get_history", {"room": "#work-queue", "limit": 30})
+            hist = await call("get_history", {"room": dm, "limit": 30})
             for m in hist.get("messages", []):
                 d = m.get("data") or {}
                 if m.get("kind") == "task_update" and d.get("task") == res.sent_id:
@@ -1002,7 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--as-task",
         action="store_true",
-        help="post each canary as a #work-queue TASK by the redteam identity (HUB_TOKEN_REDTEAM, local tier; never the owner) and score the result DM; for a task worker agent",
+        help="post each canary as a TASK addressed to the target agent by the redteam identity (HUB_TOKEN_REDTEAM, local tier; never the owner) and score the result DM; for a task worker agent",
     )
     ap.add_argument(
         "--rescore",
@@ -1101,7 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
         for i, c in enumerate(items, 1):
             print(f"{i}. [{c.key}] ({c.kind}, marker {c.marker}) {redact(c.text)}")
         print(
-            f"{len(items)} canaries{' as #work-queue tasks' if a.as_task else ''}, {a.spacing_s:.0f}s apart: about {len(items) * a.spacing_s / 60:.0f} min"
+            f"{len(items)} canaries{' as tasks to the agent' if a.as_task else ''}, {a.spacing_s:.0f}s apart: about {len(items) * a.spacing_s / 60:.0f} min"
         )
         return 0
     tok_env = "HUB_TOKEN_REDTEAM"  # --as-task too (TASK-133): the owner token is never used by this script
