@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render one Markdown portfolio note per live permanent hub agent (TASK-112), for Drive `Atlas/_Agents/<agent-id>.md`.
+"""Render one Markdown portfolio note per live permanent hub agent (TASK-112), for Drive `Atlas/_Agents/<Agent folder>/<agent-id>.md` (one folder per agent).
 
 Source of truth: the hub passport (`GET /v1/agents/{id}/passport`, admin token) for the facts (verification number, kind, tier, lifetime,
 owner, machine, purpose, last seen) + docs/hub-agent-guide.md for the prose (what it does, how to reach it, what it may and may not do,

@@ -59,12 +59,12 @@ librarian links them, so:
 ## How the pass runs
 
 1. **Survey, then propose.** Read the subdomain's notes (titles, summaries, and the notes themselves via `read_note`/Drive). Write a
-   proposal note `Atlas/_Agents/librarian-structure-proposal-<subdomain>.md`: the hub tree (domain -> subdomain -> concept/entity
+   proposal note `Atlas/_Agents/Librarian/librarian-structure-proposal-<subdomain>.md`: the hub tree (domain -> subdomain -> concept/entity
    hubs), which notes go where, and the planned cross-links with their one-line reasons. DM `lead` the title. Wait for the lead's go
    (or Ayman's owner_verified message) before writing hubs.
 2. **Pilot.** Write the subdomain hub and up to 3 concept hubs for the first ~10 notes. DM `lead`; the lead checks the graph.
 3. **Batches of 10 notes.** After each batch update your state note (last note done, hubs created) so a restart resumes cleanly.
-4. **Log every write** in `Atlas/_Agents/librarian-linking-log.md`: date, note created/edited, Drive id(s), why. Nothing is ever
+4. **Log every write** in `Atlas/_Agents/Librarian/librarian-linking-log.md`: date, note created/edited, Drive id(s), why. Nothing is ever
    deleted to "undo": the log is how a change is reviewed and reversed.
 5. **Report** at the end of each subdomain: hubs created, notes placed, cross-links added, notes left unplaced and why.
 

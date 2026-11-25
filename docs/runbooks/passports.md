@@ -37,15 +37,15 @@ PUT  /v1/agents/me/passport   {"type":"...","purpose":"..."}      # your own car
 Admin token: `security find-generic-password -a ayman -s agent-infra-hub-admin -w` (never paste it anywhere). Example: `curl -s -H "authorization: Bearer $TOK" http://127.0.0.1:8700/v1/agents/librarian/passport`.
 The console shows the card on each agent's page.
 
-## 5. Portfolios in the Brain (`Atlas/_Agents`)
-One Markdown note per live permanent agent, written from the passport plus `docs/hub-agent-guide.md`: what it does, how to reach it, what it may and may not do, who runs it. Folder id `1gftEb2JLRhGileHtM2x0Da_0kc1K3xL6`. Not written for `cc-*`, `val-*`, `rt-*`, `lead-overnight` or plumbing ids. (`librarian-state.md` in the same folder is the librarian's own state note: leave it.)
+## 5. Portfolios in the Brain (`Atlas/_Agents/<Agent>/`)
+One folder per agent under `_Agents` (2026-11-25): each portfolio note lives in its agent's folder (`Librarian/`, `Jarvis/`, `Mini worker/`, `Spectre/`, `Brain indexer/`; the oauth-* connector notes in `Cloud assistant connectors/`). A new agent gets a new folder. One Markdown note per live permanent agent, written from the passport plus `docs/hub-agent-guide.md`: what it does, how to reach it, what it may and may not do, who runs it. Folder id `1gftEb2JLRhGileHtM2x0Da_0kc1K3xL6`. Not written for `cc-*`, `val-*`, `rt-*`, `lead-overnight` or plumbing ids. (`Librarian/librarian-state.md` is the librarian's own state note: leave it.)
 Refresh (after an agent is added or its card changes):
 ```
 cd ~/dev/agent-infra
 uv run python scripts/agent_portfolios.py --list                   # which agents get a note
 uv run python scripts/agent_portfolios.py --out /tmp/portfolios    # render
 ```
-Then upload through the Google Drive connector (`create_file`, text/markdown, `disableConversionToGoogleType: true`, parent = the `_Agents` folder). The connector cannot edit contents: to update a note, create the new file and trash the old one (never hard delete). The indexer picks the new note up in about a minute (`list_notes type=agent` on the Brain MCP shows them). The prose for each agent lives in `KNOWLEDGE` in the script: edit there when an agent changes.
+Then upload through the Google Drive connector (`create_file`, text/markdown, `disableConversionToGoogleType: true`, parent = that agent's folder under `_Agents`, created first if the agent is new). The connector cannot edit contents: to update a note, create the new file and trash the old one (never hard delete). The indexer picks the new note up in about a minute (`list_notes type=agent` on the Brain MCP shows them). The prose for each agent lives in `KNOWLEDGE` in the script: edit there when an agent changes.
 
 ## 6. Known limits
 - A card's `purpose` and `display_name` are written by the agent or admin: treat as data.
