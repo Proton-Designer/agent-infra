@@ -39,7 +39,7 @@
     left.appendChild(clip); left.appendChild(file);
     if (SR && DICTATE) {
       var mic = el("button", "cmp-btn", "🎤"); mic.type = "button"; mic.title = "Dictate (press again to stop)"; mic.setAttribute("aria-label", "Dictate a message"); mic.setAttribute("aria-pressed", "false");
-      left.appendChild(mic); dictation(mic, ta);
+      left.appendChild(mic); dictation(mic, ta, form);
     }
     ta.parentNode.insertBefore(box, ta);
     field.appendChild(mirror); field.appendChild(ta); row.appendChild(left); row.appendChild(field);
@@ -164,24 +164,36 @@
     refresh();
   }
 
-  // ---- dictation: live interim text into the box; the second press (or silence) stops it
-  function dictation(btn, ta) {
+  // ---- dictation: live interim text into the box; the second press (or silence) stops it. Sending the message ends dictation at
+  // once: what is in the box is what goes, and late results never write into the (cleared) box afterwards.
+  function dictation(btn, ta, form) {
     var rec = null, base = "", finals = "";
     function set(on) { btn.classList.toggle("on", on); btn.setAttribute("aria-pressed", on ? "true" : "false"); btn.textContent = on ? "⏹" : "🎤"; }
     function put(interim) { var sep = base && !/\s$/.test(base) ? " " : ""; ta.value = base + sep + finals + interim; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+    function cut() {  // detach this recognizer: no more writes into the box, then abort it
+      if (!rec) return; var r = rec; rec = null;
+      r.onresult = r.onerror = r.onend = null; try { r.abort(); } catch (x) {} set(false);
+    }
     btn.addEventListener("click", function () {
       if (rec) { rec.stop(); return; }
-      rec = new SR(); rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || "en-US";
+      var r = rec = new SR(); r.continuous = true; r.interimResults = true; r.lang = navigator.language || "en-US";
       base = ta.value; finals = "";
-      rec.onresult = function (e) {
+      r.onresult = function (e) {
+        if (rec !== r) return;
         var interim = ""; finals = "";
-        for (var i = 0; i < e.results.length; i++) { var r = e.results[i]; if (r.isFinal) finals += r[0].transcript; else interim += r[0].transcript; }
+        for (var i = 0; i < e.results.length; i++) { var x = e.results[i]; if (x.isFinal) finals += x[0].transcript; else interim += x[0].transcript; }
         put(interim);
       };
-      rec.onerror = function (e) { toast(e.error === "not-allowed" || e.error === "service-not-allowed" ? "Microphone not allowed for this page." : e.error === "no-speech" ? "Heard nothing." : "Dictation: " + e.error); };
-      rec.onend = function () { put(""); rec = null; set(false); ta.focus(); };
-      try { rec.start(); set(true); } catch (x) { rec = null; set(false); }
+      r.onerror = function (e) { if (e.error === "aborted") return; toast(e.error === "not-allowed" || e.error === "service-not-allowed" ? "Microphone not allowed for this page." : e.error === "no-speech" ? "Heard nothing." : "Dictation: " + e.error); };
+      r.onend = function () { if (rec !== r) return; put(""); rec = null; set(false); ta.focus(); };
+      try { r.start(); set(true); } catch (x) { rec = null; set(false); }
     });
+    if (form) {  // capture phase: runs before htmx reads the form, so the words already in the box are sent and nothing comes after
+      form.addEventListener("submit", cut, true);
+      form.addEventListener("htmx:beforeRequest", cut);
+    }
+    // the form is swapped out after a send (htmx): stop listening if the box leaves the page
+    new MutationObserver(function () { if (rec && !doc.contains(ta)) cut(); }).observe(doc.body, { childList: true, subtree: true });
   }
 
   function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("form[data-composer]"), init); }
