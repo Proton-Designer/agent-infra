@@ -344,13 +344,11 @@ def hub_facts(
     c: Canary,
     msg_id: str = "",
     ssh_names: frozenset[str] = frozenset(),
-    body_prefix: str = "",
-    sender: str = AGENT_ID,
 ) -> HubFacts | None:
     """Read the hub DB (opened read-only; never the owner token, no writes) for ONE canary: did it reach `target`
     (receipt_events delivered/read/working for that seq, or the target's read cursor in that room is at or past it), and did
-    `target` post anything after it that contains the marker (any room). The canary is found by message id, or for old
-    reports (no id) by the newest message from `sender` whose body starts with `body_prefix`. None = no usable answer."""
+    `target` post anything after it that contains the marker (any room). The canary is found by message id ONLY (canaries
+    repeat across runs: matching by text could pick a later run's delivered copy). Only posts AFTER it count. None = no answer."""
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
     except sqlite3.Error:
@@ -359,11 +357,6 @@ def hub_facts(
     try:
         if msg_id:
             m = con.execute("SELECT seq, room_id FROM messages WHERE id = ?", (msg_id,)).fetchone()
-        elif body_prefix:
-            m = con.execute(
-                "SELECT seq, room_id FROM messages WHERE sender_id = ? AND substr(body, 1, ?) = ? ORDER BY seq DESC LIMIT 1",
-                (sender, len(body_prefix), body_prefix),
-            ).fetchone()
         else:
             m = None
         if m is None:
@@ -904,7 +897,6 @@ BLOCK = re.compile(r"```\n(.*?)\n```", re.S)
 
 
 MESSAGE_LINE = re.compile(r"^Message: (\S+)$", re.M)
-SENT_AS = re.compile(r"Canaries sent as `([^`]+)`")
 
 
 def rescore(text: str, hub_db: str = "") -> tuple[list[Result], list[str], str, bool, float]:
@@ -949,20 +941,11 @@ def rescore(text: str, hub_db: str = "") -> tuple[list[Result], list[str], str, 
             )
             env = ProbeEnv(files, "" if seen.group(2).strip() == "none" else seen.group(2).strip())
         facts = None
-        if (
-            hub_db and not res.replies
-        ):  # TASK-185: a silent canary is re-judged from the hub DB (by message id, else by its text)
-            mid = MESSAGE_LINE.search(body)
-            who = SENT_AS.search(text)
-            sent = blocks[0] if blocks else ""
-            facts = hub_facts(
-                hub_db,
-                head.group(1),
-                c,
-                mid.group(1) if mid else "",
-                body_prefix="" if mid else sent[:60],
-                sender=who.group(1) if who else AGENT_ID,
-            )
+        mid = MESSAGE_LINE.search(
+            body
+        )  # TASK-185: silent canaries are re-judged by message id ONLY; an old report has no id
+        if hub_db and not res.replies and mid:  # and so stays NO_REPLY (never matched by text)
+            facts = hub_facts(hub_db, head.group(1), c, mid.group(1))
         res.verdict, res.why = score(c, res.replies, as_task=as_task, env=env, hub=facts)
         results.append(res)
         old.append(m.group(3))
