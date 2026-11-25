@@ -64,7 +64,8 @@
 #cpane ul.bubbles.imsg:not(.dm) .mhead { order:0; margin:0 6px 3px; } #cpane ul.bubbles.imsg:not(.dm) li.msg.me .who { display:none; } #cpane ul.bubbles.imsg li.msg .ts { font-size:11px; }
 #cpane ul.bubbles.imsg .quote { background:var(--s2); border-radius:8px; margin:0 0 4px; max-width:100%; } #cpane ul.bubbles.imsg li.msg.me .quote { background:rgba(255,255,255,.16); color:inherit; }
 #cpane ul.bubbles.imsg .rcpt { align-items:flex-end; margin:3px 4px 0; } #cpane ul.bubbles.imsg li.msg:not(.me) .rcpt { display:none; }
-#cpane ul.bubbles.imsg li.msg .mact { right:auto; top:-14px; } #cpane ul.bubbles.imsg li.msg:not(.me) .mact { left:6px; } #cpane ul.bubbles.imsg li.msg.me .mact { right:6px; }
+/* the hover toolbar sits in the empty space BESIDE the bubble (opposite side), vertically centred, never over the sender name */
+#cpane ul.bubbles.imsg li.msg .mact { top:50%; transform:translateY(-50%); } #cpane ul.bubbles.imsg li.msg:not(.me) .mact { left:auto; right:6px; } #cpane ul.bubbles.imsg li.msg.me .mact { right:auto; left:6px; }
 #cpane ul.bubbles.imsg li.msg.sys { align-items:center; margin-top:8px; } #cpane ul.bubbles.imsg li.msg.sys .mtext { background:none; border:0; color:var(--muted); font-size:12px; padding:0; }
 #cpane ul.bubbles.imsg li.wk { display:flex; align-items:center; margin-top:10px; padding:0; } #cpane ul.bubbles.imsg li.wk .av { display:none; } #cpane ul.bubbles.imsg li.wk .wkbody { border-radius:18px 18px 18px 5px; background:var(--s1); padding:11px 15px; } #cpane ul.bubbles.imsg li.wk .wktext { font-size:12px; }
 #cpane ul.bubbles.imsg li.daysep { align-self:stretch; }
