@@ -23,8 +23,9 @@ from hub.db.util import now as now_iso
 QUIET_DAYS = 7  # the default of the retention setting (hub.console.retention.Cfg.archive_days)
 SEARCH_MEMBERS_MAX = 8
 # agents that exist only for tests / probes: any room they are in is clutter (automatic Archive)
+# (TASK-192: + the one-off build notes/ci notes posters of the manual red-team runs, cc-mini-rt-* sessions and zz-* scratch identities)
 TEST_AGENT = re.compile(
-    r"^(redteam|rt-.*|val-.*|.*-peer-test|jarvis-e2e-.*|oauth-oauth-smoke.*|selftest.*)$"
+    r"^(redteam|rt-.*|val-.*|.*-peer-test|jarvis-e2e-.*|oauth-oauth-smoke.*|selftest.*|build-notes|ci-notes|cc-mini-rt-.*|zz-.*)$"
 )
 # the feeds, in the order a person wants them
 SYSTEM_ORDER = (
@@ -139,18 +140,22 @@ def _rule_reason(
     now: datetime,
     section: str,
     cfg: Any,
+    test_room: bool = False,
 ) -> str | None:
-    """The automatic rules (TASK-187: N days and the two switches come from the retention settings). None = no rule matches."""
+    """The automatic rules (TASK-187: N days and the two switches come from the retention settings). None = no rule matches.
+    TASK-192: a TEST room (below) is filed away whatever the two switches say: test conversations are always cleaned up."""
     if section == "system" or r["team_live"]:
         return None  # the feeds and the room of a running team are never filed away by a rule
+    others = [m for m in members if not m.owner]
+    if test_room:
+        return "test conversation"
     owner_in = any(m.owner for m in members)
     if not (cfg.owner_rooms if owner_in else cfg.auto_archive):
         return None
-    others = [m for m in members if not m.owner]
     if any(m.gone for m in others):
         return "a member is revoked or expired"
     if any(m.test for m in others):
-        return "test agent"
+        return "test agent"  # filed away (reversible, gated by the switches); only a TEST ROOM (above) is also deleted
     if unread:
         return None  # something unread is never hidden by the quiet rule
     created = _parse(r["created_at"])
@@ -158,6 +163,16 @@ def _rule_reason(
     if newest is not None and now - newest > timedelta(days=cfg.archive_days):
         return f"quiet for {cfg.archive_days}+ days"
     return None
+
+
+def is_test_room(r: Any, posters: set[str], owner_id: str) -> bool:
+    """TASK-192: a room made by a test identity, or where EVERY non-owner poster is a test identity (the one-off build-ops rooms of the manual
+    red-team runs: made by the owner, posted in by ci-notes, now only the owner). Deliberately NOT "has a test member": a real shared channel
+    such as agents-direct has the red-team identity in it, and a test room is DELETED after 7 days, not just filed away."""
+    if is_test_agent(r["created_by"] or ""):
+        return True
+    outside = {p for p in posters if p != owner_id}
+    return bool(outside) and all(is_test_agent(p) for p in outside)
 
 
 async def build(
@@ -191,6 +206,12 @@ async def build(
         " FROM members m JOIN agents a ON a.id = m.agent_id WHERE (:only IS NULL OR m.room_id = :only) ORDER BY m.agent_id",
         {"only": only},
     )
+    posters: dict[str, set[str]] = {}
+    for p_ in await db.fetchall(
+        "SELECT DISTINCT room_id, sender_id FROM messages WHERE (:only IS NULL OR room_id = :only)",
+        {"only": only},
+    ):
+        posters.setdefault(p_["room_id"], set()).add(p_["sender_id"])
     aliases = await alias_mod.aliases_of(db)
     pinned = set(await pins_mod.pinned_ids(db, owner_id))
     online = {
@@ -232,18 +253,20 @@ async def build(
         if reopened:
             state = None
         is_pinned = r["id"] in pinned
+        test_room = section != "system" and is_test_room(r, posters.get(r["id"], set()), owner_id)
         rule = (
             None
             if state in ("archived", "visible")
             or is_pinned  # TASK-191: a pinned chat is never filed away by a rule
-            else _rule_reason(r, members, unread, last, now, section, cfg)
+            else _rule_reason(r, members, unread, last, now, section, cfg, test_room)
         )
         if state == "archived":
             reason = (
                 "archived by you"
                 if r["console_state_by"] != "auto"
                 else (
-                    _rule_reason(r, members, 0, last, now, section, cfg) or "archived automatically"
+                    _rule_reason(r, members, 0, last, now, section, cfg, test_room)
+                    or "archived automatically"
                 )
             )
         else:
@@ -277,7 +300,7 @@ async def build(
             "members": len(live), "unread": unread, "last": ago(r["last_activity"], now) if r["last_activity"] else "never",
             "last_ts": r["last_activity"] or "", "topic": r["topic"] or "", "section": section, "reason": reason,
             "state": state, "state_at": r["console_state_at"] or "", "by": r["console_state_by"], "reopened": reopened, "pending": pending,
-            "protected": protected, "n_messages": r["n_messages"], "owner_in": any(m.owner for m in members),
+            "protected": protected, "test_room": test_room, "n_messages": r["n_messages"], "owner_in": any(m.owner for m in members),
             "note": "Reopened by a new message" if reopened else "", "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
             "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),
             "title": others[0].name if (r["kind"] == "dm" and section == "agents" and others) else label,

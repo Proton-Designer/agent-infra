@@ -139,7 +139,13 @@ async def test_the_days_and_the_two_switches(hub):
     }  # 10 days is not quiet at 30; the owner's room is off; test agent still matches
     off = retention.Cfg(auto_archive=False, archive_days=7, owner_rooms=True)
     p = await retention.plan(hub.db, "ayman", cfg=off)
-    assert {r["id"] for r in p["archive"]} == {"dm-me"}
+    assert (
+        {r["id"] for r in p["archive"]}
+        == {
+            "dm-me",
+            "dm-rt",
+        }
+    )  # TASK-192: dm-rt is a TEST room (only the red-team identity posted): filed away whatever the switches say
 
 
 async def test_never_archived_by_a_rule_the_feeds_or_a_running_teams_room(hub):
@@ -258,15 +264,16 @@ async def test_auto_delete_only_when_on_and_only_after_the_days_in_the_archive(h
     await world(hub)
     await retention.run(hub.db, "system", "ayman", ROOT)  # archives dm-quiet, dm-rt, dm-me now
     now = datetime.now(UTC)
-    assert (await retention.run(hub.db, "system", "ayman", ROOT, now + timedelta(days=60)))[
-        "deleted"
-    ] == 0  # auto-delete is OFF by default
+    assert (
+        (await retention.run(hub.db, "system", "ayman", ROOT, now + timedelta(days=60)))["deleted"]
+        == 1
+    )  # auto-delete is OFF by default: only the TEST room dm-rt goes (TASK-192: 7 days in the archive, always)
     on = retention.Cfg(auto_delete=True, delete_days=30)
     assert (await retention.run(hub.db, "system", "ayman", ROOT, now + timedelta(days=10), on))[
         "deleted"
     ] == 0  # not 30 days in the archive yet
     out = await retention.run(hub.db, "system", "ayman", ROOT, now + timedelta(days=31), on)
-    assert out["deleted"] == 3
+    assert out["deleted"] == 2  # dm-quiet and dm-me (dm-rt went already)
     assert await hub.db.fetchone(
         "SELECT 1 FROM rooms WHERE id='dm-quiet'"
     ) is None and await hub.db.fetchone("SELECT 1 FROM rooms WHERE id='dm-fresh'")

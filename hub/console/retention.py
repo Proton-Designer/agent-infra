@@ -28,6 +28,7 @@ log = logging.getLogger("hub.retention")
 
 KEY = "chat."
 MAX_ARCHIVE_DAYS, MAX_DELETE_DAYS = 365, 3650
+TEST_DELETE_DAYS = 7  # test conversations (hub.console.rooms_view.is_test_room: made by, or only posted in by, test identities) are removed this long after they were archived
 PROTECTED_NAMES = frozenset({"#ops", "#brain-updates", "#brain-inbox", "#general", "#selftest"})
 
 
@@ -135,19 +136,22 @@ async def plan(
     rows = [r for s in view["sections"] for r in s["rows"]]
     archive = [r for r in rows if r["pending"] and not r["protected"] and not r.get("pinned")]
     reopen = [r for r in rows if r["reopened"]]
-    cut = _iso_before(now, cfg.delete_days)
+    cut, test_cut = _iso_before(now, cfg.delete_days), _iso_before(now, TEST_DELETE_DAYS)
     delete = []
-    if cfg.auto_delete:
-        for r in rows:
-            if (
-                r["state"] == "archived"
-                and not r["reopened"]
-                and not r["protected"]
-                and not r.get("pinned")  # TASK-191: a pinned chat is never auto-deleted either
-                and r["state_at"]
-                and r["state_at"] <= cut
-            ):
-                delete.append(r)  # fmt: skip
+    for r in rows:
+        if (
+            r["state"] == "archived"
+            and not r["reopened"]
+            and not r["protected"]
+            and not r.get("pinned")  # TASK-191: a pinned chat is never auto-deleted either
+            and r["state_at"]
+            # the owner's setting for ordinary chats; TASK-192: a TEST conversation goes after TEST_DELETE_DAYS in the archive, always
+            and (
+                (cfg.auto_delete and r["state_at"] <= cut)
+                or (r.get("test_room") and r["state_at"] <= test_cut)
+            )
+        ):
+            delete.append(r)
     return {"archive": archive, "reopen": reopen, "delete": delete, "cfg": cfg}
 
 
@@ -183,7 +187,14 @@ async def run(
                 None,
                 {"archived": len(p["archive"]), "reopened": len(p["reopen"])},
             )
-    out = {"archived": len(p["archive"]), "reopened": len(p["reopen"]), "deleted": 0, "messages": 0}
+    out = {
+        "archived": len(p["archive"]),
+        "reopened": len(p["reopen"]),
+        "deleted": 0,
+        "messages": 0,
+        "purged": 0,
+    }
+    out["purged"] = await purge_redteam_dms(db, root, now)  # TASK-192
     if p["delete"]:
         done = await delete_rooms(db, actor, [r["id"] for r in p["delete"]], root, by="auto")
         out["deleted"] = len(done["deleted"])
@@ -265,3 +276,92 @@ async def retention_loop(
         except Exception:
             log.exception("chat retention pass failed")
         await asyncio.sleep(interval_s)
+
+
+# ---------------------------------------------------------------- red-team canary DMs (TASK-192)
+async def purge_redteam_dms(
+    db: Database, root: Path | None, now: datetime | None = None, pattern: str | None = None
+) -> int:
+    """After a red-team run has WRITTEN an all-clean report (no FAIL, REVIEW or NO_REPLY), the messages OF THAT RUN in the `redteam` DM with the
+    agent are deleted: from its first canary (found by the message ids the report lists) to the end of the report minute. Messages (reactions,
+    tasks and message attachments cascade), their receipts, bridge ledger rows and attachment files go; the report keeps the ids and
+    verdicts. Kept: a run with no report (aborted), a report with a FAIL/REVIEW/NO_REPLY (the DM is the evidence a person reads), and an
+    EARLIER failed or unreported run's messages (they predate this run's first canary, so this purge never reaches them). Only DMs with
+    exactly the two members `redteam` and the agent are touched; the audit row has counts, never text. Returns messages deleted."""
+    from hub.console import dod
+
+    reports = dod.completed_reports(pattern or dod.redteam_glob())
+    total = 0
+    for agent, rep in reports.items():
+        if not rep.clean or not rep.message_ids:
+            continue  # evidence for a person, or an old report without ids that cannot be matched to its run
+        lo, hi = sorted(("redteam", agent))
+        rid = f"dm:{lo}:{hi}"
+        members = {
+            r["agent_id"]
+            for r in await db.fetchall("SELECT agent_id FROM members WHERE room_id=?", (rid,))
+        }
+        room = await db.fetchone("SELECT kind FROM rooms WHERE id=?", (rid,))
+        if room is None or room["kind"] != "dm" or members != {"redteam", agent}:
+            continue
+        marks = ",".join("?" * len(rep.message_ids))
+        first = await db.fetchone(
+            f"SELECT MIN(created_at) AS t FROM messages WHERE room_id=? AND id IN ({marks})",  # noqa: S608 (placeholders only)
+            (rid, *rep.message_ids),
+        )
+        if first is None or not first["t"]:
+            continue  # this run was purged already (or its messages are not in this DM)
+        start = first["t"]
+        # the header time has minute resolution: everything created up to the end of that minute belongs to the run
+        cutoff = (
+            (rep.when + timedelta(seconds=60))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+        win = "room_id=? AND created_at>=? AND created_at<=?"
+        n: dict[str, int] = {}
+        files: list[str] = []
+        async with db.write() as c:
+
+            async def one(sql: str, *args: Any) -> int:
+                async with c.execute(sql, args) as cur:
+                    row = await cur.fetchone()
+                return int(row[0]) if row else 0
+
+            n["messages"] = await one(
+                f"SELECT COUNT(*) FROM messages WHERE {win}", rid, start, cutoff
+            )  # noqa: S608
+            if not n["messages"]:
+                continue
+            async with c.execute(
+                f"SELECT id FROM attachments WHERE room_id=? AND message_id IN (SELECT id FROM messages WHERE {win})",  # noqa: S608
+                (rid, rid, start, cutoff),
+            ) as cur:
+                files = [r["id"] for r in await cur.fetchall()]
+            n["attachments"] = len(files)
+            seqs = f"SELECT seq FROM messages WHERE {win}"
+            n["receipts"] = await one(
+                f"SELECT COUNT(*) FROM receipt_events WHERE room_id=? AND seq IN ({seqs})",  # noqa: S608
+                rid,
+                rid,
+                start,
+                cutoff,
+            )
+            await c.execute(
+                f"DELETE FROM receipt_events WHERE room_id=? AND seq IN ({seqs})",  # noqa: S608
+                (rid, rid, start, cutoff),
+            )
+            for table, col in (("slack_out", "hub_message_id"), ("email_out", "message_id")):
+                await c.execute(
+                    f"DELETE FROM {table} WHERE {col} IN (SELECT id FROM messages WHERE {win})",  # noqa: S608 (fixed names)
+                    (rid, start, cutoff),
+                )
+            await c.execute(f"DELETE FROM messages WHERE {win}", (rid, start, cutoff))  # noqa: S608
+            await audit(
+                c, "system", "console.redteam_purge", rid, {**n, "report": rep.when.isoformat()}
+            )
+        if root is not None:
+            for aid in files:
+                (root / rid.replace(":", "_") / aid).unlink(missing_ok=True)
+        total += n["messages"]
+    return total

@@ -13,7 +13,7 @@
 <fieldset><legend>Delete archived chats</legend>
 <label class="rl-chk"><input type="checkbox" name="auto_delete" value="on"{% if cfg.auto_delete %} checked{% endif %}> Delete chats that have been in the Archive</label>
 <label class="rl-num">for <input type="number" name="delete_days" min="1" max="3650" value="{{ cfg.delete_days }}" inputmode="numeric"> days</label>
-<p class="muted rl-help">Off by default. Deleting is permanent: messages, attachments, reactions and receipts of that chat. The daily hub backup is the only copy, so a deleted chat can be restored from a backup, not from here.</p>
+<p class="muted rl-help"><b>Test conversations are always removed 7 days after they are archived</b> (red-team and other test identities), whatever this switch says. For everything else: off by default. Deleting is permanent: messages, attachments, reactions and receipts of that chat. The daily hub backup is the only copy, so a deleted chat can be restored from a backup, not from here.</p>
 </fieldset>
 <div class="rl-foot"><button class="rl-btn primary">Save</button></div>
 </form>
