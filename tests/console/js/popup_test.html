@@ -3,9 +3,13 @@
 <div class="t-board" data-team="t1"><div class="col" data-stage="backlog"><div class="cards">
 <article class="tcard" tabindex="0" role="button" data-task="T1" data-stage="backlog" data-task-popup="/p/T1"><b>One</b><a href="#x" id="inner">link</a></article>
 <article class="tcard" tabindex="0" role="button" data-task="T2" data-stage="backlog" data-task-popup="/p/T2"><b>Two</b></article>
+<article class="tcard" tabindex="0" role="button" data-task="T3" data-stage="backlog" data-task-popup="/p/missing"><b>Gone</b></article>
+<article class="tcard" tabindex="0" role="button" data-task="T4" data-stage="backlog" data-task-popup="/p/down"><b>Offline</b></article>
 </div></div></div>
 <script>
-window.htmx = { ajax: function (m, url, o) { var t = document.querySelector(o.target); t.innerHTML = '<header><h3 id="tp-title">Title ' + url + '</h3><button data-tp-close>x</button></header>'; return Promise.resolve(); }, trigger: function () {} };
+window.htmx = { ajax: function (m, url, o) { var t = document.querySelector(o.target);
+  if (url.indexOf("/missing") >= 0) { document.dispatchEvent(new CustomEvent("htmx:responseError", { detail: { xhr: { status: 404 } } })); return Promise.resolve(); }   // htmx resolves after a 404 and swaps nothing
+  if (url.indexOf("/down") >= 0) { document.dispatchEvent(new CustomEvent("htmx:sendError", { detail: {} })); return Promise.reject(new Error("network")); } t.innerHTML = '<header><h3 id="tp-title">Title ' + url + '</h3><button data-tp-close>x</button></header>'; return Promise.resolve(); }, trigger: function () {} };
 </script>
 <script src="../../../hub/dashboard/static/teams.js"></script>
 <script>
@@ -35,6 +39,14 @@ window.htmx = { ajax: function (m, url, o) { var t = document.querySelector(o.ta
       c2.focus(); c2.click(); await wait(50);  // the board re-renders (SSE) while the popup is open: the old card node is gone
       var fresh = c2.cloneNode(true); c2.replaceWith(fresh); fresh.focus(); d.querySelector("[data-tp-close]").click(); await wait(30);
       ok(document.activeElement === fresh, "focus goes to the re-rendered card with the same task id ");
+      // TASK-195b: a 404 shows "Task not found" in the dialog (never an empty one), a network failure says it could not load; both close and return focus
+      var c3 = document.querySelector('[data-task="T3"]'), c4 = document.querySelector('[data-task="T4"]');
+      c3.focus(); c3.click(); await wait(50);
+      ok(d.open && d.textContent.indexOf("Task not found") >= 0, "a 404 opens the dialog with 'Task not found'"); ok(d.querySelector("[data-tp-close]") !== null && d.getAttribute("aria-labelledby") === "tp-title" && d.querySelector("#tp-title"), "the error dialog has a title and a close button");
+      d.querySelector("[data-tp-close]").click(); await wait(30); ok(!d.open && document.activeElement === c3, "closing the not-found dialog returns focus to the card");
+      c4.focus(); c4.click(); await wait(50);
+      ok(d.open && d.textContent.indexOf("Could not load the task") >= 0, "a network failure says it could not load"); d.close(); await wait(30);
+      c1.focus(); c1.click(); await wait(50); ok(d.open && d.textContent.indexOf("Task not found") < 0 && d.textContent.indexOf("/p/T1") >= 0, "a good task after an error opens normally"); d.close(); await wait(30);
       c1.focus(); var ev = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }); c1.dispatchEvent(ev);
       ok(ev.defaultPrevented, "arrow keys on cards still move them (handled by the board, not the popup)");
     } catch (e) { fails.push("exception: " + e); }
