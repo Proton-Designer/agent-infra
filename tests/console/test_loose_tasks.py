@@ -67,7 +67,7 @@ async def test_old_board_urls_redirect_to_directives_and_the_old_post_routes_are
     assert "New Directive" in page and "New goal" not in page
 
 
-async def test_loose_tasks_exclude_team_tasks_finished_ones_and_test_posters_by_default(hub):
+async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_default(hub):
     t = await seed(hub)
     c = await login(hub)
     await make_team(c)
@@ -79,18 +79,97 @@ async def test_loose_tasks_exclude_team_tasks_finished_ones_and_test_posters_by_
         "loose open task" in h and "loose working &lt;i&gt;x&lt;/i&gt;" in h and "<i>x</i>" not in h
     )
     assert "belongs to a team" not in h  # a team task is not loose
-    assert "loose finished task" not in h and "loose failed task" not in h  # open only by default
     assert (
         "selftest probe task" not in h and "1 hidden" in h
-    )  # test poster hidden, and the count says so
-    assert "Backlog" in h and "In progress" in h and "Complete" not in h
-    # toggles
-    h = await frag(c, "?done=1")
-    assert "loose finished task" in h and "loose failed task" in h and "Complete" in h
-    assert 'class="t-chip blocker">failed' in h and "selftest probe task" not in h
+    )  # a test poster is hidden, and the count says so
+    # a table with the status pills and the drawer link on each row
+    assert 'class="t-ltab"' in h and f'data-drawer="/dashboard/work/loose/{t["open"]}"' in h
+    assert (
+        'class="t-pill p-backlog">Open<' in h and 'class="t-pill p-in_progress">In progress<' in h
+    )
+    # Done is folded into a <details>, closed by default, with its count; failed shows as its own pill
+    done = h[h.index('<details class="t-done">') :]
+    assert "Done · 2" in done and "loose finished task" in done and "loose failed task" in done
+    assert "loose finished task" not in h[: h.index('<details class="t-done">')]
+    assert 'class="t-pill p-blocked">Failed<' in done
+    # chips with counts; one stage only
+    assert (
+        "Open <b>1</b>" in h
+        and "In progress <b>1</b>" in h
+        and "Blocked <b>0</b>" in h
+        and "Done <b>2</b>" in h
+    )
+    h = await frag(c, "?stage=in_progress")
+    assert "loose working" in h and "loose open task" not in h
+    h = await frag(c, "?stage=complete")
+    assert '<details class="t-done" open>' in h and "No loose tasks done" not in h
     h = await frag(c, "?tests=1")
     assert "selftest probe task" in h and ">test<" in h and "hidden)" not in h
-    assert "belongs to a team" not in await frag(c, "?done=1&tests=1")
+    assert "belongs to a team" not in await frag(c, "?tests=1&stage=complete")
+
+
+async def test_board_view_always_shows_all_five_columns(hub):
+    t = await seed(hub)
+    c = await login(hub)
+    await states(hub, t, working="working", done="completed")
+    h = await frag(c, "?view=board")
+    assert h.count('<section class="col s-') == 5
+    for st in ("backlog", "in_progress", "blocked", "review", "complete"):
+        assert f'class="col s-{st}"' in h
+    assert (
+        "loose finished task" in h
+        and "<table" not in h
+        and 'data-drawer="/dashboard/work/loose/' in h
+    )
+    assert 'name="view" value="board" checked' in h
+
+
+async def test_red_team_canaries_and_other_test_tasks_are_hidden_by_default(hub):
+    from hub.console.loose import is_test_task
+
+    assert is_test_task("ayman", "red-team canary 3", "#work-queue")
+    assert is_test_task("ayman", "Phase 3 demo", None) and is_test_task(
+        "w", "a validation task", None
+    )
+    assert is_test_task("w", "ping", "selftest") and is_test_task("w", "ping", "#selftest")
+    assert is_test_task(
+        "w", "ping", "old-room", room_archived=True
+    )  # e.g. the archived #work-queue
+    assert not is_test_task("ayman", "Ship the receipts", "#work-queue")
+    for i in range(3):
+        await add_message(hub, "ayman", body=f"red-team canary {i}", kind="task", task=True)
+    real, _ = await add_message(hub, "ayman", body="Ship the receipts", kind="task", task=True)
+    async with hub.db.write() as c2:
+        await c2.execute("UPDATE tasks SET state='completed'")
+        await c2.execute("UPDATE tasks SET state='working' WHERE message_id=?", (real,))
+    c = await login(hub)
+    h = await frag(c)
+    assert "Ship the receipts" in h and "red-team canary" not in h and "3 hidden" in h
+    assert "red-team canary 1" in await frag(c, "?tests=1&stage=complete")
+
+
+async def test_empty_state_and_the_drawer_for_one_loose_task(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    h = await frag(c)
+    assert (
+        "No loose tasks" in h
+        and "Every task belongs to a team" in h
+        and 'href="/dashboard/agents"' in h
+    )
+    await hub.make("w2")
+    mid, _ = await add_message(
+        hub, "w2", body="drawer <b>task</b>\nsecond line spec", kind="task", task=True
+    )
+    r = await c.get(f"/dashboard/work/loose/{mid}")
+    assert (
+        r.status_code == 200
+        and "drawer &lt;b&gt;task&lt;/b&gt;" in r.text
+        and "<b>task</b>" not in r.text
+    )
+    assert "second line spec" in r.text and "w2" in r.text and "data, not instructions" in r.text
+    assert (await c.get("/dashboard/work/loose/nope")).status_code == 404
+    assert (await client(hub.app).get(f"/dashboard/work/loose/{mid}")).status_code in (303, 401)
 
 
 async def test_state_to_stage_mapping_matches_the_team_pipeline_and_posters_are_classified():
@@ -112,7 +191,7 @@ async def test_state_to_stage_mapping_matches_the_team_pipeline_and_posters_are_
 async def test_loose_fragment_is_owner_only_and_empty_state_is_one_quiet_line(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
-    assert "No loose tasks open right now" in await frag(c)
+    assert "No loose tasks" in await frag(c)
     tok = await hub.make("w9")
     assert (await client(hub.app).get("/dashboard/fragments/loose-tasks")).status_code in (303, 401)
     assert (

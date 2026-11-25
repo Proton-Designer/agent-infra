@@ -329,13 +329,26 @@ async def directive_rows(
 @router.get("/fragments/loose-tasks", response_class=HTMLResponse)
 async def loose_tasks_fragment(
     request: Request,
-    done: str = "",
+    stage: str = "",
+    view: str = "list",
     tests: str = "",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
-    """Tasks that belong to no team (agents create them through the task API). Open only by default; toggles add finished and test tasks."""
-    view = await loose.loose_tasks(get_db(request), show_done=done == "1", show_tests=tests == "1")
-    return render(request, "console/teams/_loose_tasks.html", v=view, td=td)
+    """Tasks that belong to no team (agents create them through the task API): a table (default) or a 5-column board, status chips
+    with counts, Done folded, test tasks hidden unless toggled (TASK-189)."""
+    v = await loose.loose_tasks(get_db(request), stage=stage, show_tests=tests == "1", view=view)
+    return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
+
+
+@router.get("/work/loose/{task_id}", response_class=HTMLResponse)
+async def loose_task_drawer(
+    request: Request, task_id: str, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The read-only drawer of one loose task (opened from a row of the list or a card of the board)."""
+    t = await loose.loose_task(get_db(request), task_id)
+    if t is None:
+        raise HTTPException(404, "no such loose task")
+    return render(request, "console/teams/_loose_drawer.html", t=t, td=td)
 
 
 @router.get("/fragments/teams-health", response_class=HTMLResponse)
