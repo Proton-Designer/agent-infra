@@ -196,3 +196,17 @@ async def emit(
         await notifier.emit(type_, data, sorted(ids))
     except Exception:
         log.exception("team event failed", extra={"type": type_})
+
+
+TITLE_MAX = 60
+TITLE_MSG = "title max 60 chars; put the rest in details"
+
+
+def check_title(title: Any) -> str:
+    """The one title rule for tasks and directives (TASK-195): 1-60 characters after trimming, long text goes in details."""
+    t = title.strip() if isinstance(title, str) else ""
+    if not t:
+        raise HubError(422, "title is required (max 60 chars; put the rest in details)")
+    if len(t) > TITLE_MAX:
+        raise HubError(422, TITLE_MSG)
+    return t

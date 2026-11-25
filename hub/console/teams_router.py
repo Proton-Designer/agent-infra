@@ -416,6 +416,18 @@ async def member_drawer(
     )
 
 
+@router.get("/work/tasks/{task_id}", response_class=HTMLResponse)
+@router.get("/agents/teams/{tid}/tasks/{task_id}", response_class=HTMLResponse)
+async def task_popup(
+    task_id: str, request: Request, tid: str = "", ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The task detail popup (TASK-195): a server-rendered partial loaded into a centered <dialog>."""
+    t = await source(request, ctx).task(_ok(task_id))
+    if t is None or (tid and t.get("team_id") not in (None, tid)):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+    return render(request, "console/teams/_task_popup.html", t=t, td=td)
+
+
 @router.get("/work/directives/{did}", response_class=HTMLResponse)
 async def directive_drawer(
     did: str, request: Request, ctx: AuthContext = Depends(auth.owner)

@@ -388,13 +388,52 @@ class DbTeams(td.TeamsSource):
             return None
         v = self._directive_view(d, await self._team_names())
         v["tasks"] = [
-            {"title": t["title"], "stage": t["stage"], "id": t["id"]} for t in d.get("tasks", [])
+            {
+                "title": t["title"],
+                "stage": t["stage"],
+                "id": t["id"],
+                "assignee": t.get("assignee_id"),
+            }
+            for t in d.get("tasks", [])
         ]
         v["history"] = [
             (str(h.get("at", ""))[:10], f"{h.get('action', '')} by {h.get('actor', '')}".strip())
             for h in d.get("history", [])
         ]
         return v
+
+    async def task(self, task_id: str) -> dict[str, Any] | None:
+        try:
+            t = await pipe.get_task(self.db, self.ctx, task_id)
+        except HubError:
+            return None
+        rows = await self.db.fetchall(
+            "SELECT at, detail FROM audit_log WHERE target=? AND action='task.stage' ORDER BY at, id",
+            (task_id,),
+        )
+        events = []
+        for a in rows:
+            dd = cm.loads(a["detail"], {})
+            events.append(
+                {"at": a["at"], "to": dd.get("to"), "note": (dd.get("note") or "").strip()}
+            )
+        extra = await self.db.fetchone(
+            "SELECT claimed_at FROM tasks WHERE message_id=?", (task_id,)
+        )
+        g = (
+            await self.db.fetchone("SELECT id, title FROM goals WHERE id=?", (t["directive_id"],))
+            if t.get("directive_id")
+            else None
+        )
+        return td.task_view(
+            {
+                **t,
+                "assignee": t.get("assignee_id"),
+                "claimed_at": extra["claimed_at"] if extra else None,
+            },
+            events,
+            {"id": g["id"], "title": g["title"]} if g else None,
+        )
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
         try:

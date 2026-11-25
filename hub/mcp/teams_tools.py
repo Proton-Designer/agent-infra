@@ -136,12 +136,12 @@ async def list_directives(
 
 
 @tool(
-    "Create a directive for a team (`team`) or for agents (`agents`). Needs scope hub:directives. Returns the directive.",
+    "Create a directive for a team (`team`) or for agents (`agents`). Short title (max 60 chars), the rest in details. Needs scope hub:directives. Returns the directive.",
     public=False,
 )
 async def create_directive(
     ctx: Context,
-    title: Annotated[str, Field(min_length=1, max_length=200)],
+    title: Annotated[str, Field(min_length=1, max_length=2000)],
     definition_of_done: Annotated[str, Field(min_length=1, max_length=2000)],
     due_at: Annotated[str | None, Field(max_length=40)] = None,
     details: Annotated[str | None, Field(max_length=8000)] = None,
@@ -170,7 +170,7 @@ async def create_directive(
 
 
 @tool(
-    "Update a directive (title, definition_of_done, details, due_at, status active|paused|done|dropped, rank). Needs scope hub:directives.",
+    "Update a directive (title max 60 chars, definition_of_done, details, due_at, status active|paused|done|dropped, rank). Needs scope hub:directives.",
     public=False,
 )
 async def update_directive(
@@ -200,14 +200,14 @@ async def update_directive(
 
 
 @tool(
-    "Add a task to a team's pipeline (starts in Backlog; the assignee, if any, is woken). Without directive_id it joins the team's only "
+    "Add a task to a team's pipeline (short title, max 60 chars, the rest in details; starts in Backlog; the assignee, if any, is woken). Without directive_id it joins the team's only "
     "active directive (or the one you already work under); the answer says when it could not be linked. Needs hub:tasks.",
     public=False,
 )
 async def add_pipeline_task(
     ctx: Context,
     team: Annotated[str, Field(max_length=80)],
-    title: Annotated[str, Field(min_length=1, max_length=200)],
+    title: Annotated[str, Field(min_length=1, max_length=2000)],
     details: Annotated[str, Field(max_length=15000)] = "",
     assignee: Annotated[str | None, Field(max_length=80)] = None,
     directive_id: Annotated[str | None, Field(max_length=80)] = None,
