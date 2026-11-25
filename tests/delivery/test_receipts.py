@@ -189,3 +189,55 @@ async def test_console_endpoint_is_owner_only_and_content_free(hub):
     body = r.json()
     assert body["total"] == 1 and next(iter(body["messages"].values()))["state"] == "read"
     assert "secret plan" not in r.text
+
+
+async def test_a_push_stream_records_delivery_for_any_sender_not_only_the_owner(hub):
+    """TASK-185: the red-team scorer needs a receipt for a canary from `redteam`, so every pushed message is recorded."""
+    import asyncio
+    import contextlib
+
+    from hub.auth.deps import AuthContext
+    from hub.delivery import stream as stream_mod
+
+    await hub.make("a")
+    await hub.make("b")
+    row = await hub.db.fetchone("SELECT t.id AS token_id FROM tokens t WHERE t.agent_id='a'")
+    ctx = AuthContext(
+        "a", "sdk_worker", "local", "permanent", None, frozenset({"hub:read"}), row["token_id"]
+    )
+    gen = stream_mod.frames(
+        hub.db, hub.app.state.notifier, hub.app.state.presence, ctx, "sse", None
+    )
+    assert (await gen.__anext__())[1] == "hello"
+    _, seq = await add_message(hub, "b", body="from a peer", publish_to=["a"])
+    while True:
+        fid, event, _d = await gen.__anext__()
+        if event == "message":
+            break
+    nxt = asyncio.ensure_future(
+        gen.__anext__()
+    )  # the record runs when the consumer asks for the next frame
+    await asyncio.sleep(0.3)
+    nxt.cancel()
+    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+        await nxt
+    rows = await hub.db.fetchall("SELECT agent_id, kind, seq FROM receipt_events")
+    assert [(r["agent_id"], r["kind"], r["seq"]) for r in rows] == [("a", "delivered", seq)]
+    await gen.aclose()
+
+
+async def test_the_reaper_prunes_old_receipts(hub):
+    from hub.delivery import reaper
+
+    room = await dm(hub, "old1")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO receipt_events(room_id, agent_id, kind, seq, at) VALUES (?,?,?,1,?)",
+            (room, "old1", "read", "2020-01-01T00:00:00.000Z"),
+        )
+        await c.execute(
+            "INSERT INTO receipt_events(room_id, agent_id, kind, seq, at) VALUES (?,?,?,2,?)",
+            (room, "old1", "read", now()),
+        )
+    await reaper.reap_once(hub.db, hub.app.state.notifier)
+    assert [r["seq"] for r in await hub.db.fetchall("SELECT seq FROM receipt_events")] == [2]

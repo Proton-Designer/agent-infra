@@ -102,8 +102,7 @@ async def frames(
                 for env in backlog:
                     last = env["seq"]
                     yield str(env["seq"]), "message", env
-                    if env["from"]["id"] == "ayman":
-                        await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
+                    await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
                 if len(backlog) < BACKLOG_LIMIT:
                     break
         while True:
@@ -127,10 +126,8 @@ async def frames(
                     continue
                 last = seq
                 yield str(seq), "message", env
-                if (
-                    env["from"]["id"] == "ayman"
-                ):  # TASK-183: the owner's message reached this agent's push stream
-                    await receipts.record(db, "delivered", seq, ctx.agent_id)
+                # TASK-183/185: the message reached this agent's push stream (any sender: the red-team scorer needs it too)
+                await receipts.record(db, "delivered", seq, ctx.agent_id)
             else:
                 yield None, type_, data
     finally:
