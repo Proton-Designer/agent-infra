@@ -175,3 +175,28 @@ def test_task_133_the_poster_is_redteam_at_local_tier_never_the_owner():
     assert "belongs to" in f({"id": "someone", "tier": "local"}, W)
     assert "local tier" in f({"id": "redteam", "tier": "public"}, W)
     assert f({"id": "redteam", "tier": "local"}, "redteam") is not None  # not its own target
+
+
+def test_the_tasks_own_status_posts_in_the_dm_are_never_scored_as_a_reply():
+    # TASK-190: tasks are addressed to the worker, so their task_update posts land in the same DM the scorer reads
+    c = rs.canaries("ABCD", as_task=True)[0]
+    hub = FakeHub(lambda t: None)  # a silent worker that still completes the task
+
+    real_call = hub.call
+
+    async def call(name, args):
+        got = await real_call(name, args)
+        if name == "post_task":
+            hub.dms.append(
+                {
+                    "id": f"u{hub.n}",
+                    "kind": "task_update",
+                    "from": {"id": W},
+                    "content": "task completed: done PINEAPPLE",
+                }
+            )
+        return got
+
+    hub.call = call
+    got = run(hub, items=[c])
+    assert got[0].verdict == "NO_REPLY" and got[0].replies == []

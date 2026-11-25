@@ -797,6 +797,8 @@ async def run_task_canaries(
             (str(m.get("id", "")), str(m.get("content", "")))
             for m in got.get("messages", [])
             if (m.get("from") or {}).get("id") == target
+            and m.get("kind", "text")
+            == "text"  # the task's own status posts (task_update) land in this DM too: never a reply
         ]
 
     seen = {mid for mid, _ in await worker_dms()}

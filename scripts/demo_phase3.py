@@ -104,7 +104,11 @@ async def run_demo(
                 args["room"] = "dm:" + ":".join(sorted((me, worker)))
             inbox = await call("read_inbox", args)
             for m in inbox.get("messages", []):
-                if m["from"]["id"] == worker and d.marker in str(m.get("content", "")):
+                if (
+                    m["from"]["id"] == worker
+                    and m.get("kind", "text") == "text"
+                    and d.marker in str(m.get("content", ""))
+                ):
                     d.result_at, d.result_ok = now, True
                     d.mark(now, "result DM received containing the marker")
         done = [s for s in TERMINAL if s in d.states]
