@@ -71,7 +71,7 @@
 @media (max-width:1000px) { .cs-list { flex-basis:300px; width:300px; } }
 /* phone: the list OR the conversation, with a back button */
 @media (max-width:800px) {
-  .page > section.cs { height:calc(100dvh - 56px - var(--tab) - 36px - env(safe-area-inset-bottom,0px)); min-height:420px; border-radius:12px; }
+  .page > section.cs { height:calc(100dvh - 56px - var(--tab) - 64px - env(safe-area-inset-bottom,0px)); min-height:420px; border-radius:12px; }
   .cs-list { flex:1 1 auto; width:100%; border-right:0; } .cs-pane { display:none; }
   .cs[data-view="pane"] .cs-list { display:none; } .cs[data-view="pane"] .cs-pane { display:flex; }
   .cp-back { display:inline-block; } .cp-head { padding:10px 12px; gap:8px; } #cpane .cp-chat > ul.bubbles { padding:12px 12px 8px; } #cpane .cp-chat > .post { padding:8px 10px 10px; }
@@ -80,3 +80,4 @@
 @media (prefers-reduced-motion:reduce) { .cf-car { transition:none; } }
 
 .cp-sub #feed-state { display:none; } .ctop .rl-chip { display:none; }
+@media (hover:none), (max-width:800px) { #rooms .crl { padding-right:44px; } #rooms .crl .unread { position:absolute; right:44px; bottom:10px; } }

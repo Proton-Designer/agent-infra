@@ -19,7 +19,7 @@
     if (days < 7) return DAY[d.getDay()];
     return Fmt ? Fmt.date(d) : d.toLocaleDateString();
   }
-  function times() { $$(".ctime", list).forEach(function (t) { var s = nice(t.getAttribute("datetime")); if (s) t.textContent = s; }); }
+  function times() { $$(".ctime", list).forEach(function (t) { var s = nice(t.getAttribute("data-dt")); if (s) t.textContent = s; }); }
   times();
 
   // ---------------------------------------------------------------- opening a conversation in place
@@ -124,7 +124,7 @@
     if (tile && !open && !mine) { bump(tile, 1); var sub = $(".tsub", tile); if (sub) { sub.textContent = nice(m.sent_at) || "now"; sub.classList.remove("wk"); } }
     if (!row) return;
     var prev = $(".cprev", row); if (prev) prev.textContent = preview(m);
-    var t = $(".ctime", row); if (t) { t.setAttribute("datetime", m.sent_at || ""); t.textContent = nice(m.sent_at) || "now"; }
+    var t = $(".ctime", row); if (t) { t.setAttribute("data-dt", m.sent_at || ""); t.textContent = nice(m.sent_at) || "now"; }
     if (!open && !mine) { row.classList.add("has-unread"); bump(row.querySelector(".crl"), 1); }
     var ul = row.parentNode, group = ul && ul.closest(".cgroup");
     if (group) {  // newest first, and a chat that spoke today belongs under Today
