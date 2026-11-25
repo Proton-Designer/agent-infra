@@ -4,6 +4,7 @@ actor; turning something OFF is two-step enforced on the server (`confirm=yes`),
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -16,7 +17,7 @@ from hub.console import agents as agents_view
 from hub.console import brain, dod, security, service
 from hub.console import confirm as step2
 from hub.dashboard import auth
-from hub.dashboard.router import _oauth_view, _owner_or_redirect, render
+from hub.dashboard.router import _oauth_view, _owner_or_redirect, _paused, render
 
 # The graph libraries (vendored 3d-force-graph / force-graph) position their own elements with style attributes, which the default
 # policy blocks. Only STYLES are relaxed, and only on this page: scripts stay `self` (no inline, no eval), as do connections and frames.
@@ -93,9 +94,25 @@ async def brain_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
 
 async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> dict:
     db, st = get_db(request), request.app.state
+    oauth = (
+        await _oauth_view(db, allow=st.settings.oauth_auto_approve)
+        if st.settings.public_oauth_enabled
+        else None
+    )
+    toks, svcs = await security.tokens_view(db), await agents_view.service_rows(db)
+    exp, dview = security.exposure_view(st), await dod.dod_view(db, st)
+    mt = service.newest_backup(st.settings.db_path)
     return {
-        "tokens": await security.tokens_view(db),
-        "services": await agents_view.service_rows(db),
+        "tokens": toks,
+        "services": svcs,
+        "access": security.access_rows(toks, svcs),
+        "tiles": security.tiles(
+            paused=await _paused(request),
+            exposure=exp,
+            dod=dview,
+            backup_age_s=(time.time() - mt) if mt else None,
+            pending=len(oauth["pending"]) if oauth else None,
+        ),
         "audit": await security.audit_view(db, f or security.audit_filters("", "", "", "")),
         "exposure": security.exposure_view(st),
         "dod": await dod.dod_view(db, st),

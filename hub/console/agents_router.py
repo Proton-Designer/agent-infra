@@ -17,7 +17,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
-from hub.console import service
+from hub.console import register, service
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -172,4 +172,113 @@ async def rotate(
         agent_id=agent_id,
         token=made.token,
         expires=made.expires_at,
+    )
+
+
+# ---------------------------------------------------------------- Register agent (TASK-184)
+TAILNET_MCP = "https://mini.tail497910.ts.net:8443/mcp"  # docs/hub-agent-guide.md: the tailnet address of the hub's MCP endpoint
+
+
+def _hub_mcp_url(request: Request) -> str:
+    """The address a local agent connects to: this console's own tailnet host when it was reached through one, else the documented one."""
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net", host):
+        return f"https://{host}:8443/mcp"
+    return TAILNET_MCP
+
+
+def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
+    r = render(
+        request,
+        name,
+        kinds=register.LOCAL_KINDS,
+        tiers=register.TIERS,
+        machines=register.MACHINES,
+        **kw,
+    )
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+@router.get("/agents/register", response_class=HTMLResponse)
+async def register_drawer(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return _reg(request, "console/_register.html", step="choose", f=None, error="")
+
+
+@router.get("/agents/register/local", response_class=HTMLResponse)
+async def register_local(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return _reg(request, "console/_register_local.html", f=None, error="")
+
+
+@router.get("/agents/register/cloud", response_class=HTMLResponse)
+async def register_cloud(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    from hub.dashboard.router import _oauth_view, _public_origin
+
+    st = request.app.state
+    origin = _public_origin(request)
+    oauth = (
+        await _oauth_view(get_db(request), allow=st.settings.oauth_auto_approve, origin=origin)
+        if st.settings.public_oauth_enabled
+        else None
+    )
+    return _reg(
+        request,
+        "console/_register_cloud.html",
+        origin=origin,
+        mcp_url=f"{origin}/mcp" if origin else "",
+        oauth=oauth,
+        vendors=register.VENDORS,
+    )
+
+
+@router.post("/agents/register", response_class=HTMLResponse)
+async def register_create(
+    request: Request,
+    id: str = Form(default="", max_length=80),
+    display_name: str = Form(default="", max_length=120),
+    kind: str = Form(default="", max_length=40),
+    tier: str = Form(default="local", max_length=20),
+    machine: str = Form(default="", max_length=64),
+    purpose: str = Form(default="", max_length=600),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    typed = dict(
+        id=id, display_name=display_name, kind=kind, tier=tier, machine=machine, purpose=purpose
+    )
+    form, error = register.validate(id, display_name, kind, tier, machine, purpose)
+    if form is None:
+        return _reg(request, "console/_register_local.html", f=None, error=error, v=typed)
+    db = get_db(request)
+    try:
+        made = await agents.create_permanent(
+            db,
+            ctx.agent_id,
+            id=form.id,
+            kind=form.kind,
+            tier=form.tier,
+            scopes=register.default_scopes(form.tier),
+            display_name=form.display_name or None,
+            machine=form.machine or None,
+            agent_card={"purpose": form.purpose} if form.purpose else None,
+            wake_policy=request.app.state.wake_policy,
+        )
+    except agents.AgentError as e:
+        msg = "That id is already taken." if e.status == 409 else e.message
+        return _reg(request, "console/_register_local.html", f=None, error=msg, v=typed)
+    async with db.write() as c:
+        await audit(
+            c,
+            ctx.agent_id,
+            "console.agent_create",
+            form.id,
+            {"kind": form.kind, "tier": form.tier, "ip": client_ip(request)},
+        )
+    return _reg(
+        request,
+        "console/_register_done.html",
+        f=form,
+        token=made.token,
+        expires=made.expires_at,
+        snip=register.snippet(_hub_mcp_url(request), form.id),
     )
