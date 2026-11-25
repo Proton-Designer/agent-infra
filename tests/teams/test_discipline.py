@@ -221,3 +221,42 @@ async def test_an_agent_in_two_teams_with_a_task_in_one_is_tracked_everywhere(hu
     assert (
         await discipline.scan(hub.db) == []
     )  # a task in kg2 also covers its membership of `other`
+
+
+def _iso(dt):
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def test_closing_the_last_card_is_not_untracked_work_but_new_work_afterwards_is(hub):
+    """TASK-188b: complete the last card -> idle -> no nudge; a message minutes later with no task -> nudged."""
+    t = await make_team(hub)
+    await running(hub)
+    k = (
+        await t.call(
+            "e1", "POST", "/v1/teams/kg2/tasks", json={"title": "Wire the API", "assignee": E1}
+        )
+    ).json()
+    await t.call("e1", "PUT", f"/v1/tasks/{k['id']}/stage", json={"stage": "in_progress"})
+    done = await t.call("e1", "PUT", f"/v1/tasks/{k['id']}/stage", json={"stage": "complete"})
+    assert done.status_code == 200
+    await say(t, text="done, report")  # the report right after closing the card
+    # the wrap-up (the move's own audit row, the report) is all there is: nobody is flagged, now or a minute later
+    assert await discipline.scan(hub.db) == []
+    assert await discipline.sweep(hub.db, hub.app.state) == [] and await reminders(hub, E1) == []
+    closed = datetime.fromisoformat(
+        (
+            await hub.db.fetchone(
+                "SELECT MAX(updated_at) AS t FROM tasks WHERE assignee_id=?", (E1,)
+            )
+        )["t"].replace("Z", "+00:00")
+    )
+    # then, five minutes after closing, a message with no task: that is new, untracked work
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) SELECT 'late-msg', t.room_id, ?, 'text', 'new work', ? FROM teams t WHERE t.id='kg2'",
+            (E1, _iso(closed + timedelta(minutes=5))),
+        )
+    assert await discipline.scan(hub.db, closed + timedelta(minutes=6)) == [("kg2", E1)]
+    assert (
+        await discipline.scan(hub.db, closed + timedelta(minutes=30)) == []
+    )  # quiet again once 20 min have passed

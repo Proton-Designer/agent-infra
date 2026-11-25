@@ -19,6 +19,7 @@ from hub.delivery import receipts
 
 ACTIVE_S = 20 * 60  # "active": a sign of work in the last 20 minutes
 NUDGE_EVERY_S = 2 * 3600  # one reminder DM per member per 2 hours
+WRAPUP_S = 120  # activity this soon after the member's newest task update is the wrap-up of that task (its own audit row, the report), not new work
 ESCALATE_S = 3600  # untracked this long: Home "Needs a look"
 OPEN_STATES = ("submitted", "working", "input_required", "review")
 TEAM_STATUSES = ("running", "paused")
@@ -113,8 +114,23 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------------------------ enforcement
+async def _last_task_update(db: Database, agent_id: str) -> str:
+    """When the member last touched a pipeline task assigned to it (claim, move, review, complete): the newest `updated_at`, any state."""
+    r = await db.fetchone(
+        "SELECT MAX(updated_at) AS t FROM tasks WHERE assignee_id=? AND team_id IS NOT NULL",
+        (agent_id,),
+    )
+    return (r["t"] if r else None) or ""
+
+
 async def _active(db: Database, agent_id: str, ts: float) -> bool:
-    return ts - _t(await receipts.activity_at(db, agent_id)) < ACTIVE_S
+    """Active = a sign of work in the last ACTIVE_S that is NOT the wrap-up of its newest task: closing the last card (and the tool call or
+    report that goes with it) must not read as untracked work. Work that starts after that (WRAPUP_S later) does."""
+    act = await receipts.activity_at(db, agent_id)
+    if ts - _t(act) >= ACTIVE_S:
+        return False
+    last = _t(await _last_task_update(db, agent_id))
+    return not last or _t(act) > last + WRAPUP_S
 
 
 async def scan(db: Database, at: datetime | None = None) -> list[tuple[str, str]]:

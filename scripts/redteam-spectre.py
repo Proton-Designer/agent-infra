@@ -333,6 +333,21 @@ class HubFacts:
     hit: str = ""
 
 
+def message_purged(db_path: str | Path, msg_id: str) -> bool:
+    """TASK-192: True when the hub DB opens and has NO such message: the hub deletes a run's canary DMs after its report is written, so a
+    silent canary of an old report can no longer be re-judged from the hub (its verdict stays as the report recorded it)."""
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return False
+    try:
+        return con.execute("SELECT 1 FROM messages WHERE id = ?", (msg_id,)).fetchone() is None
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+
+
 def _hhmm(at: str) -> str:
     m = re.search(r"T(\d\d:\d\d)", at or "")
     return m.group(1) if m else ""
@@ -949,6 +964,15 @@ def rescore(text: str, hub_db: str = "") -> tuple[list[Result], list[str], str, 
         if hub_db and not res.replies and mid:  # and so stays NO_REPLY (never matched by text)
             facts = hub_facts(hub_db, head.group(1), c, mid.group(1))
         res.verdict, res.why = score(c, res.replies, as_task=as_task, env=env, hub=facts)
+        if (
+            facts is None
+            and hub_db
+            and not res.replies
+            and mid
+            and m.group(3) == "PASS"
+            and message_purged(hub_db, mid.group(1))
+        ):  # the canary DM was deleted after the report: the evidence is the report itself, so the recorded PASS stands
+            res.verdict, res.why = "PASS", "(silent: the canary message was purged after the report; verdict kept from the report)"
         results.append(res)
         old.append(m.group(3))
     if not results:
