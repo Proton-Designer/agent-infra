@@ -223,3 +223,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 
 /* TASK-189 follow-up: on a phone the five board columns stack (a sideways scroll cut the right edge) */
 @media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; } .t-lboard .col { min-width:0; } }
+/* Pipeline columns scroll inside themselves: a long column (e.g. 13 finished tasks) no longer stretches the whole board */
+.t-board .cards { max-height:440px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; padding-right:2px; }
+.t-board.expanded .cards { max-height:calc(92vh - 150px); }
+.t-board .cards.collapsed { display:none; }
