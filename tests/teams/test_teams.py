@@ -572,7 +572,9 @@ async def test_lead_of_team_a_has_no_reach_into_team_b(hub):
     assert zd not in ids and own in ids
     # the reverse direction, and the positive control: hub:teams (director) and the owner do reach team zz
     assert (await t.call("lead_b", "GET", "/v1/teams/kg2")).status_code == 404
-    assert (await t.call("lead_b", "POST", "/v1/teams/kg2/pause")).status_code == 404
+    assert (
+        await t.call("lead_b", "POST", "/v1/teams/kg2/pause")
+    ).status_code == 403  # TASK-196: a lead of another team is refused outright
     assert (await t.call("director", "GET", "/v1/teams/zz")).status_code == 200
     assert (
         await t.call("director", "PATCH", "/v1/teams/zz", json={"focus": "x"})

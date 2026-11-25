@@ -24,6 +24,7 @@ from hub.teams import pipeline as pipe
 from hub.teams import provision as prov
 from hub.teams import service as svc
 from hub.teams import stats as tstats
+from hub.teams import status as tstatus
 
 RUN_STEPS = ("validate", "identities", "charter", "grounding", "launch", "kickoff", "supervisor")
 STEP_STATE = {
@@ -270,6 +271,11 @@ class DbTeams(td.TeamsSource):
             "busy": sum(1 for m in ms if m["status"] == "busy"),
             "warn_ctx": any(m["ctx_pct"] >= 75 for m in ms),
         }
+        out["state"] = tstatus.derive(
+            str(t.get("status") or ""),
+            [m["status"] for m in ms],
+            await tstatus.load_pause(self.db, str(t.get("id") or "")),
+        )  # TASK-196: the one label the card and the team page show
         st = self._stats_view(stats) if stats else {}
         out["stats"] = st
         out["late"] = st.get("late", 0)

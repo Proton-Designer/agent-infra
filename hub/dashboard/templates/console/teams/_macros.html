@@ -1,7 +1,16 @@
 {# TASK-152 shared pieces. Everything is autoescaped text; classes come from fixed sets. #}
 {% macro avatar(name, status="", color="") -%}<span class="t-av c-{{ color or 'slate' }}" title="{{ name }}">{{ (name or '?')[:2]|upper }}{% if status %}<i class="t-dot s-{{ status }}"></i>{% endif %}</span>{%- endmacro %}
 {% macro stack(members, limit=4) -%}<span class="t-stack">{% for m in members[:limit] %}{{ avatar(m.name, m.status, m.color or '') }}{% endfor %}{% if members|length > limit %}<span class="t-av more">+{{ members|length - limit }}</span>{% endif %}</span>{%- endmacro %}
-{% macro pill(status) -%}{% set label = {"running":"Running","paused":"Paused","provisioning":"Provisioning","failed":"Failed","stopped":"Stopped","archived":"Archived"}.get(status, status) %}<span class="t-pill p-{{ status }}">{% if status == "provisioning" %}<i class="t-spin"></i>{% endif %}{{ label }}</span>{%- endmacro %}
+{% macro pill(team) -%}{% set st = team.state if team.state else {"key": team.status, "label": (team.status or "")|capitalize, "tip": "", "reason": "", "resumes_at": none} %}<span class="t-pill p-{{ st.key }}" title="{{ st.tip }}">{% if st.key == "provisioning" %}<i class="t-spin"></i>{% endif %}{{ st.label }}{% if st.key == "paused" and st.reason %}<span class="p-why"> · {{ st.reason }}{% if st.resumes_at %} · resumes at {{ st.resumes_at|t12 }}{% endif %}</span>{% endif %}</span>{%- endmacro %}
 {% macro model(m) -%}<span class="t-chip m-{{ m }}">{{ m }}</span>{%- endmacro %}
 {% macro ctx(p) -%}{% set v = [[p|int, 0]|max, 100]|min %}<span class="t-ctx{% if v >= 75 %} hot{% elif v >= 55 %} warm{% endif %}" title="context {{ v }}%" role="img" aria-label="context {{ v }}%"><i class="w{{ (v // 5) * 5 }}"></i></span>{%- endmacro %}
 {% macro skel(kind="cards", n=3) -%}<div class="t-skel k-{{ kind }}" aria-hidden="true">{% for i in range(n) %}<div class="sk-card"><i class="sk l1"></i><i class="sk l2"></i><i class="sk l3"></i></div>{% endfor %}</div><span class="sr">Loading…</span>{%- endmacro %}
+
+{% macro status_help() -%}<details class="t-card t-help"><summary>What the statuses mean</summary><dl class="t-pol">
+<div><dt>Provisioning</dt><dd>Being set up: identities, charter and sessions are being created.</dd></div>
+<div><dt>Working</dt><dd>Running, and at least one member is busy right now.</dd></div>
+<div><dt>Idle</dt><dd>Running, but every member is idle: nobody is working. This is what a team looks like after you told it to stop in chat, if it did not pause itself.</dd></div>
+<div><dt>Paused</dt><dd>Members checkpointed and stopped. Shows why: you or the team lead paused it (stays paused until resumed), or the usage limit (resumes by itself at the time shown).</dd></div>
+<div><dt>Stopped</dt><dd>Sessions are shut down. Start brings every member back where it left off.</dd></div>
+<div><dt>Failed</dt><dd>Setup or a lifecycle step failed; the team page shows the step.</dd></div>
+<div><dt>Archived</dt><dd>Kept for the record; nothing runs.</dd></div></dl></details>{%- endmacro %}

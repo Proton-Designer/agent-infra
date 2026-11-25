@@ -417,6 +417,8 @@ def test_usage_pause_at_threshold_and_resume_after_reset(rig):
     pause = json.loads((rig.home / ".agent-team" / "PAUSE").read_text())
     assert pause["resume_at"] == rig.now + 180  # reset + 60 s
     assert rig.hub.states[-1][2][0]["state"] == "paused"
+    note = rig.hub.pauses[-1][1]  # TASK-196: the hub is told why and until when
+    assert note and "95%" in note["reason"] and note["resume_at"] == pause["resume_at"]
     # the pause gate really denies work while PAUSE exists
     gate = rig.home / ".agent-team" / "bin" / "pause-gate.sh"
     import subprocess
@@ -456,6 +458,9 @@ def test_usage_pause_at_threshold_and_resume_after_reset(rig):
     assert (
         rig.reg.status(rig.slug) == "running" and not (rig.home / ".agent-team" / "PAUSE").exists()
     )
+    rig.now += 31
+    rig.sup.tick()
+    assert rig.hub.pauses[-1][1] is None  # running again: the hub's pause note is cleared
     assert wait_for(
         lambda: (
             any(m.startswith("Resume:") for m in rig.messages(rig.lead))

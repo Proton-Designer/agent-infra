@@ -119,6 +119,11 @@ def _lifecycle_route(action: str) -> None:
         ctx: AuthContext = Depends(current_agent),
         db: Database = Depends(get_db),
     ) -> dict[str, Any]:
+        if action in (
+            "pause",
+            "resume",
+        ):  # TASK-196: a lead pauses/resumes ITS team only; anyone else 403
+            return await service.lead_lifecycle(db, _st(request), ctx, team, action)
         return await service.lifecycle(db, _st(request), ctx, team, action)
 
     handler.__name__ = f"team_{action}"
@@ -185,7 +190,9 @@ async def member_state(
     m = body.get("members")
     if not isinstance(m, list):
         raise HubError(422, "members must be a list")
-    return await service.report_member_state(db, _st(request), ctx, team, m, body.get("host"))
+    return await service.report_member_state(
+        db, _st(request), ctx, team, m, body.get("host"), body.get("pause")
+    )
 
 
 @router.get("/v1/teams/{team}/links")

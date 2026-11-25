@@ -289,6 +289,47 @@ async def unblock_task(
     return {"id": t["id"], "stage": t["stage"]}
 
 
+def _lead_pause_out(r: dict[str, Any]) -> dict[str, Any]:
+    t = r["team"]
+    return {
+        "team": t["id"],
+        "status": t["status"],
+        "queued": r["run"] is not None,
+        "noop": r["noop"],
+    }
+
+
+@tool(
+    "Team LEAD only, for your OWN team: pause it. Call this when Ayman tells the team in chat to pause or stop for now. Queues the same "
+    "pause as the console Pause button (members checkpoint and go idle; real-work tools are held). Stays paused until resume_team.",
+    public=False,
+)
+async def pause_team(
+    ctx: Context,
+    team: Annotated[str, Field(max_length=80)],
+    reason: Annotated[str | None, Field(max_length=300)] = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    return _lead_pause_out(
+        await service.lead_lifecycle(state.db, state, who, team, "pause", reason)
+    )
+
+
+@tool(
+    "Team LEAD only, for your OWN team: resume a paused team. Call this when Ayman tells the team in chat to continue.",
+    public=False,
+)
+async def resume_team(
+    ctx: Context,
+    team: Annotated[str, Field(max_length=80)],
+    reason: Annotated[str | None, Field(max_length=300)] = None,
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    return _lead_pause_out(
+        await service.lead_lifecycle(state.db, state, who, team, "resume", reason)
+    )
+
+
 @tool(
     "A team's pipeline (counts + tasks), optionally one `stage` or one `assignee`: a freshly compacted agent sees its queue here.",
     read_only=True,
