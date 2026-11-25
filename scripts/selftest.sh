@@ -16,7 +16,7 @@ HERE="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$HERE/.."
 DOD="${DOD:-$HERE/dod-check.sh}"; DRILL_BACKUP="${DRILL_BACKUP:-$HERE/drill-backup.sh}"
 TSX="${TSX:-$HERE/tailscale-expose.sh}"; TASKCHECK="${TASKCHECK:-$HERE/selftest-task.sh}"; SECURITY="${SECURITY:-security}"
-POST="${POST:-uv run --frozen --no-dev python $HERE/selftest_post.py}"
+POST="${POST:-}"  # override for tests; the default is run by post() below so a path with spaces (Application Support) stays one word
 
 TOKEN="${HUB_TOKEN_SELFTEST:-}"
 [ -n "$TOKEN" ] || TOKEN="$("$SECURITY" find-generic-password -a selftest -s agent-hub-selftest -w 2>/dev/null || true)"
@@ -52,6 +52,9 @@ item funnel-exposure "$TSX" check
 HUB_TOKEN_ADMIN="$TOKEN" item task-roundtrip "$TASKCHECK"   # the check reads the token from its environment
 
 echo "selftest:" "$(tr '\n' ' ' <"$RESULTS")"   # names + PASS/FAIL only
-# shellcheck disable=SC2086
-$POST "$RESULTS" || { echo "selftest: could not post the summary to #ops" >&2; exit 1; }
+post() {
+  # shellcheck disable=SC2086
+  if [ -n "$POST" ]; then $POST "$1"; else uv run --frozen --no-dev python "$HERE/selftest_post.py" "$1"; fi
+}
+post "$RESULTS" || { echo "selftest: could not post the summary to #ops" >&2; exit 1; }
 exit "$bad"

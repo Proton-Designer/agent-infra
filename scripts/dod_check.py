@@ -785,6 +785,10 @@ def default_db() -> Path:
 
 def default_redteam_globs() -> list[str]:
     g = [str(REPO / ".claude" / "overnight" / "*" / "audit" / "redteam-*.md")]
+    # prod runs from the deploy checkout, which has no run folders (gitignored): also read the dev repo's, where the reports are written
+    dev = Path(os.environ.get("AGENT_INFRA_DEV_REPO") or Path.home() / "dev" / "agent-infra")
+    if dev.resolve() != REPO.resolve():
+        g.append(str(dev / ".claude" / "overnight" / "*" / "audit" / "redteam-*.md"))
     if os.environ.get("SD"):
         g.insert(0, str(Path(os.environ["SD"]) / "audit" / "redteam-*.md"))
     return g
