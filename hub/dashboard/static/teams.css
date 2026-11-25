@@ -220,3 +220,6 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
   .t-ltab td[data-label]::before { content:attr(data-label); display:block; font-size:10.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); margin-bottom:1px; } .t-ltab .ltitle { white-space:normal; }
   .t-ltab td.ti .ltitle { overflow:visible; }
 }
+
+/* TASK-189 follow-up: on a phone the five board columns stack (a sideways scroll cut the right edge) */
+@media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; } .t-lboard .col { min-width:0; } }

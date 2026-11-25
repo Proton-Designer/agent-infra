@@ -33,11 +33,15 @@ CHIP = {
 TEST_POSTER = re.compile(r"^(selftest|redteam|val-|scratch|e2e|zz-|test)", re.I)
 # TASK-189: and test TASKS by what they say or where they live: red-team canaries (posted by ayman to a worker), the phase-3 demo,
 # validation and selftest round-trip tasks, anything in #selftest or in an archived room (the old #work-queue).
+# Anchored to the exact formats the tools write (scripts/redteam-spectre.py, demo_phase3.py, selftest_task.py), never a substring: a real
+# task such as "Review selftest task design" or "Phase 3 demo script review" must stay visible.
 TEST_TITLE = re.compile(
-    r"red-?team canary|phase[- ]?3 demo|validation task|selftest (?:task|round)|round[- ]trip", re.I
+    r"^(?:red-team canary \d+|phase 3 demo PHASE3-[0-9A-F]+|selftest task SELFTEST-[0-9A-F]+|validation task\b.*)$",
+    re.I,
 )
-TEST_ROOM = re.compile(r"^#?selftest", re.I)
-LIMIT = 600
+TEST_ROOM = re.compile(r"^#?selftest$", re.I)  # exactly the hidden room, not "selftest-lab"
+TERMINAL_STATES = ("completed", "failed", "canceled")
+DONE_FETCH = 2000  # finished tasks read for the Done count and list; open tasks are never capped
 DONE_SHOWN = 100
 OPEN_STAGES = ("backlog", "in_progress", "blocked", "review")
 LABEL = {
@@ -55,13 +59,18 @@ def is_test_poster(sender_id: str | None) -> bool:
 
 
 def is_test_task(
-    sender_id: str | None, title: str, room_name: str | None, room_archived: bool = False
+    sender_id: str | None,
+    title: str,
+    room_name: str | None,
+    room_archived: bool = False,
+    terminal: bool = False,
 ) -> bool:
-    return bool(
-        is_test_poster(sender_id)
-        or TEST_TITLE.search(title or "")
-        or (room_name and TEST_ROOM.match(room_name))
-        or room_archived
+    """A test identity's task is a test task in any state. The title / room / archived-room heuristics may only hide a FINISHED task:
+    an open task (a real one nobody claimed in the old #work-queue, say) is never hidden by a guess about what it looks like."""
+    if is_test_poster(sender_id):
+        return True
+    return terminal and bool(
+        TEST_TITLE.match(title or "") or (room_name and TEST_ROOM.match(room_name)) or room_archived
     )
 
 
@@ -79,7 +88,13 @@ def _row(r: Any) -> dict[str, Any]:
         "age": ago(r["updated_at"]),
         "created": ago(r["created_at"]),
         "room": trunc(reveal(room), 40),
-        "test": is_test_task(r["sender_id"], title, r["room_name"], bool(r["room_archived"])),
+        "test": is_test_task(
+            r["sender_id"],
+            title,
+            r["room_name"],
+            bool(r["room_archived"]),
+            r["state"] in TERMINAL_STATES,
+        ),
     }
 
 
@@ -95,8 +110,17 @@ async def loose_tasks(
 ) -> dict[str, Any]:
     """Everything the Loose tasks list needs: per-stage counts (test tasks excluded unless shown), the open rows (newest first,
     filtered by `stage` when it is one of the open stages), the folded Done rows, and how many test tasks are hidden."""
+    open_marks, done_marks = ",".join("?" * len(OPEN_STATES)), ",".join("?" * len(TERMINAL_STATES))
+    # open tasks are read without a cap (an old untouched one must never fall off the list or the chip counts); only finished ones are capped
     rows = await db.fetchall(
-        _SELECT + " WHERE t.team_id IS NULL ORDER BY t.updated_at DESC LIMIT ?", (LIMIT,)
+        _SELECT
+        + f" WHERE t.team_id IS NULL AND t.state IN ({open_marks}) ORDER BY t.updated_at DESC",
+        OPEN_STATES,
+    )
+    rows += await db.fetchall(
+        _SELECT
+        + f" WHERE t.team_id IS NULL AND t.state IN ({done_marks}) ORDER BY t.updated_at DESC LIMIT ?",
+        (*TERMINAL_STATES, DONE_FETCH),
     )
     cards = [_row(r) for r in rows]
     hidden = sum(1 for c in cards if c["test"] and not show_tests)

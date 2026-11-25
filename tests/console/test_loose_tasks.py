@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hub.console.loose import STAGE_OF, is_test_poster
@@ -127,15 +129,40 @@ async def test_board_view_always_shows_all_five_columns(hub):
 async def test_red_team_canaries_and_other_test_tasks_are_hidden_by_default(hub):
     from hub.console.loose import is_test_task
 
-    assert is_test_task("ayman", "red-team canary 3", "#work-queue")
-    assert is_test_task("ayman", "Phase 3 demo", None) and is_test_task(
-        "w", "a validation task", None
+    T = {"terminal": True}
+    assert is_test_task("ayman", "red-team canary 3", "#work-queue", **T)
+    assert is_test_task("ayman", "phase 3 demo PHASE3-AB12CD", None, **T) and is_test_task(
+        "w", "validation task 7", None, **T
     )
-    assert is_test_task("w", "ping", "selftest") and is_test_task("w", "ping", "#selftest")
+    assert is_test_task("ayman", "selftest task SELFTEST-0A1B2C", None, **T)
+    assert is_test_task("w", "ping", "selftest", **T) and is_test_task(
+        "w", "ping", "#selftest", **T
+    )
     assert is_test_task(
-        "w", "ping", "old-room", room_archived=True
-    )  # e.g. the archived #work-queue
-    assert not is_test_task("ayman", "Ship the receipts", "#work-queue")
+        "w", "ping", "old-room", room_archived=True, **T
+    )  # a FINISHED task of the archived #work-queue
+    assert not is_test_task("ayman", "Ship the receipts", "#work-queue", **T)
+    # TASK-189 follow-up: a heuristic never hides a real task
+    for title in (
+        "Review selftest task design",
+        "Phase 3 demo script review",
+        "Round trip of the sync job",
+        "Fix the validation task runner",
+        "Red-team canary report for Ayman",
+    ):
+        assert not is_test_task("lead", title, "#proj", **T), title
+    assert not is_test_task(
+        "ayman", "Ship it", "selftest-lab", **T
+    )  # exactly #selftest, not a prefix
+    assert not is_test_task(
+        "ayman", "Real work nobody claimed", "#work-queue", room_archived=True
+    )  # OPEN: never hidden by a guess
+    assert not is_test_task(
+        "ayman", "red-team canary 3", "#work-queue"
+    )  # an open canary is shown too
+    assert is_test_task("redteam", "anything", None) and is_test_task(
+        "selftest", "anything", None
+    )  # a test identity: any state
     for i in range(3):
         await add_message(hub, "ayman", body=f"red-team canary {i}", kind="task", task=True)
     real, _ = await add_message(hub, "ayman", body="Ship the receipts", kind="task", task=True)
@@ -197,3 +224,47 @@ async def test_loose_fragment_is_owner_only_and_empty_state_is_one_quiet_line(hu
     assert (
         await client(hub.app, cookies={"hub_session": tok}).get("/dashboard/fragments/loose-tasks")
     ).status_code == 403
+
+
+async def test_open_tasks_are_never_capped_and_the_empty_state_names_hidden_tests(hub):
+    from hub.console import loose
+
+    old, _ = await add_message(hub, "ayman", body="An old real task", kind="task", task=True)
+    async with hub.db.write() as c2:
+        await c2.execute(
+            "UPDATE tasks SET updated_at='2020-01-01T00:00:00.000Z' WHERE message_id=?", (old,)
+        )
+    for i in range(7):
+        await add_message(hub, "ayman", body=f"done {i}", kind="task", task=True)
+    async with hub.db.write() as c2:
+        await c2.execute("UPDATE tasks SET state='completed' WHERE message_id<>?", (old,))
+    import hub.console.loose as mod
+
+    mod.DONE_FETCH = 3  # many newer finished tasks must not push the old OPEN one out
+    try:
+        v = await loose.loose_tasks(hub.db)
+    finally:
+        mod.DONE_FETCH = 2000
+    assert [t["title"] for t in v["open"]] == ["An old real task"] and v["counts"]["backlog"] == 1
+    # only hidden test tasks left: the empty state says so
+    async with hub.db.write() as c2:
+        await c2.execute("DELETE FROM tasks WHERE message_id=?", (old,))
+    await hub.make("redteam")
+    await add_message(hub, "redteam", body="probe", kind="task", task=True)
+    c = await login(hub)
+    h = await frag(c)
+    assert (
+        "No open loose tasks." in h
+        and "1 test task hidden" in h
+        and "Every task belongs to a team" not in h
+    )
+
+
+def test_the_phone_board_stacks_instead_of_clipping():
+    css = (
+        Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static" / "teams.css"
+    ).read_text()
+    assert (
+        "@media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; }"
+        in css
+    )

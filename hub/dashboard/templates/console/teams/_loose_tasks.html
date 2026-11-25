@@ -24,6 +24,6 @@
 {% else %}<p class="muted none">Nothing here.</p>{% endfor %}{% if col|length > 30 %}<p class="muted small none">+ {{ col|length - 30 }} more: use the list</p>{% endif %}</div></section>{% endfor %}</div>
 {% else %}
 {% if v.open %}<div class="t-ltabw">{{ table(v.open) }}</div>
-{% elif v.stage != 'complete' %}<p class="t-lempty"><b>No loose tasks{% if v.stage %} {{ v.labels[v.stage]|lower }}{% endif %}.</b> <span class="muted">Every task belongs to a team.</span> <a href="/dashboard/agents">Open Teams</a></p>{% endif %}
+{% elif v.stage != 'complete' %}{% if v.hidden_tests and not v.show_tests and not v.stage %}<p class="t-lempty"><b>No open loose tasks.</b> <span class="muted">{{ v.hidden_tests }} test task{{ "s" if v.hidden_tests != 1 }} hidden.</span> <a href="/dashboard/agents">Open Teams</a></p>{% else %}<p class="t-lempty"><b>No loose tasks{% if v.stage %} {{ v.labels[v.stage]|lower }}{% endif %}.</b> <span class="muted">Every task belongs to a team.</span> <a href="/dashboard/agents">Open Teams</a></p>{% endif %}{% endif %}
 {% if v.counts.complete %}<details class="t-done"{% if v.stage == 'complete' %} open{% endif %}><summary><span class="car" aria-hidden="true"></span>Done · {{ v.counts.complete }}</summary><div class="t-ltabw">{{ table(v.done) }}</div>{% if v.done_more %}<p class="muted small">Newest {{ v.done|length }} shown; {{ v.done_more }} older not listed.</p>{% endif %}</details>{% endif %}
 {% endif %}
