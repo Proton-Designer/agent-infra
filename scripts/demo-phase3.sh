@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 3 demo: post a task to #work-queue, watch mini-worker claim it, go busy and complete it; prints PASS/FAIL.
+# Phase 3 demo: post a task to mini-worker, watch it claim it, go busy and complete it; prints PASS/FAIL.
 #   HUB_TOKEN_ADMIN=... scripts/demo-phase3.sh [--worker mini-worker] [--timeout-s 300] [--strict]
 # Without HUB_TOKEN_ADMIN it reads the Keychain item agent-hub-admin (account ayman) if present. Needs the hub and
 # the mini-worker LaunchAgent running (integrations/launchd/install-mini-worker.sh). Spends ONE agent run.

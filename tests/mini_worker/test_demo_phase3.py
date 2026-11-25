@@ -72,7 +72,7 @@ async def test_pass_timeline_claimed_busy_completed_and_result_dm(env: Env):
     assert {"working", "completed"} <= d.states.keys() and d.busy_at is not None and d.result_ok
     assert d.states["working"] <= d.states["completed"]
     text = demo.render(d)
-    assert "posted to #work-queue" in text and "presence busy" in text and "PASS" in text
+    assert "task posted to mini-worker" in text and "presence busy" in text and "PASS" in text
     assert "task completed" in text and "result DM" in text
 
 
@@ -91,6 +91,9 @@ async def test_fail_when_the_task_fails(env: Env):
 @with_env
 async def test_fail_when_nobody_claims_it(env: Env):
     await env.agent("poster")
+    await env.agent(
+        "mini-worker", "sdk_worker"
+    )  # exists (a task is addressed to it) but no worker process runs
     async with env.session("poster") as s:
 
         async def call(name: str, args: dict[str, Any]) -> Any:
