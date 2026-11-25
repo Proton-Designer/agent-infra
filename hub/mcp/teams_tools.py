@@ -317,7 +317,7 @@ async def list_pipeline(
 
 
 @tool(
-    "Post to a team's room, addressed to `mention` (default: the lead). A director that is not a member is joined first.",
+    "Post to a team's room, addressed to `mention` (default: the lead). A director that is not a member is joined first. If a human (ayman) will read it: one-line summary first, then short bullets; put IDs/paths in backticks. Agent-only: plain text.",
     public=False,
 )
 async def team_post(

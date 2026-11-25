@@ -6,7 +6,7 @@
    Message text is untrusted peer content: it is ONLY ever put into the page through textContent / text nodes. Never innerHTML. */
 (function () {
   "use strict";
-  var doc = document, GROUP_MS = 5 * 60 * 1000, CLAMP_PX = 220;
+  var doc = document, GROUP_MS = 5 * 60 * 1000, CLAMP_PX = 170;
   function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
   // ---------------------------------------------------------------- small helpers
@@ -24,14 +24,42 @@
   function when(li) { var t = Date.parse(li.getAttribute("data-ts") || ""); return isNaN(t) ? null : new Date(t); }
 
   // ---------------------------------------------------------------- safe markdown-ish rendering (text nodes only)
+  // ---------------------------------------------------------------- ID chips (TASK-197): long opaque ids become "abcd…wxyz" chips (copy on click, full id in the title)
+  var ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/, SHA = /^[0-9a-f]{7,40}$/, TOKEN = /[A-Za-z0-9_-]{7,44}/g;
+  function idKind(t) {
+    var dg = /\d/.test(t), lt = /[A-Za-z]/.test(t); if (!dg || !lt) return null;
+    if (ULID.test(t)) return "ulid";
+    if (SHA.test(t)) return "sha";
+    if (t.length >= 25 && (t.match(/\d/g) || []).length >= 2 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/[-_]/g) || []).length <= 2 && !/^[-_]|[-_]$/.test(t)) return "drive";   // mixed case, like a real Drive id: lowercase-hyphen words (agent ids, run names) never match
+    return null;
+  }
+  var AFTER_NOTE = /(?:["\u201d\u2019']\s*[(\[:,\u2014\u2013-]*|\)\s*[:,\u2014\u2013-]?)\s*$/;   // a Drive id right after a quoted/parenthesized note name stays as written
+  function chip(parent, id, kind) {
+    var c = el("button", "idchip " + kind, id.slice(0, 4) + "\u2026" + id.slice(-4)); c.type = "button"; c.title = id + " (click to copy)"; c.setAttribute("data-id", id);
+    c.addEventListener("click", function (e) { e.preventDefault(); copy(id, c); }); parent.appendChild(c);
+    if (kind === "drive") { var a = el("a", "idopen", "\u2197"); a.href = "https://drive.google.com/open?id=" + encodeURIComponent(id); a.target = "_blank"; a.rel = "noopener noreferrer nofollow"; a.title = "Open in Google Drive"; a.setAttribute("aria-label", "Open in Google Drive"); parent.appendChild(a); }
+  }
+  function chipText(parent, str) {   // plain text with chips where an id stands alone
+    var last = 0, m; TOKEN.lastIndex = 0;
+    while ((m = TOKEN.exec(str))) {
+      var t = m[0], a = m.index, b = a + t.length, pc = a ? str.charAt(a - 1) : "", nc = str.charAt(b), nn = str.charAt(b + 1);
+      if (/[A-Za-z0-9_\-.\/\\@:#=%~]/.test(pc) || nc === "/" || nc === "\\" || nc === "@" || nc === ":" && /[A-Za-z0-9\/]/.test(nn) || nc === "." && /[A-Za-z0-9]/.test(nn) || /[A-Za-z0-9_-]/.test(nc)) continue;
+      var kind = idKind(t); if (!kind) continue;
+      if (kind === "drive" && AFTER_NOTE.test(str.slice(Math.max(0, a - 80), a))) continue;
+      if (a > last) parent.appendChild(doc.createTextNode(str.slice(last, a)));
+      chip(parent, t, kind); last = b;
+    }
+    if (last < str.length) parent.appendChild(doc.createTextNode(str.slice(last)));
+  }
   var LINK = /https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?]/;
+  function plain(parent, str) { chipText(parent, str); }
   function inline(parent, text) {
     // `code`, **bold**, *italic*, [label](http…), bare http(s) links, @mentions: found left to right, everything else is a text node
     var re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?])|(@[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?)/g, last = 0, m;
     while ((m = re.exec(text))) {
-      if (m.index > last) parent.appendChild(doc.createTextNode(text.slice(last, m.index)));
+      if (m.index > last) plain(parent, text.slice(last, m.index));
       var t = m[0];
-      if (m[1]) parent.appendChild(el("code", null, t.slice(1, -1)));
+      if (m[1]) { var cs = t.slice(1, -1), ck = /^[A-Za-z0-9_-]{7,44}$/.test(cs) ? idKind(cs) : null; if (ck) chip(parent, cs, ck); else parent.appendChild(el("code", null, cs)); }   // `id` in backticks becomes a chip too
       else if (m[2]) parent.appendChild(el("strong", null, t.slice(2, -2)));
       else if (m[3]) parent.appendChild(el("em", null, t.slice(1, -1)));
       else if (m[4]) { var k = t.indexOf("]("), a = el("a", null, t.slice(1, k)); a.href = t.slice(k + 2, -1); a.target = "_blank"; a.rel = "noopener noreferrer nofollow"; parent.appendChild(a); }
@@ -39,12 +67,25 @@
       else { var b = el("a", null, t); b.href = t; b.target = "_blank"; b.rel = "noopener noreferrer nofollow"; parent.appendChild(b); }
       last = m.index + t.length;
     }
-    if (last < text.length) parent.appendChild(doc.createTextNode(text.slice(last)));
+    if (last < text.length) plain(parent, text.slice(last));
   }
-  function render(host, raw) {
+  var TSEP = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+  function cells(ln) { var t = ln.trim(); if (t.charAt(0) === "|") t = t.slice(1); if (t.charAt(t.length - 1) === "|") t = t.slice(0, -1); return t.split("|").map(function (c) { return c.trim(); }); }
+  function sentenceEnd(str) { var m = /[.!?](?=\s)/.exec(str); return m ? m.index + 1 : -1; }
+  function render(host, raw, opts) {
     host.replaceChildren();
-    var lines = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n").split("\n"), i = 0, para = [];
-    function flush() { if (!para.length) return; var p = el("p"); para.forEach(function (ln, n) { if (n) p.appendChild(doc.createElement("br")); inline(p, ln); }); host.appendChild(p); para = []; }
+    var lede = !!(opts && opts.lede), lines = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n").split("\n"), i = 0, para = [];
+    function flush() {
+      if (!para.length) return; var p = el("p");
+      para.forEach(function (ln, n) {
+        if (n) p.appendChild(doc.createElement("br"));
+        if (n === 0 && lede && !host.children.length && !/^\s*(\*\*|__)/.test(ln)) {   // the lead line of a long agent message (not when it opens with bold)
+          var cut = para.length === 1 ? sentenceEnd(ln) : -1, first = cut > 0 && cut < ln.length - 1 ? ln.slice(0, cut) : ln, rest = first === ln ? "" : ln.slice(cut);
+          var sp = el("span", "lede"); inline(sp, first); p.appendChild(sp); if (rest) inline(p, rest);
+        } else inline(p, ln);
+      });
+      host.appendChild(p); para = [];
+    }
     while (i < lines.length) {
       var ln = lines[i], fence = /^```\s*([A-Za-z0-9_+-]*)\s*$/.exec(ln);
       if (fence) {
@@ -52,10 +93,23 @@
         while (i < lines.length && !/^```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
         i++; var pre = el("pre"), c = el("code", null, code.join("\n")); pre.appendChild(c); host.appendChild(pre); continue;
       }
-      var li = /^\s{0,3}([-*•]|\d+[.)])\s+(.*)$/.exec(ln);
+      if (/^\s{0,3}>/.test(ln)) {   // > blockquote: consecutive lines, one paragraph per blank ">" line
+        flush(); var bq = el("blockquote"), bp = [];
+        var bflush = function () { if (!bp.length) return; var q = el("p"); bp.forEach(function (x, n) { if (n) q.appendChild(doc.createElement("br")); inline(q, x); }); bq.appendChild(q); bp = []; };
+        while (i < lines.length && /^\s{0,3}>/.test(lines[i])) { var body = lines[i].replace(/^\s{0,3}>\s?/, ""); if (body.trim()) bp.push(body); else bflush(); i++; }
+        bflush(); host.appendChild(bq); continue;
+      }
+      if (ln.indexOf("|") >= 0 && i + 1 < lines.length && lines[i + 1].indexOf("-") >= 0 && TSEP.test(lines[i + 1]) && lines[i + 1].indexOf("|") >= 0) {   // simple pipe table: header, --- row, body rows
+        flush(); var head = cells(ln), tb = el("table"), th = el("thead"), hr = el("tr"); i += 2;
+        head.forEach(function (h) { var c = el("th"); inline(c, h); hr.appendChild(c); }); th.appendChild(hr); tb.appendChild(th);
+        var tbody = el("tbody");
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf("|") >= 0) { var tr = el("tr"); cells(lines[i]).slice(0, head.length).forEach(function (v) { var c = el("td"); inline(c, v); tr.appendChild(c); }); tbody.appendChild(tr); i++; }
+        tb.appendChild(tbody); var wrap = el("div", "mtable"); wrap.appendChild(tb); host.appendChild(wrap); continue;
+      }
+      var li = /^\s{0,3}([-*\u2022]|\d+[.)])\s+(.*)$/.exec(ln);
       if (li) {
         flush(); var ordered = /\d/.test(li[1]), list = el(ordered ? "ol" : "ul");
-        while (i < lines.length && (li = /^\s{0,3}([-*•]|\d+[.)])\s+(.*)$/.exec(lines[i]))) { var item = el("li"); inline(item, li[2]); list.appendChild(item); i++; }
+        while (i < lines.length && (li = /^\s{0,3}([-*\u2022]|\d+[.)])\s+(.*)$/.exec(lines[i]))) { var item = el("li"); inline(item, li[2]); list.appendChild(item); i++; }
         host.appendChild(list); continue;
       }
       var hd = /^(#{1,3})\s+(.*)$/.exec(ln);
@@ -95,7 +149,11 @@
     var d = when(li), tm = li.querySelector("time.ts");
     if (d && tm) { tm.textContent = clock(d); tm.title = window.Fmt ? window.Fmt.full(d) : ""; }
     var txt = li.querySelector(".mtext");
-    if (txt) { var raw = txt.textContent; txt.__raw = raw; render(txt, raw); }
+    if (txt) {
+      var raw = txt.textContent; txt.__raw = raw;
+      var agent = from && from !== "ayman" && !sys && !/^(system|status)$/.test(li.getAttribute("data-kind") || "");
+      render(txt, raw, { lede: agent && (raw.split("\n").length >= 3 || raw.length > 300) });
+    }
     if (sys) return;
     // avatar (first line of a group only; CSS hides it on continuation lines)
     var av = el("span", "av", initials(from)); av.setAttribute("aria-hidden", "true"); av.style.setProperty("--h", hue(from)); li.insertBefore(av, body);
@@ -169,5 +227,5 @@
   doc.addEventListener("DOMContentLoaded", function () { scan(); });
   if (doc.readyState !== "loading") scan();
   doc.addEventListener("htmx:afterSwap", function (e) { scan(e.target && e.target.parentNode ? e.target.parentNode : doc); });
-  window.Chat = { bubble: bubble, enhance: enhance, scan: scan, render: render };
+  window.Chat = { bubble: bubble, enhance: enhance, scan: scan, render: render, idKind: idKind };
 })();

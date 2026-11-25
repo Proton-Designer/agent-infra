@@ -1,0 +1,80 @@
+<!doctype html><meta charset="utf-8"><title>readable messages tests</title>
+<pre id="out">PENDING</pre>
+<ul id="feed" class="bubbles" data-chat></ul>
+<script src="../../../hub/dashboard/static/chat.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var C = window.Chat, fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function eq(a, b, msg) { ok(JSON.stringify(a) === JSON.stringify(b), msg + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); }
+  function R(raw, opts) { var h = document.createElement("div"); C.render(h, raw, opts); return h; }
+  function chips(raw) { return Array.prototype.map.call(R(raw).querySelectorAll(".idchip"), function (c) { return c.getAttribute("data-id"); }); }
+  var DRIVE = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms", ULID = "01M8A64D3G3W6ZA0PK8TX1TQE0", SHA = "7654d50a1b2c";
+
+  // ---- kinds
+  eq(C.idKind(DRIVE), "drive", "drive id"); eq(C.idKind(ULID), "ulid", "ulid"); eq(C.idKind(SHA), "sha", "git sha"); eq(C.idKind("7654d50"), "sha", "short sha, 7 chars");
+  eq(C.idKind("deadbeef"), null, "hex word without a digit"); eq(C.idKind("1234567"), null, "digits only"); eq(C.idKind("abcdef1"), "sha", "7 hex with a digit");
+  eq(C.idKind("cc-mini-run-20261121-1915-6cb0"), null, "agent / run names are not drive ids"); eq(C.idKind("getUserProfileByIdAndName2"), null, "camelCase identifier with one digit");
+  eq(C.idKind("Pneumonoultramicroscopicsilicovolcanoconiosis"), null, "a long word has no digits");
+
+  // ---- chips in text
+  var h = R("Wrote the note, id " + DRIVE + " and commit " + SHA + ", task " + ULID + ".");
+  eq(chips("Wrote the note, id " + DRIVE + " and commit " + SHA + ", task " + ULID + "."), [DRIVE, SHA, ULID], "all three become chips, in order");
+  var c0 = h.querySelector(".idchip.drive"); eq(c0.textContent, "1Bxi…upms", "first 4 + ellipsis + last 4"); ok(c0.title.indexOf(DRIVE) === 0, "title = the full id");
+  var a = h.querySelector("a.idopen"); ok(a && a.href === "https://drive.google.com/open?id=" + DRIVE && a.rel.indexOf("noopener") >= 0, "drive ids link to Drive with rel noopener");
+  ok(!h.querySelector(".idchip.sha + a") && h.querySelectorAll("a.idopen").length === 1, "only drive ids get a link");
+  eq(chips("see `" + DRIVE + "` and `" + SHA + "`"), [DRIVE, SHA], "ids in backticks become chips");
+  eq(R("run `ls -la`").querySelectorAll("code").length, 1, "ordinary code stays code");
+
+  // ---- false positives: real sentences, paths, urls, names
+  var NEG = [
+    "The 2026-11-25T20:13:03 run of cc-mini-run-20261121-1915-6cb0 finished with 318 passed.",
+    "Open /Users/aymanmohammed/dev/agent-infra-wt/eng1-197/hub/dashboard/static/chat.js now",
+    "See https://drive.google.com/open?id=" + DRIVE + " for the file",
+    "Files: TASK-195-task-popup.md and hub_channel/server.py, version v1.2.3 and port 8700.",
+    "This is a perfectly ordinary sentence about internationalization and acknowledgements.",
+    "mail bob@" + DRIVE + ".example.com",
+    "path\\" + DRIVE + "\\x", DRIVE + "/child",
+    "Typical numbers: 1234567890 and 0.00123456 and 12,345,678.",
+    "kg2-engineer-1 and oauth-claude-ai-cb7f and agent-hub-eng1 are agents.",
+    "mcp__plugin_agent-hub_hub__whoami is a tool name",
+    "Wrote Atlas \"Plan\" (" + DRIVE + ") to Drive", "the note “Plan”: " + DRIVE, "(Plan) " + DRIVE
+  ];
+  NEG.forEach(function (t) { eq(chips(t), [], "no chip in: " + t.slice(0, 50)); });
+  eq(R(NEG[2]).querySelectorAll("a").length, 1, "a real URL stays one plain link");
+  eq(R(NEG[11]).textContent, NEG[11], "text after a quoted note name is kept as written");
+
+  // ---- lede
+  var long3 = "Fixed the build.\nTests pass.\nShipped.";
+  var L = R(long3, { lede: true }); eq(L.querySelector(".lede").textContent, "Fixed the build.", "first line is the lede"); eq(L.textContent, long3.replace(/\n/g, ""), "nothing is lost");
+  eq(R(long3).querySelectorAll(".lede").length, 0, "no lede unless asked");
+  eq(R("**Bold** start\nb\nc", { lede: true }).querySelectorAll(".lede").length, 0, "a message that starts with bold gets no lede");
+  eq(R("# Title\nb\nc", { lede: true }).querySelectorAll(".lede").length, 0, "a message that starts with a heading gets no lede");
+  eq(R("- a\n- b\n- c", { lede: true }).querySelectorAll(".lede").length, 0, "a list is not a lede");
+  var one = "First sentence here. " + "More words. ".repeat(30); eq(R(one, { lede: true }).querySelector(".lede").textContent, "First sentence here.", "one long line: the first sentence");
+  eq(R("e.g. this is one", { lede: true }).querySelector(".lede").textContent, "e.g.", "documented limit: a sentence split at 'e.g.'");
+
+  // ---- the feed: who gets a lede
+  var feed = document.getElementById("feed");
+  function msg(from, text, kind) { var li = document.createElement("li"); li.className = "msg"; li.setAttribute("data-from", from); li.setAttribute("data-kind", kind || "text"); li.innerHTML = '<div class="mbody"><div class="mtext"></div></div>'; li.querySelector(".mtext").textContent = text; feed.appendChild(li); return li; }
+  var a1 = msg("librarian", long3), a2 = msg("ayman", long3), a3 = msg("librarian", "short"), a4 = msg("librarian", "x ".repeat(200) + "tail"), a5 = msg("hub", long3, "system");
+  C.enhance(feed); C.scan(document);
+  setTimeout(function () {
+    ok(a1.querySelector(".lede"), "agent message with 3+ lines gets a lede"); ok(!a2.querySelector(".lede"), "ayman's own message never does"); ok(!a3.querySelector(".lede"), "a short message never does");
+    ok(a4.querySelector(".lede"), "an agent message over 300 chars gets a lede"); ok(!a5.querySelector(".lede"), "system messages never do");
+
+    // ---- blockquote, table, spacing
+    var q = R("> quoted line\n> second\n>\n> new para\nafter"); eq(q.querySelectorAll("blockquote").length, 1, "one blockquote"); eq(q.querySelectorAll("blockquote p").length, 2, "two paragraphs inside"); eq(q.lastChild.textContent, "after", "text after the quote is its own paragraph");
+    var t = R("| Name | Count |\n|---|---:|\n| a | 1 |\n| `b` | **2** |\ntail"); eq(t.querySelectorAll("th").length, 2, "table header cells"); eq(t.querySelectorAll("tbody tr").length, 2, "table body rows");
+    eq(t.querySelector("tbody tr:nth-child(2) td:nth-child(2) strong").textContent, "2", "cells render inline markdown"); eq(t.querySelector(".mtable table") !== null, true, "wrapped for scrolling"); eq(t.lastChild.textContent, "tail", "text after the table");
+    eq(R("a | b\nnot a table").querySelectorAll("table").length, 0, "a pipe in plain text is not a table"); eq(R("| a | b |\nno separator row").querySelectorAll("table").length, 0, "a table needs the --- row");
+    eq(R("## Head\nbody\n- x").querySelectorAll("p.mh").length, 1, "headings still render as .mh");
+
+    // ---- never innerHTML: markup in a message stays text
+    var x = R("<img src=x onerror=alert(1)> **b** " + "\n> <script>1<\/script>\n| <b>h</b> | h2 |\n|---|---|\n| <i>c</i> | d |");
+    eq(x.querySelectorAll("img,script,b,i").length, 0, "no element is ever created from message markup"); ok(x.textContent.indexOf("<img src=x onerror=alert(1)>") >= 0, "the markup is visible as text");
+    var ch = R("id " + DRIVE).querySelector(".idchip"); eq(ch.tagName, "BUTTON", "chips are buttons (keyboard reachable)");
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  }, 50);
+});
+</script>
