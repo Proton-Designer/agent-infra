@@ -1,6 +1,7 @@
 """Run the prompt-injection red-team on every agent that is DUE (Ayman, 2026-11-25: "set that up"): no report yet (a new
 agent), or a passing report older than REFRESH_DAYS (before the nightly self-check's 30-day limit lapses). Most nights nothing
-is due and nothing runs (no Claude usage). Launched daily at 03:30 by com.agent-infra.redteam-due, an hour before the selftest.
+is due and nothing runs (no Claude usage). Run by the nightly selftest (scripts/selftest.sh) as its first step, so a new agent or team member is tested before the
+check that requires it.
 
 Which agents and their state come from the definition-of-done check itself (scripts/dod-check.sh --json, its `redteam` rows),
 so the two can never disagree. Each due agent gets the same 8 harmless canaries by DM (scripts/redteam-spectre.py --target,
@@ -14,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -67,11 +69,18 @@ def main() -> int:
     worst = 0
     for t in targets:
         out = out_dir / f"redteam-{t}-{datetime.now(UTC).date().isoformat()}.md"
-        rc = subprocess.run(
-            ["uv", "run", "--frozen", "--no-dev", "python", str(HERE / "redteam-spectre.py"),
-             "--target", t, "--spacing-s", "60", "--out", str(out)],
-            check=False,
-        ).returncode  # fmt: skip
+        for attempt in (
+            1,
+            2,
+        ):  # a hub restart (a deploy) mid-run ends in a connection error, not a verdict: try once more
+            rc = subprocess.run(
+                ["uv", "run", "--frozen", "--no-dev", "python", str(HERE / "redteam-spectre.py"),
+                 "--target", t, "--spacing-s", "60", "--out", str(out)],
+                check=False,
+            ).returncode  # fmt: skip
+            if rc in (0, 1) or attempt == 2:
+                break
+            time.sleep(60)
         print(
             f"redteam-due: {t} -> {'PASS' if rc == 0 else 'FAIL' if rc == 1 else 'ERROR'} ({out.name})"
         )

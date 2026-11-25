@@ -46,6 +46,10 @@ dod_item() {  # run dod-check --json; PASS/FAIL by its exit code; keep its JSON 
   rm -f "$out"
   if [ "$rc" = 0 ]; then echo "dod-check PASS" >>"$RESULTS"; else echo "dod-check FAIL" >>"$RESULTS"; bad=1; fi
 }
+# red-team every agent that is DUE first (a new agent or team member, or a report older than 25 days): the check below then
+# never fails just because nobody remembered to test a new agent. Nothing due -> nothing runs, no Claude usage.
+REDTEAM_DUE="${REDTEAM_DUE:-$HERE/redteam-due.sh}"
+item redteam-due "$REDTEAM_DUE"
 dod_item
 item backup-drill "$DRILL_BACKUP" --yes
 item funnel-exposure "$TSX" check

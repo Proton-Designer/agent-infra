@@ -38,7 +38,7 @@ class Rig:
         self.bin.mkdir()
         self.log = tmp / "log"
         self.posted = tmp / "posted.txt"
-        for name in ("dod", "drill_backup", "tsx", "demo"):
+        for name in ("redteam_due", "dod", "drill_backup", "tsx", "demo"):
             self.tool(name)
         (self.bin / "post").write_text(
             f'#!/bin/sh\necho "post token=${{HUB_TOKEN_SELFTEST:+set}}" >> "{self.log}"\ncp "$1" "{self.posted}"\n[ -f "{tmp}/post_fails" ] && exit 1\nexit 0\n'
@@ -65,6 +65,7 @@ class Rig:
         e = {
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
             "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
+            "REDTEAM_DUE": str(self.bin / "redteam_due"),
             "SECURITY": str(self.bin / "security"), **env,
         }  # fmt: skip
         e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
@@ -92,17 +93,18 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
     r = rig.run()
     assert r.returncode == 0, r.stdout + r.stderr
     assert rig.posted.read_text().split("\n")[:-1] == [
-        "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "task-roundtrip PASS",
+        "redteam-due PASS", "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "task-roundtrip PASS",
     ]  # fmt: skip
     calls = rig.calls()
     assert [c.split()[0] for c in calls] == [
+        "redteam_due",
         "dod",
         "drill_backup",
         "tsx",
         "demo",
         "post",
     ]  # exactly one post
-    assert "dod --json" in calls[0] and "tsx check" in calls[2]
+    assert "dod --json" in calls[1] and "tsx check" in calls[3]
 
 
 def test_the_dod_json_is_saved_0600_for_the_console_and_garbage_is_not(rig):
@@ -154,6 +156,7 @@ def test_a_failing_item_is_reported_but_the_rest_still_run_and_the_exit_is_1(rig
         and rig.posted.read_text().count("FAIL") == 1
     )
     assert [c.split()[0] for c in rig.calls()] == [
+        "redteam_due",
         "dod",
         "drill_backup",
         "tsx",
@@ -199,7 +202,7 @@ def test_tool_output_never_reaches_the_summary_or_the_console(rig):
     assert LEAK not in r.stdout + r.stderr + rig.posted.read_text()
     assert (
         r.stdout.strip()
-        == "selftest: dod-check FAIL backup-drill PASS funnel-exposure PASS task-roundtrip PASS"
+        == "selftest: redteam-due PASS dod-check FAIL backup-drill PASS funnel-exposure PASS task-roundtrip PASS"
     )
 
 
