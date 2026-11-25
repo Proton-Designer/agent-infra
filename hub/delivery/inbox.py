@@ -120,6 +120,21 @@ async def mark_read(
     return {"up_to_seq": target, "rooms_updated": cursor.rowcount}
 
 
+@router.post("/messages/{message_id}/working")
+async def working(
+    message_id: str,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """TASK-183: "I'm on it" for a message I can see, without writing one. Counts as read + working in Ayman's chat."""
+    from hub.delivery import receipts
+
+    seq = await receipts.working_on(
+        db, ctx.agent_id, message_id
+    )  # HubError (404) is an HTTPException
+    return {"working_on": message_id, "seq": seq}
+
+
 @router.post("/messages/{message_id}/ack")
 async def ack(
     message_id: str,

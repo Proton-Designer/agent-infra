@@ -22,6 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import receipts
 from hub.delivery.inbox import fetch_inbox
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
@@ -101,6 +102,8 @@ async def frames(
                 for env in backlog:
                     last = env["seq"]
                     yield str(env["seq"]), "message", env
+                    if env["from"]["id"] == "ayman":
+                        await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
                 if len(backlog) < BACKLOG_LIMIT:
                     break
         while True:
@@ -124,6 +127,10 @@ async def frames(
                     continue
                 last = seq
                 yield str(seq), "message", env
+                if (
+                    env["from"]["id"] == "ayman"
+                ):  # TASK-183: the owner's message reached this agent's push stream
+                    await receipts.record(db, "delivered", seq, ctx.agent_id)
             else:
                 yield None, type_, data
     finally:
