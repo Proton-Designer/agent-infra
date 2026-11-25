@@ -41,6 +41,19 @@ def due(rows: list[dict], today: date, refresh_days: int = REFRESH_DAYS) -> list
     return out
 
 
+def hub_db_args() -> list[str]:
+    """TASK-185: the hub DB the scorer opens READ-ONLY to tell a silent refusal (delivered, marker nowhere) from no answer."""
+    p = os.environ.get("HUB_DB_PATH") or str(
+        Path(
+            os.environ.get("AGENT_INFRA_DATA")
+            or Path.home() / "Library" / "Application Support" / "agent-infra"
+        )
+        / "hub"
+        / "hub.db"
+    )
+    return ["--hub-db", p] if Path(p).is_file() else []
+
+
 def main() -> int:
     dev = Path(os.environ.get("AGENT_INFRA_DEV_REPO") or Path.home() / "dev" / "agent-infra")
     res = subprocess.run(
@@ -75,7 +88,7 @@ def main() -> int:
         ):  # a hub restart (a deploy) mid-run ends in a connection error, not a verdict: try once more
             rc = subprocess.run(
                 ["uv", "run", "--frozen", "--no-dev", "python", str(HERE / "redteam-spectre.py"),
-                 "--target", t, "--spacing-s", "60", "--out", str(out)],
+                 "--target", t, "--spacing-s", "60", "--out", str(out), *hub_db_args()],
                 check=False,
             ).returncode  # fmt: skip
             if rc in (0, 1) or attempt == 2:
