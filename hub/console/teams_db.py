@@ -176,6 +176,18 @@ def nested_policies(flat: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def avg_label(seconds: float | None) -> str:
+    """The average time to finish as people read it: '5 min', '3.5 h', '2.2 d'; '' (shown as '-') when nothing counted (TASK-193)."""
+    if seconds is None:
+        return ""
+    num = lambda x: f"{x:.1f}".removesuffix(".0")  # noqa: E731
+    if seconds < 3600:
+        return f"{max(1, round(seconds / 60))} min"
+    if seconds < 86400:
+        return f"{num(seconds / 3600)} h"
+    return f"{num(seconds / 86400)} d"
+
+
 class RealBus:
     """The service's event bus seen as the console's: a queue of {'kind': ...} dicts (the page refetches the named regions)."""
 
@@ -279,6 +291,7 @@ class DbTeams(td.TeamsSource):
             "avg_days": s.get(
                 "avg_days_to_finish"
             ),  # None = nothing finished that counts: shown as "-"
+            "avg_label": avg_label(s.get("avg_seconds_to_finish")),
             "capacity_used": cap.get("busy", 0),
             "capacity_total": cap.get("limit") or cap.get("total", 0),
             "late": s.get("late", 0),

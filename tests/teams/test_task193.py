@@ -151,3 +151,37 @@ async def test_auto_directive_function_directly(hub):
     )
     d = await directive(t, "Only")
     assert await pipeline.auto_directive(hub.db, "kg2", None) == (d, "")
+
+
+async def test_an_explicit_directive_must_belong_to_the_teams_own(hub):
+    t = await make_team(hub)
+    mine = await directive(t, "Mine")
+    await make_team(hub, team_id="other", name="Other Team")
+    theirs = await directive(t, "Theirs", team="other")
+    r = await t.call(
+        "lead", "POST", "/v1/teams/kg2/tasks", json={"title": "x", "directive_id": theirs}
+    )
+    assert r.status_code == 422 and "does not belong" in r.text  # another team's directive
+    r = await t.call(
+        "lead", "POST", "/v1/teams/kg2/tasks", json={"title": "x", "directive_id": "nope"}
+    )
+    assert r.status_code == 404
+    r = await t.call(
+        "lead", "POST", "/v1/teams/kg2/tasks", json={"title": "ok", "directive_id": mine}
+    )
+    assert r.status_code == 201 and r.json()["directive_id"] == mine
+    # a directive assigned to the team through goal_assignees (not owned by it) is fine
+    r = await t.call(
+        "owner",
+        "POST",
+        "/v1/directives",
+        json={"title": "Shared", "definition_of_done": "x", "assign": {"team_id": "kg2"}},
+    )
+    assert r.status_code == 201
+    r = await t.call(
+        "lead",
+        "POST",
+        "/v1/teams/kg2/tasks",
+        json={"title": "shared", "directive_id": r.json()["id"]},
+    )
+    assert r.status_code == 201

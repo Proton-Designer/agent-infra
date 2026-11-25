@@ -73,6 +73,9 @@ async def team_stats(
         x for x in secs if x >= MIN_FINISH_S
     ]  # TASK-193: a backfill / instant move (backlog -> complete in seconds) is not work time
     avg = round(sum(secs) / len(secs) / 86400, 2) if secs else None
+    avg_s = (
+        round(sum(secs) / len(secs)) if secs else None
+    )  # exact seconds: a 5-minute average must not round to 0.0 days
     members = await service._members(db, tid)
     busy = sum(1 for x in members if x["status"] in ("busy", "compacting"))
     pol = cm.loads(team["policies"], {})
@@ -84,7 +87,7 @@ async def team_stats(
     )["n"]
     return {
         "team_id": tid, "on_time": {"n": n, "m": m}, "late": late, "health": "late" if late else "on_track",
-        "finished_4w": len(rows), "finished_series": series, "avg_days_to_finish": avg,
+        "finished_4w": len(rows), "finished_series": series, "avg_days_to_finish": avg, "avg_seconds_to_finish": avg_s,
         "capacity": {"busy": busy, "total": len(members), "open_tasks": open_tasks, "limit": pol.get("max_busy") or len(members)},
     }  # fmt: skip
 

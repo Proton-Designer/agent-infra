@@ -824,6 +824,7 @@ class FixtureTeams(TeamsSource):
             "finished_4w": sum(series[-4:]) + len([t for t in tasks if t["stage"] == "complete"]),
             "series": series,
             "avg_days": 3.9 if tid != "research" else 0.0,
+            "avg_label": "3.9 d" if tid != "research" else "",
             "capacity_used": busy,
             "capacity_total": cap_total,
             "late": late,

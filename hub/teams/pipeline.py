@@ -207,10 +207,17 @@ async def add_task(
             raise HubError(422, "due_at must be ISO-8601") from None
     if assignee is not None and not await cm.member_of(db, team["id"], assignee):
         raise HubError(422, "assignee must be an active team member")
-    if directive_id is not None and not await db.fetchone(
-        "SELECT 1 FROM goals WHERE id=? AND archived_at IS NULL", (directive_id,)
-    ):
-        raise HubError(404, "directive not found")
+    if directive_id is not None:
+        g = await db.fetchone(
+            "SELECT team_id FROM goals WHERE id=? AND archived_at IS NULL", (directive_id,)
+        )
+        if g is None:
+            raise HubError(404, "directive not found")
+        mine = g["team_id"] == team["id"] or await db.fetchone(
+            "SELECT 1 FROM goal_assignees WHERE goal_id=? AND team_id=?", (directive_id, team["id"])
+        )
+        if not mine:  # TASK-193 review: a task only joins a directive of its own team
+            raise HubError(422, "directive does not belong to this team")
     if not team["room_id"]:
         raise HubError(409, "team has no room yet")
     if not await cm.member_of(db, team["id"], ctx.agent_id) and not cm.sees_all(ctx):
