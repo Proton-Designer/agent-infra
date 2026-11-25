@@ -1,5 +1,5 @@
 /* Team Messages panel, live (TASK-165): the dashboard SSE stream, filtered to the open thread. Content is untrusted: textContent only.
-   Messages from other members, or in the team room, light the unread dot on their pill instead of interrupting the thread. */
+   Messages from other members, or in the team room, bump their unread count in the chat dropdown instead of interrupting the thread. */
 (function () {
   "use strict";
   var doc = document, es = null;
@@ -10,9 +10,11 @@
     var li = window.Chat.bubble(m); feed.appendChild(li);  // chat.js enhances it (grouping, markdown, actions) and follows only when at the bottom
     while (feed.querySelectorAll(":scope > li.msg").length > 200) { var f = feed.querySelector(":scope > li.msg"); if (f) f.remove(); else break; }
   }
-  function dot(panel, key) {
-    var d = panel.querySelector('[data-unread-for="' + key + '"]'); if (!d) return;
-    d.textContent = String((parseInt(d.textContent, 10) || 0) + 1); d.hidden = false;
+  function dot(panel, key) {  // bump that chat's count in the dropdown and the "unread elsewhere" badge beside it
+    var o = panel.querySelector('.msgp-select option[value="' + key + '"]'); if (!o || o.selected) return;
+    var n = (parseInt(o.getAttribute("data-unread"), 10) || 0) + 1; o.setAttribute("data-unread", String(n));
+    o.textContent = o.getAttribute("data-label") + " · " + n + " new";
+    var d = panel.querySelector("[data-unread-total]"); if (d) { d.textContent = String((parseInt(d.textContent, 10) || 0) + 1); d.hidden = false; }
   }
   function connect() {
     var panel = doc.querySelector(".msgp"); if (!panel || !window.EventSource) return;
@@ -26,7 +28,7 @@
       if (m.room_id === cur.getAttribute("data-room")) { add(cur, m); return; }
       if (m.from === "ayman") return;
       if (m.room_id === panel.getAttribute("data-team-room")) dot(panel, "room");
-      else if (panel.querySelector('.msgp-pill[data-with="' + m.from + '"]')) dot(panel, m.from);  // a DM to ayman from a member
+      else if (panel.querySelector('.msgp-select option[value="' + m.from + '"]')) dot(panel, m.from);  // a DM to ayman from a member
     });
     es.addEventListener("lagging", function () { if (state) state.textContent = "lagging: reload the page"; es.close(); });
     es.onerror = function () { if (state) state.textContent = "reconnecting…"; };

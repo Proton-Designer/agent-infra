@@ -29,18 +29,23 @@ async def team(hub):
 async def test_panel_defaults_to_the_lead_and_switches_to_any_member_or_the_room(hub):
     c = await team(hub)
     h = (await c.get("/dashboard/fragments/work/teams/real1/messages")).text
-    assert 'data-with="real1-lead-1"' in h and "talking to <b>real1-lead-1</b>" in h
-    assert 'class="msgp-pill on"' in h and h.count("msgp-pill") >= 3  # lead + engineer + team room
+    assert 'data-with="real1-lead-1"' in h and 'aria-label="Message real1-lead-1"' in h
+    assert 'class="msgp-select"' in h and h.count("<option ") >= 3  # lead + engineer + team room
+    assert '<option value="real1-lead-1"' in h and h.index('value="real1-lead-1"') < h.index(
+        '<option value="room"'
+    )
     assert (
         'name="who" value="real1-lead-1"' in h and "data-attach-dm=" in h and "data-composer" in h
     )
     e = (await c.get("/dashboard/fragments/work/teams/real1/messages?who=real1-engineer-1")).text
-    assert "talking to <b>real1-engineer-1</b>" in e and 'name="who" value="real1-engineer-1"' in e
+    assert (
+        'aria-label="Message real1-engineer-1"' in e and 'name="who" value="real1-engineer-1"' in e
+    )
     r = (await c.get("/dashboard/fragments/work/teams/real1/messages?who=room")).text
-    assert "talking to <b>the team room</b>" in r and "data-attach-target=" in r
+    assert 'aria-label="Message the team room"' in r and "data-attach-target=" in r
     f = (await c.get("/dashboard/fragments/work/teams/real1/messages?who=nobody-here")).text
     assert (
-        "talking to <b>real1-lead-1</b>" in f
+        'aria-label="Message real1-lead-1"' in f
     )  # an unknown member falls back to the lead, never to a made-up DM
     assert (await c.get("/dashboard/fragments/work/teams/nope/messages")).status_code in (404, 422)
 

@@ -180,8 +180,8 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 /* TASK-165: team page = Messages left (wide), Directives + Files right (narrow); the shared composer; attachments */
 .t-cols.msg-cols { grid-template-columns:minmax(0,1fr) 300px; } .t-cols.msg-cols .side-col.compact .t-card { padding:12px; } .t-cols.msg-cols .side-col.compact h3 { font-size:14px; }
 .msgp { display:flex; flex-direction:column; gap:10px; } .msgp-head { align-items:baseline; gap:10px; } .msgp-head h3 { margin:0; }
-.msgp-pills { display:flex; flex-wrap:wrap; gap:6px; } .msgp-pill { all:unset; box-sizing:border-box; cursor:pointer; display:inline-flex; gap:6px; align-items:center; padding:5px 11px; border:1px solid var(--t-line); border-radius:99px; font-size:13px; background:var(--s1); position:relative; }
-.msgp-pill.on { border-color:var(--accent); background:var(--accent-soft); font-weight:600; } .msgp-pill:focus-visible { outline:2px solid var(--accent); outline-offset:1px; } .msgp-pill small { font-size:11px; }
+.msgp-to { display:inline-flex; align-items:center; gap:6px; } .msgp-select { font:inherit; font-size:13px; font-weight:600; padding:5px 28px 5px 10px; border:1px solid var(--t-line); border-radius:8px; background:var(--s1); color:inherit; max-width:260px; cursor:pointer; }
+.msgp-select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .msgp-dot { font-style:normal; font-size:11px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:8px; background:var(--accent); color:#fff; padding:0 4px; }
 .msgp-feed.bubbles { max-height:none; height:min(58vh,560px); min-height:280px; }
 .msgp-form textarea { width:100%; }
