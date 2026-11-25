@@ -42,6 +42,9 @@ KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT = "agent-infra-jarvis-creator", "jarvis-memor
 LIST_FIELDS = "nextPageToken,files(id,name,mimeType,parents,modifiedTime,md5Checksum,size,trashed)"
 NAME_MAX = 120
 WRITE_CAP = 1_000_000
+NOTE_MIMES = frozenset(
+    {"text/markdown", "text/plain", "text/x-markdown", "application/vnd.google-apps.document"}
+)
 
 
 class JarvisRefused(WriteRefused):
@@ -247,8 +250,13 @@ class JarvisMemory:
             raise JarvisRefused(f"cannot read that file ({type(e).__name__})") from None
         if meta.get("trashed"):
             raise JarvisRefused("that file is in the trash")
-        if meta.get("mimeType") == FOLDER_MIME and not folder_ok:
+        mime = meta.get("mimeType")
+        if mime == FOLDER_MIME and not folder_ok:
             raise JarvisRefused("folders are not notes")
+        if (
+            mime != FOLDER_MIME and mime not in NOTE_MIMES
+        ):  # shortcuts, images, binaries: never read or overwritten here
+            raise JarvisRefused("that is not a text note")
         if not self.in_jarvis(file_id):
             raise JarvisRefused("that is not inside Atlas/_Agents/Jarvis")
         return meta

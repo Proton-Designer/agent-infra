@@ -176,3 +176,15 @@ def test_every_write_is_logged(rig):
     jm.create_note(JARVIS, "N.md", "t")
     lines = (tmp / "w.log").read_text().splitlines()
     assert [json.loads(x)["tool"] for x in lines] == ["jarvis_update", "jarvis_create_note"]
+
+
+def test_shortcuts_and_binaries_are_refused(rig):
+    d, _, jm, _ = rig
+    for i, mime in enumerate(
+        ["application/vnd.google-apps.shortcut", "image/png", "application/pdf"]
+    ):
+        f = d.add(f"odd{i}0000000", "x", JARVIS, mime, "z")
+        with pytest.raises(JarvisRefused, match="not a text note"):
+            jm.read(f)
+        with pytest.raises(JarvisRefused):
+            jm.update(f, "y")
