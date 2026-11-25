@@ -177,6 +177,7 @@
     es.addEventListener("hello", function () { if (state) state.textContent = "live"; });
     es.addEventListener("message", function (e) {
       var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      feed = $("#feed"); state = $("#feed-state"); if (!feed) return; room = feed.getAttribute("data-room");  // TASK-191: the Chat tab swaps the conversation in place
       if (room && m.room_id !== room) return;
       var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
       var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
@@ -187,6 +188,7 @@
     });
     es.addEventListener("reaction", function (e) {  // TASK-142: the chips of one message changed (anyone, any side): no reload
       var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      feed = $("#feed"); if (!feed) return; room = feed.getAttribute("data-room");
       if (!room || m.room_id !== room) return;
       var box = feed.querySelector('.reacts[data-for="' + m.message_id + '"]'); if (box) renderReacts(box, m.message_id, m.reactions, !!doc.getElementById("thread-root"));
     });

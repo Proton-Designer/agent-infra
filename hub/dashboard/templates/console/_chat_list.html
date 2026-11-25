@@ -1,0 +1,32 @@
+{# the left pane (TASK-191, design C): title + New message, search, pinned tiles, recents (Today / Earlier), then the collapsed rows #}
+<aside class="cs-list rl" id="rooms" aria-label="Chats">
+<div class="cl-top"><div class="cl-title"><h2>Chats{% if view.unread %} <span class="unread" title="unread in total">{{ view.unread }}</span>{% endif %}</h2>
+<div class="cl-acts"><a class="cl-ic" href="/dashboard/dm" id="new-dm" title="New message" aria-label="New message"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></a>
+<details class="cl-more"><summary class="cl-ic" title="More" aria-label="More chat actions">⋯</summary><div class="cl-menu">
+<button type="button" id="rl-select" class="cl-mi">Select chats</button>
+<button type="button" class="cl-mi" id="rl-gear" hx-get="/dashboard/chat/retention" hx-target="#rl-dlg-body" hx-swap="innerHTML" title="Auto-archive and auto-delete settings">⚙ Retention</button>
+<details class="newroom"><summary class="cl-mi">+ New channel</summary>
+<form class="stack" hx-post="/dashboard/channels" hx-target="next .res" hx-swap="innerHTML">
+<input type="text" name="name" placeholder="#channel-name" maxlength="64" required pattern="#?[a-z0-9][a-z0-9_-]*" title="lowercase letters, digits, - and _">
+<input type="text" name="topic" placeholder="topic (optional)" maxlength="200">
+<input type="text" name="members" placeholder="members (agent ids or aliases, comma separated)" maxlength="400">
+<button class="primary">Create channel</button><span class="res" aria-live="polite"></span></form></details></div></details></div></div>
+<label class="cl-search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="rl-filter" class="rl-filter" placeholder="Search" title="↑ ↓ move · Enter open · / focus · Esc clear" autocomplete="off" aria-label="Search chats"></label></div>
+<div class="cl-scroll">
+{% if view.pinned %}<div class="pins" role="group" aria-label="Pinned chats">{% for r in view.tiles %}{% include "console/_chat_tile.html" %}{% endfor %}{% if view.more %}<div class="tile-w"><button type="button" class="tile more" data-pins-more aria-expanded="false" aria-label="Show {{ view.more }} more pinned chats"><span class="cav ch" aria-hidden="true">+{{ view.more }}</span><span class="tname">more</span><span class="tsub">pinned</span></button></div>{% for r in view.pinned[view.tiles|length:] %}<div class="tile-extra" hidden>{% include "console/_chat_tile.html" %}</div>{% endfor %}{% endif %}</div>{% endif %}
+{% for label, rows in view.groups %}{% if rows %}<div class="rl-sec cgroup" data-sec="{{ label|lower }}"><h3 class="cg-h">{{ label }}</h3><ul class="rl-list">{% for r in rows %}{% include "console/_chat_row.html" %}{% endfor %}</ul></div>{% endif %}{% endfor %}
+{% if not view.n_recent and not view.pinned %}<p class="empty">No chats yet. Start one with the pencil above.</p>{% endif %}
+<p class="empty rl-none" hidden>Nothing matches that search.</p>
+<div class="cfolds">{% for f in view.folds %}<details class="rl-sec rl-fold cfold rl-{{ f.key }}" data-sec="{{ f.key }}"{% if not f.count %} hidden{% endif %}><summary><span class="cf-t">{{ f.title }}</span><span class="cf-n{% if f.alert %} alert{% endif %}">{{ f.badge }}</span><span class="cf-car" aria-hidden="true"></span></summary>
+<ul class="rl-list">{% for r in f.rows %}{% include "console/_chat_row.html" %}{% endfor %}</ul></details>{% endfor %}
+<details class="rl-fold cfold" data-sec="bridges"><summary><span class="cf-t">Bridges</span><span class="cf-n{% if panels|selectattr("state", "in", ["warn", "bad"])|list %} alert{% endif %}">{{ panels|selectattr("state", "equalto", "ok")|list|length }} of {{ panels|length }} on</span><span class="cf-car" aria-hidden="true"></span></summary><div class="cf-br">{% include "console/_bridges.html" %}</div></details></div>
+</div>
+<div class="rl-bar" id="rl-bar" hidden role="toolbar" aria-label="Selected chats"><span class="rl-bar-n"><b id="rl-n">0</b> selected</span>
+<button type="button" class="rl-btn" id="rl-b-pin" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"pin"}' hx-swap="none">Pin</button>
+<button type="button" class="rl-btn" id="rl-b-unpin" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"unpin"}' hx-swap="none">Unpin</button>
+<button type="button" class="rl-btn" id="rl-b-archive" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"archive"}' hx-swap="none">Archive</button>
+<button type="button" class="rl-btn" id="rl-b-unarchive" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"unarchive"}' hx-swap="none">Unarchive</button>
+<button type="button" class="rl-btn danger" id="rl-b-delete" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"delete"}' hx-target="#rl-dlg-body" hx-swap="innerHTML">Delete</button>
+<button type="button" class="rl-btn ghost" id="rl-b-clear">Done</button></div>
+<dialog id="rl-dlg" class="rl-dlg" aria-label="Chat settings and confirmations"><div id="rl-dlg-body"></div></dialog>
+</aside>

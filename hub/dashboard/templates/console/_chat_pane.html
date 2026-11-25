@@ -1,0 +1,22 @@
+{# the open conversation (TASK-191): header (avatar, name, "Pinned · kind", Pin/Unpin), iMessage-style bubbles, the round composer #}
+{% import "console/_reacts.html" as rx %}
+{% import "console/_chat_msg.html" as chat %}
+{% if not pane %}<div class="cp-empty"><p><b>No chat open.</b></p><p class="muted">Pick a chat on the left, or start one with the pencil.</p></div>
+{% else %}{% set room = pane.room %}
+<div class="cp" data-room="{{ room.id }}">
+<header class="cp-head"><a class="cp-back" href="/dashboard/channels?list=1" data-cp-back aria-label="Back to chats">‹ <span>Chats</span></a>
+<span class="cav lg t{{ (pane.title|length) % 5 }}{% if not pane.dm %} ch{% endif %}" aria-hidden="true">{{ pane.avatar }}{% if pane.online %}<i class="od"></i>{% endif %}</span>
+<div class="cp-who"><h2 class="cp-name">{{ pane.title }}</h2><div class="cp-sub">{% if pane.pinned %}Pinned · {% endif %}{{ pane.kind_line }}{% if room.topic %} · {{ room.topic }}{% endif %}<span id="feed-state" class="muted"> </span></div></div>
+{% if not pane.dm %}<details class="cp-members"><summary>{{ room.members|length }} member{{ "s" if room.members|length != 1 }}</summary><div class="members">{% for m in room.members %}<span class="chip off" title="{{ m.kind }} · {{ m.trust_tier }}">{{ m.agent_id }}{% if m.role != "member" %} ({{ m.role }}){% endif %}</span> {% endfor %}</div></details>{% endif %}
+{% if not pane.archived %}<button type="button" class="cp-pin" hx-post="/dashboard/chat/pin/{{ room.id }}" hx-vals='{"on":"{{ 0 if pane.pinned else 1 }}"}' hx-swap="none">{{ "Unpin" if pane.pinned else "Pin" }}</button>{% endif %}</header>
+<div class="chat cp-chat">
+<ul id="feed" class="bubbles imsg{% if pane.dm %} dm{% endif %}" data-room="{{ room.id }}" data-chat{% if room.i_am_member %} data-can-reply{% endif %}>
+{% for m in room.messages %}{{ chat.msg(m, room.i_am_member) }}{% else %}<li class="empty sys">No messages yet. Say something below, or @mention an agent to wake it.</li>{% endfor %}
+</ul>
+{% include "console/_post.html" %}
+</div>{{ rx.picker() }}
+{% if room.i_am_member and room.kind == "channel" and room.invitable %}<details class="newroom cp-invite"><summary class="btn">+ Invite an agent</summary>
+<form class="stack" hx-post="/dashboard/channels/{{ room.id }}/invite" hx-target="next .res" hx-swap="innerHTML">
+<input type="text" name="agents" list="invitable" placeholder="agent id" maxlength="400" required autocomplete="off"><datalist id="invitable">{% for a in room.invitable %}<option value="{{ a }}">{% endfor %}</datalist>
+<button class="primary">Invite</button><span class="res" aria-live="polite"></span></form></details>{% endif %}
+</div>{% endif %}

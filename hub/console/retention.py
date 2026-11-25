@@ -133,7 +133,7 @@ async def plan(
     cfg = cfg or await load(db)
     view = await rooms_view.build(db, owner_id, now, cfg)
     rows = [r for s in view["sections"] for r in s["rows"]]
-    archive = [r for r in rows if r["pending"] and not r["protected"]]
+    archive = [r for r in rows if r["pending"] and not r["protected"] and not r.get("pinned")]
     reopen = [r for r in rows if r["reopened"]]
     cut = _iso_before(now, cfg.delete_days)
     delete = []
@@ -143,6 +143,7 @@ async def plan(
                 r["state"] == "archived"
                 and not r["reopened"]
                 and not r["protected"]
+                and not r.get("pinned")  # TASK-191: a pinned chat is never auto-deleted either
                 and r["state_at"]
                 and r["state_at"] <= cut
             ):

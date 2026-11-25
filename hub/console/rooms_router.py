@@ -4,11 +4,11 @@ nothing is deleted. Audited with the owner as actor."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.deps import AuthContext, get_db
-from hub.console import rooms_view, service
+from hub.console import chat, pins, rooms_view, service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
@@ -54,12 +54,49 @@ async def unarchive_room(
     return await _set(request, room_id, ctx, "visible")
 
 
+# ---------------------------------------------------------------- the Chat tab pane and pinning (TASK-191)
+@router.get("/chat/pane/{room_id}", response_class=HTMLResponse)
+async def chat_pane(
+    room_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The open conversation alone (what a click on a chat row swaps in). Opening it reads it; audited like the room page."""
+    from hub.auth.audit import audit
+    from hub.auth.limiter import client_ip
+    from hub.dashboard.router import render as render_
+
+    db = get_db(request)
+    v = await rooms_view.build(db, ctx.agent_id)
+    row = next((r for s in v["sections"] for r in s["rows"] if r["id"] == room_id), None)
+    p = await chat.pane(db, ctx.agent_id, room_id, row)
+    if p is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    async with db.write() as c:
+        await audit(
+            c, ctx.agent_id, "dashboard.view", f"room:{room_id}", {"ip": client_ip(request)}
+        )
+    return render_(request, "console/_chat_pane.html", pane=p, landing=False)
+
+
+@router.post("/chat/pin/{room_id}")
+async def pin_chat(
+    room_id: str,
+    request: Request,
+    on: str = Form(default="1", max_length=1),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Pin (on=1) or unpin (on=0) one chat. Owner session + CSRF; the room must exist."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    if not await db.fetchone("SELECT 1 FROM rooms WHERE id = ?", (room_id,)):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    await pins.set_pins(db, ctx.agent_id, [room_id], on == "1")
+    return Response(status_code=204, headers={"HX-Redirect": f"/dashboard/channels/{room_id}"})
+
+
 # ---------------------------------------------------------------- bulk actions, delete, retention settings (TASK-187)
 import hashlib  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 from pathlib import Path  # noqa: E402
-
-from fastapi import Form  # noqa: E402
 
 from hub.console import confirm as step2  # noqa: E402
 from hub.console import retention  # noqa: E402
@@ -121,11 +158,14 @@ async def bulk(
     the server: a POST without a valid `ct` for exactly this selection only renders the confirm panel and changes nothing."""
     auth.check_csrf(request)
     ids = [i for i in dict.fromkeys(ids) if 0 < len(i) <= 200][:MAX_BULK]
-    if action not in ("archive", "unarchive", "delete") or not ids:
+    if action not in ("archive", "unarchive", "delete", "pin", "unpin") or not ids:
         raise HTTPException(
             422, detail={"code": "invalid", "message": "pick at least one chat and an action"}
         )
     db = get_db(request)
+    if action in ("pin", "unpin"):  # TASK-191: from the bulk bar; immediate and reversible
+        await pins.set_pins(db, ctx.agent_id, ids, action == "pin")
+        return Response(status_code=204, headers={"HX-Redirect": "/dashboard/channels"})
     if action in ("archive", "unarchive"):
         for rid in ids:
             if action == "archive" and await retention.protection(db, rid):

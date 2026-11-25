@@ -368,18 +368,19 @@ async def test_page_has_collapsed_a2a_checkboxes_bar_and_the_dialog(hub):
     await world(hub)
     await retention.run(hub.db, "system", "ayman", ROOT)
     html = (await (await login(hub)).get("/dashboard/channels")).text
-    a2a = html[html.index('<details class="rl-sec rl-fold rl-a2a"') :].split(">", 1)[0]
+    a2a = html[html.index('<details class="rl-sec rl-fold cfold rl-a2a"') :].split(">", 1)[0]
     assert "open" not in a2a.split()
     for needle in (
         'class="rl-check"',
         'id="rl-bar"',
         'id="rl-dlg"',
-        "rl-selall",
         "/dashboard/chat/retention",
         "Reopened by a new message" if False else "rl-b-delete",
     ):
         assert needle in html, needle
     assert 'style="' not in html
-    assert html.count('class="rl-act danger"') >= 1  # Delete on archived rows, next to Unarchive
+    assert (
+        html.count('role="menuitem" class="danger"') >= 1
+    )  # Delete on archived rows, in the row menu next to Unarchive
     sys_row = next(x for x in html.split('<li class="rl-row') if "#ops" in x)
     assert "rl-check" not in sys_row  # the feeds have no checkbox
