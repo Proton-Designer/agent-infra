@@ -23,7 +23,7 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre { margin:4px 0 8px; 
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre code { background:none; border:0; padding:0; white-space:pre; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext a { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mention { color:var(--accent); background:var(--accent-soft); border-radius:5px; padding:0 3px; font-weight:600; }
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext.clamp { max-height:220px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 70%,transparent); mask-image:linear-gradient(#000 70%,transparent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext.clamp { max-height:170px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 70%,transparent); mask-image:linear-gradient(#000 70%,transparent); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more { all:unset; cursor:pointer; font-size:12.5px; color:var(--accent); margin-top:2px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .more:focus-visible { text-decoration:underline; }
 /* my own messages: same flat row, a quiet accent edge so a conversation is easy to follow */
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me { border-left:0; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me .who { color:var(--accent); }
@@ -110,3 +110,13 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed) li.wk .wkbody { grid-column:2; min-width:
 ul.bubbles:is(.bubbles,#feed,#msgfeed) li.wk .wktext { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 @media (max-width:700px) { ul.bubbles:is(.bubbles,#feed,#msgfeed) li.wk { grid-template-columns:28px minmax(0,1fr); column-gap:8px; padding:5px 4px; } ul.bubbles:is(.bubbles,#feed,#msgfeed) li.wk .av { width:28px; height:28px; font-size:11px; } ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .rlist { margin-left:0; } }
 @media (prefers-reduced-motion:reduce) { .dots i { animation:none; opacity:.6; } }
+
+/* TASK-197: readable agent messages: id chips, lead line, quotes, tables, spacing between blocks */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .lede { font-weight:600; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .idchip { all:unset; cursor:pointer; font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--s2); border:1px solid var(--line); border-radius:999px; padding:0 7px; color:var(--fg); white-space:nowrap; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .idchip:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .idchip:focus-visible { border-color:var(--accent); color:var(--accent); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .idopen { margin-left:3px; text-decoration:none; font-size:12px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext blockquote { margin:4px 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--line); color:var(--muted); } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext blockquote p { margin:0 0 4px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext .mtable { overflow-x:auto; margin:4px 0 8px; max-width:100%; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext table { border-collapse:collapse; font-size:13px; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext th, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext td { border:1px solid var(--line); padding:3px 9px; text-align:left; vertical-align:top; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext th { background:var(--s2); font-weight:600; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext p.mh { margin-top:10px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > p + p, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > p + ul, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > p + ol, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > ul + p, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > ol + p { margin-top:8px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext li + li { margin-top:3px; }

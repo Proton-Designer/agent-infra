@@ -382,3 +382,21 @@ async def test_unexpected_tool_exception_is_audited_and_generic(env: Env):
         "SELECT detail FROM audit_log WHERE action='mcp.list_rooms'"
     )
     assert row is not None and '"ok": false' in row["detail"]
+
+
+READABLE_LINE = (
+    "If a human (ayman) will read it: one-line summary first, then short bullets; "
+    "put IDs/paths in backticks. Agent-only: plain text."
+)
+
+
+@with_env
+async def test_message_posting_tools_carry_the_readability_rule(env: Env):
+    """TASK-197: every tool that posts a message says, in one line, how to write for a human reader. No server-side rewriting."""
+    await env.agent("alice")
+    async with env.session("alice") as s:
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+    for name in ("send", "team_post"):
+        assert (tools[name].description or "").count(READABLE_LINE) == 1, name
+    assert READABLE_LINE not in (tools["read_inbox"].description or "")
+    assert len(READABLE_LINE.split()) <= 24  # about 30 tokens
