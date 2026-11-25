@@ -26,11 +26,21 @@
   // ---------------------------------------------------------------- safe markdown-ish rendering (text nodes only)
   // ---------------------------------------------------------------- ID chips (TASK-197): long opaque ids become "abcd…wxyz" chips (copy on click, full id in the title)
   var ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/, SHA = /^[0-9a-f]{7,40}$/, TOKEN = /[A-Za-z0-9_-]{7,44}/g;
+  // A letter run that reads as words (User, By, Authentication, SQL, xx) is an identifier or a word, never a random id. An acronym only counts
+  // when a Capitalized word (or the end) follows it, so a random run like "CMrmnOQGeyAH" does not parse.
+  var WORDY_RUN = /^(?:[A-Z]?[a-z]{2,}|[A-Z][a-z]|[A-Z]{2,}(?=[A-Z][a-z]+|$))+$/;
+  function wordy(t) { var runs = t.match(/[A-Za-z]+/g) || []; return runs.length > 0 && runs.every(function (r) { return WORDY_RUN.test(r); }); }
+  function longestLetters(t) { var n = 0; (t.match(/[A-Za-z]+/g) || []).forEach(function (r) { n = Math.max(n, r.length); }); return n; }
+  function shaLike(t) {   // real shas are random hex: plenty of digits, no letter run that spells a word (decade1, added01, face2face, c0ffee1)
+    if (!SHA.test(t) || /^\d+e\d+$/i.test(t)) return false;
+    var digits = (t.match(/\d/g) || []).length;
+    return digits >= Math.ceil(t.length * 0.3) && (t.length > 12 || longestLetters(t) <= 3);
+  }
   function idKind(t) {
     var dg = /\d/.test(t), lt = /[A-Za-z]/.test(t); if (!dg || !lt) return null;
     if (ULID.test(t)) return "ulid";
-    if (SHA.test(t)) return "sha";
-    if (t.length >= 25 && (t.match(/\d/g) || []).length >= 2 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/[-_]/g) || []).length <= 2 && !/^[-_]|[-_]$/.test(t)) return "drive";   // mixed case, like a real Drive id: lowercase-hyphen words (agent ids, run names) never match
+    if (shaLike(t)) return "sha";
+    if (t.length >= 25 && (t.match(/\d/g) || []).length >= 2 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/[-_]/g) || []).length <= 2 && !/^[-_]|[-_]$/.test(t) && !wordy(t)) return "drive";   // mixed case like a real Drive id; lowercase-hyphen names and CamelCase identifiers never match
     return null;
   }
   var AFTER_NOTE = /(?:["\u201d\u2019']\s*[(\[:,\u2014\u2013-]*|\)\s*[:,\u2014\u2013-]?)\s*$/;   // a Drive id right after a quoted/parenthesized note name stays as written
