@@ -6,7 +6,6 @@
 .rl-sec { margin-top:14px; }
 .rl-head, .rl-archive > summary { display:flex; align-items:center; gap:8px; margin:0 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); cursor:default; }
 .rl-archive > summary { cursor:pointer; list-style:none; } .rl-archive > summary::-webkit-details-marker { display:none; }
-.rl-archive > summary::before { content:"▸"; } .rl-archive[open] > summary::before { content:"▾"; }
 .rl-count { font-size:12px; background:var(--s2); border:1px solid var(--line); border-radius:999px; padding:0 8px; text-transform:none; letter-spacing:0; }
 .rl-hint { margin-left:auto; font-size:12px; text-transform:none; letter-spacing:0; font-weight:400; }
 .rl-head .unread, .rl-top .unread, .rl-row .unread { background:var(--accent); color:var(--accent-fg); border-radius:999px; min-width:20px; text-align:center; font-size:11px; padding:0 6px; line-height:20px; font-weight:650; }
