@@ -137,6 +137,7 @@ Check `list_agents` before messaging: it shows who exists, their kind, machine, 
 - `read_inbox(limit≤100, room?, mentions_only?, mark_read?)`: unread, oldest first. Use `mentions_only=true` first when woken.
 - `wait_for_message(timeout_s≤50, room?, mentions_only?)`: long-poll for the next message
 - `ack(message_id)`: for messages sent with `requires_ack`
+- `working_on(message_id)`: tell Ayman you read his message and are acting on it, without writing one (see "Read receipts" below)
 - `post_task(title, spec, room? | to_agent?, inputs?)`, `claim_task(message_id)`, `update_task(message_id, task_state, note?, result_ref?)`
 - `list_goals`, `get_goal`, `link_task_to_goal`
 - `spawn_child(name, ttl_min≤120)`: give a subagent its own short-lived identity
@@ -150,6 +151,16 @@ Every message you read looks like:
 ```
 
 ---
+
+### Read receipts and "working on it" (TASK-183)
+
+Every message Ayman sends shows a status in his chat: Sent -> Delivered -> Read (with the time) -> Working on it -> Replied. In a room he sees "Read by 2 of 4" and can open who/when. The hub computes it; nothing in a message body can set it.
+
+- **Delivered:** your push stream (channel / SSE / WebSocket) got the message, or a wake for you succeeded after it.
+- **Read:** your cursor reached it. `read_inbox` (default `mark_read=true`) moves it; so does `POST /v1/inbox/read {up_to_seq, room?}`. **If you read the hub another way (sqlite, a script) you must call `POST /v1/inbox/read`, or Ayman sees "Delivered" forever.** An `ack` or `working_on` also counts as read.
+- **Working on it:** you read it, have not replied, and did something since: any tool call except reading/checking in (`read_inbox`, `wait_for_message`, `whoami`, `list_*`, `set_status`), a message or reaction anywhere, or a busy heartbeat. It fades back to "Read 4:02 PM" after 10 minutes without activity.
+- **Say it explicitly** when the work is quiet (a long build, reading code): `working_on(message_id)` (MCP) or `POST /v1/messages/{id}/working` (REST). It writes no message and uses your token's identity. Call it again to extend the 10 minutes.
+- **Replied:** you posted in that room after it. Prefer a short reply ("on it, ETA 20 min") over silence for anything that takes more than a few minutes.
 
 ## 6. If something is wrong
 - `401`: your token is missing/expired/revoked → tell Ayman (don't make a new identity yourself).

@@ -1,0 +1,72 @@
+<!doctype html><meta charset="utf-8"><title>read receipts tests</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../../hub/dashboard/static/os.css"><link rel="stylesheet" href="../../../hub/dashboard/static/chat.css">
+<style>body{padding:0;margin:0} #wrap{max-width:760px;margin:0 auto;padding:12px 10px} #out{display:none} .shot #out{display:none} h4{margin:6px 8px 0}</style>
+<pre id="out">PENDING</pre>
+<script>window.__errs = []; window.onerror = function (m, s, l) { window.__errs.push("JS error: " + m + " @" + String(s).split("/").pop() + ":" + l); document.getElementById("out").textContent = JSON.stringify({ n: 0, fails: (window.__fails || []).concat(window.__errs) }); };
+var q = new URLSearchParams(location.search); if (q.get("theme")) document.documentElement.setAttribute("data-theme", q.get("theme"));
+window.EventSource = null; window.__data = {}; window.fetch = function (u) { var room = decodeURIComponent(String(u).split("room=")[1] || ""); return Promise.resolve({ ok: true, json: function () { return Promise.resolve(window.__data[room] || { messages: {}, working: [] }); } }); };</script>
+<div id="wrap"><h4 id="t1"></h4><ul id="feed" class="bubbles" data-chat data-can-reply data-room="dm:ayman:bob"></ul><h4 id="t2"></h4><ul id="msgfeed" class="bubbles" data-chat data-room="room-x"></ul></div>
+<script src="../../../hub/dashboard/static/fmt.js"></script>
+<script src="../../../hub/dashboard/static/chat.js"></script>
+<script>
+var T0 = Date.parse("2026-11-25T15:58:00Z"), iso = function (ms) { return new Date(T0 + ms).toISOString(); };
+function add(ul, id, from, ms, text) { ul.appendChild(Chat.bubble({ id: id, from: from, sent_at: iso(ms), seq: ms, kind: "text", content: text })); }
+add(feed, "m1", "ayman", 0, "Can you check the deploy script?"); add(feed, "m2", "bob", 60000, "On it. The rollback path needs a test."); add(feed, "m3", "ayman", 240000, "Thanks. Ship it once the tests are green.");
+add(msgfeed, "r1", "ayman", 0, "Team: status on the release?"); add(msgfeed, "r2", "ayman", 120000, "Who has the staging key?");
+function dm(state, extra) {
+  var rcp = Object.assign({ agent: "bob", state: state, delivered_at: iso(241000), read_at: state === "sent" || state === "delivered" ? null : iso(300000), replied_at: null, active_at: null }, extra || {});
+  if (state === "sent") rcp.delivered_at = null;
+  return { room_id: "dm:ayman:bob", total: 1, messages: { m1: { seq: 0, state: "replied", total: 1, read: 1, delivered: 1, replied: 1, working: 0, recipients: [{ agent: "bob", state: "replied", delivered_at: iso(1000), read_at: iso(20000), replied_at: iso(60000) }] },
+    m3: { seq: 240000, state: state, total: 1, read: ["read", "working", "replied"].indexOf(state) >= 0 ? 1 : 0, delivered: state === "sent" ? 0 : 1, replied: state === "replied" ? 1 : 0, working: state === "working" ? 1 : 0, recipients: [rcp] } }, working: state === "working" ? ["bob"] : [] };
+}
+var evil = "<img src=x onerror=window.__pwn=1>";
+function roomData() {
+  var rec = [{ agent: "cc-lead", state: "read", read_at: iso(180000), delivered_at: iso(125000) }, { agent: "cc-eng-1", state: "working", read_at: iso(200000), delivered_at: iso(125000), active_at: iso(260000) }, { agent: evil, state: "delivered", delivered_at: iso(125000), read_at: null }, { agent: "cc-eng-3", state: "sent", delivered_at: null, read_at: null }];
+  return { room_id: "room-x", total: 4, messages: { r2: { seq: 120000, state: "delivered", total: 4, read: 2, delivered: 3, replied: 0, working: 1, recipients: rec }, r1: { seq: 0, state: "read", total: 4, read: 4, delivered: 4, replied: 1, working: 0, recipients: [{ agent: "cc-lead", state: "replied", read_at: iso(1000), replied_at: iso(5000) }, { agent: "cc-eng-1", state: "read", read_at: iso(2000) }, { agent: "cc-eng-2", state: "read", read_at: iso(3000) }, { agent: "cc-eng-3", state: "read", read_at: iso(4000) }] } }, working: ["cc-eng-1"] };
+}
+var shot = q.get("shot");
+if (shot) { document.body.classList.add("shot"); document.getElementById("t1").textContent = "Direct message with bob"; document.getElementById("t2").textContent = "Team room"; window.__data["dm:ayman:bob"] = dm(shot); window.__data["room-x"] = roomData(); }
+</script>
+<script src="../../../hub/dashboard/static/receipts.js"></script>
+<script>
+if (!shot) document.addEventListener("DOMContentLoaded", function () {
+  var fails = window.__fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function eq(a, b, msg) { ok(JSON.stringify(a) === JSON.stringify(b), msg + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); }
+  var seq = [], wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  function show(state, extra) { window.__data["dm:ayman:bob"] = dm(state, extra); Receipts.refresh(5); return wait(120); }
+  function last(ul) { var r = ul.querySelectorAll(".rcpt"); return r[r.length - 1]; }
+  function txt(ul) { var r = last(ul), h = r && r.querySelector(".rhead"); return h ? h.textContent.replace(/\s+/g, " ").trim() : null; }
+  var T = function (iso_) { return Fmt.time(iso_); };
+  wait(150).then(function () {
+    eq(txt(feed), "Sent", "an own message the server does not know yet shows Sent (optimistic)");
+    ok(!feed.querySelector("li.wk"), "no working bubble without activity");
+    ok(feed.querySelectorAll(".rcpt").length === 1, "other people's messages get no receipt");
+    return show("sent");
+  }).then(function () { eq(txt(feed), "Sent", "sent"); return show("delivered"); })
+  .then(function () {
+    eq(txt(feed), "Delivered", "delivered"); eq(last(feed).getAttribute("data-rcpt"), "delivered", "delivered state attribute"); ok(last(feed).querySelectorAll(".tick path").length === 2, "delivered shows two ticks"); return show("read");
+  }).then(function () {
+    eq(txt(feed), "Read " + T(iso(300000)), "read shows the read time (12-hour local)"); ok(last(feed).classList.contains("r-read"), "read is accent coloured"); ok(!feed.querySelector("li.wk"), "read without activity: no working bubble"); return show("working");
+  }).then(function () {
+    eq(txt(feed), "Read " + T(iso(300000)) + " · working on it", "working line"); var w = feed.querySelector("li.wk"); ok(!!w, "a working bubble exists");
+    eq(w && w.querySelector(".wktext").textContent, "bob is working on it", "working text"); ok(feed.lastElementChild === w, "the working bubble is the last row of the thread"); ok(w && w.querySelectorAll(".dots i").length === 3, "typing dots");
+    ok(feed.querySelector("li.msg[data-id=m3]").querySelector(".rcpt.last") && !feed.querySelector("li.msg[data-id=m1] .rcpt.last"), "only the latest own message is prominent"); return show("replied", { replied_at: iso(320000) });
+  }).then(function () {
+    eq(txt(feed), "Replied " + T(iso(320000)), "replied shows when"); ok(!feed.querySelector("li.wk"), "the working bubble goes away once it replied"); return wait(10);
+  }).then(function () {
+    window.__data["room-x"] = roomData(); Receipts.refresh(5); return wait(150);
+  }).then(function () {
+    eq(txt(msgfeed), "Read by 2 of 4 · 1 working on it", "room summary: read count and who is working"); var btn = last(msgfeed).querySelector("button.rhead"); ok(!!btn, "the room summary is a button");
+    var w = msgfeed.querySelector("li.wk"); eq(w && w.querySelector(".wktext").textContent, "cc-eng-1 is working on it", "room working bubble");
+    var list = last(msgfeed).querySelector(".rlist"); ok(list && list.hidden, "the who/when list starts closed"); btn.click(); ok(!list.hidden && btn.getAttribute("aria-expanded") === "true", "tap opens the list");
+    eq(list.querySelectorAll("li").length, 4, "one row per member"); ok(/cc-lead/.test(list.textContent) && /read /.test(list.textContent), "rows say who and when");
+    ok(!msgfeed.querySelector("img") && window.__pwn !== 1, "agent names are text, never markup"); ok(list.textContent.indexOf(evil) >= 0, "the hostile name is shown as plain text");
+    Receipts.refresh(5); return wait(150);
+  }).then(function () {
+    var list = last(msgfeed).querySelector(".rlist"); ok(list && !list.hidden, "an open list stays open across a live refresh");
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  });
+});
+</script>

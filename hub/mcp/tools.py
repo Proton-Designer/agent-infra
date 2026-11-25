@@ -621,6 +621,21 @@ async def ack(ctx: Context, message_id: str) -> dict[str, Any]:
     return {"acked": message_id}
 
 
+@tool(
+    "Tell Ayman you read message `message_id` and are acting on it, without writing a message. His chat shows "
+    "'working on it' next to the message for ~10 minutes after your last activity. Identity comes from your token."
+)
+async def working_on(ctx: Context, message_id: str) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    from hub.delivery import receipts
+
+    return {
+        "working_on": message_id,
+        "seq": await receipts.working_on(state.db, who.agent_id, message_id),
+    }
+
+
 # ---------------------------------------------------------------------------------------------
 # tasks
 # ---------------------------------------------------------------------------------------------

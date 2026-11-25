@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sse_starlette.sse import EventSourceResponse
@@ -29,6 +30,7 @@ from hub.console.text import reveal
 from hub.dashboard import auth
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import receipts
 from hub.delivery.stream import RECHECK_S, _still_valid
 from hub.limits import Limits, get_limits
 from hub.messages import reactions
@@ -319,6 +321,20 @@ async def resume(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
     return await _set_pause(request, ctx, False)
 
 
+RECEIPT_TICK_S = 3  # how often the dashboard stream checks whether a receipt changed
+
+
+@router.get("/receipts")
+async def receipts_json(
+    request: Request,
+    room: str = Query(min_length=1, max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> JSONResponse:
+    """TASK-183: receipts for the owner's own messages in one room (owner session only; ids, seqs and times, never content)."""
+    db = get_db(request)
+    return JSONResponse(await receipts.for_room(db, room, ctx.agent_id), headers=SECURITY_HEADERS)
+
+
 @router.get("/stream")
 async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> EventSourceResponse:
     """Live feed: every committed message in every room, as JSON (rendered with textContent)."""
@@ -330,6 +346,8 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
 
     async def events() -> AsyncIterator[dict[str, str]]:
         getters: dict[str, asyncio.Task[Any]] = {}
+        last_fp: tuple[Any, ...] = await receipts.fingerprint(db)
+        last_check = time.monotonic()
         try:
             yield {"event": "hello", "data": json.dumps({"server_time": now()})}
             while True:
@@ -340,11 +358,18 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
                     if name not in getters:
                         getters[name] = asyncio.ensure_future(q.get())
                 done, _ = await asyncio.wait(
-                    getters.values(), timeout=RECHECK_S, return_when=asyncio.FIRST_COMPLETED
+                    getters.values(), timeout=RECEIPT_TICK_S, return_when=asyncio.FIRST_COMPLETED
                 )
+                # TASK-183: a receipt may have changed (a cursor moved, a delivery or wake, activity, a post): ids only, no content
+                fp = await receipts.fingerprint(db)
+                if fp != last_fp:
+                    last_fp = fp
+                    yield {"event": "receipt", "data": "{}"}
                 # The cookie token may have been revoked since the stream opened.
-                if not await _still_valid(db, ctx.token_id, ctx.agent_id):
-                    return
+                if time.monotonic() - last_check >= RECHECK_S or done:
+                    last_check = time.monotonic()
+                    if not await _still_valid(db, ctx.token_id, ctx.agent_id):
+                        return
                 for name in [n for n, t in getters.items() if t in done]:
                     _type, data = getters.pop(name).result()
                     if (
