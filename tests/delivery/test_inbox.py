@@ -48,13 +48,13 @@ async def test_since_room_mentions_expiry_limit(hub):
     _, s1 = await add_message(hub, "b", body="one")
     await add_message(hub, "b", body="two", mentions=["a"])
     await add_message(hub, "b", body="old", expires_at="2000-01-01T00:00:00.000Z")
-    await add_message(hub, "b", body="ann", room="room-announcements")
+    await add_message(hub, "b", body="ann", room="room-ops")
     h = hub.h(a)
     bodies = lambda r: [m["content"] for m in r.json()["messages"]]  # noqa: E731
     assert bodies(await hub.client.get("/v1/inbox", headers=h)) == ["one", "two", "ann"]
     assert bodies(await hub.client.get(f"/v1/inbox?since={s1}", headers=h)) == ["two", "ann"]
     assert bodies(await hub.client.get("/v1/inbox?mentions_only=true", headers=h)) == ["two"]
-    assert bodies(await hub.client.get("/v1/inbox?room=%23announcements", headers=h)) == ["ann"]
+    assert bodies(await hub.client.get("/v1/inbox?room=%23ops", headers=h)) == ["ann"]
     assert bodies(await hub.client.get("/v1/inbox?limit=1", headers=h)) == ["one"]
 
 

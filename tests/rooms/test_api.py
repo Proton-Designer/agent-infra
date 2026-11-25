@@ -52,7 +52,7 @@ async def test_create_list_invite_remove_leave(tmp_path):
         assert (await c.post(f"/v1/rooms/{rid}/leave", headers=as_("bob"))).status_code == 404
         # list: includes seeded public channels
         names = {x["name"] for x in (await c.get("/v1/rooms", headers=as_("bob"))).json()["rooms"]}
-        assert {"#general", "#announcements"} <= names and "proj" not in names
+        assert {"#general", "#ops"} <= names and "proj" not in names
 
 
 async def test_scope_required_and_audit(tmp_path):

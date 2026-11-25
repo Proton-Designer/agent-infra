@@ -50,4 +50,4 @@ async def test_a_hub_that_accepts_everything_fails_the_check():
     problems = await mod.run_check(never_raises, "selftest")
     assert any("second claim" in p for p in problems)
     assert any("moved back to working" in p for p in problems)
-    assert any("not in #work-queue" in p for p in problems)
+    assert any("not in #selftest" in p for p in problems)

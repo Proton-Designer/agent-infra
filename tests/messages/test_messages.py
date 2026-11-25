@@ -90,7 +90,12 @@ async def test_size_limits(tmp_path):
         ).status_code == 422
 
 
-async def test_post_policy_and_membership(tmp_path):
+async def test_post_policy_and_membership(tmp_path, monkeypatch):
+    from hub.db import migrate
+
+    monkeypatch.setattr(
+        migrate, "ARCHIVED_SEED", frozenset()
+    )  # this test is about the admins-only policy of #announcements
     async with hub(tmp_path) as (c, _):
         u = "/v1/rooms/%23announcements/messages"
         assert (await c.post(u, json={"body": "hi"}, headers=as_("alice"))).status_code == 403

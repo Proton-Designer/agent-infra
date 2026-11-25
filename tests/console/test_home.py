@@ -98,7 +98,9 @@ async def test_test_revoked_archived_and_system_traffic_is_hidden_but_counted(hu
     d = await build(hub, include_hidden=True)
     assert [i["agent"] for i in d["needs"]["items"]] == ["real-x"]
     h = d["needs"]["hidden"]
-    assert h["test"] == 6 * 2 + 1 + 1 and h["system"] == 2 and h["count"] == 16
+    assert (
+        h["test"] == 5 * 2 + 1 + 1 and h["system"] == 2 and h["count"] == 14
+    )  # selftest DMs are automatic posts: never unread (TASK-186)
     assert len(h["items"]) >= 8 and {i["kind"] for i in h["items"]} == {"test", "system"}
     assert (await build(hub))["needs"]["hidden"]["items"] == []  # the list only with ?hidden=1
 

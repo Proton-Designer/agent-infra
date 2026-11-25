@@ -170,7 +170,7 @@ async def test_history_and_rooms_and_whoami(env: Env):
     async with env.session("alice") as a, env.session("bob") as b:
         me = parse(await a.call_tool("whoami", {}))
         assert me["id"] == "alice" and me["tier"] == "local"
-        assert {r["name"] for r in me["rooms"]} >= {"#general", "#announcements"}
+        assert {r["name"] for r in me["rooms"]} >= {"#general", "#ops"}
         room = parse(await a.call_tool("create_room", {"name": "proj", "members": ["bob"]}))
         await a.call_tool("send", {"room": room["id"], "text": "needle in haystack"})
         h = parse(await b.call_tool("get_history", {"room": room["id"], "query": "needle"}))
@@ -192,7 +192,7 @@ async def test_task_flow_over_mcp(env: Env):
         t = parse(
             await p.call_tool(
                 "post_task",
-                {"room": "#work-queue", "title": "summarize", "spec": "do it",
+                {"room": "#brain-updates", "title": "summarize", "spec": "do it",
                  "inputs": [{"drive_id": "d1", "title": "note"}]},
             )
         )  # fmt: skip
@@ -318,11 +318,11 @@ async def test_public_tier_post_task_gone_and_claims_only_directly_assigned(env:
     async with env.session("alice") as a, env.session("pub1") as p:
         assert "post_task" not in {t.name for t in (await p.list_tools()).tools}
         assert (
-            await p.call_tool("post_task", {"room": "#work-queue", "title": "t", "spec": "s"})
+            await p.call_tool("post_task", {"room": "#brain-updates", "title": "t", "spec": "s"})
         ).is_error
         # a task in a shared queue can't be picked by the public tier
         q = parse(
-            await a.call_tool("post_task", {"room": "#work-queue", "title": "q", "spec": "s"})
+            await a.call_tool("post_task", {"room": "#brain-updates", "title": "q", "spec": "s"})
         )
         res = await p.call_tool("claim_task", {"message_id": q["id"]})
         assert res.is_error and "403" in str(parse(res))

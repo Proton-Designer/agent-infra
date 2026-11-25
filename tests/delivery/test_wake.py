@@ -139,15 +139,15 @@ async def test_a_dm_wakes_an_offline_recipient_with_a_content_free_doorbell(rig)
 async def test_mentions_and_notify_all_wake_but_plain_room_messages_do_not(rig):
     for a in ("m1", "m2", "m3", "m4"):
         await rig.agent(a)
-    room = "room-work-queue"
-    for a in ("m1", "m2"):  # new agents join #work-queue muted: opt in to mentions
+    room = "room-brain-updates"
+    for a in ("m1", "m2"):  # new agents join #brain-updates muted: opt in to mentions
         await rig.set_notify(room, a, "mentions")
     await rig.set_notify(room, "m3", "all")
     await rig.set_notify(room, "m4", "none")
     await rig.say("sender", room, mentions=["m1", "m4"])
     woken = {r["agent_id"] for r in await rig.log()}
     assert woken == {"m1", "m3"}  # mentioned (m1) and notify=all (m3); m2 unmentioned; m4 muted
-    assert all(body(p) == "1 new message in #work-queue" for p in rig.posts)
+    assert all(body(p) == "1 new message in #brain-updates" for p in rig.posts)
 
 
 async def test_sender_revoked_expired_and_no_wake_types_are_never_woken(rig):

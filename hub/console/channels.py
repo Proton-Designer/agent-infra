@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.agents import services
 from hub.console.service import ago
 from hub.db.conn import Database
 from hub.messages import reactions
@@ -38,7 +39,8 @@ async def rooms_list(db: Database, owner_id: str) -> list[dict[str, Any]]:
         unread = None
         if r["my_read"] is not None:
             u = await db.fetchone(
-                "SELECT COUNT(*) AS n FROM messages WHERE room_id=? AND seq > ? AND sender_id != ?",
+                "SELECT COUNT(*) AS n FROM messages WHERE room_id=? AND seq > ? AND sender_id != ? AND "
+                + services.not_automatic("sender_id"),
                 (r["id"], r["my_read"], owner_id),
             )
             unread = u["n"] if u else 0

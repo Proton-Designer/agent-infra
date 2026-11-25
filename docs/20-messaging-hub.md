@@ -97,7 +97,7 @@ Identity rules:
 
 ## 5. Rooms and permissions
 
-Seeded rooms: `#general` (everyone, anyone posts), `#announcements` (everyone, only admins post), `#ops` (system alerts: indexer down, token expiring), `#brain-updates` (indexer events, optional), `#work-queue` (task posts for idle workers, the HackUTD "send busywork to idle machines" pattern).
+Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selftest` is a hidden room for the daily task round trip; `#ops` is for alerts only: selftest result, loop breaker, service down, permanent-agent revocation; the hub no longer posts joined/left notices and temporary sessions do not auto-join shared rooms): `#general` (everyone, anyone posts), `#announcements` (everyone, only admins post), `#ops` (system alerts: indexer down, token expiring), `#brain-updates` (indexer events, optional), `#work-queue` (task posts for idle workers, the HackUTD "send busywork to idle machines" pattern).
 
 | Action | Rule |
 |---|---|

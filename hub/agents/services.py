@@ -10,6 +10,16 @@ SERVICE_IDS = frozenset(
     {"system", "brain-svc", "brain-indexer", "console-brain", "selftest", "redteam"}
 )
 SERVICE_PREFIXES = ("node-", "launcher-", "hub-node")
+# TASK-186: senders whose posts are automatic (the hub's own notices, the daily self-test, the indexer). They never count as unread
+# and never light a badge: only real agent and person messages do. One SQL fragment so every unread count agrees; `col` is the
+# sender column (`m.sender_id`, `x.sender_id`, ...).
+AUTOMATIC_SENDERS = ("system", "selftest", "brain-indexer")
+
+
+def not_automatic(col: str) -> str:
+    return f"{col} NOT IN ({', '.join(repr(s) for s in AUTOMATIC_SENDERS)})"
+
+
 # the only system channels a service is a member of: where it posts
 SERVICE_CHANNELS: dict[str, tuple[str, ...]] = {
     "system": (
@@ -17,10 +27,14 @@ SERVICE_CHANNELS: dict[str, tuple[str, ...]] = {
         "#announcements",
         "#ops",
         "#work-queue",
+        "#selftest",
         "#brain-updates",
         "#brain-inbox",
     ),
-    "selftest": ("#ops", "#work-queue"),  # daily summary to #ops, task round trip in #work-queue
+    "selftest": (
+        "#ops",
+        "#selftest",
+    ),  # the daily summary, and the hidden room of its task round trip (TASK-186)
 }
 
 

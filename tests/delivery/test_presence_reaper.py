@@ -92,14 +92,9 @@ async def test_reaper_expires_child_with_parent(hub):
         "SELECT agent_id FROM members WHERE agent_id IN (?,?)", (sess.id, child.id)
     )
     assert rows == []
-    # "left (expired)" system message in #general for the session, sent by `system`
-    msgs = await hub.db.fetchall(
-        "SELECT sender_id, kind, body FROM messages WHERE room_id='room-general' ORDER BY seq"
-    )
-    assert {(m["sender_id"], m["kind"], m["body"]) for m in msgs} == {
-        ("system", "system", f"agent {sess.id} left (expired)"),
-        ("system", "system", f"agent {child.id} left (expired)"),
-    }
+    # TASK-186: no "left (expired)" notice any more (the audit log has agent.expire)
+    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE body LIKE '%left (expired)%'") == []
+    assert len(await hub.db.fetchall("SELECT 1 FROM audit_log WHERE action='agent.expire'")) == 2
     assert await reap_once(hub.db, _app(hub).state.notifier) == []  # idempotent
 
 

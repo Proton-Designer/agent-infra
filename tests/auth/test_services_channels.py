@@ -19,8 +19,12 @@ async def test_services_stay_out_of_shared_channels(hub):
     await hub.make("some-agent")
     assert await _rooms(hub, "brain-indexer") == set()
     assert await _rooms(hub, "node-mini") == set()
-    assert await _rooms(hub, "selftest") == {"#ops", "#work-queue"}
-    assert {"#general", "#ops", "#work-queue"} <= await _rooms(hub, "some-agent")
+    assert await _rooms(hub, "selftest") == {"#ops", "#selftest"}
+    got = await _rooms(hub, "some-agent")
+    assert {"#general", "#ops"} <= got
+    assert not (
+        {"#work-queue", "#announcements", "#selftest"} & got
+    )  # archived (TASK-186) or hidden
 
 
 def test_is_service():

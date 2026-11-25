@@ -230,7 +230,7 @@ async def join_system_rooms(db: Database, agent_id: str) -> None:
             "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END "
             "ELSE 'none' END, "
             "COALESCE((SELECT MAX(seq) FROM messages), 0) "
-            "FROM rooms WHERE created_by='system' AND kind='channel'",
+            "FROM rooms WHERE created_by='system' AND kind='channel' AND archived_at IS NULL AND name <> '#selftest'",
             (agent_id, ts, agent_id),
         )
 
