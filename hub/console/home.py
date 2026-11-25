@@ -586,6 +586,7 @@ HEALTH_WORDS = {
     "hub-node": "the agent launcher on the Mac Mini is down", "mini-worker": "the helper worker is down",
     "selftest": "the nightly self-check is failing", "neo4j-agent": "the agents' knowledge graph is down",
     "tailscaled": "Tailscale is down", "dod": "a definition-of-done check is failing",
+    "pipeline": "an agent has been working without a pipeline task",
 }  # fmt: skip
 
 
@@ -601,6 +602,7 @@ PANEL = {
     "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
     "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
+    "pipeline": ("safety", "Team pipelines"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -635,6 +637,22 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": "/dashboard/security#dod",
             }
         )
+    try:  # TASK-188: a member active for over an hour with no open pipeline task (a reminder was already sent)
+        from hub.teams import discipline
+
+        untracked = await discipline.needs_a_look(db)
+    except Exception:  # a missing table or a bad row must not break a page
+        untracked = []
+    if untracked:
+        items.append(
+            {
+                "key": "pipeline",
+                "label": "team pipelines",
+                "state": svc.WARN,
+                "text": f"{len(untracked)} untracked",
+                "href": f"/dashboard/work/teams/{untracked[0]['team_id']}",
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -651,6 +669,13 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 HEALTH_WORDS["dod"]
                 if dod_n == 1
                 else f"{dod_n} definition-of-done checks are failing"
+            )
+        elif it["key"] == "pipeline":
+            n = len(untracked)
+            text = (
+                f"{untracked[0]['agent_id']} has been working for over an hour without a pipeline task in {untracked[0]['team']}"
+                if n == 1
+                else f"{n} agents have been working for over an hour without a pipeline task"
             )
         else:
             text = HEALTH_WORDS.get(it["key"]) or "a background service needs a look"

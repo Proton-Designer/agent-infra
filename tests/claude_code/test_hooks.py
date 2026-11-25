@@ -859,3 +859,64 @@ async def test_the_fixed_identity_is_exclusive_to_one_live_process(tmp_path):
         for p in (holder, other):
             p.kill()
             p.wait()
+
+
+async def test_session_start_and_compaction_inject_the_live_team_pipeline_brief(tmp_path):
+    """TASK-188: a team member gets its teams, open pipeline tasks and the rule from the hub at EVERY session start; a non-member gets nothing extra."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, ctx = await started(e)
+        assert "PIPELINE RULE" not in ctx  # on no team: no extra block
+        ts = "2026-11-25T00:00:00.000Z"
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('tt', 'TT', 'mini', 'running', ?, ?)",
+                (ts, ts),
+            )
+            await c.execute(
+                "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES ('tt', ?, 'Engineer', 'sonnet', ?)",
+                (agent_id, ts),
+            )
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('mt', 'room-general', ?, 'task', 'T', ?)",
+                (agent_id, ts),
+            )
+            await c.execute(
+                "INSERT INTO tasks(message_id, state, assignee_id, team_id, title, updated_at) VALUES ('mt', 'working', ?, 'tt', 'Ship the thing', ?)",
+                (agent_id, ts),
+            )
+        for source in (
+            "compact",
+            "clear",
+        ):  # same Claude process, same identity: the brief is pulled again each time
+            code, out, _ = await e.run(
+                "session-start",
+                {"session_id": f"sess-{source}", "source": source, "cwd": "/work/p"},
+            )
+            text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+            assert (
+                code == 0
+                and agent_id in text
+                and "team `tt`" in text
+                and "[in_progress] Ship the thing" in text
+                and "RULE (hard" in text
+            )
+
+
+async def test_a_non_json_brief_never_drops_the_rest_of_the_session_start_context(
+    tmp_path, monkeypatch
+):
+    """TASK-188 review: a proxy page (200, not JSON) or a dead URL on the brief route must leave the identity line and trust note intact."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hub_hook_unit", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def bad(*a, **k):
+        raise ValueError("not json")
+
+    monkeypatch.setattr(mod, "call", bad)
+    out = mod.pipeline_brief("tok")
+    assert "pipeline brief unavailable: ValueError" in out and "list_pipeline" in out

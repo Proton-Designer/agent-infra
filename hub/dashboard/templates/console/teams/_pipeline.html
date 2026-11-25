@@ -1,6 +1,7 @@
 {% from "console/teams/_macros.html" import avatar %}
 {% set blocked = tasks|selectattr("stage", "equalto", "blocked")|list|length %}
-<div class="row ph"><h3>Team pipeline <span class="muted">{{ tasks|length }} tasks · {{ blocked }} blocked</span></h3><span class="grow"></span>
+{% set untracked = team.members|selectattr("untracked_since")|list %}
+<div class="row ph"><h3>Team pipeline <span class="muted">{{ tasks|length }} tasks · {{ blocked }} blocked</span>{% if untracked %} <span class="t-chip warn" data-untracked title="Active members with no open pipeline task: they were reminded">⚠ untracked work: {{ untracked|map(attribute="name")|join(", ") }}</span>{% endif %}</h3><span class="grow"></span>
 <div class="seg" role="group" aria-label="Filter">{% for v, l in [("", "Everyone"), ("mine", "Mine"), ("open", "Open")] %}<button type="button" class="{{ 'on' if who == v else '' }}" data-who="{{ v }}">{{ l }}</button>{% endfor %}</div>
 <button type="button" class="t-btn primary sm" data-addtask>+ Add task</button><button type="button" class="t-btn sm" data-expand>⤢ Expand</button></div>
 <form class="t-addtask" hx-post="/dashboard/work/teams/{{ team.id }}/tasks" hx-swap="none" hidden><input name="title" maxlength="200" placeholder="Task title" required aria-label="Task title"><select name="assignee" aria-label="Assign to"><option value="">Unassigned</option>{% for m in team.members %}<option value="{{ m.agent_id }}">{{ m.name }}</option>{% endfor %}</select><button class="t-btn primary sm">Add</button><span class="err small"></span></form>

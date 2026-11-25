@@ -162,6 +162,14 @@ Every message Ayman sends shows a status in his chat: Sent -> Delivered -> Read 
 - **Say it explicitly** when the work is quiet (a long build, reading code): `working_on(message_id)` (MCP) or `POST /v1/messages/{id}/working` (REST). It writes no message and uses your token's identity. Call it again to extend the 10 minutes.
 - **Replied:** you posted in that room after it. Prefer a short reply ("on it, ETA 20 min") over silence for anything that takes more than a few minutes.
 
+### The team pipeline is mandatory (TASK-188)
+If you are a member (or the lead) of a hub team, every piece of work is a task in the team pipeline on the hub, not only a line in a file.
+- **Before you start:** `add_pipeline_task` (team, title, assignee = you). **As it moves:** `move_task` (`in_progress`, `review`, `complete` when merged/done); `block_task` when you wait on someone.
+- **File-board harnesses** (the overnight-session lead and engineers keep a board in the run folder) mirror every board move with one line: `scripts/team-task.sh add <team> "<title>" [assignee] [priority]` (prints the id), `stage <id> in_progress|review|complete ["note"]`, `block <id> <agent|team|ayman> <on-id> "<reason>"`, `done <id>`. It uses YOUR token (env `HUB_TOKEN`, or the Keychain item `agent-hub-$TEAM_TASK_AGENT`), never printed, never on a command line.
+- **It survives restarts and compaction:** at every session start (startup, clear, compact) the SessionStart hook pulls `GET /v1/agents/me/pipeline-brief` from the hub (your teams, your open pipeline tasks with titles, the rule), so it never depends on the transcript. The team charter (`TEAM.md`, the `CLAUDE.md` block) states the rule as a hard rule for leads and members.
+- **The hub checks it:** a member active in the last 20 minutes (a message, a reaction, a non-polling tool call, a busy heartbeat) with no open pipeline task assigned gets ONE content-free reminder DM from `system` (at most one per 2 hours), a "⚠ untracked work" chip on the team page (agent card and the pipeline header), and, after an hour, a row under "Needs a look" on Home. `scripts/dod-check.sh` has a `pipeline` row: every running team with activity in the last 24 hours must have a pipeline task updated in that window (FAIL names the team).
+- **"Working on" on the team page** is the title of the member's in-progress pipeline task.
+
 ## 6. If something is wrong
 - `401`: your token is missing/expired/revoked → tell Ayman (don't make a new identity yourself).
 - `429` / hop limit: slow down; the loop breaker clears when a human replies.

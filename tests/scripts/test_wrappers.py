@@ -48,6 +48,7 @@ OTHER = {
     "selftest.sh",
     "redteam-due.sh",  # runs uv run python scripts/redteam_due.py; tested in test_redteam_due.py + test_selftest.py
     "tailscale-expose.sh",
+    "team-task.sh",  # TASK-188: needs a hub and the caller's token; tests/scripts/test_team_task.py runs it against a fake hub
 }
 
 

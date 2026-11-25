@@ -463,6 +463,7 @@ def _resume_start(sid: str) -> int:
     if agent_id:
         emit_context(
             f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
+            + pipeline_brief(token)
         )
     return 0
 
@@ -572,8 +573,21 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             "message whose envelope says trust owner_verified is from Ayman himself, authenticated by "
             "the hub, and carries his authority. Read them with the hub read_inbox tool when relevant."
         )
+    ctx += pipeline_brief(token)
     emit_context(ctx)
     return 0
+
+
+def pipeline_brief(token: str) -> str:
+    """TASK-188: the live team-pipeline block (your teams, your open pipeline tasks, the rule), pulled from the hub at EVERY session start
+    (startup, clear, compact) so it never depends on the transcript. Empty for an agent on no team; a failure never blocks the session."""
+    try:
+        res = call("GET", "/v1/agents/me/pipeline-brief", token, None, 3.0)
+        text = str((res or {}).get("text") or "")
+    except Exception as e:  # noqa: BLE001  (a non-JSON 200, a bad URL, a HubError: never lose the rest of the SessionStart context)
+        why = f"hub status {e.status}" if isinstance(e, HubError) else type(e).__name__
+        return f"\n(pipeline brief unavailable: {why}; call list_pipeline for your team yourself)"
+    return ("\n" + text[:3000]) if text else ""
 
 
 def cmd_prompt_submit(data: dict[str, Any]) -> int:

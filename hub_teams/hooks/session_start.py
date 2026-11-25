@@ -26,10 +26,33 @@ def read(p: Path, cap: int) -> str:
     return t if len(t) <= cap else t[:cap] + "\n[...truncated]"
 
 
+RULE = (
+    "PIPELINE RULE (hard): every piece of work is a pipeline task. add_pipeline_task before you start it (assignee = you), "
+    "move_task as it moves, complete when merged/done. The hub checks and reminds you."
+)
+
+
 def open_tasks(url: str, token: str, timeout: float = 3.0) -> str:
-    """Ids and states of the pipeline tasks this member claimed and has not finished (the hub gives no task text on this route)."""
+    """The live pipeline brief from the hub (TASK-188: your teams, your open pipeline tasks with titles, the rule); the old
+    claimed-tasks list is only the fallback when the brief route is unavailable."""
     if not token:
-        return "(open tasks: no hub token in this environment; use read_inbox)"
+        return "(open tasks: no hub token in this environment; use read_inbox)\n" + RULE
+    try:
+        req = urllib.request.Request(
+            url.rstrip("/") + "/v1/agents/me/pipeline-brief",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (loopback or https hub)
+            text = str(json.load(r).get("text") or "")
+        if text:
+            return text
+    except Exception:  # noqa: BLE001
+        pass  # fall back to the claimed-tasks list below
+    return _claimed(url, token, timeout) + "\n" + RULE
+
+
+def _claimed(url: str, token: str, timeout: float = 3.0) -> str:
+    """Ids and states of the pipeline tasks this member claimed and has not finished (the hub gives no task text on this route)."""
     try:
         req = urllib.request.Request(
             url.rstrip("/") + "/v1/tasks?claimed_by=me",

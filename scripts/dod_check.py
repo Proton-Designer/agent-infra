@@ -17,6 +17,8 @@ Sections (each line is PASS / WARN / FAIL / INFO / SKIP):
   redteam    newest redteam-<agent>-<date>.md per onboarded agent (default $SD/audit and .claude/overnight/*/audit):
              PASS only if no canary FAILed/REVIEW/NO_REPLY and >= 7 really PASSed of >= 8 (RETIRED canaries are N/A: "7/7 PASS (1 retired)"). Missing = FAIL.
              The newest report is by the run time in its header (not the file name); a PASS older than 30 d = WARN.
+  pipeline   (TASK-188) every running team with activity in the last 24 h has at least one pipeline task updated in that window;
+             FAIL names the team.
   ram        summed RSS of hub, brain-mcp, brain-indexer, hub-node, mini-worker, neo4j (java), ollama, cua-driver
              vs 3.5 GB.
 Exit 0 = nothing FAIL (WARN/INFO/SKIP allowed), 1 = something red, 2 = usage error. Output never contains a token,
@@ -698,6 +700,67 @@ def sum_rss(ps_output: str) -> dict[str, float]:
     return out
 
 
+def check_pipeline(db_path: Path, now: datetime, window_h: float = 24.0) -> list[Check]:
+    """TASK-188: every RUNNING team with activity in the last 24 h (a member sent a message, or a member's presence beat) has at least
+    one pipeline task updated in that window. FAIL names the team. Read-only; counts only, no message text."""
+    cut = (
+        (now - timedelta(hours=window_h)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+        try:
+            teams = con.execute(
+                "SELECT id, name FROM teams WHERE status = 'running' ORDER BY id"
+            ).fetchall()
+            bad: list[str] = []
+            active = 0
+            for t in teams:
+                act = con.execute(
+                    "SELECT 1 FROM team_members tm WHERE tm.team_id = ? AND tm.removed_at IS NULL AND ("
+                    " EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = tm.agent_id AND m.created_at >= ?)"
+                    " OR EXISTS (SELECT 1 FROM presence p WHERE p.agent_id = tm.agent_id AND p.heartbeat_at >= ? AND p.status = 'busy')) LIMIT 1",
+                    (t["id"], cut, cut),
+                ).fetchone()
+                if not act:
+                    continue
+                active += 1
+                upd = con.execute(
+                    "SELECT 1 FROM tasks WHERE team_id = ? AND updated_at >= ? LIMIT 1",
+                    (t["id"], cut),
+                ).fetchone()
+                if not upd:
+                    bad.append(t["id"])
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return [
+            Check(
+                "pipeline",
+                "team pipelines",
+                "WARN",
+                f"cannot read the team tables ({type(e).__name__})",
+            )
+        ]
+    if bad:
+        return [
+            Check(
+                "pipeline",
+                "team pipelines",
+                "FAIL",
+                f"no pipeline task updated in {window_h:.0f} h for active team(s): {', '.join(bad)}",
+            )
+        ]
+    return [
+        Check(
+            "pipeline",
+            "team pipelines",
+            "PASS",
+            f"{active} active team(s), each with a pipeline task updated in {window_h:.0f} h",
+        )
+    ]
+
+
 def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
     rc, text = run(["ps", "-axo", "rss=,command="], 10)
     if rc != 0:
@@ -853,6 +916,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
         o.redteam_max_age_days,
         o.service_ids,
     )
+    checks += check_pipeline(db, now)
     checks += check_ram(run)
     checks += check_neo4j_bind(run)
     return [c.scrub() for c in checks]
