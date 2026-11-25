@@ -1,8 +1,8 @@
-{% from "console/teams/_macros.html" import avatar, model, ctx, pill %}
+{% from "console/teams/_macros.html" import avatar, model, ctx, ctxlabel, pill %}
 <div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">{{ m.role_title|upper }} · {{ team.name }}</div><h3>{{ m.name }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body"><div class="row">{{ avatar(m.name, m.status, team.color) }}<span class="t-pill p-{{ m.status }}">{{ m.status }}</span>{{ model(m.model) }}<span class="muted">effort {{ m.effort }}</span></div>
 <h4>Working on</h4><p>{{ m.working_on or "Nothing right now." }}</p>
-<h4>Context</h4><div class="row">{{ ctx(m.ctx_pct) }}<span>{{ m.ctx_pct }}%</span></div>
+<h4>Context</h4><div class="row">{{ ctx(m.ctx_pct, m.ctx) }}<span title="{{ m.ctx.tip if m.ctx else "" }}">{{ ctxlabel(m.ctx_pct, m.ctx) }}</span></div>
 <h4>Hub identity</h4><p><code>{{ m.agent_id }}</code></p>
 <h4>Reports to</h4><p>{% if boss %}{{ boss.name }} <span class="muted">({{ boss.role_title }})</span>{% else %}<span class="muted">Nobody: this is the lead.</span>{% endif %}</p>
 {% if reports %}<h4>Direct reports</h4>{% for x in reports %}<div class="row"><span>{{ x.name }}</span><span class="muted">{{ x.role_title }}</span></div>{% endfor %}{% endif %}

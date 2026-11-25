@@ -19,6 +19,7 @@ Sections (each line is PASS / WARN / FAIL / INFO / SKIP):
              The newest report is by the run time in its header (not the file name); a PASS older than 30 d = WARN.
   pipeline   (TASK-188) every running team with activity in the last 24 h has at least one pipeline task updated in that window;
              FAIL names the team.
+  context    (TASK-194) every live Claude Code agent reported its context use in the last 10 min (WARN names the silent ones).
   ram        summed RSS of hub, brain-mcp, brain-indexer, hub-node, mini-worker, neo4j (java), ollama, cua-driver
              vs 3.5 GB.
 Exit 0 = nothing FAIL (WARN/INFO/SKIP allowed), 1 = something red, 2 = usage error. Output never contains a token,
@@ -761,6 +762,56 @@ def check_pipeline(db_path: Path, now: datetime, window_h: float = 24.0) -> list
     ]
 
 
+def check_context(db_path: Path, now: datetime, window_min: float = 10.0) -> list[Check]:
+    """TASK-194: every LIVE Claude Code agent (not revoked, presence not offline, a heartbeat in the last 30 min) has reported its context use
+    in the last 10 minutes (its own hub_channel report, or the team supervisor's number). WARN names the silent ones. Read-only."""
+    cut = iso(now - timedelta(minutes=window_min))
+    alive = iso(now - timedelta(minutes=30))
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+        try:
+            rows = con.execute(
+                "SELECT a.id,"
+                " (SELECT 1 FROM agent_context c WHERE c.agent_id = a.id AND c.ctx_pct IS NOT NULL AND c.reported_at >= ?) AS own,"
+                " (SELECT 1 FROM team_member_state s WHERE s.agent_id = a.id AND s.ctx_pct IS NOT NULL AND s.reported_at >= ?) AS sup"
+                " FROM agents a JOIN presence p ON p.agent_id = a.id"
+                " WHERE a.kind = 'claude_code' AND a.revoked_at IS NULL AND p.status <> 'offline' AND p.heartbeat_at >= ? ORDER BY a.id",
+                (cut, cut, alive),
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return [
+            Check(
+                "context",
+                "context reports",
+                "WARN",
+                f"cannot read the context tables ({type(e).__name__})",
+            )
+        ]
+    if not rows:
+        return [Check("context", "context reports", "INFO", "no live Claude Code agent right now")]
+    silent = [r["id"] for r in rows if not (r["own"] or r["sup"])]
+    if silent:
+        return [
+            Check(
+                "context",
+                "context reports",
+                "WARN",
+                f"no context report in {window_min:.0f} min from: {', '.join(silent)}",
+            )
+        ]
+    return [
+        Check(
+            "context",
+            "context reports",
+            "PASS",
+            f"{len(rows)} live Claude Code agent(s) reported their context in {window_min:.0f} min",
+        )
+    ]
+
+
 def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
     rc, text = run(["ps", "-axo", "rss=,command="], 10)
     if rc != 0:
@@ -917,6 +968,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
         o.service_ids,
     )
     checks += check_pipeline(db, now)
+    checks += check_context(db, now)
     checks += check_ram(run)
     checks += check_neo4j_bind(run)
     return [c.scrub() for c in checks]

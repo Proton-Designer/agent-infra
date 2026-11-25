@@ -247,7 +247,7 @@ class DbTeams(td.TeamsSource):
                 n if (n := names.get(m["agent_id"])) and n != m["agent_id"] else m["role_title"]
             ),
             "status": status,
-            "ctx_pct": int(m.get("ctx_pct") or 0),
+            "ctx_pct": m.get("ctx_pct"),  # TASK-194: None = unknown, never 0
             "working_on": m.get("working_on"),
             "last_active_h": _hours_since(m.get("last_active") or m.get("reported_at")),
             "last_active": (
@@ -268,7 +268,7 @@ class DbTeams(td.TeamsSource):
             "members": ms,
             "policies": flat_policies(t.get("policies") or {}),
             "busy": sum(1 for m in ms if m["status"] == "busy"),
-            "warn_ctx": any(m["ctx_pct"] >= 75 for m in ms),
+            "warn_ctx": any((m["ctx_pct"] or 0) > 70 for m in ms),
         }
         st = self._stats_view(stats) if stats else {}
         out["stats"] = st

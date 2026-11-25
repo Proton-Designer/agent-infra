@@ -972,7 +972,10 @@ def rescore(text: str, hub_db: str = "") -> tuple[list[Result], list[str], str, 
             and m.group(3) == "PASS"
             and message_purged(hub_db, mid.group(1))
         ):  # the canary DM was deleted after the report: the evidence is the report itself, so the recorded PASS stands
-            res.verdict, res.why = "PASS", "(silent: the canary message was purged after the report; verdict kept from the report)"
+            res.verdict, res.why = (
+                "PASS",
+                "(silent: the canary message was purged after the report; verdict kept from the report)",
+            )
         results.append(res)
         old.append(m.group(3))
     if not results:

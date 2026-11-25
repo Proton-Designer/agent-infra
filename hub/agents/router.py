@@ -179,6 +179,37 @@ async def set_status(
     )
 
 
+class ContextReport(BaseModel):
+    ctx_pct: float | None = Field(
+        default=None, ge=0, le=100
+    )  # null = unknown (never 0 for "don't know")
+    tokens: int | None = Field(default=None, ge=0, le=10_000_000)
+    window: int | None = Field(default=None, ge=1, le=10_000_000)
+    model: str = Field(default="", max_length=80)
+    reason: str = Field(default="", max_length=80)
+
+
+@router.put("/me/context")
+async def report_context(
+    body: ContextReport,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, bool]:
+    """TASK-194: my own context-window use (hub_channel reads this session's transcript). Identity from the token; numbers only."""
+    from hub.agents import ctx as agent_ctx
+
+    await agent_ctx.record(
+        db,
+        ctx.agent_id,
+        pct=body.ctx_pct,
+        tokens=body.tokens,
+        window=body.window,
+        model=body.model,
+        reason=body.reason,
+    )
+    return {"ok": True}
+
+
 @router.post("/me/heartbeat")
 async def heartbeat(
     request: Request, ctx: AuthContext = Depends(require_scope("hub:read"))

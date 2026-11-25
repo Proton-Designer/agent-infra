@@ -943,3 +943,62 @@ def test_pipeline_row_is_a_warning_not_a_crash_when_the_tables_are_missing(tmp_p
     db = tmp_path / "old.db"
     sqlite3.connect(db).execute("CREATE TABLE x(a)").connection.commit()
     assert dod.check_pipeline(db, NOW)[0].status == "WARN"
+
+
+# ------------------------------------------------------------------ context reports (TASK-194)
+def _cc(con: sqlite3.Connection, aid: str, hb_min: float, status: str = "idle") -> None:
+    con.execute(
+        "INSERT OR IGNORE INTO agents(id, kind, lifecycle, trust_tier, scopes, created_at) VALUES (?, 'claude_code', 'permanent', 'local', '[]', ?)",
+        (aid, ts(days=3)),
+    )
+    con.execute(
+        "INSERT OR REPLACE INTO presence(agent_id, status, heartbeat_at) VALUES (?,?,?)",
+        (aid, status, ts(hours=hb_min / 60)),
+    )
+    con.commit()
+
+
+def test_context_row_warns_naming_live_claude_code_agents_that_have_not_reported(tmp_path):
+    db = tmp_path / "hub.db"
+    con = make_db(db)
+    assert dod.check_context(db, NOW)[0].status == "INFO"  # nobody live
+    _cc(con, "cc-quiet", 2)
+    _cc(con, "cc-ok", 2)
+    _cc(con, "cc-sup", 2)
+    _cc(con, "cc-gone", 120)  # no heartbeat for 2 h: not live
+    _cc(con, "cc-off", 2, "offline")  # offline: not live
+    con.execute(
+        "INSERT INTO agent_context(agent_id, ctx_pct, reported_at) VALUES ('cc-ok', 41.0, ?)",
+        (ts(hours=3 / 60),),
+    )  # 3 min ago
+    con.execute(
+        "INSERT INTO agent_context(agent_id, ctx_pct, reported_at) VALUES ('cc-quiet', NULL, ?)",
+        (ts(hours=1 / 60),),
+    )  # unknown does not count as a report
+    con.execute(
+        "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('tt','TT','mini','running',?,?)",
+        (ts(days=3), ts(days=3)),
+    )
+    con.execute(
+        "INSERT INTO team_member_state(team_id, agent_id, state, ctx_pct, reported_at) VALUES ('tt','cc-sup','idle',33,?)",
+        (ts(hours=2 / 60),),
+    )
+    con.commit()
+    [c] = dod.check_context(db, NOW)
+    assert (
+        c.status == "WARN"
+        and "cc-quiet" in c.detail
+        and "cc-ok" not in c.detail
+        and "cc-sup" not in c.detail
+    )
+    assert "cc-gone" not in c.detail and "cc-off" not in c.detail
+    con.execute(
+        "UPDATE agent_context SET ctx_pct = 20.0, reported_at = ? WHERE agent_id = 'cc-quiet'",
+        (ts(hours=1 / 60),),
+    )
+    con.commit()
+    assert dod.check_context(db, NOW)[0].status == "PASS"
+    # an older database without the table is a warning, not a crash
+    old = tmp_path / "old.db"
+    sqlite3.connect(old).execute("CREATE TABLE x(a)").connection.commit()
+    assert dod.check_context(old, NOW)[0].status == "WARN"
