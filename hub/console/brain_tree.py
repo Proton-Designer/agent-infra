@@ -5,7 +5,8 @@ rules are tested.
 Which notes are hubs, and at which level (TASK-136, from the real librarian-built Brain, where all hub notes live FLAT in their domain
 folder and the chain is expressed with `relations: part_of`):
 * A note is a hub candidate when other notes are PART_OF it, or it is titled `<X> - Index`, or it is a concept/person/company note with
-  2+ incoming links. Templates (`template` in the title or a folder name) and `_Agents/librarian-*` working notes are never hubs.
+  2+ incoming links. Templates (`template` in the title or a folder name) and `_Agents/Librarian/librarian-*` working notes are never hubs.
+  A system domain (`_Agents`) has subdomains too: one folder per agent, anchored on the note titled like the folder (its profile).
 * The level comes from the PART_OF chain first: a top hub (no hub above it) that is not titled `- Index` and has 2+ hubs under it is the
   ROOT (Atlas); a hub part_of the root is a domain hub, part_of a domain hub a subdomain hub, part_of a subdomain hub a concept hub
   (a concept/person/company note is always a concept hub). Then the `<Folder name> - Index` title against the folders that exist
@@ -53,7 +54,15 @@ def place(n: dict[str, Any]) -> tuple[str, str | None, str | None, str | None, b
     folders = [f for f in (n.get("folder_path") or []) if f]
     if dom.startswith("system:"):
         key = slug(dom[len("system:") :]) or "system"
-        return key, None, folders[0].lstrip("_").capitalize() if folders else None, None, True
+        # a system folder's subfolders are its subdomains too (Ayman 2026-11-25: _Agents is one folder per agent)
+        sk = slug(folders[1]) if len(folders) > 1 else None
+        return (
+            key,
+            sk or None,
+            folders[0].lstrip("_").capitalize() if folders else None,
+            (folders[1] if sk else None),
+            True,
+        )
     segs = [s for s in dom.split("/") if s]
     if segs:
         dk, sk = slug(segs[0]) or UNFILED, (slug(segs[1]) if len(segs) > 1 else None) or None
@@ -242,6 +251,13 @@ def apply(
             degree.get(cur["id"], 0),
             cur["title"],
         ):
+            real_sub[(dk, sk)] = n
+
+    # a note sitting IN a subfolder and titled like it (`_Agents/Spectre/spectre`, `_Agents/Cloud assistant connectors/Cloud assistant
+    # connectors`) is that subfolder's hub, whatever level its links gave it, unless a real subdomain hub already took the slot
+    for n in notes:
+        dk, sk, _ = where[n["id"]]
+        if sk and (dk, sk) not in real_sub and not is_excluded(n) and slug(_base(n["title"])) == sk:
             real_sub[(dk, sk)] = n
 
     hubs: dict[str, dict[str, Any]] = {}

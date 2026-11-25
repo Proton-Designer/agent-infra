@@ -405,3 +405,18 @@ def test_shape_graph_adds_the_hierarchy_and_the_new_fields_with_clean_text():
         x["id"] for x in d["nodes_changed"]
     } >= {"i", "hub:business"}
     assert any(e["s"] == "b" and e.get("struct") for e in d["edges_added"])
+
+
+def test_agents_is_one_folder_per_agent_and_each_folder_is_a_subdomain_anchored_on_its_profile():
+    """2026-11-25: Atlas/_Agents has one folder per agent. A system domain's subfolders are subdomains; a note titled like its own
+    subfolder (the agent's profile) is that subfolder's hub; a folder without one gets a virtual hub; librarian-* never anchor."""
+    spectre = note("sp", "system:agents", ("_Agents", "Spectre"), "agent", "spectre")
+    state = note("st", "system:agents", ("_Agents", "Librarian"), "area", "librarian-state")
+    lib = note("li", "system:agents", ("_Agents", "Librarian"), "agent", "librarian")
+    core = note("co", "system:agents", ("_Agents", "Jarvis", "Memory"), "agent-memory", "Core")
+    nodes, _ = build([spectre, state, lib, core])
+    b = by_id(nodes)
+    assert b["sp"]["hub"] == "subdomain" and not b["sp"].get("virtual")
+    assert b["li"]["hub"] == "subdomain" and b["st"]["home"] == "li" and not b["st"].get("hub")
+    jarvis = b[b["co"]["home"]]
+    assert jarvis["virtual"] and jarvis["title"] == "Jarvis" and jarvis["hub"] == "subdomain"
