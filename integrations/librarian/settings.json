@@ -1,6 +1,8 @@
 {
   "idleCompaction": false,
-  "enabledMcpjsonServers": ["brain_write"],
+  "enabledMcpjsonServers": [
+    "brain_write"
+  ],
   "permissions": {
     "allow": [
       "mcp__claude_ai_Google_Drive__search_files",
@@ -32,7 +34,8 @@
       "mcp__hub__ack",
       "mcp__hub__list_agents",
       "mcp__brain",
-      "mcp__brain_write"
+      "mcp__brain_write",
+      "Read(//Users/aymanmohammed/Library/Application Support/agent-infra/hub/attachments/**)"
     ],
     "deny": [
       "Bash",
@@ -41,6 +44,9 @@
       "mcp__claude_ai_Google_Drive__share_file",
       "mcp__claude_ai_Google_Drive__request_access",
       "mcp__claude_ai_Google_Drive__copy_file"
+    ],
+    "additionalDirectories": [
+      "/Users/aymanmohammed/Library/Application Support/agent-infra/hub/attachments"
     ]
   }
 }
