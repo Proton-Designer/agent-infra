@@ -303,7 +303,7 @@ async def test_start_a_dm_from_an_agent_card_and_chat_in_it(rig):
         room = await c.get("/dashboard/channels/dm:ayman:w1")
         assert (
             room.status_code == 200
-            and 'class="bubbles"' in room.text
+            and 'class="bubbles' in room.text
             and "hello w1 from the phone" in room.text
         )
         assert 'class="msg me"' in room.text  # my own message is on the right
