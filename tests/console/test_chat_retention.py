@@ -169,8 +169,9 @@ async def test_a_new_message_reopens_an_auto_archived_chat_but_not_one_the_owner
     await world(hub)
     await retention.run(hub.db, "system", "ayman", ROOT)
     await rooms_view.set_state(hub.db, "ayman", "dm-fresh", "archived")  # the owner's own choice
-    await say(hub, "dm-quiet", "lead", iso(0))
-    await say(hub, "dm-fresh", "lead", iso(0))
+    # strictly AFTER the archive stamp (a message in the same millisecond as console_state_at made this test flaky): a minute ahead
+    await say(hub, "dm-quiet", "lead", iso(days=-0.0007))
+    await say(hub, "dm-fresh", "lead", iso(days=-0.0007))
     v = {
         r["id"]: r for s in (await rooms_view.build(hub.db, "ayman"))["sections"] for r in s["rows"]
     }
