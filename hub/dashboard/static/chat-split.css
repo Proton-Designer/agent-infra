@@ -64,8 +64,13 @@
 #cpane ul.bubbles.imsg:not(.dm) .mhead { order:0; margin:0 6px 3px; } #cpane ul.bubbles.imsg:not(.dm) li.msg.me .who { display:none; } #cpane ul.bubbles.imsg li.msg .ts { font-size:11px; }
 #cpane ul.bubbles.imsg .quote { background:var(--s2); border-radius:8px; margin:0 0 4px; max-width:100%; } #cpane ul.bubbles.imsg li.msg.me .quote { background:rgba(255,255,255,.16); color:inherit; }
 #cpane ul.bubbles.imsg .rcpt { align-items:flex-end; margin:3px 4px 0; } #cpane ul.bubbles.imsg li.msg:not(.me) .rcpt { display:none; }
-/* the hover toolbar sits in the empty space BESIDE the bubble (opposite side), vertically centred, never over the sender name */
-#cpane ul.bubbles.imsg li.msg .mact { top:50%; transform:translateY(-50%); } #cpane ul.bubbles.imsg li.msg:not(.me) .mact { left:auto; right:6px; } #cpane ul.bubbles.imsg li.msg.me .mact { right:auto; left:6px; }
+/* each message row is as wide as its bubble, so the hover toolbar (react, reply, copy) sits RIGHT beside the bubble, never over the name */
+#cpane ul.bubbles.imsg li.msg { width:fit-content; max-width:min(620px, calc(100% - 150px)); position:relative; align-self:flex-start; } #cpane ul.bubbles.imsg li.msg.me { margin-left:auto; align-self:flex-end; }
+#cpane ul.bubbles.imsg li.msg .mbody { max-width:100%; }
+#cpane ul.bubbles.imsg li.msg .mact { top:50%; transform:translateY(-50%); }
+#cpane ul.bubbles.imsg li.msg:not(.me) .mact { right:auto; left:calc(100% + 6px); } #cpane ul.bubbles.imsg li.msg.me .mact { left:auto; right:calc(100% + 6px); }
+/* an invisible bridge over the 6px gap so moving the pointer from the bubble to the toolbar keeps it open */
+#cpane ul.bubbles.imsg li.msg .mact::before { content:""; position:absolute; top:0; bottom:0; width:10px; } #cpane ul.bubbles.imsg li.msg:not(.me) .mact::before { right:100%; } #cpane ul.bubbles.imsg li.msg.me .mact::before { left:100%; }
 #cpane ul.bubbles.imsg li.msg.sys { align-items:center; margin-top:8px; } #cpane ul.bubbles.imsg li.msg.sys .mtext { background:none; border:0; color:var(--muted); font-size:12px; padding:0; }
 #cpane ul.bubbles.imsg li.wk { display:flex; align-items:center; margin-top:10px; padding:0; } #cpane ul.bubbles.imsg li.wk .av { display:none; } #cpane ul.bubbles.imsg li.wk .wkbody { border-radius:18px 18px 18px 5px; background:var(--s1); padding:11px 15px; } #cpane ul.bubbles.imsg li.wk .wktext { font-size:12px; }
 #cpane ul.bubbles.imsg li.daysep { align-self:stretch; }
@@ -84,3 +89,9 @@
 @media (hover:none), (max-width:800px) { #rooms .crl { padding-right:44px; } #rooms .crl .unread { position:absolute; right:44px; bottom:10px; } }
 
 .cg-h .rl-pick, .cfold > summary .rl-pick { width:28px; align-self:center; }
+/* touch screens and narrow windows: no hover, so the toolbar is a small row UNDER the bubble instead of beside it */
+@media (hover:none), (max-width:800px) {
+  #cpane ul.bubbles.imsg li.msg { max-width:88%; }
+  #cpane ul.bubbles.imsg li.msg .mact, #cpane ul.bubbles.imsg li.msg:not(.me) .mact, #cpane ul.bubbles.imsg li.msg.me .mact { position:static; transform:none; left:auto; right:auto; margin-top:2px; align-self:inherit; }
+  #cpane ul.bubbles.imsg li.msg .mact::before { display:none; }
+}
