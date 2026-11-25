@@ -1,0 +1,15 @@
+<div class="rl-confirm" role="alertdialog" aria-labelledby="rl-del-t">
+<h3 id="rl-del-t">Delete {{ rooms|length }} chat{{ "s" if rooms|length != 1 }}?</h3>
+{% if rooms %}
+<p>This permanently deletes <b>{{ total }} message{{ "s" if total != 1 }}</b> with their attachments, reactions and read receipts, and {{ "the chat itself" if rooms|length == 1 else "the chats themselves" }}. It cannot be undone here; the daily hub backup is the only copy.</p>
+<ul class="rl-del-list">{% for r in rooms[:10] %}<li><b>{{ r.label }}</b> <span class="muted">{{ r.messages }} message{{ "s" if r.messages != 1 }}</span></li>{% endfor %}{% if rooms|length > 10 %}<li class="muted">and {{ rooms|length - 10 }} more</li>{% endif %}</ul>
+{% if owner_dms %}<p class="rl-warn">{{ owner_dms }} of these {{ "is a direct message" if owner_dms == 1 else "are direct messages" }} with you.</p>{% endif %}
+{% endif %}
+{% if protected %}<p class="rl-warn">Not deleted (always kept): {% for p in protected %}<b>{{ p.label }}</b> ({{ p.why }}){{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+<form class="rl-del-form" hx-post="/dashboard/channels/bulk" hx-target="#rl-dlg-body" hx-swap="innerHTML">
+<input type="hidden" name="action" value="delete"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}">
+{% for i in ids %}<input type="hidden" name="ids" value="{{ i }}">{% endfor %}
+<button type="button" class="rl-btn" data-rl-close>Cancel</button>
+{% if rooms %}<button class="rl-btn danger">Delete {{ total }} message{{ "s" if total != 1 }} for good</button>{% endif %}
+</form>
+</div>

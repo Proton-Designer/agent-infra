@@ -18,7 +18,7 @@ from hub.console.service import ago
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
 
-QUIET_DAYS = 7
+QUIET_DAYS = 7  # the default of the retention setting (hub.console.retention.Cfg.archive_days)
 SEARCH_MEMBERS_MAX = 8
 # agents that exist only for tests / probes: any room they are in is clutter (automatic Archive)
 TEST_AGENT = re.compile(
@@ -111,16 +111,21 @@ def _kind_of(r: Any, owner_id: str, members: list[Who]) -> str:
     return "agents"
 
 
-def _archive_reason(
-    r: Any, members: list[Who], unread: int, last: datetime | None, now: datetime, section: str
+def _rule_reason(
+    r: Any,
+    members: list[Who],
+    unread: int,
+    last: datetime | None,
+    now: datetime,
+    section: str,
+    cfg: Any,
 ) -> str | None:
-    state = r["console_state"]
-    if state == "archived":
-        return "archived by you"
-    if state == "visible":
+    """The automatic rules (TASK-187: N days and the two switches come from the retention settings). None = no rule matches."""
+    if section == "system" or r["team_live"]:
+        return None  # the feeds and the room of a running team are never filed away by a rule
+    owner_in = any(m.owner for m in members)
+    if not (cfg.owner_rooms if owner_in else cfg.auto_archive):
         return None
-    if section == "system":
-        return None  # the feeds are never filed away by a rule
     others = [m for m in members if not m.owner]
     if any(m.gone for m in others):
         return "a member is revoked or expired"
@@ -130,15 +135,22 @@ def _archive_reason(
         return None  # something unread is never hidden by the quiet rule
     created = _parse(r["created_at"])
     newest = max([t for t in (last, created) if t is not None], default=None)
-    if newest is not None and now - newest > timedelta(days=QUIET_DAYS):
-        return f"quiet for {QUIET_DAYS}+ days"
+    if newest is not None and now - newest > timedelta(days=cfg.archive_days):
+        return f"quiet for {cfg.archive_days}+ days"
     return None
 
 
-async def build(db: Database, owner_id: str, now: datetime | None = None) -> dict[str, Any]:
+async def build(
+    db: Database, owner_id: str, now: datetime | None = None, cfg: Any = None
+) -> dict[str, Any]:
+    from hub.console import retention
+
     now = now or datetime.now(UTC)
+    cfg = cfg or await retention.load(db)
     rooms = await db.fetchall(
-        "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state,"
+        "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state, r.console_state_by, r.console_state_at,"
+        " EXISTS(SELECT 1 FROM teams t WHERE t.room_id = r.id AND t.status != 'archived') AS team_live,"
+        " (SELECT COUNT(*) FROM messages y WHERE y.room_id = r.id) AS n_messages,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
         " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = :me) AS my_read,"
         " (SELECT COUNT(*) FROM messages u WHERE u.room_id = r.id AND u.sender_id != :me AND "
@@ -174,7 +186,36 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
         section = _kind_of(r, owner_id, members)
         unread = r["unread"] if r["my_read"] is not None else 0
         last = _parse(r["last_activity"])
-        reason = _archive_reason(r, members, unread, last, now, section)
+        # TASK-187: an auto-archived room that got a message since reopens (the owner's own archive stays put)
+        state = r["console_state"]
+        reopened = bool(
+            state == "archived"
+            and r["console_state_by"] == "auto"
+            and r["last_activity"]
+            and r["console_state_at"]
+            and r["last_activity"] > r["console_state_at"]
+        )
+        if reopened:
+            state = None
+        rule = (
+            None
+            if state in ("archived", "visible")
+            else _rule_reason(r, members, unread, last, now, section, cfg)
+        )
+        if state == "archived":
+            reason = (
+                "archived by you"
+                if r["console_state_by"] != "auto"
+                else (
+                    _rule_reason(r, members, 0, last, now, section, cfg) or "archived automatically"
+                )
+            )
+        else:
+            reason = rule
+        pending = bool(
+            rule
+        )  # a rule matches and nothing has been written yet: the sweep will file it
+        protected = section == "system" or bool(r["team_live"])
         if r["kind"] == "dm":
             names = (
                 [m.name for m in members]
@@ -199,7 +240,9 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
             "id": r["id"], "label": label, "avatar": avatar, "dm": r["kind"] == "dm", "chips": chips,
             "members": len(live), "unread": unread, "last": ago(r["last_activity"], now) if r["last_activity"] else "never",
             "last_ts": r["last_activity"] or "", "topic": r["topic"] or "", "section": section, "reason": reason,
-            "state": r["console_state"], "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
+            "state": state, "state_at": r["console_state_at"] or "", "by": r["console_state_by"], "reopened": reopened, "pending": pending,
+            "protected": protected, "n_messages": r["n_messages"], "owner_in": any(m.owner for m in members),
+            "note": "Reopened by a new message" if reopened else "", "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
             "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),
         }  # fmt: skip
         sections["archive" if reason else section].append(row)
@@ -234,7 +277,7 @@ async def set_state(db: Database, actor: str, room_id: str, state: str) -> bool:
         raise ValueError("state")
     async with db.write() as c:
         cur = await c.execute(
-            "UPDATE rooms SET console_state=?, console_state_at=? WHERE id=?",
+            "UPDATE rooms SET console_state=?, console_state_by='owner', console_state_at=? WHERE id=?",
             (state, now_iso(), room_id),
         )
         if cur.rowcount != 1:

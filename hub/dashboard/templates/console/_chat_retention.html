@@ -1,0 +1,29 @@
+<div class="rl-ret" id="rl-ret">
+<header class="rl-dh"><h3>Chat retention</h3><button type="button" class="rl-x" data-rl-close aria-label="Close">×</button></header>
+{% if error %}<p class="rl-err" role="alert">{{ error }}</p>{% endif %}
+{% if saved %}<p class="rl-ok" role="status">Saved.</p>{% endif %}
+{% if ran is defined and ran %}<p class="rl-ok" role="status">Done: {{ ran.archived }} archived, {{ ran.reopened }} reopened, {{ ran.deleted }} deleted ({{ ran.messages }} messages).</p>{% endif %}
+<form class="rl-form" hx-post="/dashboard/chat/retention" hx-target="#rl-ret" hx-swap="outerHTML">
+<fieldset><legend>Archive automatically</legend>
+<label class="rl-chk"><input type="checkbox" name="auto_archive" value="on"{% if cfg.auto_archive %} checked{% endif %}> Chats between agents <span class="muted">(you are not in them)</span></label>
+<label class="rl-chk"><input type="checkbox" name="owner_rooms" value="on"{% if cfg.owner_rooms %} checked{% endif %}> Chats you are in</label>
+<label class="rl-num">after <input type="number" name="archive_days" min="1" max="365" value="{{ cfg.archive_days }}" inputmode="numeric"> days without a message</label>
+<p class="muted rl-help">Also files away chats with a revoked or expired member and test agents' chats. A new message reopens an automatically archived chat. #ops, the Brain feeds, #general and the room of a running team are never archived.</p>
+</fieldset>
+<fieldset><legend>Delete archived chats</legend>
+<label class="rl-chk"><input type="checkbox" name="auto_delete" value="on"{% if cfg.auto_delete %} checked{% endif %}> Delete chats that have been in the Archive</label>
+<label class="rl-num">for <input type="number" name="delete_days" min="1" max="3650" value="{{ cfg.delete_days }}" inputmode="numeric"> days</label>
+<p class="muted rl-help">Off by default. Deleting is permanent: messages, attachments, reactions and receipts of that chat. The daily hub backup is the only copy, so a deleted chat can be restored from a backup, not from here.</p>
+</fieldset>
+<div class="rl-foot"><button class="rl-btn primary">Save</button></div>
+</form>
+<h4 class="rl-sub">Run now</h4>
+{% if preview %}
+<div class="rl-prev" role="status"><p>With the saved settings a run would <b>archive {{ preview.archive }}</b>, <b>reopen {{ preview.reopen }}</b> and <b>delete {{ preview.delete }}</b> chat{{ "s" if preview.delete != 1 }}{% if preview.delete %} ({{ preview.messages }} messages){% endif %}.</p>
+{% if preview.names %}<p class="muted">{{ preview.names|join(", ") }}{% if preview.archive + preview.delete > preview.names|length %} and more{% endif %}</p>{% endif %}
+{% if preview.archive or preview.reopen or preview.delete %}<form hx-post="/dashboard/chat/retention/run" hx-target="#rl-ret" hx-swap="outerHTML"><input type="hidden" name="ct" value="{{ preview.ct }}"><button class="rl-btn {{ 'danger' if preview.delete else 'primary' }}">Run now</button></form>{% else %}<p class="muted">Nothing to do.</p>{% endif %}</div>
+{% else %}
+<p class="muted rl-help">See what would change before anything does.</p>
+<button type="button" class="rl-btn" hx-post="/dashboard/chat/retention/preview" hx-target="#rl-ret" hx-swap="outerHTML">Preview</button>
+{% endif %}
+</div>

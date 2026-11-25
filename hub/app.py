@@ -25,6 +25,7 @@ from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.cc6_router import router as console_cc6_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
+from hub.console.retention import retention_loop as chat_retention_loop
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
 from hub.console.setup_router import router as console_setup_router
@@ -101,6 +102,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         teams_sweep = asyncio.create_task(teams_sweep_loop(app.state))
+        retention_task: asyncio.Task[None] | None = None
+        if (
+            settings.reaper_interval_s > 0
+        ):  # TASK-187: the hourly chat retention sweep rides on the reaper's switch (tests turn both off)
+            retention_task = asyncio.create_task(chat_retention_loop(app.state))
         rotation: asyncio.Task[None] | None = None
         if settings.token_rotate_days > 0 and settings.token_rotation_check_interval_s > 0:
             rotation = asyncio.create_task(
@@ -162,6 +168,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             teams_sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await teams_sweep
+            if retention_task is not None:
+                retention_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await retention_task
             if reaper is not None:
                 reaper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

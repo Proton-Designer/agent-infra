@@ -52,3 +52,171 @@ async def unarchive_room(
     room_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> Response:
     return await _set(request, room_id, ctx, "visible")
+
+
+# ---------------------------------------------------------------- bulk actions, delete, retention settings (TASK-187)
+import hashlib  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from fastapi import Form  # noqa: E402
+
+from hub.console import confirm as step2  # noqa: E402
+from hub.console import retention  # noqa: E402
+from hub.messages.attachments import attachments_root  # noqa: E402
+
+MAX_BULK = 200
+
+
+def _root(request: Request) -> Path:
+    return attachments_root(request.app.state.settings)
+
+
+def _subject(ids: list[str]) -> str:
+    return "bulk-" + hashlib.sha256("\x1f".join(sorted(ids)).encode()).hexdigest()[:32]
+
+
+async def _delete_panel(
+    request: Request, ids: list[str], ctx: AuthContext, note: str = ""
+) -> HTMLResponse:
+    db = get_db(request)
+    rows, total, protected = [], 0, []
+    owner_dms = 0
+    view = await rooms_view.build(db, ctx.agent_id)
+    by_id = {r["id"]: r for s in view["sections"] for r in s["rows"]}
+    for rid in ids:
+        why = await retention.protection(db, rid)
+        if why:
+            protected.append({"id": rid, "label": by_id.get(rid, {}).get("label", rid), "why": why})
+            continue
+        r = by_id.get(rid)
+        c = await retention.counts(db, rid)
+        total += c["messages"]
+        owner_dms += 1 if r and r["dm"] and r["owner_in"] else 0
+        rows.append({"id": rid, "label": r["label"] if r else rid, "messages": c["messages"]})
+    keep = [r["id"] for r in rows]
+    return render(
+        request,
+        "console/_chat_delete_confirm.html",
+        rooms=rows,
+        protected=protected,
+        total=total,
+        owner_dms=owner_dms,
+        ids=keep,
+        ct=step2.mint("chat-delete", _subject(keep), ctx.agent_id) if keep else "",
+        note=note,
+    )
+
+
+@router.post("/channels/bulk", response_class=HTMLResponse)
+async def bulk(
+    request: Request,
+    action: str = Form(max_length=12),
+    ids: list[str] = Form(default=[]),
+    confirm: str = Form(default="", max_length=5),
+    ct: str = Form(default="", max_length=80),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Archive / Unarchive / Delete the selected rooms. Archive and unarchive are immediate (reversible); delete is two-step enforced on
+    the server: a POST without a valid `ct` for exactly this selection only renders the confirm panel and changes nothing."""
+    auth.check_csrf(request)
+    ids = [i for i in dict.fromkeys(ids) if 0 < len(i) <= 200][:MAX_BULK]
+    if action not in ("archive", "unarchive", "delete") or not ids:
+        raise HTTPException(
+            422, detail={"code": "invalid", "message": "pick at least one chat and an action"}
+        )
+    db = get_db(request)
+    if action in ("archive", "unarchive"):
+        for rid in ids:
+            if action == "archive" and await retention.protection(db, rid):
+                continue  # a system feed or a running team's room is not filed away by hand either
+            await rooms_view.set_state(
+                db, ctx.agent_id, rid, "archived" if action == "archive" else "visible"
+            )
+        return Response(status_code=204, headers={"HX-Redirect": "/dashboard/channels"})
+    if confirm != "yes":
+        return await _delete_panel(request, ids, ctx)
+    live = [i for i in ids if not await retention.protection(db, i)]
+    v = step2.verdict(ct, "chat-delete", _subject(live), ctx.agent_id)
+    if v != "ok":
+        await step2.denied(db, request, ctx.agent_id, "chat-delete", _subject(live), v)
+        if v == "used":
+            return render(request, "console/_confirm_used.html")
+        return await _delete_panel(request, ids, ctx)
+    done = await retention.delete_rooms(db, ctx.agent_id, live, _root(request))
+    return Response(
+        status_code=204,
+        headers={"HX-Redirect": "/dashboard/channels"}
+        | ({"HX-Trigger": "chat-deleted"} if done["deleted"] else {}),
+    )
+
+
+async def _retention_panel(request: Request, ctx: AuthContext, **extra: object) -> HTMLResponse:
+    cfg = await retention.load(get_db(request))
+    return render(request, "console/_chat_retention.html", cfg=cfg, **extra)
+
+
+@router.get("/chat/retention", response_class=HTMLResponse)
+async def retention_card(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return await _retention_panel(request, ctx, saved=False, error="", preview=None)
+
+
+@router.post("/chat/retention", response_class=HTMLResponse)
+async def retention_save(
+    request: Request,
+    archive_days: str = Form(default="", max_length=8),
+    delete_days: str = Form(default="", max_length=8),
+    auto_archive: str = Form(default="", max_length=4),
+    owner_rooms: str = Form(default="", max_length=4),
+    auto_delete: str = Form(default="", max_length=4),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    cfg, err = retention.parse(
+        {
+            "archive_days": archive_days,
+            "delete_days": delete_days,
+            "auto_archive": auto_archive,
+            "owner_rooms": owner_rooms,
+            "auto_delete": auto_delete,
+        }
+    )
+    if cfg is None:
+        return await _retention_panel(request, ctx, saved=False, error=err, preview=None)
+    await retention.save(get_db(request), ctx.agent_id, cfg)
+    return await _retention_panel(request, ctx, saved=True, error="", preview=None)
+
+
+@router.post("/chat/retention/preview", response_class=HTMLResponse)
+async def retention_preview(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """Dry run: what a run would do right now with the SAVED settings. Nothing changes."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    p = await retention.plan(db, ctx.agent_id)
+    msgs = sum(r["n_messages"] for r in p["delete"])
+    preview = {
+        "archive": len(p["archive"]), "reopen": len(p["reopen"]), "delete": len(p["delete"]), "messages": msgs,
+        "names": [r["label"] for r in (p["archive"] + p["delete"])][:8],
+        "ct": step2.mint("chat-retention-run", "now", ctx.agent_id),
+    }  # fmt: skip
+    return await _retention_panel(request, ctx, saved=False, error="", preview=preview)
+
+
+@router.post("/chat/retention/run", response_class=HTMLResponse)
+async def retention_run(
+    request: Request,
+    ct: str = Form(default="", max_length=80),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    db = get_db(request)
+    v = step2.verdict(ct, "chat-retention-run", "now", ctx.agent_id)
+    if v != "ok":
+        await step2.denied(db, request, ctx.agent_id, "chat-retention-run", "now", v)
+        return await _retention_panel(
+            request, ctx, saved=False, error="Preview first, then confirm the run.", preview=None
+        )
+    out = await retention.run(db, ctx.agent_id, ctx.agent_id, _root(request), datetime.now(UTC))
+    return await _retention_panel(request, ctx, saved=False, error="", preview=None, ran=out)

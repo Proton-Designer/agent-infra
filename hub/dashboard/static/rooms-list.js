@@ -39,6 +39,56 @@
       var a = v[i].querySelector("a"); if (a) { e.preventDefault(); window.location.href = a.href; }
     }
   });
+  // ---- TASK-187: remembered open/closed sections, checkboxes + sticky action bar, in-page dialog (no alert/confirm)
+  var store = { get: function (k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+                set: function (k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* private mode: the choice is just not remembered */ } } };
+  root.querySelectorAll("details.rl-fold").forEach(function (d) {
+    var key = "rl.open." + d.getAttribute("data-sec");
+    if (store.get(key) === "1") d.open = true;
+    d.addEventListener("toggle", function () { store.set(key, d.open ? "1" : "0"); });
+  });
+  var bar = document.getElementById("rl-bar"), nEl = document.getElementById("rl-n");
+  function checks() { return Array.prototype.slice.call(root.querySelectorAll(".rl-check")); }
+  function picked() { return checks().filter(function (c) { return c.checked; }); }
+  function refresh() {
+    var p = picked(), any = p.length > 0;
+    if (bar) bar.hidden = !any;
+    if (nEl) nEl.textContent = String(p.length);
+    var arch = p.filter(function (c) { return c.getAttribute("data-archived") === "1"; }).length;
+    var un = document.getElementById("rl-b-unarchive"), ar = document.getElementById("rl-b-archive");
+    if (un) un.hidden = arch === 0;  // Unarchive only when something archived is in the selection
+    if (ar) ar.hidden = arch === p.length;  // Archive only when something unarchived is
+    root.querySelectorAll(".rl-row").forEach(function (r) { var c = r.querySelector(".rl-check"); r.classList.toggle("picked", !!(c && c.checked)); });
+    root.querySelectorAll(".rl-selall").forEach(function (all) {
+      var sec = all.closest(".rl-sec"), cs = Array.prototype.slice.call(sec.querySelectorAll(".rl-check")).filter(function (c) { return !c.closest(".rl-row").hidden; });
+      var on = cs.filter(function (c) { return c.checked; }).length;
+      all.checked = cs.length > 0 && on === cs.length; all.indeterminate = on > 0 && on < cs.length;
+    });
+  }
+  root.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest(".rl-all")) e.stopPropagation();  // a checkbox inside a <summary> must not fold the section
+  }, true);
+  root.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t.classList && t.classList.contains("rl-selall")) {
+      var sec = t.closest(".rl-sec");
+      sec.querySelectorAll(".rl-check").forEach(function (c) { if (!c.closest(".rl-row").hidden) c.checked = t.checked; });
+    }
+    if (t.classList && (t.classList.contains("rl-check") || t.classList.contains("rl-selall"))) refresh();
+  });
+  var clear = document.getElementById("rl-b-clear");
+  if (clear) clear.addEventListener("click", function () { checks().forEach(function (c) { c.checked = false; }); refresh(); });
+  var dlg = document.getElementById("rl-dlg");
+  function openDlg() { if (dlg && !dlg.open) { if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", ""); } }
+  function closeDlg() { if (dlg && dlg.open) { if (dlg.close) dlg.close(); else dlg.removeAttribute("open"); } }
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    if (e.detail && e.detail.target && e.detail.target.id === "rl-dlg-body") openDlg();
+  });
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("[data-rl-close]")) closeDlg();
+    else if (e.target === dlg) closeDlg();  // a click on the backdrop
+  });
+  refresh();
   document.body.addEventListener("htmx:afterRequest", function (e) {
     var h = e.detail && e.detail.xhr && e.detail.xhr.getResponseHeader("HX-Redirect");
     if (h) window.location.href = h;

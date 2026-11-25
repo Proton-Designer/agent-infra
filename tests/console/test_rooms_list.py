@@ -234,8 +234,12 @@ async def test_the_page_renders_sections_archive_collapsed_and_filter_hooks(hub)
         and "+ New DM" in html
         and "+ New channel" in html
     )
-    tag = html[html.index('<details class="rl-sec rl-archive"') :].split(">", 1)[0]
-    assert "open" not in tag.split()  # the Archive is collapsed by default
+    for sec in (
+        "archive",
+        "a2a",
+    ):  # TASK-187: the Archive AND the agent-to-agent DMs are collapsed by default
+        tag = html[html.index(f'<details class="rl-sec rl-fold rl-{sec}"') :].split(">", 1)[0]
+        assert "open" not in tag.split()
     row = next(x for x in html.split('<li class="rl-row') if "You ↔ Duet" in x)
     assert (
         'data-q="' in row and "oauth-claude-ai-cb7f" in row.split('data-q="')[1].split('"')[0]
