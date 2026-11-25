@@ -12,6 +12,8 @@ from hub.db.conn import Database
 from hub.teams import common as cm
 from hub.teams import service
 
+MIN_FINISH_S = 60.0  # claimed -> completed spans shorter than this do not count towards the average
+
 
 def _iso(d: datetime) -> str:
     return d.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -67,6 +69,9 @@ async def team_stats(
         ).total_seconds()
         for r in durs
     ]
+    secs = [
+        x for x in secs if x >= MIN_FINISH_S
+    ]  # TASK-193: a backfill / instant move (backlog -> complete in seconds) is not work time
     avg = round(sum(secs) / len(secs) / 86400, 2) if secs else None
     members = await service._members(db, tid)
     busy = sum(1 for x in members if x["status"] in ("busy", "compacting"))

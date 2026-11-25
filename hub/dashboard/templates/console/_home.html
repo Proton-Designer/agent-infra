@@ -39,10 +39,10 @@
 <div class="hm-right">
 {% set compact = h.teams|length > 3 %}
 {% for tm in h.teams %}{% if compact %}
-<div class="hm-card hm-tcompact"><a class="hm-tname" href="{{ tm.href }}">{{ tm.name }}</a><span class="hm-chip s-{{ tm.status }}">{{ tm.status }}</span>{% if tm.directive %}<progress class="hm-bar sm" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ tm.directive.done }} of {{ tm.directive.total }}</span>{% endif %}</div>
+<div class="hm-card hm-tcompact"><a class="hm-tname" href="{{ tm.href }}">{{ tm.name }}</a><span class="hm-chip s-{{ tm.status }}">{{ tm.status }}</span>{% if tm.directive %}<progress class="hm-bar sm" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ (tm.directive.done ~ " of " ~ tm.directive.total) if tm.directive.total else "no tasks yet" }}</span>{% endif %}</div>
 {% else %}
 <div class="hm-card hm-team"><div class="hm-trow"><a class="hm-tname" href="{{ tm.href }}">{{ tm.name }}</a><span class="hm-chip s-{{ tm.status }}">{{ tm.status }}</span></div>
-{% if tm.directive %}<div class="hm-prog"><progress class="hm-bar" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ tm.directive.done }} of {{ tm.directive.total }}</span></div><div class="hm-sub">{{ tm.directive.title }} · {{ tm.online }} of {{ tm.members }} online</div>{% else %}<div class="hm-sub">No active directive · {{ tm.online }} of {{ tm.members }} online</div>{% endif %}
+{% if tm.directive %}<div class="hm-prog"><progress class="hm-bar" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ (tm.directive.done ~ " of " ~ tm.directive.total) if tm.directive.total else "no tasks yet" }}</span></div><div class="hm-sub">{{ tm.directive.title }} · {{ tm.online }} of {{ tm.members }} online</div>{% else %}<div class="hm-sub">No active directive · {{ tm.online }} of {{ tm.members }} online</div>{% endif %}
 {% if tm.latest %}<div class="hm-said"><b>Lead · {{ tm.latest.at|t12 }}</b> {{ tm.latest.text }}</div>{% endif %}</div>
 {% endif %}{% else %}<div class="hm-card"><div class="hm-title">No teams yet</div><a class="hm-link acc" href="/dashboard/agents">+ New team</a></div>{% endfor %}
 <div class="hm-card hm-done"><h2 class="hm-label">DONE TODAY</h2>

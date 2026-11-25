@@ -200,7 +200,8 @@ async def update_directive(
 
 
 @tool(
-    "Add a task to a team's pipeline (starts in Backlog; the assignee, if any, is woken). Needs hub:tasks.",
+    "Add a task to a team's pipeline (starts in Backlog; the assignee, if any, is woken). Without directive_id it joins the team's only "
+    "active directive (or the one you already work under); the answer says when it could not be linked. Needs hub:tasks.",
     public=False,
 )
 async def add_pipeline_task(
@@ -224,7 +225,15 @@ async def add_pipeline_task(
         directive_id=directive_id,
         priority=priority,
     )
-    return {"id": t["id"], "stage": t["stage"], "assignee_id": t["assignee_id"]}
+    out = {
+        "id": t["id"],
+        "stage": t["stage"],
+        "assignee_id": t["assignee_id"],
+        "directive_id": t.get("directive_id"),
+    }
+    if t.get("directive_note"):
+        out["directive_note"] = t["directive_note"]  # why it is not linked, and what to do
+    return out
 
 
 @tool(

@@ -271,10 +271,14 @@ class DbTeams(td.TeamsSource):
         return {
             "on_time": ot["n"],
             "on_time_of": ot["m"],
-            "on_time_pct": round(100 * ot["n"] / ot["m"]) if ot["m"] else 100,
+            "on_time_pct": round(100 * ot["n"] / ot["m"])
+            if ot["m"]
+            else None,  # TASK-193: never "100%" of nothing
             "finished_4w": s.get("finished_4w", 0),
             "series": s.get("finished_series") or [0] * 8,
-            "avg_days": s.get("avg_days_to_finish") or 0.0,
+            "avg_days": s.get(
+                "avg_days_to_finish"
+            ),  # None = nothing finished that counts: shown as "-"
             "capacity_used": cap.get("busy", 0),
             "capacity_total": cap.get("limit") or cap.get("total", 0),
             "late": s.get("late", 0),

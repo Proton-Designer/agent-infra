@@ -1,5 +1,5 @@
 <div class="t-stats">
-<div class="t-card stat"><span class="eyebrow">ON TIME</span><b>{{ st.on_time }} of {{ st.on_time_of }}</b><span class="muted">{{ st.on_time_pct }}% · last 45 days</span></div>
+<div class="t-card stat"><span class="eyebrow">ON TIME</span>{% if st.on_time_of %}<b>{{ st.on_time }} of {{ st.on_time_of }}</b><span class="muted">{{ st.on_time_pct }}% · last 45 days</span>{% else %}<b>No due dates</b><span class="muted">Set a due date on a task or the directive to track this</span>{% endif %}</div>
 <div class="t-card stat"><span class="eyebrow">FINISHED · 4 WEEKS</span><b>{{ st.finished_4w }}</b><span class="muted spark">Last 8 weeks <svg viewBox="0 0 64 20" class="spk" aria-label="8-week trend">{% set mx = (st.series|max) or 1 %}{% for v in st.series %}<rect x="{{ loop.index0 * 8 + 1 }}" y="{{ 18 - (v / mx * 16) }}" width="6" height="{{ 2 + (v / mx * 16) }}" rx="1"{% if loop.last %} class="last"{% endif %}/>{% endfor %}</svg></span></div>
-<div class="t-card stat"><span class="eyebrow">AVG TIME TO FINISH</span><b>{{ st.avg_days }} d</b><span class="muted">Assigned to finished, 45 days</span></div>
+<div class="t-card stat"><span class="eyebrow">AVG TIME TO FINISH</span><b>{% if st.avg_days %}{{ st.avg_days }} d{% else %}-{% endif %}</b><span class="muted">Assigned to finished, 45 days</span></div>
 <div class="t-card stat"><span class="eyebrow">CAPACITY</span><b>{{ st.capacity_used }} of {{ st.capacity_total }}</b><span class="muted">{{ (100 * st.capacity_used / (st.capacity_total or 1))|round|int }}% of slots in use</span></div></div>

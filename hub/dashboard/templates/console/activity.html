@@ -21,7 +21,7 @@
 <section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
 <section><h2>Goals</h2>
 {% for g in view.goals %}
-<div class="goal"><div>{{ g.title }}</div><progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress><div class="muted">{{ g.done }}/{{ g.total }} tasks</div></div>
+<div class="goal"><div>{{ g.title }}</div><progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress><div class="muted">{{ (g.done ~ "/" ~ g.total ~ " tasks") if g.total else "no tasks yet" }}</div></div>
 {% else %}<p class="empty">No active goals yet. <a href="/dashboard/work">Create one on the Work page</a> and file tasks under it to see progress here.</p>{% endfor %}
 </section>
 <section><h2>#ops</h2>
