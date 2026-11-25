@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from hub_channel.config import from_env
+from hub_channel.context import ContextReporter
 from hub_channel.link import HubLink
 from hub_channel.push import Pusher
 from hub_channel.server import MAX_LINE, ChannelServer
@@ -55,9 +56,15 @@ async def amain() -> None:
     pusher_task = (
         asyncio.create_task(Pusher(link, server, settings).run()) if settings.push else None
     )
+    ctx_task = asyncio.create_task(
+        ContextReporter(link, settings).run()
+    )  # TASK-194: my own context use, from my own transcript
     try:
         await server.serve(reader)
     finally:
+        ctx_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await ctx_task
         if pusher_task:
             pusher_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

@@ -19,12 +19,9 @@ BUSY_RE = re.compile(r"esc to interrupt|Compacting|…\s+\(|queued messages", re
 
 
 # ---------------------------------------------------------------------------- context and pane state
-def context_tokens(transcript: Path) -> tuple[int, str]:
-    """(context size, model) from the LAST non-sidechain assistant message: input + cache tokens, what the statusline shows."""
-    try:
-        lines = transcript.read_text(errors="ignore").splitlines()
-    except OSError:
-        return 0, ""
+def context_from_lines(lines: list[str]) -> tuple[int, str]:
+    """(context size, model) from the LAST non-sidechain assistant message in these transcript lines: input + cache tokens, what the
+    statusline shows. (0, "") when there is none."""
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -41,18 +38,43 @@ def context_tokens(transcript: Path) -> tuple[int, str]:
     return 0, ""
 
 
-ONE_M = re.compile(
-    r"\[1m\]|-1m\b|^claude-(opus|sonnet|fable)-5", re.I
-)  # the 5.x family runs with a 1M window
+def context_tokens(transcript: Path) -> tuple[int, str]:
+    """(context size, model) of a whole transcript file."""
+    try:
+        lines = transcript.read_text(errors="ignore").splitlines()
+    except OSError:
+        return 0, ""
+    return context_from_lines(lines)
+
+
+# THE one table of model -> real context window (TASK-194), shared by the supervisor and by hub_channel's self-report. Checked against
+# the Claude docs (models overview / context windows, 2026-11): the 5.x family (Fable, Opus, Sonnet, Haiku 5.x) has a 1M window; a `[1m]`
+# or `-1m` suffix means the 1M beta of an older model; Haiku 4.5, Sonnet 4.5 (without 1M), Opus 4.5 and older are 200k. ANY other model id
+# is unknown (None): never guessed (TASK-175 showed 147% from an assumed 200k).
+ONE_M = re.compile(r"\[1m\]|-1m\b|^claude-(opus|sonnet|fable|haiku)-5(?:[-.]|$)", re.I)
+TWO_HUNDRED_K = re.compile(
+    r"^claude-(?:(?:haiku|sonnet|opus)-4(?:-[0-5])?|haiku-4-5|3-(?:5|7)-(?:haiku|sonnet)|3-(?:opus|haiku|sonnet))(?:-\d{8})?$",
+    re.I,
+)
 CTX_RE = re.compile(r"ctx (\d{1,3})%")
+WINDOW_ENV = (
+    "AGENT_CTX_WINDOW",
+    "TEAM_CTX_WINDOW",
+)  # an operator override: every model gets this window
 
 
 def window_for(model: str) -> int | None:
-    """The model's real context window, or None when it is not known (never guess 200k: TASK-175 showed 147% from that assumption)."""
-    env = os.environ.get("TEAM_CTX_WINDOW")
-    if env and env.isdigit():
-        return int(env)
-    return 1_000_000 if ONE_M.search(model or "") else None
+    """The model's real context window, or None when it is not known."""
+    for name in WINDOW_ENV:
+        env = os.environ.get(name)
+        if env and env.isdigit() and int(env) > 0:
+            return int(env)
+    m = (model or "").strip()
+    if ONE_M.search(m):
+        return 1_000_000
+    if TWO_HUNDRED_K.match(m):
+        return 200_000
+    return None
 
 
 def context_pct(transcript: Path) -> float | None:

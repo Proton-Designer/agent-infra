@@ -42,6 +42,9 @@ class Settings:
     token_wait_s: float = 20.0  # how long tools/list waits for the SessionStart hook's token file
     max_pushes_per_min: int = 20
     channel_name: str = "hub"
+    ctx_interval_s: float = (
+        30.0  # HUB_CHANNEL_CTX_S: how often the session reports its own context use (0 = never)
+    )
     claude_pid: int = field(default_factory=os.getppid)  # the Claude Code process that spawned us
 
     @property
@@ -80,5 +83,6 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         token_wait_s=float(e.get("HUB_CHANNEL_TOKEN_WAIT_S", "20")),
         max_pushes_per_min=int(e.get("HUB_CHANNEL_MAX_PUSHES_PER_MIN", "20")),
         channel_name=e.get("HUB_CHANNEL_NAME", "hub"),
+        ctx_interval_s=float(e.get("HUB_CHANNEL_CTX_S", "30")),
         claude_pid=int(e.get("HUB_CLAUDE_PID") or os.getppid()),
     )

@@ -94,6 +94,25 @@ ElevenLabs (enable MCP per workspace), Vapi (tools loaded at call start, keep th
 
 Identity `ayman`, tier `owner`. Uses the dashboard on the tailnet; gets ntfy push on his phone for DMs to `ayman`, `#ops` alerts and tasks in `input_required`. Optional phase 4: Matrix mirror for a chat-app experience.
 
+## Context-window use per agent (TASK-194)
+
+What the console shows on every agent card and team page, and where each number comes from.
+
+| Agent | Source of the number | Window |
+|---|---|---|
+| Claude Code (every session, team or not) | **Self-report**: `hub_channel` reads its OWN session transcript (the tail) every 30 s, `PUT /v1/agents/me/context` (identity from the token, numbers only) | `hub_teams.policies.window_for(model)`, the one shared table |
+| Team members | the supervisor's `ctx NN%` (status line, else transcript), every 30 s; a self-report younger than 60 s wins | same table |
+| Anything that cannot report (SDK workers, voice, humans) | no bar | n/a |
+| Cloud chat apps (claude.ai / Duet, ChatGPT, Gemini, Perplexity) | **not reported by this app**: the card says so instead of drawing a bar | n/a |
+
+Window table (checked against the Claude docs, models overview and context windows pages, 2026-11): the 5.x family (Fable, Opus, Sonnet and Haiku 5.x) has a **1M** window; a `[1m]` or `-1m` suffix is the 1M beta of an older model; Haiku 4.5, Sonnet 4.5 (without the beta), Opus 4.5 and the older 3.x/4.x ids are **200k**. Any other model id is **unknown**: the bar is grey and says "unknown", never 0 and never a guess (a 200k assumption once showed 147%). `AGENT_CTX_WINDOW` (or the older `TEAM_CTX_WINDOW`) overrides every model's window. Colours match the compaction rule: green under 50%, amber 50-70%, red above 70%; a number older than 2 minutes shows its age. `scripts/dod-check.sh` has a `context` row: every live Claude Code agent reported in the last 10 minutes (WARN names the silent ones).
+
+**Can a cloud chat app tell an MCP server how full its context is? No, not through anything documented.** What I checked (official pages only, no sign-ins, 2026-11-25):
+- The MCP specification has no field that carries a client's context usage or token consumption to a server. The closest items are sampling's per-request `maxTokens` cap (a limit the server asks for, not a usage report) and a resource's `size`, which the spec says hosts can use to *estimate* context use on their own side. Sampling is itself deprecated in the 2026-07-28 draft. ([Sampling](https://modelcontextprotocol.io/specification/2025-11-25/client/sampling), [schema](https://modelcontextprotocol.io/specification/draft/schema))
+- ChatGPT's documented client `_meta` on tool calls is `openai/userAgent`, `openai/userLocation`, `openai/subject`, `openai/session` (an anonymized conversation id), `openai/organization` and `openai/locale`: identifiers and hints, no usage figure. ([OpenAI plugins reference](https://developers.openai.com/plugins/reference), [developer mode](https://developers.openai.com/api/docs/guides/developer-mode))
+- I found no documented equivalent for claude.ai custom connectors, Gemini or Perplexity connectors either; they speak the same MCP, so the protocol limit above applies. Not verifiable without signing in: whether any of them adds a vendor-specific header. If one ever does, it would arrive as one more source of `PUT /v1/agents/me/context`.
+So the card for a cloud assistant reads "context not reported by this app" and has no bar. The only honest alternative would be an estimate from the messages that app sent to the hub, which would be a guess, so it is not done.
+
 ## Agent onboarding checklist (per new agent)
 
 1. `hub agent create <id> --kind <kind> --tier <tier> --wake <type>:<target> --scopes ...` → token shown once.

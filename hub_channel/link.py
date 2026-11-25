@@ -206,6 +206,22 @@ class HubLink:
         self._worked = True
         return r.json()
 
+    async def put_context(self, body: dict[str, Any]) -> None:
+        """`PUT /v1/agents/me/context` (TASK-194): this session's own context-window use (numbers only). Raises HubUnavailable."""
+        try:
+            token = self._token_source()
+        except TokenError:
+            raise HubUnavailable("token file unusable (see the hub_channel log)") from None
+        if not token:
+            raise HubUnavailable("no session token yet")
+        try:
+            async with self._http_factory({"authorization": f"Bearer {token}"}) as http:
+                r = await http.put(self.base_url + "/v1/agents/me/context", json=body)
+        except Exception as e:
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise HubUnavailable(f"hub answered {r.status_code}")
+
     async def reactions(self, since: int | None) -> dict[str, Any]:
         """`GET /v1/reactions` (TASK-142): reactions others added to my messages after `since` (a reaction id; default: after the
         hub's read cursor). Returns {reactions, next_since}. Raises HubUnavailable like `inbox` (an older hub answers 404)."""

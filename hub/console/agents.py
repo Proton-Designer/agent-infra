@@ -26,6 +26,12 @@ CHANNELS_MAX = 8
 DRAWER_ROWS = 10
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
+CTX_KINDS = frozenset(
+    {"claude_code", "subagent"}
+)  # run hub_channel: they report their own context (TASK-194)
+CLOUD_KINDS = frozenset(
+    {"claude_app", "chatgpt", "gemini", "perplexity"}
+)  # a chat app: no API exposes its context use to an MCP server
 KIND_ICON = {  # name of the inline SVG symbol (console/_icons.html)
     "claude_code": "terminal", "subagent": "terminal", "sdk_worker": "gear", "claude_routine": "cloud",
     "claude_app": "chat", "chatgpt": "chat", "gemini": "chat", "perplexity": "chat", "spectre": "chat",
@@ -125,6 +131,15 @@ async def agent_cards(
         " WHERE t.assignee_id IS NOT NULL AND t.state IN ('working','input_required')"
         " ORDER BY t.updated_at DESC",
     )
+    from hub.agents import ctx as agent_ctx
+
+    own_ctx = await agent_ctx.self_reports(db)
+    sup_ctx = {
+        r["agent_id"]: dict(r)
+        for r in await db.fetchall(
+            "SELECT agent_id, ctx_pct, reported_at FROM team_member_state WHERE ctx_pct IS NOT NULL ORDER BY reported_at"
+        )
+    }
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
         for d in DEVICE_ORDER
@@ -174,6 +189,15 @@ async def agent_cards(
             "token": (
                 {"age": ago(tk["first"], now), "used": ago(tk["used"], now), "expires": until(tk["expires"], now), "n": tk["n"]}
                 if tk
+                else None
+            ),
+            "ctx": (
+                agent_ctx.choose(
+                    (sup_ctx.get(aid) or {}).get("ctx_pct"), (sup_ctx.get(aid) or {}).get("reported_at"), own_ctx.get(aid), now
+                )
+                if a["kind"] in CTX_KINDS
+                else agent_ctx.choose(None, None, own_ctx.get(aid), now, reports=False)
+                if a["kind"] in CLOUD_KINDS
                 else None
             ),
             "plumbing": is_plumbing(aid),

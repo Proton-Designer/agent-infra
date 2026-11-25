@@ -167,6 +167,11 @@ async def _members(
     )
     out = []
     ts = datetime.now(UTC)
+    from hub.agents import (
+        ctx as agent_ctx,
+    )  # TASK-194: the freshest of {the agent's own report, the supervisor's number}
+
+    own = await agent_ctx.self_reports(db, [r["agent_id"] for r in rows])
     for r in rows:
         status = r["s_state"]
         if status and r["reported_at"]:
@@ -179,7 +184,9 @@ async def _members(
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
             "tmux_target": r["tmux_target"], "session_id": r["session_id"], "added_at": r["added_at"], "removed_at": r["removed_at"],
-            "agent_ready": bool(r["ready"]), "status": status, "ctx_pct": r["ctx_pct"] if status else None,
+            "agent_ready": bool(r["ready"]), "status": status,
+            "ctx": (cv := agent_ctx.choose(r["ctx_pct"] if status else None, r["reported_at"], own.get(r["agent_id"]), ts)),
+            "ctx_pct": cv["pct"],
             "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
             "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
         })  # fmt: skip
@@ -892,6 +899,12 @@ async def report_member_state(
         raise HubError(422, "too many members")
     active = {r["agent_id"] for r in await _active(db, team["id"])}
     ts, ok, ignored = now(), [], 0
+    from hub.agents import ctx as agent_ctx
+
+    now_dt = datetime.now(UTC)
+    own = await agent_ctx.self_reports(
+        db, [str(m.get("agent_id")) for m in members if m.get("agent_id")]
+    )
     async with db.write() as c:
         for m in members:
             st = m.get("state")
@@ -903,6 +916,11 @@ async def report_member_state(
             if m.get("agent_id") not in active:
                 ignored += 1
                 continue
+            mine = own.get(m["agent_id"])
+            if mine and mine["ctx_pct"] is not None and agent_ctx.fresh_self(mine, now_dt):
+                pct = int(
+                    round(float(mine["ctx_pct"]))
+                )  # TASK-194: a self-report younger than FRESH_SELF_S beats the supervisor's number
             w = m.get("working_on") or None
             if w is not None:
                 w = str(w)[:200]
