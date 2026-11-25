@@ -583,9 +583,10 @@ def pipeline_brief(token: str) -> str:
     (startup, clear, compact) so it never depends on the transcript. Empty for an agent on no team; a failure never blocks the session."""
     try:
         res = call("GET", "/v1/agents/me/pipeline-brief", token, None, 3.0)
-    except HubError as e:
-        return f"\n(pipeline brief unavailable: hub status {e.status}; call list_pipeline for your team yourself)"
-    text = str((res or {}).get("text") or "")
+        text = str((res or {}).get("text") or "")
+    except Exception as e:  # noqa: BLE001  (a non-JSON 200, a bad URL, a HubError: never lose the rest of the SessionStart context)
+        why = f"hub status {e.status}" if isinstance(e, HubError) else type(e).__name__
+        return f"\n(pipeline brief unavailable: {why}; call list_pipeline for your team yourself)"
     return ("\n" + text[:3000]) if text else ""
 
 

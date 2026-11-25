@@ -901,3 +901,22 @@ async def test_session_start_and_compaction_inject_the_live_team_pipeline_brief(
                 and "[in_progress] Ship the thing" in text
                 and "RULE (hard" in text
             )
+
+
+async def test_a_non_json_brief_never_drops_the_rest_of_the_session_start_context(
+    tmp_path, monkeypatch
+):
+    """TASK-188 review: a proxy page (200, not JSON) or a dead URL on the brief route must leave the identity line and trust note intact."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hub_hook_unit", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def bad(*a, **k):
+        raise ValueError("not json")
+
+    monkeypatch.setattr(mod, "call", bad)
+    out = mod.pipeline_brief("tok")
+    assert "pipeline brief unavailable: ValueError" in out and "list_pipeline" in out
