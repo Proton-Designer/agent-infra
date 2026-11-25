@@ -199,3 +199,77 @@ async def test_a_pinned_chat_is_excluded_from_auto_archive_and_from_auto_delete(
     out = await retention.run(hub.db, "system", "ayman", ROOT, cfg=cfg)
     assert await hub.db.fetchone("SELECT 1 FROM rooms WHERE id='dm-quiet'")  # still there
     assert out["deleted"] == 0
+
+
+async def _cursor(hub, room, agent="ayman"):
+    return (
+        await hub.db.fetchone(
+            "SELECT last_read_seq AS s FROM members WHERE room_id=? AND agent_id=?", (room, agent)
+        )
+    )["s"]
+
+
+async def test_the_landing_does_not_mark_the_default_chat_read_but_opening_it_does(hub):
+    """TASK-191 review MUST 1: on a phone the landing shows only the list, so it must not send a Read receipt to the agent."""
+    await world(hub)
+    await pins.set_pins(hub.db, "ayman", ["dm-me"], True)
+    async with hub.db.write() as conn:
+        await conn.execute(
+            "UPDATE members SET last_read_seq=0 WHERE room_id='dm-me' AND agent_id='ayman'"
+        )
+    c = await login(hub)
+    h = (await c.get("/dashboard/channels")).text  # the landing opens dm-me by default
+    assert 'data-room="dm-me"' in h and await _cursor(hub, "dm-me") == 0  # nothing read
+    assert (await c.post("/dashboard/chat/read/dm-me")).status_code == 403  # CSRF
+    assert (await client(hub.app).post("/dashboard/chat/read/dm-me", headers=HX)).status_code in (
+        401,
+        403,
+    )
+    assert (await c.post("/dashboard/chat/read/nope", headers=HX)).status_code == 404
+    assert (
+        await c.post("/dashboard/chat/read/dm-me", headers=HX)
+    ).status_code == 204  # the client confirms it is on screen
+    top = (await hub.db.fetchone("SELECT MAX(seq) AS s FROM messages WHERE room_id='dm-me'"))["s"]
+    assert await _cursor(hub, "dm-me") == top
+    async with hub.db.write() as conn:
+        await conn.execute(
+            "UPDATE members SET last_read_seq=0 WHERE room_id='dm-me' AND agent_id='ayman'"
+        )
+    await c.get("/dashboard/channels/dm-me")  # a deep link shows the conversation: read
+    assert await _cursor(hub, "dm-me") == top
+    async with hub.db.write() as conn:
+        await conn.execute(
+            "UPDATE members SET last_read_seq=0 WHERE room_id='dm-me' AND agent_id='ayman'"
+        )
+    await c.get("/dashboard/chat/pane/dm-me")  # a click on its row: read
+    assert await _cursor(hub, "dm-me") == top
+    assert 'data-landing="1"' in h
+
+
+async def test_select_all_in_a_section_is_back_and_pinning_an_archived_chat_unarchives_it(hub):
+    await world(hub)
+    c = await login(hub)
+    h = (await c.get("/dashboard/channels")).text
+    assert h.count("rl-selall") >= 2 and 'aria-label="Select all in Agent-to-Agent"' in h
+    assert 'aria-label="Select all in System channels"' not in h  # the feeds have no checkboxes
+    await c.post("/dashboard/channels/dm-me/archive", headers=HX)
+    assert "dm-me" in {
+        r["id"]
+        for r in {s["key"]: s for s in (await rooms_view.build(hub.db, "ayman"))["sections"]}[
+            "archive"
+        ]["rows"]
+    }
+    await c.post("/dashboard/chat/pin/dm-me", headers=HX, data={"on": "1"})
+    v = await chat.chat_view(hub.db, "ayman")
+    assert "dm-me" in {r["id"] for r in v["pinned"]}  # the tile shows: it was unarchived by pinning
+    assert "dm-me" not in {r["id"] for f in v["folds"] if f["key"] == "archive" for r in f["rows"]}
+
+
+async def test_the_pane_route_reads_one_room_not_the_whole_list(hub):
+    await world(hub)
+    v = await rooms_view.build(hub.db, "ayman", only="dm-me")
+    assert [r["id"] for s in v["sections"] for r in s["rows"]] == ["dm-me"]
+    assert (
+        len([r for s in (await rooms_view.build(hub.db, "ayman"))["sections"] for r in s["rows"]])
+        > 1
+    )

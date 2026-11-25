@@ -161,7 +161,11 @@ def _rule_reason(
 
 
 async def build(
-    db: Database, owner_id: str, now: datetime | None = None, cfg: Any = None
+    db: Database,
+    owner_id: str,
+    now: datetime | None = None,
+    cfg: Any = None,
+    only: str | None = None,
 ) -> dict[str, Any]:
     from hub.console import retention
 
@@ -179,12 +183,13 @@ async def build(
         + services.not_automatic("u.sender_id")
         + " AND u.seq >"
         "   COALESCE((SELECT last_read_seq FROM members o2 WHERE o2.room_id = r.id AND o2.agent_id = :me), 2147483647)) AS unread"
-        " FROM rooms r WHERE r.archived_at IS NULL",
-        {"me": owner_id},
+        " FROM rooms r WHERE r.archived_at IS NULL AND (:only IS NULL OR r.id = :only)",
+        {"me": owner_id, "only": only},
     )
     member_rows = await db.fetchall(
         "SELECT m.room_id, m.agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at, a.machine"
-        " FROM members m JOIN agents a ON a.id = m.agent_id ORDER BY m.agent_id"
+        " FROM members m JOIN agents a ON a.id = m.agent_id WHERE (:only IS NULL OR m.room_id = :only) ORDER BY m.agent_id",
+        {"only": only},
     )
     aliases = await alias_mod.aliases_of(db)
     pinned = set(await pins_mod.pinned_ids(db, owner_id))

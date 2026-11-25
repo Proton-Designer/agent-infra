@@ -71,17 +71,23 @@ async def chat_view(db: Database, owner_id: str, open_id: str = "") -> dict[str,
     }  # fmt: skip
 
 
-async def pane(
-    db: Database, owner_id: str, room_id: str, row: dict[str, Any] | None
-) -> dict[str, Any] | None:
-    """The open conversation: the room (same dict the room page used) plus its header. None = no such room. Reading it clears unread."""
-    room = await channels.room_detail(db, room_id, owner_id)
-    if room is None:
-        return None
+async def read_room(db: Database, owner_id: str, room: dict[str, Any], room_id: str) -> None:
     if room["i_am_member"] and room["messages"]:
         await channels.mark_room_read(
             db, room_id, owner_id, max(m["seq"] for m in room["messages"])
         )
+
+
+async def pane(
+    db: Database, owner_id: str, room_id: str, row: dict[str, Any] | None, mark: bool = True
+) -> dict[str, Any] | None:
+    """The open conversation: the room (same dict the room page used) plus its header. None = no such room. `mark` = reading it
+    clears unread (and tells the agents it was read): false when the pane is not actually shown (the phone landing shows the list)."""
+    room = await channels.room_detail(db, room_id, owner_id)
+    if room is None:
+        return None
+    if mark:
+        await read_room(db, owner_id, room, room_id)
     pinned = room_id in await pins.pinned_ids(db, owner_id)
     return {
         "room": room,

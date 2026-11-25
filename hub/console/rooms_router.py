@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.deps import AuthContext, get_db
-from hub.console import chat, pins, rooms_view, service
+from hub.console import channels, chat, pins, rooms_view, service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
@@ -65,7 +65,7 @@ async def chat_pane(
     from hub.dashboard.router import render as render_
 
     db = get_db(request)
-    v = await rooms_view.build(db, ctx.agent_id)
+    v = await rooms_view.build(db, ctx.agent_id, only=room_id)  # one room, not the whole list
     row = next((r for s in v["sections"] for r in s["rows"] if r["id"] == room_id), None)
     p = await chat.pane(db, ctx.agent_id, room_id, row)
     if p is None:
@@ -75,6 +75,20 @@ async def chat_pane(
             c, ctx.agent_id, "dashboard.view", f"room:{room_id}", {"ip": client_ip(request)}
         )
     return render_(request, "console/_chat_pane.html", pane=p, landing=False)
+
+
+@router.post("/chat/read/{room_id}")
+async def chat_read(
+    room_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    """The client confirms the conversation is actually on screen (the desktop landing): only now is it read. Owner + CSRF."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    room = await channels.room_detail(db, room_id, ctx.agent_id)
+    if room is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    await chat.read_room(db, ctx.agent_id, room, room_id)
+    return Response(status_code=204)
 
 
 @router.post("/chat/pin/{room_id}")

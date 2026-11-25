@@ -132,7 +132,11 @@ async def _chat_page(request: Request, got: AuthContext, open_id: str) -> Respon
             f"room:{chosen}" if chosen else "channels",
             {"ip": client_ip(request)},
         )
-    pane = await chat.pane(db, got.agent_id, chosen, view["rows"].get(chosen)) if chosen else None
+    pane = (  # the landing may show only the list (phone): then nothing was read; the client confirms (POST /chat/read/<id>)
+        await chat.pane(db, got.agent_id, chosen, view["rows"].get(chosen), mark=bool(open_id))
+        if chosen
+        else None
+    )
     panels = channels.bridge_panels(request.app.state, await _bridge_statuses(request))
     return render(
         request,

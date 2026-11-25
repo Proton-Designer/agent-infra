@@ -137,6 +137,12 @@
     es.addEventListener("message", function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onMessage(m); });
     es.addEventListener("lagging", function () { es.close(); });
   }
+  // the desktop landing really shows the open chat: only now tell the hub it was read (the phone landing shows the list)
+  if (root.getAttribute("data-landing") === "1" && cp0 && window.matchMedia && window.matchMedia("(min-width: 801px)").matches) {
+    var rid = cp0.getAttribute("data-room");
+    fetch("/dashboard/chat/read/" + encodeURIComponent(rid), { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" } })
+      .then(function (r) { if (r.ok) mark(rid); }).catch(function () { /* the next visit retries */ });
+  }
   setInterval(times, 60000);
   sync();
 })();

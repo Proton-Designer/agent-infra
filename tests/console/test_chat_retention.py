@@ -374,6 +374,7 @@ async def test_page_has_collapsed_a2a_checkboxes_bar_and_the_dialog(hub):
         'class="rl-check"',
         'id="rl-bar"',
         'id="rl-dlg"',
+        "rl-selall",
         "/dashboard/chat/retention",
         "Reopened by a new message" if False else "rl-b-delete",
     ):

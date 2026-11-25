@@ -48,6 +48,11 @@ async def set_pins(db: Database, owner_id: str, room_ids: list[str], on: bool) -
                 cur = await c.execute(
                     "DELETE FROM chat_pins WHERE owner_id = ? AND room_id = ?", (owner_id, rid)
                 )
+            if on:  # pinning an archived chat brings it back (the tile would otherwise never show)
+                await c.execute(
+                    "UPDATE rooms SET console_state='visible', console_state_by='owner', console_state_at=? WHERE id=? AND console_state='archived'",
+                    (now(), rid),
+                )
             if cur.rowcount:
                 changed += 1
                 await audit(c, owner_id, "console.chat.pin" if on else "console.chat.unpin", rid)
