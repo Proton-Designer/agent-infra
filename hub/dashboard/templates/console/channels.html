@@ -7,6 +7,7 @@
 <h2>Rooms and DMs{% if view.unread %} <span class="unread" title="unread in total">{{ view.unread }}</span>{% endif %}</h2>
 <div class="rl-actions">
 <a class="btn" href="/dashboard/dm" id="new-dm">+ New DM</a>
+<button type="button" class="btn" id="rl-gear" hx-get="/dashboard/chat/retention" hx-target="#rl-dlg-body" hx-swap="innerHTML" title="Auto-archive and auto-delete settings" aria-label="Chat retention settings">⚙ Retention</button>
 <details class="newroom"><summary class="btn">+ New channel</summary>
 <form class="stack" hx-post="/dashboard/channels" hx-target="next .res" hx-swap="innerHTML">
 <input type="text" name="name" placeholder="#channel-name" maxlength="64" required pattern="#?[a-z0-9][a-z0-9_-]*" title="lowercase letters, digits, - and _">
@@ -17,19 +18,25 @@
 </div>
 <input type="search" id="rl-filter" class="rl-filter" placeholder="Filter by name or member…" title="↑ ↓ move · Enter open · / focus · Esc clear" autocomplete="off" aria-label="Filter rooms and DMs">
 {% for s in view.sections %}
-{% if s.key == "archive" %}
-<details class="rl-sec rl-archive" data-sec="archive"{% if not s.count %} hidden{% endif %}><summary><span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span><span class="rl-hint">{{ s.hint }}</span></summary>
+{% if s.key == "archive" or s.key == "a2a" %}
+<details class="rl-sec rl-fold rl-{{ s.key }}" data-sec="{{ s.key }}"{% if not s.count %} hidden{% endif %}><summary>{% if s.count %}<label class="rl-pick rl-all" title="Select all in this section"><input type="checkbox" class="rl-selall" aria-label="Select all in {{ s.title }}"></label>{% endif %}<span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span>{% if s.unread and s.key != "archive" %}<span class="unread" title="unread">{{ s.unread }}</span>{% endif %}<span class="rl-hint">{{ s.hint }}</span></summary>
 <ul class="rl-list">{% for r in s.rows %}{% include "console/_room_row.html" %}{% endfor %}</ul>
 </details>
 {% else %}
 <div class="rl-sec" data-sec="{{ s.key }}"{% if not s.count %} hidden{% endif %}>
-<h3 class="rl-head"><span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span>{% if s.unread %}<span class="unread" title="unread">{{ s.unread }}</span>{% endif %}<span class="rl-hint">{{ s.hint }}</span></h3>
+<h3 class="rl-head">{% if s.key != "system" and s.count %}<label class="rl-pick rl-all" title="Select all in this section"><input type="checkbox" class="rl-selall" aria-label="Select all in {{ s.title }}"></label>{% endif %}<span class="rl-title">{{ s.title }}</span> <span class="rl-count">{{ s.count }}</span>{% if s.unread %}<span class="unread" title="unread">{{ s.unread }}</span>{% endif %}<span class="rl-hint">{{ s.hint }}</span></h3>
 <ul class="rl-list{% if s.key == "system" %} compact{% endif %}">{% for r in s.rows %}{% include "console/_room_row.html" %}{% endfor %}</ul>
 </div>
 {% endif %}
 {% endfor %}
 {% if not view.sections|selectattr("count")|list %}<p class="empty">No rooms yet. Create a channel above, or press New DM.</p>{% endif %}
 <p class="empty rl-none" hidden>Nothing matches that filter.</p>
+<div class="rl-bar" id="rl-bar" hidden role="toolbar" aria-label="Selected chats"><span class="rl-bar-n"><b id="rl-n">0</b> selected</span>
+<button type="button" class="rl-btn" id="rl-b-archive" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"archive"}' hx-swap="none">Archive</button>
+<button type="button" class="rl-btn" id="rl-b-unarchive" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"unarchive"}' hx-swap="none">Unarchive</button>
+<button type="button" class="rl-btn danger" id="rl-b-delete" hx-post="/dashboard/channels/bulk" hx-include=".rl-check:checked" hx-vals='{"action":"delete"}' hx-target="#rl-dlg-body" hx-swap="innerHTML">Delete</button>
+<button type="button" class="rl-btn ghost" id="rl-b-clear">Clear</button></div>
+<dialog id="rl-dlg" class="rl-dlg" aria-label="Chat settings and confirmations"><div id="rl-dlg-body"></div></dialog>
 </section>
 <section class="wide"><h2>Bridges</h2>{% include "console/_bridges.html" %}</section>
 {% endblock %}
