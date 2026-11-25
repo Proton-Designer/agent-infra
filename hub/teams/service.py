@@ -18,6 +18,7 @@ from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 from hub.teams import provision
+from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
 MAX_LINKS = 50
@@ -624,8 +625,62 @@ async def delete_team(
     return None
 
 
+async def lead_lifecycle(
+    db: Database, state: Any, ctx: AuthContext, ref: str, action: str, reason: str | None = None
+) -> dict[str, Any]:
+    """TASK-196: pause/resume by the team LEAD (the owner told the team in chat), for ITS OWN team only. Anyone else (a member, a lead of
+    another team, an agent outside the team) gets 403, even for a team they cannot see; the owner/admin keep their console power.
+    Queues the very same supervisor run as the console button (PAUSE file + status + pause gate). Already in the wanted state: a no-op
+    (a lead repeating itself is not an error). Audited with the tool as the source and the lead's reason."""
+    if action not in ("pause", "resume"):
+        raise HubError(422, "action is pause or resume")
+    team = await cm.team_row(db, ref) or await db.fetchone(
+        "SELECT * FROM teams WHERE lower(name)=lower(?) AND status!='archived'", (ref,)
+    )
+    if team is None or not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(403, "only the lead of this team (or the owner) can pause or resume it")
+    if team["status"] == "archived":
+        raise HubError(409, "team is archived")
+    wanted = "paused" if action == "pause" else "running"
+    if team["status"] not in ("running", "paused"):
+        raise HubError(409, f"cannot {action} a team that is {team['status']}")
+    if team["status"] == wanted:
+        return {"team": await get_team(db, ctx, team["id"]), "run": None, "noop": True}
+    if team["mode"] == "adopted":
+        # An adopted team is supervised by its own scripts (the host only observes it): there is no PAUSE file or run to queue. The hub
+        # records the pause (status + note), so the card says Paused and the team's own scripts/lead honour it. Audited like the tool path.
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE teams SET status=?, updated_at=? WHERE id=?", (wanted, now(), team["id"])
+            )
+            note = (
+                {"reason": (reason or "paused by the team lead")[:120], "resume_at": None}
+                if action == "pause"
+                else None
+            )
+            await team_status.store_pause(c, team["id"], note, ctx.agent_id)
+            await audit(
+                c,
+                ctx.agent_id,
+                f"team.{action}",
+                team["id"],
+                {"via": "lead_tool", "adopted": True, "reason": (reason or "")[:300]},
+            )
+        await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
+        return {"team": await get_team(db, ctx, team["id"]), "run": None, "noop": False}
+    out = await lifecycle(db, state, ctx, team["id"], action, via="lead_tool", reason=reason)
+    out["noop"] = False
+    return out
+
+
 async def lifecycle(
-    db: Database, state: Any, ctx: AuthContext, ref: str, action: str
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    ref: str,
+    action: str,
+    via: str | None = None,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     team = await cm.visible_team(db, ctx, ref)
     await cm.need_manage(db, ctx, team)
@@ -647,7 +702,8 @@ async def lifecycle(
             )
         else:
             run = await provision.create_run(c, team["id"], action, ctx.agent_id)
-        await audit(c, ctx.agent_id, f"team.{action}", team["id"])
+        detail = {"via": via, "reason": (reason or "")[:300]} if via else None
+        await audit(c, ctx.agent_id, f"team.{action}", team["id"], detail)
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     if run:
         await provision.announce_run(state, db, run, team["host"])
@@ -891,6 +947,7 @@ async def report_member_state(
     ref: str,
     members: list[dict[str, Any]],
     host: str | None,
+    pause: Any = None,
 ) -> dict[str, Any]:
     team = await cm.visible_team(db, ctx, ref)
     if not cm.sees_all(ctx):
@@ -932,6 +989,12 @@ async def report_member_state(
                 (team["id"], m["agent_id"], st, pct, w, host, ts if st == "busy" else None, ts),
             )  # fmt: skip
             ok.append(m["agent_id"])
+        if (
+            team["mode"] != "adopted" or pause is not None
+        ):  # a lead-set pause note on an adopted team is not the host's to clear
+            await team_status.store_pause(
+                c, team["id"], pause, ctx.agent_id
+            )  # TASK-196: why/until when it paused (None clears)
     await cm.emit(
         state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
     )

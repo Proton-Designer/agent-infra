@@ -2,6 +2,9 @@
 # PreToolUse hook: while the PAUSE file exists, deny every real-work tool call.
 # Exemptions (so a pause can be handed off and lifted without a deadlock):
 #  - Write/Edit to files inside the PAUSE file's own directory (RESUME_PLAN.md, LOG.md)
+#  - the hub tools a paused team needs to be told to continue and to answer (TASK-196): mcp__hub__resume_team, mcp__hub__send,
+#    mcp__hub__read_inbox, mcp__hub__wait_for_message, by EXACT tool name (the launcher wires the hub server as "hub"). The hub itself
+#    refuses resume_team for anyone but the team's lead (or the owner), so the exemption gives a member nothing.
 #  - a Bash command that only removes the PAUSE file and/or its lock (the resume step), with
 #    rm / rm -f / rm -rf / rmdir, in one command or several joined by ; && ||
 # Paths are compared as REAL paths (symlinks resolved, on-disk case) and case-insensitively, so
@@ -23,10 +26,12 @@ canon_dir_lc() {
 }
 
 gate() { # $1 = pause file; reads the hook JSON on stdin; prints a deny decision or nothing
-  local pause_file="$1" input run_dir file cmd ok tok t base
+  local pause_file="$1" input run_dir file cmd ok tok t base tool
   [ -f "$pause_file" ] || return 0
 
   input="$(cat)"
+  tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
+  case "$tool" in mcp__hub__resume_team | mcp__hub__send | mcp__hub__read_inbox | mcp__hub__wait_for_message) return 0 ;; esac
   run_dir=$(canon_dir_lc "$(dirname "$pause_file")")
   file=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
   cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
@@ -79,6 +84,15 @@ self_test() {
   check "rm PAUSE chained with other work"          deny  "{\"tool_input\":{\"command\":\"rm -f $dir/PAUSE && git status\"}}"
   check "rm a different file in the run dir"        deny  "{\"tool_input\":{\"command\":\"rm -f $dir/LOG.md\"}}"
   check "agent spawn (no file, no command)"         deny  "{\"tool_input\":{\"prompt\":\"do work\"}}"
+  for t in resume_team send read_inbox wait_for_message; do
+    check "paused: hub tool $t is allowed"          allow "{\"tool_name\":\"mcp__hub__$t\",\"tool_input\":{}}"
+  done
+  check "paused: pause_team is not exempt"          deny  "{\"tool_name\":\"mcp__hub__pause_team\",\"tool_input\":{}}"
+  check "paused: team_post is not exempt"           deny  "{\"tool_name\":\"mcp__hub__team_post\",\"tool_input\":{}}"
+  check "paused: add_pipeline_task is not exempt"   deny  "{\"tool_name\":\"mcp__hub__add_pipeline_task\",\"tool_input\":{}}"
+  check "paused: another server's resume_team"      deny  "{\"tool_name\":\"mcp__other__resume_team\",\"tool_input\":{}}"
+  check "paused: a longer name is not a match"      deny  "{\"tool_name\":\"mcp__hub__resume_team_all\",\"tool_input\":{}}"
+  check "paused: Bash named like a hub tool input"  deny  "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"mcp__hub__send\"}}"
   rm -f "$dir/PAUSE"
   check "no PAUSE file -> everything allowed"       allow "{\"tool_input\":{\"command\":\"ls -la\"}}"
   rm -rf "$tmp"

@@ -15,6 +15,9 @@ class FakeHub:
         self.steps: list[tuple[str, str, str, str]] = []
         self.finished: list[tuple] = []
         self.states: list[tuple[str, str, list]] = []
+        self.pauses: list[
+            tuple[str, dict | None]
+        ] = []  # TASK-196: the pause note sent with each member-state report
         self.requested: list[dict[str, Any]] = []
         self.payloads: dict[str, dict[str, Any]] = {}
         self.fail: dict[str, int] = {}  # method name -> times to fail with a 500
@@ -70,7 +73,7 @@ class FakeHub:
         self._maybe_fail("room_sync")
         self.calls.append(("room_sync", team_id))
 
-    def member_state(self, team_id, host, members):
+    def member_state(self, team_id, host, members, pause=None):
         for m in members:  # the production hub's validation (hub/teams/service.py report_member_state): a float ctx_pct is a 422
             if m.get("state") not in ("idle", "busy", "compacting", "paused", "down"):
                 raise ApiError(422, "", "state must be idle|busy|compacting|paused|down")
@@ -78,6 +81,7 @@ class FakeHub:
             if pct is not None and not (isinstance(pct, int) and 0 <= pct <= 100):
                 raise ApiError(422, "", "ctx_pct 0-100")
         self.states.append((team_id, host, members))
+        self.pauses.append((team_id, pause))
 
     def list_directives(self, team_id):
         return self.directives

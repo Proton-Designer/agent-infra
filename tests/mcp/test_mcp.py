@@ -5,7 +5,7 @@ from tests.mcp.conftest import Env, open_env, parse, with_env
 
 TEAM_TOOLS = (  # TASK-150: private endpoint only, never on the reduced (public/external) set
     "list_teams", "team_info", "my_role", "list_directives", "create_directive", "update_directive",
-    "add_pipeline_task", "move_task", "block_task", "unblock_task", "list_pipeline", "team_post",
+    "add_pipeline_task", "move_task", "block_task", "unblock_task", "list_pipeline", "team_post", "pause_team", "resume_team",
 )  # fmt: skip
 ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",

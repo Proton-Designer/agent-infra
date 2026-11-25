@@ -61,7 +61,7 @@ async def test_adopted_team_has_no_host_lifecycle_and_archives_without_a_run(hub
     assert (await c.post("/v1/teams", headers=h, json=adopted())).status_code in (200, 201)
     async with hub.db.write() as w:
         await w.execute("UPDATE teams SET status='running' WHERE id='agent-hub'")
-    for action in ("stop", "pause", "start", "resume"):
+    for action in ("stop", "start"):
         r = await c.post(f"/v1/teams/agent-hub/{action}", headers=h)
         assert r.status_code == 409 and "adopted" in r.text, action
     assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
@@ -83,3 +83,47 @@ async def test_managed_creation_is_unchanged_and_defaults_to_managed(hub):
     assert r.status_code in (200, 201)
     t = (await c.get("/v1/teams/kg2", headers=h)).json()
     assert t["mode"] == "managed" and t["tmux_session"] is None
+
+
+async def test_lead_pauses_and_resumes_an_adopted_team_without_a_run(hub):
+    """TASK-196 (eng1 SHOULD 1): pause_team/resume_team on an adopted team set the hub status + pause note (no supervisor run, no PAUSE
+    file), so the card says Paused; the host's member-state reports do not wipe the note."""
+    from hub.teams import status as ts
+
+    lead_tok = await hub.make(
+        "lead-x", scopes=["hub:read", "hub:send", "hub:tasks", "hub:directives"]
+    )
+    c, h = hub.client, hub.h(hub.admin)
+    assert (await c.post("/v1/teams", headers=h, json=adopted())).status_code in (200, 201)
+    async with hub.db.write() as w:
+        await w.execute("UPDATE teams SET status='running' WHERE id='agent-hub'")
+    lead = hub.h(lead_tok)  # the REAL lead (work scopes only), not the owner
+    r = await c.post("/v1/teams/agent-hub/pause", headers=lead)
+    assert r.status_code == 202 and r.json()["run"] is None and not r.json()["noop"], r.text
+    assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
+        "status"
+    ] == "paused"
+    assert (await ts.load_pause(hub.db, "agent-hub"))["reason"]
+    # the host keeps observing: a report with no pause note must not wipe the lead's
+    members = [{"agent_id": "lead-x", "state": "idle", "ctx_pct": 5}]
+    await c.put(
+        "/v1/teams/agent-hub/member-state",
+        headers=h,
+        json={"host": "mini", "members": members, "pause": None},
+    )
+    assert await ts.load_pause(hub.db, "agent-hub") is not None
+    assert (await c.post("/v1/teams/agent-hub/pause", headers=lead)).json()["noop"]
+    r = await c.post("/v1/teams/agent-hub/resume", headers=lead)
+    assert r.status_code == 202 and r.json()["run"] is None
+    assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
+        "status"
+    ] == "running"
+    assert await ts.load_pause(hub.db, "agent-hub") is None
+    runs = await hub.db.fetchall(
+        "SELECT action FROM provision_runs WHERE team_id='agent-hub' AND step='_run'"
+    )
+    assert [x["action"] for x in runs] == ["create"]  # nothing was queued for the host
+    a = await hub.db.fetchone(
+        "SELECT detail FROM audit_log WHERE action='team.pause' ORDER BY at DESC LIMIT 1"
+    )
+    assert "adopted" in a["detail"]

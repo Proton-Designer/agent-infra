@@ -650,8 +650,13 @@ class TeamSupervisor:
         for f in facts:  # the hub accepts only an int 0-100 (or null): a float answers 422 and the team shows `down` (found live, 2026-11-24)
             p = f.get("ctx_pct")
             f["ctx_pct"] = None if p is None else max(0, min(100, int(round(float(p)))))
+        pause = None  # TASK-196: tell the hub why and until when a paused team is paused (usage: the reset time); None clears it
+        p = self.reg.memory(spec.slug).get("paused") if status == "paused" else None
+        if p:
+            ra = float(p.get("resume_at") or 0)
+            pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
         try:
-            self.api.member_state(spec.slug, self.host, facts)
+            self.api.member_state(spec.slug, self.host, facts, pause)
         except ApiError as e:
             self.log("report_failed", team=spec.slug, error=str(e))
 

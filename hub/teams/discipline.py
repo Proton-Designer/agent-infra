@@ -28,6 +28,10 @@ RULE = (
     "(assignee = you; it joins the team's active directive, pass directive_id if the team has several), move_task as it moves (in_progress, review, complete when merged/done), block_task when you wait on someone. "
     "The hub checks this: active with no open task triggers a reminder and a warning on the team page."
 )
+LEAD_RULE = (
+    "LEAD RULE: when Ayman (verified owner message) tells your team in chat to pause or stop for now, call pause_team for YOUR team, and "
+    "resume_team when he says to continue; do not just go idle, the team card would still read Running."
+)
 REMINDER = (
     "Pipeline reminder: you look active but have no open pipeline task in your team. Add one for what you are doing "
     "(add_pipeline_task, assignee = you) and move it as it moves. Nothing else is asked."
@@ -54,7 +58,7 @@ def _t(s: str | None) -> float:
 
 async def _teams_of(db: Database, agent_id: str) -> list[Any]:
     return await db.fetchall(
-        "SELECT t.id, t.name, tm.role_title FROM team_members tm JOIN teams t ON t.id=tm.team_id"
+        "SELECT t.id, t.name, t.lead_agent_id, tm.role_title FROM team_members tm JOIN teams t ON t.id=tm.team_id"
         " WHERE tm.agent_id=? AND tm.removed_at IS NULL AND t.status IN ('running','paused','provisioning') ORDER BY t.name",
         (agent_id,),
     )
@@ -109,6 +113,8 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
             lines.append(
                 "You have NO open pipeline task. If you are about to work on something, add_pipeline_task first."
             )
+    if any(t["lead_agent_id"] == agent_id for t in teams):
+        lines.append(LEAD_RULE)
     text = ("\n".join(lines) + "\n" + RULE) if lines else ""
     return {"text": text, "teams": out}
 

@@ -39,7 +39,13 @@ class HubApi(Protocol):
     def rotate_token(self, agent_id: str) -> str: ...
     def revoke_agent(self, agent_id: str) -> None: ...
     def room_sync(self, team_id: str) -> None: ...
-    def member_state(self, team_id: str, host: str, members: list[dict[str, Any]]) -> None: ...
+    def member_state(
+        self,
+        team_id: str,
+        host: str,
+        members: list[dict[str, Any]],
+        pause: dict[str, Any] | None = None,
+    ) -> None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
     def set_member_tmux(
@@ -141,11 +147,17 @@ class HttpHubApi:
     def room_sync(self, team_id: str) -> None:
         self._req("POST", f"/v1/teams/{quote(team_id, safe='')}/room/sync")
 
-    def member_state(self, team_id: str, host: str, members: list[dict[str, Any]]) -> None:
+    def member_state(
+        self,
+        team_id: str,
+        host: str,
+        members: list[dict[str, Any]],
+        pause: dict[str, Any] | None = None,
+    ) -> None:
         self._req(
             "PUT",
             f"/v1/teams/{quote(team_id, safe='')}/member-state",
-            {"host": host, "members": members},
+            {"host": host, "members": members, "pause": pause},
         )
 
     def list_directives(self, team_id: str) -> list[dict[str, Any]]:

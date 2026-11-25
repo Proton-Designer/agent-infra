@@ -1,10 +1,10 @@
-{% from "console/teams/_macros.html" import stack, pill %}
+{% from "console/teams/_macros.html" import stack, pill, status_help %}
 {% if not src.available %}<div class="t-card t-empty"><b>Teams are not available on this hub yet.</b><p class="muted">The teams service has not been installed here. Agents still work as before (see Everyone below).</p></div>{% else %}
 <div class="t-grid">
 {% for t in teams %}<a class="t-card team c-{{ t.color }}" href="/dashboard/agents/teams/{{ t.id }}" data-team="{{ t.id }}">
-<div class="row"><b class="name">{{ t.name }}</b>{{ pill(t.status) }}</div>
+<div class="row"><b class="name">{{ t.name }}</b>{{ pill(t) }}</div>
 <div class="muted focus">{{ t.focus or "No focus set." }}</div>
 <div class="row foot">{{ stack(t.members) }}<span class="muted">{{ t.members|length }} agent{{ "s" if t.members|length != 1 }}{% if t.busy %} · <b class="busy">{{ t.busy }} busy</b>{% endif %}{% if t.warn_ctx %}</span> <span class="t-chip warn" title="a member is above 75% context">context high</span><span class="muted">{% endif %}</span></div></a>
 {% endfor %}
 <button type="button" class="t-card newteam" data-drawer="/dashboard/agents/teams/new" aria-label="New team"><span>+ New team</span></button>
-</div>{% endif %}
+</div>{{ status_help() }}{% endif %}
