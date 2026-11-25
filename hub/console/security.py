@@ -46,7 +46,7 @@ async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[s
     when = when or datetime.now(UTC)
     iso = when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     rows = await db.fetchall(
-        "SELECT a.id, a.kind, a.trust_tier AS tier, a.lifecycle, MIN(t.created_at) AS first,"
+        "SELECT a.id, a.display_name AS name, a.kind, a.trust_tier AS tier, a.lifecycle, MIN(t.created_at) AS first,"
         " MAX(t.last_used_at) AS used, MIN(t.expires_at) AS expires, COUNT(*) AS n"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id"
         " WHERE t.revoked_at IS NULL AND a.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)"
@@ -64,7 +64,7 @@ async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[s
             else ("expiring" if exp_d is not None and exp_d < 14 else "")
         )
         out.append({
-            "id": clean(r["id"], 64), "kind": clean(r["kind"], 20), "tier": clean(r["tier"], 10),
+            "id": clean(r["id"], 64), "name": clean(r["name"] or r["id"], 40), "kind": clean(r["kind"], 20), "tier": clean(r["tier"], 10),
             "age": ago(r["first"], when), "used": ago(r["used"], when) if r["used"] else "never",
             "expires": "never" if not r["expires"] else (f"in {exp_d} d" if exp_d is not None else "?"),
             "tokens": r["n"], "flag": flag,
@@ -188,3 +188,135 @@ async def set_toggle(
             from hub.auth.audit import audit
 
             await audit(c, audit_row[0], "console.toggle", name, audit_row[1])
+
+
+BACKUP_WARN_H = 26.0  # the nightly backup should never be older than a day plus slack
+
+
+def _tile(
+    key: str, label: str, value: str, state: str, sub: str = "", href: str = ""
+) -> dict[str, str]:
+    return {"key": key, "label": label, "value": value, "state": state, "sub": sub, "href": href}
+
+
+def tiles(
+    *,
+    paused: bool,
+    exposure: dict[str, Any],
+    dod: dict[str, Any],
+    backup_age_s: float | None,
+    pending: int | None,
+) -> list[dict[str, str]]:
+    """The five status tiles at the top of the page. `state` is ok | warn | bad | off, which the template maps to a colour AND a
+    word, so the meaning never rests on colour alone."""
+    out = [
+        _tile("pause", "Global pause", "Paused" if paused else "Running", "bad" if paused else "ok",
+              "Every send except yours is held." if paused else "Sends flow normally."),
+    ]  # fmt: skip
+    if not exposure["enabled"]:
+        out.append(
+            _tile(
+                "exposure",
+                "Public exposure",
+                "Watch off",
+                "off",
+                "The exposure check is not running.",
+                "#switches",
+            )
+        )
+    elif exposure["ok"] is None:
+        out.append(
+            _tile(
+                "exposure",
+                "Public exposure",
+                "Not checked",
+                "warn",
+                "No check has run yet.",
+                "#switches",
+            )
+        )
+    elif exposure["ok"]:
+        out.append(
+            _tile(
+                "exposure",
+                "Public exposure",
+                "Nothing public",
+                "ok",
+                f"Checked {exposure['ago']} ago.",
+                "#switches",
+            )
+        )
+    else:
+        out.append(
+            _tile(
+                "exposure",
+                "Public exposure",
+                "Failing",
+                "bad",
+                "Something may be exposed.",
+                "#switches",
+            )
+        )
+    if dod.get("error"):
+        out.append(
+            _tile(
+                "health",
+                "Self-check",
+                "Unreadable",
+                "warn",
+                "The checks could not be read.",
+                "#health",
+            )
+        )
+    else:
+        bad = int(dod.get("bad") or 0)
+        out.append(_tile("health", "Self-check", f"{bad} failing" if bad else "All passing", "bad" if bad else "ok",
+                         "Open the failing checks." if bad else "Drills, red-team and self-test.", "#health"))  # fmt: skip
+    if backup_age_s is None:
+        out.append(_tile("backup", "Last backup", "None yet", "warn", "No backup file was found."))
+    else:
+        h = backup_age_s / 3600
+        age = (
+            f"{round(backup_age_s / 60)} min"
+            if h < 1.5
+            else (f"{round(h)} h" if h < 48 else f"{round(h / 24)} d")
+        )
+        out.append(_tile("backup", "Last backup", f"{age} ago", "warn" if h > BACKUP_WARN_H else "ok",
+                         "Older than a day." if h > BACKUP_WARN_H else "Within the last day."))  # fmt: skip
+    if pending is None:
+        out.append(
+            _tile(
+                "requests",
+                "Connection requests",
+                "Off",
+                "off",
+                "Cloud connections are switched off.",
+                "#connections",
+            )
+        )
+    else:
+        out.append(_tile("requests", "Connection requests", str(pending) if pending else "None", "warn" if pending else "ok",
+                         "Waiting for your approval." if pending else "Nothing is waiting.", "#connections"))  # fmt: skip
+    return out
+
+
+def access_rows(
+    tokens: list[dict[str, Any]], services: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Agents' tokens and background services in ONE list: rows that need attention first, then agents, then services.
+    Each row is a name (the id muted underneath only when it differs) and chips for kind, tier, age, last use and expiry."""
+    rows: list[dict[str, Any]] = []
+    for t in tokens:
+        rows.append({
+            "id": t["id"], "name": t["name"], "service": False, "kind": t["kind"], "tier": t["tier"], "age": t["age"],
+            "used": t["used"], "expires": t["expires"], "flag": t["flag"], "detail": "", "status": "", "token": True,
+        })  # fmt: skip
+    for c in services:
+        tk = c.get("token")
+        rows.append({
+            "id": c["id"], "name": c["name"], "service": True, "kind": "service", "tier": "", "age": tk["age"] if tk else "",
+            "used": c.get("seen") or "never", "expires": tk["expires"] if tk else "", "flag": "" if tk else "no token",
+            "detail": c.get("about") or "", "status": c.get("status") or "", "token": bool(tk),
+        })  # fmt: skip
+    rows.sort(key=lambda r: (0 if r["flag"] else 1, 1 if r["service"] else 0))
+    return rows

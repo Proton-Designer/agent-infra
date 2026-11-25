@@ -1,0 +1,7 @@
+{% if oob_pause %}{% set oob = true %}{% include "_pause.html" %}{% endif %}<div class="sec-tile s-{{ 'bad' if paused else 'ok' }} pause-tile" id="pause-tile" role="listitem">
+<span class="sec-tile-k">Global pause</span>
+<b class="sec-tile-v">{{ "Paused" if paused else "Running" }}</b>
+<span class="sec-tile-s">{{ "Every send except yours is held." if paused else "Sends flow normally." }}</span>
+{% if paused %}<button type="button" role="switch" aria-checked="true" class="sec-switch on" hx-post="/dashboard/resume" hx-target="#pause-tile" hx-swap="outerHTML" aria-label="Resume sends"><i></i><span>Resume sends</span></button>
+{% else %}<button type="button" role="switch" aria-checked="false" class="sec-switch" hx-post="/dashboard/pause" hx-target="#pause-tile" hx-swap="outerHTML" hx-confirm="Pause all sends except ayman's?" aria-label="Pause all sends"><i></i><span>Pause all sends</span></button>{% endif %}
+</div>

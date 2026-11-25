@@ -1,25 +1,68 @@
 {% extends "console/base_console.html" %}
 {% block title %}Security · Agent Hub{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="/dashboard/static/agents.css">
 <link rel="stylesheet" href="/dashboard/static/cc6.css">
-<section class="wide"><h2>Global pause <span class="muted">stops every send except ayman's</span></h2>{% include "_pause.html" %}</section>
-{% if oauth_enabled %}<section class="wide" id="oauth-section"><h2>Connections <span class="muted">cloud agents asking to connect to the public endpoint</span></h2>
-<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></section>{% endif %}
-<section class="wide" id="dod"><h2>Definition of done <span class="muted">does the system still meet docs/60?</span></h2>{% include "console/_dod.html" %}</section>
-<section class="wide"><h2>Public exposure</h2>{% include "console/_exposure.html" %}</section>
-<section class="wide"><h2>Ring and bridge switches <span class="muted">runtime kill switches: they can only turn a configured piece off and on again</span></h2>{% include "console/_toggles.html" %}</section>
-<section class="wide" id="services"><h2>Background services <span class="muted">programs with a hub identity, not AI agents: you do not message them. Details has rotate and revoke.</span></h2>
-<table class="list"><tr><th>Service</th><th>What it does</th><th>Status</th><th>Token</th><th></th></tr>
-{% for c in services %}<tr><td><b>{{ c.name }}</b>{% if c.name != c.id %} <span class="muted">{{ c.id }}</span>{% endif %}<div class="muted">{{ c.device }}</div></td><td>{{ c.about }}</td><td><span class="dot {{ c.status }}"></span> {{ c.status }}<div class="muted">seen {{ c.seen }} ago</div></td><td class="muted">{% if c.token %}{{ c.token.age }} old · expires {{ c.token.expires }}{% else %}no live token{% endif %}</td><td><button hx-get="/dashboard/agents/{{ c.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML">Details</button></td></tr>
-{% else %}<tr><td colspan="5" class="muted">No background services.</td></tr>{% endfor %}</table></section>
-<section class="wide"><h2>Tokens <span class="muted">permanent agents; ages only, never a token. Rotate or revoke on the <a href="/dashboard/agents">Agents</a> page.</span></h2>
-<table class="list"><tr><th>Agent</th><th>Kind</th><th>Tier</th><th>Age</th><th>Last used</th><th>Expires</th><th></th></tr>
-{% for t in tokens %}<tr><td>{{ t.id }}</td><td class="muted">{{ t.kind }}</td><td>{{ t.tier }}</td><td>{{ t.age }}</td><td>{{ t.used }}{% if t.used != "never" %} ago{% endif %}</td><td>{{ t.expires }}</td><td>{% if t.flag %}<span class="chip warn">{{ t.flag }}</span>{% endif %}</td></tr>
-{% else %}<tr><td colspan="7" class="muted">No live permanent tokens.</td></tr>{% endfor %}</table></section>
-<section class="wide"><h2>Audit log <span class="muted">newest first, fixed fields only</span></h2>
-<form class="inline" hx-get="/dashboard/fragments/audit" hx-target="#audit" hx-swap="outerHTML">
-<input name="actor" placeholder="actor" maxlength="64"><input name="action" placeholder="action contains" maxlength="40">
-<select name="ok"><option value="">any result</option><option value="yes">ok</option><option value="no">failed</option></select><button>Filter</button></form>
-{% include "console/_audit.html" %}</section>
+<link rel="stylesheet" href="/dashboard/static/security.css">
+<header class="wide sec-hero"><div><div class="eyebrow">SECURITY</div><h2>Who can do what, and is everything safe</h2><p class="muted">Access, connections, kill switches, health checks and the audit trail. Tokens are never shown here, only their age.</p></div></header>
+
+<div class="wide sec-tiles" role="list" aria-label="Status">
+{% for t in tiles %}{% if t.key == "pause" %}{% include "console/_sec_pause.html" %}{% else %}
+<{{ "a" if t.href else "div" }} class="sec-tile s-{{ t.state }}" role="listitem"{% if t.href %} href="{{ t.href }}"{% endif %}>
+<span class="sec-tile-k">{{ t.label }}</span>
+<b class="sec-tile-v">{{ t.value }}</b>
+<span class="sec-tile-s">{{ t.sub }}</span>
+</{{ "a" if t.href else "div" }}>
+{% endif %}{% endfor %}
+</div>
+
+<nav class="wide sec-nav" aria-label="Sections"><a href="#access">Access</a>{% if oauth_enabled %}<a href="#connections">Connections</a>{% endif %}<a href="#switches">Switches</a><a href="#health">Health</a><a href="#audit-section">Audit log</a></nav>
+
+<section class="wide sec-card" id="access">
+<header class="sec-head"><div><h2>Access <span class="muted">tokens and background services</span></h2><p class="muted">Every identity that can reach the hub. Details has rotate and revoke. Services are programs with a hub identity, not AI agents: you do not message them.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>
+<ul class="sec-list" id="services">
+{% for r in access %}<li class="sec-row{% if r.flag %} attn{% endif %}">
+<div class="sec-who"><span class="sec-name">{% if r.service %}<span class="dot {{ r.status }}" aria-hidden="true"></span>{% endif %}<b>{{ r.name }}</b></span>
+{% if r.name != r.id %}<span class="sec-id">{{ r.id }}</span>{% endif %}
+{% if r.detail %}<span class="sec-about">{{ r.detail }}</span>{% endif %}</div>
+<div class="sec-chips">
+<span class="sec-chip kind">{{ r.kind }}</span>{% if r.tier %}<span class="sec-chip tier-{{ r.tier }}">{{ r.tier }}</span>{% endif %}
+{% if r.token %}<span class="sec-chip" title="Age of the oldest live token">{{ r.age }} old</span>
+<span class="sec-chip" title="Last time the token was used">{% if r.used == "never" %}never used{% else %}used {{ r.used }} ago{% endif %}</span>
+<span class="sec-chip" title="When the token expires">expires {{ r.expires }}</span>{% endif %}
+{% if r.flag %}<span class="sec-chip warn">{{ r.flag }}</span>{% endif %}
+</div>
+<button type="button" class="sec-btn" hx-get="/dashboard/agents/{{ r.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML" aria-label="Details for {{ r.name }}">Details</button>
+</li>
+{% else %}<li class="sec-empty muted">No live tokens and no background services.</li>{% endfor %}
+</ul>
+</section>
+
+{% if oauth_enabled %}<section class="wide sec-card" id="connections">
+<header class="sec-head"><div><h2>Connections <span class="muted">cloud agents connecting to the public endpoint</span></h2><p class="muted">Approve or deny requests here. Each cloud agent has its own address and its own identity.</p></div></header>
+<div class="sec-oauth" id="oauth-section"><div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></div>
+</section>{% endif %}
+
+<section class="wide sec-card" id="switches">
+<header class="sec-head"><div><h2>Switches <span class="muted">exposure check and runtime kill switches</span></h2><p class="muted">Switches can only turn a configured piece off and on again. They cannot turn anything new on.</p></div></header>
+<h3 class="sec-sub">Public exposure</h3>
+{% include "console/_exposure.html" %}
+<h3 class="sec-sub">Ring and bridge switches</h3>
+{% include "console/_toggles.html" %}
+</section>
+
+<section class="wide sec-card" id="health">
+<header class="sec-head"><div><h2>Health <span class="muted">Definition of done: does the system still meet docs/60?</span></h2></div></header>
+<div id="dod">{% include "console/_dod.html" %}</div>
+</section>
+
+<section class="wide sec-card" id="audit-section">
+<header class="sec-head"><div><h2>Audit log <span class="muted">newest first, fixed fields only</span></h2></div></header>
+<form class="sec-filter" hx-get="/dashboard/fragments/audit" hx-target="#audit" hx-swap="outerHTML">
+<input name="actor" placeholder="Actor" maxlength="64" aria-label="Actor"><input name="action" placeholder="Action contains" maxlength="40" aria-label="Action contains">
+<select name="ok" aria-label="Result"><option value="">Any result</option><option value="yes">OK</option><option value="no">Failed</option></select><button class="sec-btn primary">Filter</button></form>
+{% include "console/_audit.html" %}
+</section>
 <aside id="drawer" class="drawer" aria-live="polite"></aside>
+<script src="/dashboard/static/agents.js"></script>
 {% endblock %}

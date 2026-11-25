@@ -1,0 +1,37 @@
+/* Register agent drawer (TASK-184). Builds on teams.css (.t-drawer, .dr-head, .dr-body, .t-btn) and the os.css tokens. No inline styles (CSP). */
+.reg { display:flex; flex-direction:column; height:100%; min-height:0; }
+.reg .dr-body { gap:14px; }
+.reg-choice { display:flex !important; gap:14px; align-items:flex-start; width:100%; }
+.reg-choice > span:last-child { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.reg-choice b { font-size:15px; }
+.reg-ic { flex:none; display:grid; place-items:center; width:40px; height:40px; border-radius:10px; background:var(--accent-soft); color:var(--accent); }
+.reg-ic .ic { width:20px; height:20px; }
+.reg-back { all:unset; cursor:pointer; color:var(--accent); font-size:13px; font-weight:600; align-self:flex-start; padding:2px 0; }
+.reg-back:hover { text-decoration:underline; } .reg-back:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
+.reg-form, .reg-cloud, .reg-done { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.reg-form label { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:600; color:var(--fg); min-width:0; }
+.reg-form label .muted { font-weight:400; }
+.reg-form input:not([type=radio]):not([type=checkbox]), .reg-form select, .reg-form textarea { width:100%; max-width:100%; background:var(--s1); border:1px solid var(--line2); border-radius:8px; padding:9px 12px; color:var(--fg); font:inherit; font-weight:400; min-height:40px; }
+.reg-form textarea { min-height:72px; resize:vertical; }
+.reg-two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+.reg-h { margin:2px 0 0 !important; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+.reg-err { margin:0; padding:10px 12px; border-radius:8px; background:var(--bad-soft); color:var(--bad); border:1px solid color-mix(in srgb, var(--bad) 40%, transparent); font-size:13px; }
+.reg-foot { display:flex; justify-content:flex-end; padding-top:4px; }
+.reg-token { margin:0; display:flex; flex-direction:column; gap:10px; align-items:flex-start; }
+.reg-token p { margin:0; }
+.reg-token .token { width:100%; box-sizing:border-box; font-size:12px; }
+.reg-steps { margin:0; padding-left:20px; display:flex; flex-direction:column; gap:14px; }
+.reg-steps li { min-width:0; } .reg-steps li > .t-btn { margin-top:6px; }
+.reg-pre { margin:6px 0 0; padding:10px 12px; background:var(--s2); border:1px solid var(--line); border-radius:8px; font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.reg-url { display:flex; gap:8px; align-items:center; min-width:0; }
+.reg-url code { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; padding:8px 10px; }
+.reg-vendors { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
+.reg-vendors li { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--s1); }
+.reg-cloud .card { background:var(--s1); border:1px solid var(--line); border-radius:10px; padding:12px; margin:0 0 10px; display:flex; flex-direction:column; gap:8px; min-width:0; overflow-wrap:anywhere; }
+.reg-cloud h3 { margin:6px 0 0; }
+@media (max-width:600px) { .reg-two { grid-template-columns:minmax(0,1fr); } }
+.reg-done > .reg-h:first-child { text-transform:none; letter-spacing:-.01em; font-size:17px; color:var(--fg); }
+/* defensive: nothing inside the drawer may be wider than the drawer, whatever the swapped-in panel contains */
+#t-drawer { max-width:100vw; } .reg, .reg .dr-body, .reg-form, .reg-cloud, .reg-done, .reg-cloud > *, .reg-cloud #oauth-panel, .reg-cloud #oauth-poll { min-width:0; max-width:100%; box-sizing:border-box; }
+.reg-cloud code, .reg-cloud .card, .reg-cloud .card * { overflow-wrap:anywhere; }
+.reg-cloud input, .reg-cloud select { max-width:100%; box-sizing:border-box; }

@@ -1,5 +1,9 @@
-{% if dod.error %}<p class="muted">The Definition-of-done view could not be read.</p>{% endif %}
-{% for s in dod.sections %}<h3>{{ s.title }}</h3>
-<table class="list">{% for r in s.rows %}<tr><td>{{ r.label }}</td><td><span class="chip {{ 'ok' if r.state == 'ok' else ('warn' if r.state in ('stale', 'optional') else 'bad') }}">{{ r.state }}</span></td><td class="muted">{{ r.detail }}</td></tr>{% endfor %}</table>
-{% endfor %}
-<p class="muted">Read from the drill evidence files, the newest red-team reports and the daily self-test line; refreshed every 5 minutes. Fix a red line with the runbook <code>docs/runbooks/drills.md</code>.</p>
+{% if dod.error %}<p class="muted">The health checks could not be read.</p>{% endif %}
+{% set ns = namespace(bad=[], good=[]) %}
+{% for s in dod.sections %}{% for r in s.rows %}{% if r.state == 'ok' %}{% set ns.good = ns.good + [(s.title, r)] %}{% else %}{% set ns.bad = ns.bad + [(s.title, r)] %}{% endif %}{% endfor %}{% endfor %}
+{% if ns.bad %}<h3 class="sec-sub">Needs attention <span class="sec-count bad">{{ ns.bad|length }}</span></h3>
+<ul class="sec-checks">{% for title, r in ns.bad %}<li class="sec-check"><span class="sec-chip {{ 'warn' if r.state in ('stale', 'optional') else 'bad' }}">{{ r.state }}</span><span class="sec-check-t"><b>{{ r.label }}</b><span class="muted">{{ title }}{% if r.detail %} · {{ r.detail }}{% endif %}</span></span></li>{% endfor %}</ul>
+{% elif not dod.error %}<p class="sec-allgood"><span class="sec-chip ok">all passing</span> <span class="muted">Every check meets the definition of done.</span></p>{% endif %}
+{% if ns.good %}<details class="sec-pass"><summary>Passing <span class="sec-count">{{ ns.good|length }}</span></summary>
+<ul class="sec-checks">{% for title, r in ns.good %}<li class="sec-check"><span class="sec-chip ok">ok</span><span class="sec-check-t"><b>{{ r.label }}</b><span class="muted">{{ title }}{% if r.detail %} · {{ r.detail }}{% endif %}</span></span></li>{% endfor %}</ul></details>{% endif %}
+<p class="muted sec-foot">Read from the drill evidence files, the newest red-team reports and the daily self-test line; refreshed every 5 minutes. Fix a red line with the runbook <code>docs/runbooks/drills.md</code>.</p>

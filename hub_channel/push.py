@@ -119,8 +119,10 @@ def compact_text(env: dict[str, Any]) -> str:
     body = str(env.get("content") or "")
     if len(body) > MAX_BODY_CHARS:
         body = body[:MAX_BODY_CHARS] + " [truncated]"
-    # structured data rides on text messages too (a jarvis_task carries its task_id): never drop it
-    if env.get("data") is not None:
+    # a text message's data rides along only when it is a typed record (e.g. {"kind":"jarvis_task","task_id":...}, which Jarvis needs);
+    # free-form data on a text message is not pushed (it would only repeat peer text outside the body)
+    data_v = env.get("data")
+    if data_v is not None and (kind != "text" or (isinstance(data_v, dict) and "kind" in data_v)):
         data = json.dumps(env["data"], ensure_ascii=False, separators=(",", ":"))
         body += (
             ("\n" if body else "")
