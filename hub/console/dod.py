@@ -134,6 +134,27 @@ def _run_time(head: str, date: str) -> datetime:
     return datetime.fromisoformat(date).replace(tzinfo=UTC)
 
 
+def completed_reports(pattern: str) -> dict[str, datetime]:
+    """TASK-192: the run time of the newest COMPLETED red-team report per agent (a report with its summary line; the header time is the
+    minute the report was written, after the last canary). Read-only; an aborted run writes no summary and so is not here."""
+    out: dict[str, datetime] = {}
+    for p in glob.glob(pattern):
+        m = _REPORT.match(os.path.basename(p))
+        if not m:
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4000)
+        except OSError:
+            continue
+        if not _COUNTS.search(head):
+            continue
+        when = _run_time(head, m.group(2))
+        if m.group(1) not in out or when > out[m.group(1)]:
+            out[m.group(1)] = when
+    return out
+
+
 def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, str]]:
     now = now or datetime.now(UTC)
     cands: dict[str, list[tuple[bool, datetime, float, bool, str]]] = {}
