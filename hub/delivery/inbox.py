@@ -91,6 +91,12 @@ async def inbox(
             db, ctx.agent_id, since=since, room=room, mentions_only=mentions_only, limit=limit
         )
         if msgs:
+            from hub.delivery import receipts
+
+            for env in (
+                msgs
+            ):  # TASK-185: handed to this caller (hub_channel long-polls here, not /v1/stream)
+                await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
             return {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
         remaining = deadline - time.monotonic()
         if remaining <= 0 or notifier.take_poke(
