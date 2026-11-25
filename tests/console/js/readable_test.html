@@ -13,7 +13,11 @@ document.addEventListener("DOMContentLoaded", function () {
 
   // ---- kinds
   eq(C.idKind(DRIVE), "drive", "drive id"); eq(C.idKind(ULID), "ulid", "ulid"); eq(C.idKind(SHA), "sha", "git sha"); eq(C.idKind("7654d50"), "sha", "short sha, 7 chars");
-  eq(C.idKind("deadbeef"), null, "hex word without a digit"); eq(C.idKind("1234567"), null, "digits only"); eq(C.idKind("abcdef1"), "sha", "7 hex with a digit");
+  eq(C.idKind("deadbeef"), null, "hex word without a digit"); eq(C.idKind("1234567"), null, "digits only"); eq(C.idKind("abcdef1"), null, "7 hex that spell a word-ish run");
+  ["decade1", "defec8ed", "added01", "accede4", "c0ffee1", "face2face", "1e100000", "2026e11"].forEach(function (w) { eq(C.idKind(w), null, "hex-looking word/number is not a sha: " + w); });
+  ["UserAuthenticationManager2Service3", "PostgreSQL16DatabaseServer2Replica1", "TASK187UnarchiveFlowPinnedChat2", "test_Task187_UnarchiveFlow2xx", "getUserProfileByIdAndName2Fast3"].forEach(function (w) { eq(C.idKind(w), null, "CamelCase identifier is not a drive id: " + w); });
+  ["1xlr2CMrmnOQGeyAH3PuqpoVI6DBLBGOJ", "1QpNoVFe_rhbgG7G1By3vUSDaEPENYTZ3", "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms", "0B7_GkDw3ZqHeXzZ4a1B2c3D4e5F6g7H8i9J"].forEach(function (w) { eq(C.idKind(w), "drive", "real-looking drive id stays a chip: " + w); });
+  ["7654d50a1b2c", "a1b2c3d", "9fceb02d0ae598e95dc970b74767f19372d61af8", "3f786850e387550fdab836ed7e6dc881de23001b"].forEach(function (w) { eq(C.idKind(w), "sha", "real sha stays a chip: " + w); });
   eq(C.idKind("cc-mini-run-20261121-1915-6cb0"), null, "agent / run names are not drive ids"); eq(C.idKind("getUserProfileByIdAndName2"), null, "camelCase identifier with one digit");
   eq(C.idKind("Pneumonoultramicroscopicsilicovolcanoconiosis"), null, "a long word has no digits");
 
@@ -38,6 +42,8 @@ document.addEventListener("DOMContentLoaded", function () {
     "Typical numbers: 1234567890 and 0.00123456 and 12,345,678.",
     "kg2-engineer-1 and oauth-claude-ai-cb7f and agent-hub-eng1 are agents.",
     "mcp__plugin_agent-hub_hub__whoami is a tool name",
+    "We saw decade1 and added01 and defec8ed, also 1e100000 and face2face.",
+    "Classes UserAuthenticationManager2Service3 and PostgreSQL16DatabaseServer2Replica1 changed; `TASK187UnarchiveFlowPinnedChat2` too.",
     "Wrote Atlas \"Plan\" (" + DRIVE + ") to Drive", "the note “Plan”: " + DRIVE, "(Plan) " + DRIVE
   ];
   NEG.forEach(function (t) { eq(chips(t), [], "no chip in: " + t.slice(0, 50)); });
