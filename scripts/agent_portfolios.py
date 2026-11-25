@@ -63,7 +63,7 @@ KNOWLEDGE: dict[str, dict[str, Any]] = {
         "tags": ["agent", "worker", "sdk", "service"],
         "does": "An always-on Claude Agent SDK worker for short text tasks: summaries, drafts and lookups through the hub and Brain tools. It refuses anything that needs files, shell commands or sending outside the hub.",
         "reach": [
-            "`post_task` in `#work-queue` (title + spec), or DM `mini-worker`.",
+            "`post_task` to `mini-worker` (`to_agent`, title + spec), or DM `mini-worker`.",
             "It claims the task, works, DMs the result back and marks the task completed; typically 10-60 s.",
             "Capped at 60 runs per day (Ayman's subscription).",
         ],

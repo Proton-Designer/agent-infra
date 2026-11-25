@@ -141,7 +141,9 @@ async def build(db: Database, owner_id: str, now: datetime | None = None) -> dic
         "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
         " (SELECT last_read_seq FROM members o WHERE o.room_id = r.id AND o.agent_id = :me) AS my_read,"
-        " (SELECT COUNT(*) FROM messages u WHERE u.room_id = r.id AND u.sender_id != :me AND u.seq >"
+        " (SELECT COUNT(*) FROM messages u WHERE u.room_id = r.id AND u.sender_id != :me AND "
+        + services.not_automatic("u.sender_id")
+        + " AND u.seq >"
         "   COALESCE((SELECT last_read_seq FROM members o2 WHERE o2.room_id = r.id AND o2.agent_id = :me), 2147483647)) AS unread"
         " FROM rooms r WHERE r.archived_at IS NULL",
         {"me": owner_id},

@@ -15,7 +15,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
 from hub.config import get_settings
 from hub.db.conn import Database
-from hub.db.util import now
+from hub.db.util import new_id, now
 from hub.delivery.wake import WakePolicy, validate_wake
 
 SESSION_TTL_S = 12 * 3600
@@ -114,24 +114,31 @@ async def _insert_agent(
     # Same rule as eng2's join_system_rooms: every seeded system channel (a background service only those it posts in); only #general wakes. The read cursor starts
     # at "now" (TASK-084): a new agent does not see the hub's history as unread (it stays readable with get_history);
     # without this a woken session spent its whole turn paging through backlog from before it existed.
-    await conn.execute(
-        "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
-        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' "
-        "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END ELSE 'none' END, "
-        "COALESCE((SELECT MAX(seq) FROM messages), 0) "
-        "FROM rooms WHERE created_by='system' AND kind='channel'"
-        + (" AND name IN (SELECT value FROM json_each(?))" if services.is_service(id) else ""),
-        (
-            id,
-            ts,
-            id,
-            *(
-                [json.dumps(services.SERVICE_CHANNELS.get(id, ()))]
+    # TASK-186: only PERMANENT agents join the shared system rooms. A temporary session (cc-mini-*, spawned children, ...) lives for hours
+    # and used to leave 16 "left (expired)" lines and a dead membership in every room; it reaches the hub through DMs and rooms it is invited to.
+    if lifecycle == "permanent":
+        await conn.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
+            "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' "
+            "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END ELSE 'none' END, "
+            "COALESCE((SELECT MAX(seq) FROM messages), 0) "
+            "FROM rooms WHERE created_by='system' AND kind='channel' AND archived_at IS NULL"
+            + (
+                " AND name IN (SELECT value FROM json_each(?))"
                 if services.is_service(id)
-                else []
+                else " AND name <> '#selftest'"  # the hidden self-test room is joined by the selftest service only
             ),
-        ),
-    )
+            (
+                id,
+                ts,
+                id,
+                *(
+                    [json.dumps(services.SERVICE_CHANNELS.get(id, ()))]
+                    if services.is_service(id)
+                    else []
+                ),
+            ),
+        )
     _, token = await issue_token(conn, id, token_expires_at)
     return Created(id=id, token=token, expires_at=expires_at)
 
@@ -377,6 +384,17 @@ async def create_child(
     return created
 
 
+EXPECTED_REVOKERS = frozenset(
+    {"ayman", "cli", "system-cli"}
+)  # the owner at the console or the CLI: not an alert
+
+
+async def _was_permanent(c: aiosqlite.Connection, agent_id: str) -> bool:
+    async with c.execute("SELECT lifecycle FROM agents WHERE id=?", (agent_id,)) as cur:
+        r = await cur.fetchone()
+    return bool(r and r["lifecycle"] == "permanent")
+
+
 async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
     """Revoke the agent, its tokens and all descendants. Returns revoked ids."""
     if agent_id in PROTECTED_IDS:
@@ -401,6 +419,18 @@ async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
                 "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, a)
             )
         await audit(c, actor, "agent.revoke", agent_id, {"cascade": ids})
+        if actor not in EXPECTED_REVOKERS and await _was_permanent(c, agent_id):
+            # TASK-186: a permanent agent revoked by something other than the owner is an alert: one line in #ops, nothing else
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
+                " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+                (
+                    new_id(),
+                    f"permanent agent {agent_id} was revoked by {actor}",
+                    json.dumps({"alert": f"revoked:{agent_id}"}),
+                    ts,
+                ),
+            )
     return ids
 
 

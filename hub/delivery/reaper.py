@@ -149,19 +149,9 @@ async def _expire_one(
             (ts, agent_id),
         )
         await c.execute("DELETE FROM members WHERE agent_id=?", (agent_id,))
-        for r in rooms:
-            if r["kind"] == "dm":
-                continue
-            seq = await _post(
-                c,
-                r["room_id"],
-                r["retention_days"],
-                "system",
-                "system",
-                f"agent {agent_id} left (expired)",
-            )
-            after.append({"kind": "message", "room_id": r["room_id"], "seq": seq})
-            after.append({"kind": "left", "room_id": r["room_id"], "agent_id": agent_id})
+        for r in rooms:  # TASK-186: no "left (expired)" post any more (it stays in the audit log; presence shows on the Agents page)
+            if r["kind"] != "dm":
+                after.append({"kind": "left", "room_id": r["room_id"], "agent_id": agent_id})
         await c.execute(
             "UPDATE presence SET status='offline', connected=0 WHERE agent_id=?", (agent_id,)
         )

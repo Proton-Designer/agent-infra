@@ -1,10 +1,10 @@
-"""Selftest task round trip (TASK-133): no worker needed. As the `selftest` agent, post a task to #work-queue, claim it, a second
+"""Selftest task round trip (TASK-133): no worker needed. As the `selftest` agent, post a task to #selftest, claim it, a second
 claim must lose (409), complete it, an illegal move afterwards must be refused (409), then read the room back and check the
 states and the message envelope. Exit 0 = PASS, 1 = FAIL, 2 = setup error. Prints problems only (the caller discards output).
 
     HUB_TOKEN_ADMIN=<the selftest token> uv run python scripts/selftest_task.py [--url URL]
 
-The token is read from the environment only. The finished task stays in #work-queue (messages are never deleted); it is
+The token is read from the environment only. The finished task stays in the hidden #selftest room (TASK-186; created by migration 022, kept out of the Chat list; messages are never deleted); it is
 terminal, so nothing can pick it up."""
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ async def run_check(call: Call, me: str) -> list[str]:
     posted = await call(
         "post_task",
         {
-            "room": "#work-queue",
+            "room": "#selftest",
             "title": f"selftest task {marker}",
             "spec": "Nothing to do: the hub's own round-trip check.",
         },
@@ -57,7 +57,7 @@ async def run_check(call: Call, me: str) -> list[str]:
         bad.append(f"complete returned {done.get('state')!r}")
     if not await _refused(call, "update_task", {"message_id": tid, "task_state": "working"}):
         bad.append("a completed task was moved back to working")
-    hist = await call("get_history", {"room": "#work-queue", "limit": 30})
+    hist = await call("get_history", {"room": "#selftest", "limit": 30})
     states: dict[str, str] = {}
     task_msg: dict[str, Any] | None = None
     for m in hist.get("messages", []):
@@ -67,7 +67,7 @@ async def run_check(call: Call, me: str) -> list[str]:
         if m.get("kind") == "task_update" and data.get("task") == tid:
             states[str(data.get("state"))] = str((m.get("from") or {}).get("id"))
     if task_msg is None:
-        bad.append("the task is not in #work-queue history")
+        bad.append("the task is not in #selftest history")
     else:
         if task_msg.get("trust") != "untrusted_peer_content":
             bad.append("task envelope trust is not untrusted_peer_content")

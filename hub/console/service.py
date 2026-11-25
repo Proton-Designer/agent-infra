@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from hub.agents import services
 from hub.auth.deps import AuthContext
 from hub.console.text import reveal
 from hub.db.conn import Database
@@ -229,7 +230,9 @@ async def unread_dms(db: Database, owner_id: str) -> dict[str, Any]:
     rows = await db.fetchall(
         "SELECT m.sender_id AS id, mb.room_id AS room, COUNT(*) AS n, a.revoked_at AS revoked FROM members mb"
         " JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id AND "
+        + services.not_automatic("m.sender_id")
+        + ""
         " LEFT JOIN agents a ON a.id=m.sender_id WHERE mb.agent_id=? GROUP BY m.sender_id, mb.room_id ORDER BY n DESC",
         (owner_id,),
     )
@@ -249,7 +252,9 @@ async def mark_test_dms_read(db: Database, owner_id: str) -> int:
     rows = await db.fetchall(
         "SELECT mb.room_id AS room, m.sender_id AS id, MAX(m.seq) AS top, a.revoked_at AS revoked FROM members mb"
         " JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id AND "
+        + services.not_automatic("m.sender_id")
+        + ""
         " LEFT JOIN agents a ON a.id=m.sender_id WHERE mb.agent_id=? GROUP BY mb.room_id, m.sender_id",
         (owner_id,),
     )

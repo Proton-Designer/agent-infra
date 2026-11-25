@@ -145,10 +145,8 @@ async def test_admin_create_validations(hub):
     joined = await hub.db.fetchall("SELECT room_id FROM members WHERE agent_id='duet'")
     assert {r["room_id"] for r in joined} == {
         "room-general",
-        "room-announcements",
         "room-ops",
         "room-brain-updates",
-        "room-work-queue",
         "room-brain-inbox",
     }
 

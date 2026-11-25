@@ -406,7 +406,10 @@ async def send(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     if (room is None) == (to_agent is None):
-        raise HubError(422, "give exactly one of room or to_agent")
+        raise HubError(
+            422,
+            "give exactly one of room (a room you are in) or to_agent: there is no default or shared task queue room",
+        )
     kw: dict[str, Any] = dict(
         data=data,
         thread_root=reply_to,
@@ -640,7 +643,7 @@ async def working_on(ctx: Context, message_id: str) -> dict[str, Any]:
 # tasks
 # ---------------------------------------------------------------------------------------------
 @tool(
-    "Post a task to a room (`room`, e.g. #work-queue) or to one agent (`to_agent`; they are "
+    "Post a task to a room you are in (`room`: a team or project room; the old #work-queue is archived) or to one agent (`to_agent`; they are "
     "mentioned so they get woken). `spec` is the instructions, `inputs` optional brain pointers "
     "[{drive_id, title}] (pointers only, never note bodies). Starts in state submitted; any "
     "member of the room can claim it. Returns {id, seq}.",

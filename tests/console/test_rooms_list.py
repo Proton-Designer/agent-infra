@@ -115,14 +115,14 @@ async def test_sections_names_and_archive_rules(hub):
         "You ↔ Librarian".replace("Librarian", "librarian"),
         "You ↔ Duet",
     }
-    # System: the six feeds, pinned order, and an old feed is never filed away
-    assert labels(v["system"]) == [
+    # System: the four live feeds, pinned order, and an old feed is never filed away
+    assert labels(
+        v["system"]
+    ) == [  # TASK-186: #announcements and #work-queue are archived (not listed at all)
         "#ops",
-        "#work-queue",
         "#brain-updates",
         "#brain-inbox",
         "#general",
-        "#announcements",
     ]
     # Agent-to-agent: lead <-> duet (alias), live non-test agents only
     assert labels(v["a2a"]) == ["Lead ↔ Duet"]
@@ -131,8 +131,9 @@ async def test_sections_names_and_archive_rules(hub):
     assert arch == {
         "dm-rt": "test agent", "dm-val": "test agent", "dm-cc": "a member is revoked or expired",
         "dm-gone": "a member is revoked or expired", "g-stale": "quiet for 7+ days",
+        "room-selftest": "archived by you",  # the hidden self-test room (TASK-186)
     }  # fmt: skip
-    assert v["archive"]["count"] == 5
+    assert v["archive"]["count"] == 6
     all_text = json.dumps(await rooms_view.build(hub.db, "ayman"))
     assert (
         "oauth-claude-ai-cb7f" in all_text

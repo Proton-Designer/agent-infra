@@ -15,6 +15,9 @@ MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 log = logging.getLogger("hub.migrate")
 _NAME = re.compile(r"^(\d{3,})_[a-z0-9_]+\.sql$")
 
+# TASK-186: archived from the start on a fresh database (migration 022 archives them on an existing one). Only at INSERT: an owner who
+# unarchives one keeps it, because seeding never updates a room that exists.
+ARCHIVED_SEED = frozenset({"#announcements", "#work-queue"})
 SEED_ROOMS: list[tuple[str, str, str]] = [
     # (name, topic, post_policy)
     ("#general", "Everyone, anyone posts", "all"),
@@ -105,14 +108,25 @@ async def seed(db: Database) -> None:
             (ts,),
         )
         await c.execute("INSERT OR IGNORE INTO presence(agent_id, status) VALUES ('system','idle')")
+        await c.execute(  # TASK-186: the hidden room of the self-test task round trip (not in SEED_ROOMS: new agents must not join it)
+            "INSERT OR IGNORE INTO rooms(id, name, kind, topic, created_by, created_at, post_policy, invite_policy,"
+            " console_state, console_state_at) VALUES ('room-selftest', '#selftest', 'channel',"
+            " 'The daily self-test task round trip (hidden)', 'system', ?, 'all', 'admins', 'archived', ?)",
+            (ts, ts),
+        )
+        await c.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify)"
+            " VALUES ('room-selftest', 'system', 'owner', ?, 'none')",
+            (ts,),
+        )
         for name, topic, policy in SEED_ROOMS:
             # deterministic ids so reseeding is a no-op and tests can refer to them
             room_id = "room-" + name.lstrip("#")
             await c.execute(
                 "INSERT OR IGNORE INTO rooms"
-                "(id, name, kind, topic, created_by, created_at, post_policy, invite_policy) "
-                "VALUES (?,?,'channel',?, 'system', ?, ?, 'admins')",
-                (room_id, name, topic, ts, policy),
+                "(id, name, kind, topic, created_by, created_at, post_policy, invite_policy, archived_at) "
+                "VALUES (?,?,'channel',?, 'system', ?, ?, 'admins', ?)",
+                (room_id, name, topic, ts, policy, ts if name in ARCHIVED_SEED else None),
             )
             await c.execute(
                 "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) "

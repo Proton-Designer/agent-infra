@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub.agents import services
 from hub.auth.deps import AuthContext
 from hub.console import service as svc
 from hub.console.text import reveal
@@ -193,7 +194,9 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     for r in await db.fetchall(
         "SELECT m.sender_id AS id, mb.room_id AS room, COUNT(*) AS n, MIN(m.created_at) AS first, MAX(m.created_at) AS last,"
         " MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id AND "
+        + services.not_automatic("m.sender_id")
+        + ""
         " WHERE mb.agent_id=? GROUP BY m.sender_id, mb.room_id",
         (owner,),
     ):
