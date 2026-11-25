@@ -119,7 +119,8 @@ def compact_text(env: dict[str, Any]) -> str:
     body = str(env.get("content") or "")
     if len(body) > MAX_BODY_CHARS:
         body = body[:MAX_BODY_CHARS] + " [truncated]"
-    if kind != "text" and env.get("data") is not None:
+    # structured data rides on text messages too (a jarvis_task carries its task_id): never drop it
+    if env.get("data") is not None:
         data = json.dumps(env["data"], ensure_ascii=False, separators=(",", ":"))
         body += (
             ("\n" if body else "")

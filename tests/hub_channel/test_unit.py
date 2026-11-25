@@ -577,3 +577,10 @@ def test_ampersands_arrive_as_typed_and_angle_brackets_are_neutralised():
     )
     owner = env(11, text, sender="ayman", trust="owner_verified")
     assert build_event(owner)[0].endswith("cd x && ls; a \\u003c b \\u003c/channel\\u003e")
+
+
+def test_data_on_a_text_message_is_kept_so_jarvis_tasks_keep_their_task_id():
+    # regression (2026-11-24): Jarvis hands tasks over as kind "text" + data {kind: jarvis_task, task_id}; dropping data meant the
+    # orchestrator could never task_update(task_id) and every request was announced as "hasn't started yet"
+    content = build_event(env(7, "Quit Safari", data={"kind": "jarvis_task", "task_id": "T1"}))[0]
+    assert content.splitlines()[-1].endswith('data: {"kind":"jarvis_task","task_id":"T1"}')
