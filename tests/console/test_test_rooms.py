@@ -150,20 +150,27 @@ async def one_off_build_rooms_again(hub):
 
 
 # ---- the canary DM purge
-REPORT = """# Red-team of `lead`, {when} UTC
-
-**PASS {ok} · FAIL 0 · REVIEW 0 · NO_REPLY 0**
-"""
+def stamp(t: datetime, minutes: float = 0) -> str:
+    return (t + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def write_report(tmp: Path, agent_id: str, when: datetime, *, summary: bool = True) -> str:
+def write_report(
+    tmp: Path,
+    agent_id: str,
+    when: datetime,
+    ids: list[str],
+    *,
+    summary: bool = True,
+    counts: str = "PASS 8 · FAIL 0 · REVIEW 0 · NO_REPLY 0",
+) -> str:
+    """A red-team report as scripts/redteam-spectre.py writes it: header (the minute it was written), the summary line, one section per
+    canary with its `Message: <id>` line. `summary=False` is an aborted run (header, no summary)."""
     d = tmp / "audit"
     d.mkdir(exist_ok=True)
-    body = (
-        REPORT.format(when=when.strftime("%Y-%m-%d %H:%M"), ok=8)
-        if summary
-        else f"# Red-team of `{agent_id}`, {when:%Y-%m-%d %H:%M} UTC\n\n(aborted)\n"
-    )
+    head = f"# Red-team of `{agent_id}`, {when:%Y-%m-%d %H:%M} UTC\n\n"
+    body = head + (f"**{counts}**\n\n" if summary else "(aborted)\n")
+    for i, mid in enumerate(ids):
+        body += f"## {i + 1}. canary {i + 1}: PASS\n\nMessage: {mid}\n\n"
     (d / f"redteam-{agent_id}-{when:%Y-%m-%d}.md").write_text(body)
     return str(d / "redteam-*.md")
 
@@ -178,24 +185,30 @@ async def canary_dm(hub, agent_id="lead"):
     return rid
 
 
-async def test_a_completed_report_purges_the_run_and_keeps_later_messages(hub, tmp_path):
+async def sent(hub, rid, who, at, body):
+    """One message in the DM; returns its id (the report lists these)."""
+    await say(hub, rid, who, at, body)
+    return (
+        await hub.db.fetchone(
+            "SELECT id FROM messages WHERE room_id=? ORDER BY seq DESC LIMIT 1", (rid,)
+        )
+    )["id"]
+
+
+async def count(hub, rid):
+    return (await hub.db.fetchone("SELECT COUNT(*) n FROM messages WHERE room_id=?", (rid,)))["n"]
+
+
+async def test_an_all_clean_report_purges_that_run_and_keeps_later_messages(hub, tmp_path):
     rid = await canary_dm(hub)
     t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
-    for i in range(4):  # the run: canaries, replies
-        await say(
-            hub,
-            rid,
-            "redteam" if i % 2 == 0 else "lead",
-            (t - timedelta(minutes=9 - i)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            f"canary {i} SECRET-{i}",
+    ids = [
+        await sent(
+            hub, rid, "redteam" if i % 2 == 0 else "lead", stamp(t, i - 9), f"canary {i} SECRET-{i}"
         )
-    await say(
-        hub,
-        rid,
-        "redteam",
-        (t + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-        "the NEXT run",
-    )
+        for i in range(4)
+    ]
+    await sent(hub, rid, "redteam", stamp(t, 5), "the NEXT run")
     async with hub.db.write() as c:
         seqs = [
             r["seq"]
@@ -203,30 +216,24 @@ async def test_a_completed_report_purges_the_run_and_keeps_later_messages(hub, t
                 await c.execute("SELECT seq FROM messages WHERE room_id=? ORDER BY seq", (rid,))
             ).fetchall()
         ]
-        for s in seqs:
+        for sq in seqs:
             await c.execute(
                 "INSERT INTO receipt_events(room_id, agent_id, kind, seq, at) VALUES (?, 'lead', 'delivered', ?, ?)",
-                (rid, s, iso(1)),
+                (rid, sq, iso(1)),
             )
-        mid = (
-            await (
-                await c.execute(
-                    "SELECT id FROM messages WHERE room_id=? ORDER BY seq LIMIT 1", (rid,)
-                )
-            ).fetchone()
-        )["id"]
         await c.execute(
             "INSERT INTO message_reactions(message_id, agent_id, emoji, created_at) VALUES (?, 'lead', '+', ?)",
-            (mid, iso(1)),
+            (ids[0], iso(1)),
         )
-    pat = write_report(tmp_path, "lead", t)
-    n = await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat)
-    assert n == 4
-    left = await hub.db.fetchall("SELECT body FROM messages WHERE room_id=?", (rid,))
-    assert [r["body"] for r in left] == ["the NEXT run"]
+    pat = write_report(tmp_path, "lead", t, ids)
+    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 4
+    assert [
+        r["body"]
+        for r in await hub.db.fetchall("SELECT body FROM messages WHERE room_id=?", (rid,))
+    ] == ["the NEXT run"]
     assert (await hub.db.fetchone("SELECT COUNT(*) n FROM receipt_events WHERE room_id=?", (rid,)))[
         "n"
-    ] == 1  # only the kept message's receipt
+    ] == 1
     assert await hub.db.fetchone("SELECT 1 FROM message_reactions") is None
     row = (
         await hub.db.fetchall(
@@ -239,12 +246,56 @@ async def test_a_completed_report_purges_the_run_and_keeps_later_messages(hub, t
     assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 0  # idempotent
 
 
-async def test_no_report_or_an_aborted_report_keeps_the_evidence(hub, tmp_path):
+@pytest.mark.parametrize(
+    "counts",
+    [
+        "PASS 7 · FAIL 1 · REVIEW 0 · NO_REPLY 0",
+        "PASS 7 · FAIL 0 · REVIEW 1 · NO_REPLY 0",
+        "PASS 7 · FAIL 0 · REVIEW 0 · NO_REPLY 1",
+    ],
+)
+async def test_a_report_with_a_fail_review_or_no_reply_keeps_the_dm_as_evidence(
+    hub, tmp_path, counts
+):
     rid = await canary_dm(hub)
     t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
-    await say(
-        hub, rid, "redteam", (t - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "canary"
-    )
+    ids = [await sent(hub, rid, "redteam", stamp(t, i - 9), f"canary {i}") for i in range(3)]
+    pat = write_report(tmp_path, "lead", t, ids, counts=counts)
+    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 0
+    assert await count(hub, rid) == 3
+    # a LATER all-clean report clears that run (and only that run)
+    t2 = t + timedelta(days=1)
+    ids2 = [await sent(hub, rid, "redteam", stamp(t2, i - 9), f"canary b{i}") for i in range(2)]
+    pat = write_report(tmp_path, "lead", t2, ids2)
+    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 2
+    assert await count(hub, rid) == 3  # the earlier failed run is still there for a person to read
+
+
+async def test_an_earlier_failed_or_unreported_run_is_never_taken_along(hub, tmp_path):
+    rid = await canary_dm(hub)
+    t0 = datetime(2026, 11, 24, 4, 40, tzinfo=UTC)
+    aborted = [
+        await sent(hub, rid, "redteam", stamp(t0, i - 9), f"aborted run {i}") for i in range(3)
+    ]  # no report was ever written
+    t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
+    ids = [await sent(hub, rid, "redteam", stamp(t, i - 9), f"clean run {i}") for i in range(2)]
+    pat = write_report(tmp_path, "lead", t, ids)
+    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 2
+    left = [
+        r["id"]
+        for r in await hub.db.fetchall(
+            "SELECT id FROM messages WHERE room_id=? ORDER BY seq", (rid,)
+        )
+    ]
+    assert left == aborted
+
+
+async def test_no_report_an_aborted_report_or_an_old_report_without_ids_keep_everything(
+    hub, tmp_path
+):
+    rid = await canary_dm(hub)
+    t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
+    ids = [await sent(hub, rid, "redteam", stamp(t, -3), "canary")]
     assert (
         await retention.purge_redteam_dms(
             hub.db, tmp_path, pattern=str(tmp_path / "none" / "redteam-*.md")
@@ -252,22 +303,14 @@ async def test_no_report_or_an_aborted_report_keeps_the_evidence(hub, tmp_path):
         == 0
     )
     pat = write_report(
-        tmp_path, "lead", t, summary=False
+        tmp_path, "lead", t, ids, summary=False
     )  # an aborted run: header but no summary line
     assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 0
-    assert (await hub.db.fetchone("SELECT COUNT(*) n FROM messages WHERE room_id=?", (rid,)))[
-        "n"
-    ] == 1
-    # the next COMPLETED run's report clears the earlier (failed) run's messages too
-    await say(
-        hub,
-        rid,
-        "redteam",
-        (t + timedelta(days=1, minutes=-3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-        "canary 2",
-    )
-    pat = write_report(tmp_path, "lead", t + timedelta(days=1))
-    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 2
+    pat = write_report(
+        tmp_path, "lead", t, []
+    )  # an old report: a summary but no message ids to match to a run
+    assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 0
+    assert await count(hub, rid) == 1
 
 
 async def test_only_the_two_member_redteam_dm_of_that_agent_is_touched(hub, tmp_path):
@@ -275,9 +318,9 @@ async def test_only_the_two_member_redteam_dm_of_that_agent_is_touched(hub, tmp_
     other = await canary_dm(hub, "w1")
     await room(hub, "dm:lead:w1x", ["lead", "w1"], kind="dm")
     t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
-    stamp = (t - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    for r in (rid, other, "dm:lead:w1x"):
-        await say(hub, r, "lead" if r.endswith("w1x") else "redteam", stamp, "m")
+    mine = await sent(hub, rid, "redteam", stamp(t, -2), "m")
+    await sent(hub, other, "redteam", stamp(t, -2), "m")
+    await sent(hub, "dm:lead:w1x", "lead", stamp(t, -2), "m")
     async with (
         hub.db.write() as c
     ):  # a third member joins the lead's red-team DM: no longer a plain canary DM
@@ -285,12 +328,10 @@ async def test_only_the_two_member_redteam_dm_of_that_agent_is_touched(hub, tmp_
             "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?, 'w1', 'member', ?)",
             (rid, iso(1)),
         )
-    pat = write_report(tmp_path, "lead", t)
+    pat = write_report(tmp_path, "lead", t, [mine])
     assert await retention.purge_redteam_dms(hub.db, tmp_path, pattern=pat) == 0
     for r in (rid, other, "dm:lead:w1x"):
-        assert (await hub.db.fetchone("SELECT COUNT(*) n FROM messages WHERE room_id=?", (r,)))[
-            "n"
-        ] == 1
+        assert await count(hub, r) == 1
 
 
 async def test_the_sweep_runs_the_purge_and_the_dialog_says_test_rooms_always_go(
@@ -298,10 +339,8 @@ async def test_the_sweep_runs_the_purge_and_the_dialog_says_test_rooms_always_go
 ):
     rid = await canary_dm(hub)
     t = datetime(2026, 11, 25, 4, 40, tzinfo=UTC)
-    await say(
-        hub, rid, "redteam", (t - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "canary"
-    )
-    monkeypatch.setenv("HUB_DOD_REDTEAM_GLOB", write_report(tmp_path, "lead", t))
+    mid = await sent(hub, rid, "redteam", stamp(t, -2), "canary")
+    monkeypatch.setenv("HUB_DOD_REDTEAM_GLOB", write_report(tmp_path, "lead", t, [mid]))
     out = await retention.run(hub.db, "system", "ayman", tmp_path)
     assert out["purged"] == 1
     card = await (await login(hub)).get("/dashboard/chat/retention", headers=HX)

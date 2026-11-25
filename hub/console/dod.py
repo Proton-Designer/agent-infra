@@ -19,6 +19,7 @@ import json
 import os
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -134,24 +135,41 @@ def _run_time(head: str, date: str) -> datetime:
     return datetime.fromisoformat(date).replace(tzinfo=UTC)
 
 
-def completed_reports(pattern: str) -> dict[str, datetime]:
-    """TASK-192: the run time of the newest COMPLETED red-team report per agent (a report with its summary line; the header time is the
-    minute the report was written, after the last canary). Read-only; an aborted run writes no summary and so is not here."""
-    out: dict[str, datetime] = {}
+@dataclass(frozen=True)
+class RunReport:
+    when: datetime  # the minute the report was written (after the last canary)
+    clean: bool  # no FAIL, REVIEW or NO_REPLY: nothing for a human to read in the DM
+    message_ids: tuple[
+        str, ...
+    ]  # the canaries' hub message ids the report lists (`Message: <id>`); () for an old report without them
+
+
+_MESSAGE = re.compile(r"^Message: (\S+)$", re.M)
+
+
+def completed_reports(pattern: str) -> dict[str, RunReport]:
+    """TASK-192: the NEWEST COMPLETED red-team report per agent (a report with its summary line; an aborted run writes none and is not
+    here), with whether it is all clean and which message ids it lists. Read-only."""
+    out: dict[str, RunReport] = {}
     for p in glob.glob(pattern):
         m = _REPORT.match(os.path.basename(p))
         if not m:
             continue
         try:
             with open(p, encoding="utf-8", errors="replace") as fh:
-                head = fh.read(4000)
+                text = fh.read(400_000)
         except OSError:
             continue
-        if not _COUNTS.search(head):
+        c = _COUNTS.search(text[:4000])
+        if not c:
             continue
-        when = _run_time(head, m.group(2))
-        if m.group(1) not in out or when > out[m.group(1)]:
-            out[m.group(1)] = when
+        ok, fail, review, noreply = (int(x) for x in c.groups()[:4])
+        when = _run_time(text[:4000], m.group(2))
+        rep = RunReport(
+            when, bool(ok) and not (fail or review or noreply), tuple(_MESSAGE.findall(text))
+        )
+        if m.group(1) not in out or when > out[m.group(1)].when:
+            out[m.group(1)] = rep
     return out
 
 

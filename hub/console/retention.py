@@ -282,16 +282,19 @@ async def retention_loop(
 async def purge_redteam_dms(
     db: Database, root: Path | None, now: datetime | None = None, pattern: str | None = None
 ) -> int:
-    """After a red-team run has WRITTEN its report, the canaries and replies of the run (everything in the `redteam` DM with that agent up
-    to the minute the report was written) are deleted: messages (reactions, tasks and message attachments cascade), their receipts, bridge
-    ledger rows and attachment files. The report keeps the message ids and verdicts. A run that wrote no report (aborted, failed) leaves its
-    messages as evidence until the next completed run. Only DMs that have exactly the two members `redteam` and the agent are touched; the
-    audit row has counts, never text. Returns the number of messages deleted."""
+    """After a red-team run has WRITTEN an all-clean report (no FAIL, REVIEW or NO_REPLY), the messages OF THAT RUN in the `redteam` DM with the
+    agent are deleted: from its first canary (found by the message ids the report lists) to the end of the report minute. Messages (reactions,
+    tasks and message attachments cascade), their receipts, bridge ledger rows and attachment files go; the report keeps the ids and
+    verdicts. Kept: a run with no report (aborted), a report with a FAIL/REVIEW/NO_REPLY (the DM is the evidence a person reads), and an
+    EARLIER failed or unreported run's messages (they predate this run's first canary, so this purge never reaches them). Only DMs with
+    exactly the two members `redteam` and the agent are touched; the audit row has counts, never text. Returns messages deleted."""
     from hub.console import dod
 
     reports = dod.completed_reports(pattern or dod.redteam_glob())
     total = 0
-    for agent, when in reports.items():
+    for agent, rep in reports.items():
+        if not rep.clean or not rep.message_ids:
+            continue  # evidence for a person, or an old report without ids that cannot be matched to its run
         lo, hi = sorted(("redteam", agent))
         rid = f"dm:{lo}:{hi}"
         members = {
@@ -301,48 +304,61 @@ async def purge_redteam_dms(
         room = await db.fetchone("SELECT kind FROM rooms WHERE id=?", (rid,))
         if room is None or room["kind"] != "dm" or members != {"redteam", agent}:
             continue
+        marks = ",".join("?" * len(rep.message_ids))
+        first = await db.fetchone(
+            f"SELECT MIN(created_at) AS t FROM messages WHERE room_id=? AND id IN ({marks})",  # noqa: S608 (placeholders only)
+            (rid, *rep.message_ids),
+        )
+        if first is None or not first["t"]:
+            continue  # this run was purged already (or its messages are not in this DM)
+        start = first["t"]
         # the header time has minute resolution: everything created up to the end of that minute belongs to the run
         cutoff = (
-            (when + timedelta(seconds=60)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            (rep.when + timedelta(seconds=60))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
         )
+        win = "room_id=? AND created_at>=? AND created_at<=?"
         n: dict[str, int] = {}
         files: list[str] = []
         async with db.write() as c:
 
-            async def cnt(sql: str, rid: str = rid, cutoff: str = cutoff) -> int:
-                async with c.execute(sql, (rid, cutoff)) as cur:
+            async def one(sql: str, *args: Any) -> int:
+                async with c.execute(sql, args) as cur:
                     row = await cur.fetchone()
                 return int(row[0]) if row else 0
 
-            n["messages"] = await cnt(
-                "SELECT COUNT(*) FROM messages WHERE room_id=? AND created_at<=?"
-            )
+            n["messages"] = await one(
+                f"SELECT COUNT(*) FROM messages WHERE {win}", rid, start, cutoff
+            )  # noqa: S608
             if not n["messages"]:
                 continue
             async with c.execute(
-                "SELECT id FROM attachments WHERE room_id=? AND message_id IN (SELECT id FROM messages WHERE room_id=? AND created_at<=?)",
-                (rid, rid, cutoff),
+                f"SELECT id FROM attachments WHERE room_id=? AND message_id IN (SELECT id FROM messages WHERE {win})",  # noqa: S608
+                (rid, rid, start, cutoff),
             ) as cur:
                 files = [r["id"] for r in await cur.fetchall()]
             n["attachments"] = len(files)
-            async with c.execute(
-                "SELECT COUNT(*) FROM receipt_events WHERE room_id=? AND seq IN (SELECT seq FROM messages WHERE room_id=? AND created_at<=?)",
-                (rid, rid, cutoff),
-            ) as cur:
-                row = await cur.fetchone()
-                n["receipts"] = int(row[0]) if row else 0
+            seqs = f"SELECT seq FROM messages WHERE {win}"
+            n["receipts"] = await one(
+                f"SELECT COUNT(*) FROM receipt_events WHERE room_id=? AND seq IN ({seqs})",  # noqa: S608
+                rid,
+                rid,
+                start,
+                cutoff,
+            )
             await c.execute(
-                "DELETE FROM receipt_events WHERE room_id=? AND seq IN (SELECT seq FROM messages WHERE room_id=? AND created_at<=?)",
-                (rid, rid, cutoff),
+                f"DELETE FROM receipt_events WHERE room_id=? AND seq IN ({seqs})",  # noqa: S608
+                (rid, rid, start, cutoff),
             )
             for table, col in (("slack_out", "hub_message_id"), ("email_out", "message_id")):
                 await c.execute(
-                    f"DELETE FROM {table} WHERE {col} IN (SELECT id FROM messages WHERE room_id=? AND created_at<=?)",  # noqa: S608 (fixed names)
-                    (rid, cutoff),
+                    f"DELETE FROM {table} WHERE {col} IN (SELECT id FROM messages WHERE {win})",  # noqa: S608 (fixed names)
+                    (rid, start, cutoff),
                 )
-            await c.execute("DELETE FROM messages WHERE room_id=? AND created_at<=?", (rid, cutoff))
+            await c.execute(f"DELETE FROM messages WHERE {win}", (rid, start, cutoff))  # noqa: S608
             await audit(
-                c, "system", "console.redteam_purge", rid, {**n, "report": when.isoformat()}
+                c, "system", "console.redteam_purge", rid, {**n, "report": rep.when.isoformat()}
             )
         if root is not None:
             for aid in files:
