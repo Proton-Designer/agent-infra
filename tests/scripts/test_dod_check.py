@@ -874,3 +874,72 @@ def test_task_133_a_retired_mini_worker_plist_is_info_never_fail(tmp_path):
     got = by_name(dod.check_plists(good_agents_dir(tmp_path)))
     c = got["plist mini-worker"]
     assert c.status == "INFO" and "retired" in c.detail
+
+
+# ------------------------------------------------------------------ pipeline (TASK-188)
+def _team(con: sqlite3.Connection, tid: str, status: str = "running") -> None:
+    con.execute(
+        "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (tid, tid.upper(), "mini", status, ts(days=3), ts(days=3)),
+    )
+    con.execute(
+        "INSERT OR IGNORE INTO agents(id, kind, lifecycle, trust_tier, scopes, created_at) VALUES (?, 'claude_code', 'permanent', 'local', '[]', ?)",
+        (f"{tid}-eng", ts(days=3)),
+    )
+    con.execute(
+        "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,?,?,?)",
+        (tid, f"{tid}-eng", "Engineer", "sonnet", ts(days=3)),
+    )
+    con.commit()
+
+
+def _said(con: sqlite3.Connection, tid: str, hours: float) -> None:
+    con.execute(
+        "INSERT OR IGNORE INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES ('r-x', '#x', 'channel', 'system', ?, 'all', 'admins')",
+        (ts(days=3),),
+    )
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?, 'r-x', ?, 'text', 'x', ?)",
+        (f"m-{tid}-{hours}", f"{tid}-eng", ts(hours=hours)),
+    )
+    con.commit()
+
+
+def test_pipeline_row_fails_naming_an_active_team_with_no_recent_task_and_passes_otherwise(
+    tmp_path,
+):
+    db = tmp_path / "hub.db"
+    con = make_db(db)
+    _team(con, "alpha")
+    _team(con, "quiet")
+    _team(con, "stopped", "stopped")
+    _said(con, "alpha", 1)  # active in the last 24 h
+    _said(con, "stopped", 1)  # a stopped team is out of scope
+    [c] = dod.check_pipeline(db, NOW)
+    assert (
+        c.status == "FAIL"
+        and "alpha" in c.detail
+        and "quiet" not in c.detail
+        and "stopped" not in c.detail
+    )
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('t1', 'r-x', 'alpha-eng', 'task', 'T', ?)",
+        (ts(hours=2),),
+    )
+    con.execute(
+        "INSERT INTO tasks(message_id, state, team_id, title, updated_at) VALUES ('t1', 'working', 'alpha', 'T', ?)",
+        (ts(hours=2),),
+    )
+    con.commit()
+    [c] = dod.check_pipeline(db, NOW)
+    assert c.status == "PASS" and "1 active team" in c.detail
+    # a task last touched 30 h ago does not count as "updated in the window"
+    con.execute("UPDATE tasks SET updated_at=?", (ts(hours=30),))
+    con.commit()
+    assert dod.check_pipeline(db, NOW)[0].status == "FAIL"
+
+
+def test_pipeline_row_is_a_warning_not_a_crash_when_the_tables_are_missing(tmp_path):
+    db = tmp_path / "old.db"
+    sqlite3.connect(db).execute("CREATE TABLE x(a)").connection.commit()
+    assert dod.check_pipeline(db, NOW)[0].status == "WARN"

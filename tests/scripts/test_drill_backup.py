@@ -183,10 +183,13 @@ def test_an_older_schema_is_migrated_on_the_copy_and_passes_a_newer_one_fails(tm
 
     top = max(v for v, _ in m._migration_files())
     assert top >= 2
+    prev = max(
+        v for v, _ in m._migration_files() if v < top
+    )  # the migration numbers need not be contiguous
     lay = layout({"HOME": str(tmp_path), "AGENT_INFRA_DATA": str(tmp_path / "d")})
     lay.hub_db.parent.mkdir(parents=True)
     old = tmp_path / "old.db"
-    migrate_to(old, upto=top - 1)  # a database one migration behind
+    migrate_to(old, upto=prev)  # a database one migration behind
     fill(old, 2)
     migrate_to(lay.hub_db)
     fill(lay.hub_db, 3)
@@ -196,7 +199,7 @@ def test_an_older_schema_is_migrated_on_the_copy_and_passes_a_newer_one_fails(tm
     # live is the OLD one, the backup the new one: restoring would be wrong
     lay2 = layout({"HOME": str(tmp_path), "AGENT_INFRA_DATA": str(tmp_path / "d2")})
     lay2.hub_db.parent.mkdir(parents=True)
-    migrate_to(lay2.hub_db, upto=top - 1)
+    migrate_to(lay2.hub_db, upto=prev)
     fill(lay2.hub_db, 3)
     bk.backup_sqlite(lay.hub_db, lay2.backups, now=NOW - timedelta(hours=9))
     got = by(db.drill(lay2.backups, lay2.hub_db, now=NOW))
@@ -206,7 +209,7 @@ def test_an_older_schema_is_migrated_on_the_copy_and_passes_a_newer_one_fails(tm
         sqlite3.connect(next(lay.backups.iterdir()))
         .execute("SELECT MAX(version) FROM schema_migrations")
         .fetchone()[0]
-        == top - 1
+        == prev
     )
 
 

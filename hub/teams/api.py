@@ -17,7 +17,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import directives, files, pipeline, provision, service, stats
+from hub.teams import directives, discipline, files, pipeline, provision, service, stats
 
 router = APIRouter(tags=["teams"])
 Body_ = Body(default_factory=dict)
@@ -384,6 +384,15 @@ async def get_pipeline(
         stages=[s for s in (stages or "").split(",") if s],
         include_complete=include_complete,
     )
+
+
+@router.get("/v1/agents/me/pipeline-brief")
+async def pipeline_brief(
+    ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """TASK-188: the live block a team member gets at every SessionStart (startup, clear, compact): its teams, its open pipeline tasks and
+    the rule. Identity from the token only; no message content."""
+    return await discipline.brief(db, ctx.agent_id)
 
 
 @router.post("/v1/teams/{team}/tasks", status_code=201)

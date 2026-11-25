@@ -154,7 +154,11 @@ async def _members(
 ) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT m.*, (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.revoked_at IS NULL) AS ready,"
-        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at"
+        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at,"
+        # TASK-188: what the member is on = the title of its newest in-progress pipeline task; `since` of the untracked-work warning
+        " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
+        "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
+        " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since"
         " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
         " WHERE m.team_id=?"
         + ("" if include_removed else " AND m.removed_at IS NULL")
@@ -176,7 +180,8 @@ async def _members(
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
             "tmux_target": r["tmux_target"], "session_id": r["session_id"], "added_at": r["added_at"], "removed_at": r["removed_at"],
             "agent_ready": bool(r["ready"]), "status": status, "ctx_pct": r["ctx_pct"] if status else None,
-            "working_on": r["working_on"] if status else None, "last_active": r["last_active"], "reported_at": r["reported_at"],
+            "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
+            "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
         })  # fmt: skip
     return out
 
