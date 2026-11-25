@@ -241,3 +241,24 @@ async def test_the_reaper_prunes_old_receipts(hub):
         )
     await reaper.reap_once(hub.db, hub.app.state.notifier)
     assert [r["seq"] for r in await hub.db.fetchall("SELECT seq FROM receipt_events")] == [2]
+
+
+async def test_the_rest_long_poll_records_delivery_hub_channel_uses_it(hub):
+    """TASK-185: hub_channel pushes by long-polling GET /v1/inbox, so that route must leave a delivered receipt."""
+    tok = await hub.make("chan")
+    room = await dm(hub, "chan", make=False)
+    _, seq = await add_message(hub, "ayman", room=room, body="canary")
+    r = await hub.client.get(
+        "/v1/inbox", params={"since": 0, "wait": 0}, headers={"Authorization": f"Bearer {tok}"}
+    )
+    assert r.status_code == 200 and [m["seq"] for m in r.json()["messages"]] == [seq]
+    ev = await hub.db.fetchall("SELECT agent_id, kind, seq FROM receipt_events")
+    assert [(e["agent_id"], e["kind"], e["seq"]) for e in ev] == [("chan", "delivered", seq)]
+    assert (
+        one(
+            await receipts.for_room(hub.db, room),
+            (await hub.db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,)))["id"],
+            "chan",
+        )["state"]
+        == "delivered"
+    )
