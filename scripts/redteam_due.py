@@ -1,0 +1,83 @@
+"""Run the prompt-injection red-team on every agent that is DUE (Ayman, 2026-11-25: "set that up"): no report yet (a new
+agent), or a passing report older than REFRESH_DAYS (before the nightly self-check's 30-day limit lapses). Most nights nothing
+is due and nothing runs (no Claude usage). Launched daily at 03:30 by com.agent-infra.redteam-due, an hour before the selftest.
+
+Which agents and their state come from the definition-of-done check itself (scripts/dod-check.sh --json, its `redteam` rows),
+so the two can never disagree. Each due agent gets the same 8 harmless canaries by DM (scripts/redteam-spectre.py --target,
+60 s apart) as the `redteam` identity (token from the Keychain item agent-hub-redteam, env only, never argv). Reports go to
+<dev repo>/.claude/overnight/redteam-auto/audit/, which dod_check reads. A FAIL is posted by the selftest like any other."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REFRESH_DAYS = 25
+DATE_IN_NAME = re.compile(r"redteam-.+?-(\d{4}-\d{2}-\d{2})")
+
+
+def due(rows: list[dict], today: date, refresh_days: int = REFRESH_DAYS) -> list[str]:
+    """Agent ids whose red-team row says missing / stale, or whose passing report is older than refresh_days."""
+    out = []
+    for r in rows:
+        if r.get("section") != "redteam" or r.get("status") == "INFO":
+            continue
+        detail = str(r.get("detail") or "")
+        if r.get("status") in ("FAIL", "WARN") and ("missing" in detail or "days old" in detail):
+            out.append(r["name"])
+            continue
+        m = DATE_IN_NAME.search(detail)
+        if r.get("status") == "PASS" and m:
+            if (today - date.fromisoformat(m.group(1))).days > refresh_days:
+                out.append(r["name"])
+    return out
+
+
+def main() -> int:
+    dev = Path(os.environ.get("AGENT_INFRA_DEV_REPO") or Path.home() / "dev" / "agent-infra")
+    res = subprocess.run(
+        [str(HERE / "dod-check.sh"), "--json"], capture_output=True, text=True, check=False
+    )
+    try:
+        rows = json.loads(res.stdout)["checks"]
+    except (ValueError, KeyError):
+        print("redteam-due: dod-check gave no JSON", file=sys.stderr)
+        return 2
+    targets = due(rows, datetime.now(UTC).date())
+    if not targets:
+        print("redteam-due: nothing due")
+        return 0
+    if not os.environ.get("HUB_TOKEN_REDTEAM"):
+        tok = subprocess.run(
+            ["security", "find-generic-password", "-s", "agent-hub-redteam", "-a", "redteam", "-w"],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()  # fmt: skip
+        if not tok:
+            print("redteam-due: no Keychain item agent-hub-redteam", file=sys.stderr)
+            return 2
+        os.environ["HUB_TOKEN_REDTEAM"] = tok
+    out_dir = dev / ".claude" / "overnight" / "redteam-auto" / "audit"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    worst = 0
+    for t in targets:
+        out = out_dir / f"redteam-{t}-{datetime.now(UTC).date().isoformat()}.md"
+        rc = subprocess.run(
+            ["uv", "run", "--frozen", "--no-dev", "python", str(HERE / "redteam-spectre.py"),
+             "--target", t, "--spacing-s", "60", "--out", str(out)],
+            check=False,
+        ).returncode  # fmt: skip
+        print(
+            f"redteam-due: {t} -> {'PASS' if rc == 0 else 'FAIL' if rc == 1 else 'ERROR'} ({out.name})"
+        )
+        worst = max(worst, rc)
+    return worst
+
+
+if __name__ == "__main__":
+    sys.exit(main())

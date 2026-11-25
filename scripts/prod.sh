@@ -185,7 +185,7 @@ case "$cmd" in
     repoint_main() { sed -E "s|$MAIN_RE|$DEPLOY_REP\\2|g" "$1"; }
     prev=""; [ -e "$DEPLOY/.git" ] && prev="$(git -C "$DEPLOY" rev-parse HEAD)"
     [ "$prev" != "$want" ] || echo ">> ${want:0:7} is already deployed; re-running the switch (renders plists, restarts, health-checks)"
-    EXTRAS=(team-supervisor librarian hub-node selftest)
+    EXTRAS=(team-supervisor librarian hub-node selftest redteam-due)
     if [ "$dry" = 1 ]; then
       echo ">> dry run: nothing is changed"
       echo "   deploy dir      : $DEPLOY $([ -n "$prev" ] && echo "(now ${prev:0:7})" || echo '(does not exist yet: git worktree add)')"
