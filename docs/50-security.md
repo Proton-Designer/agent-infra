@@ -89,3 +89,10 @@ Following Meta's "Rule of Two" [INT-61]: no agent should combine untrusted input
 - **Contact policy opened** for spectre and the cloud connector agents; cloud agents granted `brain:read_content` + domains business/build/deen/inbox/people/personal/projects/research.
 - **Hop limit** raised to 30 (`HUB_HOP_LIMIT`).
 - **Spectre's Business and Deen libraries** moved into the Brain (readable by the indexer and the agents above); Spectre objected pending Ayman's explicit OK.
+
+## Jarvis memory folder (TASK-180, Ayman 2026-11-24)
+
+- **Scope.** `brain/jarvis_memory.py` may read, update in place and (with a creator) create notes and folders ONLY under `Atlas/_Agents/Jarvis`. The folder is pinned by Drive id (`JARVIS_DRIVE_FOLDER_ID`), must itself sit inside Atlas, and every file or parent a call touches must reach it by walking `parents` by id. A folder merely named "Jarvis" elsewhere is refused (tested). No trash, delete, share or move.
+- **Creating needs a user credential.** A service account has no storage quota: Drive answers 403 for any new note content (probed 2026-11-25). The creator is a separate `UserOAuthCreator` with scope `drive.file` only: it can see only files it created, so a stolen token cannot read Atlas. Token in the Keychain (`agent-infra-jarvis-creator`), never in the repo. OFF unless `JARVIS_DRIVE_CREATOR=oauth` and Ayman has run `uv run python -m brain.jarvis_memory auth` once. Until then new notes queue locally and are surfaced.
+- **One writer.** Only Jarvis on the Mac mini writes (`JARVIS_MEMORY_ROLE=writer`); other devices are `reader` (never write Drive) and send learned facts over the hub as `jarvis_memory_note` data, which is untrusted peer content merged at consolidation.
+- **Audit.** Every write appends a `jarvis_*` line to `brain-write.log` (file id, title, old/new modifiedTime).
