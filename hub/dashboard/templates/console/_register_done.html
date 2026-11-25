@@ -1,0 +1,15 @@
+<div class="reg-done" role="status">
+<h4 class="reg-h">{{ f.display_name or f.id }} is registered</h4>
+<p class="muted small">Id <code>{{ f.id }}</code> · {{ f.kind }} · {{ f.tier }}{% if f.machine %} · {{ f.machine }}{% endif %}</p>
+<div class="confirm reg-token"><p><b>Token</b> <span class="muted">expires {{ expires or "never" }}. Shown ONCE and stored nowhere (only its hash): copy it now.</span></p>
+<code class="token" id="new-token">{{ token }}</code>
+<button type="button" class="t-btn sm" data-copy="{{ token }}" aria-label="Copy the token">Copy token</button></div>
+<h4 class="reg-h">Set it up</h4>
+<ol class="reg-steps">
+<li>Put the token in the agent's environment:<pre class="reg-pre">{{ snip.env }}</pre></li>
+<li>Claude Code, one line:<pre class="reg-pre">{{ snip.claude }}</pre><button type="button" class="t-btn sm" data-copy="{{ snip.claude }}" aria-label="Copy the command">Copy command</button></li>
+<li>Or as an MCP config file:<pre class="reg-pre">{{ snip.mcp }}</pre><button type="button" class="t-btn sm" data-copy="{{ snip.mcp }}" aria-label="Copy the config">Copy config</button></li>
+<li>{{ snip.note }}</li>
+</ol>
+<div class="reg-foot"><a class="t-btn primary" href="/dashboard/agents">Done: show the agent</a></div>
+</div>

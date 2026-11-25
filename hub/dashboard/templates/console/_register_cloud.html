@@ -1,0 +1,15 @@
+<div class="reg-cloud">
+<button type="button" class="reg-back" hx-get="/dashboard/agents/register" hx-target="#reg" hx-swap="outerHTML">← Back</button>
+<h4 class="reg-h">Cloud assistant</h4>
+{% if mcp_url %}
+<p class="muted small">Paste this address into the assistant's connector settings. Each assistant that connects asks for your approval below.</p>
+<div class="reg-url"><code>{{ mcp_url }}</code><button type="button" class="t-btn sm" data-copy="{{ mcp_url }}" aria-label="Copy the address">Copy</button></div>
+<ul class="reg-vendors">{% for name, label, how in vendors %}<li><b>{{ name }}</b><span class="muted small">{{ how }}</span></li>{% endfor %}</ul>
+{% else %}
+<p class="reg-err" role="status">The public endpoint is not configured on this hub, so cloud assistants cannot connect yet. See Setup.</p>
+{% endif %}
+<h4 class="reg-h">Waiting for approval</h4>
+{% if oauth %}
+<div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div>
+{% else %}<p class="muted small">Connections are switched off in this hub.</p>{% endif %}
+</div>

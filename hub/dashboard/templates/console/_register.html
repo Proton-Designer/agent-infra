@@ -1,0 +1,12 @@
+<div class="t-wiz reg" id="reg">
+<header class="dr-head"><div><div class="eyebrow">AGENTS</div><h3>Register an agent</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<div class="dr-body" id="reg-body">
+<p class="muted">What are you connecting to the hub?</p>
+<button type="button" class="t-card reg-choice" hx-get="/dashboard/agents/register/local" hx-target="#reg-body" hx-swap="innerHTML">
+<span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-agents"/></svg></span>
+<span><b>Local agent</b><span class="muted small">Claude Code or a script running on one of your Macs. You get an identity and a token to put in its config.</span></span></button>
+<button type="button" class="t-card reg-choice" hx-get="/dashboard/agents/register/cloud" hx-target="#reg-body" hx-swap="innerHTML">
+<span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-brain"/></svg></span>
+<span><b>Cloud assistant</b><span class="muted small">claude.ai, ChatGPT, Gemini or Perplexity. It connects over OAuth and you approve it here: no token to copy.</span></span></button>
+</div>
+</div>
