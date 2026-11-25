@@ -194,3 +194,32 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .msgp-feed.bubbles { max-height:none; height:min(58vh,560px); min-height:280px; }
 .msgp-form textarea { width:100%; }
 @media (max-width:900px) { .t-cols.msg-cols { grid-template-columns:minmax(0,1fr); } .msgp-feed.bubbles { height:55vh; } }
+
+/* TASK-189: Loose tasks = a compact table (Linear-style) or a 5-column board; Done folded; chips with counts */
+.lh { flex-wrap:wrap; row-gap:8px; } .t-loosef .opt { border:0; background:none; padding:0; min-height:0; box-shadow:none; display:inline-flex; align-items:center; gap:6px; font-size:13px; } .lh .t-loosef { flex-wrap:wrap; gap:8px 14px; align-items:center; }
+.lchips { display:flex; flex-wrap:wrap; gap:6px; } .lchip { cursor:pointer; } .lchip input { position:absolute; opacity:0; pointer-events:none; }
+.lchip span { display:inline-flex; align-items:center; gap:6px; padding:3px 11px; border:1px solid var(--t-line); border-radius:999px; font-size:12.5px; font-weight:500; color:var(--muted); background:var(--s1); white-space:nowrap; } .lchip span b { font-weight:650; color:var(--fg); font-variant-numeric:tabular-nums; }
+.lchip:hover span { background:var(--s2); } .lchip input:checked + span { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,transparent); } .lchip input:checked + span b { color:inherit; } .lchip input:focus-visible + span { outline:2px solid var(--accent); outline-offset:2px; }
+.t-ltabw { border:1px solid var(--t-line); border-radius:10px; background:var(--t-card); overflow:hidden; }
+.t-ltab { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13.5px; } .t-ltab th { text-align:left; font-size:11.5px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); padding:8px 12px; background:var(--s2); border-bottom:1px solid var(--t-line); }
+.t-ltab td { padding:9px 12px; border-bottom:1px solid var(--t-line); vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .t-ltab tr:last-child td { border-bottom:0; }
+.t-ltab .lrow { cursor:pointer; } .t-ltab .lrow:hover td { background:var(--s2); }
+.t-ltab th:nth-child(1) { width:38%; } .t-ltab th:nth-child(2) { width:124px; } .t-ltab th:nth-child(3) { width:17%; } .t-ltab th:nth-child(4) { width:15%; } .t-ltab th:nth-child(5) { width:13%; } .t-ltab th.r, .t-ltab td.r { width:84px; text-align:right; font-variant-numeric:tabular-nums; }
+.t-ltab .tiw { display:flex; align-items:center; gap:8px; min-width:0; } .t-ltab .ltitle { all:unset; cursor:pointer; font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; } .t-ltab .ltitle:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
+.t-ltab .who { display:inline-flex; align-items:center; gap:7px; max-width:100%; } .t-ltab .who span:last-child { overflow:hidden; text-overflow:ellipsis; } .t-ltab .t-av { width:20px; height:20px; font-size:9px; flex:none; }
+.t-lempty { margin:10px 2px; } .t-lempty a { margin-left:6px; }
+.t-done { margin-top:14px; } .t-done > summary { cursor:pointer; list-style:none; display:inline-flex; align-items:center; gap:8px; padding:6px 4px; font-weight:600; color:var(--muted); font-size:13.5px; } .t-done > summary::-webkit-details-marker { display:none; } .t-done > summary:hover { color:var(--fg); } .t-done > summary:focus-visible { outline:2px solid var(--accent); border-radius:6px; }
+.t-done .car { width:7px; height:7px; border-right:2px solid currentColor; border-bottom:2px solid currentColor; transform:rotate(-45deg); transition:transform .12s; } .t-done[open] .car { transform:rotate(45deg); } .t-done .t-ltabw { margin-top:6px; }
+.t-lboard { display:grid; grid-template-columns:repeat(5,minmax(168px,1fr)); gap:10px; overflow-x:auto; padding-bottom:6px; } .t-lboard .col { background:var(--s2); border-radius:10px; padding:8px; min-width:0; }
+.t-lboard .col header { display:flex; justify-content:space-between; padding:4px 6px 8px; } .t-lboard .n { color:var(--muted); font-weight:600; } .t-lboard .col.s-blocked header b { color:var(--bad); } .t-lboard .col.s-review header b { color:var(--warn); } .t-lboard .cards { display:flex; flex-direction:column; gap:8px; }
+.t-lboard .lcard { cursor:pointer; } .t-lboard .lcard:focus-visible { outline:2px solid var(--accent); }
+@media (max-width:700px) {
+  .t-ltab thead { display:none; } .t-ltab, .t-ltab tbody { display:block; } .t-ltab tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 12px; padding:10px 12px; border-bottom:1px solid var(--t-line); } .t-ltab tr:last-child { border-bottom:0; }
+  .t-ltab td { display:block; padding:0; border:0; white-space:normal; width:auto !important; text-align:left !important; } .t-ltab td.ti { grid-column:1 / -1; } .t-ltab td.rm { grid-column:1 / -1; order:9; } .t-ltab td.r { order:8; } .t-ltab td[data-label="Room"]::before { content:none; }
+  .lh, .t-loosef, .lchips { width:100%; min-width:0; } .t-ltabw { max-width:100%; } .t-ltab tr { min-width:0; } .t-ltab td { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .t-ltab td[data-label]::before { content:attr(data-label); display:block; font-size:10.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); margin-bottom:1px; } .t-ltab .ltitle { white-space:normal; }
+  .t-ltab td.ti .ltitle { overflow:visible; }
+}
+
+/* TASK-189 follow-up: on a phone the five board columns stack (a sideways scroll cut the right edge) */
+@media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; } .t-lboard .col { min-width:0; } }
