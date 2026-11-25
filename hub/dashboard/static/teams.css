@@ -179,10 +179,18 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 
 /* TASK-165: team page = Messages left (wide), Directives + Files right (narrow); the shared composer; attachments */
 .t-cols.msg-cols { grid-template-columns:minmax(0,1fr) 300px; } .t-cols.msg-cols .side-col.compact .t-card { padding:12px; } .t-cols.msg-cols .side-col.compact h3 { font-size:14px; }
-.msgp { display:flex; flex-direction:column; gap:10px; } .msgp-head { align-items:baseline; gap:10px; } .msgp-head h3 { margin:0; }
-.msgp-to { display:inline-flex; align-items:center; gap:6px; } .msgp-select { font:inherit; font-size:13px; font-weight:600; padding:5px 28px 5px 10px; border:1px solid var(--t-line); border-radius:8px; background:var(--s1); color:inherit; max-width:260px; cursor:pointer; }
-.msgp-select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-.msgp-dot { font-style:normal; font-size:11px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:8px; background:var(--accent); color:#fff; padding:0 4px; }
+.msgp { display:flex; flex-direction:column; gap:10px; }
+.msgp-head { display:flex; align-items:center; gap:12px; min-height:44px; } .msgp-head h3 { margin:0; font-size:15px; }
+.msgp-pick { position:relative; } .msgp-pick > summary { list-style:none; display:flex; align-items:center; gap:10px; padding:5px 10px 5px 6px; border:1px solid var(--line2); border-radius:10px; background:var(--s1); cursor:pointer; color:var(--fg); min-width:220px; max-width:340px; transition:background .12s, border-color .12s; }
+.msgp-pick > summary::-webkit-details-marker { display:none; } .msgp-pick > summary:hover { background:var(--s2); } .msgp-pick[open] > summary { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.msgp-av { flex:none; width:28px; height:28px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; background:var(--accent-soft); color:var(--accent); } .msgp-av.c1 { background:var(--ok-soft); color:var(--ok); } .msgp-av.c2 { background:var(--warn-soft); color:var(--warn); } .msgp-av.c3 { background:rgba(76,194,255,.14); color:var(--info); } .msgp-av.c4 { background:var(--bad-soft); color:var(--bad); } .msgp-av.room { background:var(--s3); color:var(--muted); font-size:14px; }
+.msgp-who { display:flex; flex-direction:column; min-width:0; flex:1; line-height:1.25; } .msgp-who b { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .msgp-who small { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.msgp-caret { flex:none; width:16px; height:16px; color:var(--muted); transition:transform .15s; } .msgp-pick[open] .msgp-caret { transform:rotate(180deg); }
+.msgp-menu { position:absolute; z-index:30; top:calc(100% + 6px); left:0; min-width:100%; width:300px; max-height:360px; overflow:auto; padding:6px; background:var(--s1); border:1px solid var(--line2); border-radius:12px; box-shadow:var(--shadow-lg); display:flex; flex-direction:column; gap:2px; }
+.msgp-opt { all:unset; box-sizing:border-box; display:flex; align-items:center; gap:10px; width:100%; padding:7px 8px; border-radius:8px; cursor:pointer; color:var(--fg); }
+.msgp-opt:hover, .msgp-opt:focus-visible { background:var(--s2); } .msgp-opt:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; } .msgp-opt.on { background:var(--accent-soft); }
+.msgp-check { flex:none; width:16px; height:16px; color:var(--accent); } .msgp-sep { height:1px; background:var(--line); margin:4px 6px; }
+.msgp-dot { flex:none; font-style:normal; font-size:11px; font-weight:600; min-width:18px; height:18px; line-height:18px; text-align:center; border-radius:9px; background:var(--accent); color:var(--accent-fg); padding:0 5px; box-sizing:border-box; }
 .msgp-feed.bubbles { max-height:none; height:min(58vh,560px); min-height:280px; }
 .msgp-form textarea { width:100%; }
 @media (max-width:900px) { .t-cols.msg-cols { grid-template-columns:minmax(0,1fr); } .msgp-feed.bubbles { height:55vh; } }

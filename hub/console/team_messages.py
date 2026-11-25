@@ -44,6 +44,10 @@ async def pills(db: Database, team: dict[str, Any], owner: str = "ayman") -> lis
         }
         for m in ms
     ]
+    # a distinct avatar per member: the part after the team prefix (lead, 1, 2...) and a colour slot
+    for i, p in enumerate(out):
+        p["initials"] = (p["label"].split("-")[-1] or p["label"])[:2].upper()
+        p["tone"] = i % 5
     if team.get("room_id"):
         out.append(
             {
@@ -52,6 +56,8 @@ async def pills(db: Database, team: dict[str, Any], owner: str = "ayman") -> lis
                 "sub": "everyone",
                 "unread": unread.get(team["room_id"], 0),
                 "status": "",
+                "initials": "#",
+                "tone": 0,
             }
         )
     return out

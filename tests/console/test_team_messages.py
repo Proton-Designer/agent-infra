@@ -30,9 +30,9 @@ async def test_panel_defaults_to_the_lead_and_switches_to_any_member_or_the_room
     c = await team(hub)
     h = (await c.get("/dashboard/fragments/work/teams/real1/messages")).text
     assert 'data-with="real1-lead-1"' in h and 'aria-label="Message real1-lead-1"' in h
-    assert 'class="msgp-select"' in h and h.count("<option ") >= 3  # lead + engineer + team room
-    assert '<option value="real1-lead-1"' in h and h.index('value="real1-lead-1"') < h.index(
-        '<option value="room"'
+    assert "data-picker" in h and h.count('role="option"') >= 3  # lead + engineer + team room
+    assert 'class="msgp-opt on"' in h and h.index('data-with="real1-lead-1"') < h.index(
+        'data-with="room"'
     )
     assert (
         'name="who" value="real1-lead-1"' in h and "data-attach-dm=" in h and "data-composer" in h
