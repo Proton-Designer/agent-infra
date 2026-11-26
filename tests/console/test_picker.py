@@ -168,9 +168,26 @@ SCRIPT = """
     q.value = "nobody"; q.dispatchEvent(new Event("input", { bubbles: true })); ok(shown().length === 0 && $("[data-assign=people] .pk-none").offsetParent !== null, "no match says so");
     q.value = ""; q.dispatchEvent(new Event("input", { bubbles: true })); ok(shown().indexOf("eng-a1") > 0, "a branch with a checked member stays open");
     ok($("input[value=eng-a1]").checked && $("input[value=chat-app]").checked, "searching never loses what was checked");
+    // TASK-211b: what is selected stays visible, whatever search or a closed branch hides
+    var chips = function () { return Array.prototype.map.call(document.querySelectorAll("[data-assign=people] .pk-chip"), function (c) { return c.getAttribute("data-value"); }); };
+    var sel = function () { var c = $("[data-assign=people] .pk-count"); return c ? c.textContent : null; };
+    ok(JSON.stringify(chips()) === JSON.stringify(["eng-a1", "chat-app"]) && sel() === "2 selected", "chips and count: " + chips() + " / " + sel());
+    ok($("#need").textContent.indexOf("2 selected") >= 0, "the footer says how many: " + $("#need").textContent);
+    q.value = "nobody"; q.dispatchEvent(new Event("input", { bubbles: true }));
+    ok(chips().length === 2 && $("[data-assign=people] .pk-chip").offsetParent !== null, "chips stay when the search hides the rows");
+    q.value = ""; q.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector("[data-assign=people] .pk-more").click();   // close the branch holding eng-a1
+    ok(shown().indexOf("eng-a1") < 0 && chips().indexOf("eng-a1") >= 0, "a chip stays when its branch is closed");
+    var chip = $("[data-assign=people] .pk-chip[data-value=eng-a1]");
+    ok(chip.getAttribute("type") === "button" && /Remove/.test(chip.getAttribute("aria-label")), "a chip is a labelled button");
+    chip.click();
+    ok(!$("input[value=eng-a1]").checked && JSON.stringify(chips()) === JSON.stringify(["chat-app"]) && sel() === "1 selected", "taking a chip off unchecks it");
+    $("[data-assign=people] .pk-chip").click();
+    ok(chips().length === 0 && sel() === "" && $("[data-create]").disabled && document.activeElement === q, "taking the last one off disables Create and returns to the search");
     var team = $("input[name=scope][value=team]"); team.click();
     ok($("[data-assign=people]").hidden && !$("[data-assign=team]").hidden && $("[data-create]").disabled, "agent teams view: nothing chosen yet");
     $("input[name=assignees][value=alpha]").click(); ok(!$("[data-create]").disabled, "one team is an assignee");
+    var tc = $("[data-assign=team] .pk-chip"); ok(tc && tc.textContent.indexOf("Alpha team") === 0 && $("#need").textContent.indexOf("1 selected") >= 0, "the chosen team is shown too");
     var data = new FormData($("#dform")); ok(JSON.stringify(data.getAll("assignees")) === JSON.stringify(["alpha"]), "only the team is sent: " + data.getAll("assignees"));
     ok(document.documentElement.scrollWidth <= window.innerWidth, "no sideways scroll");
     document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
@@ -197,4 +214,4 @@ def test_the_picker_in_a_browser(tmp_path: Path, window: str) -> None:
     f = tmp_path / "picker.html"
     f.write_text(html)
     res = run_page(b, f, f"--window-size={window}", "--allow-file-access-from-files")
-    assert res["n"] >= 18 and res["fails"] == [], res
+    assert res["n"] >= 27 and res["fails"] == [], res

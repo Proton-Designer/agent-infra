@@ -8,6 +8,7 @@
 <label>Details <textarea name="details" rows="4" maxlength="8000" placeholder="Background, links, how to start. Shown to the assignee when they open the directive."></textarea></label>
 <div class="t-drop" data-drop tabindex="0"><b>Drop files here</b> or <u>choose files</u><span class="muted small">png, pdf, md, txt, csv, docx, xlsx, zip · up to 10 MB each</span></div>
 <fieldset data-assign="people" class="pk"{% if preset %} hidden{% endif %}><legend>Assign to</legend>
+<div class="pk-picked"><span class="pk-count muted small" aria-live="polite"></span><span class="pk-chips"></span></div>
 <input type="search" class="pk-q" data-pk-search placeholder="Search agents" aria-label="Search agents" autocomplete="off">
 {% macro row(m, level) %}<li class="pk-node" data-text="{{ (m.name ~ ' ' ~ m.id ~ ' ' ~ m.role)|lower }}">
 <div class="pk-line">{% if m.children %}<button type="button" class="pk-more" aria-expanded="false">+{{ m.under }} agent{{ "s" if m.under != 1 }}</button>{% endif %}
@@ -17,6 +18,7 @@
 {% if assignable.loose %}<section class="pk-group" data-text=""><h5>Not in a team</h5><ul>{% for m in assignable.loose %}{{ row(m, 0) }}{% endfor %}</ul></section>{% endif %}
 {% if not assignable.groups and not assignable.loose %}<p class="muted small">No agent can take a directive right now.</p>{% endif %}<p class="muted small pk-none" hidden>No agent matches.</p></div></fieldset>
 <fieldset data-assign="team" class="pk"{% if not preset %} hidden{% endif %}><legend>Assign to a team (its lead gets it)</legend>
+<div class="pk-picked"><span class="pk-count muted small" aria-live="polite"></span><span class="pk-chips"></span></div>
 <input type="search" class="pk-q" data-pk-search placeholder="Search agent teams" aria-label="Search agent teams" autocomplete="off">
 <div class="pk-list"><ul>{% for t in assignable.team_rows %}<li class="pk-node" data-text="{{ (t.name ~ ' ' ~ t.id ~ ' ' ~ t.lead)|lower }}"><div class="pk-line"><label class="pk-row"><input type="radio" name="assignees" value="{{ t.id }}" data-kind="team"{% if preset == t.id %} checked{% endif %}><span class="pk-dot{% if t.online %} on{% endif %}" role="img" aria-label="{{ "lead online" if t.online else "lead offline" }}"></span><span class="pk-who"><span class="pk-name">{{ t.name }}</span><span class="pk-role">{% if t.lead %}Lead: {{ t.lead }} · {% endif %}{{ t.size }} agent{{ "s" if t.size != 1 }}</span></span><span class="pk-queue">{{ t.queue }} in queue</span></label></div></li>{% endfor %}</ul>
 <p class="muted small pk-none" hidden>No agent team matches.</p></div></fieldset>

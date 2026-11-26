@@ -272,3 +272,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .pk-tag { border:1px solid var(--t-line); border-radius:999px; padding:0 6px; }
 .pk-more { all:unset; flex:none; order:2; cursor:pointer; font-size:11.5px; color:var(--accent); padding:4px 6px; border-radius:6px; } .pk-more:focus-visible { outline:2px solid var(--accent); }
 .pk-line .pk-row { order:1; } .pk [hidden] { display:none !important; }
+/* TASK-211b: the selected chips */
+.pk-picked { display:flex; flex-wrap:wrap; align-items:center; gap:6px; } .pk-picked:has(.pk-count:empty) { display:none; } .pk-chips { display:contents; }
+.pk-chip { all:unset; cursor:pointer; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; padding:3px 9px; border:1px solid var(--t-line); border-radius:999px; background:var(--s2); }
+.pk-chip:focus-visible { outline:2px solid var(--accent); }
