@@ -65,7 +65,9 @@ document.addEventListener("DOMContentLoaded", function () {
   function msg(from, text, kind) { var li = document.createElement("li"); li.className = "msg"; li.setAttribute("data-from", from); li.setAttribute("data-kind", kind || "text"); li.innerHTML = '<div class="mbody"><div class="mtext"></div></div>'; li.querySelector(".mtext").textContent = text; feed.appendChild(li); return li; }
   var a1 = msg("librarian", long3), a2 = msg("ayman", long3), a3 = msg("librarian", "short"), a4 = msg("librarian", "x ".repeat(200) + "tail"), a5 = msg("hub", long3, "system");
   C.enhance(feed); C.scan(document);
-  setTimeout(function () {
+  // wait for the state itself, never a fixed time; gives up (and the checks below then fail) rather than hang
+  function until(cond) { return new Promise(function (r) { var end = Date.now() + 15000; (function look() { if (cond() || Date.now() > end) r(); else setTimeout(look, 10); })(); }); }
+  until(function () { return !!(a1.querySelector(".lede") && a4.querySelector(".lede")); }).then(function () {
     ok(a1.querySelector(".lede"), "agent message with 3+ lines gets a lede"); ok(!a2.querySelector(".lede"), "ayman's own message never does"); ok(!a3.querySelector(".lede"), "a short message never does");
     ok(a4.querySelector(".lede"), "an agent message over 300 chars gets a lede"); ok(!a5.querySelector(".lede"), "system messages never do");
 
@@ -81,6 +83,6 @@ document.addEventListener("DOMContentLoaded", function () {
     eq(x.querySelectorAll("img,script,b,i").length, 0, "no element is ever created from message markup"); ok(x.textContent.indexOf("<img src=x onerror=alert(1)>") >= 0, "the markup is visible as text");
     var ch = R("id " + DRIVE).querySelector(".idchip"); eq(ch.tagName, "BUTTON", "chips are buttons (keyboard reachable)");
     document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
-  }, 50);
+  });
 });
 </script>

@@ -16,37 +16,54 @@ window.htmx = { ajax: function (m, url, o) { var t = document.querySelector(o.ta
 (function () {
   var fails = [], n = 0;
   function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
-  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
+  function until(cond) { return new Promise(function (r) { var left = 400; (function look() { if (cond() || !left--) r(!!cond()); else { requestAnimationFrame(function () {}); setTimeout(look, 5); } })(); }); }   // asking for a frame matters: Chromium delivers a dialog's "close" event with the next animation frame
+  var closes = 0;   // "close" events actually delivered by the browser (they arrive some time AFTER close())
+  document.addEventListener("close", function () { closes += 1; }, true);
+  function dlg() { return document.getElementById("t-taskdlg"); }
+  function shows(text) { return function () { var d = dlg(); return !!d && d.open && d.textContent.indexOf(text) >= 0; }; }
+  function finished() { var d = dlg(); return !!d && !d.open && !d.childNodes.length; }
+  async function closed(how) { var before = closes; how(); await until(function () { return finished() && closes > before; }); }
   var c1 = document.querySelector('[data-task="T1"]'), c2 = document.querySelector('[data-task="T2"]');
   (async function () {
     try {
-      c1.focus(); c1.click(); await wait(50);
-      var d = document.getElementById("t-taskdlg");
-      ok(d && d.open, "click opens the dialog"); ok(d && d.getAttribute("aria-labelledby") === "tp-title", "labelled by the title");
+      c1.focus(); c1.click(); await until(shows("/p/T1"));
+      var d = dlg(); ok(d && d.open, "click opens the dialog"); ok(d && d.getAttribute("aria-labelledby") === "tp-title", "labelled by the title");
       ok(d && d.textContent.indexOf("/p/T1") >= 0, "loaded the card's url");
-      d.close(); await wait(30);
+      await closed(function () { d.close(); });
       ok(document.activeElement === c1, "focus returns to the card after close");
-      c2.focus(); c2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await wait(50);
+      c2.focus(); c2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await until(shows("/p/T2"));
       ok(d.open && d.textContent.indexOf("/p/T2") >= 0, "Enter on a focused card opens it");
-      d.querySelector("[data-tp-close]").click(); await wait(30);
+      await closed(function () { d.querySelector("[data-tp-close]").click(); });
       ok(!d.open && document.activeElement === c2, "the close button closes it and returns focus");
       document.getElementById("inner").addEventListener("click", function (e) { e.preventDefault(); });
-      document.getElementById("inner").click(); await wait(30);
+      document.getElementById("inner").click(); await tick();
       ok(!d.open, "a link inside the card does not open the popup");
-      c1.focus(); c1.click(); await wait(50);
-      var r = d.getBoundingClientRect(); d.dispatchEvent(new MouseEvent("click", { bubbles: true }));  // a click whose target is the dialog box itself = the backdrop
-      await wait(30); ok(!d.open, "clicking the backdrop closes it");
-      c2.focus(); c2.click(); await wait(50);  // the board re-renders (SSE) while the popup is open: the old card node is gone
-      var fresh = c2.cloneNode(true); c2.replaceWith(fresh); fresh.focus(); d.querySelector("[data-tp-close]").click(); await wait(30);
+      c1.focus(); c1.click(); await until(shows("/p/T1"));
+      await closed(function () { d.dispatchEvent(new MouseEvent("click", { bubbles: true })); });  // a click whose target is the dialog box itself = the backdrop
+      ok(!d.open, "clicking the backdrop closes it");
+      c2.focus(); c2.click(); await until(shows("/p/T2"));  // the board re-renders (SSE) while the popup is open: the old card node is gone
+      var fresh = c2.cloneNode(true); c2.replaceWith(fresh); await closed(function () { fresh.focus(); d.querySelector("[data-tp-close]").click(); });
       ok(document.activeElement === fresh, "focus goes to the re-rendered card with the same task id ");
       // TASK-195b: a 404 shows "Task not found" in the dialog (never an empty one), a network failure says it could not load; both close and return focus
       var c3 = document.querySelector('[data-task="T3"]'), c4 = document.querySelector('[data-task="T4"]');
-      c3.focus(); c3.click(); await wait(50);
+      c3.focus(); c3.click(); await until(shows("Task not found"));
       ok(d.open && d.textContent.indexOf("Task not found") >= 0, "a 404 opens the dialog with 'Task not found'"); ok(d.querySelector("[data-tp-close]") !== null && d.getAttribute("aria-labelledby") === "tp-title" && d.querySelector("#tp-title"), "the error dialog has a title and a close button");
-      d.querySelector("[data-tp-close]").click(); await wait(30); ok(!d.open && document.activeElement === c3, "closing the not-found dialog returns focus to the card");
-      c4.focus(); c4.click(); await wait(50);
-      ok(d.open && d.textContent.indexOf("Could not load the task") >= 0, "a network failure says it could not load"); d.close(); await wait(30);
-      c1.focus(); c1.click(); await wait(50); ok(d.open && d.textContent.indexOf("Task not found") < 0 && d.textContent.indexOf("/p/T1") >= 0, "a good task after an error opens normally"); d.close(); await wait(30);
+      await closed(function () { d.querySelector("[data-tp-close]").click(); }); ok(!d.open && document.activeElement === c3, "closing the not-found dialog returns focus to the card");
+      c4.focus(); c4.click(); await until(shows("Could not load the task"));
+      ok(d.open && d.textContent.indexOf("Could not load the task") >= 0, "a network failure says it could not load"); await closed(function () { d.close(); });
+      c1.focus(); c1.click(); await until(shows("/p/T1")); ok(d.open && d.textContent.indexOf("Task not found") < 0 && d.textContent.indexOf("/p/T1") >= 0, "a good task after an error opens normally"); await closed(function () { d.close(); });
+      // TASK-207: reopened BEFORE the browser delivers the previous popup's "close" event: that late event must not empty it
+      for (var how of ["close()", "the close button", "a 404"]) {
+        c1.focus(); c1.click(); await until(shows("/p/T1"));
+        var before = closes;
+        if (how === "the close button") d.querySelector("[data-tp-close]").click(); else d.close();
+        var next = how === "a 404" ? c3 : c1.parentNode.querySelector('[data-task="T2"]'), text = how === "a 404" ? "Task not found" : "/p/T2";
+        next.focus(); next.click();
+        await until(function () { return closes > before; }); await until(shows(text)); await tick();
+        ok(shows(text)(), "reopened before the close event of " + how + " arrived: the new popup keeps its content");
+        await closed(function () { d.close(); }); ok(document.activeElement === next, "and closing it returns focus to its own card (" + how + ")");
+      }
       c1.focus(); var ev = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }); c1.dispatchEvent(ev);
       ok(ev.defaultPrevented, "arrow keys on cards still move them (handled by the board, not the popup)");
     } catch (e) { fails.push("exception: " + e); }

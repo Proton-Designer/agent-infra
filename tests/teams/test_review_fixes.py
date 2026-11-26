@@ -74,7 +74,6 @@ async def test_slow_bus_subscriber_gets_a_resync_and_the_provision_stream_ends(h
     gen = provision.stream(hub.db, await _ctx(hub, "ayman"), "kg2", run)
     assert (await gen.__anext__())[0] == "run"
     reader = asyncio.ensure_future(gen.__anext__())
-    await asyncio.sleep(0.01)
     q = next(iter(cm.BUS._subs))  # the stream's queue: fill it as a stalled consumer would
     for i in range(600):
         cm.BUS.publish("provision.step", {"run_id": "other", "i": i})
