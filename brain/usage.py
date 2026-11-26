@@ -115,5 +115,13 @@ class UsageLog:
                     ),
                 )
 
+    def used_ids(self, window_s: float = 60 * 86400) -> set[str] | None:
+        """Notes read within the window, or None while the log itself is younger than the window (nothing is "unused" yet)."""
+        since = self.clock() - window_s
+        (oldest,) = self.db.execute("SELECT MIN(ts) FROM calls").fetchone()
+        if oldest is None or oldest > since:
+            return None
+        return {r[0] for r in self.db.execute("SELECT drive_id FROM reads WHERE ts >= ?", (since,))}
+
     def close(self) -> None:
         self.db.close()

@@ -105,6 +105,10 @@ class BrainReader(Protocol):
         tags: list[str],
         mode: str = "hybrid",
     ) -> list[dict[str, Any]]: ...
+    async def corpus(self, a: Access) -> list[dict[str, Any]]: ...
+    async def vector_candidates(
+        self, a: Access, query: str, type_: str | None, tags: list[str], limit: int
+    ) -> list[str]: ...
     async def pointer(self, a: Access, drive_id: str) -> dict[str, Any] | None: ...
     async def find(
         self, a: Access, drive_id: str | None, title: str | None
@@ -253,6 +257,27 @@ class Neo4jReader:
             return rrf([[], vec_rows], k)
         text_rows = await self._text(a, query, type_, tags, TEXT_POOL, False)
         return rrf([text_rows, vec_rows], k)
+
+    async def corpus(self, a):
+        """Metadata of every note this caller may see (TASK-219 ranks it in process). A successor is listed only if visible too."""
+        dom_n, p = domain_clause(a, "n")
+        dom_m, _ = domain_clause(a, "m")
+        return await self._rows(
+            f"MATCH (n:Note) WHERE {dom_n} RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "
+            f"n.verification AS verification, [(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE {dom_m} | m.drive_id] "
+            "AS successors",
+            p,
+        )
+
+    async def vector_candidates(self, a, query, type_, tags, limit):
+        """Ids of the nearest visible notes; [] whenever embeddings are off or not usable (the search goes on without them)."""
+        if self._embedder is None:
+            return []
+        try:
+            return [r["drive_id"] for r in await self._vector(a, query, type_, tags, limit)]
+        except Exception as e:
+            log.warning("search goes on without vectors: %s", type(e).__name__)
+            return []
 
     async def pointer(self, a, drive_id):
         dom, p = domain_clause(a, "n")

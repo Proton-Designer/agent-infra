@@ -14,7 +14,18 @@ READ_TOKENS = 1500
 READ_CHARS = READ_TOKENS * 4
 PREVIEW_WORDS = 150
 MAX_HEADINGS = 40
-HIT_KEYS = ("drive_id", "title", "type", "domain", "status", "summary", "score", "superseded")
+HIT_KEYS = (
+    "drive_id",
+    "title",
+    "type",
+    "domain",
+    "status",
+    "summary",
+    "score",
+    "superseded",
+    "superseded_by",
+    "supersedes",
+)
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
