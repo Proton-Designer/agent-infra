@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, host_metrics, identity, launcher, policies
+from hub_teams import charter, dialogs, host_metrics, identity, launcher, policies
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -45,6 +45,7 @@ IDLE_FOR_S = 60.0  # relaunch for identity only after this long idle with an emp
 IDENTITY_MAX_PER_H = (
     2  # then stop trying and say so: a bad token must not restart a member for ever
 )
+DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out loud
 HOLD_FILE = (
     "NO_RESTORE"  # `<home>/.agent-team/NO_RESTORE`: someone is taking the team down on purpose
 )
@@ -254,6 +255,36 @@ class TeamSupervisor:
             return False
         seen[m.agent_id] = value
         return True
+
+    def check_dialogs(self, spec: TeamSpec, now: float) -> None:
+        """A member never sits at a dialog unnoticed: after 2 minutes its lead (Ayman for the lead) gets one message. Nothing is typed."""
+        mem = self.reg.memory(spec.slug)
+        told = mem.setdefault("dialog_alert", {})
+        for m in spec.members:
+            up = self.t.has_session(spec.tmux_session) and m.window in self.t.windows(
+                spec.tmux_session
+            )
+            waiting = up and dialogs.showing_dialog(self._pane(spec, m))
+            held = self._for("dialog", spec, m, waiting, now)
+            if not waiting:
+                told.pop(m.agent_id, None)
+                continue
+            if held < DIALOG_ALERT_S or told.get(m.agent_id):
+                continue
+            to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+            try:
+                self.api.send_dm(
+                    to,
+                    f"{m.agent_id} ({m.role_title}) has been waiting at a dialog for 2 minutes in tmux window "
+                    f"{spec.tmux_session}:{m.window}. It needs a keypress there.",
+                    {"kind": "team_member_dialog", "team_id": spec.slug, "agent_id": m.agent_id},
+                )
+            except ApiError as e:
+                self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+                continue  # tried again next tick
+            told[m.agent_id] = True
+            self.log("member_dialog", team=spec.slug, member=m.agent_id)
+        self.reg.save_memory(spec.slug, mem)
 
     def check_identity(self, spec: TeamSpec, status: str, now: float) -> None:
         """A running member must be its team agent: its own mcp.json on the command line and, after 2 minutes, on the hub. One that is
@@ -663,9 +694,11 @@ class TeamSupervisor:
             if status == "running":
                 self.restore_adopted(spec, now)
             self.check_identity(spec, status, now)
+            self.check_dialogs(spec, now)
             self.observe(spec, status, now)
             return
         self.check_identity(spec, status, now)
+        self.check_dialogs(spec, now)
         mem = self.reg.memory(spec.slug)
         pol = spec.policies
         # hard stop

@@ -18,6 +18,13 @@ from pathlib import Path
 
 SID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SID_ARG_RE = re.compile(r"--(?:resume|session-id)[ =]([0-9a-f-]{36})(?![\w-])")
+# the flags that make up a member's launch profile besides identity and session: kept so a restore starts it the way it was running
+FLAG_RES = {
+    "--model": re.compile(r"--model[ =]([A-Za-z0-9._\[\]-]{1,60})(?!\S)"),
+    "--effort": re.compile(r"--effort[ =]([a-z]{1,10})(?!\S)"),
+    "--permission-mode": re.compile(r"--permission-mode[ =]([A-Za-z]{1,30})(?!\S)"),
+}
+BARE_FLAGS = ("--dangerously-skip-permissions", "--chrome", "--no-chrome")
 HOOK_SLACK_S = 30.0  # a hook record this much older than the process start still belongs to it (clock rounding of `ps etime`)
 
 
@@ -107,6 +114,23 @@ def session_of(command: str) -> str:
     return found[-1] if found else ""
 
 
+def flags_of(command: str) -> list[str]:
+    """The profile flags on a claude command line (the last occurrence of each: an initial prompt precedes the flags)."""
+    out: list[str] = []
+    for name, rx in FLAG_RES.items():
+        found = rx.findall(command)
+        if found:
+            out += [name, found[-1]]
+    words = command.split()
+    return out + [f for f in BARE_FLAGS if f in words]
+
+
+def safe_flags(flags: object) -> list[str]:
+    """Only known flags with well-formed values (the record is a file on disk and ends up in a shell script)."""
+    words = [str(w) for w in flags] if isinstance(flags, list) else []
+    return flags_of(" ".join(words))
+
+
 def running_elsewhere(procs: list[Proc], sid: str) -> int | None:
     """The pid of a claude already running this session anywhere on the host (another window, a terminal): resuming it twice would
     corrupt the conversation."""
@@ -129,12 +153,16 @@ def read_record(member_dir: Path) -> dict:
         return {}
 
 
-def write_record(member_dir: Path, session_id: str, source: str, at: float) -> None:
+def write_record(
+    member_dir: Path, session_id: str, source: str, at: float, flags: list[str] | None = None
+) -> None:
     if not SID_RE.fullmatch(session_id):
         return
     member_dir.mkdir(parents=True, exist_ok=True)
+    keep = safe_flags(flags if flags is not None else read_record(member_dir).get("flags"))
     tmp = member_dir / "session.json.tmp"
-    tmp.write_text(json.dumps({"session_id": session_id, "source": source, "at": at}) + "\n")
+    row = {"session_id": session_id, "source": source, "at": at, "flags": keep}
+    tmp.write_text(json.dumps(row) + "\n")
     os.replace(tmp, member_dir / "session.json")
 
 
@@ -145,10 +173,13 @@ def learn_session(member_dir: Path, proc: Proc, now: float) -> None:
     if not sid:
         return
     rec = read_record(member_dir)
+    flags = flags_of(proc.command)
     if rec.get("source") == "hook" and float(rec.get("at") or 0) >= now - proc.age_s - HOOK_SLACK_S:
+        if rec.get("flags") != flags:
+            write_record(member_dir, rec["session_id"], "hook", float(rec["at"]), flags)
         return
-    if rec.get("session_id") != sid or rec.get("source") != "process":
-        write_record(member_dir, sid, "process", now)
+    if rec.get("session_id") != sid or rec.get("source") != "process" or rec.get("flags") != flags:
+        write_record(member_dir, sid, "process", now, flags)
 
 
 def restorable_session(

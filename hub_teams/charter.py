@@ -316,7 +316,7 @@ def render_adopted_md(spec: TeamSpec) -> str:
 This team already ran when it was registered in the hub. The host supervisor reports each member's state and context % to the hub and
 never compacts, pauses, stops or types into these windows (the overnight-session scripts own that). It does keep every member ON the hub
 (TASK-204): a window that is missing or dead is restored (same session, same hub identity), and a member running without its identity is
-relaunched the same way at its next idle moment. Identities are never created, rotated or revoked. Taking the team down on purpose:
+relaunched the same way at its next idle moment, with its own launch profile (user settings, skills, hooks, plugins, MCP servers). Identities are never created, rotated or revoked. Taking the team down on purpose:
 `touch {spec.team_dir}/NO_RESTORE` first (remove it to turn restore back on).
 
 | member | existing tmux window | launch script (hub_channel wired) |

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from hub_teams import identity, launcher
+from hub_teams import dialogs, identity, launcher
 from hub_teams.hooks import session_start
 from hub_teams.spec import parse_spec, spec_dict_from_hub
 from hub_teams.supervisor import TeamSupervisor
@@ -383,3 +383,99 @@ def test_restore_member_is_the_only_way_into_an_adopted_window(idrig):
         with pytest.raises(launcher.AdoptedTeam):
             call()
     assert idrig.host.opened == [] and idrig.host.killed == []
+
+
+# ------------------------------------------------------------------ lead review: same launch profile (M1), no unnoticed dialog (M2)
+def test_an_adopted_member_comes_back_with_its_own_profile_plus_identity_and_managed_keeps_the_launchers(
+    idrig,
+):
+    spec = idrig.reg.load("agent-hub")[0]  # type: ignore[index]
+    m = spec.member(LEAD)
+    sh = launcher.render_launch_sh(spec, m, "http://127.0.0.1:8700", resume_only=True)
+    run = sh[sh.index("\nexec ") :]
+    assert "--model opus --dangerously-skip-permissions" in run
+    assert (
+        f"--mcp-config {idrig.md(LEAD) / 'mcp.json'} --dangerously-load-development-channels server:hub"
+        in run
+    )
+    for restricting in ("--strict-mcp-config", "--setting-sources", "--settings ", "--effort"):
+        assert restricting not in run
+    assert "unset CLAUDECODE" in sh and "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=100000000" in sh
+    # the flags it was last seen running with win over the spec
+    proc = identity.Proc(
+        7,
+        1,
+        10,
+        f"claude hi --model x --resume {SID[LEAD]} --model claude-opus-5-5 --chrome --dangerously-skip-permissions",
+    )
+    identity.learn_session(idrig.md(LEAD), proc, 100.0)
+    run = launcher.render_launch_sh(spec, m, "http://127.0.0.1:8700", resume_only=True)
+    assert "--model claude-opus-5-5 --dangerously-skip-permissions --chrome" in run
+    identity.write_record(
+        idrig.md(LEAD), SID[LEAD], "process", 1.0, ["--model", "$(rm -rf x)", "--evil"]
+    )
+    assert (
+        identity.read_record(idrig.md(LEAD))["flags"] == []
+    )  # a tampered record cannot reach the shell
+    d = spec_dict_from_hub(payload(idrig.home))
+    d.update(mode="managed", tmux_session="", run_id="R", home_dir=str(idrig.home))
+    managed = parse_spec(d, (idrig.tmp,))
+    sh = launcher.render_launch_sh(managed, managed.member(E1), "http://127.0.0.1:8700")
+    assert "--setting-sources project,local" in sh and "--strict-mcp-config" in sh
+
+
+RESUME = """
+ This session is 3h 2m old and 240k tokens.
+ Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+ ❯ 1. Resume from summary (instant, recommended)
+   2. Resume full session as-is
+   3. Don't ask again
+ Enter to confirm · Esc to cancel
+"""
+QUOTA = """
+ This conversation has been inactive for 5h and is 300k tokens long.
+   Resume
+ ❯ Start a new conversation
+ Esc to dismiss
+"""
+
+
+def test_resume_dialogs_are_answered_with_the_same_conversation():
+    keys: list[str] = []
+    assert dialogs.answer_once(RESUME, keys.append, lambda s: None) == "resume" and keys == [
+        "Down",
+        "Enter",
+    ]
+    keys.clear()
+    assert dialogs.answer_once(QUOTA, keys.append, lambda s: None) == "resume" and keys == [
+        "Up",
+        "Enter",
+    ]
+    keys.clear()
+    quoted = (
+        RESUME + "\\n❯ \\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\\n"
+    )  # a transcript talking about it
+    assert dialogs.answer_once(quoted, keys.append, lambda s: None) == "" and keys == []
+    assert dialogs.showing_dialog(RESUME) and dialogs.showing_dialog(QUOTA)
+    assert not dialogs.showing_dialog(quoted) and not dialogs.showing_dialog(PROMPT)
+
+
+def test_a_member_at_a_dialog_is_said_out_loud_once_after_two_minutes(idrig):
+    for a in SID:
+        idrig.host.claude(a)
+    menu = "Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\nEnter to confirm · Esc to cancel\\n"
+    idrig.host.panes["eng1"] = menu
+    idrig.host.panes["lead"] = menu
+    idrig.tick(100)
+    assert idrig.hub.dms == []
+    idrig.tick(400)
+    assert sorted(to for to, _, d in idrig.hub.dms if d.get("kind") == "team_member_dialog") == [
+        "ayman",
+        LEAD,
+    ]
+    assert idrig.host.typed == [] and idrig.host.killed == []
+    idrig.host.panes["eng1"] = PROMPT
+    idrig.tick(20)
+    idrig.host.panes["eng1"] = menu  # a new episode is said again
+    idrig.tick(200)
+    assert [to for to, _, d in idrig.hub.dms if d.get("agent_id") == E1] == [LEAD, LEAD]

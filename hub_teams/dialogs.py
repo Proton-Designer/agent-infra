@@ -13,11 +13,50 @@ import re
 import time
 from collections.abc import Callable
 
+MODE_FOOTERS = ("bypass permissions on", "accept edits on", "shift+tab to cycle", "? for shortcuts")
+DIALOG_FOOTER = re.compile(r"Enter to (confirm|select|submit)|Esc to (cancel|dismiss|exit)")
+
+
+def _option(pane: str, label: str) -> re.Match[str] | None:
+    """A menu LINE (not the same words quoted in a transcript above the prompt)."""
+    return re.search(
+        rf"^[\s│]*(?P<cur>❯)?\s*(\d+\.\s*)?{re.escape(label)}(\s*\(.*\))?[\s│]*$", pane, re.M
+    )
+
+
+def showing_dialog(pane: str) -> bool:
+    """Something is waiting for a keypress: a selected menu line and a dialog footer, with no input box mode line."""
+    tail = "\n".join([ln for ln in pane.splitlines() if ln.strip()][-20:])
+    return (
+        not any(f in tail for f in MODE_FOOTERS)
+        and "❯" in tail
+        and bool(DIALOG_FOOTER.search(tail))
+    )
+
 
 def answer_once(
     pane: str, key: Callable[[str], None], sleep: Callable[[float], None] = time.sleep
 ) -> str:
-    """Return the dialog kind answered ("trust", "mcp", "channels") or "" when the pane shows none."""
+    """Return the dialog kind answered ("trust", "mcp", "channels", "resume") or "" when the pane shows none."""
+    if not any(f in pane for f in MODE_FOOTERS):
+        # an old large session: always the SAME conversation in full, never a summary or a new one
+        full, summary = (
+            _option(pane, "Resume full session as-is"),
+            _option(pane, "Resume from summary (instant, recommended)") or _option(pane, "Resume from summary"),
+        )  # fmt: skip
+        if full and summary:
+            if not full["cur"]:
+                key("Down" if summary["cur"] else "Up")
+                sleep(0.3)
+            key("Enter")
+            return "resume"
+        keep, new = _option(pane, "Resume"), _option(pane, "Start a new conversation")
+        if keep and new:
+            if new["cur"]:
+                key("Up")
+                sleep(0.3)
+            key("Enter")
+            return "resume"
     if "No, exit" in pane and ("Yes, I trust" in pane or "Yes, I accept" in pane):
         key("Down")
         sleep(0.3)
