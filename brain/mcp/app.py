@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brain.mcp import tools
+from brain.mcp import admin, tools
 from brain.mcp.access import Access
 from brain.mcp.auth import AuthUnavailable, HubAuth
 from brain.mcp.reader import BrainReader
@@ -50,6 +50,7 @@ class BrainState:
     search: str = "v1"
     index_tokens: int | None = None  # TASK-220: None = the INDEX is off
     state_path: str = "data/indexer.db"  # the indexer's state db, read only (findings)
+    eval_report: str = "data/brain-eval/report.json"
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -225,6 +226,8 @@ def create_app(
     search: str = "v1",
     index_tokens: int | None = None,
     state_path: str = "data/indexer.db",
+    admin_views: bool = False,
+    eval_report: str = "data/brain-eval/report.json",
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -239,18 +242,18 @@ def create_app(
         search=search,
         index_tokens=index_tokens,
         state_path=state_path,
+        eval_report=eval_report,
     )
     mcp = BrainMcp(state, allowed_hosts)
 
-    async def clear_cache(request: Request) -> JSONResponse:
-        """POST /internal/cache/clear with the brain SERVICE token (the hub calls this when a
-        token is revoked). Everyone else gets 401; the cache is bounded to 60 s regardless."""
-        if is_proxied(request.headers.keys()):  # only the hub calls this, directly on loopback
+    def refuse(request: Request, what: str) -> JSONResponse | None:
+        """The service token, directly on loopback: the hub and nobody else. None = go on."""
+        if is_proxied(request.headers.keys()):
             return JSONResponse({"detail": "not found"}, 404)
         header = request.headers.get("authorization", "")
         _, _, tok = header.partition(" ")
         ip = client_ip(request)
-        key = f"{ip}|cache-clear"  # a per-(ip, endpoint) budget, not just the coarse per-ip cap
+        key = f"{ip}|{what}"  # a per-(ip, endpoint) budget, not just the coarse per-ip cap
         wait = state.auth_limiter.check(key) if state.auth_limiter else 0
         if wait > 0:
             return JSONResponse(
@@ -259,9 +262,38 @@ def create_app(
         if not auth.is_service_token(tok.strip()):
             if state.auth_limiter:
                 state.auth_limiter.fail(key)
-            log.warning("cache clear refused", extra={"ip": ip})  # never the presented token
+            # never the presented token
+            log.warning("%s refused", what.replace("-", " "), extra={"ip": ip})
             return JSONResponse({"detail": "service token required"}, 401)
-        return JSONResponse({"cleared": auth.clear()})
+        return None
+
+    async def clear_cache(request: Request) -> JSONResponse:
+        """POST /internal/cache/clear with the brain SERVICE token (the hub calls this when a
+        token is revoked). Everyone else gets 401; the cache is bounded to 60 s regardless."""
+        return refuse(request, "cache-clear") or JSONResponse({"cleared": auth.clear()})
+
+    async def admin_view(request: Request) -> JSONResponse:
+        """TASK-236: GET /admin/health, GET /admin/findings?state&kind, POST /admin/findings/{id}/dismiss."""
+        if refused := refuse(request, "admin-view"):
+            return refused
+        try:
+            if request.method == "POST":
+                done = await asyncio.to_thread(
+                    admin.dismiss, state.state_path, request.path_params["finding"]
+                )
+                log.info("finding dismissed", extra={"ok": done})
+                return JSONResponse({"dismissed": done}, 200 if done else 404)
+            if request.url.path.endswith("/findings"):
+                q = request.query_params
+                return JSONResponse(
+                    await admin.finding_list(
+                        state.reader, state.state_path, q.get("kind"), q.get("state") or "open"
+                    )
+                )
+            return JSONResponse(await admin.health(state))
+        except Exception as e:  # class name only: driver messages can carry query text
+            log.error("admin view failed", extra={"error": type(e).__name__})
+            return JSONResponse({"detail": "graph unavailable"}, 503)
 
     async def healthz(_: Request) -> JSONResponse:
         ok = await reader.ping()
@@ -272,12 +304,18 @@ def create_app(
         async with mcp.run():
             yield
 
+    views = [
+        Route("/admin/health", admin_view, methods=["GET"]),
+        Route("/admin/findings", admin_view, methods=["GET"]),
+        Route("/admin/findings/{finding}/dismiss", admin_view, methods=["POST"]),
+    ]
     return Starlette(
         routes=[
             Route("/healthz", healthz),
             Route("/internal/cache/clear", clear_cache, methods=["POST"]),
             Route("/mcp", endpoint=mcp),
             Route("/index", endpoint=_Index(mcp), methods=["GET"]),
+            *(views if admin_views else []),
         ],
         lifespan=lifespan,
     )

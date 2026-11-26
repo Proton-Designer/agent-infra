@@ -60,6 +60,8 @@ def build() -> object:
         search=s.search,
         index_tokens=s.index_max_tokens if s.index_note else None,
         state_path=s.state_path,
+        admin_views=s.admin_views,
+        eval_report=s.eval_report,
     )
 
 

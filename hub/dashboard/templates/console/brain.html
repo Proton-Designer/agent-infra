@@ -2,6 +2,7 @@
 {% block title %}Brain · Agent Hub{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="/dashboard/static/brain-viz.css">
+<link rel="stylesheet" href="/dashboard/static/brain-health.css">
 <section class="bv" id="bv" data-graph="/dashboard/brain/graph.json" data-stream="/dashboard/brain/graph/stream">
 <div class="bv-search">
 <form class="inline" hx-get="/dashboard/brain/search" hx-target="#brain-results" hx-swap="outerHTML" hx-trigger="submit, keyup changed delay:400ms from:find input">
@@ -38,6 +39,10 @@
 <div class="bv-pane" data-pane="recent" hidden><ul class="bv-list" id="bv-recent"></ul></div>
 <div class="bv-pane" data-pane="unres" hidden><ul class="bv-list" id="bv-unres"></ul></div>
 </aside>
+</div>
+<div class="bh" aria-label="Brain health">
+<div id="bh-top" hx-get="/dashboard/brain/health" hx-trigger="load, every 60s" hx-swap="innerHTML"><p class="muted">Loading Brain health…</p></div>
+<div id="bh-findings" hx-get="/dashboard/brain/findings" hx-trigger="load" hx-swap="innerHTML"><p class="muted">Loading findings…</p></div>
 </div>
 </section>
 {% endblock %}
