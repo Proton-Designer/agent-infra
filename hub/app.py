@@ -35,9 +35,8 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest
+from hub.delivery import digest, hook_presence
 from hub.delivery.digest_api import router as digest_router
-from hub.delivery import hook_presence
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
 from hub.delivery.librarian_gate import Gate
