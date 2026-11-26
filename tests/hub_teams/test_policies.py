@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from hub_teams import dialogs, policies
+from hub_teams import policies
 from hub_teams.spec import Member, Policies
 
 LEAD = Member("l", "Lead", "lead", None, "sonnet")
@@ -154,62 +154,4 @@ def test_pane_busy_signals():
     )  # blank rows below do not hide it
     assert not policies.pane_busy("done\n❯ \n") and not policies.pane_busy(
         "✢ Working… (1s)\n" + "line\n" * 20
-    )
-
-
-# ---------------------------------------------------------------- dialogs (the same screens the Jarvis supervisor handles)
-MCP = "  3 new MCP servers found in this project\n  ❯ [{a}] hub\n    [{b}] brain\n       Enable selected\n Space to select"
-
-
-def test_dialog_answers():
-    keys: list[str] = []
-    nap = lambda s: None  # noqa: E731
-    assert dialogs.answer_once(
-        "Quick safety\n ❯ No, exit\n   Yes, I trust this folder", keys.append, nap
-    ) == "trust" and keys == ["Down", "Enter"]
-    keys.clear()
-    assert dialogs.answer_once(
-        "WARNING bypass\n ❯ No, exit\n    Yes, I accept", keys.append, nap
-    ) == "trust" and keys == ["Down", "Enter"]
-    keys.clear()
-    assert dialogs.answer_once(MCP.format(a="✔", b=" "), keys.append, nap) == "mcp"
-    assert keys == [
-        "Down",
-        "Space",
-        "Down",
-        "Enter",
-    ]  # never a bare Enter on a row (it would untick it)
-    keys.clear()
-    assert dialogs.answer_once(
-        "❯ 1. I am using this for local development\n  2. Exit", keys.append, nap
-    ) == "channels" and keys == ["Enter"]
-    assert dialogs.answer_once("❯ \n  ⏵⏵ bypass permissions on", keys.append, nap) == ""
-
-
-def test_settle_walks_a_whole_restart():
-    screens = [
-        "No, exit\nYes, I trust",
-        "No, exit\nYes, I accept",
-        MCP.format(a="✔", b="✔"),
-        "I am using this for local development\nExit",
-        "❯\n bypass permissions on",
-        "❯\n bypass permissions on",
-    ]
-    i = {"n": 0}
-    seen: list[str] = []
-
-    def key(k):
-        if k == "Enter":
-            i["n"] += 1
-
-    ok = dialogs.settle(
-        lambda: screens[min(i["n"], len(screens) - 1)],
-        key,
-        sleep=lambda s: None,
-        poll=0,
-        on_dialog=seen.append,
-    )
-    assert ok and seen == ["trust", "trust", "mcp", "channels"]
-    assert not dialogs.settle(
-        lambda: "still loading", key, sleep=lambda s: None, poll=0, timeout=0.01
     )

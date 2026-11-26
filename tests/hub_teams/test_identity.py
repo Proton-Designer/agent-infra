@@ -3,13 +3,15 @@ identity check (anonymous or absent -> relaunch at idle only), the permission ru
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from hub_teams import dialogs, identity, launcher
+from hub_teams import dialogs, identity, launcher, trust
 from hub_teams.hooks import session_start
 from hub_teams.spec import parse_spec, spec_dict_from_hub
 from hub_teams.supervisor import TeamSupervisor
@@ -424,46 +426,143 @@ def test_an_adopted_member_comes_back_with_its_own_profile_plus_identity_and_man
     assert "--setting-sources project,local" in sh and "--strict-mcp-config" in sh
 
 
-RESUME = """
- This session is 3h 2m old and 240k tokens.
- Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
- ❯ 1. Resume from summary (instant, recommended)
-   2. Resume full session as-is
-   3. Don't ask again
- Enter to confirm · Esc to cancel
+RULE = "─" * 60 + "\n"
+RESUME = (
+    RULE
+    + """  This session is 3h 2m old and 240k tokens.
+  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+  ❯ 1. Resume from summary (instant, recommended)
+    2. Resume full session as-is
+    3. Don't ask again
+  Enter to confirm · Esc to cancel
 """
-QUOTA = """
- This conversation has been inactive for 5h and is 300k tokens long.
-   Resume
- ❯ Start a new conversation
- Esc to dismiss
+)
+QUOTA = (
+    RULE
+    + """  This conversation has been inactive for 5h and is 300k tokens long.
+    Resume
+  ❯ Start a new conversation  Claude can look this one up if you refer to it later
+  Esc to dismiss
 """
+)
+# captured from Claude Code 2.1.332 in the scratch proof
+CHANNELS = (
+    RULE
+    + """  WARNING: Loading development channels
+  --dangerously-load-development-channels is for local channel development only. Do not use this option to run
+  channels you have downloaded off the internet.
+  Please use --channels to run a list of approved channels.
+  Channels: server:hub
+  ❯ 1. I am using this for local development
+    2. Exit
+  Enter to confirm · Esc to cancel
+"""
+)
+TRUST = """  Do you trust the files in this folder?
+    No, exit
+  ❯ Yes, I trust this folder
+  Enter to confirm · Esc to cancel
+"""
+BYPASS = """  WARNING: Claude Code running in Bypass Permissions mode
+  ❯ 1. No, exit
+    2. Yes, I accept
+  Enter to confirm · Esc to cancel
+"""
+MCP = """  2 new MCP servers found in this project
+  ❯ [✔] hub
+    [ ] brain
+      Enable selected
+  Space to select · Enter to confirm
+"""
+INPUT_BOX = "─" * 60 + "\n❯ \n" + "─" * 60 + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
 
 
-def test_resume_dialogs_are_answered_with_the_same_conversation():
+def press(pane: str) -> tuple[str, list[str]]:
     keys: list[str] = []
-    assert dialogs.answer_once(RESUME, keys.append, lambda s: None) == "resume" and keys == [
-        "Down",
-        "Enter",
-    ]
-    keys.clear()
-    assert dialogs.answer_once(QUOTA, keys.append, lambda s: None) == "resume" and keys == [
-        "Up",
-        "Enter",
-    ]
-    keys.clear()
-    quoted = (
-        RESUME + "\\n❯ \\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\\n"
-    )  # a transcript talking about it
-    assert dialogs.answer_once(quoted, keys.append, lambda s: None) == "" and keys == []
-    assert dialogs.showing_dialog(RESUME) and dialogs.showing_dialog(QUOTA)
-    assert not dialogs.showing_dialog(quoted) and not dialogs.showing_dialog(PROMPT)
+    return dialogs.answer_once(pane, keys.append, lambda s: None), keys
+
+
+def test_only_the_resume_prompts_and_our_own_channel_warning_are_ever_answered():
+    assert press(RESUME) == ("resume", ["Down", "Enter"])
+    assert press(QUOTA) == ("resume", ["Up", "Enter"])
+    assert press(CHANNELS) == ("channels", ["Enter"])
+    assert press(CHANNELS.replace("server:hub", "server:hub, server:evil")) == ("", [])
+    assert press(CHANNELS.replace("server:hub", "server:other")) == ("", [])
+    for permission in (
+        TRUST,
+        BYPASS,
+        MCP,
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel",
+    ):
+        assert press(permission) == ("", []) and dialogs.showing_dialog(permission)
+        assert not dialogs.settle(
+            lambda p=permission: p,
+            lambda k: pytest.fail(k),
+            sleep=lambda s: None,
+            poll=0,
+            timeout=0.01,
+        )
+
+
+def test_a_transcript_quoting_any_of_those_prompts_presses_nothing_and_is_a_normal_prompt():
+    for quoted in (
+        RESUME,
+        QUOTA,
+        CHANNELS,
+        TRUST,
+        BYPASS,
+        MCP,
+        "No, exit\nYes, I trust this folder",
+    ):
+        pane = "⏺ The screen said:\n" + quoted + "⏺ done\n" + INPUT_BOX
+        assert press(pane) == ("", []), quoted
+        assert not dialogs.showing_dialog(pane) and dialogs.at_prompt(pane)
+
+
+def test_a_restart_walks_its_dialogs_to_the_prompt():
+    screens, n, seen = [CHANNELS, RESUME, INPUT_BOX], {"i": 0}, []
+
+    def key(k):
+        n["i"] += k == "Enter"
+
+    assert dialogs.settle(
+        lambda: screens[min(n["i"], 2)], key, sleep=lambda s: None, poll=0, on_dialog=seen.append
+    )
+    assert seen == ["channels", "resume"]
+
+
+def test_trust_is_written_for_the_teams_own_folder_only_and_bypass_is_a_setting(idrig, tmp_path):
+    cfg = tmp_path / "claude.json"
+    cfg.write_text(json.dumps({"keep": 1, "projects": {"/x": {"hasTrustDialogAccepted": False}}}))
+    cfg.chmod(0o640)
+    assert trust.ensure_trusted(idrig.home, cfg) and not trust.ensure_trusted(idrig.home, cfg)
+    d = json.loads(cfg.read_text())
+    assert d["keep"] == 1 and d["projects"]["/x"] == {"hasTrustDialogAccepted": False}
+    assert d["projects"][os.path.realpath(idrig.home)] == {"hasTrustDialogAccepted": True}
+    assert cfg.stat().st_mode & 0o777 == 0o640 and "enabledMcpjsonServers" not in cfg.read_text()
+    for refused in (Path.home(), Path.home().parent, Path("/"), tmp_path / "missing"):
+        assert not trust.ensure_trusted(refused, cfg)
+    cfg.write_text("{broken")
+    assert not trust.ensure_trusted(idrig.home, cfg) and cfg.read_text() == "{broken"
+    assert trust.config_path() is None  # a test run never writes the real config
+    spec = idrig.reg.load("agent-hub")[0]  # type: ignore[index]
+    s = launcher.render_settings(spec, spec.member(E1))
+    assert s["skipDangerousModePermissionPrompt"] is True and "enableAllProjectMcpServers" not in s
+
+
+def test_starting_a_member_pre_trusts_its_home(idrig, tmp_path, monkeypatch):
+    cfg = tmp_path / "claude.json"
+    monkeypatch.setenv("TEAM_CLAUDE_CONFIG", str(cfg))
+    idrig.tick(40)
+    assert (
+        idrig.host.opened and json.loads(cfg.read_text())["projects"][os.path.realpath(idrig.home)]
+    )
 
 
 def test_a_member_at_a_dialog_is_said_out_loud_once_after_two_minutes(idrig):
     for a in SID:
         idrig.host.claude(a)
-    menu = "Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\nEnter to confirm · Esc to cancel\\n"
+    menu = TRUST
     idrig.host.panes["eng1"] = menu
     idrig.host.panes["lead"] = menu
     idrig.tick(100)

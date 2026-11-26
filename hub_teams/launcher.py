@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from hub_teams import dialogs, identity
+from hub_teams import dialogs, identity, trust
 from hub_teams.spec import Member, TeamSpec
 from hub_teams.tmuxio import SHELLS, Tmux
 
@@ -63,7 +63,11 @@ def desktop_allowed(spec: TeamSpec, m: Member) -> bool:
 def render_settings(spec: TeamSpec, m: Member) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
+    # the team's bypass mode was chosen when it was created: recorded as the documented setting (read from --settings), so the
+    # one-time acceptance dialog does not appear and nothing answers it off the screen
+    bypass = spec.policies.permission_mode == "bypassPermissions"
     return {
+        **({"skipDangerousModePermissionPrompt": True} if bypass else {}),
         "permissions": {"defaultMode": spec.policies.permission_mode, "deny": deny},
         "hooks": {
             "SessionStart": [
@@ -296,6 +300,7 @@ class TeamLauncher:
 
     def _open_window(self, spec: TeamSpec, m: Member) -> bool:
         sh = self.write_files(spec, m)
+        trust.ensure_trusted(spec.home_dir)  # in config, so no trust prompt needs answering
         cmd = f"bash {shlex.quote(str(sh))}"
         s = spec.tmux_session
         if self.t.has_session(s) and m.window in self.t.windows(s):
