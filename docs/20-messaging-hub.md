@@ -116,6 +116,19 @@ Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selft
 - **Cursor**: each member keeps `last_read_seq` per room; `read_inbox` returns messages with `seq > cursor` across rooms; `mark_read(up_to_seq)` advances it. Delivery is at-least-once; agents dedupe by `id`.
 - **Wake**: after a message commits, the dispatcher looks at each recipient. If the recipient has a live connection, push is enough. If not, and `notify` says this message matters (DM, mention, task assigned, or `notify=all`), fire the agent's wake (section 8), subject to rate limits.
 
+### Role addressing (HUB_ROLES=1)
+
+`send(to_agent="reviewer@", ...)`, `post_task(to_agent="reviewer@", ...)`, `POST /v1/dm/reviewer@/messages` and a directive's
+`agent_ids: ["reviewer@"]` go to ONE holder of the role, chosen by fixed rules: not revoked, expired or paused; below the quota hold
+line; allowed to receive a DM from this sender; then presence evidence (working or idle first), fewest unread messages for it, and the
+one given something longest ago. The choice and its reason are recorded; the message header says `via-role:reviewer@` and the envelope
+`to_role`. With no eligible holder the message is queued to the role (`state: queued_role`), retried every 15 s, never dropped or
+broadcast; if it can never be sent the sender gets a system notice. Only Ayman grants roles (console agent popup, or
+`PUT|DELETE /v1/roles/{role}/holders/{agent}`). `list_roles` (owner and local agents) shows holders and presence only. A role address
+only ever opens a DM; reply_to and attachments are not accepted with it. Flag off: `x@` is an unknown agent, as before.
+A role nobody was ever granted is refused at send (422), never queued. A directive to `role@` with no eligible holder is refused (409) instead of queued (follow-up).
+
+
 ## 7. API
 
 REST (JSON, `Authorization: Bearer <token>`, prefix `/v1`):
