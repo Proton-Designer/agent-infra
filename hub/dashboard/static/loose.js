@@ -16,6 +16,7 @@
     sync();
     if (fade) {  // a short opacity fade of the content only; the media query in teams.css switches it off for reduced motion
       root.classList.remove("lfade"); void root.offsetWidth; root.classList.add("lfade");
+      clearTimeout(set._t); set._t = setTimeout(function () { root.classList.remove("lfade"); }, 200);  // drop it after the 120 ms fade, or every later filter change / live refresh replays it (a blink)
     }
   }
   root.setAttribute("data-view", load() || "list");  // before the fragment arrives: no flash of the wrong view
