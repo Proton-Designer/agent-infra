@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -156,6 +157,17 @@ async def messaging(c: Ctx) -> None:
     lines = [m for m in msgs if isinstance(m, str)]
     owner = [x for x in lines if "hello from the owner" in x]
     peer = [x for x in lines if "hello from a peer" in x]
+    await c.call(
+        a, "POST", f"/v1/dm/{b}/messages", json={"body": "with data", "data": {"smoke": "w214"}}
+    )
+    seen = await c.tool(b, "read_inbox", {"mark_read": False})
+    whole = (
+        [m for m in seen.get("messages", []) if "with data" in str(m)]
+        if isinstance(seen, dict)
+        else []
+    )
+    record("compact: small data arrives with the message", bool(whole) and '\n= {"smoke":"w214"}' in str(whole[0]),
+           str(whole[0]).split("\n")[0][:60] if whole else "not seen")  # fmt: skip
     record(
         "compact read_inbox: format and legend",
         str(got.get("format", "")).startswith("compact"),
@@ -642,6 +654,257 @@ async def role_addressing(c: Ctx) -> None:
     )
     r = await c.call(sender, "POST", f"/v1/dm/{TAG}-nobody@/messages", json={"body": "x"})
     record("an unknown role is refused (422)", r.status_code == 422, r.status_code)
+    # W2-2: a directive to a role nobody holds waits, then goes to the one granted later
+    later, third = f"{TAG}-later", n("r3")
+    c.make(third)
+    await c.call("ayman", "PUT", f"/v1/roles/{later}/holders/{third}")  # a role exists once granted
+    await c.call("ayman", "DELETE", f"/v1/roles/{later}/holders/{third}")
+    r = await c.call("ayman", "POST", "/v1/directives", json={"title": "role smoke", "definition_of_done": "seen",
+                     "assign": {"agent_ids": [f"{later}@"]}})  # fmt: skip
+    made = r.json() if r.status_code == 201 else {}
+    record("a directive to an unheld role waits", made.get("waiting_for") == [f"{later}@"] and made.get("assignees") == [],
+           r.status_code if r.status_code != 201 else made.get("waiting_for"))  # fmt: skip
+    if not made:
+        return
+    await c.call("ayman", "PUT", f"/v1/roles/{later}/holders/{third}")
+
+    async def assigned() -> Any:
+        got = (await c.call("ayman", "GET", f"/v1/directives/{made['id']}")).json()
+        return got if not got.get("waiting_for") and got.get("assignees") else None
+
+    got = await until(assigned, 90)
+    record("it is assigned once to the holder granted later", bool(got) and len(got["assignees"]) == 1,
+           len(got["assignees"]) if got else "still waiting after 90 s")  # fmt: skip
+
+
+async def new_room(c: Ctx, name: str, members: list[str]) -> str:
+    r = await c.call("ayman", "POST", "/v1/rooms", json={"name": name, "members": members})
+    if r.status_code != 201:
+        raise RuntimeError(f"room not made: {r.status_code}")
+    return r.json()["id"]
+
+
+def sent(answer: Any) -> bool:
+    return isinstance(answer, dict) and "id" in answer
+
+
+async def until_refused(turns: int, turn: Any) -> tuple[int, str]:
+    """(how many went through, the refusal). `turn(i)` makes the i-th call."""
+    for i in range(turns):
+        got = await turn(i)
+        if not sent(got):
+            return i, str(got)[-90:]
+    return turns, ""
+
+
+async def group_loops(c: Ctx) -> None:
+    """W2-1 (flag: pair limit): work handed out and reported is not a loop; rings, flip loops and task ping-pong are."""
+    leads, engs = [n("gl1"), n("gl2")], [n(f"ge{i}") for i in range(6)]
+    for who in (*leads, *engs):
+        c.make(who)
+    rooms = [await new_room(c, f"{TAG}-work{i}", [*leads, *engs]) for i in range(2)]
+    passed, first = 0, ""
+    for i in range(50):  # two leads, six engineers, two rooms: under the send limits
+        lead, eng, room = leads[i % 2], engs[i % 6], rooms[i % 2]
+        task = await c.tool(
+            lead, "post_task", {"title": f"round {i}", "spec": "x", "room": room, "mentions": [eng]}
+        )
+        if not sent(task):
+            first = first or f"post {i}: {str(task)[-70:]}"
+            continue
+        await c.tool(eng, "claim_task", {"message_id": task["id"]})
+        ack = await c.tool(eng, "send", {"room": room, "text": "on it", "mentions": [lead]})
+        done = await c.tool(eng, "update_task", {"message_id": task["id"], "task_state": "review"})
+        if sent(ack) and isinstance(done, dict):
+            passed += 1
+        else:
+            first = first or f"round {i}: {str(ack)[-60:]} / {str(done)[-60:]}"
+    record("loops: 50 rounds of post_task work all pass", passed == 50, f"{passed}/50 {first}")
+
+    ring = [n(f"gr{i}") for i in range(3)]
+    for who in ring:
+        c.make(who)
+    room = await new_room(c, f"{TAG}-ring", ring)
+    went, why_not = await until_refused(
+        15, lambda i: c.tool(ring[i % 3], "send", {"room": room, "text": "your turn", "mentions": [ring[(i + 1) % 3]]})
+    )  # fmt: skip
+    record(
+        "loops: a ring of three mentions is stopped",
+        0 < went < 15 and "hop" in why_not,
+        f"{went} went; {why_not}",
+    )
+
+    a, b = n("gf1"), n("gf2")
+    c.make(a)
+    c.make(b)
+    task = await c.tool(a, "post_task", {"title": "flip", "spec": "x", "to_agent": b})
+    await c.tool(b, "claim_task", {"message_id": task["id"]})
+
+    flipped: list[bool] = []
+
+    async def flip_then_send(i: int) -> Any:
+        if i % 2 == 0:
+            state = "input_required" if i % 4 == 0 else "working"
+            got = await c.tool(b, "update_task", {"message_id": task["id"], "task_state": state})
+            flipped.append(isinstance(got, dict))
+        who, other = (a, b) if i % 2 == 0 else (b, a)
+        return await c.tool(who, "send", {"to_agent": other, "text": "again"})
+
+    went, why_not = await until_refused(16, flip_then_send)
+    record(
+        "loops: flipping a task's state does not reset the count",
+        # either breaker ends it (the staging pair limit of 4 comes first); a reset by a flip would defeat both
+        went < 16 and "409" in why_not and bool(flipped) and all(flipped),
+        f"{went} went, {sum(flipped)} flips; {why_not}",
+    )
+
+    pp = [n("gp1"), n("gp2")]
+    for who in pp:
+        c.make(who)
+    room = await new_room(c, f"{TAG}-pingpong", pp)
+    went, why_not = await until_refused(
+        16, lambda i: c.tool(pp[i % 2], "post_task", {"title": f"back {i}", "spec": "x", "room": room, "mentions": [pp[(i + 1) % 2]]})
+    )  # fmt: skip
+    record("loops: a task ping-pong is stopped", went < 16, f"{went} of 16 went; {why_not}")
+
+
+async def case_cards(c: Ctx) -> None:
+    """W2-15: cards only from a listed room, only for its members, accepted only by Ayman."""
+    names = ("cards: built from a listed room only", "cards: a non-member gets nothing",
+             "cards: an admin's accept is 403, Ayman's goes through", "cards: rejected: out of the listing at once",
+             "cards: made owner-only: out of the listing at once", "cards: left the room: out of the listing at once",
+             "cards: hint hook: smaller model told, strongest tier and flag off not")  # fmt: skip
+    # asking the hub would build its card list (kept 60 s) before the tasks below exist: look at the build instead
+    if not Path(c.a.repo, "hub", "teams", "cards.py").is_file():  # noqa: ASYNC240
+        for name in names:
+            record(name, None, "case cards are not on this build (W2-15 not merged)")
+        return
+    words = "Repair inbox pagination ordering"
+    member, outsider, admin = n("cm"), n("co"), n("ca")
+    for who in (member, outsider, admin):
+        c.make(who)
+    rows(c.a.scratch, "UPDATE agents SET trust_tier='owner', scopes=? WHERE id=?",
+         (json.dumps(["admin", "hub:read", "hub:send", "hub:tasks"]), admin))  # fmt: skip
+    made: dict[str, str] = {}
+    for team in (
+        "smoke-cards",
+        "smoke-nocards",
+    ):  # only the first room is in BRAIN_CARD_ROOMS (staging-smoke.sh)
+        lead = f"{team}-lead-1"
+        c.make(lead, LEAD_SCOPES)
+        r = await c.call("ayman", "POST", "/v1/teams", json={"id": team, "name": team, "color": "violet", "host": "mini",
+                         "home_dir": f"{c.a.scratch}/{team}",
+                         "members": [{"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"}]})  # fmt: skip
+        if r.status_code != 201:
+            record(names[0], False, f"team {team}: {r.status_code}")
+            return
+        await c.call("ayman", "POST", f"/v1/teams/{team}/room/sync")
+        set_team_running(c.a.scratch, team)
+        if team == "smoke-cards":
+            await c.call(
+                "ayman", "POST", f"/v1/rooms/team-{team}/members", json={"agent_ids": [member]}
+            )
+            rows(c.a.scratch, "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,'Engineer','sonnet',?)",
+                 (team, member, "2026-11-26T00:00:00.000Z"))  # fmt: skip
+        # one card to keep, one Ayman will reject, one that will turn owner-only
+        for key in ("main", "reject", "later") if team == "smoke-cards" else ("other",):
+            title = f"{words} {key}"
+            task = await c.tool(
+                lead, "add_pipeline_task", {"team": team, "title": title, "details": title}
+            )
+            tid = (
+                str(task.get("id") or (task.get("task") or {}).get("id") or "")
+                if isinstance(task, dict)
+                else ""
+            )
+            await c.tool(lead, "move_task", {"task_id": tid, "stage": "in_progress"})
+            moved = await c.tool(lead, "move_task", {"task_id": tid, "stage": "complete"})
+            state = rows(c.a.scratch, "SELECT state FROM tasks WHERE message_id=?", (tid,))
+            if not state or state[0][0] != "completed":
+                record(names[0], False, f"task not completed: {str(task)[:60]} / {str(moved)[:60]}")
+                return
+            made[key] = tid
+
+    async def seen(who: str) -> list[str]:
+        r = await c.call(who, "GET", "/v1/agents/me/cards", params={"q": words, "k": 10})
+        return (
+            [x["derived_from"] for x in r.json().get("cards", [])]
+            if r.status_code == 200
+            else [f"HTTP {r.status_code}"]
+        )
+
+    built_at = time.monotonic()  # the first listing builds the card list, kept for 60 s
+    owner, mine, theirs = await seen("ayman"), await seen(member), await seen(outsider)
+    record(names[0], made["main"] in owner and made["other"] not in owner,
+           f"listed room: {made['main'] in owner}; unlisted: {made['other'] in owner}; member sees it: {made['main'] in mine}")  # fmt: skip
+    card = f"/v1/agents/me/cards/{made['main']}"
+    direct = (await c.call(outsider, "GET", card)).status_code
+    record(
+        names[1],
+        made["main"] in mine and theirs == [] and direct == 404,
+        f"member {len(mine)}; outsider list {theirs}, card {direct}",
+    )
+    got = await c.call("ayman", "GET", card)
+    digest = got.json().get("content_hash", "") if got.status_code == 200 else ""
+    accept = f"/v1/cards/{made['main']}/accept"
+    no = (await c.call(admin, "POST", accept, params={"content_hash": digest})).status_code
+    yes = await c.call("ayman", "POST", accept, params={"content_hash": digest})
+    record(names[2], no == 403 and yes.status_code == 200 and yes.json().get("state") == "validated",
+           f"admin {no}; Ayman {yes.status_code}")  # fmt: skip
+
+    # W2-16: the real hook script, as Claude Code runs it, for a member whose command fails twice
+    async def hint(pid: int, model: str, flag: str) -> str:
+        folder = Path(c.a.scratch, f"hook{pid}")
+        folder.mkdir(mode=0o700, exist_ok=True)  # noqa: ASYNC240
+        sid = f"smoke{pid}"
+        with os.fdopen(os.open(folder / f"{sid}.token", os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            f.write(c.tok[member])
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": c.a.scratch, "HUB_URL": c.a.hub, "HUB_SESSION_DIR": str(folder),
+               "HUB_CLAUDE_PID": str(pid), "BRAIN_CARD_HOOK": flag}  # fmt: skip
+        failed = json.dumps({"session_id": sid, "model": model, "tool_name": "Bash", "tool_input": {"command": "run it"},
+                             "error": f"Exit code 1\nValueError: {words} broke"})  # fmt: skip
+        script = str(Path(c.a.repo, "integrations/claude-code/plugin/scripts/hub_hook.py"))
+        said = ""
+        for _ in range(2):  # the second identical failure is the struggle
+            done = await asyncio.to_thread(subprocess.run, [sys.executable, script, "tool-failed"], input=failed,
+                                           capture_output=True, text=True, timeout=30, env=env)  # fmt: skip
+            said += done.stdout
+        return said
+
+    smaller = await hint(4201, "claude-sonnet-5-5", "1")
+    strongest, off = (
+        await hint(4202, "claude-opus-5-5", "1"),
+        await hint(4203, "claude-sonnet-5-5", ""),
+    )
+    record(names[6], made["main"] in smaller and "get_card" in smaller and not strongest and not off,
+           f"smaller model hinted: {made['main'] in smaller}; strongest tier output {len(strongest)}; flag off output {len(off)}")  # fmt: skip
+
+    # a cache may delay a NEW card, never a removal: all inside the 60 s the built list is kept
+    async def gone(name: str, key: str, change: Any) -> None:
+        before = made[key] in await seen(member)
+        done = await change()
+        after = await seen(member)
+        direct = (await c.call(member, "GET", f"/v1/agents/me/cards/{made[key]}")).status_code
+        age = time.monotonic() - built_at
+        record(name, before and made[key] not in after and direct == 404 and age < 60,
+               f"listed before: {before}; after: {made[key] in after}; by id {direct}; list built {age:.0f} s earlier; {str(done)[:40]}")  # fmt: skip
+
+    async def reject() -> Any:
+        return (await c.call("ayman", "POST", f"/v1/cards/{made['reject']}/reject")).status_code
+
+    async def owner_only() -> Any:
+        got = await c.tool("smoke-cards-lead-1", "ledger_add",
+                           {"task_id": made["later"], "type": "DECISION", "text": "this is owner-only"})  # fmt: skip
+        return "ledger line added" if isinstance(got, dict) else got
+
+    async def leave() -> Any:
+        return (
+            await c.call("ayman", "DELETE", f"/v1/rooms/team-smoke-cards/members/{member}")
+        ).status_code
+
+    await gone(names[3], "reject", reject)
+    await gone(names[4], "later", owner_only)
+    await gone(names[5], "main", leave)
 
 
 async def decision_ledger(c: Ctx) -> None:
@@ -1041,6 +1304,8 @@ async def run(a: argparse.Namespace) -> None:
             quota_delivery,
             wake_ladder,
             role_addressing,
+            group_loops,
+            case_cards,
             decision_ledger,
             ask_the_owner,
             attention_rules,
