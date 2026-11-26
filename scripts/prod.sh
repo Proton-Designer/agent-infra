@@ -13,7 +13,7 @@
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
 #   scripts/prod.sh hub ARGS...           the hub admin CLI on the production db (agent list, token rotate ID, ...)
-#   scripts/prod.sh brain ARGS...         the brain CLI with the production env (rebuild, suggest-links, status); rebuild needs the indexer stopped
+#   scripts/prod.sh brain ARGS...         the brain CLI with the production env (rebuild, suggest-links, status); rebuild needs the indexer stopped; rebuild --diff does not
 #   scripts/prod.sh restore-check FILE    open a backup read-only: integrity_check + row counts (the restore drill)
 # --dry-run (install): render into a fresh mktemp dir; no .venv change, no network, no launchctl, no dirs created.
 # Layout: docs/runbooks/production.md. Secrets are files (0600) or Keychain items, never plists.

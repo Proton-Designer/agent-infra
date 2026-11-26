@@ -590,6 +590,11 @@ def test_ops_brain_runs_the_brain_cli_with_the_production_env(tmp_path, monkeypa
     monkeypatch.setattr(om, "_indexer_running", lambda: True)
     assert ops_main(["brain", "rebuild"]) == 1 and not seen
     assert "indexer is running" in capsys.readouterr().err
+    ops_main(["brain", "rebuild", "--diff"])  # reads only: runs beside the indexer
+    assert seen["a"][-3:] == ["brain", "rebuild", "--diff"]
+    seen.clear()
+    assert ops_main(["brain", "wipe", "--yes", "--diff"]) == 1 and not seen
+    capsys.readouterr()
     assert (
         ops_main(["brain", "wipe", "--yes"]) == 1 and not seen
     )  # a wipe is just as destructive (eng3 S2)

@@ -199,3 +199,42 @@ async def test_neo4j_calls_of_v2_are_fixed_text_and_v1_upsert_is_untouched():
         props = next(p["props"] for q, p in driver.log if q == c.MERGE_NOTE)
         keys = next(p["keys"] for q, p in driver.log if q == c.LINK_KEYS)
         assert ("maturity" in props) is strict and ("n" in keys) is strict
+
+
+async def test_the_live_diff_never_opens_the_indexer_state_and_only_reads_the_graph(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from brain import rebuild_diff, service
+
+    drive, root, parent, *_ = await make()
+    drive.add_file("Alpha.md", GOOD, parent)
+    built = await build_in_memory(drive, root, True)
+    calls: list[str] = []
+
+    class LiveGraph:  # anything but these two would raise: the diff writes nothing
+        async def snapshot(self):
+            calls.append("snapshot")
+            return {k: dict(v) for k, v in built.notes.items()}, set().union(*built.edges.values())
+
+        async def close(self):
+            calls.append("close")
+
+    async def no_state(path: str):
+        assert path == ":memory:", "the live state file was opened"
+        return await real_open(path)
+
+    real_open = IndexerState.open
+    state_file = tmp_path / "indexer.db"
+    state_file.write_bytes(b"the running indexer's own state")
+    before = state_file.stat()
+    monkeypatch.setattr(rebuild_diff.IndexerState, "open", no_state)
+    monkeypatch.setattr(service, "open_drive", lambda settings: drive)
+    monkeypatch.setattr(service, "load_graph", lambda settings: LiveGraph())
+    settings = SimpleNamespace(root_folder_id=root, indexer_v2=True, state_path=str(state_file))
+    assert await rebuild_diff.run_live(settings) == []
+    assert calls == ["snapshot", "close"]
+    assert state_file.read_bytes() == b"the running indexer's own state"
+    assert state_file.stat().st_mtime_ns == before.st_mtime_ns
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["indexer.db"]

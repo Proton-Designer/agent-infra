@@ -47,6 +47,16 @@ def token_store(settings: BrainSettings, *, explicit_file: bool | None = None) -
     )
 
 
+def open_drive(settings: BrainSettings) -> Any:
+    """The read-only Drive client the indexer uses."""
+    try:
+        resolved = resolve_credentials(settings.google_sa_key_file, token_store(settings))
+    except AuthError as e:
+        raise IndexerError(str(e)) from e
+    log.info("drive credentials", extra={"kind": resolved.kind})  # never the key or the email
+    return GoogleDrive.from_credentials(resolved.creds)
+
+
 def load_graph(settings: BrainSettings) -> Any:
     """Neo4jGraph from brain/graph.py (TASK-012), imported lazily so brain/ works without it."""
     try:
@@ -65,12 +75,7 @@ def load_graph(settings: BrainSettings) -> Any:
 async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, EventSink, Any]:
     if not settings.root_folder_id:
         raise IndexerError("BRAIN_ROOT_FOLDER_ID is not set (the Drive ID of the brain folder)")
-    try:
-        resolved = resolve_credentials(settings.google_sa_key_file, token_store(settings))
-    except AuthError as e:
-        raise IndexerError(str(e)) from e
-    log.info("drive credentials", extra={"kind": resolved.kind})  # never the key or the email
-    drive = GoogleDrive.from_credentials(resolved.creds)
+    drive = open_drive(settings)
     graph = load_graph(settings)
     state = await IndexerState.open(settings.state_path)
     events: EventSink = NullEvents()
