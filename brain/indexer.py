@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -34,13 +35,17 @@ from brain.docs import (
     normalize_export,
 )
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
-from brain.model import DriveFile
+from brain.mcp.access import ALIASES, RESTRICTED
+from brain.model import DriveFile, ParsedNote
 from brain.parser import (
     MAX_PARSE_BYTES,
+    domain_for,
     is_private_head,
     may_hold_restricted,
     normalize_name,
     parse_note,
+    slugify,
+    title_from_filename,
 )
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
@@ -94,6 +99,41 @@ def _error_kind(parse_error: str) -> str:
 
 
 TOMBSTONE_DAYS = 30
+BROKEN_PREFIX = (
+    "broken frontmatter: "  # the finding's reason (W2-12): fixed words and an error class
+)
+_MAY_HIDE = re.compile(r"visib|private", re.IGNORECASE)
+
+
+def may_be_hidden(text: str) -> bool:
+    """For a header that does not parse: could it be trying to say the note is private? The whole block (or, never closed, the
+    whole text) is searched for the words, however they were written. A false positive only leaves a note out."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    return bool(_MAY_HIDE.search(frontmatter.block(text) or text))
+
+
+def _restricted_folder(path: str) -> bool:
+    """Does the note already SIT in a restricted domain (under its old top-level name too)? A header that cannot be read may ask
+    for something stricter than that folder, so such a note is not shown at all."""
+    top, _, rest = domain_for(path).partition("/")
+    domain = ALIASES.get(top, top) + ("/" + rest if rest else "")
+    return any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
+
+
+def _stripped(f: DriveFile, note: ParsedNote) -> ParsedNote:
+    """W2-12: a note whose header does not parse is a bare pointer: title from the file name, domain from the folders, and
+    nothing read out of its text."""
+    title = title_from_filename(f.name)
+    error = (note.parse_error or "frontmatter: ValueError").split(":")[1].strip()
+    return ParsedNote(
+        title=title,
+        slug=slugify(title),
+        domain=domain_for(f.path),
+        metadata_only=note.metadata_only,
+        parse_error=note.parse_error,
+        broken=True,
+        schema=[BROKEN_PREFIX + error],
+    )
 
 
 def _now() -> str:
@@ -339,11 +379,17 @@ class Indexer:
             note.parse_error, note.broken = top.parse_error, top.broken
         if note.private:
             return await self._make_private(f, prev)
-        if (
-            note.broken
-        ):  # v2, fail closed: what cannot be read may say "private" or name another domain
-            return await self._make_unreadable(f, prev, "frontmatter does not parse")
-        if note.domain_unsure and may_hold_restricted(path):
+        if note.broken:  # v2: never guess what it says
+            error = _stripped(f, note).schema[0]
+            # fail closed: it may be trying to say "private", or the folder allows it to name a restricted domain
+            if may_be_hidden(head_matter or text or "private"):
+                return await self._make_unreadable(f, prev, f"{error}; may be private")
+            if may_hold_restricted(path) or _restricted_folder(path):
+                return await self._make_unreadable(
+                    f, prev, f"{error}; domain cannot be determined or is restricted"
+                )
+            note = _stripped(f, note)
+        elif note.domain_unsure and may_hold_restricted(path):
             return await self._make_unreadable(f, prev, "domain cannot be determined")
         marks: tuple[str | None, str | None] = (None, None)
         if self.v2 and text is not None:
@@ -432,7 +478,9 @@ class Indexer:
         """Replace the note's schema findings with what this version of it has."""
         await self.state.resolve_findings("schema", drive_id)
         for message in note.schema:
-            await self.state.add_finding("schema", drive_id, message, _now())
+            # the reason is kept only for the fixed broken-header words; other messages can name keys from the note
+            reason = message if message.startswith(BROKEN_PREFIX) else ""
+            await self.state.add_finding("schema", drive_id, message, _now(), reason)
 
     async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
         """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to

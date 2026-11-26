@@ -129,6 +129,44 @@ def rebuild(
 
 
 @app.command()
+def lint(
+    broken: bool = typer.Option(False, "--broken", help="notes whose frontmatter does not parse"),
+    propose: bool = typer.Option(
+        False, "--propose", help="also store a fix proposal per note (BRAIN_PROPOSALS=1)"
+    ),
+) -> None:
+    """Read-only on Drive and safe beside the indexer: drive ids and error classes only, never a title."""
+    if not broken:
+        raise _fail("nothing to check: use --broken")
+    configure_logging()
+    from brain import lint as checks
+    from brain import proposals
+    from brain.service import open_drive
+
+    settings = get_settings()
+    if propose and not proposals.enabled():
+        raise _fail("proposals are off: set BRAIN_PROPOSALS=1")
+
+    async def go() -> tuple[list[Any], dict[str, str]]:
+        drive = open_drive(settings)
+        found, indexer = await checks.find(drive, settings.root_folder_id)
+        done: dict[str, str] = {}
+        if propose:
+            db = proposals.proposals_path(settings.state_path)
+            done = await checks.propose(drive, indexer, found, db)
+        return found, done
+
+    try:
+        found, done = asyncio.run(go())
+    except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+    for b in found:
+        state = "indexed as a bare pointer" if b.indexed else "not indexed"
+        typer.echo(f"{b.drive_id}  {b.error}  {state}" + (f"  {done[b.drive_id]}" if done else ""))
+    typer.echo(f"{len(found)} notes with broken frontmatter")
+
+
+@app.command()
 def nightly() -> None:
     """TASK-239: rebuild diff, all detectors, today's health row, trend notices. Does nothing unless BRAIN_NIGHTLY=1."""
     configure_logging()

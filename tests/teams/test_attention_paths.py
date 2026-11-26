@@ -20,7 +20,8 @@ from tests.teams.conftest import hub  # noqa: F401
 from tests.teams.test_directive_reports import LEAD, directive, setup
 
 pytestmark = pytest.mark.asyncio
-NOON = datetime(2026, 11, 26, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
+# The test's own clock, long past on purpose: whatever still reads the wall clock fails today, not on some later afternoon.
+NOON = datetime(2020, 1, 15, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
 
 
 @pytest.fixture(params=[False, True], ids=["off", "on"])
@@ -33,6 +34,13 @@ def flag(request):
 async def phone(hub):
     """Give Ayman a wake and return (rings(): how many messages since the last call rang him)."""
     posts: list[httpx.Request] = []
+
+    async def idle(*_args: object) -> None:
+        return None
+
+    # the app's own dispatcher runs on the wall clock and would judge each item first: only this test's dispatcher decides
+    hub.app.state.wake.on_message = idle
+    hub.app.state.wake.tick = idle
 
     def handler(req):
         posts.append(req)
@@ -58,6 +66,9 @@ async def phone(hub):
         for r in new:
             before = len(posts)
             clock[0] += timedelta(minutes=2)  # past the wake channel's own minimum gap
+            # the setup's own HTTP calls left heartbeats stamped with the wall clock; a fresh one means "listening, no ring"
+            async with hub.db.write() as c:
+                await c.execute("DELETE FROM presence")
             await d.on_message(r["seq"])
             await d.tick()
             got += len(posts) > before
@@ -93,7 +104,7 @@ async def test_escalation_and_broken_bridges_ring_off_and_on(hub, flag):
     rings = await phone(hub)
     async with hub.db.write() as c:
         await c.execute(
-            "UPDATE goal_deliveries SET escalated_at='2026-11-26T00:00:00.000Z', pinged_at=NULL, acked_at=NULL"
+            "UPDATE goal_deliveries SET escalated_at='2020-01-15T00:00:00.000Z', pinged_at=NULL, acked_at=NULL"
             " WHERE goal_id=?",
             (d["id"],),
         )
