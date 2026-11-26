@@ -94,12 +94,53 @@ def split_name(name: str, team: str = "") -> tuple[str, str]:
     return (m.group(1) if m else name), (team or (m.group(2) if m else ""))
 
 
+TEAM_FLAGS = {"paused": "team paused", "stopped": "team stopped", "failed": "team failed"}
+WAKE_FAIL_FRESH_S = 86400  # an old failure must not mark a card for ever
+
+
+def flags_of(
+    *,
+    expired: bool,
+    token: bool,
+    identity_lost: bool,
+    team_status: str,
+    wake: Any,
+    wake_age_s: float | None,
+) -> list[dict[str, str]]:
+    """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
+    out = []
+    if expired:
+        out.append(("expired", "bad", "The identity has expired: it can no longer connect"))
+    elif not token:
+        out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
+    if identity_lost:
+        out.append(("needs attention", "bad", "Running without its hub identity"))
+    if team_status in TEAM_FLAGS:
+        out.append(
+            (TEAM_FLAGS[team_status], "bad" if team_status == "failed" else "warn", "Its team")
+        )
+    if wake is not None and not wake and wake_age_s is not None and wake_age_s < WAKE_FAIL_FRESH_S:
+        out.append(("wake failed", "warn", "The last attempt to wake it failed"))
+    return [{"label": a, "level": b, "tip": c} for a, b, c in out]
+
+
+def _age_s(ts: str | None, now: datetime) -> float | None:
+    try:
+        return (
+            (now - datetime.fromisoformat(ts.replace("Z", "+00:00"))).total_seconds()
+            if ts
+            else None
+        )
+    except ValueError:
+        return None
+
+
 async def memberships(db: Database) -> dict[str, Any]:
     """agent id -> its team row (name, role, who it reports to, model): current members of teams that are not archived."""
     return {
         r["agent_id"]: r
         for r in await db.fetchall(
-            "SELECT m.agent_id, m.team_id, t.name AS team, m.role_title, m.parent_agent_id, m.model FROM team_members m"
+            "SELECT m.agent_id, m.team_id, t.name AS team, t.status AS team_status, m.role_title, m.parent_agent_id, m.model FROM team_members m"
             " JOIN teams t ON t.id = m.team_id WHERE m.removed_at IS NULL AND t.status <> 'archived'"
         )
     }
@@ -161,6 +202,19 @@ async def agent_cards(
         r["agent_id"]: dict(r)
         for r in await db.fetchall(
             "SELECT agent_id, ctx_pct, reported_at FROM team_member_state WHERE ctx_pct IS NOT NULL ORDER BY reported_at"
+        )
+    }
+    lost = {  # the supervisor's own verdict, as on the team pages (TASK-204)
+        r["agent_id"]
+        for r in await db.fetchall(
+            "SELECT agent_id FROM team_member_state WHERE identity = 'lost' AND state <> 'down'"
+        )
+    }
+    renewable = {  # a cloud connector's access token lasts an hour: a live refresh token means it can still connect
+        r["agent_id"]
+        for r in await db.fetchall(
+            "SELECT agent_id FROM oauth_refresh WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+            (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
     devices: dict[str, dict[str, Any]] = {
@@ -233,6 +287,14 @@ async def agent_cards(
             "protected": aid in agents.PROTECTED_IDS,
             "machine": a.get("machine") or "",
         }  # fmt: skip
+        card["flags"] = flags_of(
+            expired=(card["pp"] or {}).get("state") == "expired",
+            token=tk is not None or aid in renewable,
+            identity_lost=aid in lost and aid in teams,
+            team_status=teams[aid]["team_status"] if aid in teams else "",
+            wake=bool(w["ok"]) if w else None,
+            wake_age_s=_age_s(w["at"], now) if w else None,
+        )
         dev = devices[device_of(a)]
         if card["plumbing"]:
             dev["services"].append(card)
