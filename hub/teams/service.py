@@ -155,6 +155,17 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
     return out
 
 
+def owner_only_policies(ctx: AuthContext, policies: Any) -> None:
+    """TASK-248: `no_subagents` is Ayman's order about how a team runs. Only he sets or unsets it: not a lead, a director,
+    hub:teams or any agent token (an owner-tier admin agent included)."""
+    if (
+        isinstance(policies, dict)
+        and "no_subagents" in policies
+        and not (ctx.agent_id == "ayman" and cm.is_owner(ctx))
+    ):
+        raise HubError(403, "only Ayman can change no_subagents")
+
+
 # ------------------------------------------------------------------------------------ serialisers
 async def _members(
     db: Database, team_id: str, *, include_removed: bool = False
@@ -357,6 +368,7 @@ async def create_team(
 ) -> dict[str, Any]:
     if not cm.sees_all(ctx):
         raise HubError(403, "creating a team needs the owner, admin or hub:teams")
+    owner_only_policies(ctx, spec.get("policies"))
     errs: list[dict[str, str]] = []
     name = str(spec.get("name") or "").strip()
     if not (1 <= len(name) <= 80):
@@ -507,6 +519,7 @@ async def update_team(
         raise HubError(422, f"cannot change: {sorted(bad)}")
     if not fields:
         raise HubError(422, "nothing to change")
+    owner_only_policies(ctx, fields.get("policies"))
     sets: dict[str, Any] = {}
     for k, v in fields.items():
         if k == "name":

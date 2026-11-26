@@ -606,3 +606,44 @@ async def test_hub_teams_scope_tiers():
         and "hub:teams" not in sc.TIER_MAX_SCOPES["external"]
     )
     assert "hub:teams" not in sc.SESSION_DEFAULT_SCOPES
+
+
+async def test_only_ayman_sets_or_unsets_no_subagents(hub):
+    """TASK-248 review: not the team's lead, a director with hub:teams, an owner-tier admin agent or any other token."""
+    t = await make_team(hub)
+
+    async def stored() -> bool:
+        return (await t.call("owner", "GET", "/v1/teams/kg2")).json()["policies"]["no_subagents"]
+
+    spec = {
+        "name": "Second",
+        "id": "second",
+        "host": "mini",
+        "members": [{"role_key": "lead", "role_title": "Lead", "model": "opus"}],
+    }
+    for value in (True, False):
+        r = await t.call(
+            "owner", "PATCH", "/v1/teams/kg2", json={"policies": {"no_subagents": value}}
+        )
+        assert r.status_code == 200 and await stored() is value, r.text
+        for who in ("lead", "director", "admin", "e1", "lead_b", "outsider"):
+            r = await t.call(
+                who, "PATCH", "/v1/teams/kg2", json={"policies": {"no_subagents": not value}}
+            )
+            assert r.status_code in (403, 404), (who, r.status_code, r.text)
+        for who in ("director", "admin", "lead", "e1"):
+            r = await t.call(
+                who, "POST", "/v1/teams", json={**spec, "policies": {"no_subagents": value}}
+            )
+            assert r.status_code == 403, (who, r.status_code, r.text)
+        assert await stored() is value
+    for who in (
+        "lead",
+        "director",
+        "admin",
+    ):  # the ones who may edit the team get the refusal itself, not "no such team"
+        r = await t.call(who, "PATCH", "/v1/teams/kg2", json={"policies": {"no_subagents": True}})
+        assert r.status_code == 403 and "no_subagents" in r.text, (who, r.text)
+    assert (
+        await t.call("director", "PATCH", "/v1/teams/kg2", json={"policies": {"max_busy": 2}})
+    ).status_code == 200
