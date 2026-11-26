@@ -311,6 +311,34 @@ def suggest_links(
         raise _fail(str(e)) from e
 
 
+@app.command("read-bench")
+def read_bench_cmd(repeat: int = 3) -> None:
+    """W2-4b: time read_note per mode on 10 live notes, Drive fetch included. Read only; prints numbers, never an id or title."""
+    from neo4j import AsyncGraphDatabase
+
+    from brain.eval import live_read
+    from brain.mcp.reader import Neo4jReader
+    from brain.service import open_drive
+
+    settings = get_settings()
+
+    async def go() -> dict[str, Any]:
+        driver = AsyncGraphDatabase.driver(
+            settings.neo4j_uri,
+            auth=(settings.neo4j_user, settings.neo4j_secret()),
+            notifications_min_severity="OFF",
+        )
+        try:
+            return await live_read.measure(Neo4jReader(driver), open_drive(settings), repeat)
+        finally:
+            await driver.close()
+
+    try:
+        typer.echo(live_read.table(asyncio.run(go())), nl=False)
+    except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+
+
 @app.command("doctor")
 def doctor_cmd(days: int = 7, as_json: bool = typer.Option(False, "--json")) -> None:
     """What the Brain costs agents in tokens and whether it is used (from the local usage log, BRAIN_USAGE_LOG=1)."""
