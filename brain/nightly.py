@@ -97,13 +97,11 @@ async def run(
     strict: bool,
     state_path: str,
     usage_db: str,
-    notify: Any,  # async (kind, week, numbers, ids) -> bool
+    notify: Any,  # async (kind, numbers, ids) -> bool
     now: dt.datetime,
 ) -> dict[str, Any]:
     """One night. Returns the stored row. A step that fails is recorded in the row (class name only); the others still run."""
     day, errors = now.date().isoformat(), []
-    year, week_no, _ = now.date().isocalendar()
-    week = f"{year}-W{week_no:02d}"
     differences: int | None = None
     notices: list[tuple[str, dict[str, float], list[str]]] = []
     try:
@@ -127,8 +125,10 @@ async def run(
     history = [r for r in await state.scorecards(60) if r["day"] < day]
     await state.put_scorecard(day, row)
     notices += [(kind, numbers, []) for kind, numbers in alarms(history, row)]
+    if errors:  # a step that fails every night must not only sit in a log
+        notices.append(("nightly_failed", {"value": len(errors)}, []))
     for kind, numbers, ids in notices:
-        if not await notify(kind, week, numbers, ids):
+        if not await notify(kind, numbers, ids):
             log.warning("notice not delivered: %s", kind)  # tried again by the next night
     return row
 
@@ -137,12 +137,18 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
     from brain.events import HubEvents
     from brain.service import build
 
-    _indexer, graph, state, events, drive = await build(settings)
+    hub = (
+        HubEvents(settings.hub_url, settings.hub_token_file)
+        if settings.hub_url and settings.hub_token_file
+        else None
+    )
 
-    async def notify(kind: str, week: str, numbers: dict[str, float], ids: list[str]) -> bool:
-        return isinstance(events, HubEvents) and await events.notice(kind, week, numbers, ids)
+    async def notify(kind: str, numbers: dict[str, float], ids: list[str]) -> bool:
+        return hub is not None and await hub.notice(kind, numbers, ids)
 
+    graph = state = None
     try:
+        _indexer, graph, state, _events, drive = await build(settings)
         return await run(
             drive=drive,
             graph=graph,
@@ -154,6 +160,13 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
             notify=notify,
             now=now or dt.datetime.now().astimezone(),
         )
+    except Exception:  # the whole night failed (no Drive, no graph): Ayman hears of that too
+        await notify("nightly_failed", {"value": 1}, [])
+        raise
     finally:
-        await state.close()
-        await graph.close()
+        if state is not None:
+            await state.close()
+        if graph is not None:
+            await graph.close()
+        if hub is not None:
+            await hub.close()

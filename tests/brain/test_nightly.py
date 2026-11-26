@@ -84,8 +84,8 @@ async def test_a_night_compares_records_one_row_and_tells_with_ids_only(tmp_path
     graph.view = ({nid: note()}, [("a", "LINKS_TO", None, "x")])
     told: list = []
 
-    async def notify(kind, week, numbers, ids):
-        told.append((kind, week, numbers, ids))
+    async def notify(kind, numbers, ids):
+        told.append((kind, numbers, ids))
         return True
 
     async def night(snapshot):
@@ -101,13 +101,21 @@ async def test_a_night_compares_records_one_row_and_tells_with_ids_only(tmp_path
     assert got["rebuild_differences"] == 0 and got["errors"] == [] and told == []
     got = await night(({}, set()))  # the live graph lost the note
     assert got["rebuild_differences"] == 1
-    assert told == [("rebuild_diff", "2026-W48", {"value": 1}, [nid])]
+    assert told == [("rebuild_diff", {"value": 1}, [nid])]
     assert "SECRET" not in json.dumps([got, told])
     stored = await state.scorecards(14)
     assert [r["day"] for r in stored] == ["2026-11-26"]  # the same day is one row
     assert (
         admin.scorecard_rows(path)[0]["notes"] == 1
         and admin.scorecard_rows(str(tmp_path / "none.db")) == []
+    )
+    told.clear()
+    graph.snapshot = None  # type: ignore[attr-defined]
+    broken = await nightly.run(drive=drive, graph=graph, state=state, root_id=root, strict=False, state_path=path,
+                               usage_db=str(tmp_path / "no-usage.db"), notify=notify, now=NOW)  # fmt: skip
+    assert (
+        broken["errors"] == ["rebuild_diff:TypeError"]
+        and ("nightly_failed", {"value": 1}, []) in told
     )
     await state.reset()  # a rebuild keeps the history
     assert len(await state.scorecards(14)) == 1
