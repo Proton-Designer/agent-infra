@@ -144,7 +144,9 @@ async def update_goal(
     if "title" in sets:
         sets["title"] = sets["title"].strip()
     async with db.write() as c:
-        async with c.execute("SELECT team_id FROM goals WHERE id=?", (goal_id,)) as cur:
+        async with c.execute(
+            "SELECT team_id, definition_of_done, authors FROM goals WHERE id=?", (goal_id,)
+        ) as cur:
             row = await cur.fetchone()
             if row is None:
                 raise HubError(404, "goal not found")
@@ -154,6 +156,15 @@ async def update_goal(
             cm.check_title(
                 sets["title"]
             )  # TASK-195b: a team directive is a goals row too: the same 60-character rule as /v1/directives
+        # TASK-210A review M1: a directive's title, state, owner and date are changed ONLY by the directives service (it records who wrote
+        # what, bumps the version and tells the holders); this older API keeps `why` and the Brain links
+        is_directive = (
+            row["team_id"] or row["definition_of_done"] is not None or row["authors"] is not None
+        )
+        if is_directive and set(sets) & {"title", "status", "owner_id", "target_date"}:
+            raise HubError(
+                409, "this is a directive: change it with /v1/directives (update_directive)"
+            )
         cols = ", ".join(f"{k}=?" for k in sets)  # column names come from the fixed set above
         await c.execute(
             f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), goal_id)

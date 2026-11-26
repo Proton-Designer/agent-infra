@@ -16,6 +16,7 @@ minutes later. A chat connector is "pull only": it gets the message and is never
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -50,12 +51,32 @@ def _t(s: str | None) -> float:
     return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() if s else 0.0
 
 
-def owner_voice(actor: AuthContext, authors: dict[str, str]) -> bool:
-    """May this change travel as Ayman's own message?"""
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+def stamp(values: dict[str, Any], by: str) -> dict[str, dict[str, str]]:
+    """Who wrote each of these values, bound to the value itself."""
+    return {f: {"by": by, "h": _digest(v)} for f, v in values.items()}
+
+
+def written_by(goal: Any) -> dict[str, str | None]:
+    """field -> who wrote the text it holds NOW (None = unknown: any writer that did not record itself, or a row from before)."""
+    authors = cm.loads(goal["authors"], {})
+    out = {}
+    for f in FIELDS:
+        a = authors.get(f)
+        out[f] = a["by"] if isinstance(a, dict) and a.get("h") == _digest(goal[f]) else None
+    return out
+
+
+def owner_voice(actor: AuthContext, goal: Any) -> bool:
+    """May this change travel as Ayman's own message? He asked for it AND every quoted value is, verbatim, one he wrote. The second
+    half does not depend on any write path remembering: a value changed behind our back no longer matches what he was recorded for."""
     return (
         actor.agent_id == OWNER
         and actor.tier == "owner"
-        and all(authors.get(f) == OWNER for f in FIELDS)
+        and all(by == OWNER for by in written_by(goal).values())
     )
 
 
@@ -208,8 +229,7 @@ async def queue(db: Database, c: Any, goal_id: str, actor: AuthContext | None, k
     goal = await db.fetchone("SELECT * FROM goals WHERE id=?", (goal_id,))
     if goal is None:
         return
-    authors = cm.loads(goal["authors"], {})
-    sender = OWNER if actor is not None and owner_voice(actor, authors) else "system"
+    sender = OWNER if actor is not None and owner_voice(actor, goal) else "system"
     had = await latest(db, goal_id)
     reached = await _reached(db, goal_id)
     hold, fyi = await holders(db, goal_id)
@@ -298,8 +318,8 @@ async def _already(db: Database, row: Any) -> str | None:
     r = await db.fetchone(
         "SELECT id FROM messages WHERE sender_id=? AND json_extract(data,'$.kind')='directive' AND json_extract(data,'$.directive_id')=?"
         " AND json_extract(data,'$.version')=? AND json_extract(data,'$.to')=?"
-        " AND json_extract(data,'$.event')=? LIMIT 1",
-        (row["sender"], row["goal_id"], row["version"], row["agent_id"], row["event"]),
+        " AND json_extract(data,'$.event')=? AND json_extract(data,'$.role')=? LIMIT 1",
+        (row["sender"], row["goal_id"], row["version"], row["agent_id"], row["event"], row["role"]),
     )
     return r["id"] if r else None
 
@@ -321,7 +341,7 @@ async def send_pending(db: Database, state: Any) -> int:
             mid = await _already(db, row)
             if mid is None:
                 data = {"kind": "directive", "directive_id": row["goal_id"], "version": row["version"],
-                        "event": row["event"], "to": row["agent_id"]}  # fmt: skip
+                        "event": row["event"], "to": row["agent_id"], "role": row["role"]}  # fmt: skip
                 try:
                     out = await messages.send_dm(
                         db,
