@@ -19,11 +19,13 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 from websockets.asyncio.client import connect
 
-from hub_node import actions
+from hub.auth.secretfile import SecretFileError, read_secret_file
+from hub_node import actions, codex
 from hub_node.actions import Binaries, Plan, Rejected
 from hub_node.config import Settings, TokenError
 from hub_node.runner import Runner
@@ -65,6 +67,7 @@ class HubNode:
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._last_run: dict[str, float] = {}
         self._slots = asyncio.Semaphore(settings.max_concurrent)
+        self._codex_poke = codex.poke
         self._tasks: set[asyncio.Task[None]] = set()
         self.connects = 0
 
@@ -117,7 +120,25 @@ class HubNode:
             horizon = now - 3600
             self._last_run = {k: t for k, t in self._last_run.items() if t > horizon}
 
+    async def _codex(self, plan: Plan) -> tuple[bool, str | None]:
+        """The app-server first. Only when NOTHING answers there does the tmux doorbell take over: a server that answered
+        "it is waiting on its user" must never be followed by typing into that prompt."""
+        assert plan.codex is not None
+        token = ""
+        if self.s.codex_token_file:
+            try:
+                token = read_secret_file(self.s.codex_token_file)
+            except SecretFileError:
+                return False, "codex_token_unreadable"
+        code = await self._codex_poke(plan.codex[0], plan.codex[1], token, self.s.codex_timeout_s)
+        if code == codex.UNREACHABLE and plan.commands:
+            ok, fallback = await self._run(replace(plan, action="tmux", codex=None))
+            return ok, None if ok else fallback
+        return code is None, code
+
     async def _run(self, plan: Plan) -> tuple[bool, str | None]:
+        if plan.codex is not None:
+            return await self._codex(plan)
         try:
             if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
                 return False, "pane_not_found"

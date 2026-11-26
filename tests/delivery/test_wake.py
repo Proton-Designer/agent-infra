@@ -1027,3 +1027,42 @@ async def test_nothing_wakes_for_a_message_held_for_the_usage_window(rig):
     assert rig.posts == []
     await rig.say("sender", room)
     assert len(rig.posts) == 1  # the next one is not held
+
+
+# ---------------------------------------------------------------- W2-3: codex (HUB_CODEX_APPSERVER)
+async def test_a_codex_wake_is_off_by_default_admin_only_and_goes_to_the_machines_node(
+    rig, monkeypatch
+):
+    from hub.delivery import wake as W
+
+    good = {"type": "codex", "target": {"port": 4500}}
+    assert W.CODEX_ON is False
+    with pytest.raises(ValueError, match="off on this hub"):
+        W.validate_wake(good)
+    monkeypatch.setattr(W, "CODEX_ON", True)
+    assert W.validate_wake(good)["target"] == {"port": 4500}
+    for bad in ({"port": 80}, {"port": 4500, "host": "x"}, {}, {"port": 4500, "thread_id": "a b"}):
+        with pytest.raises(ValueError):
+            W.validate_wake({"type": "codex", "target": bad})
+    with pytest.raises(PermissionError):
+        W.WakePolicy().authorize(W.validate_wake(good), tier="local", admin=False, self_set=True)
+    W.WakePolicy().authorize(W.validate_wake(good), tier="local", admin=True)
+
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("cdx", good, machine="mini")
+    room = await rig.dm("sender", "cdx")
+    await rig.say("sender", room)
+    kind, data = node.queue.get_nowait()
+    assert kind == "wake_request" and data["action"] == "codex" and data["target"] == {"port": 4500}
+    assert await rig.d.on_result("node-mini", {"id": data["id"], "ok": True})
+    (row,) = await rig.log("cdx")
+    assert (row["type"], row["ok"]) == (
+        "codex",
+        1,
+    )  # an ok wake is what makes the receipt say delivered
+
+    monkeypatch.setattr(W, "CODEX_ON", False)  # switched off again: nothing is sent
+    rig.clock.t += timedelta(hours=2)
+    await rig.say("sender", room)
+    assert node.queue.empty()
+    assert (await rig.log("cdx"))[-1]["error"] == "codex_off"

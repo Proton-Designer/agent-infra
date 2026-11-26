@@ -65,6 +65,7 @@ WAKE_TYPES = (
     "stop_hook",
     "resume",
     "tmux",
+    "codex",
     "routine",
     "ntfy",
     "email",
@@ -74,7 +75,10 @@ WAKE_TYPES = (
     "none",
 )
 NOOP_TYPES = frozenset({"connected", "channel", "stop_hook", "none"})
-NODE_TYPES = frozenset({"resume", "tmux"})
+NODE_TYPES = frozenset({"resume", "tmux", "codex"})
+# W2-3: wake a Codex session through its app-server on the machine's loopback. Off unless set; admin-configured only
+CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
+_THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 HTTP_TYPES = frozenset({"routine", "ntfy"})
 UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
 GITHUB_TYPES = frozenset({"github_comment"})
@@ -212,9 +216,32 @@ def _validate_github_target(t: dict[str, Any]) -> dict[str, Any]:
     return dict(t)
 
 
+def _validate_codex_target(t: dict[str, Any]) -> dict[str, Any]:
+    """{port, thread_id?, session_id?}: never a host (the node only connects to 127.0.0.1). session_id = the tmux doorbell to
+    use when no app-server answers."""
+    if not CODEX_ON:
+        raise ValueError("codex wakes are off on this hub (HUB_CODEX_APPSERVER)")
+    if not {"port"} <= set(t) <= {"port", "thread_id", "session_id"}:
+        raise ValueError("wake.target for codex needs port (optional thread_id, session_id)")
+    port = t["port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise ValueError("target.port must be 1024-65535")
+    if "thread_id" in t and (
+        not isinstance(t["thread_id"], str) or not _THREAD.fullmatch(t["thread_id"])
+    ):
+        raise ValueError("target.thread_id must be a Codex thread id")
+    if "session_id" in t and (
+        not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"])
+    ):
+        raise ValueError("target.session_id must be a UUID")
+    return dict(t)
+
+
 def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     if wtype == "github_comment":
         return _validate_github_target(t)
+    if wtype == "codex":
+        return _validate_codex_target(t)
     keys = {
         "resume": {"session_id"},
         "tmux": {"session_id"},
@@ -303,6 +330,10 @@ class WakePolicy:
                 raise PermissionError(f"{wtype} wakes can only be configured by an admin")
             if wtype in HTTP_TYPES:
                 self.check_http_target(wtype, wake["target"])
+        elif (
+            wtype == "codex" and not admin
+        ):  # it names a port on that machine: not an agent's to choose
+            raise PermissionError("codex wakes can only be configured by an admin")
         elif wtype in NODE_TYPES and not (admin or self_set):
             raise PermissionError(f"{wtype} wakes can only be set by the agent itself or an admin")
 
@@ -732,6 +763,9 @@ class WakeDispatcher:
             return
         if wtype in UNSUPPORTED_TYPES:
             await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
+            return
+        if wtype == "codex" and not CODEX_ON:  # configured while it was on
+            await self._log(agent_id, wtype, text, ok=False, error="codex_off", wid=wid)
             return
         if wtype in NODE_TYPES:
             node_id = f"node-{machine}" if machine else None
