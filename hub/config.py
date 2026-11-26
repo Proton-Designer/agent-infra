@@ -3,7 +3,7 @@
 import ipaddress
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     wake_enabled: bool = True  # the wake dispatcher (docs/20 §8); caps always apply
     wake_timezone: str = "UTC"  # default zone for quiet_hours without a `tz`
+    # TASK-229: "07:30" posts the standup digest to #ops once a day at that local (host) time; empty = off
+    digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
     reaper_interval_s: float = 60  # 0 disables the reaper loop
     token_rotate_days: int = (
         90  # #ops reminder for permanent-agent tokens older than this (0 = off)

@@ -237,7 +237,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         named = next(
             (
                 a
-                for a in known
+                for a in (known if r["alert"] != "daily_digest" else [])
                 if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(a)}(?![A-Za-z0-9_-])", body)
             ),
             None,

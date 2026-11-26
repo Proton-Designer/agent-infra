@@ -59,6 +59,30 @@ def _run[T](
         raise typer.Exit(1) from e
 
 
+@app.command("digest")
+def digest_cmd(
+    since: str = typer.Option("24h", help="how far back: <hours>h or <days>d"),
+    agent: str | None = typer.Option(None, "--agent"),
+    team: str | None = typer.Option(None, "--team", help="team id or name"),
+    db: str | None = DbOption,
+) -> None:
+    """The standup digest: per agent and team, done / doing / blocked, what waits for Ayman, last seen. Counts only."""
+    from hub.delivery import digest
+    from hub.rooms.errors import HubError
+
+    async def go(d: Database) -> str:
+        return (await digest.build(d, since=since, agent=agent, team=team))["text"]
+
+    try:
+        typer.echo(_run(db, go))
+    except HubError as e:
+        detail = (
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+        typer.echo(f"error: {detail}", err=True)
+        raise typer.Exit(1) from e
+
+
 @stats_app.command("comms")
 def stats_comms(days: int = 7, db: str | None = DbOption) -> None:
     """Bytes per message read by agent and tool, and how long a message waits to be read, by agent kind (JSON)."""
