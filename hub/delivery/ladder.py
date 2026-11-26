@@ -134,6 +134,15 @@ async def may_ring(db: Any, agent_id: str) -> bool:
     return member["state"] == "idle"
 
 
+async def _doorbell_free_at(db: Any, agent_id: str, at: datetime) -> str | None:
+    """When the next doorbell may be asked for, or None if now. None also while one is still waiting to be collected."""
+    row = await db.fetchone(
+        "SELECT sent_at FROM ladder_doorbells WHERE agent_id=? AND sent_at > ?",
+        (agent_id, _iso(at - timedelta(seconds=DOORBELL_GAP_S))),
+    )
+    return None if row is None else _iso(_parse(row["sent_at"]) + timedelta(seconds=DOORBELL_GAP_S))
+
+
 async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str, int]]:
     """One pass. Returns the rungs taken now as (seq, agent, rung)."""
     at = at or datetime.now(UTC)
@@ -154,6 +163,15 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
     for r in due:
         rung = r["rung"] + 1
         ring = rung == 3 and await may_ring(db, r["agent_id"])
+        if ring and (free_at := await _doorbell_free_at(db, r["agent_id"], at)):
+            # W2-9: one doorbell per agent per gap DELAYS the next, it must not lose it. This rung fires once per message, so
+            # the message stays where it is and takes rung 3 when the gap is over.
+            async with db.write() as c:
+                await c.execute(
+                    "UPDATE ladder_items SET due_at=? WHERE seq=? AND agent_id=? AND rung=? AND done_at IS NULL",
+                    (free_at, r["seq"], r["agent_id"], r["rung"]),
+                )
+            continue
         nxt = None if rung >= LAST_RUNG else _iso(at + timedelta(seconds=TIMEOUTS[rung]))
         async with db.write() as c:
             cur = await c.execute(
@@ -169,12 +187,11 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             )
             if not cur.rowcount:
                 continue
-            if ring:
+            if ring:  # a request still waiting to be collected covers this message too
                 await c.execute(
                     "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
-                    " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL"
-                    " WHERE sent_at IS NULL OR sent_at <= ?",
-                    (r["agent_id"], _iso(at), _iso(at - timedelta(seconds=DOORBELL_GAP_S))),
+                    " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL",
+                    (r["agent_id"], _iso(at)),
                 )
         taken.append((r["seq"], r["agent_id"], rung))
     return taken
