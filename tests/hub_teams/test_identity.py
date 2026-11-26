@@ -120,7 +120,7 @@ class IdRig(Rig):
         self.projects.mkdir(parents=True)
         for sid in SID.values():
             (self.projects / f"{sid}.jsonl").write_text("{}\n")
-            os.utime(self.projects / f"{sid}.jsonl", (time.time() - 3600,) * 2)
+            os.utime(self.projects / f"{sid}.jsonl", (time.time() - 3600, time.time() - 3600))
         for a, sid in SID.items():
             identity.write_record(self.md(a), sid, "process", 1.0)
         self.launcher.t = self.host  # type: ignore[assignment]
@@ -216,7 +216,7 @@ def test_a_session_live_anywhere_is_never_resumed(idrig):
     assert idrig.host.opened == []
     reasons = {kw["member"]: kw["reason"] for e, kw in idrig.logs if e == "restore_skipped"}
     assert "live in lead" in reasons[E1] and "last minute" in reasons[E2]
-    os.utime(idrig.projects / f"{SID[E2]}.jsonl", (time.time() - 120,) * 2)
+    os.utime(idrig.projects / f"{SID[E2]}.jsonl", (time.time() - 120, time.time() - 120))
     idrig.tick(20)
     assert idrig.host.opened == [E2]
 

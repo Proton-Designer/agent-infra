@@ -287,7 +287,9 @@ class TeamSupervisor:
             slug
         ) in self.reg.slugs():  # a claude that took it with /resume shows no id on its command line
             loaded = self.reg.load(slug)
-            for other in loaded[0].members if loaded else ():
+            if loaded is None:
+                continue
+            for other in loaded[0].members:
                 if (slug, other.agent_id) == (spec.slug, m.agent_id):
                     continue
                 proc = self._proc(loaded[0], other, procs)
