@@ -349,9 +349,8 @@ def link_suggest_cmd(
         found = link_suggest.suggest(notes, edges, stubs)
         done: dict[str, str] = {}
         if propose:
-            domains = {n["drive_id"]: str(n.get("domain") or "") for n in notes}
             db = proposals.proposals_path(settings.state_path)
-            done = await link_suggest.propose(open_drive(settings), found, db, domains)
+            done = await link_suggest.propose(open_drive(settings), found, db)
         return found, done
 
     try:

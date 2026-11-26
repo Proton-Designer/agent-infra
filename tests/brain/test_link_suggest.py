@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from brain import link_suggest, proposals
 from brain.drive import FakeDrive
 from brain.parser import parse_note
@@ -75,58 +77,117 @@ def test_a_note_is_only_named_where_all_its_readers_may_see_it():
     }  # never a link by a title two notes hold
 
 
-async def test_suggestions_become_one_proposal_per_note_and_keep_what_is_there(tmp_path):
+async def test_a_proposal_holds_target_ids_only_one_per_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAIN_LINK_SUGGEST", "1")
     drive = FakeDrive()
     root = drive.add_folder("Brain")
-    head = '---\nsummary: s\nrelated_to: ["[[Kept]]"]\n---\nbody\n'
-    a = drive.add_file("Alpha.md", head, root)
-    private = drive.add_file("P.md", "---\nvisibility: private\n---\nx", root)
-    nested = drive.add_file("N.md", "---\nrelated_to:\n  - [[Unquoted]]\n---\nx", root)
+    a = drive.add_file("Alpha.md", "x", root)
     wanted = [
-        link_suggest.Suggestion(a, "b", "Beta", 2.0, ()),
-        link_suggest.Suggestion(a, "c", "Kept", 2.0, ()),
-        link_suggest.Suggestion(private, "b", "Beta", 2.0, ()),
-        link_suggest.Suggestion(nested, "b", "Beta", 2.0, ()),
+        link_suggest.Suggestion(a, "note-beta", 2.0, ()),
+        link_suggest.Suggestion(a, "note-gamma", 2.0, ()),
     ]
     db = str(tmp_path / "proposals.db")
-    done = await link_suggest.propose(drive, wanted, db, {})
-    assert (
-        done[a] == "proposed 1"
-        and done[private].startswith("private")
-        and "by hand" in done[nested]
-    )
+    assert (await link_suggest.propose(drive, wanted, db))[a] == "proposed 2"
     (row,) = proposals.rows(db)
-    assert row["note_id"] == a and row["author"] == link_suggest.AUTHOR
-    assert row["ops"] == [
-        {"op": "set_frontmatter", "fields": {"related_to": ["[[Kept]]", "[[Beta]]"]}}
-    ]
-    assert (await link_suggest.propose(drive, wanted, db, {}))[a] == "a proposal is already waiting"
+    assert (
+        row["ops"] == [{"op": "link_notes", "targets": ["note-beta", "note-gamma"]}]
+        and row["author"] == link_suggest.AUTHOR
+    )
+    assert (await link_suggest.propose(drive, wanted, db))[a] == "a proposal is already waiting"
     assert proposals.reject(db, row["id"], "ayman")
-    assert (await link_suggest.propose(drive, wanted, db, {}))[
+    assert (await link_suggest.propose(drive, wanted, db))[
         a
     ] == "a suggestion was turned down before"
+    monkeypatch.delenv("BRAIN_LINK_SUGGEST")
+    with pytest.raises(proposals.ProposalError):
+        proposals.check_ops([{"op": "link_notes", "targets": ["note-beta"]}])
+
+
+TARGET, AREA, DEEN_F, HIDE = "TARGETNOTE0001", "AREAFOLDER0001", "DEENFOLDER0001", "PRIVATEFOLDER1"
+SECRET = "Zzz Secret Title"
+
+
+def linked_world(
+    tmp_path, monkeypatch, source_head='---\nsummary: s\nrelated_to: ["[[Kept]]"]\n---\n'
+):
+    from brain.write_mcp import FOLDER_MIME, Writer
+    from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive
+
+    monkeypatch.setenv("BRAIN_LINK_SUGGEST", "1")
+    drive = FakeWriteDrive()
+    drive.text[MD] = source_head + "body stays\n"
+    parent = drive.files[MD]["parents"][0]
+    drive._add(TARGET, SECRET + ".md", "text/markdown", parent)  # noqa: SLF001
+    drive.text[TARGET] = "---\nsummary: t\n---\nx\n"
+    drive._add(HIDE, "_Private", FOLDER_MIME, ROOT)  # noqa: SLF001
+    drive._add("PERSONALFOLDR1", "Personal", FOLDER_MIME, ROOT)  # noqa: SLF001
+    drive._add(DEEN_F, "Deen", FOLDER_MIME, "PERSONALFOLDR1")  # noqa: SLF001
+    drive._add(AREA, "Projects", FOLDER_MIME, ROOT)  # noqa: SLF001
+    writer = Writer(drive, root_id=ROOT, log_path=str(tmp_path / "w.log"), guards=True)
+    return drive, writer, str(tmp_path / "proposals.db"), MD
+
+
+def link(db, drive, source):
+    meta = drive.files[source]
+    return proposals.add(db, source, meta["modifiedTime"], [{"op": "link_notes", "targets": [TARGET]}], link_suggest.AUTHOR,
+                         base_parents=meta["parents"], base_name=meta["name"])  # fmt: skip
+
+
+def closings(drive):
+    def private_header():
+        drive.text[TARGET] = "---\nvisibility: private\n---\nx\n"
+
+    def move(folder):
+        return lambda: drive.files[TARGET].update(parents=[folder])  # modifiedTime does not move
+
+    def trash():
+        drive.files[TARGET]["trashed"] = True
+
+    def broken():
+        drive.text[TARGET] = "---\ntitle: a: b\n---\nx\n"
+
+    return {"private": private_header, "_Private": move(HIDE), "deen": move(DEEN_F), "other domain": move(AREA),
+            "trash": trash, "broken header": broken}  # fmt: skip
+
+
+WAYS = ("private", "_Private", "deen", "other domain", "trash", "broken header")
+
+
+@pytest.mark.parametrize("when", ["before the proposal", "after the proposal"])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_target_that_is_no_longer_visible_is_never_named(tmp_path, monkeypatch, way, when):
+    drive, writer, db, source = linked_world(tmp_path, monkeypatch)
+    if when == "before the proposal":  # the suggestion came from an index that had not noticed yet
+        closings(drive)[way]()
+    made = link(db, drive, source)
+    assert SECRET not in str(proposals.rows(db))
+    if when == "after the proposal":
+        closings(drive)[way]()
+    before = drive.text[source]
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "rejected" and "visible" in got["reason"], got
+    assert drive.text[source] == before and not drive.calls
+    assert SECRET not in str(got) + str(proposals.rows(db, state=None))
+
+
+def test_an_accepted_link_is_written_with_the_title_the_target_has_then(tmp_path, monkeypatch):
+    drive, writer, db, source = linked_world(tmp_path, monkeypatch)
+    made = link(db, drive, source)
+    drive.text[TARGET] = "---\ntitle: Renamed Since\n---\nx\n"
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "applied", got
+    assert drive.text[source].endswith("---\nbody stays\n")
+    related = parse_note(drive.text[source], filename="a.md", strict=True).relations["RELATED_TO"]
+    assert related == ["Kept", "Renamed Since"]
+    again = link(db, drive, source)  # already there: nothing to write
+    writes = len(drive.calls)
+    assert (
+        proposals.apply(db, writer, again["id"], "librarian")["state"] == "applied"
+        and len(drive.calls) == writes
+    )
 
 
 def test_v2_reads_the_line_a_suggestion_writes():
     text = '---\nrelated_to: ["[[Beta]]"]\n---\nbody\n'
     assert parse_note(text, filename="a.md", strict=True).relations == {"RELATED_TO": ["Beta"]}
     assert parse_note(text, filename="a.md").relations == {}  # v1 is as before
-
-
-async def test_an_accepted_suggestion_is_written_by_brain_write(tmp_path):
-    from brain.write_mcp import Writer
-    from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive
-
-    drive = FakeWriteDrive()
-    drive.text[MD] = "---\nsummary: s\n---\nbody stays\n"
-    db = str(tmp_path / "proposals.db")
-    meta = drive.files[MD]
-    proposals.add(db, MD, meta["modifiedTime"], [{"op": "set_frontmatter", "fields": {"related_to": ["[[Beta]]"]}}],
-                  link_suggest.AUTHOR, base_parents=meta["parents"], base_name=meta["name"])  # fmt: skip
-    writer = Writer(drive, root_id=ROOT, log_path=str(tmp_path / "w.log"), guards=True)
-    (row,) = proposals.rows(db)
-    got = proposals.apply(db, writer, row["id"], "librarian")
-    assert got["state"] == "applied" and drive.text[MD].endswith("---\nbody stays\n")
-    assert parse_note(drive.text[MD], filename="a.md", strict=True).relations == {
-        "RELATED_TO": ["Beta"]
-    }

@@ -5,8 +5,8 @@ two notes share; tags they share that few notes carry; an unwritten name both li
 
 A suggestion is `related_to` in ONE note's header, naming the other. It is only made where every reader of the note that gets it
 may also see the note it names (the same domain, or one under it): the header would otherwise tell them a title they may not
-see. Restricted domains take no part. Each goes into the proposal store (TASK-246): nothing is written until it is accepted and
-brain_write applies it."""
+see. Restricted domains take no part. Each goes into the proposal store (TASK-246) as drive ids only: the applier looks at BOTH
+notes again, as they are then, and only then writes the other's title (brain/proposals.py, `link_notes`)."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from itertools import combinations
 from typing import Any
 
 from brain import proposals, v2
-from brain.docs import doc_is_private, normalize_export
 from brain.mcp.access import RESTRICTED
-from brain.parser import MAX_RELATION_TARGETS, frontmatter_value, parse_note
+from brain.parser import MAX_RELATION_TARGETS
 
 AUTHOR = "brain-links"
 FIELD = "related_to"
+OP = "link_notes"  # the proposal op: target drive ids, never titles
 PER_NOTE = 3
 MIN_SCORE = 2.0
 COMMON_TAG = 8  # a tag on more notes than this says nothing about two of them
@@ -43,7 +43,6 @@ def enabled() -> bool:
 class Suggestion:
     source: str  # drive id of the note that would get `related_to`
     target: str
-    title: str  # the target's title, as the link will name it
     score: float
     why: tuple[str, ...]  # fixed words and counts, no note text
 
@@ -125,22 +124,44 @@ def suggest(
         if taken[source] >= per_note:
             continue
         taken[source] += 1
-        out.append(Suggestion(source, target, str(live[target]["title"]), score, why))
+        out.append(Suggestion(source, target, score, why))
     return sorted(out, key=lambda s: (s.source, -s.score, s.target))
 
 
-async def propose(
-    drive: Any, suggestions: Sequence[Suggestion], db: str, domains: dict[str, str]
-) -> dict[str, str]:
-    """One proposal per source note: its `related_to` as it is now, plus the new links. drive id -> what happened."""
+def linkable(title: str) -> bool:
+    return bool(title.strip()) and not set("[]|#\n\r") & set(title)
+
+
+def merged(current: Any, titles: Sequence[str]) -> list[str] | None:
+    """`related_to` with the titles added: what is there is kept as written. None = it is written in a way that would not
+    survive a rewrite (an unquoted [[link]] is a YAML list inside a list)."""
+    if current is None:
+        values: list[str] = []
+    elif isinstance(current, str):
+        values = [current]
+    elif isinstance(current, list) and all(isinstance(v, str) for v in current):
+        values = list(current)
+    else:
+        return None
+    have = {v2.alias_key(v.strip("[] ").split("|")[0]) for v in values}
+    for title in titles:
+        if v2.alias_key(title) not in have:
+            have.add(v2.alias_key(title))
+            values.append(f"[[{title}]]")
+    return values if len(values) <= MAX_RELATION_TARGETS else None
+
+
+async def propose(drive: Any, suggestions: Sequence[Suggestion], db: str) -> dict[str, str]:
+    """One proposal per source note, holding the target ids. source id -> what happened. Nothing is read from the notes'
+    text here: whether each note may still be named is decided when it is applied."""
     out: dict[str, str] = {}
     seen = proposals.rows(db, state=None, limit=5000)
     waiting = {p["note_id"] for p in seen if p["state"] == "pending"}
     refused = {p["note_id"] for p in seen if p["state"] == "rejected" and p["author"] == AUTHOR}
-    by_note: dict[str, list[Suggestion]] = {}
+    by_note: dict[str, list[str]] = {}
     for s in suggestions:
-        by_note.setdefault(s.source, []).append(s)
-    for note, wanted in by_note.items():
+        by_note.setdefault(s.source, []).append(s.target)
+    for note, targets in by_note.items():
         if note in waiting:
             out[note] = "a proposal is already waiting"
             continue
@@ -151,46 +172,15 @@ async def propose(
         if meta is None or meta.trashed or not meta.parents:
             out[note] = "gone"
             continue
-        if meta.mime_type == "application/vnd.google-apps.document":
-            data = await drive.export(note, "text/markdown", 1_000_000)
-            text = normalize_export(data.decode("utf-8", errors="replace"))
-            private = doc_is_private(text)
-        else:
-            text = (await drive.download(note)).decode("utf-8", errors="replace")
-            private = False
-        # looked at as it is now, not as it was indexed
-        now = parse_note(text, filename=meta.name, strict=True)
-        if private or now.private or now.broken:
-            out[note] = "private or unreadable now"
-            continue
-        declared = frontmatter_value(text, "domain")
-        if declared and _restricted(str(declared).casefold()) or _restricted(domains.get(note, "")):
-            out[note] = "restricted now"
-            continue
-        current = frontmatter_value(text, FIELD)
-        if current is None:
-            values: list[str] = []
-        elif isinstance(current, str):
-            values = [current]
-        elif isinstance(current, list) and all(isinstance(v, str) for v in current):
-            values = list(current)
-        else:
-            out[note] = f"{FIELD} is written in a way that would not survive: add by hand"
-            continue
-        have = {v2.alias_key(v.strip("[] ").split("|")[0]) for v in values}
-        added = [f"[[{s.title}]]" for s in wanted if v2.alias_key(s.title) not in have]
-        if not added or len(values) + len(added) > MAX_RELATION_TARGETS:
-            out[note] = "nothing to add"
-            continue
         try:
             proposals.add(
-                db, note, meta.modified_time or "", [{"op": "set_frontmatter", "fields": {FIELD: values + added}}],
-                AUTHOR, base_parents=list(meta.parents), base_name=meta.name,
+                db, note, meta.modified_time or "", [{"op": OP, "targets": targets}], AUTHOR,
+                base_parents=list(meta.parents), base_name=meta.name,
             )  # fmt: skip
         except proposals.ProposalError as e:
             out[note] = f"not stored: {e.status}"
             if e.status == 429:
                 break  # enough waiting: the next run goes on
             continue
-        out[note] = f"proposed {len(added)}"
+        out[note] = f"proposed {len(targets)}"
     return out
