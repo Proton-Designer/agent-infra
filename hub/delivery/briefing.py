@@ -77,13 +77,18 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goal_deliveries'"
     ):
         for r in await db.fetchall(
-            "SELECT d.goal_id, MAX(d.version) AS version, g.rank FROM goal_deliveries d JOIN goals g ON g.id=d.goal_id"
-            " WHERE d.agent_id=? AND d.role='holder' AND d.superseded=0 AND d.acked_at IS NULL AND d.pull_only=0"
-            " AND d.event IN ('new','changed') AND g.status='active' GROUP BY d.goal_id ORDER BY g.rank, d.goal_id",
+            "SELECT d.goal_id, MAX(d.version) AS version, MIN(d.pull_only) AS pull_only FROM goal_deliveries d"
+            " JOIN goals g ON g.id=d.goal_id WHERE d.agent_id=? AND d.role='holder' AND d.superseded=0 AND d.acked_at IS NULL"
+            # a chat connector is never asked to acknowledge: it is listed until it has opened the directive
+            " AND (d.pull_only=0 OR d.received_at IS NULL) AND d.event IN ('new','changed') AND g.status='active'"
+            " GROUP BY d.goal_id ORDER BY g.rank, d.goal_id",
             (agent_id,),
         ):
-            line = f"directive {r['goal_id']} v{r['version']} waits for your acknowledgement"
-            items.append((2, 0, True, line))
+            ask = not r["pull_only"]
+            what = (
+                "waits for your acknowledgement" if ask else "is yours (open it with get_directive)"
+            )
+            items.append((2, 0, ask, f"directive {r['goal_id']} v{r['version']} {what}"))
     items.sort(key=lambda x: (x[0], x[1]))
     needs = sum(1 for x in items if x[2])
     summary = (
