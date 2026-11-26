@@ -15,6 +15,9 @@ from tests.console.test_console import HX, client, login
 pytestmark = pytest.mark.asyncio
 
 
+DUET = "Duet (oauth-claude-ai-cb7f)"  # TASK-241b: an alias or name is shown with the verified id
+
+
 def iso(days: float = 0, hours: float = 0) -> str:
     t = datetime.now(UTC) - timedelta(days=days, hours=hours)
     return t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -113,7 +116,7 @@ async def test_sections_names_and_archive_rules(hub):
     assert set(labels(v["agents"])) == {
         "agents-direct",
         "You ↔ Librarian".replace("Librarian", "librarian"),
-        "You ↔ Duet",
+        f"You ↔ {DUET}",
     }
     # System: the four live feeds, pinned order, and an old feed is never filed away
     assert labels(
@@ -125,7 +128,7 @@ async def test_sections_names_and_archive_rules(hub):
         "#general",
     ]
     # Agent-to-agent: lead <-> duet (alias), live non-test agents only
-    assert labels(v["a2a"]) == ["Lead ↔ Duet"]
+    assert labels(v["a2a"]) == [f"Lead ↔ {DUET}"]
     # Archive: test agents, an expired session, a revoked member, and a group quiet for 9 days
     arch = {r["id"]: r["reason"] for r in v["archive"]["rows"]}
     assert arch == {
@@ -139,7 +142,9 @@ async def test_sections_names_and_archive_rules(hub):
         "oauth-claude-ai-cb7f" in all_text
     )  # only inside the search text (data-q), never as a visible label
     for sec in ("agents", "a2a"):
-        assert not any("oauth-claude" in x for x in labels(v[sec]))
+        assert not any(
+            "oauth-claude" in x.replace(DUET, "") for x in labels(v[sec])
+        )  # never the id as the name
 
 
 async def test_chips_initials_and_the_quiet_rule_needs_seven_days(hub):
@@ -165,7 +170,7 @@ async def test_unread_sorts_first_and_totals_per_section_but_unread_rescues_a_qu
         hub, "g-stale", "lead", iso(days=20)
     )  # unread in an otherwise quiet group: stays visible
     v = sections(await rooms_view.build(hub.db, "ayman"))
-    assert v["agents"]["rows"][0]["label"] in ("You ↔ Duet", "old-project")  # unread rows lead
+    assert v["agents"]["rows"][0]["label"] in (f"You ↔ {DUET}", "old-project")  # unread rows lead
     assert [r["unread"] > 0 for r in v["agents"]["rows"]] == sorted(
         [r["unread"] > 0 for r in v["agents"]["rows"]], reverse=True
     )
@@ -245,7 +250,7 @@ async def test_the_page_renders_sections_archive_collapsed_and_filter_hooks(hub)
     ):  # TASK-187: the Archive AND the agent-to-agent DMs are collapsed by default
         tag = html[html.index(f'<details class="rl-sec rl-fold cfold rl-{sec}"') :].split(">", 1)[0]
         assert "open" not in tag.split()
-    row = next(x for x in html.split('<li class="rl-row') if '<b class="ctitle">Duet</b>' in x)
+    row = next(x for x in html.split('<li class="rl-row') if f'<b class="ctitle">{DUET}</b>' in x)
     assert (
         'data-q="' in row and "oauth-claude-ai-cb7f" in row.split('data-q="')[1].split('"')[0]
     )  # typing the id or alias finds it
@@ -260,7 +265,9 @@ async def test_new_dm_picker_lists_readable_agents_without_test_agents(hub):
     c = await login(hub)
     html = (await c.get("/dashboard/dm")).text
     assert (
-        "/dashboard/dm/oauth-claude-ai-cb7f" in html and ">Duet<" in html and "Claude app" in html
+        "/dashboard/dm/oauth-claude-ai-cb7f" in html
+        and f">{DUET}<" in html
+        and "Claude app" in html
     )
     assert "/dashboard/dm/lead" in html and ">Lead<" in html
     for hidden in ("redteam", "val-x"):

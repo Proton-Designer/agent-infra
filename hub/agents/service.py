@@ -9,7 +9,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, passport, services
+from hub.agents import alias, label, passport, services
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -72,6 +72,7 @@ async def _insert_agent(
     expires_at: str | None = None,
     token_expires_at: str | None = None,
     created_by: str | None = None,
+    owner_named: bool = False,  # Ayman (or the CLI on his machine) chose the name: exempt, the id is still shown
 ) -> Created:
     if await _exists(conn, id):
         raise AgentError(409, "conflict", f"agent {id} already exists")
@@ -80,6 +81,22 @@ async def _insert_agent(
             await cur.fetchone() is not None
         ):  # one namespace: an agent id never equals an alias (TASK-121)
             raise AgentError(409, "conflict", f"{id} is an alias of another agent")
+    # TASK-241b, after the id checks (a repeat create must still answer 409): only a name that IS the id is exempt
+    if display_name and not owner_named and display_name.casefold() != id:
+        clash = await name_clash(conn, id, display_name)
+        if clash is not None:
+            if lifecycle != "permanent":
+                display_name = (
+                    None  # sessions and subagents are made automatically: they go by their id
+                )
+            elif created_by:  # a team host naming its members: two "Engineer"s are numbered, anything else goes by id
+                display_name = await _numbered(conn, id, display_name) if clash == "team" else None
+            else:
+                raise AgentError(
+                    422,
+                    "lookalike_name",
+                    "display_name reads like another agent's name or id: choose another",
+                )
     if contact_policy is None:
         contact_policy = default_contact_policy(kind, tier)
     ts = now()
@@ -260,6 +277,7 @@ async def create_permanent(
             tier=tier,
             scopes=out,
             display_name=display_name,
+            owner_named=actor is None or actor in EXPECTED_REVOKERS,
             machine=machine,
             agent_card=agent_card,
             wake=wake,
@@ -269,6 +287,37 @@ async def create_permanent(
         )
         await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
     return created
+
+
+async def name_clash(conn: aiosqlite.Connection, agent_id: str, name: str) -> str | None:
+    """Does the WHOLE name read as another agent's name, id or alias, or as a reserved one? None = no. "team" = only other
+    members a team host named; "other" = anything else."""
+    mine = label.skeleton(name)
+    if not mine:
+        return None
+    if any(label.skeleton(r) == mine for r in label.RESERVED_NAMES):
+        return "other"
+    async with conn.execute(
+        "SELECT id AS a, display_name AS b, created_by AS made_by FROM agents WHERE id != :i AND revoked_at IS NULL"
+        " AND (expires_at IS NULL OR expires_at > :now) UNION ALL"
+        " SELECT alias, NULL, NULL FROM agent_aliases WHERE agent_id != :i",
+        {"i": agent_id, "now": now()},
+    ) as cur:
+        rows = await cur.fetchall()
+    hits = [r for r in rows if mine in (label.skeleton(r["a"]), label.skeleton(r["b"]))]
+    if not hits:
+        return None
+    return "team" if all(r["made_by"] for r in hits) else "other"
+
+
+async def _numbered(conn: aiosqlite.Connection, agent_id: str, name: str) -> str | None:
+    """ "Engineer (KG2)" -> "Engineer 2 (KG2)": the first free number, or None (the id) when there is none."""
+    head, sep, tail = name.partition(" (")
+    for n in range(2, 100):
+        candidate = f"{head} {n}{sep}{tail}"
+        if await name_clash(conn, agent_id, candidate) is None:
+            return candidate
+    return None
 
 
 async def spawn_session(
@@ -553,6 +602,8 @@ async def list_agents(
     names = await alias.aliases_of(db)
     out = [_row(r) for r in rows]
     for d in out:
+        # TASK-241b: display_name stays as registered (clients use it); `label` is it with the verified id, for showing
+        d["label"] = label.owner_label(d["id"], d["display_name"])
         if d["id"] in names:
             d["aliases"] = names[d["id"]]
     return out

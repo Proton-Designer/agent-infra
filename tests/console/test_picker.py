@@ -101,7 +101,7 @@ def test_only_assignable_agents_are_listed_and_grouped_by_team() -> None:
     assert p["team_rows"][0] == {
         "id": "alpha",
         "name": "Alpha team",
-        "lead": "Zed",
+        "lead": "Zed (lead-a)",
         "queue": 2,
         "online": True,
         "size": 4,
@@ -129,7 +129,9 @@ def page(assignable: dict, preset: str = "") -> str:
 def test_names_are_escaped_and_the_wording() -> None:
     p = picker.build([agent("x1", display_name='<img src=x onerror="boom()">')], [], [], now=NOW)
     html = page(p)
-    assert "<img" not in html and "&lt;img" in html
+    # the label loses the brackets (TASK-241b), the template escapes what is left, and the verified id is beside it
+    assert "<img" not in html and 'onerror="boom' not in html
+    assert "img src=x onerror=&#34;boom&#34; (x1)" in html
     assert (
         ">Agents</span>" in html
         and ">Agent teams</span>" in html
