@@ -17,7 +17,8 @@ def can_create_room(scopes: frozenset[str], kind: str) -> Denial:
 
 
 def can_post(room_kind: str, post_policy: str, role: str | None, tier: str) -> Denial:
-    if role is None:
+    # TASK-223: Ayman may speak in a DM between two agents (it cannot gain members, and only a person reopens a blocked chain)
+    if role is None and not (room_kind == "dm" and tier == "owner"):
         return 403, "not a member of this room"
     if post_policy == "admins" and role not in PRIVILEGED_ROLES and tier != "owner":
         return 403, "only admins may post in this room"

@@ -6,11 +6,30 @@ from __future__ import annotations
 from hub.delivery.inbox import fetch_inbox
 from hub.limits import manager
 from hub.messages import service as messages
+from hub.rooms.service import dm_room_id
 from tests.hubtest import as_, hub
 
 
 async def dm(c, who, other, body, **kw):
     return await c.post(f"/v1/dm/{other}/messages", json={"body": body, **kw}, headers=as_(who))
+
+
+async def reopen(c, a, b, who="ayman", status=201):
+    """Post into the two agents' OWN room (the person is not a member of it)."""
+    r = await c.post(
+        f"/v1/rooms/{dm_room_id(a, b)}/messages", json={"body": "go on"}, headers=as_(who)
+    )
+    assert r.status_code == status, r.text
+
+
+async def test_only_ayman_may_post_in_two_agents_dm_and_both_hear_him(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        assert (await dm(c, "alice", "bob", "x")).status_code == 201
+        await reopen(c, "alice", "bob", who="carol", status=403)
+        await reopen(c, "alice", "bob")
+        for who in ("alice", "bob"):
+            got = await fetch_inbox(db, who, since=None, room=None, mentions_only=False, limit=50)
+            assert "go on" in [m["content"] for m in got]
 
 
 async def test_answering_under_an_older_message_does_not_start_the_count_again(tmp_path):
@@ -24,7 +43,15 @@ async def test_answering_under_an_older_message_does_not_start_the_count_again(t
             got.append((r.status_code, r.json().get("hop")))
         assert [h for s, h in got if s == 201] == [1, 2, 3, 4, 5], got
         assert all(s == 409 for s, _ in got[5:])
-        assert (await dm(c, "ayman", "bob", "carry on")).status_code == 201  # only a person resets
+        assert (
+            await dm(c, "ayman", "bob", "carry on")
+        ).status_code == 201  # another room: resets nothing here
+        assert (await dm(c, "alice", "bob", "x")).status_code == 409
+        await reopen(c, "alice", "bob")
+        # both ways of talking work again, including under the old message that was blocked
+        assert (await dm(c, "alice", "bob", "x", thread_root=old)).json()["hop"] == 0
+        assert (await dm(c, "bob", "alice", "y", thread_root=old)).json()["hop"] == 1
+        assert (await dm(c, "alice", "bob", "z")).json()["hop"] == 2
 
 
 async def test_the_limit_holds_for_every_kind_of_agent(tmp_path):
@@ -83,7 +110,9 @@ async def test_a_two_agent_exchange_can_be_capped_below_the_hop_limit_and_is_sai
         )
         assert len(alerts) == 1
         assert (await dm(c, "ayman", "bob", "go on")).status_code == 201
-        assert (await dm(c, "bob", "ayman", "ok")).status_code == 201
+        assert (await dm(c, "alice", "bob", "x")).status_code == 409
+        await reopen(c, "alice", "bob")
+        assert (await dm(c, "alice", "bob", "x")).status_code == 201
 
 
 async def _wait(db, state_cls, who, scoped=True):

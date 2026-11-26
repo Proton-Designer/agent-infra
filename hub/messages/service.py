@@ -77,6 +77,17 @@ def _idle(last: Any, now_ts: str) -> bool:
         return False
 
 
+async def _person_spoke_at(conn: Any, room_id: str) -> int:
+    """seq of the newest message from a person (not the system) in the room; 0 when there is none."""
+    async with conn.execute(
+        "SELECT COALESCE(MAX(m.seq), 0) AS s FROM messages m JOIN agents a ON a.id=m.sender_id "
+        "WHERE m.room_id=? AND a.kind != 'system' AND (a.kind='human' OR a.trust_tier='owner')",
+        (room_id,),
+    ) as cur:
+        row = await cur.fetchone()
+    return row["s"] if row else 0
+
+
 async def _compute_hop(
     conn: Any,
     room: Any,
@@ -100,6 +111,10 @@ async def _compute_hop(
         if root is None and limits_cfg.CHAINS and last is not None and _idle(last, now_ts):
             return 0, None
         before.append(last)
+        spoke = await _person_spoke_at(
+            conn, room["id"]
+        )  # a person anywhere in the DM reopens every thread of it
+        before = [m for m in before if m is not None and m["seq"] >= spoke]
     best: tuple[int, str | None] = (0, None)
     for last in before:
         hop = _depth(last, sender_id)
@@ -238,7 +253,11 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
     new alert), and audit every refused send."""
     chain = root or room["id"]
     where, params = (
-        ("(m.id=? OR m.thread_root=?)", (root, root)) if root else ("m.room_id=?", (room["id"],))
+        ("(m.id=? OR m.thread_root=?)", (root, root))
+        if root
+        and room["kind"]
+        != "dm"  # in a DM a person's post anywhere reopens, so it also starts a new alert
+        else ("m.room_id=?", (room["id"],))
     )
     async with db.write() as c:
         async with c.execute(
