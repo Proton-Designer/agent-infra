@@ -114,6 +114,39 @@ def rebuild() -> None:
         raise _fail(str(e)) from e
 
 
+@app.command("index")
+def index_cmd(
+    domain: str = typer.Option("", "--domain", help="only this domain, e.g. business/mhb"),
+    max_tokens: int = typer.Option(
+        0, "--max-tokens", help="budget (default BRAIN_INDEX_MAX_TOKENS)"
+    ),
+) -> None:
+    """Print the Brain INDEX (TASK-220) as the owner sees it, every domain. Reads the graph only; nothing is written."""
+    from neo4j import AsyncGraphDatabase
+
+    from brain import index_note
+    from brain.mcp.access import from_introspection
+    from brain.mcp.config import BrainMcpSettings
+    from brain.mcp.reader import Neo4jReader
+
+    s = BrainMcpSettings()
+    access = from_introspection({"agent_id": "cli", "tier": "owner", "scopes": ["brain:admin"]})
+    assert access is not None
+
+    async def go() -> str:
+        driver = AsyncGraphDatabase.driver(s.neo4j_uri, auth=(s.neo4j_user, s.neo4j_secret()))
+        try:
+            reader = Neo4jReader(driver, s.neo4j_database)
+            rows = await reader.index_rows(
+                access, index_note.normalize_domain(domain), index_note.MAX_ROWS
+            )
+            return index_note.render(rows, max_tokens or s.index_max_tokens)["index"]
+        finally:
+            await driver.close()
+
+    typer.echo(asyncio.run(go()))
+
+
 @app.command()
 def counts() -> None:
     """Print {notes, links, embedded, suggested} from the graph as JSON (read-only; used by the restore drill)."""

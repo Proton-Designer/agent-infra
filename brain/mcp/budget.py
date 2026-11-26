@@ -16,7 +16,18 @@ READ_CHARS = READ_TOKENS * 4
 PREVIEW_WORDS = 150
 MAX_HEADINGS = 40
 HEADING_CHARS = 1200  # of READ_CHARS: the heading list is part of the cap, not on top of it
-HIT_KEYS = ("drive_id", "title", "type", "domain", "status", "summary", "score", "superseded")
+HIT_KEYS = (
+    "drive_id",
+    "title",
+    "type",
+    "domain",
+    "status",
+    "summary",
+    "score",
+    "superseded",
+    "superseded_by",
+    "supersedes",
+)
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 

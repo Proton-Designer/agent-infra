@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -39,6 +39,9 @@ class BrainMcpSettings(BaseSettings):
     embeddings: str = "off"
     embed_model: str = "nomic-embed-text"
     ollama_url: str = "http://127.0.0.1:11434"
+    # TASK-220: serve the Brain INDEX (tool brain_index and GET /index). Off = the tools of v1, nothing else.
+    index_note: bool = False
+    index_max_tokens: int = 1500  # one budget for the whole index, all domains together
     # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
     # as the indexer's) or, failing that, the OAuth token from `brain auth`. Neither = read_note says so.
     google_sa_key_file: str = "~/.config/agent-infra/google-service-account.json"
@@ -46,6 +49,8 @@ class BrainMcpSettings(BaseSettings):
     budgets: bool = False
     usage_log: bool = False
     usage_db: str = "data/brain-usage.db"
+    # TASK-219: "v1" = full-text/vector search as before; "hybrid" = exact + BM25 (+ vector) with priors (brain/search.py)
+    search: Literal["v1", "hybrid"] = "v1"
 
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod

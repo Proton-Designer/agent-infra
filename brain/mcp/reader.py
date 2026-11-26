@@ -105,6 +105,10 @@ class BrainReader(Protocol):
         tags: list[str],
         mode: str = "hybrid",
     ) -> list[dict[str, Any]]: ...
+    async def corpus(self, a: Access) -> list[dict[str, Any]]: ...
+    async def vector_candidates(
+        self, a: Access, query: str, type_: str | None, tags: list[str], limit: int
+    ) -> list[str]: ...
     async def pointer(self, a: Access, drive_id: str) -> dict[str, Any] | None: ...
     async def find(
         self, a: Access, drive_id: str | None, title: str | None
@@ -122,6 +126,9 @@ class BrainReader(Protocol):
         since: str | None, limit: int,
     ) -> list[dict[str, Any]]: ...  # fmt: skip
     async def tags(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
+    async def index_rows(
+        self, a: Access, domain: str | None, limit: int
+    ) -> list[dict[str, Any]]: ...
     async def types(self, a: Access) -> list[dict[str, Any]]: ...
     async def recent(self, a: Access, since: str | None, limit: int) -> list[dict[str, Any]]: ...
     async def unresolved(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
@@ -254,6 +261,27 @@ class Neo4jReader:
         text_rows = await self._text(a, query, type_, tags, TEXT_POOL, False)
         return rrf([text_rows, vec_rows], k)
 
+    async def corpus(self, a):
+        """Metadata of every note this caller may see (TASK-219 ranks it in process). A successor is listed only if visible too."""
+        dom_n, p = domain_clause(a, "n")
+        dom_m, _ = domain_clause(a, "m")
+        return await self._rows(
+            f"MATCH (n:Note) WHERE {dom_n} RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "
+            f"n.verification AS verification, [(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE {dom_m} | m.drive_id] "
+            "AS successors",
+            p,
+        )
+
+    async def vector_candidates(self, a, query, type_, tags, limit):
+        """Ids of the nearest visible notes; [] whenever embeddings are off or not usable (the search goes on without them)."""
+        if self._embedder is None:
+            return []
+        try:
+            return [r["drive_id"] for r in await self._vector(a, query, type_, tags, limit)]
+        except Exception as e:
+            log.warning("search goes on without vectors: %s", type(e).__name__)
+            return []
+
     async def pointer(self, a, drive_id):
         dom, p = domain_clause(a, "n")
         rows = await self._rows(
@@ -382,6 +410,17 @@ class Neo4jReader:
             {**p, "type": type_, "tag": tag.casefold() if tag else None, "folder": folder,
              "since": since, "limit": clamp(limit)},
         )  # fmt: skip
+
+    async def index_rows(self, a, domain, limit):
+        """Pointer metadata for the INDEX (TASK-220): the caller's domains first, then the optional domain; superseded left out."""
+        dom, p = domain_clause(a, "n")
+        return await self._rows(
+            f"MATCH (n:Note) WHERE {dom} AND ($domain IS NULL OR n.domain = $domain OR n.domain STARTS WITH $domain + '/') "
+            f"WITH n WHERE NOT (coalesce(n.status = 'superseded', false) OR EXISTS {{ (n)-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
+            "RETURN n.drive_id AS drive_id, n.title AS title, n.type AS type, n.summary AS summary, n.domain AS domain "
+            "ORDER BY n.domain, n.type, n.title, n.drive_id LIMIT $limit",
+            {**p, "domain": domain, "limit": limit},
+        )
 
     async def tags(self, a, limit):
         dom, p = domain_clause(a, "n")

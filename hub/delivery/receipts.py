@@ -18,10 +18,11 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
+from hub.delivery import queue
 
 WORKING_FRESH_S = 600  # no activity for this long: fall back to "Read <time>"
 LIMIT = 30  # own messages per room reported
-RANK = {"sent": 0, "delivered": 1, "read": 2, "working": 3, "replied": 4}
+RANK = {"sent": 0, "delivered": 1, "queued": 1, "read": 2, "working": 3, "replied": 4}
 SENT_KINDS = ("text", "task", "handoff")
 POLLING = (
     "mcp.read_inbox",
@@ -88,7 +89,8 @@ async def fingerprint(db: Database) -> tuple[Any, ...]:
         " (SELECT COALESCE(MAX(seq),0) FROM messages) AS m,"
         " (SELECT COALESCE(MAX(at),'') FROM wake_log) AS w,"
         " (SELECT COALESCE(MAX(at),'') FROM audit_log WHERE agent_id != 'ayman' AND action LIKE 'mcp.%') AS a,"
-        " (SELECT COALESCE(group_concat(agent_id || status), '') FROM presence WHERE status = 'busy') AS p"
+        " (SELECT COALESCE(group_concat(agent_id || status), '') FROM presence WHERE status = 'busy') AS p,"
+        " (SELECT COALESCE(group_concat(agent_id || state), '') FROM team_member_state WHERE state IN ('busy','compacting')) AS s"
     )
     return tuple(r) if r else ()
 
@@ -114,14 +116,20 @@ def _min_at(rows: list[Any], seq: int) -> str:
 
 
 async def for_room(
-    db: Database, room_id: str, owner: str = "ayman", now: float | None = None
+    db: Database,
+    room_id: str,
+    owner: str = "ayman",
+    now: float | None = None,
+    message_id: str | None = None,
+    queued: bool = False,
 ) -> dict[str, Any]:
-    """Receipts of the owner's newest own messages in `room_id`, plus who is working on it right now."""
+    """Receipts of `owner`'s newest own messages in `room_id` (or of `message_id` alone), plus who is working on it right now.
+    `queued` (TASK-213, for the console): a message not read yet by a recipient who is mid-turn says so, with an estimate."""
     ts = datetime.now(UTC).timestamp() if now is None else now
     msgs = await db.fetchall(
         "SELECT seq, id, created_at FROM messages WHERE room_id = ? AND sender_id = ?"
-        f" AND kind IN ({','.join('?' * len(SENT_KINDS))}) ORDER BY seq DESC LIMIT ?",
-        (room_id, owner, *SENT_KINDS, LIMIT),
+        f" AND kind IN ({','.join('?' * len(SENT_KINDS))}) AND (? IS NULL OR id = ?) ORDER BY seq DESC LIMIT ?",
+        (room_id, owner, *SENT_KINDS, message_id, message_id, LIMIT),
     )
     members = [
         r["agent_id"]
@@ -168,6 +176,9 @@ async def for_room(
             )
         ]
         act = await activity_at(db, a)
+        waiting: dict[str, Any] | None = None
+        if queued and (await queue.availability(db, a))["state"] == "busy":
+            waiting = {"eta_s": await queue.eta_s(db, a)}
         for m in msgs:
             seq, sent = m["seq"], m["created_at"]
             rep = next((at for s, at in replies if s > seq), "")
@@ -204,6 +215,8 @@ async def for_room(
                 state = "read"
             elif dlv:
                 state = "delivered"
+            if waiting is not None and state in ("sent", "delivered"):
+                state = "queued"
             if state == "working":
                 working[a] = max(working.get(a, ""), act)
             per[m["id"]]["recipients"].append(
@@ -214,6 +227,7 @@ async def for_room(
                     "read_at": read or None,
                     "replied_at": rep or None,
                     "active_at": act if state == "working" else None,
+                    **({"eta_s": waiting["eta_s"]} if state == "queued" and waiting else {}),
                 }
             )
     for m in msgs:
@@ -223,6 +237,9 @@ async def for_room(
         e["delivered"] = sum(1 for r in rs if RANK[r["state"]] >= RANK["delivered"])
         e["replied"] = sum(1 for r in rs if r["state"] == "replied")
         e["working"] = sum(1 for r in rs if r["state"] == "working")
+        e["queued"] = sum(1 for r in rs if r["state"] == "queued")
+        waits = [r["eta_s"] for r in rs if r["state"] == "queued" and r.get("eta_s") is not None]
+        e["eta_s"] = max(waits) if waits else None
         e["state"] = (
             max((r["state"] for r in rs), key=lambda s: RANK[s])
             if len(rs) == 1
@@ -234,6 +251,8 @@ async def for_room(
                 else "sent"
             )
         )
+        if len(rs) > 1 and e["queued"] and e["state"] in ("delivered", "sent"):
+            e["state"] = "queued"
         e["total"] = len(rs)
         out["messages"][m["id"]] = e
     out["working"] = sorted(working)

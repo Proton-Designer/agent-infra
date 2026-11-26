@@ -111,6 +111,7 @@ async def open_stack(
     budgets=False,
     usage_log=False,
     usage_db="data/brain-usage.db",
+    search="v1",
 ) -> AsyncIterator[Stack]:  # reindexer recorded on the stack
     hub = create_hub_app(Settings(db_path=str(tmp_path / "hub.db")))
     async with hub.router.lifespan_context(hub):
@@ -138,6 +139,7 @@ async def open_stack(
             budgets=budgets,
             usage_log=usage_log,
             usage_db=usage_db,
+            search=search,
         )
         async with brain.router.lifespan_context(brain):
             yield Stack(hub, brain, reader, source, counting, svc.token, reindexer)
@@ -610,3 +612,17 @@ async def test_budgets_off_is_v1_and_on_pages_without_ever_counting_hidden_notes
                     and "more" not in got
                     and "web_url" in got["results"][0]
                 )
+
+
+async def test_the_search_flag_swaps_the_ranking_and_off_is_unchanged(tmp_path):
+    answers = []
+    configs: tuple[dict[str, Any], ...] = ({}, {"search": "v1"}, {"search": "hybrid"})
+    for n, kw in enumerate(configs):
+        (tmp_path / str(n)).mkdir()
+        async with open_stack(tmp_path / str(n), **kw) as st:
+            tok = await st.agent("alice", "local", LOCAL)
+            async with st.session(tok) as s:
+                got = parse(await s.call_tool("search_notes", {"query": "acme"}))
+                answers.append(got["results"])
+    assert answers[0] == answers[1] and "matched_by" not in answers[0][0]
+    assert answers[2][0]["matched_by"]

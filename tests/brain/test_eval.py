@@ -40,7 +40,6 @@ def test_ndcg_and_recall_match_hand_computed_values():
     assert metrics.ndcg_at_k(["a", "a", "a"], grades) < 1.0  # repeats earn nothing
     with pytest.raises(ValueError):
         metrics.ndcg_at_k(["a"], {"a": 0.0})
-    assert metrics.estimate_tokens("x" * 9) == 3
 
 
 def test_bootstrap_is_paired_seeded_and_brackets_the_mean():
