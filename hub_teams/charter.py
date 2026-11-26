@@ -318,6 +318,7 @@ never compacts, pauses, stops or types into these windows (the overnight-session
 (TASK-204): a window that is missing or dead is restored (same session, same hub identity), and a member running without its identity is
 relaunched the same way at its next idle moment, with its own launch profile (user settings, skills, hooks, plugins, MCP servers). Identities are never created, rotated or revoked. Taking the team down on purpose:
 `touch {spec.team_dir}/NO_RESTORE` first (remove it to turn restore back on).
+A relaunch ends background shells and monitors the member was waiting on; a window left at a shell is replaced only after 5 minutes with an empty command line.
 
 | member | existing tmux window | launch script (hub_channel wired) |
 |---|---|---|

@@ -46,6 +46,11 @@ IDENTITY_MAX_PER_H = (
     2  # then stop trying and say so: a bad token must not restart a member for ever
 )
 DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out loud
+SHELL_DEAD_S = (
+    300.0  # a window with a bare shell is replaced only after this long with an EMPTY command line
+)
+TRANSCRIPT_FRESH_S = 60.0  # a transcript written this recently: someone is using the session
+LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never look idle)
 HOLD_FILE = (
     "NO_RESTORE"  # `<home>/.agent-team/NO_RESTORE`: someone is taking the team down on purpose
 )
@@ -229,16 +234,21 @@ class TeamSupervisor:
             return  # `ps` failed: know nothing, start nothing
         for m in spec.members:
             dead = self._dead(spec, m, procs)
-            if self._for("dead", spec, m, dead, now) < DEAD_FOR_S or not dead:
+            window = dead and self.t.has_session(spec.tmux_session)
+            window = window and m.window in self.t.windows(spec.tmux_session)
+            need = DEAD_FOR_S
+            if window:  # a shell someone may be using: only an empty command line, and only after 5 minutes of it
+                need, dead = SHELL_DEAD_S, identity.shell_line_is_empty(self._styled(spec, m))
+            if self._for("dead", spec, m, dead, now) < need or not dead:
                 continue
             sid = identity.restorable_session(
                 launcher.member_dir(spec, m), m.session_id, self._transcript
             )
-            why = ""
-            if not sid:
-                why = "no recorded session with a transcript to resume"
-            elif identity.running_elsewhere(procs, sid):
-                why = "its session is already running elsewhere on this host"
+            why = (
+                self._session_in_use(spec, m, sid, procs)
+                if sid
+                else "no recorded session with a transcript to resume"
+            )
             if why:
                 if self._once(mem, "no_restore", m, why):
                     self.log("restore_skipped", team=spec.slug, member=m.agent_id, reason=why)
@@ -255,6 +265,67 @@ class TeamSupervisor:
             return False
         seen[m.agent_id] = value
         return True
+
+    def _styled(self, spec: TeamSpec, m: Member) -> str:
+        styled = getattr(self.t, "pane_styled", None)
+        return styled(spec.tmux_session, m.window) if styled else self._pane(spec, m)
+
+    def _session_in_use(
+        self,
+        spec: TeamSpec,
+        m: Member,
+        sid: str,
+        procs: list[identity.Proc],
+        own_pid: int | None = None,
+        transcript_too: bool = True,
+    ) -> str:
+        """Why this session must not be resumed now ("" = it is free): resuming a live conversation twice corrupts it. `own_pid` is the
+        process about to be replaced."""
+        if identity.running_elsewhere([p for p in procs if p.pid != own_pid], sid):
+            return "its session is already running elsewhere on this host"
+        for (
+            slug
+        ) in self.reg.slugs():  # a claude that took it with /resume shows no id on its command line
+            loaded = self.reg.load(slug)
+            for other in loaded[0].members if loaded else ():
+                if (slug, other.agent_id) == (spec.slug, m.agent_id):
+                    continue
+                proc = self._proc(loaded[0], other, procs)
+                rec = identity.read_record(launcher.member_dir(loaded[0], other))
+                if proc is not None and proc.pid != own_pid and rec.get("session_id") == sid:
+                    return f"its session is live in {other.agent_id}'s pane"
+        tr = self._transcript(sid) if transcript_too else None
+        try:
+            if tr is not None and time.time() - tr.stat().st_mtime < TRANSCRIPT_FRESH_S:
+                return "its transcript was written in the last minute"
+        except OSError:
+            pass
+        return ""
+
+    def check_lost(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], lost: bool, now: float
+    ) -> None:
+        """Without its identity for 15 minutes (never idle, held, or given up): one message to the lead (Ayman for the lead)."""
+        told = mem.setdefault("lost_alert", {})
+        held = self._for("lost", spec, m, lost, now)
+        if not lost:
+            told.pop(m.agent_id, None)
+            return
+        if held < LOST_ALERT_S or told.get(m.agent_id):
+            return
+        to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+        try:
+            self.api.send_dm(
+                to,
+                f"{m.agent_id} ({m.role_title}) has been running without its hub identity for 15 minutes and has not been "
+                f"relaunched. It is in tmux window {spec.tmux_session}:{m.window}.",
+                {"kind": "team_identity_lost", "team_id": spec.slug, "agent_id": m.agent_id},
+            )
+        except ApiError as e:
+            self.log("lost_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+            return
+        told[m.agent_id] = True
+        self.log("identity_lost_alert", team=spec.slug, member=m.agent_id)
 
     def check_dialogs(self, spec: TeamSpec, now: float) -> None:
         """A member never sits at a dialog unnoticed: after 2 minutes its lead (Ayman for the lead) gets one message. Nothing is typed."""
@@ -297,6 +368,7 @@ class TeamSupervisor:
             proc = self._proc(spec, m, procs)
             if proc is None:
                 states.pop(m.agent_id, None)  # down or unknown: nothing to judge
+                self.check_lost(spec, m, mem, False, now)
                 self._for("idle", spec, m, False, now)
                 continue
             md = launcher.member_dir(spec, m)
@@ -312,12 +384,13 @@ class TeamSupervisor:
             absent_s = self._for("absent", spec, m, absent, now)
             lost = not named or (absent and absent_s >= ABSENT_FOR_S)
             states[m.agent_id] = "lost" if lost else "ok"
+            self.check_lost(spec, m, mem, lost, now)
             pane = self._pane(spec, m)
             idle = (
                 lost
                 and not policies.pane_busy(pane)
                 and not policies.pane_compacting(pane)
-                and identity.input_is_empty(pane)
+                and identity.input_is_empty(self._styled(spec, m))
             )
             if self._for("idle", spec, m, idle, now) < IDLE_FOR_S or not idle:
                 continue
@@ -336,6 +409,8 @@ class TeamSupervisor:
                 why = "relaunched twice in an hour"
             elif not self.launcher.token_available(spec, m):
                 why = "no hub token found for it: a relaunch would only take it down"
+            else:
+                why = self._session_in_use(spec, m, sid, procs, own_pid=proc.pid)
             if why:
                 if self._once(mem, "identity_gave_up", m, why):
                     self.log("identity_gave_up", team=spec.slug, member=m.agent_id, reason=why)
@@ -793,6 +868,14 @@ class TeamSupervisor:
             sid = identity.restorable_session(
                 launcher.member_dir(spec, m), m.session_id, self._transcript
             )
+            why = (
+                self._session_in_use(spec, m, sid, self.procs(), transcript_too=False)
+                if sid
+                else ""
+            )
+            if why:
+                self.log("restart_skipped", team=spec.slug, member=m.agent_id, reason=why)
+                return
             ok = self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id))
         settled = self.launcher.settle_member(spec, m) if ok else False
         self.log(

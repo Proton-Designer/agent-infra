@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,7 @@ class IdRig(Rig):
         self.projects.mkdir(parents=True)
         for sid in SID.values():
             (self.projects / f"{sid}.jsonl").write_text("{}\n")
+            os.utime(self.projects / f"{sid}.jsonl", (time.time() - 3600,) * 2)
         for a, sid in SID.items():
             identity.write_record(self.md(a), sid, "process", 1.0)
         self.launcher.t = self.host  # type: ignore[assignment]
@@ -180,17 +182,78 @@ def test_one_dead_pane_is_restored_alone_and_a_restarted_supervisor_duplicates_n
     assert idrig.host.opened == [E1]
 
 
-def test_a_bare_shell_with_something_running_in_it_is_left_alone(idrig):
+def test_a_shell_is_replaced_only_with_an_empty_command_line_for_five_minutes(idrig):
     for a in (LEAD, E2):
         idrig.host.claude(a)
     pid = idrig.host.start("eng1", "bash")
     idrig.host.procs[999] = identity.Proc(999, pid, 5, "ssh somewhere")
-    idrig.host.panes["eng1"] = "$ "
-    idrig.tick(60)
-    assert idrig.host.opened == [] and idrig.host.killed == []
+    idrig.host.panes["eng1"] = "me@mini agent-infra % "
+    idrig.tick(600)
+    assert idrig.host.opened == [] and idrig.host.killed == []  # something runs in it
     del idrig.host.procs[999]
-    idrig.tick(60)
+    idrig.host.panes["eng1"] = "me@mini agent-infra % git push --forc"
+    idrig.tick(900)
+    assert idrig.host.opened == []  # half-typed
+    idrig.host.panes["eng1"] = "me@mini agent-infra % "
+    idrig.tick(280)
+    assert idrig.host.opened == []  # 20 s is not enough for a window that exists
+    idrig.tick(40)
     assert idrig.host.opened == [E1] and idrig.host.killed == ["eng1"]
+    for empty in ("", "bash-3.2$ ", "x\n\n➜  ", "host% "):
+        assert identity.shell_line_is_empty(empty), empty
+    for busy in ("$ rm -rf x", "Enter password:", "host% vim", "building..."):
+        assert not identity.shell_line_is_empty(busy), busy
+
+
+def test_a_session_live_anywhere_is_never_resumed(idrig):
+    idrig.host.claude(LEAD)
+    # E1's session was taken with /resume in the lead's pane: no id on that command line, only the record says so
+    identity.write_record(idrig.md(LEAD), SID[E1], "hook", time.time() + 10**9)
+    (idrig.projects / f"{SID[E2]}.jsonl").write_text(
+        "{}\n"
+    )  # E2's transcript was just written by someone
+    idrig.tick(60)
+    assert idrig.host.opened == []
+    reasons = {kw["member"]: kw["reason"] for e, kw in idrig.logs if e == "restore_skipped"}
+    assert "live in lead" in reasons[E1] and "last minute" in reasons[E2]
+    os.utime(idrig.projects / f"{SID[E2]}.jsonl", (time.time() - 120,) * 2)
+    idrig.tick(20)
+    assert idrig.host.opened == [E2]
+
+
+def test_an_identity_relaunch_waits_while_the_session_is_open_elsewhere(idrig):
+    idrig.host.claude(LEAD)
+    idrig.host.claude(E2)
+    idrig.host.claude(E1, named=False)
+    idrig.host.start("other", f"claude --resume {SID[E1]}", session="other")
+    idrig.tick(300)
+    assert idrig.host.opened == [] and idrig.host.killed == []
+    idrig.host.die("other", "other")
+    idrig.tick(20)
+    assert idrig.host.opened == [E1]
+
+
+def test_any_faint_placeholder_counts_as_empty_and_typed_text_does_not():
+    # captured from an idle 2.1.332 pane: the suggestion is SGR 2
+    idle = "\x1b[39m❯\xa0\x1b[2mwhats the update\x1b[0m\n──\n"
+    assert identity.input_is_empty(idle)
+    assert identity.input_is_empty("\x1b[39m❯\xa0\x1b[2;38;5;244many words at all\x1b[22m  \n")
+    for typed in ("\x1b[39m❯\xa0whats the update\n", "❯ ru\x1b[2mn the tests\x1b[0m\n",
+                  "\x1b[38;2;2;2;2m❯ coloured, not faint\x1b[0m\n", "❯ 1. Yes\n"):  # fmt: skip
+        assert not identity.input_is_empty(typed), typed
+
+
+def test_lost_for_fifteen_minutes_without_going_idle_is_said_once(idrig):
+    idrig.host.claude(LEAD, named=False)
+    idrig.host.claude(E1, named=False)
+    idrig.host.claude(E2)
+    for w in ("lead", "eng1"):
+        idrig.host.panes[w] = "❯ half a sentence\n"
+    idrig.tick(880)
+    assert not [d for _, _, d in idrig.hub.dms if d.get("kind") == "team_identity_lost"]
+    idrig.tick(600)
+    told = sorted(to for to, _, d in idrig.hub.dms if d.get("kind") == "team_identity_lost")
+    assert told == ["ayman", LEAD] and idrig.host.opened == []
 
 
 def test_no_restore_without_a_resumable_session_when_held_or_when_it_runs_elsewhere(idrig):
@@ -340,8 +403,6 @@ def test_the_hook_records_the_session_and_a_newer_hook_record_beats_the_command_
     session_start.record_session(idrig.home / ".agent-team", E1, new)
     assert identity.read_record(md)["session_id"] == new
     proc = identity.Proc(1, 0, 100.0, f"claude --resume {SID[E1]}")
-    import time
-
     identity.learn_session(md, proc, time.time())
     assert identity.read_record(md)["session_id"] == new  # /clear since the process started
     identity.learn_session(

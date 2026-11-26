@@ -193,12 +193,56 @@ def restorable_session(
     return ""
 
 
+SGR_RE = re.compile(r"\x1b\[([0-9;:]*)m")
+ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
+
+
+def without_dim(text: str) -> str:
+    """`tmux capture-pane -e` output with every faint (SGR 2) run removed and all escapes stripped. Claude Code draws the input box's
+    placeholder or suggestion faint, whatever its words are; typed text is not faint."""
+    out, dim, pos = [], False, 0
+    for m in SGR_RE.finditer(text):
+        if not dim:
+            out.append(text[pos : m.start()])
+        elif "\n" in text[pos : m.start()]:
+            out.append("\n" * text[pos : m.start()].count("\n"))  # keep the line structure
+        pos = m.end()
+        codes = [c.split(":")[0] for c in m[1].split(";")]
+        i = 0
+        while i < len(codes):
+            c = codes[i] or "0"
+            if c in ("38", "48", "58") and i + 1 < len(
+                codes
+            ):  # colour arguments are not attributes
+                i += 3 if codes[i + 1] == "5" else 5 if codes[i + 1] == "2" else 1
+                continue
+            if c == "2":
+                dim = True
+            elif c in ("0", "22"):
+                dim = False
+            i += 1
+    if not dim:
+        out.append(text[pos:])
+    return ANSI_RE.sub("", "".join(out))
+
+
 def input_is_empty(pane_text: str) -> bool:
-    """The input box holds nothing typed (Ayman or another sender half way through a line must not lose it). No prompt visible = not
-    known to be empty. A dialog's `❯ 1. Yes` counts as not empty."""
-    for line in reversed(pane_text.splitlines()):
+    """The input box holds nothing typed (Ayman or another sender half way through a line must not lose it). Pass the STYLED capture:
+    faint placeholder text of any wording then counts as empty. No prompt visible = not known to be empty. A dialog's `❯ 1. Yes`
+    counts as not empty."""
+    for line in reversed(without_dim(pane_text).splitlines()):
         s = line.strip().strip("│").strip()
         if s.startswith("❯"):
             rest = s[1:].strip()
             return not rest or rest.startswith('Try "')
     return False
+
+
+SHELL_PROMPT_END = re.compile(r"[$%#>❯➜»]$")
+
+
+def shell_line_is_empty(pane_text: str) -> bool:
+    """A bare shell whose last line is a prompt with nothing after it (or a pane with nothing on it). Anything typed, or output with
+    no prompt under it, is not empty."""
+    lines = [ln.rstrip() for ln in without_dim(pane_text).splitlines() if ln.strip()]
+    return not lines or bool(SHELL_PROMPT_END.search(lines[-1]))
