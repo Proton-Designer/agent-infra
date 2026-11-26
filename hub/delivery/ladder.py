@@ -21,6 +21,7 @@ from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
 from hub.delivery import admission
 from hub.limits.manager import Limits
+from hub.messages import reserved
 
 log = logging.getLogger("hub.ladder")
 # seconds between the rung just taken and the next one
@@ -40,10 +41,17 @@ def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-_DIRECTIVE = "COALESCE(json_extract(m.data, '$.kind'), '') LIKE 'directive%'"
-# "For me" is the same rule that decides what is delivered whole (TASK-230 admission), read per recipient, plus directives:
+# "is a directive" comes from the hub's own delivery record, never from `data`, which the sender writes
+_DIRECTIVE = reserved.directive_sql("mem.agent_id")
+LINK_S = 5  # a directive is sent first and recorded as delivered right after: do not move past it in between
+_LINKING = (
+    "SELECT MIN(m.seq) AS seq FROM messages m WHERE m.seq > ? AND m.sender_id='system' AND m.created_at > ?"
+    " AND EXISTS (SELECT 1 FROM goal_deliveries gd JOIN members mem ON mem.agent_id=gd.agent_id AND mem.room_id=m.room_id"
+    " WHERE gd.message_id IS NULL AND gd.superseded=0)"
+)
+# "For me" is the same rule that decides what is delivered whole (TASK-230 admission, directives included), read per recipient:
 # what admission would send as a header only, or not at all, never climbs.
-_FOR_ME = "(" + admission.FULL_SQL.replace(":me", "mem.agent_id") + " OR " + _DIRECTIVE + ")"
+_FOR_ME = admission.FULL_SQL.replace(":me", "mem.agent_id")
 
 
 async def _enrol(db: Database, c: Any, at: datetime) -> None:
@@ -53,6 +61,10 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
     async with c.execute("SELECT COALESCE(MAX(seq), 0) AS top FROM messages") as cur:
         top = (await cur.fetchone())["top"]
     since = int(row["value"]) if row else top
+    async with c.execute(_LINKING, (since, _iso(at - timedelta(seconds=LINK_S)))) as cur:
+        linking = (await cur.fetchone())["seq"]
+    if linking is not None:
+        top = linking - 1
     if row is None or top > since:
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"

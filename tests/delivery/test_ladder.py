@@ -251,3 +251,30 @@ async def test_switched_off_and_on_again_nothing_from_before_climbs_or_stays_on_
     _, seq = await add_message(hub, LEAD, room=await dm(hub, LEAD, E2))
     await ladder.sweep(hub.db, base)
     assert ("kg2-engineer-2", seq) in await items(hub)
+
+
+async def test_only_the_hub_s_own_delivery_record_makes_a_directive(hub):
+    """eng3 review M1: `data` is the sender's. A forged data.kind in a shared room rings nobody and puts no card on Home."""
+    base = await ready(hub)
+    _, seq = await add_message(hub, E2, publish_to=None)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET data=? WHERE seq=?", ('{"kind":"directive"}', seq))
+    await ladder.sweep(hub.db, base)
+    assert await items(hub) == {}
+
+    # a directive the hub delivered (its own row in goal_deliveries) climbs, although `system` sent it
+    mid, seq = await add_message(hub, "system", room=await dm(hub, "system", E1))
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO goals(id, title, owner_id, created_at, updated_at) VALUES ('g1','t','ayman','x','x')"
+        )
+        await c.execute(
+            "INSERT INTO goal_deliveries(goal_id, version, agent_id, role, event, sender, body, pull_only, created_at,"
+            " message_id) VALUES ('g1',1,?,'holder','new','system','b',0,'x',NULL)",
+            (E1,),
+        )
+    await ladder.sweep(hub.db, base)  # sent, not yet recorded: the cursor waits for it
+    async with hub.db.write() as c:
+        await c.execute("UPDATE goal_deliveries SET message_id=?", (mid,))
+    await ladder.sweep(hub.db, base)
+    assert list(await items(hub)) == [(E1, seq)]
