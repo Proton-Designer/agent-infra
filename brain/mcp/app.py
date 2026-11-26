@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from brain.mcp import tools
+from brain.mcp.access import Access
 from brain.mcp.auth import AuthUnavailable, HubAuth
 from brain.mcp.reader import BrainReader
 from brain.mcp.source import NoteSource, NullReindexer, Reindexer
@@ -46,6 +47,7 @@ class BrainState:
     budgets: bool = False
     usage: UsageLog | None = None
     usage_db: str = "data/brain-usage.db"
+    index_tokens: int | None = None  # TASK-220: None = the INDEX is off
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -58,10 +60,14 @@ def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
     )
 
 
-def _build(content: bool, admin: bool) -> MCPServer:
+def _build(content: bool, admin: bool, index: bool = False) -> MCPServer:
     server = MCPServer("brain-mcp", instructions=INSTRUCTIONS, version="1")
     for name, spec in tools.REGISTRY.items():
-        if (spec.needs_content and not content) or (spec.admin and not admin):
+        if (
+            (spec.needs_content and not content)
+            or (spec.admin and not admin)
+            or (name == tools.INDEX_TOOL and not index)
+        ):
             continue
         server.add_tool(
             spec.fn,
@@ -75,7 +81,8 @@ def _build(content: bool, admin: bool) -> MCPServer:
 class BrainMcp:
     def __init__(self, state: BrainState, allowed_hosts: Sequence[str] = ()) -> None:
         self.state = state
-        self._servers = {(c, a): _build(c, a) for c in (False, True) for a in (False, True)}
+        index = state.index_tokens is not None
+        self._servers = {(c, a): _build(c, a, index) for c in (False, True) for a in (False, True)}
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -86,6 +93,44 @@ class BrainMcp:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             return
+        access = await self._authenticate(scope, receive, send)
+        if access is None:
+            return
+        scope["brain_access"] = access
+        scope["brain_state"] = self.state
+        await self._apps[(access.has_content, access.admin)](scope, receive, send)
+
+    async def index(self, scope: Any, receive: Any, send: Any) -> None:
+        """GET /index[?domain=]: the same INDEX as the brain_index tool, for a SessionStart hook (no MCP client there)."""
+        if self.state.index_tokens is None:
+            await JSONResponse({"detail": "the Brain INDEX is off"}, 404)(scope, receive, send)
+            return
+        access = await self._authenticate(scope, receive, send)
+        if access is None:
+            return
+        wait = (
+            0.0
+            if access.admin or self.state.limiter is None
+            else self.state.limiter.try_acquire(access.agent_id)
+        )
+        if wait > 0:
+            response = JSONResponse(
+                {"detail": "rate limit exceeded"}, 429, headers={"Retry-After": str(int(wait) + 1)}
+            )
+        else:
+            try:
+                built = await tools.build_index(
+                    self.state, access, Request(scope).query_params.get("domain")
+                )
+                response = JSONResponse({"trust": tools.TRUST, "note": tools.NOTE, **built})
+                log.info("brain index", extra={"agent_id": access.agent_id})
+            except Exception as e:  # class name only: driver messages can carry query text
+                log.error("index failed", extra={"error": type(e).__name__})
+                response = JSONResponse({"detail": "graph unavailable"}, 503)
+        await response(scope, receive, send)
+
+    async def _authenticate(self, scope: Any, receive: Any, send: Any) -> Access | None:
+        """The caller's access, or None after the refusal has been sent."""
         header = Request(scope).headers.get("authorization", "")
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
@@ -113,9 +158,7 @@ class BrainMcp:
                 limiter.fail(key)
             await self._deny(scope, receive, send, 401, "invalid token or no brain access")
             return
-        scope["brain_access"] = access
-        scope["brain_state"] = self.state
-        await self._apps[(access.has_content, access.admin)](scope, receive, send)
+        return access
 
     def _resource(self, scope: Any) -> str | None:
         """The public resource the hub's proxy says it is serving, trusted ONLY when the request
@@ -157,6 +200,16 @@ class BrainMcp:
             await task
 
 
+class _Index:
+    """An ASGI object (a function would be given a Request): GET /index."""
+
+    def __init__(self, mcp: BrainMcp) -> None:
+        self.mcp = mcp
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self.mcp.index(scope, receive, send)
+
+
 def create_app(
     reader: BrainReader,
     source: NoteSource,
@@ -167,6 +220,7 @@ def create_app(
     budgets: bool = False,
     usage_log: bool = False,
     usage_db: str = "data/brain-usage.db",
+    index_tokens: int | None = None,
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -178,6 +232,7 @@ def create_app(
         budgets=budgets,
         usage=UsageLog(usage_db) if usage_log else None,
         usage_db=usage_db,
+        index_tokens=index_tokens,
     )
     mcp = BrainMcp(state, allowed_hosts)
 
@@ -216,6 +271,7 @@ def create_app(
             Route("/healthz", healthz),
             Route("/internal/cache/clear", clear_cache, methods=["POST"]),
             Route("/mcp", endpoint=mcp),
+            Route("/index", endpoint=_Index(mcp), methods=["GET"]),
         ],
         lifespan=lifespan,
     )

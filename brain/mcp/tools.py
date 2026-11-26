@@ -16,7 +16,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain import doctor
+from brain import doctor, index_note
 from brain.docs import (
     EXPORT_MARKDOWN,
     EXPORT_PLAIN,
@@ -487,6 +487,26 @@ async def read_note(
         truncated=truncated,
         **extra,
     )
+
+
+INDEX_TOOL = "brain_index"  # offered only with BRAIN_INDEX_NOTE=1 (TASK-220)
+
+
+async def build_index(state: Any, access: Access, domain: str | None) -> dict[str, Any]:
+    wanted = index_note.normalize_domain(domain)
+    rows = await state.reader.index_rows(access, wanted, index_note.MAX_ROWS)
+    return index_note.render(rows, state.index_tokens or index_note.DEFAULT_MAX_TOKENS)
+
+
+@tool(
+    "The Brain INDEX: a short map of the notes you may see (title, type, one-line summary, by domain) within one token budget, "
+    "with how to use the Brain. Same notes give the same text. Give `domain` (e.g. business/mhb) for just that part."
+)
+async def brain_index(
+    ctx: Context, domain: Annotated[str | None, Field(max_length=130)] = None
+) -> dict[str, Any]:
+    access, state = ctx_parts(ctx)
+    return wrap(**await build_index(state, access, domain))
 
 
 @tool(

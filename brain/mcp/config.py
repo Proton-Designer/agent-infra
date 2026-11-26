@@ -39,6 +39,9 @@ class BrainMcpSettings(BaseSettings):
     embeddings: str = "off"
     embed_model: str = "nomic-embed-text"
     ollama_url: str = "http://127.0.0.1:11434"
+    # TASK-220: serve the Brain INDEX (tool brain_index and GET /index). Off = the tools of v1, nothing else.
+    index_note: bool = False
+    index_max_tokens: int = 1500  # one budget for the whole index, all domains together
     # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
     # as the indexer's) or, failing that, the OAuth token from `brain auth`. Neither = read_note says so.
     google_sa_key_file: str = "~/.config/agent-infra/google-service-account.json"
