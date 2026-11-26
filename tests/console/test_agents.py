@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import httpx
 import pytest
@@ -50,6 +51,10 @@ async def seed(
 async def agents_page(hub):
     hub.app.state.console_probe = fake_probe()
     return await login(hub)
+
+
+def card_of(html: str, name_start: str) -> str:
+    return "<article" + html.split(f'data-name="{name_start}')[1].split("</article>")[0]
 
 
 async def test_devices_cards_and_the_hub_node_card(hub):
@@ -110,20 +115,100 @@ async def test_card_fields_wake_channels_token_and_linked_task(hub):
         await c.execute(
             "UPDATE tokens SET last_used_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE agent_id='w1'"
         )
-    html = (await (await agents_page(hub)).get("/dashboard/agents")).text
-    assert "wake: http · last FAILED" in html  # type and last result only
+    c = await agents_page(hub)
+    html = (await c.get("/dashboard/agents")).text
+    card = card_of(html, "w1")
+    pop = (await c.get("/dashboard/agents/w1/drawer")).text
+    assert "Write the report" in card  # the one line of what it is doing
+    for absent in (
+        "Mode:",
+        "#general",
+        "Verification",
+        "Expires",
+        "data-copy",
+        "sdk_worker<",
+        "permanent",
+    ):
+        assert absent not in card.split(">", 1)[1], absent  # everything else is in the popup
     assert (
-        "hooks.example" not in html and "secret-path" not in html and "agent-hub-ntfy" not in html
-    )  # never the wake target
-    assert "hub task (working): Write the report" in html
-    assert "#general" in html  # channels it is in
-    assert re.search(
-        r"token \d+ [smhd] old · used \d+ [smhd] ago · expires in \d+ d", html
-    )  # relative, never raw ISO
+        re.findall(r"<button[^>]*>([^<]+)</button>", card) == ["Ping", "Details"]
+        and ">Message</a>" in card
+    )
+    assert (
+        'id="ad-w1"' in card and "never ago" not in html + pop
+    )  # the id lets htmx keep focus across the 5 s refresh
+    assert "Mode: http" in pop and "FAILED" in pop and "timeout" in pop
+    assert (
+        "hooks.example" not in pop + html
+        and "secret-path" not in pop + html
+        and "agent-hub-ntfy" not in pop + html
+    )
+    assert "Write the report" in pop and "(working)" in pop
+    assert "#general" in pop and ">Rooms<" in pop
+    assert re.search(r"<dt>Age</dt><dd>\d+ [smhd]", pop) and re.search(
+        r"<dt>Expires</dt><dd>in \d+ d", pop
+    )
     assert not re.search(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}",
-        html.split('<aside id="drawer"')[0].split("agent-groups")[1],
-    )  # no raw timestamps on cards
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", html.split("agent-groups")[1].split("<script")[0]
+    )
+    assert (
+        'href="/dashboard/dm/w1"' in pop and "Open team" not in pop and ">Team<" not in pop
+    )  # only what is present
+    # nothing twice
+    for once in (
+        "Mode: http",
+        "<h4>Rooms</h4>",
+        "<h4>Token</h4>",
+        "<h4>Identity</h4>",
+        "<h4>Status</h4>",
+        "data-copy=",
+    ):
+        assert pop.count(once) == 1, once
+    assert pop.split("<h4>Rooms</h4>")[1].split("</section>")[0].count("#general") == 1
+
+
+async def test_the_popup_names_the_team_role_boss_and_model_and_the_card_shows_name_and_team(hub):
+    await seed(hub, "boss-1", display="Lead (Blue <Team>)")
+    await seed(hub, "eng-1", display="Engineer 1 (Blue <Team>)")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('blue','Blue <Team>','mini','running','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z')"
+        )
+        await c.execute(
+            "INSERT INTO team_members(team_id, agent_id, role_title, parent_agent_id, model, added_at) VALUES ('blue','eng-1','Builder <i>','boss-1','sonnet','2026-11-26T00:00:00Z')"
+        )
+    c = await agents_page(hub)
+    card = card_of((await c.get("/dashboard/agents")).text, "engineer 1")
+    assert "<b>Lead</b>" in card_of((await c.get("/dashboard/agents")).text, "lead")
+    assert (
+        "<b>Engineer 1</b>" in card
+        and "· Blue &lt;Team&gt;</span>" in card
+        and "<Team>" not in card
+    )
+    pop = (await c.get("/dashboard/agents/eng-1/drawer")).text
+    assert (
+        "<dt>Role</dt><dd>Builder &lt;i&gt;</dd>" in pop
+        and "<dt>Reports to</dt><dd>Lead (Blue &lt;Team&gt;)</dd>" in pop
+    )
+    assert (
+        "<dt>Model</dt><dd>sonnet</dd>" in pop
+        and 'href="/dashboard/agents/teams/blue"' in pop
+        and "<i>" not in pop
+    )
+
+
+async def test_cards_have_the_same_lines_with_and_without_a_task_or_context(hub):
+    await seed(hub, "busy-1", kind="claude_code", status="busy", task="x" * 300 + "<img>")
+    await seed(hub, "quiet-2", kind="sdk_worker")
+    html = (await (await agents_page(hub)).get("/dashboard/agents")).text
+    a, b = card_of(html, "busy-1"), card_of(html, "quiet-2")
+    assert a.count("ac-line") == b.count("ac-line") == 3
+    assert (
+        "ac-text" not in b.split("ac-task")[1].split("</div>")[0]
+    )  # no task: an empty line, no filler text
+    assert 'title="' + "x" * 300 in a and "<img>" not in a
+    css = (Path(__file__).resolve().parents[2] / "hub/dashboard/static/agents.css").read_text()  # noqa: ASYNC240
+    assert ".agent-card .card-actions { margin-top:auto" in css and "text-overflow:ellipsis" in css
 
 
 async def test_no_secrets_on_the_agents_pages(hub):
@@ -328,12 +413,9 @@ async def test_channel_agent_reads_push_channel_and_seen_follows_token_use(hub):
             "UPDATE tokens SET last_used_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE agent_id='quiet-1'"
         )
     html = (await (await agents_page(hub)).get("/dashboard/agents")).text
-    chan = html[html.index("chan-1") :]
-    assert (
-        "wake: push (channel)" in chan.split("quiet-1")[0]
-        and "wake: none" not in chan.split("quiet-1")[0]
-    )
-    quiet = html[html.index("quiet-1") :]
-    assert (
-        "seen never" not in quiet.split("wake:")[0]
+    c = await agents_page(hub)
+    assert "Mode: push (channel)" in (await c.get("/dashboard/agents/chan-1/drawer")).text
+    assert "Mode: none" in (await c.get("/dashboard/agents/quiet-1/drawer")).text
+    assert "seen never" not in card_of(
+        html, "quiet-1"
     )  # the token use counts as a sign of life for "seen"

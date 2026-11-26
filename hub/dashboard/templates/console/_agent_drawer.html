@@ -1,12 +1,44 @@
+{# One agent, everything about it (TASK-212): the Agents page shows it in the popup, the Security page in its side panel.
+   Each field appears only when there is something to say, and only once. #}
+{% set c = d.card %}{% set pp = d.pp %}{% set t = d.team %}
 <div class="drawer-body" id="drawer-body">
-<header class="drawer-head"><h3>{{ d.name }} <span class="muted">{{ d.id }}</span></h3><span class="drawer-tools"><button hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="#drawer" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
-<p class="muted">{{ d.kind }} · {{ d.tier }} · {{ d.lifecycle }}</p>
-{% set pp = d.pp %}{% include "console/_passport.html" %}
+<header class="drawer-head dr-head"><h3 id="tp-title">{{ d.name }} <span class="muted">{{ d.id }}</span></h3><span class="drawer-tools"><button type="button" hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
+<div class="dr-body tp-body">
+<section><h4>Identity</h4><dl class="ap-dl">
+<dt>Id</dt><dd>{{ d.id }}</dd>
+<dt>Kind</dt><dd>{{ d.kind }}{% if pp and pp.type %} · {{ pp.type.title }}{% if pp.type.inferred %} <span class="muted">(inferred)</span>{% endif %}{% endif %}</dd>
+<dt>Runs on</dt><dd>{{ d.device }}{% if c and c.machine %} · {{ c.machine }}{% endif %}</dd>
+<dt>Tier</dt><dd>{{ d.tier }}</dd>
+{% if t and t.model %}<dt>Model</dt><dd>{{ t.model }}</dd>{% endif %}
+{% if pp and pp.owner %}<dt>Owner</dt><dd>{{ pp.owner }}</dd>{% endif %}
+{% if pp and pp.parent_id %}<dt>Spawned by</dt><dd>{{ pp.parent_id }}</dd>{% endif %}
+</dl></section>
+{% if c %}<section><h4>Status</h4><dl class="ap-dl">
+<dt>State</dt><dd>{{ c.reach or c.status }}</dd>
+<dt>Seen</dt><dd>{{ c.seen }}{{ "" if c.seen == "never" else " ago" }}</dd>
+{% if c.ctx %}<dt>Context</dt><dd>{% if c.ctx.pct is none %}{{ c.ctx.tip|replace("Context: ", "") }}{% else %}{{ c.ctx.label }} <span class="muted">from {{ "the agent itself" if c.ctx.source == "self" else "the team supervisor" }} · {{ c.ctx.age_s ~ " s" if c.ctx.age_s < 60 else (c.ctx.age_s // 60) ~ " min" }} ago</span>{% endif %}</dd>{% endif %}
+{% if c.task_full %}<dt>Doing</dt><dd>{{ c.task_full }}</dd>{% endif %}
+{% if c.linked_task %}<dt>Hub task</dt><dd>{{ c.linked_task.title }} <span class="muted">({{ c.linked_task.state }})</span></dd>{% endif %}
+</dl></section>{% endif %}
+{% if t %}<section><h4>Team</h4><dl class="ap-dl">
+<dt>Team</dt><dd>{{ t.name }}</dd>
+{% if t.role %}<dt>Role</dt><dd>{{ t.role }}</dd>{% endif %}
+{% if t.reports_to %}<dt>Reports to</dt><dd>{{ t.reports_to }}</dd>{% endif %}
+</dl></section>{% endif %}
+{% if c and c.rooms %}<section><h4>Rooms</h4><p>{{ c.rooms|join(", ") }}</p></section>{% endif %}
+<section><h4>Token</h4><dl class="ap-dl">
+{% if c and c.token %}<dt>Age</dt><dd>{{ c.token.age }}{% if c.token.n > 1 %} <span class="muted">({{ c.token.n }} live tokens)</span>{% endif %}</dd><dt>Last used</dt><dd>{{ c.token.used }}{{ "" if c.token.used == "never" else " ago" }}</dd><dt>Expires</dt><dd>{{ c.token.expires }}</dd>{% else %}<dt>Token</dt><dd>no live token</dd>{% endif %}
+{% if pp %}<dt>Verification</dt><dd><code class="badge" title="verification number: ask the hub with verify_agent / whois">{{ pp.verification or "no number yet" }}</code>{% if pp.verification %} <button type="button" class="copy" data-copy="{{ pp.verification }}" aria-label="Copy the verification number">Copy</button>{% endif %}</dd>
+<dt>Lifetime</dt><dd>{{ pp.lifetime|replace("_", " ") }}{% if pp.state != "active" %} · <span class="badge danger">{{ pp.state }}</span>{% endif %}</dd>{% endif %}
+</dl></section>
+{% if pp and pp.purpose %}<section><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% else %}(template default){% endif %}</span></p></section>{% endif %}
+<section class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</section>
 <h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
 {% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}
 <h4>Received (DMs and mentions)</h4>
 {% for m in d.received %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }} · {{ m.who }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing received.</p>{% endfor %}
-<h4>Wake log</h4>
+<h4>Wake</h4>
+{% if c %}<p>Mode: {{ c.wake }}</p>{% endif %}
 {% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
 <h4>Audit</h4>
 {% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}
@@ -17,4 +49,5 @@
 <button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>
 <button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/revoke" hx-target="#drawer-actions" hx-swap="innerHTML">Revoke agent…</button>
 </div>{% endif %}
+</div>
 </div>

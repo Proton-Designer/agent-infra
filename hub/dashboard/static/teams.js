@@ -53,10 +53,10 @@
   });
 
   // ---------------------------------------------------------------- task popup (TASK-195): a centered <dialog>, server-rendered partial
-  var tpOpener = null, tpTask = "", tpPending = false;
+  var tpOpener = null, tpTask = "", tpUrl = "", tpWhat = "task", tpPending = false;
   function taskDlg() {
     var d = $("#t-taskdlg"); if (d) return d;
-    d = doc.createElement("dialog"); d.id = "t-taskdlg"; d.className = "t-taskdlg t-card"; d.setAttribute("aria-labelledby", "tp-title");
+    d = doc.createElement("dialog"); d.id = "t-taskdlg"; d.className = "t-taskdlg t-card"; d.setAttribute("aria-labelledby", "tp-title"); d.setAttribute("data-agent-host", "");
     d.addEventListener("click", function (e) { if (e.target === d) closeTask(); });   // the backdrop is the dialog box itself
     // Esc closes natively. Chromium delivers "close" with the NEXT ANIMATION FRAME, so it can arrive after the next card was
     // already opened: only a dialog that is still closed, with nothing loading, is finished (TASK-207: the late event emptied it).
@@ -66,23 +66,25 @@
   function finishTask() {   // idempotent: runs once per open, whichever of the close paths comes first
     var d = $("#t-taskdlg"); if (!d || !tpPending) return; tpPending = false;
     var o = tpOpener; tpOpener = null; d.replaceChildren();
-    if (!o || !doc.contains(o)) o = tpTask ? $('.tcard[data-task="' + CSS.escape(tpTask) + '"]') : null;   // the board may have re-rendered meanwhile
+    if (!o || !doc.contains(o)) o = tpTask ? $('.tcard[data-task="' + CSS.escape(tpTask) + '"]') : (tpUrl ? $('[data-task-popup="' + CSS.escape(tpUrl) + '"]') : null);   // the board or the agent grid may have re-rendered meanwhile
     if (o && o.focus) o.focus();
   }
   function closeTask() { var d = $("#t-taskdlg"); if (d && d.open) d.close(); finishTask(); }
   var tpLoading = false, tpErr = null;
   function onTaskError(e) { if (tpLoading) tpErr = (e.detail && e.detail.xhr && e.detail.xhr.status) || 0; }   // htmx never swaps a 4xx/5xx or a network failure
   doc.addEventListener("htmx:responseError", onTaskError); doc.addEventListener("htmx:sendError", onTaskError);
+  var POPUP_TEXT = { task: ["Task not found", "Could not load the task", "It may have been removed, or it is not in this team any more."], agent: ["Agent not found", "Could not load the agent", "It may have been revoked or removed."] };
   function showTaskError(d, status) {   // TASK-195b: a clear message instead of an empty dialog (the task was deleted, or is not visible to you)
-    var h = el("header", "dr-head"), t = el("h3", null, status === 404 ? "Task not found" : "Could not load the task"), x = el("button", "t-x", "\u00d7");
+    var words = POPUP_TEXT[tpWhat] || POPUP_TEXT.task, h = el("header", "dr-head"), t = el("h3", null, status === 404 ? words[0] : words[1]), x = el("button", "t-x", "\u00d7");
     t.id = "tp-title"; x.type = "button"; x.setAttribute("aria-label", "Close"); x.setAttribute("data-tp-close", ""); h.appendChild(t); h.appendChild(x);
-    var b = el("div", "dr-body tp-body"); b.appendChild(el("p", "muted", status === 404 ? "It may have been removed, or it is not in this team any more." : "The hub did not answer. Close this and try again."));
+    var b = el("div", "dr-body tp-body"); b.appendChild(el("p", "muted", status === 404 ? words[2] : "The hub did not answer. Close this and try again."));
     d.replaceChildren(h, b); if (!d.open) d.showModal();
   }
   function openTask(url, from) {
     if (!window.htmx) return; var d = taskDlg();
     tpPending = true; tpOpener = from || doc.activeElement; tpTask = from && from.getAttribute ? (from.getAttribute("data-task") || "") : "";
-    tpLoading = true; tpErr = null;
+    tpUrl = url; tpWhat = (from && from.getAttribute && from.getAttribute("data-popup-what")) || "task";
+    tpLoading = true; tpErr = null; d.replaceChildren();
     function done() { tpLoading = false; if (tpErr !== null) showTaskError(d, tpErr); else if (!d.open) d.showModal(); }
     htmx.ajax("GET", url, { target: "#t-taskdlg", swap: "innerHTML" }).then(done, function () { tpErr = tpErr === null ? 0 : tpErr; done(); });
   }

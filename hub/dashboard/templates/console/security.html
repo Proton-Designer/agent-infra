@@ -63,6 +63,6 @@
 <select name="ok" aria-label="Result"><option value="">Any result</option><option value="yes">OK</option><option value="no">Failed</option></select><button class="sec-btn primary">Filter</button></form>
 {% include "console/_audit.html" %}
 </section>
-<aside id="drawer" class="drawer" aria-live="polite"></aside>
+<aside id="drawer" data-agent-host class="drawer" aria-live="polite"></aside>
 <script src="/dashboard/static/agents.js"></script>
 {% endblock %}
