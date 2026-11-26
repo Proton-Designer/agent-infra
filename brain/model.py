@@ -68,6 +68,13 @@ class ParsedNote:
     metadata_only: bool = False  # > 1 MB, or a Google-native Doc/Sheet: no body-derived fields
     private: bool = False  # `visibility: private`: the indexer must not index this note at all
     warnings: list[str] = field(default_factory=list)
+    # TASK-218 (indexer v2 only):
+    broken: bool = False  # the frontmatter did not parse: none of it was used
+    schema: list[str] = field(default_factory=list)  # findings to record (field and key names only)
+    maturity: str | None = None
+    volatility: str | None = None
+    verified_at: str | None = None
+    review_after: str | None = None
 
 
 @dataclass

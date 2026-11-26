@@ -55,6 +55,23 @@ class GraphSink(Protocol):
 
     async def delete_note(self, drive_id: str) -> None: ...
 
+    # Indexer v2 only (TASK-218, BRAIN_INDEXER_V2):
+    async def tombstone_note(self, drive_id: str) -> None:
+        """delete_note, then leave a marker (id and time, not a :Note) for 30 days."""
+        ...
+
+    async def forget_tombstone(self, drive_id: str) -> None: ...
+
+    async def purge_tombstones(self, days: int) -> None: ...
+
+    async def touch_note(self, file: DriveFile) -> None:
+        """Content unchanged: move md5 / modified_time / size only."""
+        ...
+
+    async def isolate_ambiguous(self) -> list[list[str]]:
+        """Unlink edges made through names several notes hold; returns those groups of drive ids."""
+        ...
+
     async def resolve_stubs(self) -> int:
         """Merge any stub whose name now matches a note title/alias; returns how many."""
         ...

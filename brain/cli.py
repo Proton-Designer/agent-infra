@@ -87,9 +87,22 @@ def run() -> None:
 
 
 @app.command()
-def rebuild() -> None:
+def rebuild(
+    diff: bool = typer.Option(
+        False, "--diff", help="build in memory and compare with the live graph; change nothing"
+    ),
+) -> None:
     """Drop the graph and indexer state, then re-crawl Drive (the graph is derived data)."""
     configure_logging()
+    if diff:
+        from brain.rebuild_diff import run_live
+
+        try:
+            lines = asyncio.run(run_live(get_settings()))
+        except IndexerError as e:
+            raise _fail(str(e)) from e
+        typer.echo("\n".join(lines) if lines else "no differences")
+        raise typer.Exit(1 if lines else 0)
 
     async def go() -> None:
         indexer, graph, state, _events, _drive = await build(get_settings())

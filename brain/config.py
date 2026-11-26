@@ -52,6 +52,9 @@ class BrainSettings(BaseSettings):
     def _expand(cls, v: str) -> str:
         return _home(v)
 
+    # TASK-218: strict frontmatter, findings, tombstones, collision-safe aliases (default off = v1). Switching rebuilds.
+    indexer_v2: bool = False
+
     @field_validator("embeddings")
     @classmethod
     def _embeddings_mode(cls, v: str) -> str:

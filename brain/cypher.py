@@ -284,6 +284,35 @@ def edges_to_stub(rel_type: str, *, stale_only: bool = False) -> str:
 
 
 DELETE_NOTE = "MATCH (n:Note {drive_id: $id}) DETACH DELETE n"
+
+# --- indexer v2 (TASK-218) -----------------------------------------------------------------------
+# A removed note leaves a marker with NO :Note label and nothing but id and time, so no tool query can see it.
+MERGE_TOMBSTONE = "MERGE (t:Tombstone {drive_id: $id}) SET t.deleted_at = $now"
+DELETE_TOMBSTONE = "MATCH (t:Tombstone {drive_id: $id}) DELETE t"
+PURGE_TOMBSTONES = "MATCH (t:Tombstone) WHERE t.deleted_at < $before DELETE t"
+TOUCH_NOTE = (
+    "MATCH (n:Note {drive_id: $id}) SET n.md5 = $md5, n.modified_time = $modified_time, "
+    "n.size = $size, n.indexed_at = $now"
+)
+# names held by more than one note: never auto-linked
+COLLIDING_KEYS = (
+    "MATCH (k:NoteKey)<-[:HAS_KEY]-(n:Note) WITH k.key AS key, n.drive_id AS id ORDER BY key, id "
+    "WITH key, collect(id) AS ids WHERE size(ids) > 1 RETURN key, ids"
+)
+
+
+def unlink_ambiguous(rel_type: str) -> str:
+    """Edges keyed by a colliding name go back to a stub of that name."""
+    return (
+        f"MATCH (src:Note)-[r:{rel(rel_type)}]->(n:Note) WHERE r.key IN $keys "
+        "MERGE (s:Stub {name: r.key}) ON CREATE SET s.first_seen = $now, s.display = r.key "
+        + _merge_onto(rel_type, "s", ", r2.domain = src.domain")
+        + " DELETE r"
+    )
+
+
+SNAPSHOT_NOTES: LiteralString = "MATCH (n:Note) RETURN n.drive_id AS id, properties(n) AS props"
+SNAPSHOT_EDGES: LiteralString = "MATCH (n:Note)-[r]->() WHERE r.key IS NOT NULL RETURN n.drive_id AS src, type(r) AS type, r.key AS key"
 DELETE_ORPHAN_KEYS = "MATCH (k:NoteKey) WHERE k.key IN $keys AND NOT (k)<-[:HAS_KEY]-() DELETE k"
 DELETE_ORPHAN_TAGS = "MATCH (t:Tag) WHERE t.name IN $tags AND NOT (t)<-[:HAS_TAG]-() DELETE t"
 
@@ -305,5 +334,5 @@ COUNTS: LiteralString = (
 )
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
-    "OR n:IndexerRun OR n:BrainMeta CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
+    "OR n:IndexerRun OR n:BrainMeta OR n:Tombstone CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"
 )

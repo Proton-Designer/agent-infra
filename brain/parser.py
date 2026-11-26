@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 from frontmatter.default_handlers import YAMLHandler
 
+from brain import v2
 from brain.model import (
     DEFAULT_DOMAIN,
     DEFAULT_TYPE,
@@ -427,8 +428,10 @@ def parse_note(
     filename: str,
     path: str | None = None,
     size: int | None = None,
+    strict: bool = False,
 ) -> ParsedNote:
-    """Parse one note.
+    """Parse one note. `strict` is indexer v2 (TASK-218): scalars are not coerced, broken frontmatter is not guessed at,
+    and the v2 fields are read and linted.
 
     `filename` is the Drive file name (title fallback); `path` the path under the brain root
     including the file name (domain); `size` the byte size Drive reported. `text=None` or a size
@@ -454,18 +457,20 @@ def parse_note(
             block, body = handler.split(text)
             if len(block.encode("utf-8")) > MAX_FRONTMATTER_BYTES:
                 raise ValueError("frontmatter block is larger than 16 KB")
-            loaded = handler.load(block, Loader=_NoAliasLoader)
+            loaded = handler.load(block, Loader=v2.StrictLoader if strict else _NoAliasLoader)
             if loaded is None:
                 loaded = {}
             if not isinstance(loaded, dict):
                 raise ValueError("frontmatter is not a mapping")
-            meta = loaded
+            meta = v2.without_nulls(loaded) if strict else loaded
             body = body.strip("\n")
         except Exception as e:  # broken YAML, non-mapping, odd types: never block indexing
             note.parse_error = f"frontmatter: {type(e).__name__}: {str(e).splitlines()[0][:200]}"
             body = _FRONTMATTER_BLOCK.sub("", text, count=1)
             m = _FRONTMATTER_BLOCK.match(text)
-            if m and len(m.group(0).encode("utf-8")) <= MAX_FRONTMATTER_BYTES:
+            if strict:
+                note.broken = True  # never guess
+            elif m and len(m.group(0).encode("utf-8")) <= MAX_FRONTMATTER_BYTES:
                 meta = _lenient_meta(m.group(0).split("\n", 1)[1].rsplit("\n---", 1)[0])
 
     declared_title = _scalar(meta.get("title"))
@@ -485,6 +490,15 @@ def parse_note(
     if domain_warning:
         note.warnings.append(domain_warning)
     _split_relations(meta, note)
+    if strict:
+        fields, warnings = v2.lint(meta, note.type)
+        note.maturity, note.volatility = fields.get("maturity"), fields.get("volatility")
+        note.verified_at, note.review_after = fields.get("verified_at"), fields.get("review_after")
+        note.warnings.extend(warnings)
+        note.schema = [
+            f"unknown relation key: {kind}"
+            for kind in sorted({g.kind for g in note.generic_relations})
+        ]
 
     explicit = _scalar(meta.get("summary"))
     if explicit:

@@ -26,6 +26,7 @@ from typing import Any, LiteralString
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
 from brain import cypher as q
+from brain import v2
 from brain.embed import embed_text, text_hash
 from brain.model import RELATION_WHITELIST, DriveFile, ParsedNote
 from brain.parser import normalize_name
@@ -38,8 +39,11 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+KeyOf = Callable[[str], str]
+
+
 def note_properties(
-    file: DriveFile, note: ParsedNote, now: str, embeddings: bool = False
+    file: DriveFile, note: ParsedNote, now: str, embeddings: bool = False, strict: bool = False
 ) -> dict[str, Any]:
     """Property map for the :Note node. `None` values remove a property (Neo4j SET semantics)."""
     props = {
@@ -68,6 +72,13 @@ def note_properties(
         "parse_error": note.parse_error,
         "indexed_at": now,
     }
+    if strict:  # indexer v2 fields; None removes a property
+        props |= {
+            "maturity": note.maturity,
+            "volatility": note.volatility,
+            "verified_at": note.verified_at,
+            "review_after": note.review_after,
+        }
     if embeddings:  # hash of the ONLY text that is embedded; the vector is set later, by EmbedStage
         props["embed_src"] = text_hash(
             embed_text(note.title, note.aliases, note.tags, note.summary, note.summary_source)
@@ -75,26 +86,26 @@ def note_properties(
     return props
 
 
-def name_keys(note: ParsedNote) -> list[str]:
+def name_keys(note: ParsedNote, key_of: KeyOf = normalize_name) -> list[str]:
     """The lookup keys this note answers to: its title and aliases, normalised."""
     seen: dict[str, None] = {}
     for name in (note.title, *note.aliases):
-        key = normalize_name(name)
+        key = key_of(name)
         if key:
             seen.setdefault(key, None)
     return list(seen)
 
 
-def _target_names(note: ParsedNote) -> dict[str, str]:
+def _target_names(note: ParsedNote, key_of: KeyOf = normalize_name) -> dict[str, str]:
     """key -> display name for every wikilink / relation target mentioned by the note."""
     names: dict[str, str] = {}
     for link in note.links:
-        names.setdefault(normalize_name(link.target), link.target)
+        names.setdefault(key_of(link.target), link.target)
     for targets in note.relations.values():
         for t in targets:
-            names.setdefault(normalize_name(t), t)
+            names.setdefault(key_of(t), t)
     for g in note.generic_relations:
-        names.setdefault(normalize_name(g.target), g.target)
+        names.setdefault(key_of(g.target), g.target)
     names.pop("", None)
     return names
 
@@ -103,8 +114,14 @@ class Neo4jGraph:
     """GraphSink over Neo4j. `driver` is a neo4j AsyncDriver (see `connect`)."""
 
     def __init__(
-        self, driver: AsyncDriver, database: str | None = None, embeddings_enabled: bool = False
+        self,
+        driver: AsyncDriver,
+        database: str | None = None,
+        embeddings_enabled: bool = False,
+        strict: bool = False,  # indexer v2 (TASK-218)
     ) -> None:
+        self._strict = strict
+        self._key: KeyOf = v2.alias_key if strict else normalize_name
         self._driver = driver
         self._database = database
         self._embeddings = embeddings_enabled
@@ -117,12 +134,13 @@ class Neo4jGraph:
         password: str,
         database: str | None = None,
         embeddings_enabled: bool = False,
+        strict: bool = False,
     ) -> Neo4jGraph:
         logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
         driver = AsyncGraphDatabase.driver(
             uri, auth=(user, password), notifications_min_severity="OFF"
         )
-        return cls(driver, database, embeddings_enabled)
+        return cls(driver, database, embeddings_enabled, strict)
 
     async def close(self) -> None:
         await self._driver.close()
@@ -164,15 +182,18 @@ class Neo4jGraph:
 
     async def upsert_note(self, file: DriveFile, note: ParsedNote) -> None:
         now = _now()
-        keys = name_keys(note)
-        names = _target_names(note)
-        props = note_properties(file, note, now, self._embeddings)
+        key_of, strict = self._key, self._strict
+        keys = name_keys(note, key_of)
+        names = _target_names(note, key_of)
+        props = note_properties(file, note, now, self._embeddings, self._strict)
         drive_id = file.drive_id
 
         async def work(tx: Any) -> None:
             old = await (await tx.run(q.OLD_STATE, id=drive_id)).single()
             old_keys: list[str] = list(old["keys"]) if old else []
             old_tags: list[str] = list(old["tags"]) if old else []
+            if strict:
+                await tx.run(q.DELETE_TOMBSTONE, id=drive_id)  # restored from the trash
             await tx.run(q.MERGE_NOTE, id=drive_id, props=props)
             await tx.run(q.DELETE_OUTGOING, id=drive_id)
             if file.folder_id:
@@ -211,7 +232,7 @@ class Neo4jGraph:
                 return notes, stubs
 
             def item(target: str, **extra: Any) -> dict[str, Any]:
-                key = normalize_name(target)
+                key = key_of(target)
                 return {"key": key, "name": names.get(key, target), **extra}
 
             links = [item(link.target, count=link.count) for link in note.links]
@@ -265,6 +286,64 @@ class Neo4jGraph:
                         await tx.run(q.flag_ambiguity(rel_type), keys=keys)
 
         await self._write(work)
+
+    async def tombstone_note(self, drive_id: str) -> None:
+        """Remove the note exactly as delete_note does, then leave the 30-day marker."""
+        await self.delete_note(drive_id)
+
+        async def work(tx: Any) -> None:
+            await tx.run(q.MERGE_TOMBSTONE, id=drive_id, now=_now())
+
+        await self._write(work)
+
+    async def forget_tombstone(self, drive_id: str) -> None:
+        async def work(tx: Any) -> None:
+            await tx.run(q.DELETE_TOMBSTONE, id=drive_id)
+
+        await self._write(work)
+
+    async def purge_tombstones(self, days: int) -> None:
+        before = (
+            (dt.datetime.now(dt.UTC) - dt.timedelta(days=days))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
+        async def work(tx: Any) -> None:
+            await tx.run(q.PURGE_TOMBSTONES, before=before)
+
+        await self._write(work)
+
+    async def touch_note(self, file: DriveFile) -> None:
+        """The content is unchanged: only Drive's version marks move."""
+
+        async def work(tx: Any) -> None:
+            await tx.run(q.TOUCH_NOTE, id=file.drive_id, md5=file.md5, modified_time=file.modified_time, size=file.size, now=_now())  # fmt: skip
+
+        await self._write(work)
+
+    async def isolate_ambiguous(self) -> list[list[str]]:
+        """Unlink every edge made through a name that several notes hold; returns each group of drive ids."""
+
+        async def work(tx: Any) -> list[list[str]]:
+            found = [dict(r) async for r in await tx.run(q.COLLIDING_KEYS)]
+            if found:
+                keys = [f["key"] for f in found]
+                for rel_type in q.NOTE_EDGE_TYPES:
+                    await tx.run(q.unlink_ambiguous(rel_type), keys=keys, now=_now())
+            return [list(f["ids"]) for f in found]
+
+        return await self._write(work)
+
+    async def snapshot(self) -> tuple[dict[str, dict[str, Any]], set[tuple[str, str, str]]]:
+        """(note properties by id, authored edges as (source, type, name key)): what `rebuild --diff` compares."""
+
+        async def work(tx: Any) -> tuple[dict[str, dict[str, Any]], set[tuple[str, str, str]]]:
+            notes = {r["id"]: dict(r["props"]) async for r in await tx.run(q.SNAPSHOT_NOTES)}
+            edges = {(r["src"], r["type"], r["key"]) async for r in await tx.run(q.SNAPSHOT_EDGES)}
+            return notes, edges
+
+        return await self._read(work)
 
     async def delete_note(self, drive_id: str) -> None:
         now = _now()

@@ -17,10 +17,11 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from brain import v2 as frontmatter
 from brain.alerts import Alerts
 from brain.docs import (
     EXPORT_CAP,
@@ -33,7 +34,7 @@ from brain.docs import (
 )
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
-from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
+from brain.parser import MAX_PARSE_BYTES, domain_for, is_private_head, normalize_name, parse_note
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
 
@@ -83,6 +84,9 @@ def safe_error(e: BaseException) -> str:
 def _error_kind(parse_error: str) -> str:
     """'frontmatter: ValueError: ...' -> 'frontmatter ValueError' (no document text in logs)."""
     return " ".join(parse_error.split(":")[:2]).strip()
+
+
+TOMBSTONE_DAYS = 30
 
 
 def _now() -> str:
@@ -138,7 +142,9 @@ class Indexer:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         health: Health | None = None,
         embed: Any = None,
+        v2: bool = False,  # BRAIN_INDEXER_V2 (TASK-218)
     ) -> None:
+        self.v2 = v2
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
         self.events = events or NullEvents()
@@ -284,9 +290,38 @@ class Indexer:
                 if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
                     return await self._make_private(f, prev)
                 text = None if oversize else head
-        note = parse_note(text, filename=f.name, path=path, size=size)
+        note = parse_note(text, filename=f.name, path=path, size=size, strict=self.v2)
         if note.private:
             return await self._make_private(f, prev)
+        marks: tuple[str | None, str | None] = (None, None)
+        if self.v2 and text is not None:
+            marks = frontmatter.hashes(text)
+            indexed = prev if prev and not prev.private else None
+            if note.broken:
+                if self._unsafe_while_broken(text, path, indexed):
+                    return await self._make_private(f, prev)  # fail closed
+                await self.state.add_finding(
+                    "schema", f.drive_id, f"{note.parse_error}|{marks[0]}", _now()
+                )
+                if indexed:  # keep the version already indexed; the graph's md5 stays old, so read_note says stale
+                    await self.state.put_file(
+                        replace(indexed, md5=f.md5, modified_time=f.modified_time)
+                    )
+                    self._run.errors += 1
+                    return False
+            elif (
+                indexed
+                and (indexed.hash_fm, indexed.hash_body) == marks
+                and (indexed.name, indexed.path) == (f.name, path)
+            ):
+                await self.graph.touch_note(f)  # bytes changed, content did not
+                await self.state.put_file(
+                    replace(indexed, md5=f.md5, modified_time=f.modified_time)
+                )
+                await self._record_schema(
+                    f.drive_id, note
+                )  # a kept-while-broken version is whole again
+                return False
         if error:
             note.parse_error = error
         if note.parse_error:
@@ -297,8 +332,21 @@ class Indexer:
         await self.graph.upsert_note(f, note)  # one transaction; raises -> batch fails
         key = normalize_name(note.title)
         await self.state.put_file(
-            FileRow(f.drive_id, f.name, f.md5, f.modified_time, folder_id, path, key)
+            FileRow(
+                f.drive_id,
+                f.name,
+                f.md5,
+                f.modified_time,
+                folder_id,
+                path,
+                key,
+                hash_fm=marks[0],
+                hash_body=marks[1],
+                domain=note.domain if self.v2 else None,
+            )  # fmt: skip
         )
+        if self.v2 and not note.broken:
+            await self._record_schema(f.drive_id, note)
         self._run.changes += 1
         self._count("updated" if prev and not prev.private else "created")
         twins = await self.state.files_titled(key)
@@ -307,6 +355,23 @@ class Indexer:
             if warning not in self._run.warnings:
                 self._run.warnings.append(warning)
         return True
+
+    async def _record_schema(self, drive_id: str, note: Any) -> None:
+        """Replace the note's schema findings with what this version of it has."""
+        await self.state.resolve_findings("schema", drive_id)
+        for message in note.schema:
+            await self.state.add_finding("schema", drive_id, message, _now())
+
+    def _unsafe_while_broken(self, text: str, path: str, indexed: FileRow | None) -> bool:
+        """The frontmatter does not parse, so privacy and domain are judged from the raw text: any doubt removes the note."""
+        if frontmatter.might_be_private(text):
+            return True
+        expected = (indexed.domain if indexed else None) or domain_for(path)
+        declared = frontmatter.declared_domains(text) or [None]
+        return any(
+            (d.casefold() if d is not None else domain_for(path).casefold()) != expected.casefold()
+            for d in declared
+        )
 
     async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
         """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to
@@ -337,6 +402,9 @@ class Indexer:
         """Remove the note from the graph (idempotent) and remember only id + md5."""
         assert self._run is not None
         await self.graph.delete_note(f.drive_id)
+        if self.v2:  # never tombstoned, and no finding keeps pointing at it
+            await self.graph.forget_tombstone(f.drive_id)
+            await self.state.forget_findings(f.drive_id)
         await self.state.put_file(
             FileRow(f.drive_id, "", f.md5, f.modified_time, None, "", "", private=True)
         )
@@ -349,7 +417,7 @@ class Indexer:
     def _count(self, kind: str) -> None:
         self._counts[kind] = self._counts.get(kind, 0) + 1
 
-    async def _forget_file(self, file_id: str) -> None:
+    async def _forget_file(self, file_id: str, *, trashed: bool = False) -> None:
         prev = await self.state.get_file(file_id)
         if prev is None:
             return
@@ -357,7 +425,14 @@ class Indexer:
         if prev.private:  # never indexed: just forget the skip record
             await self.state.delete_file(file_id)
             return
-        await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
+        if self.v2:
+            await self.state.forget_findings(file_id)
+        if (
+            self.v2 and trashed
+        ):  # only trash and removal leave a 30-day marker; a move out of the brain does not
+            await self.graph.tombstone_note(file_id)
+        else:
+            await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
         await self.state.delete_file(file_id)
         self._run.changes += 1
         self._count("deleted")
@@ -384,11 +459,11 @@ class Indexer:
         for sub in subfolders:
             await self._crawl(sub.drive_id, seen, depth + 1)
 
-    async def _remove_subtree(self, folder_id: str) -> None:
+    async def _remove_subtree(self, folder_id: str, *, trashed: bool = False) -> None:
         ids = set(self._subtree(folder_id))
         for row in await self.state.all_files():
             if row.folder_id in ids:
-                await self._forget_file(row.id)
+                await self._forget_file(row.id, trashed=trashed)
         for fid in sorted(ids, key=lambda i: self.folder_path(i).count("/"), reverse=True):
             await self.graph.delete_folder(fid)
             await self.state.delete_folder(fid)
@@ -403,6 +478,11 @@ class Indexer:
         """Restore the folder cache from indexer.db (drop it if the brain root changed)."""
         if await self.state.get("root_id") not in (None, self.root_id):
             log.warning("brain root changed: resetting indexer state")
+            await self.state.reset()
+        # Switching BRAIN_INDEXER_V2 either way changes how notes and names are keyed: rebuild (the graph is derived).
+        made_by = await self.state.get("indexer_version") or "1"
+        if await self.state.get("page_token") and made_by != ("2" if self.v2 else "1"):
+            log.warning("indexer version changed: full rebuild")
             await self.state.reset()
         self.folders = {f.id: f for f in await self.state.folders()}
 
@@ -430,11 +510,23 @@ class Indexer:
                 await self._forget_file(row.id)
         await self._finish(run)
         await self.state.set("root_id", self.root_id)
+        if self.v2:
+            await self.state.set("indexer_version", "2")
         await self.state.set("page_token", token)  # last: only after everything committed
         return run
 
     async def _finish(self, run: IndexerRun) -> None:
         await self.graph.resolve_stubs()
+        if self.v2:
+            collisions = (
+                await self.graph.isolate_ambiguous()
+            )  # after resolving: ambiguous names are never linked
+            await self.state.resolve_findings("alias_collision")
+            for ids in collisions:
+                await self.state.add_finding(
+                    "alias_collision", " ".join(ids), " ".join(ids), _now()
+                )
+            await self.graph.purge_tombstones(TOMBSTONE_DAYS)
         if self.embed is not None:  # never raises, never blocks the batch on Ollama being up
             await self.embed.run()
         run.finished_at = _now()
@@ -496,7 +588,7 @@ class Indexer:
         f = c.file
         if c.removed or f is None or f.trashed:
             if c.file_id in self.folders:
-                await self._remove_subtree(c.file_id)
+                await self._remove_subtree(c.file_id, trashed=True)
             return
         parent = await self._inside_parent(f)
         if parent and self._is_private_folder(f.name, parent):
@@ -521,7 +613,7 @@ class Indexer:
     async def _on_file(self, c: Change) -> None:
         f = c.file
         if c.removed or f is None or f.trashed:
-            await self._forget_file(c.file_id)
+            await self._forget_file(c.file_id, trashed=True)
             return
         folder = await self._inside_parent(f)
         if folder is None or not (f.is_markdown or f.is_google_native):
