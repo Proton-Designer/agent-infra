@@ -1,0 +1,165 @@
+"""TASK-236: brain-mcp's admin views. Service token only, loopback only, off by default; restricted notes are counted but never
+named; dismissing changes only the local findings row."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from brain.mcp import admin
+from brain.mcp.app import create_app
+from brain.usage import UsageLog
+from tests.brain.mcp_fakes import FakeReader, N
+
+FID, OTHER = "a" * 24, "b" * 24
+
+
+def notes() -> list[N]:
+    return [
+        N("d1", "Alpha", "business", summary="SECRET-SUMMARY", links=["d2"], stubs=["Missing"]),
+        N("d2", "Beta", "business", superseded=True),
+        N("d3", "Lonely", "business"),
+        N("d4", "PRIVATE-DEEN-TITLE", "personal/deen"),
+    ]
+
+
+def state_db(tmp_path) -> str:
+    path = str(tmp_path / "indexer.db")
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE findings (id TEXT PRIMARY KEY, kind TEXT, note TEXT, evidence_hash TEXT, first_seen TEXT, last_seen TEXT,"
+        " state TEXT DEFAULT 'open', reason TEXT)"
+    )
+    for fid, kind, note in ((FID, "orphan", "d3"), (OTHER, "oversize", "d4")):
+        db.execute(
+            "INSERT INTO findings(id, kind, note, evidence_hash, first_seen, last_seen) VALUES (?,?,?,'h','2026-11-01','2026-11-02')",
+            (fid, kind, note),
+        )
+    db.commit()
+    db.close()
+    return path
+
+
+async def test_the_numbers_come_from_the_graph_and_name_nothing_restricted(tmp_path):
+    reader = FakeReader(notes())
+    got = await admin.graph_health(reader)
+    assert got["notes"] == 4 and got["by_status"] == {"none": 3, "superseded": 1}
+    assert got["links"] == 1 and got["orphan_pct"] == 50.0 and got["dead_link_pct"] == 50.0
+    listed = await admin.finding_list(reader, state_db(tmp_path), None, "open")
+    text = json.dumps(listed)
+    assert "Lonely" in text and "PRIVATE-DEEN-TITLE" not in text and "d4" not in text
+    assert admin.HIDDEN in text and listed["open_by_kind"] == {"orphan": 1, "oversize": 1}
+
+
+async def test_usage_says_who_retrieved_and_read_and_hides_restricted_titles(tmp_path):
+    path = str(tmp_path / "usage.db")
+    log = UsageLog(path)
+    log.record(
+        "w1",
+        "search_notes",
+        {"query": "SECRET-QUERY"},
+        {"results": [{"drive_id": "d1"}, {"drive_id": "d4"}]},
+    )
+    log.record("w1", "read_note", {"drive_id": "d1"}, {})
+    log.close()
+    got = await admin.usage(FakeReader(notes()), path, True)
+    assert got["agents"] == [{"agent": "w1", "retrieved": 2, "read": 1}]
+    text = json.dumps(got)
+    assert "SECRET-QUERY" not in text and "PRIVATE-DEEN-TITLE" not in text
+    assert "off" in await admin.usage(FakeReader(notes()), path, False)
+
+
+async def test_dismiss_changes_one_open_row_and_never_creates_a_store(tmp_path):
+    path = state_db(tmp_path)
+    assert admin.dismiss(path, FID) is True and admin.dismiss(path, FID) is False
+    assert admin.dismiss(path, "x'; DROP TABLE findings;--") is False
+    assert (
+        admin.dismiss(str(tmp_path / "none.db"), FID) is False
+        and not (tmp_path / "none.db").exists()
+    )
+    rows = dict(sqlite3.connect(path).execute("SELECT id, state FROM findings"))
+    assert rows == {FID: "dismissed", OTHER: "open"}
+
+
+def test_the_eval_baseline_is_numbers_with_its_draft_label(tmp_path):
+    assert "off" in admin.last_eval(str(tmp_path / "no.json"))
+    p = tmp_path / "report.json"
+    p.write_text(
+        json.dumps(
+            {
+                "labels": "DRAFT LABELS: not usable",
+                "configs": {
+                    "v1": {
+                        "overall": {
+                            "questions": 3,
+                            "ndcg": 0.5,
+                            "recall": 0.4,
+                            "tokens": 90,
+                            "empty": 0,
+                        }
+                    }
+                },
+                "questions": ["q"],
+            }
+        )
+    )
+    got = admin.last_eval(str(p))
+    assert got["draft"] and got["configs"]["v1"]["ndcg"] == 0.5 and "questions" not in got
+
+
+class Auth:  # stands in for HubAuth: only these two are used by the admin routes
+    def is_service_token(self, t: str) -> bool:
+        return t == "svc"
+
+    def clear(self) -> int:
+        return 0
+
+
+def app(tmp_path, **kw):
+    auth: Any = Auth()
+    source: Any = SimpleNamespace()
+    return create_app(FakeReader(notes()), source, auth, state_path=state_db(tmp_path), **kw)
+
+
+async def get(a, path, method="GET", **headers):
+    import httpx
+
+    transport = httpx.ASGITransport(app=a, client=("127.0.0.1", 5000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8710") as c:
+        return await c.request(method, path, headers=headers)
+
+
+async def test_the_routes_exist_only_when_on_and_only_for_the_service_token_on_loopback(tmp_path):
+    off = app(tmp_path)
+    assert (await get(off, "/admin/health", authorization="Bearer svc")).status_code == 404
+    (tmp_path / "indexer.db").unlink()
+    on = app(tmp_path, admin_views=True)
+    for path, method in (
+        ("/admin/health", "GET"),
+        ("/admin/findings", "GET"),
+        (f"/admin/findings/{FID}/dismiss", "POST"),
+    ):
+        assert (await get(on, path, method)).status_code == 401
+        assert (await get(on, path, method, authorization="Bearer other")).status_code == 401
+        proxied = {"authorization": "Bearer svc", "x-forwarded-for": "1.2.3.4"}
+        assert (await get(on, path, method, **proxied)).status_code == 404
+    ok = await get(on, "/admin/health", authorization="Bearer svc")
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["graph"]["notes"] == 4 and body["index"] == {"off": "BRAIN_INDEX_NOTE is off"}
+    assert "off" in body["usage"] and "off" in body["eval"]
+    assert "SECRET-SUMMARY" not in ok.text
+    done = await get(on, f"/admin/findings/{FID}/dismiss", "POST", authorization="Bearer svc")
+    assert done.status_code == 200 and done.json() == {"dismissed": True}
+
+
+@pytest.mark.parametrize("bad", ["short", "z" * 24])
+async def test_a_bad_finding_id_is_not_found(tmp_path, bad):
+    on = app(tmp_path, admin_views=True)
+    assert (
+        await get(on, f"/admin/findings/{bad}/dismiss", "POST", authorization="Bearer svc")
+    ).status_code == 404

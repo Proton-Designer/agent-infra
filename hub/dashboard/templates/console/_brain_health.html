@@ -1,0 +1,32 @@
+{# TASK-236: Brain health, usage and eval. Everything from notes is untrusted text (autoescaped). #}
+{% if not h %}<div class="card bh-card"><h3>Brain health</h3><p class="muted">{{ why }}</p></div>
+{% else %}
+<div class="card bh-card"><h3>Health <span class="muted">computed now</span></h3>
+<table><tbody>
+<tr><th>Notes</th><td>{{ h.graph.notes }}{% if h.graph.capped %} <span class="muted">(capped)</span>{% endif %}</td></tr>
+<tr><th>By status</th><td>{% for k, n in h.graph.by_status %}{{ k }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+<tr><th>Links per note</th><td>{{ h.graph.links_per_note }} <span class="muted">({{ h.graph.links }} links)</span></td></tr>
+<tr><th>Orphan notes</th><td>{{ h.graph.orphan_pct }}%</td></tr>
+<tr><th>Dead links</th><td>{{ h.graph.dead_link_pct }}%</td></tr>
+<tr><th>With sources</th><td>{% if h.graph.with_sources_pct is none %}<span class="muted">not tracked in the graph yet</span>{% else %}{{ h.graph.with_sources_pct }}%{% endif %}</td></tr>
+<tr><th>Open findings</th><td>{% if h.open_findings is none %}<span class="muted">off: no findings store</span>{% else %}{% for k, n in h.open_findings %}{{ k }} {{ n }}{% if not loop.last %} · {% endif %}{% else %}none{% endfor %}{% endif %}</td></tr>
+<tr><th>Index note</th><td>{% if h.index.off %}<span class="muted">off: {{ h.index.off }}</span>{% else %}{{ h.index.tokens }} tokens, {{ h.index.listed }} of {{ h.index.total }} notes{% endif %}</td></tr>
+</tbody></table></div>
+
+<div class="card bh-card"><h3>Usage{% if h.usage.days %} <span class="muted">last {{ h.usage.days }} days</span>{% endif %}</h3>
+{% if h.usage.off %}<p class="muted">off: {{ h.usage.off }}</p>{% else %}
+{% if h.usage.tools %}<table class="list"><thead><tr><th>Tool</th><th>Calls</th><th>p50 tok</th><th>p95 tok</th></tr></thead><tbody>{% for t in h.usage.tools %}<tr><td>{{ t[0] }}</td><td>{{ t[1] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">No calls recorded yet.</p>{% endif %}
+{% if h.usage.agents %}<table class="list"><thead><tr><th>Agent</th><th>Retrieved</th><th>Read</th></tr></thead><tbody>{% for a in h.usage.agents %}<tr><td>{{ a[0] }}</td><td>{{ a[1] }}</td><td>{{ a[2] }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% if h.usage.follow is not none %}<p class="muted">Searches followed by a read: {{ (h.usage.follow * 100)|round|int }}%</p>{% endif %}
+{% if h.usage.noisy %}<h4>Often retrieved, never read</h4><ul>{% for n in h.usage.noisy %}<li>{% if n.url %}<a href="{{ n.url }}" rel="noopener noreferrer" target="_blank">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %} <span class="muted">×{{ n.retrieved }}</span></li>{% endfor %}</ul>{% endif %}
+{% endif %}
+{% if h.usage.gate %}<h4>Librarian gate, last decisions</h4><ul class="bh-gate">{% for line in h.usage.gate %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+</div>
+
+<div class="card bh-card"><h3>Search eval {% if h.eval.draft %}<span class="chip warn">DRAFT labels</span>{% endif %}</h3>
+{% if h.eval.off %}<p class="muted">{{ h.eval.off }}</p>{% else %}
+<p class="muted">{{ h.eval.labels }}{% if h.eval.at %} · {{ h.eval.at }}{% endif %}</p>
+<table class="list"><thead><tr><th>Config</th><th>Questions</th><th>nDCG@8</th><th>Recall@8</th><th>Tokens</th></tr></thead><tbody>
+{% for c in h.eval.configs %}<tr><td>{{ c[0] }}</td><td>{{ c[1] }}</td><td>{{ "%.3f"|format(c[2]) if c[2] is not none else "?" }}</td><td>{{ "%.3f"|format(c[3]) if c[3] is not none else "?" }}</td><td>{{ c[4]|round|int if c[4] is not none else "?" }}</td></tr>{% endfor %}
+</tbody></table>{% endif %}</div>
+{% endif %}

@@ -87,7 +87,12 @@ async def get_task(
     if r is None or r["team_id"] is None:
         raise HubError(404, "task not found")
     await cm.visible_team(db, ctx, r["team_id"])
-    return _task_json(r, lite=lite)
+    out = _task_json(r, lite=lite)
+    from hub.delivery import handoffs  # lazy: it reads the team rules, which read the pipeline
+
+    if handoffs.ON and not lite:
+        out["handoff"] = await handoffs.stored(db, task_id)  # TASK-233
+    return out
 
 
 async def list_pipeline(

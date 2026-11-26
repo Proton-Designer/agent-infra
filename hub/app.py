@@ -22,6 +22,7 @@ from hub.config import Settings, get_settings
 from hub.console.agents_router import router as console_agents_router
 from hub.console.attachments_router import router as console_attachments_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
+from hub.console.brain_health_router import router as console_brain_health_router
 from hub.console.cc6_router import router as console_cc6_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
@@ -37,6 +38,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import digest, hook_presence
 from hub.delivery.digest_api import router as digest_router
+from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
 from hub.delivery.librarian_gate import Gate
@@ -216,6 +218,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
+    app.include_router(handoffs_router)
     app.include_router(digest_router)
     app.include_router(hook_presence.router)
     app.include_router(tasks_router)
@@ -225,6 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stream_router)
     app.include_router(console_rooms_router)
     app.include_router(console_brain_graph_router)
+    app.include_router(console_brain_health_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

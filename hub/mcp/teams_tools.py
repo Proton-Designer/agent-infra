@@ -371,7 +371,14 @@ async def move_task(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     t = await pipeline.move_task(state.db, state, who, task_id, stage, note)
-    return {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    from hub.delivery import handoffs
+
+    if t["assignee_id"] == who.agent_id and (
+        reminder := await handoffs.wanted(state.db, task_id, t["state"])
+    ):
+        out["handoff_wanted"] = reminder
+    return out
 
 
 @tool(

@@ -55,6 +55,12 @@ class BrainMcpSettings(BaseSettings):
         "data/indexer.db"  # BRAIN_STATE_PATH, as the indexer's: read only, for findings
     )
 
+    # TASK-236: the owner console's health, findings, usage and eval views (service token, loopback only). Off = no such routes.
+    admin_views: bool = False
+    eval_report: str = (
+        "data/brain-eval/report.json"  # where the last `brain.eval run --out` wrote its numbers
+    )
+
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod
     def _split(cls, v: object) -> object:
