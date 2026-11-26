@@ -31,6 +31,7 @@ TEST_TEXT = re.compile(
 )  # a notice about throwaway test data
 SYSTEM_LINE = re.compile(r"^(connected:|agent \S{1,80} left\b)", re.I)
 HUB_KINDS = (
+    "directive",
     "paused",
     "oauth",
     "ring",
@@ -319,7 +320,7 @@ async def _needs_items(
         if it["kind"] in HUB_KINDS:
             hubby.append(
                 {
-                    "key": it["kind"], "kind": it["kind"], "agent": None, "team": None, "count": 1, "since": None, "latest_at": None,
+                    "key": it.get("key") or it["kind"], "kind": it["kind"], "agent": None, "team": None, "count": 1, "since": None, "latest_at": None,
                     "summary": _text(it["text"]), "title": _text(it["text"]), "asks": [], "parts": [], "href": it.get("href") or "",
                     "_ops": [],
                 }

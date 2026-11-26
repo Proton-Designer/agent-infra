@@ -32,10 +32,10 @@ async def test_a_team_directive_title_cannot_be_lengthened_through_the_goals_api
         "title"
     ] == OK  # unchanged
     r = await t.call("owner", "PATCH", f"/v1/goals/{did}", json={"title": "z" * 60})
-    assert r.status_code == 200, r.text
-    assert (await hub.db.fetchone("SELECT title FROM goals WHERE id=?", (did,)))[
-        "title"
-    ] == "z" * 60
+    assert (
+        r.status_code == 409 and "/v1/directives" in r.text
+    )  # TASK-210A: only the directives API writes a directive
+    assert (await hub.db.fetchone("SELECT title FROM goals WHERE id=?", (did,)))["title"] == OK
 
 
 async def test_a_plain_goal_keeps_the_older_200_character_limit(hub):

@@ -155,8 +155,8 @@ async def auto_directive(
     assignee already has open tasks under (a clear winner); else None and a one-line reason for the response."""
     rows = await db.fetchall(
         "SELECT g.id FROM goals g WHERE g.archived_at IS NULL AND g.status='active'"
-        " AND (g.team_id=? OR g.id IN (SELECT goal_id FROM goal_assignees WHERE team_id=?))",
-        (team_id, team_id),
+        " AND (g.team_id=? OR g.id IN (SELECT goal_id FROM goal_assignees WHERE team_id=? OR agent_id=?))",
+        (team_id, team_id, assignee or ""),  # TASK-210 F7: also one the assignee holds by name
     )
     ids = [r["id"] for r in rows]
     if len(ids) == 1:
@@ -212,8 +212,13 @@ async def add_task(
         )
         if g is None:
             raise HubError(404, "directive not found")
-        mine = g["team_id"] == team["id"] or await db.fetchone(
-            "SELECT 1 FROM goal_assignees WHERE goal_id=? AND team_id=?", (directive_id, team["id"])
+        mine = (
+            g["team_id"] == team["id"]
+            or await db.fetchone(
+                "SELECT 1 FROM goal_assignees a WHERE a.goal_id=? AND (a.team_id=? OR a.agent_id IN"
+                " (SELECT agent_id FROM team_members WHERE team_id=? AND removed_at IS NULL))",  # TASK-210 F7: held by a member
+                (directive_id, team["id"], team["id"]),
+            )
         )
         if not mine:  # TASK-193 review: a task only joins a directive of its own team
             raise HubError(422, "directive does not belong to this team")

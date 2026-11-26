@@ -247,6 +247,24 @@ class HubLink:
             raise HubUnavailable(f"hub answered {r.status_code}")
         return r.json()
 
+    async def pending(self) -> dict[str, Any]:
+        """`GET /v1/agents/me/pending` (TASK-210): the directives this agent holds ({directives, text}). Raises HubUnavailable like
+        `inbox` (an older hub answers 404)."""
+        try:
+            token = self._token_source()
+        except TokenError:
+            raise HubUnavailable("token file unusable (see the hub_channel log)") from None
+        if not token:
+            raise HubUnavailable("no session token yet")
+        try:
+            async with self._http_factory({"authorization": f"Bearer {token}"}) as http:
+                r = await http.get(self.base_url + "/v1/agents/me/pending")
+        except Exception as e:
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise HubUnavailable(f"hub answered {r.status_code}")
+        return r.json()
+
     async def upload(
         self, path: str, *, room: str | None = None, to_agent: str | None = None
     ) -> dict[str, Any]:

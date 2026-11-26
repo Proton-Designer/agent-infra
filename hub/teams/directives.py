@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +13,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.teams import assignable, delivery
 from hub.teams import common as cm
 
 STATUSES = ("active", "paused", "done", "dropped")
@@ -79,7 +81,7 @@ async def _json(db: Database, r: Any) -> dict[str, Any]:
         "due_at": due, "status": r["status"], "archived": r["archived_at"] is not None, "archived_at": r["archived_at"],
         "rank": r["rank"], "team_id": r["team_id"], "assignees": await _assignees(db, r["id"]),
         "created_by": r["created_by"] or r["owner_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
-        "overdue_days": overdue, "progress": await _progress(db, r["id"]),
+        "overdue_days": overdue, "progress": await _progress(db, r["id"]), "version": r["version"],
     }  # fmt: skip
 
 
@@ -150,6 +152,8 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
         raise HubError(404, "directive not found")
     from hub.teams.pipeline import stage_of
 
+    await delivery.opened(db, ctx.agent_id, did)
+
     tasks = await db.fetchall(
         "SELECT t.message_id, t.title, t.state, t.assignee_id, (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blk"
         " FROM tasks t WHERE t.goal_id=? ORDER BY t.updated_at DESC LIMIT 200",
@@ -161,6 +165,8 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
     )
     return {
         **await _json(db, r),
+        "deliveries": await delivery.states(db, did),
+        "written_by": delivery.written_by(r),
         "tasks": [{"id": t["message_id"], "title": t["title"], "stage": stage_of(t["state"], bool(t["blk"])), "assignee_id": t["assignee_id"]} for t in tasks],
         "history": [{"at": h["at"], "actor": h["actor"], "action": h["action"], "detail": cm.loads(h["detail"], {})} for h in hist],
     }  # fmt: skip
@@ -184,6 +190,11 @@ async def _resolve_assign(
     for a in ids:
         if not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (a,)):
             raise HubError(404, f"agent {a} not found")
+        if not await assignable.is_assignable(db, a):  # F12: one rule with the console's picker
+            raise HubError(
+                422,
+                f"{a} cannot be given work (a service, a person, no hub:tasks, or a temporary session)",
+            )
     return None, [(a, None) for a in dict.fromkeys(ids)]
 
 
@@ -244,8 +255,9 @@ async def create_directive(
     async with db.write() as c:
         await c.execute(
             "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
-            " definition_of_done, details, rank, created_by, due_at) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?)",
-            (gid, title.strip(), ctx.agent_id, "active", due[:10] if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due),
+            " definition_of_done, details, rank, created_by, due_at, authors) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?,?)",
+            (gid, title.strip(), ctx.agent_id, "active", due[:10] if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due,
+             json.dumps(delivery.stamp(dict(zip(delivery.FIELDS, (title.strip(), definition_of_done.strip(), details, due), strict=True)), ctx.agent_id))),
         )  # fmt: skip
         for a, t in targets:
             await c.execute(
@@ -254,6 +266,8 @@ async def create_directive(
         await audit(
             c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
         )
+        await delivery.queue(db, c, gid, ctx, "content")  # TASK-210: same transaction: never lost
+    await delivery.send_pending(db, state)
     await cm.emit(
         state, db, "directive.updated", {"directive_id": gid, "team_id": team_id}, team_id
     )
@@ -267,10 +281,6 @@ async def update_directive(
     allowed = {"title", "definition_of_done", "details", "due_at", "status", "rank"}
     if not f or set(f) - allowed:
         raise HubError(422, f"changeable: {sorted(allowed)}")
-    r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
-    if r is None:
-        raise HubError(404, "directive not found")
-    await _check_goal(db, ctx, r)
     sets: dict[str, Any] = {}
     for k, v in f.items():
         if k == "title":
@@ -294,12 +304,33 @@ async def update_directive(
             if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 100000):
                 raise HubError(422, "rank must be a non-negative integer")
             sets[k] = v
-    cols = ", ".join(f"{k}=?" for k in sets)  # keys validated above
+    # TASK-210A review M2: the row, what changed, who wrote it and the new version are read and written under ONE write lock: a
+    # concurrent edit lands wholly before or wholly after, never underneath
     async with db.write() as c:
+        r = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
+        if r is None:
+            raise HubError(404, "directive not found")
+        await _check_goal(db, ctx, r)
+        changed = [k for k in delivery.FIELDS if k in sets and sets[k] != r[k]]
+        status = sets.get("status", r["status"])
+        kind = ""  # rank alone, or nothing really new, tells nobody
+        if status != r["status"]:
+            kind = "content" if status == "active" else "stop"
+        elif changed and status == "active":
+            kind = "content"
+        if changed or kind:
+            authors = cm.loads(r["authors"], {}) | delivery.stamp(
+                {k: sets[k] for k in changed}, ctx.agent_id
+            )
+            sets["authors"], sets["version"] = json.dumps(authors), r["version"] + 1
+        cols = ", ".join(f"{k}=?" for k in sets)  # keys validated above
         await c.execute(
             f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), did)
         )
         await audit(c, ctx.agent_id, "directive.update", did, {"fields": sorted(sets)})
+        if kind:
+            await delivery.queue(db, c, did, ctx, kind)
+    await delivery.send_pending(db, state)
     await cm.emit(
         state, db, "directive.updated", {"directive_id": did, "team_id": r["team_id"]}, r["team_id"]
     )
@@ -323,7 +354,8 @@ async def assign_directive(
                 "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (did, a, t)
             )
         await c.execute(
-            "UPDATE goals SET team_id=?, updated_at=? WHERE id=?", (team_id, now(), did)
+            "UPDATE goals SET team_id=?, updated_at=?, version=version+1, authors=COALESCE(authors, '{}') WHERE id=?",
+            (team_id, now(), did),
         )
         await audit(
             c,
@@ -332,6 +364,8 @@ async def assign_directive(
             did,
             {"team": team_id, "agents": [a for a, _ in targets if a]},
         )
+        await delivery.queue(db, c, did, ctx, "content")
+    await delivery.send_pending(db, state)
     await cm.emit(
         state, db, "directive.updated", {"directive_id": did, "team_id": team_id}, team_id
     )
@@ -349,10 +383,12 @@ async def archive_directive(db: Database, state: Any, ctx: AuthContext, did: str
     await _check_goal(db, ctx, r)
     async with db.write() as c:
         await c.execute(
-            "UPDATE goals SET archived_at=COALESCE(archived_at, ?), updated_at=? WHERE id=?",
+            "UPDATE goals SET archived_at=COALESCE(archived_at, ?), updated_at=?, version=version+(archived_at IS NULL) WHERE id=?",
             (now(), now(), did),
         )
         await audit(c, ctx.agent_id, "directive.archive", did)
+        await delivery.queue(db, c, did, ctx, "stop")
+    await delivery.send_pending(db, state)
     await cm.emit(
         state, db, "directive.updated", {"directive_id": did, "team_id": r["team_id"]}, r["team_id"]
     )

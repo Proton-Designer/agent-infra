@@ -8,12 +8,15 @@ import asyncio
 import logging
 from typing import Any
 
-from hub.teams import discipline, pipeline, provision
+from hub.teams import delivery, discipline, pipeline, provision
 
 log = logging.getLogger("hub.teams")
 
 
 async def sweep_once(state: Any) -> None:
+    await delivery.sweep(
+        state.db, state
+    )  # TASK-210: send what waits, chase what is not acknowledged
     await pipeline.sweep_notifications(state.db, state)
     await provision.sweep_silent(state.db, state)
     await discipline.sweep(
