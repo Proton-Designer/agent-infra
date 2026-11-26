@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+
 from hub.delivery.inbox import fetch_inbox, peek_counts
 from tests.hubtest import as_, hub
 
@@ -82,3 +85,43 @@ async def test_peek_counts_match_the_inbox_mark_nothing_and_carry_no_text(tmp_pa
         )
         assert await peek_counts(db, "bob") == got  # nothing was marked read
         assert "secretword" not in str(got)
+
+
+async def test_a_retry_overlapping_a_send_that_rolls_back_is_not_told_it_was_sent(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = (
+            await c.post("/v1/rooms", json={"name": "r", "members": ["bob"]}, headers=as_("alice"))
+        ).json()["id"]
+        at_commit, go, real, failed = asyncio.Event(), asyncio.Event(), db.conn.commit, []
+
+        async def commit():
+            async with db.conn.execute("SELECT 1 FROM client_msgs") as cur:
+                keyed = await cur.fetchone()
+            if keyed and not failed:  # the first send: everything written, commit not yet done
+                failed.append(1)
+                at_commit.set()
+                await go.wait()
+                raise RuntimeError("disk full")
+            await real()
+
+        db.conn.commit = commit  # type: ignore[method-assign]
+
+        def send():
+            return c.post(
+                f"/v1/rooms/{rid}/messages",
+                json={"body": "once", "client_msg_id": "k1"},
+                headers=as_("alice"),
+            )
+
+        first = asyncio.ensure_future(send())
+        await asyncio.wait_for(at_commit.wait(), 5)
+        retry = asyncio.ensure_future(send())
+        await asyncio.sleep(0.2)
+        assert not retry.done()  # it may not answer from an uncommitted row
+        go.set()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(first, 5)
+        got = (await asyncio.wait_for(retry, 5)).json()
+        assert "duplicate" not in got
+        rows = await db.fetchall("SELECT id FROM messages WHERE body='once'")
+        assert [r["id"] for r in rows] == [got["id"]]

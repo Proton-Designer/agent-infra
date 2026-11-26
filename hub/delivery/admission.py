@@ -1,6 +1,6 @@
 """Admission control (TASK-230, Comms v2 §4.5), HUB_ADMISSION=1; off = everything is delivered whole, as before. No model: fixed rules.
 
-FULL  Ayman's own words, an @mention, a message whose data.to is me, a DM, a thread I started or am assigned, a reply to a message of mine.
+FULL  Ayman's own words, an @mention, a message whose data.to is me, a DM, a thread I started, replied in or am assigned, a reply to a message of mine.
 LITE  anything else in a room I follow (members.notify='all'): header only, the body replaced by how to fetch it.
 MUTE  the rest: rooms I joined but do not follow, hub events. Not delivered or pushed; read_inbox(all=true) and get_history show it.
 
@@ -23,6 +23,7 @@ FULL_SQL = (
     " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
     " OR json_extract(m.data,'$.to')=:me"
     " OR EXISTS (SELECT 1 FROM messages p WHERE p.id IN (m.thread_root, m.caused_by) AND p.sender_id=:me)"
+    " OR EXISTS (SELECT 1 FROM messages mine WHERE mine.thread_root=m.thread_root AND mine.sender_id=:me)"  # I replied in it
     " OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.thread_root AND t.assignee_id=:me))"
 )
 ADMIT_SQL = f"({FULL_SQL} OR (mem.notify='all' AND m.kind!='system' AND m.sender_id!='system'))"
