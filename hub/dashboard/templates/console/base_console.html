@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="/dashboard/static/os.css">
 <link rel="stylesheet" href="/dashboard/static/composer.css">
 <link rel="stylesheet" href="/dashboard/static/chat.css">
+<link rel="stylesheet" href="/dashboard/static/machines.css">
 </head>
 <body>
 {% include "console/_os_icons.html" %}
@@ -29,6 +30,7 @@
 {% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" and bar and bar.needs %}<b class="badge-n" title="needs you">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 </nav>
 <div class="side-foot">
+<div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
 {% include "_pause.html" %}
 <button type="button" class="ghost" data-act="palette" title="Search (Ctrl/Cmd-K)"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="label">Search</span></button>
 <button type="button" class="ghost" data-act="theme" title="Light / dark"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label">Theme</span></button>
@@ -54,12 +56,14 @@
 <div class="sheet" role="dialog" aria-label="More">
 <div class="grab"></div>
 {% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
+<div class="machines in-sheet" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
 <a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
 <button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
 <button type="button" class="row-btn" data-act="theme"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg>Light / dark</button>
 {% if paused %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/resume" hx-target="this" hx-swap="outerHTML">Resume sends</button>{% else %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/pause" hx-confirm="Pause all sends except ayman's?" hx-target="this" hx-swap="outerHTML">Pause all sends</button>{% endif %}
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
 </div>
+<aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
 <script src="/dashboard/static/htmx.min.js"></script>
 <script src="/dashboard/static/fmt.js"></script>
@@ -68,6 +72,7 @@
 <script src="/dashboard/static/composer.js"></script>
 <script src="/dashboard/static/chat.js"></script>
 <script src="/dashboard/static/receipts.js"></script>
+<script src="/dashboard/static/machines.js"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

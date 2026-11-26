@@ -83,6 +83,10 @@ class FakeHub:
         self.states.append((team_id, host, members))
         self.pauses.append((team_id, pause))
 
+    def machine_metrics(self, host, metrics):
+        self._maybe_fail("machine_metrics")
+        self.machines = [*getattr(self, "machines", []), (host, metrics)]
+
     def list_directives(self, team_id):
         return self.directives
 

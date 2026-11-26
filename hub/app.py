@@ -46,6 +46,7 @@ from hub.delivery.wake import WakeDispatcher, WakePolicy
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
+from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
 from hub.os.router import router as os_router
@@ -193,6 +194,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(goals_router)
     app.include_router(teams_router)
+    app.include_router(machines_router)
     app.include_router(stream_router)
     app.include_router(console_rooms_router)
     app.include_router(console_brain_graph_router)

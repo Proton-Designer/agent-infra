@@ -47,6 +47,7 @@ class HubApi(Protocol):
         pause: dict[str, Any] | None = None,
     ) -> None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
+    def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
     def set_member_tmux(
         self, team_id: str, agent_id: str, tmux_target: str, session_id: str
@@ -159,6 +160,9 @@ class HttpHubApi:
             f"/v1/teams/{quote(team_id, safe='')}/member-state",
             {"host": host, "members": members, "pause": pause},
         )
+
+    def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None:
+        self._req("PUT", f"/v1/machines/{quote(host, safe='')}/metrics", {"metrics": metrics})
 
     def list_directives(self, team_id: str) -> list[dict[str, Any]]:
         return self._req(

@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<body>
+<div class="machines" id="side"></div>
+<div class="machines" id="sheet"></div>
+<aside id="mpop" tabindex="-1" hidden></aside>
+<button id="elsewhere" type="button">x</button>
+<pre id="out">PENDING</pre>
+<script src="../../../hub/dashboard/static/machines.js"></script>
+<script>
+var fails = [], n = 0;
+function check(name, ok) { n++; if (!ok) fails.push(name); }
+function rows(box) {
+  box.innerHTML = ["mini", "macbook"].map(function (h) {
+    return '<button type="button" data-machine="' + h + '"><span class="mname">' + h + '</span></button><template data-for="' + h + '"><b>' + h + ' details</b></template>';
+  }).join("");
+}
+function refresh(box) {  // what htmx does for hx-swap="innerHTML"
+  box.dispatchEvent(new CustomEvent("htmx:beforeSwap", { bubbles: true }));
+  rows(box);
+  box.dispatchEvent(new CustomEvent("htmx:afterSwap", { bubbles: true }));
+}
+function row(box, h) { return box.querySelector('[data-machine="' + h + '"]'); }
+var side = document.getElementById("side"), sheet = document.getElementById("sheet"), pop = document.getElementById("mpop");
+rows(side); rows(sheet);
+row(side, "macbook").focus();
+var before = document.activeElement;
+refresh(side);
+check("a focused row keeps focus across a refresh", document.activeElement === row(side, "macbook") && document.activeElement !== before);
+row(side, "mini").focus(); refresh(sheet);
+check("the other menu's refresh does not move focus", document.activeElement === row(side, "mini"));
+document.getElementById("elsewhere").focus(); refresh(side);
+check("focus outside the rows is not taken", document.activeElement.id === "elsewhere");
+row(side, "mini").click();
+check("a click opens the popover", !pop.hidden && pop.textContent === "mini details");
+refresh(side);
+check("a refresh keeps it open", !pop.hidden && pop.textContent === "mini details" && row(side, "mini").getAttribute("aria-expanded") === "true");
+document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+check("Escape closes and returns focus to the new row", pop.hidden && document.activeElement === row(side, "mini"));
+document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+</script>
+</body>

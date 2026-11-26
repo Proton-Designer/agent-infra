@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, launcher, policies
+from hub_teams import charter, host_metrics, launcher, policies
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -431,6 +431,31 @@ class TeamSupervisor:
                 self.heartbeat()
 
         t = threading.Thread(target=loop, daemon=True, name="team-heartbeat")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ this machine's health (TASK-203)
+    def report_machine(self, collector: host_metrics.Collector) -> bool:
+        """One report of this host's health with the supervisor's own token. Never raises: monitoring must not hurt supervising."""
+        try:
+            self.api.machine_metrics(self.host, collector.collect())
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.log("machine_report_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+            return False
+
+    def start_machine_reports(
+        self, every: float = REPORT_EVERY_S, collector: host_metrics.Collector | None = None
+    ) -> threading.Thread:
+        """Its own thread: a slow command or an unreachable hub can never delay the supervisor loop or the heartbeat."""
+        col = collector or host_metrics.Collector()
+
+        def loop() -> None:
+            while True:
+                self.report_machine(col)
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
         t.start()
         return t
 
