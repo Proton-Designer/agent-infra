@@ -18,6 +18,11 @@
 .agent-card .card-actions button, .agent-card .card-actions .btn { white-space:nowrap; word-break:normal; overflow-wrap:normal; width:auto; }
 .agent-card .card-actions > .ping-res { flex:1 1 0; }
 .agent-card .ping-res { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.ac-flag { flex:none; font-size:10.5px; line-height:16px; padding:0 6px; }
+.ac-flag.bad { color:var(--bad); border-color:color-mix(in srgb,var(--bad) 45%,transparent); background:var(--bad-soft); }
+.ac-flag.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 45%,transparent); background:var(--warn-soft); }
+/* the side panel pads 14px here, not the 16px os.css assumes: the sticky header must not stick out (TASK-212b) */
+.drawer:not(:empty) .drawer-head { margin:-12px -14px 8px; top:-12px; padding-inline:14px; }
 .ap-dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 16px; margin:0; } .ap-dl dt { color:var(--muted); } .ap-dl dd { margin:0; overflow-wrap:anywhere; }
 .t-taskdlg .drawer-head { position:sticky; top:0; z-index:2; align-items:center; background:var(--t-card); }
 .t-taskdlg .drawer-tools { display:flex; gap:6px; flex:none; } .t-taskdlg .tp-body { overflow-wrap:anywhere; }
