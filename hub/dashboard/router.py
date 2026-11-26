@@ -36,6 +36,7 @@ from hub.limits import Limits, get_limits
 from hub.messages import reactions
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
+from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
 from hub.rooms import service as rooms
@@ -462,6 +463,7 @@ async def _oauth_view(
 ) -> dict[str, Any]:
     pending, connections = await oauth.pending(db), await oauth.connections(db)
     slots_list = await cloud_slots.listing(db, origin) if origin else []
+    shared = await oauth_identity.multiply_bound(db)  # TASK-222
     for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
         c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
     return {
@@ -469,6 +471,7 @@ async def _oauth_view(
         "connections": connections,
         "kinds": oauth.CLIENT_KINDS,
         "slots": slots_list,
+        "shared": shared,
         "slot_kinds": cloud_slots.KINDS,
         "error": error,
         "sig": oauth_signature(pending, connections, slots_list),
@@ -518,6 +521,9 @@ async def oauth_approve(
         await oauth.approve(
             get_db(request), ctx.agent_id, request_id, wanted, kind, confirm_changed == "yes"
         )
+        await oauth_identity.enforce(
+            get_db(request), request.app.state.settings.oauth_split_shared
+        )  # TASK-222
     except oauth.OAuthError as e:
         return await _oauth_panel(request, f"{e.error}: {e.description}")
     return await _oauth_panel(request)

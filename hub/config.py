@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # claude.ai, ChatGPT; Gemini/Perplexity ids are added when seen). Comma list in HUB_OAUTH_AUTO_APPROVE; set it EMPTY to
     # get the old behaviour (every connection waits in the Connections panel). Each one is audited (oauth.auto_approve)
     # and announced in #ops. Only https URLs; a host the hub cannot map to a connector kind is never auto-approved.
+    # TASK-222: give a plain (/mcp) connector that shares an identity with a named /a/<slug> one an identity of its own, at start
+    # and on every sign-in or refresh. OFF by default: it renames whoever talks over the plain connector, so Ayman picks the moment.
+    oauth_split_shared: bool = False
     oauth_auto_approve: Annotated[list[str], NoDecode] = [
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",

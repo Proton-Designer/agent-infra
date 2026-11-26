@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 TRUST = "untrusted_peer_content"
 OWNER_TRUST = "owner_verified"
@@ -19,7 +20,9 @@ OWNER_NOTE = (
 ENVELOPE_SELECT = (
     "SELECT m.seq, m.id, m.room_id, m.sender_id, m.kind, m.body, m.data, m.thread_root, "
     "m.mentions, m.requires_ack, m.hop, m.created_at, "
-    "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport "
+    "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport, "
+    "(SELECT group_concat(g.slot, ',') FROM oauth_grants g WHERE g.agent_id = m.sender_id) AS sender_slots, "
+    "(SELECT MIN(g.client_id) FROM oauth_grants g WHERE g.agent_id = m.sender_id) AS sender_client "
     "FROM messages m JOIN rooms r ON r.id = m.room_id JOIN agents a ON a.id = m.sender_id"
 )
 
@@ -31,6 +34,18 @@ def _loads(raw: str | None, default: Any) -> Any:
         return json.loads(raw)
     except ValueError:
         return default
+
+
+def via_label(client_id: str | None, slots_csv: str | None) -> str:
+    """Which connector a cloud identity speaks through (TASK-222). A plain (/mcp) connector is shared by every chat that enables
+    it, so it must never look like a named agent."""
+    host = urlsplit(client_id or "").hostname or "a registered app"
+    slots = (slots_csv or "").split(",")
+    named = sorted(s for s in slots if s)
+    if not named:
+        return f"{host} shared connector (any chat on the account)"
+    own = ", ".join(f"/a/{s}" for s in named)
+    return f"{host} {own}" if len(named) == len(slots) else f"{host} {own} AND the shared connector"
 
 
 def to_envelope(row: Any) -> dict[str, Any]:
@@ -48,6 +63,10 @@ def to_envelope(row: Any) -> dict[str, Any]:
     owner = row["sender_id"] == OWNER_ID and row["sender_kind"] == "human"
     if owner:
         sender["owner"] = True
+    if "sender_slots" in row.keys() and row["sender_slots"] is not None:
+        sender["via"] = via_label(
+            row["sender_client"], row["sender_slots"]
+        )  # hub-stamped, from the grants
     return {
         "id": row["id"],
         "seq": row["seq"],
