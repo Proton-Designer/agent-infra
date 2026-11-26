@@ -805,7 +805,7 @@ async def case_cards(c: Ctx) -> None:
             rows(c.a.scratch, "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,'Engineer','sonnet',?)",
                  (team, member, "2026-11-26T00:00:00.000Z"))  # fmt: skip
         # one card to keep, one Ayman will reject, one that will turn owner-only
-        for key in ("main", "reject", "private") if team == "smoke-cards" else ("other",):
+        for key in ("main", "reject", "later") if team == "smoke-cards" else ("other",):
             title = f"{words} {key}"
             task = await c.tool(
                 lead, "add_pipeline_task", {"team": team, "title": title, "details": title}
@@ -865,14 +865,16 @@ async def case_cards(c: Ctx) -> None:
 
     async def owner_only() -> Any:
         got = await c.tool("smoke-cards-lead-1", "ledger_add",
-                           {"task_id": made["private"], "type": "DECISION", "text": "this is owner-only"})  # fmt: skip
+                           {"task_id": made["later"], "type": "DECISION", "text": "this is owner-only"})  # fmt: skip
         return "ledger line added" if isinstance(got, dict) else got
 
     async def leave() -> Any:
-        return (await c.call(member, "POST", "/v1/rooms/team-smoke-cards/leave")).status_code
+        return (
+            await c.call("ayman", "DELETE", f"/v1/rooms/team-smoke-cards/members/{member}")
+        ).status_code
 
     await gone(names[3], "reject", reject)
-    await gone(names[4], "private", owner_only)
+    await gone(names[4], "later", owner_only)
     await gone(names[5], "main", leave)
 
 
