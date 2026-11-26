@@ -271,27 +271,32 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
         good = drive.text(ids["gamma"])
         fake.edit(ids["gamma"], f"---\nsummary: [broken\n---\nchanged {MARK}\n")
         await poll()
-        after, after_edges = await live()
-        others_same = {
-            k: v for k, v in notes.items() if k != ids["gamma"]
-        }.keys() == after.keys() and all(
-            {p: v for p, v in after[k].items() if p not in rebuild_diff.IGNORED}
-            == {p: v for p, v in notes[k].items() if p not in rebuild_diff.IGNORED}
-            for k in after
-        )
+        after, _ = await live()
+
+        def facts(n: dict[str, Any]) -> dict[str, Any]:
+            return {p: v for p, v in n.items() if p not in rebuild_diff.IGNORED | {"modified_time"}}
+
+        others_same = all(
+            facts(after.get(k, {})) == facts(v) for k, v in notes.items() if k != ids["gamma"]
+        ) and set(after) <= set(notes)
+        # W2-12: a header that does not parse leaves a bare pointer (file name, folder domain), nothing read from the text
+        bare = after.get(ids["gamma"], {})
+        stripped = bool(bare) and not bare.get("summary") and MARK not in str(bare)
         said, broken_diff = found(ids["gamma"]), await difference()
+        # and one that may be trying to say "private" is left out altogether
+        fake.edit(ids["gamma"], f"---\nvisibility: [private\n---\nchanged {MARK}\n")
+        await poll()
+        closed = ids["gamma"] not in (await live())[0]
         fake.edit(ids["gamma"], good)
         await poll()
         back, _ = await live()
         check(
             3,
-            others_same
-            and bool(said)
-            and broken_diff == []
-            and ids["gamma"] in back
-            and not found(ids["gamma"]),
-            f"others unchanged: {others_same}; finding: {said}; diff {len(broken_diff)}; fixed note back: {ids['gamma'] in back}",
-        )
+            others_same and stripped and closed and bool(said) and broken_diff == []
+            and facts(back.get(ids["gamma"], {})) == facts(notes[ids["gamma"]]) and not found(ids["gamma"]),
+            f"others unchanged: {others_same}; bare pointer: {stripped}; maybe-private left out: {closed}; finding: {said}; "
+            f"diff {len(broken_diff)}; restored after fix: {ids['gamma'] in back}",
+        )  # fmt: skip
 
         async def night() -> dict[str, Any]:
             return await nightly.run_live(BrainSettings(), str(work / "usage.db"))
