@@ -39,6 +39,7 @@ from hub.messages import stats as comms_stats
 from hub.oauth import identity as oauth_identity
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
+from hub.teams import ask_owner as ask_owners
 from hub.teams import common as cm
 
 log = logging.getLogger("hub.mcp")
@@ -756,6 +757,29 @@ async def briefing(ctx: Context) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
     return await briefings.build(state.db, who.agent_id)
+
+
+@tool(
+    "Ask Ayman one question with 2-5 fixed answers, without waiting: he taps one in his console and you get HIS message "
+    "(owner_verified); if he has not by the deadline, YOUR default applies and the hub (system, which is not him and approves "
+    "nothing) tells you. Name a default that is safe to carry out without him. At most 3 open questions.",
+    public=False,  # listed only with HUB_ASK_OWNER, so never part of the public set
+)
+async def ask_owner(
+    ctx: Context,
+    question: Annotated[str, Field(min_length=1, max_length=500)],
+    options: Annotated[
+        list[str], Field(min_length=2, max_length=5, description="each one line, <= 80 characters")
+    ],
+    default: Annotated[
+        str, Field(max_length=80, description="one of the options: applied at the deadline")
+    ],
+    deadline_minutes: Annotated[int, Field(ge=1, le=10080, description="at most 7 days")],
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    return await ask_owners.create(
+        state.db, state, who, question, options, default, deadline_minutes
+    )
 
 
 @tool("Acknowledge a message that asked for it (requires_ack). Idempotent.")

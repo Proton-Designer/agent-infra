@@ -62,6 +62,7 @@ from hub.public.exposure import start_exposure_watch
 from hub.public.server import start as public_start
 from hub.public.server import stop as public_stop
 from hub.rooms.api import router as rooms_router
+from hub.teams import ask_owner
 from hub.teams.api import router as teams_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 
@@ -121,6 +122,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         teams_sweep = asyncio.create_task(teams_sweep_loop(app.state))
+        # TASK-241: always on, so a question asked while the tool was offered still reaches its default
+        asks = asyncio.create_task(ask_owner.loop(db, app.state))
         retention_task: asyncio.Task[None] | None = None
         if (
             settings.reaper_interval_s > 0
@@ -213,6 +216,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 rotation.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await rotation
+            asks.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asks
             teams_sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await teams_sweep

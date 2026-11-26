@@ -18,6 +18,7 @@ from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
+from hub.teams import ask_owner
 
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 REPLY_MAX = 700
@@ -170,6 +171,25 @@ async def snooze(
         await home.snooze(get_db(request), ctx, key, until)
     except HubError as e:
         raise HTTPException(e.status_code, detail=e.detail) from None
+    return await home_fragment(request, 0, ctx)
+
+
+@router.post("/home/answer", response_class=HTMLResponse)
+async def answer_ask(
+    request: Request,
+    ask_id: str = Form(max_length=40),
+    choice: int = Form(ge=0, le=4),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """TASK-241: Ayman's one tap on an agent's question. Owner session and CSRF; nothing else records an answer as his."""
+    auth.check_csrf(request)
+    try:
+        await ask_owner.answer(get_db(request), request.app.state, ctx, ask_id, choice)
+    except HubError as e:
+        if (
+            e.status_code != 409
+        ):  # answered or defaulted meanwhile: the fresh page says so by not showing it
+            raise HTTPException(e.status_code, detail=e.detail) from None
     return await home_fragment(request, 0, ctx)
 
 

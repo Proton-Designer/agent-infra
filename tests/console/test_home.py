@@ -126,7 +126,7 @@ async def test_a_team_task_of_an_archived_team_is_hidden_and_the_team_is_named_o
     assert (
         it["agent"] == "lead-b"
         and it["team"] == {"id": "tb", "name": "Team B"}
-        and it["title"] == "Your Team B lead is waiting for your answer"
+        and it["title"] == "Your Team B lead (lead-b) is waiting for your answer"
         and it["tip"] == "lead-b"
     )
     assert d["needs"]["hidden"]["test"] == 1  # the archived team's leftover
@@ -317,10 +317,13 @@ def test_names_not_ids_and_one_plain_health_sentence():
         "role": "Lead",
         "display": None,
     }
-    assert home.friendly_name("imessage-gtm-tracker-lead-1", info) == "iMessage GTM tracker lead"
+    assert (
+        home.friendly_name("imessage-gtm-tracker-lead-1", info)
+        == "iMessage GTM tracker lead (imessage-gtm-tracker-lead-1)"
+    )
     assert home.friendly_name("librarian", {"display": "Librarian"}) == "Librarian"
-    assert home.friendly_name("jarvis-orch", None) == "Jarvis"
-    assert home.friendly_name("cc-big_agent", None) == "cc big agent"
+    assert home.friendly_name("jarvis-orch", None) == "Jarvis (jarvis-orch)"
+    assert home.friendly_name("cc-big_agent", None) == "cc-big_agent"
     item = {
         "key": "agent:x",
         "name": "iMessage GTM tracker lead",
