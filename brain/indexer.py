@@ -35,6 +35,7 @@ from brain.docs import (
     normalize_export,
 )
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
+from brain.mcp.access import ALIASES, RESTRICTED
 from brain.model import DriveFile, ParsedNote
 from brain.parser import (
     MAX_PARSE_BYTES,
@@ -109,6 +110,14 @@ def may_be_hidden(text: str) -> bool:
     whole text) is searched for the words, however they were written. A false positive only leaves a note out."""
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     return bool(_MAY_HIDE.search(frontmatter.block(text) or text))
+
+
+def _restricted_folder(path: str) -> bool:
+    """Does the note already SIT in a restricted domain (under its old top-level name too)? A header that cannot be read may ask
+    for something stricter than that folder, so such a note is not shown at all."""
+    top, _, rest = domain_for(path).partition("/")
+    domain = ALIASES.get(top, top) + ("/" + rest if rest else "")
+    return any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
 
 
 def _stripped(f: DriveFile, note: ParsedNote) -> ParsedNote:
@@ -375,8 +384,10 @@ class Indexer:
             # fail closed: it may be trying to say "private", or the folder allows it to name a restricted domain
             if may_be_hidden(head_matter or text or "private"):
                 return await self._make_unreadable(f, prev, f"{error}; may be private")
-            if may_hold_restricted(path):
-                return await self._make_unreadable(f, prev, f"{error}; domain cannot be determined")
+            if may_hold_restricted(path) or _restricted_folder(path):
+                return await self._make_unreadable(
+                    f, prev, f"{error}; domain cannot be determined or is restricted"
+                )
             note = _stripped(f, note)
         elif note.domain_unsure and may_hold_restricted(path):
             return await self._make_unreadable(f, prev, "domain cannot be determined")

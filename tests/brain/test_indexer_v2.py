@@ -148,6 +148,25 @@ async def test_a_broken_note_that_may_be_private_or_of_unknown_domain_stays_abse
     assert nid not in graph.notes
 
 
+@pytest.mark.parametrize(
+    "folders", [("Personal", "Deen"), ("Personal", "Deen", "Sub"), ("Deen",), ("Deen", "Sub")]
+)
+async def test_a_broken_note_inside_a_restricted_folder_stays_absent_with_ids_only(folders):
+    drive, root, _parent, graph, state, idx = await make()
+    where = root
+    for name in folders:
+        where = drive.add_folder(name, where)
+    nid = drive.add_file("SecretName.md", SCANNER, where)
+    healthy = drive.add_file("Fine.md", GOOD, where)
+    await idx.bootstrap()
+    assert nid not in graph.notes and healthy in graph.notes  # healthy ones are indexed as before
+    (finding,) = await state.findings()
+    assert finding["note"] == nid and finding["reason"].startswith(
+        "broken frontmatter: ScannerError"
+    )
+    assert "SecretName" not in str(finding) and "SECRET" not in str(finding)
+
+
 async def test_lint_lists_ids_only_and_proposes_a_quoted_header_never_the_body(tmp_path):
     from brain import lint, proposals
 
