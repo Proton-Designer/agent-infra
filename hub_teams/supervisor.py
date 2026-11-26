@@ -811,10 +811,10 @@ class TeamSupervisor:
             if op:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
             elif m.agent_id in mem.get("restart_at_idle", []) and not busy:
-                mem["restart_at_idle"].remove(m.agent_id)
-                self.launcher.start_member(spec, m)
-                self.launcher.settle_member(spec, m)
-                self.log("model_restart", team=spec.slug, member=m.agent_id)
+                if self.launcher.start_member(spec, m):  # else (config busy) it stays queued
+                    mem["restart_at_idle"].remove(m.agent_id)
+                    self.launcher.settle_member(spec, m)
+                    self.log("model_restart", team=spec.slug, member=m.agent_id)
             elif (
                 status == "running" and pct is not None
             ):  # an unknown context is never compacted on a guess

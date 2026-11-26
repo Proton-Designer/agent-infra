@@ -926,3 +926,24 @@ def test_a_busy_config_defers_the_start_and_replaces_nothing(idrig, tmp_path, mo
     monkeypatch.setattr(trust, "ensure_trusted", lambda *a, **k: None)
     idrig.tick(120)
     assert idrig.host.opened == [] and idrig.host.killed == []
+
+
+def test_a_model_restart_stays_queued_until_the_start_succeeds(idrig):
+    d = spec_dict_from_hub(payload(idrig.home))
+    d.update(mode="managed", tmux_session="", run_id="R", home_dir=str(idrig.home))
+    spec = parse_spec(d, (idrig.tmp,))
+    idrig.reg.save(spec, "running")
+    for m in spec.members:
+        named = f" --mcp-config {launcher.member_dir(spec, m) / 'mcp.json'}"
+        idrig.host.start(
+            m.window, f"claude --resume {SID[m.agent_id]}{named}", session=spec.tmux_session
+        )
+    idrig.reg.save_memory("agent-hub", {"restart_at_idle": [E1]})
+    answers, calls = [False, False, True], []
+    idrig.launcher.start_member = lambda s, m: calls.append(m.agent_id) or answers.pop(0)  # type: ignore[method-assign]
+    idrig.launcher.settle_member = lambda s, m: True  # type: ignore[method-assign]
+    idrig.tick()
+    assert calls == [E1] and idrig.reg.memory("agent-hub")["restart_at_idle"] == [E1]
+    idrig.tick(40)
+    assert calls == [E1] * 3 and idrig.reg.memory("agent-hub")["restart_at_idle"] == []
+    assert [e for e, _ in idrig.logs].count("model_restart") == 1
