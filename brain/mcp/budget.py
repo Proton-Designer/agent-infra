@@ -3,6 +3,7 @@ Sections and headings are read from the note's text as it streams past; nothing 
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -14,6 +15,7 @@ READ_TOKENS = 1500
 READ_CHARS = READ_TOKENS * 4
 PREVIEW_WORDS = 150
 MAX_HEADINGS = 40
+HEADING_CHARS = 1200  # of READ_CHARS: the heading list is part of the cap, not on top of it
 HIT_KEYS = ("drive_id", "title", "type", "domain", "status", "summary", "score", "superseded")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -84,13 +86,28 @@ def section(text: str, name: str) -> str | None:
     return None
 
 
-def page(text: str, offset: int) -> tuple[str, str | None]:
-    chunk = text[offset : offset + READ_CHARS]
+def page(text: str, offset: int, room: int = READ_CHARS) -> tuple[str, str | None]:
+    chunk = text[offset : offset + room]
     end = offset + len(chunk)
     return chunk, (f"truncated, call with offset={end}" if end < len(text) else None)
 
 
-def preview(text: str) -> str:
+def listed(text: str) -> tuple[list[str], int]:
+    """(heading list inside its share of the cap, characters left for content)."""
+    every = [f"{'#' * lv} {t}"[:120] for lv, t, _ in headings(text)]
+    titles: list[str] = []
+    for title in every[:MAX_HEADINGS]:
+        if len(json.dumps([*titles, title], ensure_ascii=False)) > HEADING_CHARS:
+            break
+        titles.append(title)
+    if len(every) > len(titles):
+        titles.append(
+            f"{len(every) - len(titles)} more headings, call with section=<heading> or offset="
+        )
+    return titles, READ_CHARS - len(json.dumps(titles, ensure_ascii=False)) - 4
+
+
+def preview(text: str, room: int = READ_CHARS) -> str:
     """Frontmatter and about the first 150 words."""
     front, body = "", text
     if text.startswith("---\n"):
@@ -99,12 +116,12 @@ def preview(text: str) -> str:
             front, body = text[: stop + 4] + "\n", text[stop + 4 :].lstrip("\n")
     words = list(re.finditer(r"\S+", body))
     cut = body[: words[PREVIEW_WORDS - 1].end()] + " …" if len(words) > PREVIEW_WORDS else body
-    return (front + cut)[:READ_CHARS]
+    return (front + cut)[:room]
 
 
 def read(text: str, want: str | None, full: bool, offset: int) -> dict[str, Any]:
     """The `content` fields of a budgeted read_note."""
-    titles = [f"{'#' * lv} {t}"[:120] for lv, t, _ in headings(text)][:MAX_HEADINGS]
+    titles, room = listed(text)
     if want is not None:
         part = section(text, want)
         if part is None:
@@ -114,12 +131,12 @@ def read(text: str, want: str | None, full: bool, offset: int) -> dict[str, Any]
                 "more": "no such heading; see headings",
                 "headings": titles,
             }
-        content, more = page(part, offset)
+        content, more = page(part, offset, room)
         return {"view": "section", "content": content, "more": more, "headings": titles}
     if full or offset:
-        content, more = page(text, offset)
+        content, more = page(text, offset, room)
         return {"view": "full", "content": content, "more": more, "headings": titles}
-    content = preview(text)
+    content = preview(text, room)
     more = (
         None
         if content.strip() == text.strip()
