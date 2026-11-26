@@ -608,6 +608,25 @@ def brain_index_brief(token: str, source: str) -> str:
     return ("\n" + text[:40_000]) if text else ""
 
 
+def peek_line(token: str) -> tuple[int, str]:
+    """TASK-228: (how many need me, the one line to show). Counts only; ("", 0) when nothing waits or the hub cannot say."""
+    try:
+        got = call("GET", "/v1/inbox/peek", token, None, 2.0) or {}
+        n, owner = int(got.get("for_me") or 0), int(got.get("from_ayman") or 0)
+    except (HubError, ValueError, TypeError, AttributeError) as e:
+        log(f"peek: {type(e).__name__}")
+        return 0, ""
+    if n <= 0:
+        return 0, ""
+    return n, f"hub: {n} for you" + (
+        f" ({owner} from Ayman)" if owner > 0 else ""
+    ) + " - call read_inbox"
+
+
+def _peeked_path() -> Path:
+    return state_dir() / f"pid-{claude_pid()}.peek"
+
+
 def cmd_prompt_submit(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
@@ -619,6 +638,10 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
         )  # a human turn resets the cap
     except (HubError, OSError) as e:
         log(f"prompt-submit: {type(e).__name__}")
+    if env("HUB_PEEK_HOOK") == "1":
+        line = peek_line(token)[1]
+        if line:
+            print(line)  # UserPromptSubmit: stdout becomes context; nothing printed = nothing spent
     return 0
 
 
@@ -630,6 +653,16 @@ def cmd_stop(data: dict[str, Any]) -> int:
         set_status(token, "idle", None, timeout=2.0)
     except HubError as e:
         log(f"stop: {e.status}")
+    if env("HUB_PEEK_HOOK") == "1":
+        n, line = peek_line(token)
+        # only when MORE is waiting than last time, and never while already continuing from a Stop hook: it cannot loop
+        before = _read_count(_peeked_path())
+        try:
+            write_private(_peeked_path(), str(n))
+        except OSError:
+            return 0
+        if n > before and not data.get("stop_hook_active"):
+            print(json.dumps({"decision": "block", "reason": line}))
     return 0
 
 

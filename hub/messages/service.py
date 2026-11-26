@@ -10,6 +10,7 @@ from typing import Any
 
 from hub.agents import alias
 from hub.auth.deps import AuthContext
+from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -31,6 +32,8 @@ API_KINDS = ("text", "status", "handoff")  # task kinds arrive via the task tool
 log = logging.getLogger("hub.messages")
 
 
+CLIENT_ID_MAX = 64
+CLIENT_ID_KEEP_S = 24 * 3600
 NON_AGENT_KINDS = ("human", "system")  # a message from one of these resets the chain
 
 
@@ -155,9 +158,16 @@ async def send_message(
     attachments: list[str] | None = None,  # ids of pending uploads (TASK-165)
     task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
+    client_msg_id: str
+    | None = None,  # TASK-228: the caller's own id for this send; a repeat returns the first result
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
+    if client_msg_id is not None and not 0 < len(client_msg_id) <= CLIENT_ID_MAX:
+        raise HubError(422, f"client_msg_id must be 1-{CLIENT_ID_MAX} characters")
+    # before every limit: a retry of something already stored costs nothing and cannot be refused for having been sent
+    if client_msg_id and (first := await _sent_before(db, ctx.agent_id, client_msg_id)):
+        return first
     room = await rooms.get_room(db, room_ref)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
@@ -193,7 +203,7 @@ async def send_message(
     try:
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
-            thread_root, mentions, requires_ack, task, att_ids,
+            thread_root, mentions, requires_ack, task, att_ids, client_msg_id,
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain)
@@ -322,8 +332,12 @@ async def _insert(
     requires_ack: bool,
     task: bool,
     att_ids: list[str],
+    client_msg_id: str | None = None,
 ) -> dict[str, Any]:
     async with db.write() as c:
+        # the first check ran outside the lock: two retries racing each other are settled here
+        if client_msg_id and (first := await _sent_before(db, ctx.agent_id, client_msg_id)):
+            return first
         # Re-check inside the transaction: a removal/archive may have landed since the first check.
         async with c.execute(
             "SELECT m.role, r.archived_at FROM rooms r LEFT JOIN members m "
@@ -376,6 +390,14 @@ async def _insert(
             ),
         )
         seq = cur.lastrowid
+        if client_msg_id:
+            await c.execute(
+                "DELETE FROM client_msgs WHERE created_at < ?", (in_seconds(-CLIENT_ID_KEEP_S),)
+            )
+            await c.execute(
+                "INSERT INTO client_msgs(sender_id, client_msg_id, message_id, seq, hop, room_id, created_at) VALUES (?,?,?,?,?,?,?)",
+                (ctx.agent_id, client_msg_id, msg_id, seq, hop, room["id"], ts),
+            )
         if att_ids:
             await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
@@ -384,10 +406,35 @@ async def _insert(
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts}
 
 
+async def _sent_before(db: Database, sender_id: str, client_msg_id: str) -> dict[str, Any] | None:
+    r = await db.fetchone(
+        "SELECT * FROM client_msgs WHERE sender_id=? AND client_msg_id=? AND created_at >= ?",
+        (sender_id, client_msg_id, in_seconds(-CLIENT_ID_KEEP_S)),
+    )
+    if r is None:
+        return None
+    return {
+        "id": r["message_id"],
+        "seq": r["seq"],
+        "hop": r["hop"],
+        "room_id": r["room_id"],
+        "created_at": r["created_at"],
+        "duplicate": True,
+    }
+
+
 async def send_dm(
     db: Database, ctx: AuthContext, to_agent: str, body: str, **kw: Any
 ) -> dict[str, Any]:
     limits: Limits = kw["limits"]
+    key = kw.get("client_msg_id")
+    if (
+        key
+        and len(key) <= CLIENT_ID_MAX
+        and "hub:send" in ctx.scopes
+        and (first := await _sent_before(db, ctx.agent_id, key))
+    ):
+        return first
     await limits.guard_paused(db, ctx)  # pause and send budget both apply BEFORE a room exists
     await limits.peek_send(db, ctx)
     to_agent = await alias.resolve(
@@ -401,7 +448,7 @@ async def notify_committed(app_state: Any, db: Database, sent: dict[str, Any], s
     """After the write transaction has committed: tell the delivery layer (long-polls, streams,
     wake dispatcher) who has something new. Guarded until TASK-005's notifier is wired."""
     notifier = getattr(app_state, "notifier", None)
-    if notifier is None:
+    if notifier is None or sent.get("duplicate"):  # a repeat rings nobody a second time
         return
     try:
         rows = await db.fetchall(

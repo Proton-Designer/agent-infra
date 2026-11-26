@@ -70,6 +70,31 @@ async def fetch_inbox(
     return await reactions.attach(db, [to_envelope(r) for r in await db.fetchall(sql, params)])
 
 
+@router.get("/inbox/peek")
+async def peek(
+    ctx: AuthContext = Depends(require_scope("hub:read")), db: Database = Depends(get_db)
+) -> dict[str, int]:
+    """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write."""
+    return await peek_counts(db, ctx.agent_id)
+
+
+async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
+    """`for_me` = unread that needs me: a DM, an @mention, Ayman's own words, a reply on a task of mine. `from_ayman` = those the
+    hub stamps owner_verified. `unread` = everything read_inbox would return."""
+    r = await db.fetchone(
+        "SELECT COUNT(*) AS unread,"
+        " COALESCE(SUM(r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
+        "  OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
+        "             AND (t.assignee_id=:me OR root.sender_id=:me))), 0) AS for_me,"
+        " COALESCE(SUM(m.sender_id='ayman'), 0) AS from_ayman"
+        " FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq JOIN rooms r ON r.id=m.room_id"
+        " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)",
+        {"me": agent_id, "now": now()},
+    )
+    assert r is not None  # an aggregate always returns a row
+    return {"for_me": r["for_me"], "from_ayman": r["from_ayman"], "unread": r["unread"]}
+
+
 @router.get("/inbox")
 async def inbox(
     request: Request,

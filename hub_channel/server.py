@@ -14,6 +14,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -25,6 +27,7 @@ log = logging.getLogger("hub_channel.server")
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 4 * 1024 * 1024
+SEND_ID_KEEP_S = 600.0
 INIT_WAIT_S = 3.0  # how long `initialize` waits to learn the hub's message format
 
 try:  # the rule has one wording (TASK-214); hub_channel still starts without hub_teams
@@ -94,6 +97,10 @@ class ChannelServer:
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
         self._tools_changed_task: asyncio.Task[None] | None = None
+        self._send_takes_id = False
+        self._send_ids: dict[
+            str, tuple[str, float]
+        ] = {}  # unanswered sends: arguments -> (client_msg_id, since)
         self.rule_given = False  # is the compact trust rule in this session's instructions?
         self._push_compact = (
             False  # decided once, at initialize, together with what the instructions say
@@ -212,6 +219,11 @@ class ChannelServer:
                 else t
                 for t in tools
             ]
+        self._send_takes_id = any(
+            t.get("name") == "send"
+            and "client_msg_id" in ((t.get("inputSchema") or {}).get("properties") or {})
+            for t in tools
+        )
         return {"tools": [*tools, UPLOAD_TOOL]}
 
     def _schedule_tools_changed(self) -> None:
@@ -231,10 +243,28 @@ class ChannelServer:
             raise _InvalidParams("tools/call needs a name and an arguments object")
         if name == "upload_attachment":
             return await self._upload(args)
+        key = self._send_key(args) if name == "send" else None
         try:
-            return await self.link.call_tool(name, args)
+            if key is None:
+                return await self.link.call_tool(name, args)
+            result = await self.link.call_tool(
+                name, {**args, "client_msg_id": self._send_ids[key][0]}
+            )
+            self._send_ids.pop(key, None)  # answered: the next identical text is a new message
+            return result
         except HubUnavailable as e:
             return text_result(f"hub unavailable: {e}. Retry shortly.", is_error=True)
+
+    def _send_key(self, args: dict[str, Any]) -> str | None:
+        """TASK-228: give each send its own id and keep it while the send has had no answer, so calling again after a dropped
+        connection cannot post twice. None = leave the call alone (the caller chose an id, or the hub does not take one)."""
+        if "client_msg_id" in args or not self._send_takes_id:
+            return None
+        now = time.monotonic()
+        self._send_ids = {k: v for k, v in self._send_ids.items() if now - v[1] < SEND_ID_KEEP_S}
+        key = json.dumps(args, sort_keys=True, default=str)
+        self._send_ids.setdefault(key, (uuid.uuid4().hex, now))
+        return key
 
     async def _upload(self, args: dict[str, Any]) -> dict[str, Any]:
         path, room, to = args.get("path"), args.get("room"), args.get("to_agent")
