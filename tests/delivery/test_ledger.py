@@ -4,6 +4,7 @@ alone writes the `decision` message; joiners get a pointer; shared rooms and the
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from hub.auth.deps import AuthContext
 from hub.db.util import new_id, now
 from hub.delivery import admission, digest, handoffs
 from hub.messages import reserved
+from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import ledger
 from tests.delivery.conftest import add_message, hub  # noqa: F401
@@ -92,7 +94,10 @@ async def test_only_who_is_on_the_task_writes_for_every_kind_of_sender(hub, on):
 async def test_lines_are_verbatim_and_superseding_folds_the_old_one(hub, on):
     await people(hub)
     tid = await task(hub)
-    for bad in ("", "x" * 281, "two\nlines", "bidi \u202e text"):
+    breaks = [
+        "a" + c + "b" for c in "\n\r\t\x0b\x0c\x1c\x85\u2028\u2029\u200b\u202e\u3164\U000e0041"
+    ]
+    for bad in ("", "x" * 281, *breaks):
         await refused(add(hub, "w1", tid, text=bad), 422)
     await refused(add(hub, "w1", tid, "MAYBE", "x"), 422)
     await add(hub, "w1", tid, text="y" * 280)
@@ -230,3 +235,34 @@ def test_the_tools_are_listed_only_with_the_flag_and_are_never_public(monkeypatc
     monkeypatch.setattr(ledger, "ON", True)
     assert {"ledger_add", "ledger_read"} <= names()
     assert not tools.REGISTRY["ledger_add"].public and not tools.REGISTRY["ledger_read"].public
+
+
+async def messages_on(hub, tid):
+    return await hub.db.fetchall(
+        "SELECT id FROM messages WHERE json_extract(data,'$.kind')='decision' AND json_extract(data,'$.task_id')=?",
+        (tid,),
+    )
+
+
+async def test_a_refused_supersede_or_message_leaves_nothing_behind(hub, on, monkeypatch):
+    await people(hub)
+    tid = await task(hub)
+    q = await add(hub, "w1", tid, "OPEN", "which port?")
+    got = await asyncio.gather(
+        *(add(hub, "w1", tid, "RESOLVED", f"870{i}", supersedes=q["id"]) for i in range(3)),
+        return_exceptions=True,
+    )
+    assert [x.status_code for x in got if isinstance(x, HubError)] == [409, 409]
+    assert len(await messages_on(hub, tid)) == 2  # the OPEN and the one RESOLVED that was stored
+
+    before = await ledger.lines(hub.db, tid)
+    top = before["lines"][-1]["id"]
+
+    async def refuse(*a, **kw):
+        raise HubError(429, "slow down")
+
+    monkeypatch.setattr(messages, "send_message", refuse)
+    await refused(add(hub, "w1", tid, "RESOLVED", "no, 8720", supersedes=top), 429)
+    assert await ledger.lines(hub.db, tid) == before
+    rows = await hub.db.fetchall("SELECT superseded_by FROM task_ledger WHERE id=?", (top,))
+    assert rows[0]["superseded_by"] is None

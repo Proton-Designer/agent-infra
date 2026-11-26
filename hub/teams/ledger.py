@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -19,9 +20,9 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.invisible import is_invisible
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams.discipline import clean
 
 ON = os.environ.get("HUB_LEDGER", "") in ("1", "true", "on")
 OWNER = "ayman"
@@ -91,7 +92,8 @@ def _text(value: Any) -> str:
         raise HubError(
             422, f"text: at most {TEXT_MAX} characters (point to the file or note instead)"
         )
-    if clean(text, TEXT_MAX + 1) != " ".join(text.split()) or "\n" in text or "\r" in text:
+    # Cc holds every other line break and tab (\n, \r, NEL, \x0b, \x1c); the shared set holds the rest
+    if any(unicodedata.category(ch) in ("Cc", "Cs") or is_invisible(ch) for ch in text):
         raise HubError(422, "text: one plain line (no line breaks or hidden characters)")
     return text
 
@@ -138,16 +140,7 @@ async def add(
         if private
         else f"{kind} line added to task {task_id} (ledger_read)"
     )
-    sent = await messages.send_message(
-        db,
-        ctx,
-        task["room_id"],
-        body,
-        data={"kind": "decision", "task_id": task_id, "ledger_id": ledger_id, "line_type": kind},
-        limits=get_limits(state),
-        from_hub=True,  # the hub's own typed message: this is the one way an agent's words get this kind
-    )
-    ts = now()
+    # The row first: a refused supersede (or insert) must leave no message that claims it happened.
     async with db.write() as c:
         if supersedes is not None:
             won = await c.execute(
@@ -157,13 +150,47 @@ async def add(
             if won.rowcount != 1:
                 raise HubError(409, "supersedes: that line is already superseded")
         await c.execute(
-            "INSERT INTO task_ledger(id, task_id, line_type, text, author_id, at, supersedes, message_id)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (ledger_id, task_id, kind, line, ctx.agent_id, ts, supersedes, sent["id"]),
+            "INSERT INTO task_ledger(id, task_id, line_type, text, author_id, at, supersedes)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (ledger_id, task_id, kind, line, ctx.agent_id, now(), supersedes),
         )
+    try:
+        sent = await messages.send_message(
+            db,
+            ctx,
+            task["room_id"],
+            body,
+            data={
+                "kind": "decision",
+                "task_id": task_id,
+                "ledger_id": ledger_id,
+                "line_type": kind,
+            },
+            limits=get_limits(state),
+            from_hub=True,  # the hub's own typed message: this is the one way an agent's words get this kind
+        )
+    except BaseException:
+        await _withdraw(db, ledger_id, supersedes)
+        raise
+    async with db.write() as c:
+        await c.execute("UPDATE task_ledger SET message_id=? WHERE id=?", (sent["id"], ledger_id))
         await audit(c, ctx.agent_id, "task.ledger", task_id, {"type": kind})  # never the text
     await messages.notify_committed(state, db, sent, ctx.agent_id)
     return {"id": ledger_id, "task_id": task_id, "type": kind, "message_id": sent["id"]}
+
+
+async def _withdraw(db: Database, ledger_id: str, supersedes: str | None) -> None:
+    """Its message was refused (rate limit, pause, loop breaker): the line was never added, so the caller can simply retry.
+    A line someone has already superseded in that instant stays, so nothing points at a row that is gone."""
+    async with db.write() as c:
+        gone = await c.execute(
+            "DELETE FROM task_ledger WHERE id=? AND superseded_by IS NULL", (ledger_id,)
+        )
+        if gone.rowcount and supersedes is not None:
+            await c.execute(
+                "UPDATE task_ledger SET superseded_by=NULL WHERE id=? AND superseded_by=?",
+                (supersedes, ledger_id),
+            )
 
 
 async def lines(db: Database, task_id: str) -> dict[str, Any]:
