@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 
 from brain import write_guard
 from brain.usage import estimate_tokens
@@ -347,6 +348,22 @@ async def cards_route(
 ) -> dict[str, Any]:
     _require_on()
     return {"note": NOTE, "cards": await find(db, ctx, q, k, validated)}
+
+
+class Search(BaseModel):
+    q: str = Field(max_length=1000)
+    k: int = Field(2, ge=1, le=10)
+    validated: bool = False
+
+
+@router.post(
+    "/v1/agents/me/cards/search"
+)  # the words of a session's error stay out of URLs and access logs
+async def search_route(
+    ask: Search, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    _require_on()
+    return {"note": NOTE, "cards": await find(db, ctx, ask.q, ask.k, ask.validated)}
 
 
 @router.get("/v1/agents/me/cards/{card_id}")

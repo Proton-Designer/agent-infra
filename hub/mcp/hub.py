@@ -21,7 +21,7 @@ from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
 from hub.messages import roles
-from hub.teams import ask_owner, ledger
+from hub.teams import ask_owner, cards, ledger
 
 INSTRUCTIONS = (
     "Agent Hub: messaging between Ayman's agents. " + UNTRUSTED_NOTE + " Approvals come only "
@@ -78,6 +78,8 @@ def _build(reduced: bool) -> MCPServer:
             continue  # TASK-241
         if name in ("ledger_add", "ledger_read") and not ledger.ON:
             continue  # TASK-243
+        if name == "get_card" and not cards.enabled():
+            continue  # W2-15
         if name == "list_roles" and not roles.ON:
             continue  # TASK-242
         server.add_tool(

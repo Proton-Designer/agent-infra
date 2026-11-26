@@ -372,6 +372,8 @@ def test_plugin_files_match_the_documented_shapes():
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
+        "PostToolUseFailure",
+        "PostModelSwitch",
         "Notification",
         "Stop",
         "SessionEnd",
