@@ -25,6 +25,7 @@ from brain.mcp import tools
 from brain.mcp.auth import AuthUnavailable, HubAuth
 from brain.mcp.reader import BrainReader
 from brain.mcp.source import NoteSource, NullReindexer, Reindexer
+from brain.usage import UsageLog
 from hub.auth.limiter import client_ip, is_proxied
 from hub.limits.auth_failures import AuthFailureLimiter
 from hub.limits.ratelimit import RateLimiter
@@ -42,6 +43,9 @@ class BrainState:
     reindexer: Reindexer
     limiter: RateLimiter | None
     auth_limiter: AuthFailureLimiter | None = None
+    budgets: bool = False
+    usage: UsageLog | None = None
+    usage_db: str = "data/brain-usage.db"
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -160,6 +164,9 @@ def create_app(
     reindexer: Reindexer | None = None,
     allowed_hosts: Sequence[str] = (),
     calls_per_min: int = CALLS_PER_MIN,
+    budgets: bool = False,
+    usage_log: bool = False,
+    usage_db: str = "data/brain-usage.db",
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -168,6 +175,9 @@ def create_app(
         reindexer or NullReindexer(),
         RateLimiter(calls_per_min, 60),
         AuthFailureLimiter(),
+        budgets=budgets,
+        usage=UsageLog(usage_db) if usage_log else None,
+        usage_db=usage_db,
     )
     mcp = BrainMcp(state, allowed_hosts)
 

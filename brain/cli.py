@@ -204,6 +204,16 @@ def suggest_links(
         raise _fail(str(e)) from e
 
 
+@app.command("doctor")
+def doctor_cmd(days: int = 7, as_json: bool = typer.Option(False, "--json")) -> None:
+    """What the Brain costs agents in tokens and whether it is used (from the local usage log, BRAIN_USAGE_LOG=1)."""
+    from brain import doctor
+    from brain.mcp.config import BrainMcpSettings
+
+    data = doctor.report(BrainMcpSettings().usage_db, days)
+    typer.echo(json.dumps(data, indent=1) if as_json else doctor.table(data))
+
+
 @app.command()
 def status() -> None:
     """Local view: configuration, saved credentials, indexer state (no network)."""
