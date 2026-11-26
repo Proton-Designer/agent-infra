@@ -11,19 +11,21 @@
 <td class="r age muted" data-label="Updated">{{ t.age }}</td></tr>{% endfor %}</tbody></table>
 {%- endmacro %}
 <div class="row ph lh"><h3 class="sub">Loose tasks <span class="muted">{{ v.n_open }} open · not in a team</span></h3><span class="grow"></span>
+{# TASK-198: the toolbar is the SAME markup in both views. The List/Board switch is client-side (loose.js sets #loose[data-view] and remembers it), so it sits outside the form that refetches. #}
+<div class="seg" role="group" aria-label="View" id="loose-view"><label><input type="radio" name="view" value="list" checked><span>List</span></label><label><input type="radio" name="view" value="board"><span>Board</span></label></div>
 <form class="t-loosef row" hx-get="/dashboard/fragments/loose-tasks" hx-target="#loose" hx-swap="innerHTML" hx-trigger="change">
-<div class="seg" role="group" aria-label="View"><label><input type="radio" name="view" value="list"{% if v.view == 'list' %} checked{% endif %}><span>List</span></label><label><input type="radio" name="view" value="board"{% if v.view == 'board' %} checked{% endif %}><span>Board</span></label></div>
 <label class="opt"><input type="checkbox" name="tests" value="1"{% if v.show_tests %} checked{% endif %}> Show test tasks{% if v.hidden_tests and not v.show_tests %} <span class="muted">({{ v.hidden_tests }} hidden)</span>{% endif %}</label>
-{% if v.view == 'list' %}<div class="lchips" role="group" aria-label="Status"><label class="lchip"><input type="radio" name="stage" value=""{% if not v.stage %} checked{% endif %}><span>All open <b>{{ v.n_open }}</b></span></label>{% for key, label, n in v.chips %}<label class="lchip s-{{ key }}"><input type="radio" name="stage" value="{{ key }}"{% if v.stage == key %} checked{% endif %}><span>{{ label }} <b>{{ n }}</b></span></label>{% endfor %}</div>{% endif %}</form></div>
-{% if v.view == 'board' %}
-<div class="t-lboard">{% for st in td.STAGES %}{% set col = (v.done if st == 'complete' else v.cards|selectattr("stage", "equalto", st)|list) %}
-<section class="col s-{{ st }}" aria-label="{{ v.labels[st] }}"><header><b>{{ v.labels[st] }}</b><span class="n">{{ v.counts[st] }}</span></header>
-<div class="cards">{% for t in col[:30] %}<article class="lcard" tabindex="0" role="button" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}"><b>{{ t.title }}</b>
-<div class="row meta">{% if t.assignee %}{{ avatar(t.assignee) }}<span class="muted">{{ t.assignee }}</span>{% else %}<span class="muted">unassigned</span>{% endif %}<span class="muted age">{{ t.age }}</span></div>
-<div class="row meta small"><span class="muted">{{ t.room }}</span>{% if t.chip %}<span class="t-chip {{ 'blocker' if t.chip == 'failed' else '' }}">{{ t.chip }}</span>{% endif %}{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></article>
-{% else %}<p class="muted none">Nothing here.</p>{% endfor %}{% if col|length > 30 %}<p class="muted small none">+ {{ col|length - 30 }} more: use the list</p>{% endif %}</div></section>{% endfor %}</div>
-{% else %}
+<div class="lchips" role="group" aria-label="Status"><label class="lchip"><input type="radio" name="stage" value=""{% if not v.stage %} checked{% endif %}><span>All open <b>{{ v.n_open }}</b></span></label>{% for key, label, n in v.chips %}<label class="lchip s-{{ key }}"><input type="radio" name="stage" value="{{ key }}"{% if v.stage == key %} checked{% endif %}><span>{{ label }} <b>{{ n }}</b></span></label>{% endfor %}</div></form></div>
+<div class="t-lview t-lview-list">
 {% if v.open %}<div class="t-ltabw">{{ table(v.open) }}</div>
 {% elif v.stage != 'complete' %}{% if v.hidden_tests and not v.show_tests and not v.stage %}<p class="t-lempty"><b>No open loose tasks.</b> <span class="muted">{{ v.hidden_tests }} test task{{ "s" if v.hidden_tests != 1 }} hidden.</span> <a href="/dashboard/agents">Open Teams</a></p>{% else %}<p class="t-lempty"><b>No loose tasks{% if v.stage %} {{ v.labels[v.stage]|lower }}{% endif %}.</b> <span class="muted">Every task belongs to a team.</span> <a href="/dashboard/agents">Open Teams</a></p>{% endif %}{% endif %}
 {% if v.counts.complete %}<details class="t-done"{% if v.stage == 'complete' %} open{% endif %}><summary><span class="car" aria-hidden="true"></span>Done · {{ v.counts.complete }}</summary><div class="t-ltabw">{{ table(v.done) }}</div>{% if v.done_more %}<p class="muted small">Newest {{ v.done|length }} shown; {{ v.done_more }} older not listed.</p>{% endif %}</details>{% endif %}
-{% endif %}
+</div>
+<div class="t-lview t-lview-board">
+<div class="t-lboard{% if v.stage %} filtered{% endif %}">{% for st in td.STAGES %}{% set col = (v.done if st == 'complete' else v.cards|selectattr("stage", "equalto", st)|list) %}
+{% if not v.stage or v.stage == st %}<section class="col s-{{ st }}" aria-label="{{ v.labels[st] }}"><header><b>{{ v.labels[st] }}</b><span class="n">{{ v.counts[st] }}</span></header>
+<div class="cards">{% for t in col[:30] %}<article class="lcard" tabindex="0" role="button" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}"><b>{{ t.title }}</b>
+<div class="row meta">{% if t.assignee %}{{ avatar(t.assignee) }}<span class="muted">{{ t.assignee }}</span>{% else %}<span class="muted">unassigned</span>{% endif %}<span class="muted age">{{ t.age }}</span></div>
+<div class="row meta small"><span class="muted">{{ t.room }}</span>{% if t.chip %}<span class="t-chip {{ 'blocker' if t.chip == 'failed' else '' }}">{{ t.chip }}</span>{% endif %}{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></article>
+{% else %}<p class="muted none">Nothing here.</p>{% endfor %}{% if col|length > 30 %}<p class="muted small none">+ {{ col|length - 30 }} more: use the list</p>{% endif %}</div></section>{% endif %}{% endfor %}</div>
+</div>

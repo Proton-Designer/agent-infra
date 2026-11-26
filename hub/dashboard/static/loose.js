@@ -1,0 +1,27 @@
+/* TASK-198: Loose tasks List/Board switch is client-side. The fragment renders BOTH views once; #loose[data-view] decides which one shows,
+   so a switch is one attribute change (no request, no re-render, the toolbar never moves). The choice is remembered in localStorage.
+   #loose itself is never swapped, so its data-view survives every refetch (filters, SSE refresh); the radios are re-synced after a swap. */
+(function () {
+  "use strict";
+  var KEY = "loose.view", root = document.getElementById("loose");
+  if (!root) return;
+  function load() { try { var v = localStorage.getItem(KEY); return v === "board" || v === "list" ? v : ""; } catch (e) { return ""; } }
+  function save(v) { try { localStorage.setItem(KEY, v); } catch (e) { /* private mode: the choice just is not remembered */ } }
+  function sync() {
+    var v = root.getAttribute("data-view") || "list";
+    root.querySelectorAll('#loose-view input[name="view"]').forEach(function (r) { r.checked = r.value === v; });
+  }
+  function set(v, fade) {
+    root.setAttribute("data-view", v);
+    sync();
+    if (fade) {  // a short opacity fade of the content only; the media query in teams.css switches it off for reduced motion
+      root.classList.remove("lfade"); void root.offsetWidth; root.classList.add("lfade");
+    }
+  }
+  root.setAttribute("data-view", load() || "list");  // before the fragment arrives: no flash of the wrong view
+  root.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t && t.name === "view" && t.closest("#loose-view")) { e.stopPropagation(); save(t.value); set(t.value, true); }
+  });
+  document.body.addEventListener("htmx:afterSwap", function (e) { if (e.target === root) sync(); });
+})();

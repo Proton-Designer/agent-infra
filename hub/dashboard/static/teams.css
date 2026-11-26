@@ -246,3 +246,10 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
  .dbar i.w0 { width:0%; } .dbar i.w5 { width:5%; } .dbar i.w10 { width:10%; } .dbar i.w15 { width:15%; } .dbar i.w20 { width:20%; } .dbar i.w25 { width:25%; } .dbar i.w30 { width:30%; } .dbar i.w35 { width:35%; } .dbar i.w40 { width:40%; } .dbar i.w45 { width:45%; } .dbar i.w50 { width:50%; } .dbar i.w55 { width:55%; } .dbar i.w60 { width:60%; } .dbar i.w65 { width:65%; } .dbar i.w70 { width:70%; } .dbar i.w75 { width:75%; } .dbar i.w80 { width:80%; } .dbar i.w85 { width:85%; } .dbar i.w90 { width:90%; } .dbar i.w95 { width:95%; } .dbar i.w100 { width:100%; }
 .dgrp { margin-bottom:10px; } .dgh { display:flex; align-items:center; gap:8px; margin-bottom:4px; }
 .drow2 { display:flex; justify-content:space-between; gap:10px; width:100%; text-align:left; padding:6px 8px; border-radius:6px; background:transparent; border:0; color:inherit; font:inherit; cursor:pointer; } .drow2:hover, .drow2:focus-visible { background:var(--s2); } .drow2 .dt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* TASK-198: both views are in the page; #loose[data-view] picks one. The toolbar is identical in both and keeps its slot. */
+#loose:not([data-view="board"]) .t-lview-board, #loose[data-view="board"] .t-lview-list { display:none; }
+.lh .t-loosef { display:contents; } .lh { gap:8px 14px; align-items:center; }  /* the form's children sit in the toolbar's own row: same wrapping as before the toggle moved out */
+@media (prefers-reduced-motion: no-preference) { #loose.lfade .t-lview { animation:lfade .12s ease-out; } }
+@keyframes lfade { from { opacity:.35; } to { opacity:1; } }
+.t-lboard.filtered { grid-template-columns:minmax(0,1fr); }

@@ -110,20 +110,40 @@ async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_d
     assert "belongs to a team" not in await frag(c, "?tests=1&stage=complete")
 
 
-async def test_board_view_always_shows_all_five_columns(hub):
+async def test_both_views_are_rendered_once_and_the_toolbar_is_identical(hub):
+    """TASK-198: the List/Board switch is client-side, so the fragment carries both views and the toolbar is byte-identical whatever
+    `view` says (no jump when switching)."""
     t = await seed(hub)
     c = await login(hub)
     await states(hub, t, working="working", done="completed")
-    h = await frag(c, "?view=board")
-    assert h.count('<section class="col s-') == 5
-    for st in ("backlog", "in_progress", "blocked", "review", "complete"):
-        assert f'class="col s-{st}"' in h
+    lst, brd = await frag(c, ""), await frag(c, "?view=board")
+
+    def bar(h):
+        return h[h.index('<div class="row ph lh">') : h.index('<div class="t-lview t-lview-list">')]
+
+    assert bar(lst) == bar(brd)
+    for h in (lst, brd):
+        assert "t-lview-list" in h and "t-lview-board" in h and "<table" in h
+        assert h.count('<section class="col s-') == 5
+        for st in ("backlog", "in_progress", "blocked", "review", "complete"):
+            assert f'class="col s-{st}"' in h
+        assert "loose finished task" in h and 'data-drawer="/dashboard/work/loose/' in h
+    # the view radios and the toggle sit OUTSIDE the refetching form (a switch must not trigger a request)
+    b = bar(lst)
     assert (
-        "loose finished task" in h
-        and "<table" not in h
-        and 'data-drawer="/dashboard/work/loose/' in h
+        b.index('id="loose-view"') < b.index('<form class="t-loosef')
+        and b.count('name="view"') == 2
     )
-    assert 'name="view" value="board" checked' in h
+    assert 'name="view"' not in b[b.index('<form class="t-loosef') :]
+    # the stage chips stay in the toolbar and filter the board too
+    assert 'class="lchips"' in bar(brd)
+    f = await frag(c, "?stage=in_progress")
+    board = f[f.index('<div class="t-lboard') :]
+    assert (
+        "loose working" in board
+        and "loose open task" not in board
+        and board.count('<section class="col s-') == 1
+    )
 
 
 async def test_red_team_canaries_and_other_test_tasks_are_hidden_by_default(hub):
@@ -268,3 +288,16 @@ def test_the_phone_board_stacks_instead_of_clipping():
         "@media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; }"
         in css
     )
+
+
+async def test_the_page_wires_the_client_side_switch_and_keeps_filters_on_live_refresh(hub):
+    """TASK-198: loose.js is loaded, #loose carries data-view, and the SSE-driven refresh re-sends the form's filters (a refresh must not
+    reset the stage chip or 'Show test tasks')."""
+    c = await login(hub)
+    h = (await c.get("/dashboard/work")).text
+    assert "/dashboard/static/loose.js" in h
+    assert 'id="loose"' in h and 'data-view="list"' in h and 'hx-include="#loose .t-loosef"' in h
+    js = (await c.get("/dashboard/static/loose.js")).text
+    assert "localStorage" in js and "try" in js and "data-view" in js
+    css = (await c.get("/dashboard/static/teams.css")).text
+    assert "prefers-reduced-motion" in css and '#loose[data-view="board"] .t-lview-list' in css

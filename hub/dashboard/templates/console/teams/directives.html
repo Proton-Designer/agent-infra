@@ -14,8 +14,8 @@
 <select name="team" aria-label="Team"><option value="">All teams</option>{% for t in assignable.teams %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
 <input type="search" id="dq" name="q" placeholder="Search directives" aria-label="Search"><span class="muted right" id="dcount"></span></form>
 <div id="drows" class="hx-region" hx-get="/dashboard/fragments/directives" hx-include="#dfilters" hx-trigger="load, refresh from:body">{{ skel("rows", 3) }}</div>
-<div id="loose" class="hx-region" hx-get="/dashboard/fragments/loose-tasks" hx-trigger="load, refresh from:body">{{ skel("rows", 2) }}</div>
+<div id="loose" class="hx-region" data-view="list" hx-get="/dashboard/fragments/loose-tasks" hx-include="#loose .t-loosef" hx-trigger="load, refresh from:body">{{ skel("rows", 2) }}</div>
 </div>
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endblock %}
+{% block scripts %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script><script src="/dashboard/static/loose.js"></script>{% endblock %}
