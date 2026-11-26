@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
-    hub_hook.py session-start | prompt-submit | stop | doorbell | session-end | wait
+    hub_hook.py session-start | prompt-submit | tool | permission | stop | doorbell | session-end | wait
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -663,6 +663,7 @@ def cmd_stop(data: dict[str, Any]) -> int:
             return 0
         if n > before and not data.get("stop_hook_active"):
             print(json.dumps({"decision": "block", "reason": line}))
+            data["hub_continues"] = True  # TASK-232: the turn goes on, so this is not "idle"
     return 0
 
 
@@ -936,12 +937,88 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         _rewakes_path(),
         since_path(),
         state_dir() / f"pid-{claude_pid()}.doorbell",
+        state_dir() / f"pid-{claude_pid()}.beacon",
+        state_dir() / f"pid-{claude_pid()}.beacon-latest",
     ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
 
 
+# --------------------------------------------------------------------------------------------
+# TASK-232: presence beacons. A state word and nothing else, sent when it changes (or once a minute); never prints, never blocks a tool.
+# --------------------------------------------------------------------------------------------
+BEACONS = {
+    "session-start": "idle",
+    "prompt-submit": "working",
+    "tool": "working",
+    "permission": "blocked_permission",
+    "stop": "idle",
+    "session-end": "stopped",
+}
+BEACON_EVERY_S = 60.0
+BEACON_OFF_S = 600.0  # the hub answers that the feature is off: do not ask on every tool call
+BEACON_DOWN_S = (
+    30.0  # the hub cannot be reached (it restarts on every deploy): a short pause, then try again
+)
+PERMISSION_TRIES = (
+    6  # the permission notification fires once per prompt: it is worth about twenty seconds
+)
+PERMISSION_RETRY_S = 3.0
+
+
+def _send_beacon(token: str, state: str) -> str:
+    """ "sent", "off" (the hub has the feature off) or "down" (unreachable or failing)."""
+    try:
+        timeout = 0.4 if state == "stopped" else 1.0
+        got = call("POST", "/v1/agents/me/beacon", token, {"state": state}, timeout)
+        return "sent" if (got or {}).get("enabled") else "off"
+    except HubError as e:
+        return "off" if e.status in (404, 405) else "down"
+
+
+def beacon(event: str, data: dict[str, Any]) -> None:
+    """Pauses never apply to the end of a turn or to a permission prompt: those are said once and nothing would say them again."""
+    state = BEACONS.get(event)
+    if event == "stop" and data.get("hub_continues"):
+        state = "working"
+    if state is None or (event == "session-end" and data.get("reason") in ("clear", "resume")):
+        return
+    always = event in ("permission", "stop", "session-end")
+    try:
+        mark = state_dir() / f"pid-{claude_pid()}.beacon"
+        latest = state_dir() / f"pid-{claude_pid()}.beacon-latest"
+        last, _, at = (read_private(mark) or "").partition(" ")
+        age = time.time() - float(at or 0)
+        mine = f"{time.time()} {os.getpid()}"
+        write_private(latest, mine)
+        if not always and (
+            (last == "off" and age < BEACON_OFF_S)
+            or (last == "down" and age < BEACON_DOWN_S)
+            or (last == state and age < BEACON_EVERY_S)
+        ):
+            return
+        token = session_token(safe_session_id(data.get("session_id")))
+        if not token:
+            return
+        got = _send_beacon(token, state)
+        tries = PERMISSION_TRIES if event == "permission" else 1
+        while got == "down" and tries > 1:
+            time.sleep(PERMISSION_RETRY_S)
+            if read_private(latest) != mine:
+                return  # a later hook ran: the prompt is over, saying "blocked" now would be false
+            got, tries = _send_beacon(token, state), tries - 1
+        write_private(mark, f"{state if got == 'sent' else got} {time.time()}")
+    except (OSError, ValueError, AttributeError) as e:
+        log(f"beacon: {type(e).__name__}")
+
+
+def cmd_beacon_only(data: dict[str, Any]) -> int:
+    return 0  # PreToolUse/PostToolUse and the permission notification: main() sends the beacon
+
+
 COMMANDS = {
+    "tool": cmd_beacon_only,
+    "permission": cmd_beacon_only,
     "session-start": cmd_session_start,
     "prompt-submit": cmd_prompt_submit,
     "stop": cmd_stop,
@@ -962,7 +1039,13 @@ def main(argv: list[str]) -> int:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 64
     try:
-        return fn(read_input())
+        data = read_input()
+        if cmd == "session-end":
+            beacon(cmd, data)  # before the identity is given up
+            return fn(data)
+        code = fn(data)
+        beacon(cmd, data)
+        return code
     except Exception as e:  # a hook must never break the session
         log(f"{cmd}: unexpected {type(e).__name__}")
         return 0

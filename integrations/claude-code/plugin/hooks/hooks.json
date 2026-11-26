@@ -1,5 +1,5 @@
 {
-  "description": "Agent Hub: identity at SessionStart, presence on prompt/stop, inbox doorbell, cleanup at SessionEnd",
+  "description": "Agent Hub: identity at SessionStart, presence on prompt/stop, inbox doorbell, presence beacons, cleanup at SessionEnd",
   "hooks": {
     "SessionStart": [
       {
@@ -40,6 +40,43 @@
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py", "doorbell"],
             "asyncRewake": true,
             "timeout": 1860
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py", "tool"],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py", "tool"],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py", "permission"],
+            "timeout": 30
           }
         ]
       }

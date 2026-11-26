@@ -20,6 +20,7 @@ from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.delivery import hook_presence
 from hub.rooms.errors import HubError
 
 TEST_AGENT = re.compile(
@@ -215,6 +216,11 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             c["since"] = r["first"]
         c["_dm_room"], c["_dm_top"] = r["room"], max(c["_dm_top"], r["top"])
         c["href"] = f"/dashboard/channels/{r['room']}"
+    # TASK-232: a permission prompt nobody has answered (from the hooks' own report; gone as soon as the session works again)
+    for who, since_at in await hook_presence.long_waits(db):
+        if usable(who):
+            text = f"Waits on a permission prompt since {hook_presence.local_hhmm(since_at)}"
+            add(card(who), "permission", text, who, since_at)
     # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
     acked = await _acked(db, owner, "ops_alert")
     since = _iso(now - timedelta(hours=OPS_HOURS))

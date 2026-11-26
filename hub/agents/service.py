@@ -16,6 +16,7 @@ from hub.auth.tokens import in_seconds, issue_token
 from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import hook_presence
 from hub.delivery.wake import WakePolicy, validate_wake
 
 SESSION_TTL_S = 12 * 3600
@@ -514,17 +515,34 @@ async def list_agents(
 ) -> list[dict[str, Any]]:
     """Active agents with presence. `status` is effective: offline without a live stream or a
     heartbeat in the last 120 s."""
-    eff = (
+    declared = (
         "CASE WHEN p.connected = 1 OR p.heartbeat_at > :cut"
         " THEN COALESCE(p.status, 'offline') ELSE 'offline' END"
+    )
+    # TASK-232: hook evidence beats what the agent says. A fresh beacon decides, "stopped" stays, a permission wait is silent by
+    # nature and holds for BLOCKED_MAX_S; an old claim of work (or an expired wait) only leaves "there or not".
+    eff = (
+        "CASE WHEN b.state IS NULL THEN "
+        + declared
+        + " WHEN b.state = 'blocked_permission' AND b.at > :gone THEN 'blocked'"
+        " WHEN b.state = 'stopped' THEN 'offline'"
+        " WHEN b.state = 'working' AND b.at > :stale THEN 'busy'"
+        " WHEN b.state = 'idle' AND b.at > :stale THEN 'idle'"
+        " WHEN " + declared + " = 'offline' THEN 'offline' ELSE 'idle' END"
     )
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
         f" a.scopes, a.agent_card, a.wake, a.created_at, a.expires_at, {eff} AS status,"
-        " p.task, p.eta, p.heartbeat_at, p.connected, p.connection_kind"
-        " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.revoked_at IS NULL"
+        " p.task, p.eta, p.heartbeat_at, p.connected, p.connection_kind,"
+        " b.state AS beacon, b.since AS beacon_since, ((b.state = 'working' AND b.at <= :stale) OR (b.state = 'blocked_permission' AND b.at <= :gone)) AS beacon_stale"
+        " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id LEFT JOIN agent_beacons b ON b.agent_id = a.id"
+        " WHERE a.revoked_at IS NULL"
     )
-    params: dict[str, Any] = {"cut": in_seconds(-120)}
+    params: dict[str, Any] = {
+        "cut": in_seconds(-120),
+        "stale": in_seconds(-hook_presence.STALE_S),
+        "gone": in_seconds(-hook_presence.BLOCKED_MAX_S),
+    }
     for col, name, val in (
         ("a.kind", "kind", kind),
         (eff, "status", status),
@@ -603,6 +621,13 @@ def _row(r: aiosqlite.Row) -> dict[str, Any]:
         "connected": bool(d.pop("connected") or 0),
         "connection_kind": d.pop("connection_kind", None),
     }
+    beacon, since, stale = (
+        d.pop("beacon", None),
+        d.pop("beacon_since", None),
+        d.pop("beacon_stale", None),
+    )
+    if beacon:
+        d["presence"]["evidence"] = {"state": beacon, "since": since, "stale": bool(stale)}
     d["presence"]["reachability"] = reachability(
         d["kind"], wake_raw, d["presence"]["status"], d["id"]
     )

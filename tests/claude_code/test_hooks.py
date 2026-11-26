@@ -365,7 +365,15 @@ def test_plugin_files_match_the_documented_shapes():
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())[
         "hooks"
     ]  # top-level "hooks" wrapper
-    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
+    assert set(hooks) == {
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+    }
     stop = hooks["Stop"][0]["hooks"]
     assert [h.get("asyncRewake", False) for h in stop] == [False, True]
     assert stop[1]["timeout"] > 1800  # Claude Code enforces `timeout` on asyncRewake hooks
@@ -949,3 +957,81 @@ async def test_the_peek_hook_says_one_line_only_when_something_waits(tmp_path):
         assert (await e.run("stop", {"session_id": sid, "stop_hook_active": True}, env=on))[
             1
         ] == ""  # never loops
+
+
+async def test_the_presence_beacon_sends_a_state_word_when_it_changes(tmp_path, monkeypatch):
+    """TASK-232: tool and permission hooks report states; repeats inside a minute are not sent; nothing is printed."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, sid = await started(e)
+
+        async def state() -> tuple[str, str] | None:
+            r = await hub.db.fetchone(
+                "SELECT state, at FROM agent_beacons WHERE agent_id=?", (agent_id,)
+            )
+            return (r["state"], r["at"]) if r else None
+
+        assert (await state() or ("",))[0] == "idle"
+        data = {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "SECRET-COMMAND"}}
+        code, out, _ = await e.run("tool", data)
+        first = await state()
+        assert code == 0 and out == "" and first and first[0] == "working"
+        await e.run("tool", data)
+        assert await state() == first  # the same state again within a minute: not sent
+        code, out, _ = await e.run("permission", {"session_id": sid, "message": "SECRET-COMMAND"})
+        assert code == 0 and out == "" and (await state() or ("",))[0] == "blocked_permission"
+        await e.run("tool", data)
+        assert (await state() or ("",))[0] == "working"
+        await e.run("stop", {"session_id": sid})
+        assert (await state() or ("",))[0] == "idle"
+
+
+async def test_a_stop_the_peek_hook_blocks_is_not_reported_idle(tmp_path, monkeypatch):
+    """TASK-232 with TASK-228: the turn continues, so the beacon must keep saying working (a doorbell trusts "idle")."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        await hub.dm("bob", agent_id, "hello")
+        on = {**e.env(), "HUB_PEEK_HOOK": "1"}
+        out = (await e.run("stop", {"session_id": "sess-aaa"}, env=on))[1]
+        assert json.loads(out)["decision"] == "block"
+        r = await hub.db.fetchone("SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,))
+        assert r["state"] == "working"
+
+
+async def test_an_unreachable_hub_never_mutes_the_permission_beacon(tmp_path, monkeypatch):
+    """eng2 review M1: one failed beacon silenced every state for ten minutes, the one-shot permission signal included."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        sid = {"session_id": "sess-aaa"}
+
+        async def state() -> str:
+            r = await hub.db.fetchone(
+                "SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,)
+            )
+            return r["state"] if r else ""
+
+        down = {**e.env(), "HUB_URL": "http://127.0.0.1:9"}
+        await e.run("tool", sid, env=down)  # the hub is restarting
+        assert await state() == "idle"
+        await e.run("permission", sid)  # eng2's probe: back up, the prompt appears
+        assert await state() == "blocked_permission"
+        await e.run("tool", sid, env=down)
+        await e.run("stop", sid)
+        assert await state() == "idle"  # the end of a turn is never held back either
+
+        # the hub comes back while the permission hook is still trying
+        waiting = asyncio.create_task(e.run("permission", sid, env=down, wait_s=60))
+        await asyncio.sleep(1)
+        assert not waiting.done()  # it keeps trying instead of giving up at once
+        await waiting
+
+
+def test_the_permission_hook_has_time_for_its_retries():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    assert hooks["Notification"][0]["hooks"][0]["timeout"] >= 25

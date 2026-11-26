@@ -35,7 +35,7 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest
+from hub.delivery import digest, hook_presence
 from hub.delivery.digest_api import router as digest_router
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
@@ -150,6 +150,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         morning: asyncio.Task[None] | None = None
         if settings.digest_at:
             morning = asyncio.create_task(digest.daily_loop(db, app.state, settings.digest_at))
+        if not settings.hook_presence:
+            await hook_presence.forget(db)  # nothing from an earlier run may colour presence
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -215,6 +217,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(digest_router)
+    app.include_router(hook_presence.router)
     app.include_router(tasks_router)
     app.include_router(goals_router)
     app.include_router(teams_router)

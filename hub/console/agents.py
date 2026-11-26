@@ -20,6 +20,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
+from hub.delivery import hook_presence
 from hub.oauth import identity as oauth_identity
 
 SNIPPET = 160
@@ -108,6 +109,7 @@ def flags_of(
     wake: Any,
     wake_age_s: float | None,
     blocked: bool = False,
+    evidence: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
@@ -117,6 +119,17 @@ def flags_of(
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
     if identity_lost:
         out.append(("needs attention", "bad", "Running without its hub identity"))
+    if evidence and evidence["state"] == "blocked_permission" and not evidence["stale"]:  # TASK-232
+        since = hook_presence.local_hhmm(evidence["since"])
+        out.append(
+            (
+                f"waits on a permission prompt since {since}",
+                "warn",
+                "Someone must answer it in its terminal",
+            )
+        )
+    elif evidence and evidence["stale"]:
+        out.append(("no recent signal", "warn", "Its last report is too old to be believed"))
     if blocked:
         out.append(
             ("blocked in a long command", "warn", "Messages are waiting while one command runs")
@@ -307,6 +320,7 @@ async def agent_cards(
             wake=bool(w["ok"]) if w else None,
             wake_age_s=_age_s(w["at"], now) if w else None,
             blocked=aid in blocked and aid in teams,
+            evidence=a["presence"].get("evidence"),
         )
         dev = devices[device_of(a)]
         if card["plumbing"]:
