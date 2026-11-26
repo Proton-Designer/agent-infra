@@ -988,11 +988,45 @@ class FixtureTeams(TeamsSource):
             for t in self.db["teams"]
             for m in t["members"]
         ]
+        from hub.console import (
+            picker,
+        )  # not at module level: picker -> agents -> ... -> this module
+
+        queue = {a["id"]: a["queue"] for a in agents}
+        rows = [
+            {
+                "id": m["agent_id"],
+                "display_name": m["name"],
+                "kind": "claude_code",
+                "lifecycle": "permanent",
+                "scopes": ["hub:tasks"],
+                "queue": queue.get(m["agent_id"], 0),
+            }
+            for t in self.db["teams"]
+            for m in t["members"]
+        ]
         return {
             "agents": agents,
             "teams": [
                 {"id": t["id"], "name": t["name"], "color": t["color"]} for t in self.db["teams"]
             ],
+            **picker.build(
+                rows,
+                [
+                    {
+                        **t,
+                        "lead_agent_id": next(
+                            (m["agent_id"] for m in t["members"] if not m["parent_agent_id"]), None
+                        ),
+                    }
+                    for t in self.db["teams"]
+                ],
+                [
+                    {**m, "team_id": t["id"], "position": i}
+                    for t in self.db["teams"]
+                    for i, m in enumerate(t["members"])
+                ],
+            ),
         }
 
     # ---- writes -----------------------------------------------------------------------------------

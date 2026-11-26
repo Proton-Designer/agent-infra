@@ -386,6 +386,54 @@
     es.onerror = function () { es.close(); };
   }
 
+  // ---------------------------------------------------------------- the assignee picker (TASK-211): search, disclosure, arrows
+  function initPicker(f) {
+    function open(btn, yes) { btn.setAttribute("aria-expanded", yes ? "true" : "false"); var ul = btn.closest(".pk-node").querySelector(":scope > .pk-kids"); if (ul) ul.hidden = !yes; }
+    function filter(fs, q) {
+      var words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      function hit(text) { return words.every(function (w) { return text.indexOf(w) >= 0; }); }
+      function walk(li, groupHit) {   // shown when it matches, or something under it does
+        var self = !words.length || groupHit || hit(li.getAttribute("data-text") || ""), below = false;
+        $$(":scope > .pk-kids > .pk-node", li).forEach(function (c) { below = walk(c, groupHit) || below; });
+        li.hidden = !(self || below);
+        var btn = li.querySelector(":scope > .pk-line > .pk-more");
+        if (btn) { if (words.length && below) open(btn, true); else if (!words.length) open(btn, !!li.querySelector(".pk-kids input:checked")); }
+        return self || below;
+      }
+      var any = false;
+      $$(".pk-list > .pk-group, .pk-list > ul", fs).forEach(function (g) {
+        var groupHit = words.length && hit(g.getAttribute("data-text") || ""), shown = false;
+        $$(":scope > ul > .pk-node, :scope > .pk-node", g).forEach(function (li) { shown = walk(li, groupHit) || shown; });
+        g.hidden = !shown; any = any || shown;
+      });
+      var none = $(".pk-none", fs); if (none) none.hidden = any || !words.length;
+    }
+    function visible(fs) { return $$(".pk-node input", fs).filter(function (i) { return !i.closest("[hidden]:not(fieldset)"); }); }
+    $$("[data-assign].pk", f).forEach(function (fs) {
+      var q = $("[data-pk-search]", fs);
+      q.addEventListener("input", function () { filter(fs, q.value); });
+      fs.addEventListener("click", function (e) { var b = e.target.closest(".pk-more"); if (b) open(b, b.getAttribute("aria-expanded") !== "true"); });
+      fs.addEventListener("keydown", function (e) {
+        var rows = visible(fs), at = rows.indexOf(e.target);
+        if (e.target === q) {
+          if (e.key === "Enter") { e.preventDefault(); if (rows.length === 1) rows[0].click(); }   // never submits the form by accident
+          else if (e.key === "ArrowDown" && rows.length) { e.preventDefault(); rows[0].focus(); }
+          return;
+        }
+        if (at < 0) return;
+        var node = e.target.closest(".pk-node"), btn = node.querySelector(":scope > .pk-line > .pk-more");
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); var next = at + (e.key === "ArrowDown" ? 1 : -1); if (next < 0) q.focus(); else if (rows[next]) rows[next].focus(); }
+        else if (e.key === "ArrowRight" && btn) { e.preventDefault(); open(btn, true); }
+        else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          if (btn && btn.getAttribute("aria-expanded") === "true") open(btn, false);
+          else { var up = node.parentNode.closest(".pk-node"); if (up) up.querySelector(":scope > .pk-line input").focus(); }
+        }
+        else if (e.key === "Enter") { e.preventDefault(); e.target.click(); }
+      });
+    });
+  }
+
   // ---------------------------------------------------------------- New Directive
   function initDirective() {
     var f = $("#dform"); if (!f || f.getAttribute("data-init")) return; f.setAttribute("data-init", "1");
@@ -398,6 +446,7 @@
       if (!$$("[data-assign=" + s + "] input:checked", f).length) miss.push(s === "team" ? "a team" : "someone to assign it to");
       need.textContent = miss.length ? "Still needed: " + miss.join(", ") : "Ready to create"; btn.disabled = miss.length > 0;
     }
+    initPicker(f);
     f.addEventListener("input", check); f.addEventListener("change", function (e) { if (e.target.name === "scope") { $$("[data-assign] input", f).forEach(function (i) { i.checked = false; }); } check(); });
     var drop = $("[data-drop]", f);
     if (drop) {
