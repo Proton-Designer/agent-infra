@@ -401,3 +401,200 @@ async def test_a_task_flip_loop_is_stopped_at_the_limit_with_every_flag_off(
                     "update_task", {"message_id": work["id"], "task_state": states[i % 2]}
                 )
             assert stopped and len(hops) <= 6 and max(hops) == 5, (hops, stopped)
+
+
+async def _hop(env, message_id: str) -> int:
+    row = await env.app.state.db.fetchone("SELECT hop FROM messages WHERE id=?", (message_id,))
+    return row["hop"]
+
+
+@pytest.mark.parametrize(
+    "gap", ["claims", "never-claims", "finishes", "twice-in-a-row"]
+)  # W2-1b: whatever each side does between
+async def test_two_agents_handing_new_tasks_at_each_other_are_stopped(tmp_path, monkeypatch, gap):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            sent, stopped = 0, False
+            for i in range(80):
+                who, other = (lead, "e1") if i % 2 == 0 else (e1, "lead")
+                kw = {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                r = await who.call_tool("post_task", kw)
+                if r.is_error:
+                    stopped = True
+                    break
+                sent += 1
+                taker = e1 if other == "e1" else lead
+                if gap in ("claims", "finishes"):
+                    await taker.call_tool("claim_task", {"message_id": parse(r)["id"]})
+                if gap == "finishes":
+                    await taker.call_tool(
+                        "update_task", {"message_id": parse(r)["id"], "task_state": "completed"}
+                    )
+                if gap == "twice-in-a-row":
+                    again = await who.call_tool("post_task", {**kw, "title": f"u{i}"})
+                    if again.is_error:
+                        stopped = True
+                        break
+                    sent += 1
+            assert stopped and sent <= 45, (sent, stopped)  # the hop limit, 6 here
+
+
+async def test_a_lead_hands_out_fifty_tasks_and_one_task_back_does_not_stop_it(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            for i in range(50):
+                kw = {
+                    "room": rid,
+                    "title": f"t{i}",
+                    "spec": "s",
+                    "mentions": [("e1", "e2", "e3")[i % 3]],
+                }
+                r = await lead.call_tool("post_task", kw)
+                assert not r.is_error, (i, parse(r))
+            back = await e1.call_tool(
+                "post_task", {"room": rid, "title": "for you", "spec": "s", "mentions": ["lead"]}
+            )
+            assert await _hop(env, parse(back)["id"]) == 1
+            for i in range(50):
+                kw = {"room": rid, "title": f"v{i}", "spec": "s", "mentions": ["e1"]}
+                r = await lead.call_tool("post_task", kw)
+                assert not r.is_error, (i, parse(r))
+
+
+async def test_task_ping_pong_is_not_counted_with_the_pair_limit_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 0)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            for i in range(30):
+                who, other = (lead, "e1") if i % 2 == 0 else (e1, "lead")
+                r = await who.call_tool(
+                    "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                )
+                assert not r.is_error and await _hop(env, parse(r)["id"]) == 0, (i, parse(r))
+
+
+@pytest.mark.parametrize("ring", [("lead", "e1", "e2"), ("lead", "e1", "e2", "e3")], ids=["3", "4"])
+@pytest.mark.parametrize("gap", ["claims", "never-claims", "finishes"])
+async def test_a_ring_of_new_tasks_is_one_chain_and_stopped(tmp_path, monkeypatch, ring, gap):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with (
+            env.session("lead") as lead,
+            env.session("e1") as e1,
+            env.session("e2") as e2,
+            env.session("e3") as e3,
+        ):
+            by = {"lead": lead, "e1": e1, "e2": e2, "e3": e3}
+            hops, stopped = [], False
+            for i in range(60):
+                who, other = ring[i % len(ring)], ring[(i + 1) % len(ring)]
+                r = await by[who].call_tool(
+                    "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                )
+                if r.is_error:
+                    stopped = True
+                    break
+                hops.append(await _hop(env, parse(r)["id"]))
+                if gap in ("claims", "finishes"):
+                    await by[other].call_tool("claim_task", {"message_id": parse(r)["id"]})
+                if gap == "finishes":
+                    await by[other].call_tool(
+                        "update_task", {"message_id": parse(r)["id"], "task_state": "completed"}
+                    )
+            assert stopped and max(hops) == 5 and len(hops) <= 5 + len(ring), (hops, stopped)
+
+
+async def test_cross_handed_subtasks_do_not_pile_up_over_rounds(tmp_path, monkeypatch):
+    """eng2: engineers handing subtasks to each other carried the depth from one round into the next (88 of 90)."""
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with (
+            env.session("lead") as lead,
+            env.session("e1") as e1,
+            env.session("e2") as e2,
+            env.session("e3") as e3,
+        ):
+            by = {"lead": lead, "e1": e1, "e2": e2, "e3": e3}
+
+            async def hand(who, other, title):
+                r = await by[who].call_tool(
+                    "post_task", {"room": rid, "title": title, "spec": "s", "mentions": [other]}
+                )
+                assert not r.is_error, (title, who, other, parse(r))
+                await by[other].call_tool("claim_task", {"message_id": parse(r)["id"]})
+                return other, parse(r)["id"]
+
+            made = 0
+            for n in range(10):
+                roots = [await hand("lead", e, f"r{n}{e}") for e in ("e1", "e2", "e3")]
+                assert [await _hop(env, i) for _, i in roots] == [0, 0, 0]
+                subs = [
+                    await hand(a, b, f"s{n}{a}{b}")
+                    for a in ("e1", "e2", "e3")
+                    for b in ("e1", "e2", "e3")
+                    if a != b
+                ]
+                made += len(roots) + len(subs)
+                assert max([await _hop(env, i) for _, i in subs]) <= 3, n
+                for who, task in subs[::-1] + roots:
+                    done = await by[who].call_tool(
+                        "update_task", {"message_id": task, "task_state": "completed"}
+                    )
+                    assert not done.is_error, parse(done)
+            assert made == 90
+
+
+@pytest.mark.parametrize("ring", [("lead", "e1"), ("lead", "e1", "e2")], ids=["2", "3"])
+@pytest.mark.parametrize("hop_limit", [6, 30])
+async def test_post_the_next_one_then_close_yours_is_still_a_loop(
+    tmp_path, monkeypatch, ring, hop_limit
+):
+    """eng2: take a task, hand one on, THEN complete the one you were given: 80 of 80. Closing never erases lineage."""
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    monkeypatch.setattr(messages, "HOP_LIMIT", hop_limit)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1, env.session("e2") as e2:
+            by = {"lead": lead, "e1": e1, "e2": e2}
+            held, sent, stopped = None, 0, False
+            for i in range(80):
+                who, other = ring[i % len(ring)], ring[(i + 1) % len(ring)]
+                r = await by[who].call_tool(
+                    "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                )
+                if r.is_error:
+                    stopped = True
+                    break
+                sent += 1
+                await by[other].call_tool("claim_task", {"message_id": parse(r)["id"]})
+                if held:
+                    await by[who].call_tool(
+                        "update_task", {"message_id": held, "task_state": "completed"}
+                    )
+                held = parse(r)["id"]
+            assert stopped and sent <= min(hop_limit, 21) + len(ring), (sent, stopped)
+
+
+async def test_a_ring_through_unaddressed_tasks_and_claims_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            stopped = False
+            for i in range(40):
+                who, other = (lead, e1) if i % 2 == 0 else (e1, lead)
+                r = await who.call_tool("post_task", {"room": rid, "title": f"t{i}", "spec": "s"})
+                if r.is_error:
+                    stopped = True
+                    break
+                await other.call_tool("claim_task", {"message_id": parse(r)["id"]})
+            assert stopped and i <= 8, i

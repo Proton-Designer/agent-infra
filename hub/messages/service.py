@@ -166,6 +166,47 @@ async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) ->
     return found
 
 
+async def _lineage(
+    conn: Any, room_id: str, sender_id: str, targets: list[str], now_ts: str
+) -> tuple[int, str, str] | None:
+    """W2-1b: (hop, chain, parent) of a NEW task in a group room, or None when it starts a line of work of its own.
+
+    Its parent is the task its creator was handed last (mentioned, or took on) that is open or inside the idle window, since a
+    person last spoke; the link is kept in `caused_by` and closing a task never erases it. The hop is the number of BACK-EDGES
+    on that line: a task handed to an agent who already appears in it, as an ancestor's creator or assignee. Fanning work out
+    and handing it on add none, however many tasks; going round (two agents, or any ring) adds one per turn. A task handed to
+    nobody in particular, under one that was handed to nobody in particular, counts too (a ring through claims)."""
+    spoke = await _person_spoke_at(conn, room_id)
+    cutoff = (
+        datetime.fromisoformat(now_ts.replace("Z", "+00:00"))
+        - timedelta(seconds=limits_cfg.CHAIN_IDLE_RESET_S)
+    ).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # fmt: skip
+    async with conn.execute(
+        "SELECT m.id, m.hop, m.chain_id, m.mentions FROM messages m JOIN tasks t ON t.message_id=m.id WHERE m.room_id=?"
+        " AND m.kind='task' AND m.seq > ? AND m.sender_id != ?"
+        " AND (t.assignee_id=? OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?))"
+        " AND (t.state NOT IN ('review','completed','failed','canceled') OR m.created_at >= ?)"
+        " ORDER BY m.seq DESC LIMIT 1",
+        (room_id, spoke, sender_id, sender_id, sender_id, cutoff),
+    ) as cur:
+        parent = await cur.fetchone()
+    if parent is None:
+        return None
+    async with conn.execute(
+        "WITH RECURSIVE up(id) AS (SELECT ? UNION SELECT m.caused_by FROM messages m JOIN up ON m.id=up.id"
+        " WHERE m.caused_by IS NOT NULL)"
+        " SELECT m.sender_id, m.mentions, t.assignee_id FROM up JOIN messages m ON m.id=up.id"
+        " JOIN tasks t ON t.message_id=m.id",
+        (parent["id"],),
+    ) as cur:
+        line = await cur.fetchall()
+    there = set()
+    for r in line:
+        there.update([r["sender_id"], r["assignee_id"], *json.loads(r["mentions"] or "[]")])
+    back = bool(there & set(targets)) if targets else not json.loads(parent["mentions"] or "[]")
+    return parent["hop"] + back, parent["chain_id"] or parent["id"], parent["id"]
+
+
 async def _compute_hop(
     conn: Any,
     room: Any,
@@ -176,6 +217,7 @@ async def _compute_hop(
     now_ts: str,
     mentions: list[str] | None = None,
     anchor: bool = False,  # this message is itself a task assignment, directive, ask or report
+    task: bool = False,  # ... a new task
 ) -> tuple[int, str | None, str | None]:
     """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
@@ -185,6 +227,9 @@ async def _compute_hop(
     if not _is_agent(sender_kind, tier):
         return 0, None, None
     if anchor and room["kind"] != "dm" and limits_cfg.PAIR_LIMIT:
+        if task:  # W2-1b: unless it was handed on from other work (see _lineage)
+            if found := await _lineage(conn, room["id"], sender_id, mentions or [], now_ts):
+                return found
         return 0, None, None  # new work: a chain of its own
     before = []
     answered: list[Any] = []
@@ -222,7 +267,7 @@ async def _pair_paused(conn: Any, room_id: str, chain: str, sender_id: str) -> b
         return False
     async with conn.execute(
         "SELECT COUNT(*) AS n, COUNT(DISTINCT sender_id) AS who FROM (SELECT sender_id FROM messages WHERE room_id=? AND"
-        " (chain_id=? OR id=?) UNION ALL SELECT ?)",
+        " (chain_id=? OR id=?) AND NOT (kind='task' AND caused_by IS NOT NULL) UNION ALL SELECT ?)",
         (room_id, chain, chain, sender_id),
     ) as cur:
         r = await cur.fetchone()
@@ -296,13 +341,15 @@ async def send_message(
             thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention,
         )  # fmt: skip
     except _PairLimit as e:
-        await _pair_alert(db, ctx, room, e.chain)
+        await _pair_alert(db, ctx, room, e.chain, e.tasks)
+        said = (
+            f"tasks were handed back more than {limits_cfg.PAIR_LIMIT} times in one line of work"
+            if e.tasks
+            else f"two agents exchanged {limits_cfg.PAIR_LIMIT} messages in this chain"
+        )
         raise HubError(
             409,
-            {
-                "code": "pair_limit",
-                "message": f"two agents exchanged {limits_cfg.PAIR_LIMIT} messages in this chain; it is paused until a person posts here",
-            },
+            {"code": "pair_limit", "message": f"{said}; it is paused until a person posts here"},
         ) from None
     except _HopLimit as e:
         await _hop_alert(db, ctx, room, e.root, e.mention)
@@ -316,11 +363,13 @@ async def send_message(
 
 
 class _PairLimit(Exception):
-    def __init__(self, chain: str) -> None:
-        self.chain = chain
+    def __init__(self, chain: str, tasks: bool = False) -> None:
+        self.chain, self.tasks = chain, tasks
 
 
-async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> None:
+async def _pair_alert(
+    db: Database, ctx: AuthContext, room: Any, chain: str, tasks: bool = False
+) -> None:
     """One line to Ayman per paused chain; every refused send is audited."""
     async with db.write() as c:
         async with c.execute(
@@ -331,7 +380,12 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> 
         if told is None:
             await system_posts.dispatch_owner(
                 c,
-                f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
+                (
+                    "Loop breaker: tasks handed back and forth were stopped"
+                    if tasks
+                    else f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages"
+                )
+                + f" in {room['name'] or room['id']}.",
                 {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
                 cls=attention.REPORT,
             )
@@ -453,10 +507,16 @@ async def _insert(
             ts,
             mentions,
             _is_anchor(kind, task, json.loads(data_json) if data_json else None),
+            task or kind == "task",
         )
+        # a new task in a group room that was handed on from another: its hop counts back-edges, not messages
+        handed_on = answers is not None and (task or kind == "task") and room["kind"] != "dm"
         if hop >= HOP_LIMIT:
-            raise _HopLimit(root, mention=answers is not None)
-        if hop and chain and await _pair_paused(c, room["id"], chain, ctx.agent_id):
+            raise _HopLimit(root, mention=answers is not None and not handed_on)
+        if handed_on:
+            if chain and limits_cfg.PAIR_LIMIT and hop > limits_cfg.PAIR_LIMIT:
+                raise _PairLimit(chain, tasks=True)
+        elif hop and chain and await _pair_paused(c, room["id"], chain, ctx.agent_id):
             raise _PairLimit(chain)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
