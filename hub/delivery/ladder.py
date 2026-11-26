@@ -19,6 +19,7 @@ from typing import Any
 
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
+from hub.delivery import admission
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.ladder")
@@ -40,11 +41,9 @@ def _parse(ts: str) -> datetime:
 
 
 _DIRECTIVE = "COALESCE(json_extract(m.data, '$.kind'), '') LIKE 'directive%'"
-_FOR_ME = (
-    "(r.kind='dm' OR m.sender_id='ayman' OR "
-    + _DIRECTIVE
-    + " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=mem.agent_id))"
-)
+# "For me" is the same rule that decides what is delivered whole (TASK-230 admission), read per recipient, plus directives:
+# what admission would send as a header only, or not at all, never climbs.
+_FOR_ME = "(" + admission.FULL_SQL.replace(":me", "mem.agent_id") + " OR " + _DIRECTIVE + ")"
 
 
 async def _enrol(db: Database, c: Any, at: datetime) -> None:

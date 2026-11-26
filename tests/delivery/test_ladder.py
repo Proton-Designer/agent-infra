@@ -203,3 +203,19 @@ async def test_the_host_s_state_report_collects_the_doorbell_only_with_the_ladde
     hub.app.state.settings.wake_ladder = True
     assert (await report())["doorbells"] == [E1]
     assert (await report())["doorbells"] == []
+
+
+async def test_what_admission_would_cut_to_a_header_never_climbs(hub):
+    """TASK-230's FULL rule is the ladder's: a room I follow (LITE) never climbs; a reply to a message of mine (FULL) does."""
+    base = await ready(hub)
+    room = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))["room_id"]
+    async with hub.db.write() as c:
+        await c.execute("UPDATE members SET notify='all' WHERE room_id=?", (room,))
+    mine, _ = await add_message(hub, E1, room=room, body="a question from e1")
+    await ladder.sweep(hub.db, base)
+    assert await items(hub) == {}
+    _, reply = await add_message(hub, LEAD, room=room)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET thread_root=? WHERE seq=?", (mine, reply))
+    await ladder.sweep(hub.db, base)
+    assert list(await items(hub)) == [(E1, reply)]
