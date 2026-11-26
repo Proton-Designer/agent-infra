@@ -15,7 +15,7 @@ from hub.limits import manager
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from tests.hubtest import as_, hub
-from tests.mcp.conftest import parse, with_env
+from tests.mcp.conftest import open_env, parse, with_env
 
 
 @pytest.fixture(autouse=True)
@@ -367,3 +367,37 @@ async def test_a_task_thread_cannot_be_used_to_dodge_the_limit_and_a_finished_ta
             await lead.call_tool("send", {"room": rid, "text": "thanks", "mentions": ["e1"]})
         )
         assert isinstance(later, dict) and later["hop"] == 0, later
+
+
+@pytest.mark.parametrize("where", ["dm", "thread"])
+@pytest.mark.parametrize(
+    "states", [("working", "input_required"), ("review", "working")], ids=["flip", "reopen"]
+)
+async def test_a_task_flip_loop_is_stopped_at_the_limit_with_every_flag_off(
+    tmp_path, monkeypatch, where, states
+):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 0)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            to = {"to_agent": "e1"} if where == "dm" else {"room": rid}
+            work = parse(await lead.call_tool("post_task", {**to, "title": "t", "spec": "s"}))
+            await e1.call_tool("claim_task", {"message_id": work["id"]})
+            if states[0] == "review":
+                await e1.call_tool(
+                    "update_task", {"message_id": work["id"], "task_state": "working"}
+                )
+            hops, stopped = [], False
+            for i in range(60):
+                who, other = (e1, "lead") if i % 2 == 0 else (lead, "e1")
+                kw = {"to_agent": other} if where == "dm" else {"room": rid, "reply_to": work["id"]}
+                r = await who.call_tool("send", {"text": "x", **kw})
+                if r.is_error:
+                    stopped = True
+                    break
+                hops.append(parse(r)["hop"])
+                # the assignee flips the task between every two messages
+                await e1.call_tool(
+                    "update_task", {"message_id": work["id"], "task_state": states[i % 2]}
+                )
+            assert stopped and len(hops) <= 6 and max(hops) == 5, (hops, stopped)

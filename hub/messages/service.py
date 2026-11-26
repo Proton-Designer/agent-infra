@@ -43,18 +43,20 @@ def _is_agent(kind: str, tier: str | None = None) -> bool:
 
 
 async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
-    """Previous message in the chain: the thread if thread_root is set, else the room."""
+    """Previous message in the chain: the thread if thread_root is set, else the room. A task's state changes (`task_update`,
+    written by the hub with hop 0) are not part of it: counting them let an assignee flip working / input_required between two
+    messages and start from zero every time."""
     if root is not None:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.id=? OR m.thread_root=? "
+            "JOIN agents a ON a.id=m.sender_id WHERE (m.id=? OR m.thread_root=?) AND m.kind != 'task_update' "
             "ORDER BY m.seq DESC LIMIT 1"
         )
         params: tuple = (root, root)
     else:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? ORDER BY m.seq DESC LIMIT 1"
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.kind != 'task_update' ORDER BY m.seq DESC LIMIT 1"
         )
         params = (room_id,)
     async with conn.execute(sql, params) as cur:
@@ -103,7 +105,7 @@ _ANCHOR_SQL = (
 # a chain is over once its task is up for review or finished, or a report is in it
 _CLOSED_SQL = (
     "(EXISTS (SELECT 1 FROM tasks t WHERE (t.message_id=COALESCE(m.chain_id, m.id) OR t.message_id=m.thread_root)"
-    " AND t.state IN ('review','completed','failed','canceled'))"
+    " AND t.state IN ('review','completed'))"
     " OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id AND x.chain_id=COALESCE(m.chain_id, m.id)"
     " AND lower(COALESCE(json_extract(x.data,'$.kind'),''))='report'))"
 )
@@ -117,6 +119,21 @@ def _is_anchor(kind: str, task: bool, data: dict[str, Any] | None) -> bool:
         or word.startswith("directive")
         or word in ("ask", "report", "decision", "event")
     )
+
+
+async def _reopened_since(conn: Any, last: Any) -> int:
+    """How many times the task `last` belongs to was taken back out of review / done after `last` was said. Each counts as one
+    hop: reopening is not a way to start again."""
+    async with conn.execute(
+        "SELECT COUNT(*) AS n FROM messages u JOIN messages x ON x.seq=? AND u.room_id=x.room_id"
+        " AND u.thread_root IN (x.id, x.thread_root, x.chain_id)"
+        " WHERE u.kind='task_update' AND u.seq > x.seq AND json_extract(u.data,'$.state') NOT IN ('review','completed')"
+        " AND (SELECT json_extract(p.data,'$.state') FROM messages p WHERE p.thread_root=u.thread_root AND p.kind='task_update'"
+        " AND p.seq < u.seq ORDER BY p.seq DESC LIMIT 1) IN ('review','completed')",
+        (last["seq"],),
+    ) as cur:
+        row = await cur.fetchone()
+    return row["n"] if row else 0
 
 
 async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) -> list[Any]:
@@ -190,13 +207,10 @@ async def _compute_hop(
     best: tuple[int, str | None] = (0, None)
     cause: str | None = None
     for last in before:
-        hop = _depth(last, sender_id)
-        if hop > best[0] or (
-            best[1] is None
-            and hop == best[0]
-            and last is not None
-            and _is_agent(last["kind"], last["trust_tier"])
-        ):
+        if last is None or not _is_agent(last["kind"], last["trust_tier"]):
+            continue  # nothing, or a person / the hub spoke: hop 0 and no chain to carry on
+        hop = _depth(last, sender_id) + await _reopened_since(conn, last)
+        if hop > best[0] or (best[1] is None and hop == best[0]):
             best = (hop, last["chain_id"] or last["id"])
             cause = last["id"] if any(last is a for a in answered) else None
     return best[0], best[1], cause
