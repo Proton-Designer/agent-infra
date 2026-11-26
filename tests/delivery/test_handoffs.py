@@ -144,3 +144,7 @@ def test_the_tools_are_listed_only_with_the_flag(monkeypatch):
     assert not {"write_handoff", "handoff"} & names()
     monkeypatch.setattr(handoffs, "ON", True)
     assert {"write_handoff", "handoff"} <= names()
+    # flag-listed tools are never public: the public listing must equal the registry's public set
+    from hub.mcp import tools
+
+    assert not tools.REGISTRY["write_handoff"].public and not tools.REGISTRY["handoff"].public
