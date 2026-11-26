@@ -985,3 +985,18 @@ async def test_the_presence_beacon_sends_a_state_word_when_it_changes(tmp_path, 
         assert (await state() or ("",))[0] == "working"
         await e.run("stop", {"session_id": sid})
         assert (await state() or ("",))[0] == "idle"
+
+
+async def test_a_stop_the_peek_hook_blocks_is_not_reported_idle(tmp_path, monkeypatch):
+    """TASK-232 with TASK-228: the turn continues, so the beacon must keep saying working (a doorbell trusts "idle")."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        await hub.dm("bob", agent_id, "hello")
+        on = {**e.env(), "HUB_PEEK_HOOK": "1"}
+        out = (await e.run("stop", {"session_id": "sess-aaa"}, env=on))[1]
+        assert json.loads(out)["decision"] == "block"
+        r = await hub.db.fetchone("SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,))
+        assert r["state"] == "working"

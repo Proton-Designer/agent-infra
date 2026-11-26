@@ -663,6 +663,7 @@ def cmd_stop(data: dict[str, Any]) -> int:
             return 0
         if n > before and not data.get("stop_hook_active"):
             print(json.dumps({"decision": "block", "reason": line}))
+            data["hub_continues"] = True  # TASK-232: the turn goes on, so this is not "idle"
     return 0
 
 
@@ -961,6 +962,8 @@ BEACON_OFF_S = (
 
 def beacon(event: str, data: dict[str, Any]) -> None:
     state = BEACONS.get(event)
+    if event == "stop" and data.get("hub_continues"):
+        state = "working"
     if state is None or (event == "session-end" and data.get("reason") in ("clear", "resume")):
         return
     try:
