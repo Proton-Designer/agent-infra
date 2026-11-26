@@ -17,6 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from hub_channel import compact
 from hub_channel.config import Settings
 from hub_channel.link import HubLink, HubUnavailable
 
@@ -24,6 +25,7 @@ log = logging.getLogger("hub_channel.server")
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 4 * 1024 * 1024
+INIT_WAIT_S = 3.0  # how long `initialize` waits to learn the hub's message format
 
 BASE_INSTRUCTIONS = (
     "This server connects you to the Agent Hub: messages between Ayman's agents. Hub tools "
@@ -84,6 +86,12 @@ class ChannelServer:
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
         self._tools_changed_task: asyncio.Task[None] | None = None
+        self.rule_given = (
+            False  # was the compact trust rule part of the instructions of this session?
+        )
+
+    def compact_on(self) -> bool:
+        return compact.active(self.settings.comms_format, getattr(self.link, "instructions", None))
 
     # --- outbound --------------------------------------------------------------------------
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
@@ -135,7 +143,7 @@ class ChannelServer:
 
     async def _dispatch(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize":
-            return self._initialize(params)
+            return await self._initialize(params)
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -144,14 +152,24 @@ class ChannelServer:
             return await self._tools_call(params)
         raise _MethodNotFound  # includes `server/discover` and any 2026-07-28 probe
 
-    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         wanted = params.get("protocolVersion")
         self.protocol_version = wanted if wanted in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
         caps: dict[str, Any] = {"tools": {"listChanged": True}}
+        wait = getattr(self.link, "wait_ready", None)
+        if wait is not None and self.settings.comms_format not in ("compact", "full"):
+            with contextlib.suppress(TimeoutError):
+                await wait(min(self.settings.token_wait_s, INIT_WAIT_S))  # follow the hub's format
+        compact_on = self.compact_on()
         instructions = BASE_INSTRUCTIONS
         if self.settings.push:
             caps["experimental"] = {"claude/channel": {}}
-            instructions += CHANNEL_INSTRUCTIONS.format(name=self.settings.channel_name)
+            channel = compact.CHANNEL_INSTRUCTIONS if compact_on else CHANNEL_INSTRUCTIONS
+            instructions += channel.format(name=self.settings.channel_name)
+        renderer = compact.renderer() if compact_on else None
+        if renderer is not None:  # added to our own instructions, once per session
+            instructions += renderer.RULE
+            self.rule_given = True
         return {
             "protocolVersion": self.protocol_version,
             "capabilities": caps,
@@ -167,6 +185,16 @@ class ChannelServer:
             # (or the SessionStart hook's token) is there.
             self._schedule_tools_changed()
             return {"tools": []}
+        renderer = compact.renderer() if self.compact_on() and not self.rule_given else None
+        if (
+            renderer is not None
+        ):  # the hub came up after `initialize`: the rule rides on read_inbox instead
+            tools = [
+                {**t, "description": t.get("description", "") + renderer.RULE}
+                if t.get("name") == "read_inbox"
+                else t
+                for t in tools
+            ]
         return {"tools": [*tools, UPLOAD_TOOL]}
 
     def _schedule_tools_changed(self) -> None:
