@@ -1,13 +1,21 @@
-"""aiosqlite connection: WAL, foreign keys, busy timeout, single-writer lock."""
+"""aiosqlite connection: WAL, foreign keys, busy timeout, single-writer lock.
+
+One connection is shared, and SQLite shows a connection its own uncommitted rows. So a read made while ANOTHER task's write
+transaction was open saw half of it (a quota release notice without the message it releases; a message before its hold was
+stored). `fetchall` / `fetchone` therefore wait for the writer, except inside that writer's own transaction."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import aiosqlite
+
+# which write transaction the running code is part of (tasks started inside it inherit this; it means nothing once it ended)
+_TXN: ContextVar[object | None] = ContextVar("db_txn", default=None)
 
 
 class Database:
@@ -16,6 +24,7 @@ class Database:
     def __init__(self, conn: aiosqlite.Connection) -> None:
         self.conn = conn
         self._write_lock = asyncio.Lock()
+        self._txn: object | None = None  # the open write transaction, if any
 
     @classmethod
     async def open(cls, path: str, busy_timeout_ms: int = 5000) -> Database:
@@ -49,24 +58,39 @@ class Database:
             except BaseException:
                 await self._shielded(self.conn.rollback())
                 raise
+            self._txn = object()
+            mine = _TXN.set(self._txn)
             try:
-                yield self.conn
-            except BaseException:
-                await self._shielded(self.conn.rollback())
-                raise
-            else:
                 try:
-                    await self._shielded(self.conn.commit())
+                    yield self.conn
                 except BaseException:
                     await self._shielded(self.conn.rollback())
                     raise
+                else:
+                    try:
+                        await self._shielded(self.conn.commit())
+                    except BaseException:
+                        await self._shielded(self.conn.rollback())
+                        raise
+            finally:
+                self._txn = None
+                _TXN.reset(mine)
+
+    @asynccontextmanager
+    async def _reading(self) -> AsyncIterator[None]:
+        """Committed rows only, unless the caller is the open transaction (it sees its own)."""
+        if self._txn is not None and _TXN.get() is self._txn:
+            yield
+            return
+        async with self._write_lock:
+            yield
 
     async def fetchall(self, sql: str, params: tuple | dict = ()) -> list[aiosqlite.Row]:
-        async with self.conn.execute(sql, params) as cur:
+        async with self._reading(), self.conn.execute(sql, params) as cur:
             return list(await cur.fetchall())
 
     async def fetchone(self, sql: str, params: tuple | dict = ()) -> aiosqlite.Row | None:
-        async with self.conn.execute(sql, params) as cur:
+        async with self._reading(), self.conn.execute(sql, params) as cur:
             return await cur.fetchone()
 
     async def close(self) -> None:
