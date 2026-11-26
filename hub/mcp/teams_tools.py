@@ -307,7 +307,7 @@ async def update_directive(
     rank: int | None = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    f = {
+    f: dict[str, Any] = {
         k: v
         for k, v in dict(
             title=title,
