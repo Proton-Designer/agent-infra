@@ -25,7 +25,7 @@ TMUX_TEXT = "Check your hub inbox: read_inbox with mentions_only=true first"
 ALLOWED_TOOLS = "mcp__hub__*"
 PERMISSION_MODE = "dontAsk"  # anything not pre-approved is denied, never prompted
 SETTING_SOURCES = "user"  # no project/local settings or hooks from the session's cwd
-ACTIONS = ("resume", "tmux")
+ACTIONS = ("resume", "tmux", "codex")
 TEAM_LAUNCH = "team_launch"  # docs/80 §4.5: the hub names a provision RUN id only; this machine pulls the spec from the hub
 RUN_ID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")  # a ULID
 
@@ -39,6 +39,8 @@ PANE = re.compile(r"^(%[0-9]{1,6}|[A-Za-z0-9_-]{1,40}:[0-9]{1,3}\.[0-9]{1,3})$")
 # uses what SessionStart recorded on this machine). tmux never takes a pane from the hub.
 TARGET_KEYS = frozenset({"session_id"})
 TARGET_HINT_KEYS = frozenset({"session_id", "cwd", "config_dir"})
+CODEX_KEYS = frozenset({"port", "thread_id", "session_id"})
+THREAD_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 REQUEST_KEYS = frozenset(
     {"id", "action", "target", "count", "room", "agent_id"}
@@ -69,6 +71,9 @@ class Plan:
     key: str
     commands: list[Command]
     precheck_pane: str | None = None  # tmux: the pane must exist before keys are sent to it
+    codex: tuple[int, str | None] | None = (
+        None  # (port on 127.0.0.1, thread id): `commands` is then the tmux fallback
+    )
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,8 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
         raise Rejected("action_not_allowed")
     if not isinstance(target, Mapping):
         raise Rejected("bad_target")
+    if action == "codex":
+        return _plan_codex(wake_id, request.get("agent_id"), target, bins, resolve)
     if set(target) != TARGET_KEYS and set(target) != TARGET_HINT_KEYS:
         raise Rejected("bad_target")
     session = target["session_id"]
@@ -146,6 +153,37 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
     if action == "resume":
         return _plan_resume(wake_id, session, info, bins)
     return _plan_tmux(wake_id, info, bins)
+
+
+def _plan_codex(
+    wake_id: str, agent: Any, target: Mapping[str, Any], bins: Binaries, resolve: Resolver
+) -> Plan:
+    """The hub names a port (the host is the node's constant) and at most a thread and a tmux session to fall back on."""
+    if not {"port"} <= set(target) <= CODEX_KEYS:
+        raise Rejected("bad_target")
+    port, thread = target["port"], target.get("thread_id")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise Rejected("bad_port")
+    if thread is not None and (not isinstance(thread, str) or not THREAD_ID.fullmatch(thread)):
+        raise Rejected("bad_thread_id")
+    if not isinstance(agent, str) or not AGENT_ID.fullmatch(agent):
+        raise Rejected("bad_agent_id")
+    commands: list[Command] = []
+    pane: str | None = None
+    session = target.get("session_id")
+    if session is not None:
+        if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+            raise Rejected("bad_session_id")
+        try:  # the same rules as a tmux wake: only the pane this machine recorded for that agent's session
+            info = resolve(session.lower(), target, "tmux")
+            if info.agent_id == agent:
+                fallback = _plan_tmux(wake_id, info, bins)
+                commands, pane = fallback.commands, fallback.precheck_pane
+        except Rejected:
+            pass  # no usable doorbell here: the app-server is still worth trying
+    return Plan(
+        wake_id, "codex", f"codex:{port}", commands, precheck_pane=pane, codex=(port, thread)
+    )
 
 
 def _plan_team_launch(wake_id: str, target: Any, bins: Binaries) -> Plan:
