@@ -126,12 +126,17 @@ async def build_in_memory(drive: Any, root_id: str, strict: bool) -> MemoryGraph
 
 
 async def run_live(settings: Any) -> list[str]:
-    from brain.service import build
+    """Safe beside the running indexer (W2-11): its state file is never opened (the rebuild keeps its own in memory), the live
+    graph is only read, and nothing is posted or recorded. A change the indexer applies meanwhile can show up as a difference."""
+    from brain.indexer import IndexerError
+    from brain.service import load_graph, open_drive
 
-    indexer, graph, state, _events, drive = await build(settings)
+    if not settings.root_folder_id:
+        raise IndexerError("BRAIN_ROOT_FOLDER_ID is not set (the Drive ID of the brain folder)")
+    drive = open_drive(settings)
+    graph = load_graph(settings)
     try:
         built = await build_in_memory(drive, settings.root_folder_id, settings.indexer_v2)
         return diff(await graph.snapshot(), built)
     finally:
-        await state.close()
         await graph.close()
