@@ -79,8 +79,12 @@ BROKEN = [
 
 
 @pytest.mark.parametrize("broken", BROKEN, ids=range(len(BROKEN)))
-async def test_frontmatter_that_cannot_be_read_removes_the_note_and_leaves_only_an_id(broken):
-    drive, _root, parent, graph, state, idx = await make()
+async def test_frontmatter_that_cannot_be_read_under_personal_removes_the_note_and_leaves_only_an_id(
+    broken,
+):
+    drive, _root, parent, graph, state, idx = await make(
+        folder="Personal"
+    )  # may hold personal/deen
     nid = drive.add_file("N.md", GOOD, parent)
     await idx.bootstrap()
     drive.edit(nid, broken)
@@ -99,12 +103,92 @@ async def test_frontmatter_that_cannot_be_read_removes_the_note_and_leaves_only_
     assert graph.notes[nid][1].summary == "the good version" and await state.findings() == []
 
 
-async def test_a_new_note_that_does_not_parse_is_not_indexed_with_the_flag_and_is_as_before_without_it():
-    for flag in (True, False):
-        drive, _root, parent, graph, _state, idx = await make(flag)
-        nid = drive.add_file("N.md", "---\nsummary: [broken\n---\nbody\n", parent)
-        await idx.bootstrap()
-        assert (nid in graph.notes) is (not flag)
+SCANNER = (
+    "---\ntitle: SECRET title: x\nsummary: SECRETSUMMARY\ntags: [t1]\n---\nbody [[SECRETLINK]]\n"
+)
+
+
+async def test_a_broken_note_stays_a_bare_pointer_with_a_finding():
+    drive, _root, parent, graph, state, idx = await make(folder="Business")
+    nid = drive.add_file("Plan.md", GOOD, parent)
+    await idx.bootstrap()
+    drive.edit(nid, SCANNER)
+    await idx.poll_once()
+    file, note = graph.notes[nid]
+    assert (note.title, note.domain, file.path) == ("Plan", "business", "Business/Plan.md")
+    assert not (
+        note.summary or note.tags or note.aliases or note.links or note.relations or note.status
+    )
+    (finding,) = await state.findings()
+    assert finding["reason"] == "broken frontmatter: ScannerError" and finding["note"] == nid
+    drive.touch(nid)
+    drive.edit(nid, SCANNER.replace("body", "other body"))
+    await idx.poll_once()
+    assert [f["reason"] for f in await state.findings()] == ["broken frontmatter: ScannerError"]
+    drive.edit(nid, GOOD)
+    await idx.poll_once()
+    assert graph.notes[nid][1].summary == "the good version" and await state.findings() == []
+
+
+@pytest.mark.parametrize(
+    "folder, text",
+    [
+        ("Business", "---\ntitle: a: b\nvisibility: private\n---\nx"),
+        ("Business", '---\ntitle: a: b\n"visibility": private\n---\nx'),
+        ("Business", "---\n{title: x, visibility: private\n---\nx"),
+        ("Business", "---\ntitle: a: b\nvisibility : PRIVATE\n"),  # never closed
+        ("_Private", SCANNER),
+        ("Personal", SCANNER),  # the folder could be narrowed to a restricted domain
+    ],
+)
+async def test_a_broken_note_that_may_be_private_or_of_unknown_domain_stays_absent(folder, text):
+    drive, _root, parent, graph, _state, idx = await make(folder=folder)
+    nid = drive.add_file("N.md", text, parent)
+    await idx.bootstrap()
+    assert nid not in graph.notes
+
+
+async def test_lint_lists_ids_only_and_proposes_a_quoted_header_never_the_body(tmp_path):
+    from brain import lint, proposals
+
+    drive, root, parent, *_ = await make(folder="Business")
+    one = drive.add_file("One.md", SCANNER, parent)
+    two = drive.add_file(
+        "Two.md", "---\nsummary: [broken\n---\nx", parent
+    )  # quoting repairs this too
+    nested = drive.add_file("Three.md", "---\nrelations:\n  a: b: c\n---\nx", parent)
+    drive.add_file("Good.md", GOOD, parent)
+    hidden = drive.add_file(
+        "H.md", '---\ntitle: a: b\n"visibility": private\n---\nx', parent
+    )  # may be private
+    drive.add_file(
+        "P.md", "---\ntitle: a: b\nvisibility: private\n---\nx", parent
+    )  # private: not even listed
+    found, indexer = await lint.find(drive, root)
+    by_id = {b.drive_id: b for b in found}
+    assert (
+        set(by_id) == {one, two, nested, hidden}
+        and by_id[one].indexed
+        and not by_id[hidden].indexed
+    )
+    assert "SECRET" not in str(found)
+    db = str(tmp_path / "proposals.db")
+    done = await lint.propose(drive, indexer, found, db)
+    assert done[one] == "proposed" and done[two] == "proposed"
+    assert done[nested].startswith("fix by hand")
+    assert done[hidden].startswith("fix by hand: may be private")
+    ops_by_note = {p["note_id"]: p["ops"][0] for p in proposals.rows(db)}
+    assert ops_by_note[one] == {
+        "op": "edit_note",
+        "old_text": "title: SECRET title: x",
+        "new_text": 'title: "SECRET title: x"',
+    }
+    assert set(ops_by_note) == {one, two}
+    fixed = SCANNER.replace(ops_by_note[one]["old_text"], ops_by_note[one]["new_text"])
+    assert not parse_note(fixed, filename="One.md", strict=True).broken
+    assert fixed.split("---\n")[2] == SCANNER.split("---\n")[2]  # the body, byte for byte
+    again = await lint.propose(drive, indexer, found, db)
+    assert again[one] == "already waiting" and len(proposals.rows(db)) == 2
 
 
 async def test_a_private_note_that_can_no_longer_be_read_stays_private(monkeypatch):
