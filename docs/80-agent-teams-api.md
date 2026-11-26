@@ -122,12 +122,18 @@ A team that ALREADY runs (its tmux windows exist, some members already have hub 
 takes the extra fields `mode: "managed"|"adopted"` (default managed), `tmux_session` (required when adopted: the existing session) and, per member,
 `agent_id` (an existing hub agent, or an id to create: it must start with the team slug + `-` to be created by the provisioner) and `window` (the existing
 tmux window). Team JSON gains `mode` and `tmux_session`; members' `tmux_target` = `<session>:<window>`. A member id may not belong to another live team.
-Guards: `start|stop|pause|resume` answer **409** (the hub does not drive an adopted team); `DELETE` archives at once (204, no host run: nothing is stopped,
+Guards: `start|stop` answer **409** (the hub does not drive an adopted team's lifecycle; `pause|resume` set its status + note, TASK-196); `DELETE` archives at once (204, no host run: nothing is stopped,
 revoked or wiped). Provisioning on the host (`create` run): identities only for members without one (the existing lead keeps its token and scopes, never
 rotated), charter files in `<home>/.agent-team/` (no managed block in the repo's CLAUDE.md, plus `ADOPTED.md` with the restart how-to), per-member
 `launch.sh` + `mcp.json` prepared for a later hub_channel restart (resumes the same session with `TEAM_SESSION_ID`), the `launch` step only verifies the windows
-exist, `kickoff` is skipped. The supervisor OBSERVES: member state and ctx % (from each window's status line) every 30 s; no crash restarts, compaction,
-usage pause or typing; the launcher refuses an adopted team outright.
+exist, `kickoff` is skipped. The supervisor reports member state and ctx % every 30 s and, since TASK-204, RESTORES: a member whose window or process
+is gone, or that runs without its hub identity, is relaunched as the SAME session (`--resume <recorded id>`) with its own launch profile (its user-level
+settings, skills, hooks and MCP servers kept) plus its member `mcp.json` and the hub dev channel, the lead included. It never touches a busy member or a
+window with typed text, never resumes a session live elsewhere, waits 60 s idle (5 min for a bare shell), relaunches at most twice an hour, and alerts the
+lead (Ayman for the lead) when a member is lost > 15 min or sits at an unknown prompt > 2 min. No permission, trust or MCP prompt is ever answered from
+screen text: folder trust and bypass acceptance are pre-set in config (safe `~/.claude.json` write: Claude Code's own lock + a shared lock, temp + recheck +
+atomic rename, 5 backups); only the resume dialogs and the team's own hub dev-channel warning are answered, matched on the dialog itself.
+`touch <home>/.agent-team/NO_RESTORE` holds all of it (take a team down on purpose, or move it to another account). Still no compaction, usage pause or typing.
 
 ### 2.2 REST
 | method path | body → result |
