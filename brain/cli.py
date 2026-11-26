@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import sys
+from typing import Any
 
 import typer
 
@@ -270,6 +271,60 @@ def suggest_links(
         asyncio.run(go())
     except IndexerError as e:
         raise _fail(str(e)) from e
+
+
+@app.command("link-suggest")
+def link_suggest_cmd(
+    propose: bool = typer.Option(
+        False, "--propose", help="store the suggestions as proposals (BRAIN_PROPOSALS=1)"
+    ),
+) -> None:
+    """W2-6: links worth adding, from pointers only, no model (BRAIN_LINK_SUGGEST=1). Prints ids and counts, never a title."""
+    from neo4j import AsyncGraphDatabase
+
+    from brain import link_suggest, proposals
+    from brain.mcp.access import from_introspection
+    from brain.mcp.config import BrainMcpSettings
+    from brain.mcp.graph_view import MAX_EDGES
+    from brain.mcp.reader import Neo4jReader
+    from brain.service import open_drive
+
+    if not link_suggest.enabled():
+        raise _fail("link suggestions are off (BRAIN_LINK_SUGGEST=1)")
+    settings, s = get_settings(), BrainMcpSettings()
+    if propose and not (proposals.enabled() and settings.indexer_v2):
+        raise _fail(
+            "proposing needs BRAIN_PROPOSALS=1 and BRAIN_INDEXER_V2=1 (v2 reads related_to)"
+        )
+    access = from_introspection({"agent_id": "cli", "tier": "owner", "scopes": ["brain:admin"]})
+    assert access is not None
+
+    async def go() -> tuple[list[Any], dict[str, str]]:
+        driver = AsyncGraphDatabase.driver(s.neo4j_uri, auth=(s.neo4j_user, s.neo4j_secret()))
+        try:
+            reader = Neo4jReader(driver, s.neo4j_database)
+            notes = await reader.corpus(access)
+            edges, _ = await reader.graph_edges(access, MAX_EDGES)
+            stubs, _ = await reader.graph_stub_edges(access, MAX_EDGES)
+        finally:
+            await driver.close()
+        found = link_suggest.suggest(notes, edges, stubs)
+        done: dict[str, str] = {}
+        if propose:
+            domains = {n["drive_id"]: str(n.get("domain") or "") for n in notes}
+            db = proposals.proposals_path(settings.state_path)
+            done = await link_suggest.propose(open_drive(settings), found, db, domains)
+        return found, done
+
+    try:
+        found, done = asyncio.run(go())
+    except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+    for x in found:
+        typer.echo(f"{x.source} -> {x.target}  {x.score:g}  {', '.join(x.why)}")
+    for note, what in sorted(done.items()):
+        typer.echo(f"{note}  {what}")
+    typer.echo(f"{len(found)} suggestions")
 
 
 @app.command("doctor")
