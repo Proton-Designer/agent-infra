@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS searches (
   ids TEXT NOT NULL, read TEXT NOT NULL DEFAULT '[]', later INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reads (ts REAL NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, drive_id TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS searches_agent ON searches(agent, id);
+CREATE TABLE IF NOT EXISTS refusals (ts REAL NOT NULL, tool TEXT NOT NULL, reason TEXT NOT NULL);
 """
 READ_TOOLS = frozenset({"read_note", "neighbors", "get_note"})
 
@@ -81,6 +82,24 @@ def forget_in(path: str, drive_id: str) -> None:
         log.warning("usage rows not forgotten: %s", type(e).__name__)
 
 
+def record_refusal(tool: str, reason: str) -> None:
+    """TASK-245: one write refused by the guards, for `brain doctor`. Tool name and a fixed reason word only. The writers are
+    host processes, so they read the same settings as doctor; a log that cannot be written never changes the refusal."""
+    try:
+        from brain.mcp.config import BrainMcpSettings
+
+        s = BrainMcpSettings()
+        if not s.usage_log:
+            return
+        book = UsageLog(s.usage_db)
+        try:
+            book.db.execute("INSERT INTO refusals VALUES (?,?,?)", (book.clock(), tool, reason))
+        finally:
+            book.close()
+    except Exception as e:  # noqa: BLE001
+        log.warning("refusal not counted: %s", type(e).__name__)
+
+
 class UsageLog:
     def __init__(self, path: str, clock=time.time) -> None:
         self.path, self.clock = Path(path).expanduser(), clock
@@ -99,7 +118,7 @@ class UsageLog:
         if now - self._pruned < 3600:
             return
         self._pruned = now
-        for table in ("calls", "searches", "reads"):
+        for table in ("calls", "searches", "reads", "refusals"):
             self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (now - KEEP_S,))  # noqa: S608 - fixed names
 
     def record(self, agent: str, tool: str, args: dict[str, Any], result: Any) -> None:

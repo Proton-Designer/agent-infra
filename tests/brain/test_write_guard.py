@@ -1,0 +1,197 @@
+"""TASK-245: the guards every Brain write passes with BRAIN_WRITE_GUARDS=1: the four librarian failures, secrets, hidden
+characters; and with the flag off every one of those writes goes through as before. Fake Drive, no Google calls."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from brain import doctor, usage, write_guard
+from brain.jarvis_memory import JarvisRefused
+from brain.mcp.config import BrainMcpSettings
+from brain.write_mcp import DOC_MIME, TEXT_CAP, Writer, WriteRefused
+from tests.brain.test_jarvis_memory import rig  # noqa: F401
+from tests.brain.test_write_mcp import DOC, MD, ROOT, FakeWriteDrive, mt
+
+BODY = "\n\n".join(
+    f"Paragraph {n}: the quick brown fox keeps note number {n} about the build." for n in range(20)
+)
+NOTE = f"---\ntype: note\ntitle: Build log\ntags: [a, b]\n---\n\n# Build log\n\n{BODY}\n"
+# built at run time so no secret-shaped literal sits in the repository
+KEY = "AKIA" + "Q" * 16
+
+
+def writer(tmp_path, guards: bool, text: str = NOTE) -> tuple[FakeWriteDrive, Writer]:
+    d = FakeWriteDrive()
+    d.text[MD] = text
+    return d, Writer(d, root_id=ROOT, log_path=str(tmp_path / "w.log"), guards=guards)
+
+
+def unquoted_colon(d, w):
+    return w.edit_note(MD, "title: Build log", "title: Build log: the night", mt(d, MD))
+
+
+def dropped_suffix(d, w):
+    return w.rename_note(MD, "a")
+
+
+def truncated_read(d, w):
+    d.text[MD] = NOTE + "\nfiller line\n" * 6000  # longer than note_info returns
+    assert w.note_info(MD)["text_truncated"]
+    return w.update_note(MD, w.note_info(MD)["text"], mt(d, MD))
+
+
+def whole_rewrite(d, w):
+    fresh = "\n\n".join(
+        f"Entirely different sentence {n} replacing what was there before." for n in range(20)
+    )
+    return w.edit_note(MD, BODY, fresh, mt(d, MD))
+
+
+FOUR = [
+    (unquoted_colon, "would not parse"),
+    (dropped_suffix, "keeps the .md"),
+    (truncated_read, "cut copy"),
+    (whole_rewrite, "use a proposal"),
+]
+
+
+@pytest.mark.parametrize("case,words", FOUR, ids=[c.__name__ for c, _ in FOUR])
+def test_each_librarian_failure_is_refused_with_the_guards_on_and_unchanged_with_them_off(
+    tmp_path, case, words
+):
+    d, w = writer(tmp_path, True)
+    with pytest.raises(WriteRefused, match=words):
+        case(d, w)
+    assert not [c for c in d.calls if c[0] in ("update", "rename")]
+    d, w = writer(tmp_path, False)
+    case(d, w)
+    assert len(d.calls) == 1
+
+
+def test_a_normal_edit_frontmatter_change_and_append_pass(tmp_path):
+    d, w = writer(tmp_path, True)
+    w.edit_note(MD, "note number 3 about", "note number three about", mt(d, MD))
+    w.set_frontmatter(MD, {"summary": "Build: what happened", "tags": ["x"]}, mt(d, MD))
+    w.update_note(MD, d.text[MD] + "\n## Later\n\nOne more line.\n", mt(d, MD))
+    w.rename_note(MD, "build-log.MD")
+    assert [c[0] for c in d.calls] == ["update", "update", "update", "rename"]
+
+
+def test_a_secret_is_refused_without_repeating_it_but_an_old_one_does_not_block_other_edits(
+    tmp_path,
+):
+    d, w = writer(tmp_path, True)
+    for text in (
+        f"key is {KEY}",
+        "-----BEGIN RSA " + "PRIVATE KEY-----",
+        "password: " + "hunter2hunter2",
+        "Authorization: Bearer " + "abc123" * 5,
+        "token ahk_" + "z" * 43,
+        "sk-ant-" + "a" * 40,
+        "ghp_" + "a" * 36,
+        "xoxb-" + "1" * 20,
+    ):
+        with pytest.raises(WriteRefused) as no:
+            w.edit_note(MD, "# Build log", f"# Build log\n\n{text}", mt(d, MD))
+        assert "secret" in str(no.value) and text.split()[-1] not in str(no.value), text[:6]
+    with pytest.raises(WriteRefused, match="secrets never"):
+        w.set_frontmatter(MD, {"summary": KEY}, mt(d, MD))
+    with pytest.raises(WriteRefused, match="secrets never"):
+        w.rename_note(MD, f"{KEY}.md")
+    assert d.calls == []
+    d, w = writer(tmp_path, True, NOTE + f"\nold: {KEY}\n")
+    w.edit_note(MD, "note number 3 about", "note number three about", mt(d, MD))
+    for prose in (
+        "The password: stored in Keychain, not here.",
+        "A bearer token is sent in the header.",
+        "password: ********",
+    ):
+        assert write_guard.scan(prose) is None, prose
+
+
+@pytest.mark.parametrize("ch", ["​", "‏", "‮", "⁦", "ㅤ", "﻿"])
+def test_zero_width_and_bidi_characters_are_refused(tmp_path, ch):
+    d, w = writer(tmp_path, True)
+    with pytest.raises(WriteRefused, match="zero-width|bidi"):
+        w.edit_note(MD, "# Build log", f"# Build{ch} log", mt(d, MD))
+    assert d.calls == [] and write_guard.scan("﻿# a file that starts with a BOM") is None
+
+
+def test_the_header_may_not_be_lost_or_change_shape():
+    for new in (
+        NOTE.split("---\n", 2)[2],
+        NOTE.replace("title: Build log", "title:\n  a: b"),
+        NOTE.replace("tags: [a, b]", "tags: {a: b}"),
+    ):
+        found = write_guard.check(NOTE, new)
+        assert found and found[0] == "frontmatter", new[:40]
+    assert write_guard.check(NOTE, NOTE.replace("tags: [a, b]", "tags: a")) is None
+    assert (
+        write_guard.check("---\n\na rule, not a header\n", "---\n\na rule, not a header!\n") is None
+    )
+
+
+def test_a_google_doc_header_is_checked_as_the_indexer_reads_it():
+    old = "type: note\ntitle: Plan\n\nBody text."
+    found = write_guard.check(old, old.replace("title: Plan", "title: Plan: phase two"), doc=True)
+    assert found and found[0] == "frontmatter"
+    assert write_guard.check(old, old.replace("Body text.", "Body text, longer."), doc=True) is None
+    d = FakeWriteDrive()
+    d.text[DOC] = old
+    w = Writer(d, root_id=ROOT, log_path="/dev/null", guards=True)
+    with pytest.raises(WriteRefused, match="would not parse"):
+        w.update_note(DOC, "---\ntitle: a: b\n---\n\nBody text.", mt(d, DOC))
+    assert d.files[DOC]["mimeType"] == DOC_MIME and d.calls == []
+
+
+def test_the_text_cap_matches_what_note_info_returns():
+    long = "x " * TEXT_CAP
+    assert write_guard.check_whole_replace(long, "short", TEXT_CAP)
+    assert write_guard.check_whole_replace(long, long + "more", TEXT_CAP) is None
+
+
+def test_the_flag_is_off_unless_set(monkeypatch, tmp_path):
+    monkeypatch.delenv("BRAIN_WRITE_GUARDS", raising=False)
+    assert Writer(FakeWriteDrive(), log_path=str(tmp_path / "l")).guards is False
+    monkeypatch.setenv("BRAIN_WRITE_GUARDS", "1")
+    assert Writer(FakeWriteDrive(), log_path=str(tmp_path / "l")).guards is True
+
+
+def test_jarvis_create_and_update_go_through_the_same_guard(rig):  # noqa: F811
+    drive, _, jm, _ = rig
+    jm.guards = True
+    parent = jm.root
+    for name, text in (("n.md", f"key {KEY}"), ("n‮.md", "fine"), ("n.md", "---\na: b: c\n---\n")):
+        with pytest.raises(JarvisRefused):
+            jm.create_note(parent, name, text)
+    note = jm.create_note(parent, "n.md", NOTE)
+    with pytest.raises(JarvisRefused, match="proposal|cut copy"):
+        jm.update(note["id"], "---\ntype: note\n---\n\ngone\n")
+    assert KEY not in "".join(drive.text.values())
+    jm.guards = False
+    jm.create_note(parent, "off.md", f"key {KEY}")
+
+
+def test_refusals_are_counted_by_reason_for_doctor_without_any_note_text(monkeypatch, tmp_path):
+    db = tmp_path / "usage.db"
+    monkeypatch.setattr(
+        "brain.mcp.config.BrainMcpSettings",
+        lambda: SimpleNamespace(usage_log=True, usage_db=str(db)),
+    )
+    d, w = writer(tmp_path, True)
+    for _ in range(2):
+        with pytest.raises(WriteRefused):
+            w.edit_note(MD, "# Build log", f"# Build log {KEY}", mt(d, MD))
+    with pytest.raises(WriteRefused):
+        w.rename_note(MD, "a")
+    got = doctor.report(str(db))
+    assert got["write_refusals"] == {"name": 1, "secret": 2}
+    assert "writes refused by the guards: name 1, secret 2" in doctor.table(got)
+    log = usage.UsageLog(str(db))
+    rows = log.db.execute("SELECT * FROM refusals").fetchall()
+    log.close()
+    assert KEY not in json.dumps(rows) and "Build" not in json.dumps(rows)
+    assert BrainMcpSettings.model_fields["usage_log"].default is False
