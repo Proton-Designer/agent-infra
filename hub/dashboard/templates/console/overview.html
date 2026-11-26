@@ -13,6 +13,7 @@
 </div>
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="load, refresh, every 8s" hx-swap="innerHTML"></div>
 <div id="hm-cards-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="load, refresh, every 30s" hx-select="#hm-cards" hx-swap="innerHTML"><div class="hm-cards hm-skel" aria-busy="true"><div class="hm-tiles"><i class="sk tile"></i><i class="sk tile"></i><i class="sk tile"></i><i class="sk tile"></i></div>{{ skel("cards", 2) }}</div></div>
+<details class="hm-card hm-digestcard" id="hm-digest"><summary class="hm-label">STANDUP DIGEST</summary><div id="hm-digest-body" hx-get="/dashboard/fragments/digest" hx-trigger="toggle once from:#hm-digest, refresh"><p class="hm-sub">Loading…</p></div></details>
 </div>
 {% endblock %}
 {% block scripts %}<link rel="stylesheet" href="/dashboard/static/teams.css"><link rel="stylesheet" href="/dashboard/static/home.css"><script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script><script src="/dashboard/static/home.js"></script>{% endblock %}

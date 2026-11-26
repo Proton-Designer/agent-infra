@@ -24,6 +24,7 @@ from hub.agents import passport
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
+from hub.delivery import briefing as briefings
 from hub.delivery import queue, tasks
 from hub.delivery.inbox import fetch_inbox
 from hub.goals import service as goals
@@ -687,6 +688,18 @@ async def get_attachment(
         )
     out["content_base64"] = base64.b64encode(await asyncio.to_thread(path.read_bytes)).decode()
     return out
+
+
+@tool(
+    "What is waiting for ME, as headers only (no message bodies): a one-line count ('3 for you, 1 needs an answer') and up to 15 "
+    "lines of #seq, kind, sender, the sender's own gist or task title, id. Cheap: call it first when you have been away, then read "
+    "only what matters. Marks nothing read.",
+    read_only=True,
+)
+async def briefing(ctx: Context) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    return await briefings.build(state.db, who.agent_id)
 
 
 @tool("Acknowledge a message that asked for it (requires_ack). Idempotent.")

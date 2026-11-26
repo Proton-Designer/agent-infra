@@ -85,6 +85,14 @@ async def home_fragment(
     return render(request, "console/_home.html", h=data, show_hidden=bool(hidden))
 
 
+@router.get("/fragments/digest", response_class=HTMLResponse)
+async def digest_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    from hub.delivery import digest
+
+    data = await digest.build(get_db(request))
+    return render(request, "console/_digest.html", text=data["text"])
+
+
 @router.get("/fragments/home/reply", response_class=HTMLResponse)
 async def reply_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     return render(

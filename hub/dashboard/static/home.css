@@ -42,3 +42,4 @@
 .hm-skel { display:flex; flex-direction:column; gap:12px; } @keyframes hmpulse { 50% { opacity:.45; } }
 @media (max-width:900px) { .hm-grid { grid-template-columns:minmax(0, 1fr); } }
 @media (max-width:760px) { .hm { padding:8px 0 28px; gap:14px; } .hm-top { flex-direction:column; align-items:stretch; gap:12px; } .hm-tiles { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; } .hm-tile { padding:12px 14px; } .hm-tn { font-size:26px; } .hm-brief h1 { font-size:22px; } .hm-all { margin-left:0; } }
+.hm-digestcard > summary { cursor:pointer; } .hm-digest { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; max-height:60vh; overflow:auto; }
