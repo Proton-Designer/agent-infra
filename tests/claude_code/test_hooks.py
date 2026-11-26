@@ -1000,3 +1000,38 @@ async def test_a_stop_the_peek_hook_blocks_is_not_reported_idle(tmp_path, monkey
         assert json.loads(out)["decision"] == "block"
         r = await hub.db.fetchone("SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,))
         assert r["state"] == "working"
+
+
+async def test_an_unreachable_hub_never_mutes_the_permission_beacon(tmp_path, monkeypatch):
+    """eng2 review M1: one failed beacon silenced every state for ten minutes, the one-shot permission signal included."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        sid = {"session_id": "sess-aaa"}
+
+        async def state() -> str:
+            r = await hub.db.fetchone(
+                "SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,)
+            )
+            return r["state"] if r else ""
+
+        down = {**e.env(), "HUB_URL": "http://127.0.0.1:9"}
+        await e.run("tool", sid, env=down)  # the hub is restarting
+        assert await state() == "idle"
+        await e.run("permission", sid)  # eng2's probe: back up, the prompt appears
+        assert await state() == "blocked_permission"
+        await e.run("tool", sid, env=down)
+        await e.run("stop", sid)
+        assert await state() == "idle"  # the end of a turn is never held back either
+
+        # the hub comes back while the permission hook is still trying
+        waiting = asyncio.create_task(e.run("permission", sid, env=down, wait_s=60))
+        await asyncio.sleep(1)
+        assert not waiting.done()  # it keeps trying instead of giving up at once
+        await waiting
+
+
+def test_the_permission_hook_has_time_for_its_retries():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    assert hooks["Notification"][0]["hooks"][0]["timeout"] >= 25

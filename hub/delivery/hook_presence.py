@@ -15,7 +15,10 @@ from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
 
-STALE_S = 600  # a working/idle beacon older than this proves nothing: the card is greyed
+STALE_S = 600  # a "working" beacon older than this proves nothing: the card is greyed
+BLOCKED_MAX_S = (
+    4 * 3600
+)  # a prompt is silent, but a session that died at one must not stay "blocked": then unknown
 CARD_AFTER_S = 120  # a permission prompt this old gets a card for Ayman
 router = APIRouter(tags=["presence"])
 
@@ -60,8 +63,8 @@ async def long_waits(db: Database) -> list[tuple[str, str]]:
     owner's own page only (nothing is posted anywhere agents read), one entry per agent, gone with the next beacon."""
     rows = await db.fetchall(
         "SELECT b.agent_id, b.since FROM agent_beacons b JOIN agents a ON a.id=b.agent_id"
-        " WHERE b.state='blocked_permission' AND b.since <= ? AND a.revoked_at IS NULL ORDER BY b.agent_id",
-        (in_seconds(-CARD_AFTER_S),),
+        " WHERE b.state='blocked_permission' AND b.since <= ? AND b.at > ? AND a.revoked_at IS NULL ORDER BY b.agent_id",
+        (in_seconds(-CARD_AFTER_S), in_seconds(-BLOCKED_MAX_S)),
     )
     return [(r["agent_id"], r["since"]) for r in rows]
 

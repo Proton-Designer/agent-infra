@@ -119,7 +119,7 @@ def flags_of(
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
     if identity_lost:
         out.append(("needs attention", "bad", "Running without its hub identity"))
-    if evidence and evidence["state"] == "blocked_permission":  # TASK-232
+    if evidence and evidence["state"] == "blocked_permission" and not evidence["stale"]:  # TASK-232
         since = hook_presence.local_hhmm(evidence["since"])
         out.append(
             (
@@ -129,7 +129,7 @@ def flags_of(
             )
         )
     elif evidence and evidence["stale"]:
-        out.append(("no recent signal", "warn", "Its hooks have not reported for over 10 minutes"))
+        out.append(("no recent signal", "warn", "Its last report is too old to be believed"))
     if blocked:
         out.append(
             ("blocked in a long command", "warn", "Messages are waiting while one command runs")

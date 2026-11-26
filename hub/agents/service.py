@@ -519,24 +519,30 @@ async def list_agents(
         "CASE WHEN p.connected = 1 OR p.heartbeat_at > :cut"
         " THEN COALESCE(p.status, 'offline') ELSE 'offline' END"
     )
-    # TASK-232: hook evidence beats what the agent says. A fresh beacon (and a permission wait, which is silent by nature) decides;
-    # a stale one only takes the claim "busy"/"blocked" away.
+    # TASK-232: hook evidence beats what the agent says. A fresh beacon decides, "stopped" stays, a permission wait is silent by
+    # nature and holds for BLOCKED_MAX_S; an old claim of work (or an expired wait) only leaves "there or not".
     eff = (
         "CASE WHEN b.state IS NULL THEN "
         + declared
-        + " WHEN b.state = 'blocked_permission' THEN 'blocked'"
-        " WHEN b.at > :stale THEN CASE b.state WHEN 'working' THEN 'busy' WHEN 'stopped' THEN 'offline' ELSE 'idle' END"
+        + " WHEN b.state = 'blocked_permission' AND b.at > :gone THEN 'blocked'"
+        " WHEN b.state = 'stopped' THEN 'offline'"
+        " WHEN b.state = 'working' AND b.at > :stale THEN 'busy'"
+        " WHEN b.state = 'idle' AND b.at > :stale THEN 'idle'"
         " WHEN " + declared + " = 'offline' THEN 'offline' ELSE 'idle' END"
     )
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
         f" a.scopes, a.agent_card, a.wake, a.created_at, a.expires_at, {eff} AS status,"
         " p.task, p.eta, p.heartbeat_at, p.connected, p.connection_kind,"
-        " b.state AS beacon, b.since AS beacon_since, (b.at <= :stale AND b.state != 'blocked_permission') AS beacon_stale"
+        " b.state AS beacon, b.since AS beacon_since, ((b.state = 'working' AND b.at <= :stale) OR (b.state = 'blocked_permission' AND b.at <= :gone)) AS beacon_stale"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id LEFT JOIN agent_beacons b ON b.agent_id = a.id"
         " WHERE a.revoked_at IS NULL"
     )
-    params: dict[str, Any] = {"cut": in_seconds(-120), "stale": in_seconds(-hook_presence.STALE_S)}
+    params: dict[str, Any] = {
+        "cut": in_seconds(-120),
+        "stale": in_seconds(-hook_presence.STALE_S),
+        "gone": in_seconds(-hook_presence.BLOCKED_MAX_S),
+    }
     for col, name, val in (
         ("a.kind", "kind", kind),
         (eff, "status", status),

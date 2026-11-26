@@ -938,6 +938,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         since_path(),
         state_dir() / f"pid-{claude_pid()}.doorbell",
         state_dir() / f"pid-{claude_pid()}.beacon",
+        state_dir() / f"pid-{claude_pid()}.beacon-latest",
     ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
@@ -955,39 +956,58 @@ BEACONS = {
     "session-end": "stopped",
 }
 BEACON_EVERY_S = 60.0
-BEACON_OFF_S = (
-    600.0  # the hub has the feature off (or cannot be reached): do not ask on every tool call
+BEACON_OFF_S = 600.0  # the hub answers that the feature is off: do not ask on every tool call
+BEACON_DOWN_S = (
+    30.0  # the hub cannot be reached (it restarts on every deploy): a short pause, then try again
 )
+PERMISSION_TRIES = (
+    6  # the permission notification fires once per prompt: it is worth about twenty seconds
+)
+PERMISSION_RETRY_S = 3.0
+
+
+def _send_beacon(token: str, state: str) -> str:
+    """ "sent", "off" (the hub has the feature off) or "down" (unreachable or failing)."""
+    try:
+        timeout = 0.4 if state == "stopped" else 1.0
+        got = call("POST", "/v1/agents/me/beacon", token, {"state": state}, timeout)
+        return "sent" if (got or {}).get("enabled") else "off"
+    except HubError as e:
+        return "off" if e.status in (404, 405) else "down"
 
 
 def beacon(event: str, data: dict[str, Any]) -> None:
+    """Pauses never apply to the end of a turn or to a permission prompt: those are said once and nothing would say them again."""
     state = BEACONS.get(event)
     if event == "stop" and data.get("hub_continues"):
         state = "working"
     if state is None or (event == "session-end" and data.get("reason") in ("clear", "resume")):
         return
+    always = event in ("permission", "stop", "session-end")
     try:
         mark = state_dir() / f"pid-{claude_pid()}.beacon"
+        latest = state_dir() / f"pid-{claude_pid()}.beacon-latest"
         last, _, at = (read_private(mark) or "").partition(" ")
         age = time.time() - float(at or 0)
-        if (last == "off" and age < BEACON_OFF_S) or (last == state and age < BEACON_EVERY_S):
+        mine = f"{time.time()} {os.getpid()}"
+        write_private(latest, mine)
+        if not always and (
+            (last == "off" and age < BEACON_OFF_S)
+            or (last == "down" and age < BEACON_DOWN_S)
+            or (last == state and age < BEACON_EVERY_S)
+        ):
             return
         token = session_token(safe_session_id(data.get("session_id")))
         if not token:
             return
-        try:
-            got = call(
-                "POST",
-                "/v1/agents/me/beacon",
-                token,
-                {"state": state},
-                0.4 if state == "stopped" else 1.0,
-            )
-            sent = state if (got or {}).get("enabled") else "off"
-        except HubError as e:
-            sent = "off" if e.status in (0, 404, 405) else ""
-        if sent:
-            write_private(mark, f"{sent} {time.time()}")
+        got = _send_beacon(token, state)
+        tries = PERMISSION_TRIES if event == "permission" else 1
+        while got == "down" and tries > 1:
+            time.sleep(PERMISSION_RETRY_S)
+            if read_private(latest) != mine:
+                return  # a later hook ran: the prompt is over, saying "blocked" now would be false
+            got, tries = _send_beacon(token, state), tries - 1
+        write_private(mark, f"{state if got == 'sent' else got} {time.time()}")
     except (OSError, ValueError, AttributeError) as e:
         log(f"beacon: {type(e).__name__}")
 

@@ -116,3 +116,20 @@ def test_the_agents_card_says_it() -> None:
     stale = {"state": "working", "since": wait["since"], "stale": True}
     assert [f["label"] for f in flags_of(**base, evidence=stale)] == ["no recent signal"]
     assert flags_of(**base) == []
+
+
+async def test_only_old_work_is_flagged_and_a_wait_does_not_last_for_ever(on):
+    """eng2 review S2/S3: idle and stopped sessions are not "no recent signal"; a session that died at a prompt stops being blocked."""
+    token = await on.make("w1")
+    await on.client.post("/v1/agents/me/heartbeat", headers=on.h(token), json={})
+    for state, status in (("idle", "idle"), ("stopped", "offline")):
+        await beacon(on, token, state)
+        await age(on, "at", hook_presence.STALE_S + 5)
+        got = await of(on, "w1")
+        assert got["evidence"]["stale"] is False and got["status"] == status, state
+    await beacon(on, token, "blocked_permission")
+    await age(on, "since", hook_presence.BLOCKED_MAX_S + 5)
+    await age(on, "at", hook_presence.BLOCKED_MAX_S + 5)
+    got = await of(on, "w1")
+    assert got["status"] != "blocked" and got["evidence"]["stale"] is True
+    assert await waits(on) == []
