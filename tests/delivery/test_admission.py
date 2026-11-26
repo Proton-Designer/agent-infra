@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hub.delivery import admission
-from hub.delivery.inbox import fetch_inbox
+from hub.delivery.inbox import fetch_inbox, peek_counts
 from tests.hubtest import as_, hub
 
 LONG = "background chatter " * 20
@@ -138,3 +138,21 @@ def test_public_connectors_never_get_follow_or_unfollow():
     from hub.mcp import tools
 
     assert not tools.REGISTRY["follow_room"].public and not tools.REGISTRY["unfollow_room"].public
+
+
+async def test_peek_never_counts_what_admission_mutes(tmp_path, monkeypatch):
+    """The count has to be able to reach zero: muted messages are never returned, so nothing would ever mark them read."""
+    async with hub(tmp_path) as (c, db):
+        quiet, followed = await room(c, "quiet"), await room(c, "busy")
+        await follow(db, followed)
+        await follow(db, quiet, notify="mentions")
+        monkeypatch.setattr(admission, "ON", True)
+        await post(c, quiet, "alice", "muted chatter")
+        assert await read(db) == []
+        assert await peek_counts(db, "bob") == {"for_me": 0, "from_ayman": 0, "unread": 0}
+        await post(c, followed, "alice", "lite: followed " + LONG)
+        await post(c, quiet, "alice", "full: mention", mentions=["bob"])
+        got = await peek_counts(db, "bob")
+        assert got == {"for_me": 1, "from_ayman": 0, "unread": 2} and len(await read(db)) == 2
+        monkeypatch.setattr(admission, "ON", False)
+        assert (await peek_counts(db, "bob"))["unread"] == 3  # off: everything, as before

@@ -527,6 +527,11 @@ async def _create_agent(
         agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
         if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
             agent_id = ""
+    async with (
+        db.write() as c
+    ):  # TASK-241b: the same rule as registration (ids, names, aliases, reserved)
+        if await agents.name_clash(c, agent_id, name):
+            name = agent_id  # a self-registering client chose it: it never reads as an agent that is here
     await _new_agent(db, owner_id, agent_id, kind, scopes, name)
     async with db.write() as c:
         await _upsert_grant(c, row, agent_id, uris_json, "")

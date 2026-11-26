@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,8 @@ import httpx
 import httpx2
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the librarian check imports hub
 
 TAG = "smk" + uuid.uuid4().hex[:5]
 WORK = "hub:read,hub:send,hub:tasks"
@@ -104,18 +107,6 @@ def read(*parts: str) -> str:
 
 
 def write_report(a: argparse.Namespace) -> int:
-    for name, flag in (
-        ("wake ladder", "hub/delivery/ladder.py"),
-        ("quota-aware delivery", "hub/delivery/quota.py"),
-    ):
-        here = Path(a.repo, flag).is_file()
-        record(
-            name,
-            None,
-            "present: no live scenario here (covered by its tests)"
-            if here
-            else "not in this checkout",
-        )
     head = subprocess.run(
         ["git", "-C", a.repo, "rev-parse", "--short", "HEAD"], capture_output=True, text=True
     ).stdout.strip()
@@ -185,7 +176,7 @@ async def messaging(c: Ctx) -> None:
     )
     record("idempotent retry returns the first message", two.json().get("duplicate") is True and one.json()["id"] == two.json()["id"],
            f"{one.status_code}/{two.status_code}")  # fmt: skip
-    # peek
+    # peek (the librarian step has already posted to #brain-updates, which admission mutes: both must agree on that)
     p = (await c.call(cc, "GET", "/v1/inbox/peek")).json()
     inbox = (await c.call(cc, "GET", "/v1/inbox")).json().get("messages", [])
     record(
@@ -342,6 +333,19 @@ async def chain_breaker(c: Ctx) -> None:
     record("owner post reopens the thread", r.status_code == 201, r.status_code)
 
 
+async def home_fragment(c: Ctx) -> tuple[int, int, str]:
+    """(login status, page status, html) of the cards the Home page loads, read as the owner."""
+    login = await c.http.post(
+        "/dashboard/login", data={"token": c.tok["ayman"]}, headers={"Origin": c.a.hub}
+    )
+    cookie = "; ".join(f"{k}={v}" for k, v in login.cookies.items())
+    page = await c.http.get(
+        "/dashboard/fragments/home", headers={"Cookie": cookie, "HX-Request": "true"}
+    )
+    c.http.cookies.clear()
+    return login.status_code, page.status_code, page.text
+
+
 async def home_card(c: Ctx, agent: str) -> None:
     """The card appears after 2 minutes of waiting: age the beacon in the THROWAWAY database, then read Home as the owner."""
     db = sqlite3.connect(Path(c.a.scratch, "hub.db"), timeout=10)
@@ -353,22 +357,265 @@ async def home_card(c: Ctx, agent: str) -> None:
             )
     finally:
         db.close()
-    login = await c.http.post(
-        "/dashboard/login", data={"token": c.tok["ayman"]}, headers={"Origin": c.a.hub}
-    )
-    cookie = "; ".join(f"{k}={v}" for k, v in login.cookies.items())
-    # the cards are the fragment the Home page loads
-    page = await c.http.get(
-        "/dashboard/fragments/home", headers={"Cookie": cookie, "HX-Request": "true"}
-    )
-    c.http.cookies.clear()
+    login, status, html = await home_fragment(c)
     record(
         "a long permission wait gets a card on Home",
-        page.status_code == 200
-        and "Waits on a permission prompt" in page.text
-        and agent in page.text,
-        f"login {login.status_code}, home {page.status_code}",
+        status == 200 and "Waits on a permission prompt" in html and agent in html,
+        f"login {login}, home {status}",
     )
+
+
+def rows(scratch: str, sql: str, args: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    db = sqlite3.connect(Path(scratch, "hub.db"), timeout=10)
+    try:
+        with db:
+            return db.execute(sql, args).fetchall()
+    finally:
+        db.close()
+
+
+async def until(check: Any, seconds: float) -> Any:
+    """The first truthy result of `check()` within `seconds` (it may be a coroutine function), else the last one."""
+    end = time.monotonic() + seconds
+    while True:
+        got = check()
+        if asyncio.iscoroutine(got):
+            got = await got
+        if got or time.monotonic() >= end:
+            return got
+        await asyncio.sleep(0.5)
+
+
+async def inbox_text(c: Ctx, who: str, query: str = "?limit=50") -> str:
+    return json.dumps((await c.call(who, "GET", "/v1/inbox" + query)).json())
+
+
+async def scoped_wait(c: Ctx) -> None:
+    """HUB_COMMS_V2_SCOPED_WAIT: a wait with no room returns what is addressed to me and leaves the backlog unread."""
+    a, b, host = n("wa"), n("wb"), n("whost")
+    c.make(a)
+    c.make(b)
+    c.make(host, LEAD_SCOPES)
+    r = await c.call(host, "POST", "/v1/rooms", json={"name": n("wait"), "members": [a, b]})
+    rid = r.json().get("id")
+    await c.tool(b, "follow_room", {"room": rid})
+    await c.call(b, "POST", "/v1/inbox/read", json={"room": rid, "up_to_seq": 10**12})
+    await c.call(a, "POST", f"/v1/rooms/{rid}/messages", json={"body": "backlog-marker"})
+    await c.call(a, "POST", f"/v1/dm/{b}/messages", json={"body": "direct-marker"})
+    first = json.dumps(await c.tool(b, "wait_for_message", {"timeout_s": 0}))
+    record(
+        "scoped wait returns what is addressed to me only",
+        "direct-marker" in first and "backlog-marker" not in first,
+        "",
+    )
+    left = await inbox_text(c, b, f"?room={rid}")
+    record("scoped wait leaves the room backlog unread", "backlog-marker" in left, "")
+    again = await c.tool(b, "wait_for_message", {"timeout_s": 0})
+    record(
+        "a second scoped wait returns nothing again",
+        isinstance(again, dict) and not again.get("messages"),
+        str(again)[:60],
+    )
+
+
+async def receipts_transition(c: Ctx) -> None:
+    a, b = n("ra"), n("rb")
+    c.make(a)
+    c.make(b)
+    await c.tool(b, "wait_for_message", {"timeout_s": 1})  # b is there: its heartbeat is fresh
+    sent = (await c.call(a, "POST", f"/v1/dm/{b}/messages", json={"body": "receipt"})).json()
+
+    async def state() -> str:
+        r = await c.call(a, "GET", f"/v1/messages/{sent['id']}/status")
+        return str(r.json().get("state"))
+
+    before = await state()
+    await c.tool(b, "read_inbox", {})
+    after = await state()
+    record(
+        "message_status goes delivered -> read",
+        before == "delivered" and after == "read",
+        f"{before} -> {after}",
+    )
+
+
+def usage(pct: float) -> dict[str, float]:
+    now = time.time()
+    return {"five_hour_pct": pct, "five_hour_resets_at": now + 3600, "captured_at": now}
+
+
+async def quota_delivery(c: Ctx) -> None:
+    """HUB_QUOTA_AWARE: near the limit a peer's request waits, Ayman's does not, and it is released when usage drops."""
+    a, b = n("qa"), n("qb")
+    c.make(a)
+    c.make(b)
+    r = await c.call(b, "POST", "/v1/agents/me/usage", json=usage(95))
+    record("usage reading accepted", r.json().get("enabled") is True, r.status_code)
+    sent = (
+        await c.call(
+            a, "POST", f"/v1/dm/{b}/messages", json={"body": "held-marker", "requires_ack": True}
+        )
+    ).json()
+    await c.call("ayman", "POST", f"/v1/dm/{b}/messages", json={"body": "owner-through-marker"})
+    got = await inbox_text(c, b)
+    record(
+        "over the hold line: a peer's request is held, Ayman's is not",
+        "held-marker" not in got and "owner-through-marker" in got,
+        (sent.get("delivery") or {}).get("state"),
+    )
+    path = f"/v1/messages/{sent['id']}/status"
+    held = (await c.call(a, "GET", path)).json().get("state")
+    record("the sender is told it is held", held == "held_quota", held)
+    await c.call(b, "POST", "/v1/agents/me/usage", json=usage(10))
+
+    async def released() -> str:
+        text = await inbox_text(c, b)
+        return text if "quota_release" in text else ""
+
+    text = await until(released, 45)  # the release loop runs every 30 s
+    record(
+        "released when usage drops: notice and message arrive",
+        bool(text) and "held-marker" in text,
+        "release notice" if text else "no release notice in 45 s",
+    )
+
+
+async def wake_ladder(c: Ctx) -> None:
+    """HUB_WAKE_LADDER. Rung times are minutes, so the THROWAWAY database's due times are moved back; no team host runs
+    here, so nothing can be rung anywhere."""
+    a, b = n("la"), n("lb")
+    c.make(a)
+    c.make(b)
+    sent = (await c.call(a, "POST", f"/v1/dm/{b}/messages", json={"body": "unanswered"})).json()
+
+    def item() -> tuple[Any, ...] | None:
+        got = rows(
+            c.a.scratch,
+            "SELECT rung, done_at FROM ladder_items WHERE agent_id=? AND seq=?",
+            (b, sent["seq"]),
+        )
+        return got[0] if got else None
+
+    opened = await until(item, 15)
+    record("ladder opens an item for an unread DM", bool(opened) and opened[0] == 1, opened)
+    if not opened:
+        return
+    seen = [opened[0]]
+    for rung in (2, 3, 4, 5):
+        rows(
+            c.a.scratch,
+            "UPDATE ladder_items SET due_at='2000-01-01T00:00:00.000Z' WHERE agent_id=? AND done_at IS NULL",
+            (b,),
+        )
+        got = await until(lambda at=rung: (item() or (0,))[0] >= at and item(), 15)
+        seen.append(got[0] if got else None)
+    record("ladder climbs rung by rung to 5", seen == [1, 2, 3, 4, 5], seen)
+    doorbells = rows(c.a.scratch, "SELECT 1 FROM ladder_doorbells WHERE agent_id=?", (b,))
+    record("no doorbell for an agent outside a team", not doorbells, len(doorbells))
+    _, status, html = await home_fragment(c)
+    record(
+        "the last rung shows a card on Home",
+        status == 200 and f"Has not read a message from {a}" in html,
+        status,
+    )
+    await c.call(b, "POST", "/v1/inbox/read", json={"room": f"dm:{a}:{b}", "up_to_seq": 10**12})
+    done = await until(lambda: (item() or (0, None))[1], 15)
+    record("reading it ends the ladder", bool(done), "done" if done else "still open")
+
+
+INDEXER = "staging-indexer"  # HUB_LIBRARIAN_UPDATES_SENDER in staging-smoke.sh
+
+
+def gate_usage(scratch: str, pct: float) -> None:
+    now = time.time()
+    win = {"used_percentage": pct, "resets_at": now + 3600}
+    Path(scratch, "usage-state.json").write_text(
+        json.dumps(
+            {
+                "rate_limits": {"five_hour": win, "seven_day": {**win, "used_percentage": 10}},
+                "captured_at": now,
+            }
+        )
+    )
+
+
+async def gate_reason(c: Ctx, wanted: str) -> str:
+    def latest() -> str:
+        try:
+            got = json.loads(read(c.a.scratch, "gate.json") or "[]")
+        except ValueError:
+            return ""
+        return str(got[-1].get("reason", "")) if got else ""
+
+    await until(lambda: wanted in latest(), 15)
+    return latest()
+
+
+async def librarian_gate_live(c: Ctx) -> None:
+    """The running hub has HUB_LIBRARIAN_GATE=1: it logs why it does not run a pass."""
+    why_not = await gate_reason(c, "no work")
+    record("gate on: no changed notes, no pass", "no work" in why_not, why_not)
+    c.make(INDEXER, "hub:read,hub:send", kind="sdk_worker")
+    gate_usage(c.a.scratch, 70)
+    r = await c.call(
+        INDEXER,
+        "POST",
+        "/v1/rooms/room-brain-updates/messages",
+        json={"body": "indexer: 3 created"},
+    )
+    why_not = await gate_reason(c, "quota")
+    record(
+        "gate on: 5-hour quota too high, no pass",
+        "5-hour quota at 70%" in why_not,
+        f"post {r.status_code}; {why_not}",
+    )
+    gate_usage(c.a.scratch, 10)
+    await c.call("ayman", "POST", f"/v1/dm/{n('a')}/messages", json={"body": "I am here"})
+    why_not = await gate_reason(c, "Ayman was active")
+    record("gate on: Ayman active, no pass", "Ayman was active" in why_not, why_not)
+
+
+async def librarian_gate_both_ways(c: Ctx) -> None:
+    """The pass itself, gate on against gate off. Ayman cannot be idle for an hour on a hub this script drives, so the two
+    run the hub's own `check_librarian` on fresh scratch databases."""
+    from hub.db.conn import Database
+    from hub.db.migrate import migrate, seed
+    from hub.delivery import librarian, librarian_gate
+
+    async def once(name: str, pct: float, gated: bool) -> str | None:
+        db = await Database.open(str(Path(c.a.scratch, f"{name}.db")))
+        try:
+            await migrate(db)
+            await seed(db)
+            ts = "2026-01-01T00:00:00.000Z"
+            async with db.write() as w:
+                for agent in ("librarian", "brain-indexer"):
+                    await w.execute(
+                        "INSERT INTO agents(id, display_name, kind, lifecycle, trust_tier, scopes, created_at)"
+                        " VALUES (?,?,'sdk_worker','permanent','local','[]',?)",
+                        (agent, agent, ts),
+                    )
+                await w.execute(
+                    "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at)"
+                    " VALUES ('m1','room-brain-updates','brain-indexer','text','indexer: 12 created',?)",
+                    (ts,),
+                )
+            gate_usage(c.a.scratch, pct)
+            gate = librarian_gate.Gate(
+                Path(c.a.scratch, "usage-state.json"), Path(c.a.scratch, f"{name}.json")
+            )
+            return await librarian.check_librarian(db, None, gate=gate if gated else None)
+        finally:
+            await db.close()
+
+    ran = await once("gate-low", 10, True)
+    record(
+        "gate on: work, quota free, Ayman idle: a pass runs", bool(ran), "ran" if ran else "none"
+    )
+    blocked = await once("gate-high", 70, True)
+    record("gate on: quota high: no pass", blocked is None, "none" if blocked is None else "ran")
+    off = await once("gate-off", 70, False)
+    record("gate off: quota is not asked, the pass runs", bool(off), "ran" if off else "none")
 
 
 async def directive_flow(c: Ctx) -> None:
@@ -600,7 +847,13 @@ async def run(a: argparse.Namespace) -> None:
     try:
         await setup(c)
         for step in (
+            librarian_gate_live,  # first: "no work" holds only until something is posted
+            librarian_gate_both_ways,
             messaging,
+            scoped_wait,
+            receipts_transition,
+            quota_delivery,
+            wake_ladder,
             admission,
             breakers,
             chain_breaker,

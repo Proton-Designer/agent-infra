@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.console import picker
 from hub.console import teams_data as td
@@ -247,8 +248,9 @@ class DbTeams(td.TeamsSource):
             status = "offline"
         return {
             **m,
-            "name": (
-                n if (n := names.get(m["agent_id"])) and n != m["agent_id"] else m["role_title"]
+            "name": owner_label(
+                m["agent_id"],
+                n if (n := names.get(m["agent_id"])) and n != m["agent_id"] else m["role_title"],
             ),
             "status": status,
             "ctx_pct": m.get("ctx_pct"),  # TASK-194: None = unknown, never 0
@@ -548,7 +550,11 @@ class DbTeams(td.TeamsSource):
         )
         return {
             "agents": [
-                {"id": r["id"], "name": r["display_name"] or r["id"], "queue": r["queue"]}
+                {
+                    "id": r["id"],
+                    "name": owner_label(r["id"], r["display_name"]),
+                    "queue": r["queue"],
+                }
                 for r in rows
             ],
             "teams": [{"id": t["id"], "name": t["name"], "color": t["color"]} for t in teams],

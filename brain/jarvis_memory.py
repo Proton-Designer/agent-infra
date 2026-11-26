@@ -26,12 +26,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
+from brain import usage, write_guard
 from brain.write_mcp import (
     ATLAS_ID,
+    DOC_MIME,
     FOLDER_MIME,
     KEY_FILE,
     LOG_FILE,
     MAX_DEPTH,
+    TEXT_CAP,
     GoogleWriteDrive,
     WriteRefused,
 )
@@ -203,8 +206,10 @@ class JarvisMemory:
         atlas_id: str = ATLAS_ID,
         log_path: str | None = None,
         clock: Callable[[], float] = time.time,
+        guards: bool | None = None,  # TASK-245; None = the BRAIN_WRITE_GUARDS setting
     ) -> None:
         self.drive, self.creator, self.root, self.atlas = drive, creator, root_id, atlas_id
+        self.guards = write_guard.enabled() if guards is None else guards
         self.log_path = Path(
             os.path.expanduser(log_path or os.environ.get("BRAIN_WRITE_LOG") or LOG_FILE)
         )
@@ -268,6 +273,11 @@ class JarvisMemory:
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
+    def _refuse(self, tool: str, found: write_guard.Refusal | None) -> None:
+        if found:  # TASK-245: count the reason (never the text) and say no
+            usage.record_refusal(f"jarvis_{tool}", found[0])
+            raise JarvisRefused(found[1])
+
     # ---- reads ---------------------------------------------------------------------------------------------
     def tree(self) -> list[dict[str, Any]]:
         """Every note and folder under the Jarvis folder: path (relative, '/'-joined names), id, mimeType, modifiedTime, md5Checksum."""
@@ -303,6 +313,14 @@ class JarvisMemory:
             raise JarvisRefused(
                 f"changed in Drive since you read it (now {meta.get('modifiedTime')}): pull first"
             )
+        if self.guards:
+            mime = meta.get("mimeType", "")
+            current, doc = self.drive.read_full(file_id, mime), mime == DOC_MIME
+            self._refuse(
+                "update",
+                write_guard.check_whole_replace(current, text, TEXT_CAP, doc=doc)
+                or write_guard.check(current, text, doc=doc),
+            )
         new = self.drive.update_content(file_id, text, meta.get("mimeType", ""))
         self._log(
             "update",
@@ -324,6 +342,8 @@ class JarvisMemory:
 
     def create_folder(self, parent_id: str, name: str) -> dict[str, Any]:
         self._guard(parent_id, folder_ok=True)
+        if self.guards:
+            self._refuse("create_folder", write_guard.scan(name, strict=True))
         meta = self._creator().create_folder(parent_id, _valid_name(name))
         self._log("create_folder", meta, parent=parent_id)
         return meta
@@ -334,6 +354,10 @@ class JarvisMemory:
             raise JarvisRefused("the parent is not a folder")
         if len(text) > WRITE_CAP:
             raise JarvisRefused("that note is too large")
+        if self.guards:
+            self._refuse(
+                "create_note", write_guard.scan(name, strict=True) or write_guard.check(None, text)
+            )
         meta = self._creator().create_note(parent_id, _valid_name(name), text)
         self._log("create_note", meta, parent=parent_id, chars=len(text))
         return meta

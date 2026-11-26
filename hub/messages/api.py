@@ -12,12 +12,39 @@ from hub.agents.alias import resolve as alias_resolve
 from hub.auth.deps import AuthContext, current_agent
 from hub.delivery import queue
 from hub.limits import get_limits
-from hub.messages import attachments, reactions, service
+from hub.messages import attachments, reactions, roles, service
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
 router = APIRouter(tags=["messages"])
 Ctx = Annotated[AuthContext, Depends(current_agent)]
+
+
+def _role_admin(request: Request, ctx: AuthContext) -> None:
+    if not roles.ON:
+        raise HubError(404, "roles are off on this hub")
+    roles._owner_only(ctx)
+
+
+@router.get("/roles")
+async def list_role_holders(request: Request, ctx: Ctx):
+    _role_admin(request, ctx)
+    return {"roles": await roles.listing(request.app.state.db)}
+
+
+@router.put("/roles/{role}/holders/{agent_id}")
+async def grant_role(request: Request, ctx: Ctx, role: str, agent_id: str):
+    """TASK-242: Ayman only: the token says who is asking."""
+    _role_admin(request, ctx)
+    await roles.grant(request.app.state.db, ctx, role, agent_id)
+    return {"role": f"{role}@", "agent": agent_id}
+
+
+@router.delete("/roles/{role}/holders/{agent_id}")
+async def remove_role(request: Request, ctx: Ctx, role: str, agent_id: str):
+    _role_admin(request, ctx)
+    await roles.remove(request.app.state.db, ctx, role, agent_id)
+    return {"role": f"{role}@", "removed": agent_id}
 
 
 class SendBody(BaseModel):
@@ -66,6 +93,10 @@ async def send(request: Request, ctx: Ctx, room: str, b: SendBody):
 @router.post("/dm/{agent_id}/messages", status_code=201)
 async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     db = request.app.state.db
+    if roles.is_address(agent_id):  # TASK-242
+        kw = _kw(b, request)
+        kw.pop("limits")
+        return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
     return await _with_delivery(db, ctx, sent, b)

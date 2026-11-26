@@ -29,7 +29,7 @@ Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_
 {% endif %}
 {% if oauth.error %}<p class="danger">{{ oauth.error }}</p>{% endif %}
 {% for s in oauth.shared %}
-<div class="card warn" data-shared-identity="{{ s.agent_id }}"><b>{{ s.display_name or s.agent_id }}</b> (<code>{{ s.agent_id }}</code>) is bound to {{ s.n }} connectors: {{ s.addresses }}.
+<div class="card warn" data-shared-identity="{{ s.agent_id }}"><b>{{ s.label }}</b> (<code>{{ s.agent_id }}</code>) is bound to {{ s.n }} connectors: {{ s.addresses }}.
 Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including every chat on the shared /mcp connector{% endif %}.</div>
 {% endfor %}
 <h3>Cloud agents <span class="muted">one address per agent: each gets its own identity</span></h3>
@@ -37,12 +37,12 @@ Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including
 {% if oauth.slots is defined and oauth.slots is not none %}
 {% for x in oauth.slots %}
 <div class="card">
-<b>{{ x.display_name }}</b> <span class="badge">{{ x.kind }}</span> <span class="muted">{{ x.slug }}</span>
+<b>{{ x.label }}</b> <span class="badge">{{ x.kind }}</span> <span class="muted">{{ x.slug }}</span>
 · {% if x.agent_id %}agent <code>{{ x.agent_id }}</code>{% if not x.active %} <span class="badge">revoked</span>{% endif %}{% else %}<span class="muted">not signed in yet</span>{% endif %}
 · <span class="muted">last used {{ x.last_used or "never" }}</span>
 <div><code>{{ x.url }}</code> <button type="button" class="copy" data-copy="{{ x.url }}" aria-label="Copy the connector URL">Copy URL</button></div>
 {% if x.legacy_grants %}<div class="muted">This agent is still reachable through the old shared /mcp connector.
-<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Detach {{ x.display_name }} from the old /mcp connector? Its old connector stops working." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button></div>{% endif %}
+<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Detach {{ x.label }} from the old /mcp connector? Its old connector stops working." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button></div>{% endif %}
 </div>
 {% else %}
 <p class="muted">No cloud agent addresses yet.</p>

@@ -14,6 +14,7 @@ from typing import Any
 
 from hub.agents import alias as alias_mod
 from hub.agents import services
+from hub.agents.label import owner_label, plain
 from hub.console import pins as pins_mod
 from hub.console.service import ago
 from hub.console.text import reveal
@@ -103,13 +104,15 @@ class Who:
         self.owner = self.id == owner_id
         dn = (row["display_name"] or "").strip()
         if self.owner:
-            self.name = "You"
+            self.plain = "You"
         elif aliases:
-            self.name = _pretty(aliases[0])
+            self.plain = _pretty(aliases[0])
         elif dn and dn != self.id:
-            self.name = dn[:40]
+            self.plain = plain(dn, 40)
         else:
-            self.name = self.id
+            self.plain = self.id
+        # TASK-241b: shown with the verified id beside it; `plain` is only for initials
+        self.name = self.plain if self.owner else owner_label(self.id, self.plain)
         self.aliases = aliases
         self.chip: str = (
             "Service" if services.is_service(self.id) else (KIND_LABEL.get(self.kind) or self.kind)
@@ -283,7 +286,7 @@ async def build(
             )
             label = " ↔ ".join(names) or r["id"]
             chips = sorted({m.chip for m in others})
-            avatar = initials(others[0].name if others else label)
+            avatar = initials(others[0].plain if others else label)
             q_names = [m.name for m in members] + [x for m in members for x in (m.id, *m.aliases)]
         else:
             label = r["name"] or r["id"]
@@ -374,7 +377,7 @@ async def agent_picker(db: Database, owner_id: str) -> list[dict[str, Any]]:
             w.id
         ):  # background services are programs: nothing to message
             continue
-        out.append({"id": w.id, "name": w.name, "chip": w.chip, "aliases": w.aliases, "avatar": initials(w.name),
+        out.append({"id": w.id, "name": w.name, "chip": w.chip, "aliases": w.aliases, "avatar": initials(w.plain),
                     "q": " ".join([w.name, w.id, *w.aliases, w.chip]).lower()})  # fmt: skip
     out.sort(key=lambda x: x["name"].lower())
     return out

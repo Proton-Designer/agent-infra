@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hub.agents import brain_defaults
+from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -44,7 +45,14 @@ async def multiply_bound(db: Database) -> list[dict[str, Any]]:
         " group_concat(CASE WHEN g.slot = '' THEN '/mcp' ELSE '/a/' || g.slot END, ', ') AS addresses"
         " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id WHERE a.revoked_at IS NULL GROUP BY g.agent_id HAVING COUNT(*) > 1"
     )
-    return [{**dict(r), "mixed": bool(r["plain"] and r["named"])} for r in rows]
+    return [
+        {
+            **dict(r),
+            "label": owner_label(r["agent_id"], r["display_name"]),
+            "mixed": bool(r["plain"] and r["named"]),
+        }
+        for r in rows
+    ]
 
 
 async def _target(db: Database, grant: Any) -> tuple[str, str, bool]:
