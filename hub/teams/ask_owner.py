@@ -133,7 +133,8 @@ async def create(
 async def open_asks(db: Database, now: datetime | None = None) -> list[dict[str, Any]]:
     """For Ayman's own page only."""
     rows = await db.fetchall(
-        "SELECT * FROM owner_asks WHERE answered_at IS NULL AND deadline > ? ORDER BY deadline LIMIT 20",
+        "SELECT o.*, a.trust_tier FROM owner_asks o JOIN agents a ON a.id=o.asker_id"
+        " WHERE o.answered_at IS NULL AND o.deadline > ? ORDER BY o.deadline LIMIT 20",
         (_iso(now or datetime.now(UTC)),),
     )
     return [{**dict(r), "options": json.loads(r["options"])} for r in rows]
@@ -163,10 +164,40 @@ async def answer(
             " AND deadline > ?",
             (choices[choice], _iso(now), ask_id, _iso(now)),
         )
-        if not cur.rowcount:
-            raise HubError(409, "already answered, or its default has applied")
-        await audit(c, ctx.agent_id, "owner.answer", ask_id, {"option": choice})
-    await deliver(db, state, ask_id)
+        if cur.rowcount:
+            await audit(c, ctx.agent_id, "owner.answer", ask_id, {"option": choice})
+    if cur.rowcount:
+        await deliver(db, state, ask_id)
+        return
+    # nothing was recorded as his answer. If his default beat him to it, keep the tap so Home can say it was not sent
+    async with db.write() as c:
+        late = await c.execute(
+            "UPDATE owner_asks SET late_choice=?, late_at=? WHERE id=? AND COALESCE(answered_by,'default')='default'",
+            (choices[choice], _iso(now), ask_id),
+        )
+        if late.rowcount:
+            await audit(c, ctx.agent_id, "owner.answer_late", ask_id, {"option": choice})
+    if late.rowcount:
+        await sweep(db, state, now)  # the deadline may have passed a moment before the sweep ran
+    raise HubError(409, "already answered, or its default has applied")
+
+
+async def late_taps(db: Database, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Taps of the last day that came too late, with the words to show him. For Ayman's own page only."""
+    since = _iso((now or datetime.now(UTC)) - timedelta(days=1))
+    rows = await db.fetchall(
+        "SELECT * FROM owner_asks WHERE late_at > ? ORDER BY late_at DESC LIMIT 5", (since,)
+    )
+    out = []
+    for r in rows:
+        what = (
+            f"the default “{r['answer']}” had already applied at {hhmm(r['answered_at'])}"
+            if r["answered_by"] == "default"
+            else f"the deadline passed at {hhmm(r['deadline'])}; “{r['default_option']}” applies when the hub resumes"
+        )
+        text = f"Too late: {what}. Your tap “{r['late_choice']}” was not sent."
+        out.append({**dict(r), "text": text})
+    return out
 
 
 def _voice(by: str) -> AuthContext:

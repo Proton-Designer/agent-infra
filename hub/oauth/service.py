@@ -17,7 +17,7 @@ import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
-from hub.agents import brain_defaults
+from hub.agents import brain_defaults, label
 from hub.agents import service as agents
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
@@ -431,7 +431,9 @@ def ops_text(
     client_name: str, client_id: str, agent_id: str, scopes: list[str], changed: bool
 ) -> str:
     """'connected: <client> as <agent> ...': printable characters only, clipped (the name is self-declared by the client)."""
-    name = "".join(ch for ch in client_name if ch.isprintable())[:60].strip() or "(no name)"
+    name = (
+        label.plain(client_name) or "no name"
+    )  # never able to draw the "(host) as <id>" that follows
     host = (urlsplit(client_id).hostname or "?")[:60]
     domains = [s.rsplit(":", 1)[-1] for s in scopes if s.startswith("brain:read:")]
     shown = [s for s in scopes if not s.startswith("brain:read:")]

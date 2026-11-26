@@ -194,3 +194,47 @@ async def test_the_question_goes_to_ayman_only(on):
         "SECRET-QUESTION" not in rows[0]["body"]
     )  # the line is ids and time; the card shows the question
     assert await inbox(on, other) == []
+
+
+def test_public_connectors_are_never_offered_ask_owner():
+    """Listed only with HUB_ASK_OWNER, so it must not be in the public set (the public listing equals that set)."""
+    from hub.mcp import tools
+
+    assert not tools.REGISTRY["ask_owner"].public
+
+
+async def test_a_late_tap_is_recorded_and_ayman_is_told_it_was_not_sent(on):
+    token = await on.make("w1")
+    got = await ask(on, minutes=1)
+    async with on.db.write() as c:  # the minute is over, the sweep has not run yet
+        await c.execute("UPDATE owner_asks SET deadline='2000-01-01T00:00:00.000Z'")
+    c = await login(on)
+    r = await c.post(
+        "/dashboard/home/answer", data={"ask_id": got["ask_id"], "choice": 0}, headers=HX
+    )
+    assert r.status_code == 200
+    assert "Too late: the default “No, wait” had already applied at" in r.text
+    assert "Your tap “Yes” was not sent." in r.text and 'class="hm-opt"' not in r.text
+    now_row = await row(on, got["ask_id"])
+    assert (now_row["answered_by"], now_row["answer"], now_row["late_choice"]) == (
+        "default",
+        "No, wait",
+        "Yes",
+    )
+    [m] = await inbox(on, token)
+    assert m["from"]["id"] == "system"  # the asker hears only the default
+    assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='owner.answer_late'")
+    r = await c.post("/dashboard/home/done", data={"key": f"ask:{got['ask_id']}"}, headers=HX)
+    assert r.status_code == 200 and "Too late" not in r.text
+
+
+async def test_a_second_tap_on_an_answered_question_is_not_called_late(on):
+    await on.make("w1")
+    got = await ask(on)
+    c = await login(on)
+    for choice in (0, 1):
+        r = await c.post(
+            "/dashboard/home/answer", data={"ask_id": got["ask_id"], "choice": choice}, headers=HX
+        )
+        assert r.status_code == 200 and "Too late" not in r.text
+    assert (await row(on, got["ask_id"]))["late_at"] is None

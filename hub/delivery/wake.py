@@ -48,6 +48,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from hub.agents.label import owner_label
 from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
@@ -794,7 +795,7 @@ class WakeDispatcher:
                 await self._save_lapses()
         else:
             await self._owner_alert(
-                f"Doorbell for {name} failed ({error}): the GitHub PR comment on "
+                f"Doorbell for {owner_label(agent_id, name)} failed ({error}): the GitHub PR comment on "
                 f"{target.get('repo')}#{target.get('pr')} was not posted. "
                 + (
                     "Store a GitHub token in the Keychain item agent-hub-github."
@@ -942,8 +943,8 @@ class WakeDispatcher:
                 except ValueError:
                     name = agent_id
                 await self._owner_alert(
-                    f"{name}'s doorbell may have lapsed: no read in 20 minutes after a ring. "
-                    f"Open {name} once so it re-subscribes.",
+                    f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. "
+                    f"Open {owner_label(agent_id, name)} once so it re-subscribes.",
                     "doorbell_lapsed",
                     (agent_id, "lapsed"),
                     once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse

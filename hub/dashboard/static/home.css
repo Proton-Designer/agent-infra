@@ -47,3 +47,4 @@
 .hm-opts { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 6px; } .hm-opts form { margin:0; width:auto; }
 .hm-opt { font-size:13px; font-weight:600; padding:8px 14px; min-height:36px; border-radius:8px; border:1px solid var(--line2); background:var(--s2); color:var(--fg); cursor:pointer; overflow-wrap:anywhere; text-align:left; }
 .hm-opt:hover, .hm-opt:focus-visible { border-color:var(--accent); }
+.hm-late { color:var(--fg); font-weight:600; margin:6px 0; }

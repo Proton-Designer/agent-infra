@@ -15,6 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from hub.agents import services
+from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.console import service as svc
 from hub.console.text import reveal
@@ -97,16 +98,15 @@ async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
 
 
 def friendly_name(agent: str, info: dict[str, Any] | None) -> str:
-    """A person-readable name: "iMessage GTM tracker lead" for a team member, the display name, else the id with spaces."""
+    """A person-readable name with the verified id beside it (owner_label): "iMessage GTM tracker lead (id)" for a team
+    member, else the display name, else the id alone."""
     if agent == "jarvis-orch":
-        return "Jarvis"
+        return owner_label(agent, "Jarvis")
     i = info or {}
     t, role = i.get("team"), (i.get("role") or "").strip()
     if t and role:
-        return f"{t['name']} {role[:1].lower() + role[1:]}"
-    if i.get("display"):
-        return _text(i["display"], 60)
-    return agent.replace("-", " ").replace("_", " ")
+        return owner_label(agent, f"{t['name']} {role[:1].lower() + role[1:]}")
+    return owner_label(agent, i.get("display"))
 
 
 def _asks(data_json: str | None) -> list[str]:
@@ -273,11 +273,22 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             {
                 "key": f"ask:{q['id']}", "kind": "ask", "agent": None, "team": None, "count": 1, "since": q["created_at"],
                 "latest_at": q["created_at"], "summary": q["question"], "asks": [], "parts": [], "href": "", "_ops": [],
-                "title": f"{friendly_name(who, info.get(who))} asks you",
+                # the verified id is part of the name; a connector from outside says so too
+                "title": f"{friendly_name(who, info.get(who))} asks you"
+                + (f" · {q['trust_tier']} connector" if q["trust_tier"] in ("public", "external") else ""),
                 "ask": {
                     "id": q["id"], "from": who, "question": q["question"], "options": q["options"],
                     "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
                 },
+            }
+        )  # fmt: skip
+    for q in await ask_owner.late_taps(db, now):
+        title = f"{friendly_name(q['asker_id'], info.get(q['asker_id']))} asked you"
+        standalone.append(
+            {
+                "key": f"ask:{q['id']}", "kind": "ask", "agent": None, "team": None, "count": 1, "since": q["late_at"],
+                "latest_at": q["late_at"], "summary": q["text"], "asks": [], "parts": [], "href": "", "_ops": [],
+                "title": title, "ask": {"from": q["asker_id"], "question": q["question"], "late": q["text"]},
             }
         )  # fmt: skip
     return {"agents": list(cards.values()), "standalone": standalone, "hidden": hidden}
@@ -794,7 +805,8 @@ def _until(kind: str, now: datetime, zone: ZoneInfo) -> datetime:
 def _check_key(key: str) -> None:
     if not (
         re.fullmatch(
-            r"(agent:[A-Za-z0-9._-]{1,64}|ops:[A-Za-z0-9]{10,40}|paused|oauth|dod|ring)", key or ""
+            r"(agent:[A-Za-z0-9._-]{1,64}|(ops|ask):[A-Za-z0-9]{10,40}|paused|oauth|dod|ring)",
+            key or "",
         )
     ):
         raise HubError(422, "unknown item key")

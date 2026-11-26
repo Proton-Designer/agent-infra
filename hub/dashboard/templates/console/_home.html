@@ -18,8 +18,10 @@
 <article class="hm-row{% if i.ask %} hm-ask{% endif %}" data-key="{{ i.key }}">
 {% if i.ask %}<div class="hm-main"><div class="hm-sub" title="{{ i.ask.from }}">{{ i.title }} · {{ i.age }}</div>
 <div class="hm-title">{{ i.ask.question }}</div>
-<div class="hm-opts">{% for o in i.ask.options %}<form class="inline" hx-post="/dashboard/home/answer" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="ask_id" value="{{ i.ask.id }}"><input type="hidden" name="choice" value="{{ loop.index0 }}"><button type="submit" class="hm-opt">{{ o }}</button></form>{% endfor %}</div>
-<div class="hm-sub">No answer by {{ i.ask.deadline }}: “{{ i.ask.default }}” applies.</div></div>
+{% if i.ask.late %}<div class="hm-sub hm-late" role="status">{{ i.ask.late }}</div>
+<form class="inline" hx-post="/dashboard/home/done" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ i.key }}"><button type="submit" class="hm-link">Done</button></form></div>
+{% else %}<div class="hm-opts">{% for o in i.ask.options %}<form class="inline" hx-post="/dashboard/home/answer" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="ask_id" value="{{ i.ask.id }}"><input type="hidden" name="choice" value="{{ loop.index0 }}"><button type="submit" class="hm-opt">{{ o }}</button></form>{% endfor %}</div>
+<div class="hm-sub">No answer by {{ i.ask.deadline }}: “{{ i.ask.default }}” applies.</div></div>{% endif %}
 {% else %}<div class="hm-main"><div class="hm-title"{% if i.tip %} title="{{ i.tip }}"{% endif %}>{{ i.short }}</div>
 <div class="hm-sub">{% if i.name %}{{ i.name }} · {% endif %}{% if i.team and not (i.name and i.team.name in i.name) %}{{ i.team.name }} · {% endif %}{{ i.age }}{% if i.count > 1 %} · {{ i.count }} items{% endif %}</div></div>
 <a class="hm-answer" href="{{ i.actions.answer }}">Answer</a>

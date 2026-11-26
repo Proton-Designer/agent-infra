@@ -762,7 +762,8 @@ async def briefing(ctx: Context) -> dict[str, Any]:
 @tool(
     "Ask Ayman one question with 2-5 fixed answers, without waiting: he taps one in his console and you get HIS message "
     "(owner_verified); if he has not by the deadline, YOUR default applies and the hub (system, which is not him and approves "
-    "nothing) tells you. Name a default that is safe to carry out without him. At most 3 open questions."
+    "nothing) tells you. Name a default that is safe to carry out without him. At most 3 open questions.",
+    public=False,  # listed only with HUB_ASK_OWNER, so never part of the public set
 )
 async def ask_owner(
     ctx: Context,

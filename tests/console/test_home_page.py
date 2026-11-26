@@ -131,7 +131,7 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
     r = await c.post("/dashboard/home/command", data={"body": "what needs me today?"}, headers=HX)
     assert (
         r.status_code == 200
-        and 'Waiting for <b title="jarvis-orch">Jarvis</b>' in r.text
+        and 'Waiting for <b title="jarvis-orch">Jarvis (jarvis-orch)</b>' in r.text
         and "/dashboard/channels/dm:ayman:jarvis-orch" in r.text
     )
     row = await hub.db.fetchone(
