@@ -171,7 +171,8 @@ async def _task_back(
 ) -> Any:
     """W2-1b: the task chain a NEW task for `targets` carries on, or None. As with @mentions, being handed the turn is what
     counts, whoever it is passed to next (a ring of any size): somebody gave the sender a task (mentioned it, or the sender took
-    it on) that is still open or inside the idle window, since a person last spoke; of those, the deepest. Once per turn and
+    it on) that is still open or inside the idle window, since a person last spoke; of those, the deepest. A task handed on under
+    a root that has been closed since counts no more, so the next piece of work starts at 0. Once per turn and
     target: not again until the sender has been handed another, so one task from an engineer does not stop a lead handing out
     work."""
     marks = ",".join("?" * len(targets))
@@ -184,6 +185,10 @@ async def _task_back(
         " FROM messages m JOIN tasks t ON t.message_id=m.id JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ?"
         " AND m.sender_id != ? AND (t.assignee_id=? OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?))"
         " AND (t.state NOT IN ('review','completed','failed','canceled') OR m.created_at >= ?)"
+        # depth belongs to the root task: what was handed on under it is over once the root is closed after it
+        " AND (m.chain_id IS NULL OR m.chain_id=m.id OR NOT EXISTS (SELECT 1 FROM messages u WHERE u.room_id=m.room_id"
+        " AND u.thread_root=m.chain_id AND u.kind='task_update' AND u.seq > m.seq"
+        " AND json_extract(u.data,'$.state') IN ('review','completed','failed','canceled')))"
     )
     args = (room_id, spoke, sender_id, sender_id, sender_id, cutoff)
     async with conn.execute(

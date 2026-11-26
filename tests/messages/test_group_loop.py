@@ -510,3 +510,44 @@ async def test_a_ring_of_new_tasks_is_one_chain_and_stopped(tmp_path, monkeypatc
                         "update_task", {"message_id": parse(r)["id"], "task_state": "completed"}
                     )
             assert stopped and max(hops) == 5 and len(hops) <= 6, (hops, stopped)
+
+
+async def test_cross_handed_subtasks_do_not_pile_up_over_rounds(tmp_path, monkeypatch):
+    """eng2: engineers handing subtasks to each other carried the depth from one round into the next (88 of 90)."""
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with (
+            env.session("lead") as lead,
+            env.session("e1") as e1,
+            env.session("e2") as e2,
+            env.session("e3") as e3,
+        ):
+            by = {"lead": lead, "e1": e1, "e2": e2, "e3": e3}
+
+            async def hand(who, other, title):
+                r = await by[who].call_tool(
+                    "post_task", {"room": rid, "title": title, "spec": "s", "mentions": [other]}
+                )
+                assert not r.is_error, (title, who, other, parse(r))
+                await by[other].call_tool("claim_task", {"message_id": parse(r)["id"]})
+                return other, parse(r)["id"]
+
+            made = 0
+            for n in range(10):
+                roots = [await hand("lead", e, f"r{n}{e}") for e in ("e1", "e2", "e3")]
+                assert [await _hop(env, i) for _, i in roots] == [0, 0, 0]
+                subs = [
+                    await hand(a, b, f"s{n}{a}{b}")
+                    for a in ("e1", "e2", "e3")
+                    for b in ("e1", "e2", "e3")
+                    if a != b
+                ]
+                made += len(roots) + len(subs)
+                assert max([await _hop(env, i) for _, i in subs]) <= 3, n
+                for who, task in subs[::-1] + roots:
+                    done = await by[who].call_tool(
+                        "update_task", {"message_id": task, "task_state": "completed"}
+                    )
+                    assert not done.is_error, parse(done)
+            assert made == 90
