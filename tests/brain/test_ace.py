@@ -190,7 +190,6 @@ def test_a_bullet_lands_in_its_section_as_a_reader_sees_it(body):
     "body",
     [
         "## Rules\n\n- a\n\n```\nopen code\n",
-        "## Rules\n\n- a\n\n<!--\nopen comment\n",
         "## Rules\n\n<pre>\nopen\n",
     ],
 )
@@ -224,3 +223,44 @@ def test_an_edit_in_the_middle_of_an_apply_leaves_the_bullets_waiting(tmp_path, 
     assert proposals.apply(db, writer, made["id"], "librarian")["state"] == "pending"
     monkeypatch.setattr(drive, "read_full", real)
     assert proposals.apply(db, writer, made["id"], "librarian")["state"] == "applied"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Rules\n\n- a\n\n%%\nnot shown\n## Rules\n- hidden\n%%\n\n## Other\n",
+        "## Rules\n\n- a %% inline %%\n\n## Other\n",
+        "## Rules\n\n- a\n\n%% one line %%\n## Other\n",
+        "## Rules\n\ntext <!-- a comment\nthat goes on --> and ends\n\n## Other\n",
+        "## Rules\n\n- `%%` is code, so is\n\n```\n%%\n```\n\n## Other\n",
+    ],
+    ids=[
+        "obsidian-block",
+        "obsidian-inline",
+        "obsidian-line",
+        "mid-paragraph-html",
+        "marks-in-code",
+    ],
+)
+def test_a_bullet_never_lands_inside_a_comment(body):
+    text = HEAD + body
+    new, n = ace.add_bullets(text, "Rules", ["ZZ new"])
+    assert n == 1 and inserted_only(text, new)
+    seen = section_of(HEAD + ace._visible(new.removeprefix(HEAD)), "Rules")  # noqa: SLF001  what a reader is shown
+    assert "ZZ new" in seen, new
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Rules\n\n- a %% opened\nstill hidden\n",
+        "## Rules\n\n- a\n\n%%\nnever closed\n",
+        "## Rules\n\ntext <!-- open\n",
+    ],
+)
+def test_an_unclosed_comment_never_swallows_a_bullet(body):
+    try:
+        new, _ = ace.add_bullets(HEAD + body, "Rules", ["ZZ new"])
+    except ace.AceError:
+        return
+    assert "ZZ new" in ace._visible(new.removeprefix(HEAD))  # noqa: SLF001  put BEFORE the comment, never in it

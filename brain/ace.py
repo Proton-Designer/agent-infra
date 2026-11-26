@@ -55,10 +55,59 @@ def check(section: object, bullets: object) -> tuple[str, list[str]]:
     return section.strip().lstrip("#").strip(), out
 
 
+_COMMENTS = (
+    ("%%", "%%"),
+    ("<!--", "-->"),
+)  # Obsidian's, and HTML's (also opened in the middle of a paragraph)
+_CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
+
+
+def _visible(body: str) -> str:
+    """The body with everything a reader does not see in a comment turned into spaces, line for line, so that no heading or
+    list in a comment is taken for one. Marks inside code blocks and code spans are text. An unclosed comment hides the rest."""
+    lines = _LINE.findall(body)
+    code = {
+        i
+        for t in MarkdownIt("commonmark").parse(body)
+        if t.type in ("fence", "code_block") and t.map
+        for i in range(*t.map)
+    }
+    out: list[str] = []
+    closing = ""  # the mark that ends the comment we are in
+    for number, line in enumerate(lines):
+        if not closing and number in code:
+            out.append(line)
+            continue
+        end = len(line.rstrip("\r\n"))
+        spans = [] if closing else [m.span() for m in _CODE_SPAN.finditer(line[:end])]
+        chars, i = list(line), 0
+        while i < end:
+            if closing:
+                if line.startswith(closing, i):
+                    chars[i : i + len(closing)] = " " * len(closing)
+                    i, closing = i + len(closing), ""
+                    continue
+                chars[i] = " "
+                i += 1
+                continue
+            inside = next((b for a, b in spans if a <= i < b), 0)
+            if inside:
+                i = inside
+                continue
+            opened = next(((o, c) for o, c in _COMMENTS if line.startswith(o, i)), None)
+            if opened:
+                chars[i : i + len(opened[0])] = " " * len(opened[0])
+                i, closing = i + len(opened[0]), opened[1]
+                continue
+            i += 1
+        out.append("".join(chars))
+    return "".join(out)
+
+
 def _parse(body: str) -> list[Any]:
     """CommonMark block tokens, each with the lines it covers. What a heading, a list, a code block or a comment is, is the
     parser's to say: no line rules of our own."""
-    return MarkdownIt("commonmark").parse(body)
+    return MarkdownIt("commonmark").parse(_visible(body))
 
 
 def _headings(tokens: list[Any]) -> list[tuple[int, int, str]]:
@@ -122,7 +171,7 @@ def add_bullets(text: str, section: str, bullets: list[str]) -> tuple[str, int]:
     if not new:
         return text, 0
 
-    plain = [ln.rstrip("\r\n") for ln in lines[skip:]]
+    plain = [ln.rstrip("\r\n") for ln in _LINE.findall(_visible(body))]
     blocks = [t for t in tokens if t.level == 0 and t.map is not None and start <= t.map[0] < end]
     last = blocks[-1] if blocks else None
     filled = [i for i in range(start, end) if plain[i].strip()]
