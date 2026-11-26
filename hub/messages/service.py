@@ -92,6 +92,38 @@ async def _person_spoke_at(conn: Any, room_id: str) -> int:
     return row["s"] if row else 0
 
 
+async def _mention_prev(
+    conn: Any, room_id: str, sender_id: str, mentions: list[str], now_ts: str
+) -> list[Any]:
+    """W2-1: what a post @mentioning agents in a group room continues. For each mentioned agent who has @mentioned the sender
+    since a person last spoke there: the NEWEST message of that exchange (either direction, so posting twice cannot slip past
+    the limit), if it is still inside the idle window. Without this, two agents posting top-level @mentions at each other stayed
+    at hop 0 for ever."""
+    spoke = await _person_spoke_at(conn, room_id)
+
+    async def newest(by: str, of: str) -> Any:
+        async with conn.execute(
+            "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.sender_id=? AND m.seq > ? AND m.mentions IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?) ORDER BY m.seq DESC LIMIT 1",
+            (room_id, by, spoke, of),
+        ) as cur:
+            return await cur.fetchone()
+
+    found = []
+    for other in mentions:
+        if other == sender_id:
+            continue
+        theirs = await newest(other, sender_id)
+        if theirs is None:  # they never addressed the sender: this is not an exchange (yet)
+            continue
+        mine = await newest(sender_id, other)
+        last = mine if mine is not None and mine["seq"] > theirs["seq"] else theirs
+        if not _idle(last, now_ts):
+            found.append(last)
+    return found
+
+
 async def _compute_hop(
     conn: Any,
     room: Any,
@@ -100,26 +132,32 @@ async def _compute_hop(
     sender_kind: str,
     tier: str,
     now_ts: str,
-) -> tuple[int, str | None]:
-    """(hop, chain id of the message this one continues). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
+    mentions: list[str] | None = None,
+) -> tuple[int, str | None, str | None]:
+    """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
-    loop for ever); a group post that is not a reply has hop 0. A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
+    loop for ever); a group post that is not a reply has hop 0 unless it @mentions an agent who @mentioned the sender (W2-1). A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
     a new top-level DM message after a long silence starts a new chain."""
-    if not _is_agent(sender_kind, tier) or (root is None and room["kind"] != "dm"):
-        return 0, None
+    if not _is_agent(sender_kind, tier):
+        return 0, None, None
     before = []
+    answered: list[Any] = []
     if root is not None:
         before.append(await _chain_prev(conn, room["id"], root))
     if room["kind"] == "dm":
         last = await _chain_prev(conn, room["id"], None)
         if root is None and limits_cfg.CHAINS and last is not None and _idle(last, now_ts):
-            return 0, None
+            return 0, None, None
         before.append(last)
         spoke = await _person_spoke_at(
             conn, room["id"]
         )  # a person anywhere in the DM reopens every thread of it
         before = [m for m in before if m is not None and m["seq"] >= spoke]
+    elif mentions:  # a group room, threaded or not
+        answered = await _mention_prev(conn, room["id"], sender_id, mentions, now_ts)
+        before += answered
     best: tuple[int, str | None] = (0, None)
+    cause: str | None = None
     for last in before:
         hop = _depth(last, sender_id)
         if hop > best[0] or (
@@ -129,7 +167,8 @@ async def _compute_hop(
             and _is_agent(last["kind"], last["trust_tier"])
         ):
             best = (hop, last["chain_id"] or last["id"])
-    return best
+            cause = last["id"] if any(last is a for a in answered) else None
+    return best[0], best[1], cause
 
 
 async def _pair_paused(conn: Any, room_id: str, chain: str, sender_id: str) -> bool:
@@ -221,7 +260,7 @@ async def send_message(
             },
         ) from None
     except _HopLimit as e:
-        await _hop_alert(db, ctx, room, e.root)
+        await _hop_alert(db, ctx, room, e.root, e.mention)
         raise HubError(
             409,
             {
@@ -255,11 +294,13 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> 
 
 
 class _HopLimit(Exception):
-    def __init__(self, root: str | None) -> None:
-        self.root = root
+    def __init__(self, root: str | None, mention: bool = False) -> None:
+        self.root, self.mention = root, mention
 
 
-async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None) -> None:
+async def _hop_alert(
+    db: Database, ctx: AuthContext, room: Any, root: str | None, mention: bool = False
+) -> None:
     """Tell Ayman exactly once per tripped chain (a human reply reopens it, so a later trip is a
     new alert), and audit every refused send."""
     chain = root or room["id"]
@@ -297,7 +338,10 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
             # Ayman gets a push instead of waiting for the next poll.
             await system_posts.dispatch_owner(
                 c,
-                f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
+                f"Loop breaker: agents @mentioning each other in {room['name'] or room['id']} reached hop {HOP_LIMIT}; "
+                "that exchange is blocked until a person posts there."
+                if mention
+                else f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
                 "are blocked until a human replies.",
                 json.loads(data),
                 cls=attention.REPORT,
@@ -354,9 +398,11 @@ async def _insert(
             if parent is None or parent["room_id"] != room["id"]:
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
-        hop, chain = await _compute_hop(c, room, root, ctx.agent_id, sender_kind, ctx.tier, ts)
+        hop, chain, answers = await _compute_hop(
+            c, room, root, ctx.agent_id, sender_kind, ctx.tier, ts, mentions
+        )
         if hop >= HOP_LIMIT:
-            raise _HopLimit(root)
+            raise _HopLimit(root, mention=answers is not None)
         if hop and chain and await _pair_paused(c, room["id"], chain, ctx.agent_id):
             raise _PairLimit(chain)
         cur = await c.execute(
@@ -376,7 +422,7 @@ async def _insert(
                 ts,
                 expires,
                 chain or msg_id,
-                thread_root,
+                thread_root or answers,
             ),
         )
         seq = cur.lastrowid
