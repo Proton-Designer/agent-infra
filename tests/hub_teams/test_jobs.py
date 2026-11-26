@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ def env(tmp_path):
         "AGENT_JOBS_PRESSURE_FILE": str(p),
         "AGENT_TEAM_AGENT": "eng",
     }
+    e.pop(jobs.HELD, None)  # this suite itself usually runs inside a job
     procs: list[subprocess.Popen] = []
 
     def start(*args: str, who: str = "eng") -> subprocess.Popen:
@@ -221,3 +223,48 @@ def test_only_an_unanswered_foreground_call_counts_as_blocked(tmp_path):
     assert blocked.blocked_seconds(f, now) == 400
     assert blocked.blocked_seconds(f, 1000.0 + 200) == 0  # under five minutes
     assert blocked.blocked_seconds(tmp_path / "none", now) == 0
+
+
+def test_a_job_that_calls_agent_job_does_not_wait_for_itself(env):
+    inner = (sys.executable, str(JOBS))
+    nested = env.start("test", "--", *inner, "test", "--", "/bin/echo", "x")
+    out, err = nested.communicate(timeout=15)
+    assert nested.returncode == 0 and out == "x\n" and "waiting" not in err
+    # through a script, and through a deploy in between
+    via = env.start("test", "--", *inner, "deploy", "--", "/bin/sh", "-c", "exit 7")
+    assert via.wait(15) == 7
+    refused = env.start("deploy", "--", *inner, "test", "--", "/bin/echo", "no")
+    out, err = refused.communicate(timeout=15)
+    assert refused.returncode == 2 and out == "" and "refused" in err
+    assert env.start("test", "--", *inner, "build", "--", "/no/such/command").wait(15) == 127
+
+
+def test_stopping_the_outer_job_stops_the_nested_one_and_a_left_over_marker_still_queues(env):
+    log = env.dir / "log"
+    code = f"echo start-in >> {log}; sleep 30; echo end-in >> {log}"
+    outer = env.start("test", "--", sys.executable, str(JOBS), "test", "--", "/bin/sh", "-c", code)
+    assert wait(lambda: lines(env) == ["start-in"])
+    # a process that outlived its job carries the old marker: it waits like anyone else
+    stale = subprocess.Popen(
+        [sys.executable, str(JOBS), "test", "--", "/bin/sh", "-c", f"echo stale >> {log}"],
+        env={**env.env, jobs.HELD: "heavy=1"},
+    )
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    outer.send_signal(signal.SIGTERM)
+    assert outer.wait(15) == 128 + signal.SIGTERM and stale.wait(15) == 0
+    time.sleep(0.3)
+    assert lines(env) == ["start-in", "stale"]
+
+
+def test_the_image_copies_every_first_party_package_the_hub_imports():
+    root = JOBS.parent.parent
+    first_party = {p.parent.name for p in root.glob("*/__init__.py")}
+    copied = set(re.findall(r"^COPY (\w+) \./", (root / "Dockerfile").read_text(), re.M))
+    seen, todo = set(), ["hub", "brain"]
+    while todo:
+        pkg = todo.pop()
+        seen.add(pkg)
+        for src in (root / pkg).rglob("*.py"):
+            found = set(re.findall(r"^\s*(?:from|import) (\w+)", src.read_text(), re.M))
+            todo += [n for n in found & first_party if n not in seen and n not in todo]
+    assert seen <= copied, seen - copied

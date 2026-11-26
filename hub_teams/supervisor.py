@@ -1003,7 +1003,9 @@ class TeamSupervisor:
                 f["identity"] = self._ident.get(spec.slug, {}).get(f["agent_id"])
             if f["agent_id"] in events:
                 f["identity_relaunched"] = True
-            if f["state"] != "down" and (n := self._blocked_s(spec, f["agent_id"])):
+            if f["state"] == "busy" and (
+                n := self._blocked_s(spec, f["agent_id"])
+            ):  # idle: a call cut off by a restart
                 f["blocked_s"] = n
         try:
             out = self.api.member_state(spec.slug, self.host, facts, pause)

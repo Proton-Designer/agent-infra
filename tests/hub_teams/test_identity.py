@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -947,3 +948,18 @@ def test_a_model_restart_stays_queued_until_the_start_succeeds(idrig):
     idrig.tick(40)
     assert calls == [E1] * 3 and idrig.reg.memory("agent-hub")["restart_at_idle"] == []
     assert [e for e, _ in idrig.logs].count("model_restart") == 1
+
+
+def test_only_a_busy_member_is_reported_blocked_in_a_long_command(idrig, monkeypatch):
+    """TASK-214: a member killed mid-call and resumed keeps an unanswered call in its transcript while it sits idle."""
+    monkeypatch.setattr(idrig.sup, "_blocked_s", lambda spec, agent_id: 400)
+    facts = [
+        {"agent_id": a, "state": s, "ctx_pct": None}
+        for a, s in ((E1, "busy"), (E2, "idle"), (LEAD, "down"))
+    ]
+    idrig.sup._report(SimpleNamespace(slug="agent-hub", members=[]), idrig.now, "running", facts)  # type: ignore[arg-type]
+    assert {a: f.get("blocked_s") for a, f in idrig.last_report().items()} == {
+        E1: 400,
+        E2: None,
+        LEAD: None,
+    }

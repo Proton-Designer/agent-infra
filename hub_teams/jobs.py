@@ -8,6 +8,10 @@ Lanes: `test` and `build` share ONE slot per host (niced; they also wait while m
 so a short deploy never queues behind a 15-minute test suite, and two deploys never overlap. Each slot is served first come, first
 served. The slot is an flock, so a holder that dies frees it by itself; waiting tickets of dead processes are dropped.
 
+Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
+AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
+trees taking the two slots in opposite orders could wait for each other for ever.
+
 State: $AGENT_JOBS_DIR (default ~/.local/state/agent-jobs), shared by every team on the host. Standard library only and valid for any
 python3: the team launcher copies this file to `<home>/.agent-team/bin/agent-job`.
 """
@@ -35,6 +39,7 @@ USE_LANES = (
 )
 LANES = {"test": "heavy", "build": "heavy", "deploy": "deploy"}  # lane -> slot
 HEAVY = "heavy"
+HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 POLL_S = 0.5
 SAY_EVERY_S = 30.0
 USAGE = (
@@ -116,6 +121,17 @@ def holder(slot: str) -> dict:
     return _read(state_dir() / f"{slot}.holder") or {"who": "?", "what": "?"}
 
 
+def _held() -> dict[str, int]:
+    """The lanes a surrounding job of ours holds NOW. A value left in the environment of something that outlived its job names a
+    pid that no longer holds the lane, so it counts for nothing."""
+    out = {}
+    for part in os.environ.get(HELD, "").split(","):
+        slot, _, pid = part.partition("=")
+        if slot in LANES.values() and pid.isdigit() and holder(slot).get("pid") == int(pid):
+            out[slot] = int(pid)
+    return out
+
+
 def _label(entry: dict) -> str:
     since = int(time.time() - float(entry.get("since") or time.time()))
     return f"{entry.get('who', '?')}: {entry.get('what', '?')} ({since}s)"
@@ -152,6 +168,18 @@ def _wait_turn(slot: str, ticket: Path) -> int:
 
 def run(lane: str, command: list[str], what: str = "") -> int:
     slot = LANES[lane]
+    held = _held()
+    if slot in held:  # nested in a job that has this lane: run in its process group, no queueing
+        try:
+            os.execvp(command[0], command)
+        except OSError as e:
+            _say(f"cannot start {command[0]}: {e.strerror}")
+            return 127
+    if slot == HEAVY and "deploy" in held:
+        _say(
+            f"refused: a {lane} job inside a deploy job can deadlock the lanes; run it before the deploy"
+        )
+        return 2
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
         "lane": lane,
@@ -182,7 +210,9 @@ def run(lane: str, command: list[str], what: str = "") -> int:
         note.write_text(json.dumps(entry))
         argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
         try:
-            child = subprocess.Popen(argv, start_new_session=True)
+            held[slot] = os.getpid()
+            env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
+            child = subprocess.Popen(argv, start_new_session=True, env=env)
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
