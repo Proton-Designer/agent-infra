@@ -20,7 +20,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.invisible import is_invisible
+from hub.invisible import is_invisible, joins
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 
@@ -93,7 +93,10 @@ def _text(value: Any) -> str:
             422, f"text: at most {TEXT_MAX} characters (point to the file or note instead)"
         )
     # Cc holds every other line break and tab (\n, \r, NEL, \x0b, \x1c); the shared set holds the rest
-    if any(unicodedata.category(ch) in ("Cc", "Cs") or is_invisible(ch) for ch in text):
+    if any(
+        unicodedata.category(ch) in ("Cc", "Cs") or (is_invisible(ch) and not joins(text, i))
+        for i, ch in enumerate(text)
+    ):
         raise HubError(422, "text: one plain line (no line breaks or hidden characters)")
     return text
 

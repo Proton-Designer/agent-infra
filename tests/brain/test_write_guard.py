@@ -294,3 +294,29 @@ def test_a_mark_or_joiner_allowed_in_prose_cannot_split_a_secret(mark):
     ):
         found = write_guard.check("body\n", f"body\n{split}\n")
         assert found and found[0] == "secret", split.encode("unicode_escape")
+
+
+# a family (man ZWJ woman ZWJ girl), a rainbow flag (selector before the joiner), a woman technologist (skin tone before it)
+EMOJI = (
+    "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+    "\U0001f3f3\ufe0f\u200d\U0001f308",
+    "\U0001f469\U0001f3fd\u200d\U0001f4bb",
+    "\U0001f3c3\u200d\u2640\ufe0f",
+)
+
+
+def test_a_joiner_inside_an_emoji_sequence_is_ordinary_in_text_and_never_in_a_name():
+    for emoji in EMOJI:
+        assert write_guard.scan(f"party {emoji} tonight") is None, ascii(emoji)
+        found = write_guard.check_name("a.md", f"a{emoji}.md")
+        assert found and found[0] == "invisible_chars", ascii(emoji)
+    for bad in (
+        "a\u200db",
+        "\U0001f468\u200db",
+        "a\u200d\U0001f469",
+        "\U0001f468\u200c\U0001f469",  # ZWNJ is not part of emoji
+        "\U0001f468\u200d\u200d\U0001f469",
+        "\ufe0f\u200d\U0001f469",  # a selector with no emoji before it
+    ):
+        found = write_guard.scan(bad)
+        assert found and found[0] == "invisible_chars", ascii(bad)

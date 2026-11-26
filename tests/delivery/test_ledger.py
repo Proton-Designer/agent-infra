@@ -266,3 +266,17 @@ async def test_a_refused_supersede_or_message_leaves_nothing_behind(hub, on, mon
     assert await ledger.lines(hub.db, tid) == before
     rows = await hub.db.fetchall("SELECT superseded_by FROM task_ledger WHERE id=?", (top,))
     assert rows[0]["superseded_by"] is None
+
+
+async def test_urdu_joiners_and_emoji_are_kept_and_a_stray_joiner_is_refused(hub, on):
+    await people(hub)
+    tid = await task(hub)
+    ok = (
+        "\u0645\u06cc\u200c\u0631\u0648\u0645",
+        "ship it \U0001f468\u200d\U0001f469\u200d\U0001f467",
+    )
+    for text in ok:
+        await add(hub, "w1", tid, text=text)
+    assert [x["text"] for x in (await ledger.lines(hub.db, tid))["lines"]] == list(ok)
+    for bad in ("pay\u200dment", "pay\u200cment", "a\u200fb"):
+        await refused(add(hub, "w1", tid, text=bad), 422)
