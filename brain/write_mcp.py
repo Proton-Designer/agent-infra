@@ -294,6 +294,21 @@ class Writer:
             raise WriteRefused("that file is not inside the Atlas folder")
         return meta
 
+    def _guarded_folder(self, folder_id: str) -> dict[str, Any]:
+        """A live folder inside Atlas (TASK-246: the proposal applier looks at a move's destination before moving)."""
+        self._check_id(folder_id, "new_parent_id")
+        try:
+            meta = self.drive.get(folder_id)
+        except Exception:
+            raise WriteRefused("cannot read the destination folder") from None
+        if (
+            meta.get("mimeType") != FOLDER_MIME
+            or meta.get("trashed")
+            or not self.in_atlas(folder_id)
+        ):
+            raise WriteRefused("the destination is not a live folder inside the Atlas folder")
+        return meta
+
     def _log(
         self, tool: str, meta: dict[str, Any], old: str | None, new: str | None, **extra: Any
     ) -> None:

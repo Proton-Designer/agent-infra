@@ -5,7 +5,11 @@ server, which alone holds the write credential; brain-mcp stays read only on Dri
 the revision again, and writes only if the note is still the one the proposal was made against. Otherwise the proposal is `stale`.
 So two agents on one base give one `applied` and one `stale`, never a lost update.
 
-Pointers only: a row holds the change (old/new text, header fields, a new title or folder), size-capped, never the note's body.
+A revision is the note's modifiedTime AND where it is (parents, name): a move need not touch the time. At apply time the note is
+looked at again as a reader would: not trashed, inside the Brain, not under the private folder, not marked private, not restricted.
+
+Pointers only: a row holds the change (old/new text, header fields, a new title or folder), size-capped, never the note's body,
+and once decided only the name of the change.
 The file is a local SQLite db beside the indexer's state db (not Drive). A note that turns private or goes away takes its
 proposals with it (the indexer calls `forget_in`)."""
 
@@ -43,6 +47,7 @@ _REV = re.compile(r"^[A-Za-z0-9_\-]{1,200}$")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, base_modified TEXT NOT NULL, base_revision TEXT, ops TEXT NOT NULL,
+  base_parents TEXT NOT NULL, base_name TEXT NOT NULL,
   author TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
   decided_at TEXT, decided_by TEXT, owner_ok INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_proposals_state ON proposals(state, at);
@@ -129,10 +134,13 @@ def add(
     ops: Any,
     author: str,
     *,
+    base_parents: list[str],
+    base_name: str,
     base_revision: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """The CALLER has already checked that `author` may read this note and that it is neither private nor restricted."""
+    """The CALLER has already checked that `author` may read this note and that it is neither private nor restricted, and passes
+    where it is now (parents, name) as it read it."""
     if not _TS.match(base_modified or ""):
         raise ProposalError(422, "base_modified must be the modified_time you read")
     if base_revision is not None and not _REV.match(base_revision):
@@ -148,23 +156,21 @@ def add(
         if n >= PENDING_PER_AUTHOR:
             raise ProposalError(429, f"you already have {n} proposals waiting")
         db.execute(
-            "INSERT INTO proposals(id, note_id, base_modified, base_revision, ops, author, at) VALUES (?,?,?,?,?,?,?)",
-            (
-                pid,
-                note_id,
-                base_modified,
-                base_revision,
-                json.dumps([op], ensure_ascii=False),
-                author,
-                stamp,
-            ),
-        )
+            "INSERT INTO proposals(id, note_id, base_modified, base_revision, ops, author, at, base_parents, base_name)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (pid, note_id, base_modified, base_revision, json.dumps([op], ensure_ascii=False), author, stamp,
+             json.dumps(sorted(base_parents)), base_name),
+        )  # fmt: skip
     return {"id": pid, "note_id": note_id, "state": "pending"}
+
+
+# a decided proposal keeps the name of its change and nothing of the note
+_BLANKED = "ops=json_array(json_object('op', json_extract(ops, '$[0].op'))), base_name=''"
 
 
 def _expire(db: sqlite3.Connection, now: datetime) -> None:
     db.execute(
-        "UPDATE proposals SET state='expired', reason='not applied in time', decided_at=?"
+        f"UPDATE proposals SET state='expired', reason='not applied in time', decided_at=?, {_BLANKED}"  # noqa: S608
         " WHERE state='pending' AND at < ?",
         (_iso(now), _iso(now - timedelta(days=EXPIRE_DAYS))),
     )
@@ -177,6 +183,8 @@ def _row(r: sqlite3.Row) -> dict[str, Any]:
         "note_id": r["note_id"],
         "base_modified": r["base_modified"],
         "base_revision": r["base_revision"],
+        "base_parents": json.loads(r["base_parents"]),
+        "base_name": r["base_name"],
         "ops": ops,
         "op": ops[0]["op"],
         "author": r["author"],
@@ -221,7 +229,7 @@ def _decide(
     db: sqlite3.Connection, pid: str, state: str, reason: str, who: str, now: datetime
 ) -> bool:
     cur = db.execute(
-        "UPDATE proposals SET state=?, reason=?, decided_at=?, decided_by=? WHERE id=? AND state='pending'",
+        f"UPDATE proposals SET state=?, reason=?, decided_at=?, decided_by=?, {_BLANKED} WHERE id=? AND state='pending'",  # noqa: S608
         (state, reason[:300], _iso(now), who, pid),
     )
     return cur.rowcount == 1
@@ -274,10 +282,56 @@ def forget_in(path: str, note_id: str) -> None:
         db.execute("DELETE FROM proposals WHERE note_id=?", (note_id,))
 
 
-def _moved(writer: Any, note_id: str, base: str) -> bool:
-    """Is the note a different revision now? False when it cannot be read at all (that refusal stands as it is)."""
+def _moved(writer: Any, p: dict[str, Any], meta: dict[str, Any]) -> bool:
+    """Is it another revision than the one proposed against? Content time, revision id, folder or name."""
+    revision = meta.get("headRevisionId")
+    return (
+        meta.get("modifiedTime") != p["base_modified"]
+        or sorted(meta.get("parents") or []) != p["base_parents"]
+        or meta.get("name") != p["base_name"]
+        or bool(p["base_revision"] and revision and revision != p["base_revision"])
+    )
+
+
+def _folders(writer: Any, parents: list[str]) -> list[str]:
+    """Folder names from the Brain root down to the folder holding something. Refused when there is not exactly one way up."""
+    names: list[str] = []
+    for _ in range(30):
+        if len(parents) != 1:
+            break
+        if parents[0] == writer.root:
+            return names[::-1]
+        folder = writer.drive.get(parents[0])
+        names.append(str(folder.get("name") or ""))
+        parents = list(folder.get("parents") or [])
+    raise ProposalError(409, "cannot tell where in the Brain this is")
+
+
+def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
+    """Would a reader be refused this note if it lay under `folders`? The indexer's rules: the top-level private folder,
+    `visibility: private`, and the restricted domains. Anything that cannot be read counts as closed."""
+    from brain.docs import doc_is_private, normalize_export
+    from brain.mcp.access import RESTRICTED
+    from brain.parser import parse_note
+    from brain.write_mcp import DOC_MIME
+
+    if folders and folders[0].casefold() == "_private":
+        return True
+    name, mime = str(meta.get("name") or ""), str(meta.get("mimeType") or "")
+    text = writer.drive.read_full(meta["id"], mime)
+    if mime == DOC_MIME:
+        text = normalize_export(text)
+        if doc_is_private(text):
+            return True
+    note = parse_note(text, filename=name, path="/".join([*folders, name]))
+    domain = (note.domain or "").casefold()
+    return note.private or any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
+
+
+def _changed_under_us(writer: Any, p: dict[str, Any]) -> bool:
+    """False when the note cannot be read at all (that refusal stands as it is)."""
     try:
-        return writer.drive.get(note_id).get("modifiedTime") != base
+        return _moved(writer, p, writer.drive.get(p["note_id"]))
     except Exception:  # noqa: BLE001
         return False
 
@@ -312,11 +366,11 @@ def apply(
         note, base = p["note_id"], p["base_modified"]
         try:
             meta = writer._guarded(note)  # noqa: SLF001  inside Atlas, not trashed, not a folder
-            revision = meta.get("headRevisionId")
-            if meta.get("modifiedTime") != base or (
-                p["base_revision"] and revision and revision != p["base_revision"]
-            ):
+            if _moved(writer, p, meta):
                 return end("stale", "note changed")
+            # looked at again, now, under the lease: it may have been closed without its time moving
+            if _closed(writer, meta, _folders(writer, list(meta.get("parents") or []))):
+                return end("rejected", "the note is private or restricted now")
             op = p["ops"][0]
             if op["op"] == "edit_note":
                 writer.edit_note(note, op["old_text"], op["new_text"], base)
@@ -325,10 +379,22 @@ def apply(
             elif op["op"] == "rename_note":
                 writer.rename_note(note, op["new_title"])
             else:
+                dest = writer._guarded_folder(op["new_parent_id"])  # noqa: SLF001
+                there = [
+                    *_folders(writer, list(dest.get("parents") or [])),
+                    str(dest.get("name") or ""),
+                ]
+                if op["new_parent_id"] == writer.root:
+                    there = []
+                if _closed(writer, meta, there):
+                    return end(
+                        "rejected",
+                        "that folder is private or restricted: a proposal cannot move a note there",
+                    )
                 writer.move_note(note, op["new_parent_id"])
         except WriteRefused as e:
             # whose fault is asked of the NOTE, not of the refusal's words (guards add their own, TASK-245)
-            if _moved(writer, p["note_id"], p["base_modified"]):
+            if _changed_under_us(writer, p):
                 return end("stale", "note changed")  # it moved between our read and the write
             return end("rejected", str(e))
         return end("applied")

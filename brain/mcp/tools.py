@@ -628,9 +628,12 @@ async def propose_edit(
     db = _proposals_db(state)
     if access.tier not in PRIVILEGED_TIERS:
         raise BrainError(403, "only the owner's local agents may propose changes")
-    ptr, meta, _, _ = await _live_note(state, access, drive_id)
-    domain = str(ptr.get("domain") or "").casefold()
-    if any(domain == r or domain.startswith(r + "/") for r in RESTRICTED):
+    ptr, meta, text, _ = await _live_note(state, access, drive_id)
+    live = parse_note(text, filename=meta.name, path=ptr.get("path"))
+    domains = {
+        str(d or "").casefold() for d in (ptr.get("domain"), live.domain)
+    }  # indexed AND as it reads now
+    if any(d == r or d.startswith(r + "/") for d in domains for r in RESTRICTED):
         raise BrainError(404, "no such note")  # no fragment of a restricted note is stored anywhere
     if meta.modified_time != base_modified:
         raise BrainError(409, "the note changed since you read it: read it again")
@@ -643,6 +646,8 @@ async def propose_edit(
             ops,
             access.agent_id,
             base_revision=base_revision,
+            base_parents=list(meta.parents),
+            base_name=meta.name,
         )
     except proposals.ProposalError as e:
         raise BrainError(e.status, e.message) from None

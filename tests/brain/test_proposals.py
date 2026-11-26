@@ -15,7 +15,7 @@ from brain.mcp import tools
 from brain.write_mcp import Writer, build_server
 from tests.brain.mcp_fakes import N
 from tests.brain.test_mcp_server import NOTES, open_stack
-from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive, mt
+from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive
 
 NOTE = "# a\n\nline one\nline two\n"
 
@@ -26,6 +26,20 @@ def world(tmp_path):
     drive.text[MD] = NOTE
     writer = Writer(drive, root_id=ROOT, log_path=str(tmp_path / "write.log"))
     return drive, writer, str(tmp_path / "proposals.db")
+
+
+def propose(db, drive, ops, who, base: str | None = None):
+    """A proposal against the note as it is in the fake Drive right now."""
+    now = drive.files[MD]
+    return proposals.add(
+        db,
+        MD,
+        base or now["modifiedTime"],
+        ops,
+        who,
+        base_parents=now["parents"],
+        base_name=now["name"],
+    )
 
 
 def edit(old: str, new: str) -> list[dict]:
@@ -46,9 +60,8 @@ def refused(status: int, fn, *a, **kw) -> None:
 
 def test_two_proposals_on_one_base_give_one_apply_and_one_stale(world):
     drive, writer, db = world
-    base = mt(drive, MD)
-    first = proposals.add(db, MD, base, edit("line one", "LINE ONE"), "w1")
-    second = proposals.add(db, MD, base, edit("line two", "LINE TWO"), "w2")
+    first = propose(db, drive, edit("line one", "LINE ONE"), "w1")
+    second = propose(db, drive, edit("line two", "LINE TWO"), "w2")
     assert [p["author"] for p in proposals.rows(db)] == ["w1", "w2"]
     assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "applied"
     got = proposals.apply(db, writer, second["id"], "librarian")
@@ -61,7 +74,7 @@ def test_two_proposals_on_one_base_give_one_apply_and_one_stale(world):
 
 def test_only_the_writer_or_ayman_applies_or_rejects(world):
     drive, writer, db = world
-    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    made = propose(db, drive, edit("line one", "x"), "w1")
     for actor in ("w1", "oauth-claude-ai-cb7f", "chatgpt", "agent-hub-eng3", ""):
         refused(403, proposals.apply, db, writer, made["id"], actor)
         refused(403, proposals.reject, db, made["id"], actor)
@@ -71,7 +84,7 @@ def test_only_the_writer_or_ayman_applies_or_rejects(world):
 
 def test_a_lease_blocks_a_second_applier_until_it_runs_out(world):
     drive, writer, db = world
-    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    made = propose(db, drive, edit("line one", "x"), "w1")
     now = datetime.now(UTC)
     assert proposals.lease(db, MD, "other", now) and not proposals.lease(db, MD, "third", now)
     refused(409, proposals.apply, db, writer, made["id"], "librarian", now)
@@ -85,10 +98,10 @@ def test_a_lease_blocks_a_second_applier_until_it_runs_out(world):
 
 def test_a_refused_write_is_rejected_and_a_drive_failure_leaves_it_waiting(world, monkeypatch):
     drive, writer, db = world
-    made = proposals.add(db, MD, mt(drive, MD), edit("not there", "x"), "w1")
+    made = propose(db, drive, edit("not there", "x"), "w1")
     got = proposals.apply(db, writer, made["id"], "librarian")
     assert got["state"] == "rejected" and "not found" in got["reason"]
-    again = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    again = propose(db, drive, edit("line one", "x"), "w1")
 
     def boom(*a):
         raise OSError("drive down")
@@ -108,7 +121,7 @@ def test_stale_or_rejected_is_decided_by_the_note_not_by_the_refusals_words(worl
     def guard(*a):  # a guard that happens to say "changed" while the note did not move
         raise WriteRefused("too much of the note would be changed: use smaller steps")
 
-    first = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    first = propose(db, drive, edit("line one", "x"), "w1")
     monkeypatch.setattr(writer, "edit_note", guard)
     assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "rejected"
 
@@ -116,14 +129,86 @@ def test_stale_or_rejected_is_decided_by_the_note_not_by_the_refusals_words(worl
         drive._touch(MD)  # noqa: SLF001
         raise WriteRefused("read it again")
 
-    second = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    second = propose(db, drive, edit("line one", "x"), "w1")
     monkeypatch.setattr(writer, "edit_note", raced)
     assert proposals.apply(db, writer, second["id"], "librarian")["state"] == "stale"
 
 
+PRIVATE, DEEN, OTHER = "PRIVATEFOLDER1", "DEENFOLDER0001", "OTHERFOLDER001"
+
+
+def folders(drive) -> None:
+    from brain.write_mcp import FOLDER_MIME
+
+    drive._add(PRIVATE, "_Private", FOLDER_MIME, ROOT)  # noqa: SLF001
+    drive._add("PERSONALFOLDR1", "Personal", FOLDER_MIME, ROOT)  # noqa: SLF001
+    drive._add(DEEN, "Deen", FOLDER_MIME, "PERSONALFOLDR1")  # noqa: SLF001
+    drive._add(OTHER, "Projects", FOLDER_MIME, ROOT)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("where", [PRIVATE, DEEN, OTHER])
+def test_a_note_moved_since_the_proposal_is_stale_even_when_its_time_did_not_move(world, where):
+    drive, writer, db = world
+    folders(drive)
+    made = propose(db, drive, edit("line one", "x"), "w1")
+    drive.files[MD]["parents"] = [where]  # a move that leaves modifiedTime alone
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "stale" and drive.calls == [] and drive.text[MD] == NOTE
+
+
+def test_two_moves_on_one_base_give_one_apply_and_one_stale(world, monkeypatch):
+    drive, writer, db = world
+    folders(drive)
+
+    def move(fid, add, remove):  # Drive need not touch modifiedTime on a move
+        drive.calls.append(("move", fid, add, remove))
+        drive.files[fid]["parents"] = [add]
+        return dict(drive.files[fid])
+
+    monkeypatch.setattr(drive, "move", move)
+    first = propose(db, drive, [{"op": "move_note", "new_parent_id": OTHER}], "w1")
+    second = propose(db, drive, [{"op": "move_note", "new_parent_id": ROOT}], "w2")
+    assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "applied"
+    assert proposals.apply(db, writer, second["id"], "librarian")["state"] == "stale"
+    assert [c[0] for c in drive.calls] == ["move"] and drive.files[MD]["parents"] == [OTHER]
+
+
+@pytest.mark.parametrize("where", [PRIVATE, DEEN])
+def test_a_proposal_cannot_move_a_note_into_a_private_or_restricted_folder(world, where):
+    drive, writer, db = world
+    folders(drive)
+    made = propose(db, drive, [{"op": "move_note", "new_parent_id": where}], "w1")
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert (
+        got["state"] == "rejected"
+        and "private or restricted" in got["reason"]
+        and drive.calls == []
+    )
+
+
+def test_a_note_marked_private_without_a_new_time_takes_no_write(world):
+    drive, writer, db = world
+    made = propose(db, drive, edit("line one", "x"), "w1")
+    drive.text[MD] = "---\nvisibility: private\n---\n" + NOTE
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "rejected" and "private" in got["reason"] and drive.calls == []
+
+
+def test_a_decided_proposal_keeps_only_the_name_of_its_change(world):
+    drive, writer, db = world
+    one = propose(db, drive, edit("line one", "SECRET-FRAGMENT"), "w1")
+    two = propose(db, drive, edit("line two", "OTHER-FRAGMENT"), "w2")
+    proposals.apply(db, writer, one["id"], "librarian")
+    proposals.reject(db, two["id"], "ayman")
+    kept = proposals.rows(db, None)
+    assert [p["ops"] for p in kept] == [[{"op": "edit_note"}]] * 2 and {
+        p["base_name"] for p in kept
+    } == {""}
+    assert "FRAGMENT" not in str(kept) and "line one" not in str(kept)
+
+
 def test_only_one_small_change_is_stored_never_the_note(world):
     drive, writer, db = world
-    base = mt(drive, MD)
     for bad in (
         [{"op": "update_note", "markdown": "the whole note"}],
         edit("a", "b") * 2,
@@ -133,12 +218,12 @@ def test_only_one_small_change_is_stored_never_the_note(world):
         [],
         "edit",
     ):
-        refused(422, proposals.add, db, MD, base, bad, "w1")
-    refused(422, proposals.add, db, MD, "yesterday", edit("a", "b"), "w1")
+        refused(422, propose, db, drive, bad, "w1")
+    refused(422, propose, db, drive, edit("a", "b"), "w1", base="yesterday")
     assert proposals.rows(db) == []
     for _ in range(proposals.PENDING_PER_AUTHOR):
-        proposals.add(db, MD, base, edit("a", "b"), "w1")
-    refused(429, proposals.add, db, MD, base, edit("a", "b"), "w1")
+        propose(db, drive, edit("a", "b"), "w1")
+    refused(429, propose, db, drive, edit("a", "b"), "w1")
     assert os.stat(db).st_mode & 0o777 == 0o600
     assert "line two" not in str(proposals.rows(db))
     proposals.forget_in(db, MD)  # the note turned private or went away
@@ -150,7 +235,7 @@ def test_only_one_small_change_is_stored_never_the_note(world):
 
 def test_old_proposals_expire(world):
     drive, writer, db = world
-    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    made = propose(db, drive, edit("line one", "x"), "w1")
     later = datetime.now(UTC) + timedelta(days=proposals.EXPIRE_DAYS + 1)
     assert proposals.rows(db, "pending", now=later) == []
     assert state_of(db, made["id"]) == "expired"
@@ -158,7 +243,7 @@ def test_old_proposals_expire(world):
 
 def test_the_writer_server_offers_apply_only_with_the_store(world):
     drive, writer, db = world
-    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "via server"), "w1")
+    made = propose(db, drive, edit("line one", "via server"), "w1")
 
     async def go():
         plain = sorted(t.name for t in await build_server(writer).list_tools())
