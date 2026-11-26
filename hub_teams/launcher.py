@@ -31,6 +31,9 @@ ASSETS = Path(__file__).parent / "assets"
 HOOK_SRC = Path(__file__).parent / "hooks" / "session_start.py"
 JOBS_SRC = Path(__file__).parent / "jobs.py"  # installed as bin/agent-job (TASK-214)
 DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
+# TASK-248: no team member starts subagents. A bare tool name in permissions.deny removes the tool, in every permission mode
+# (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
+SUBAGENT_DENY = ["Agent"]
 KEYCHAIN_ITEM = "agent-hub-team"
 
 
@@ -69,6 +72,7 @@ def desktop_allowed(spec: TeamSpec, m: Member) -> bool:
 def render_settings(spec: TeamSpec, m: Member) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
+    deny += SUBAGENT_DENY
     # the team's bypass mode was chosen when it was created: recorded as the documented setting (read from --settings), so the
     # one-time acceptance dialog does not appear and nothing answers it off the screen
     bypass = spec.policies.permission_mode == "bypassPermissions"

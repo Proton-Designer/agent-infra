@@ -284,7 +284,8 @@ def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
             and "pause-gate.sh" in pre
             and str(s.team_dir / "PAUSE") in pre
         )
-        assert "mcp__cua-driver__*" in cfg["permissions"]["deny"]
+        # TASK-248: the subagent tool is denied, beside (not instead of) what was already denied
+        assert cfg["permissions"]["deny"] == [*launcher.DESKTOP_DENY, "Agent"]
         assert cfg["permissions"]["defaultMode"] == "bypassPermissions"
         mcp = json.loads((md / "mcp.json").read_text())["mcpServers"]["hub"]
         assert mcp["env"]["HUB_TOKEN"] == "${HUB_TOKEN}" and mcp["env"]["HUB_CHANNEL_PUSH"] == "1"
@@ -304,7 +305,8 @@ def test_desktop_allowed_only_for_named_roles(tmp_path):
         m.agent_id: json.loads(json.dumps(launcher.render_settings(s, m)))["permissions"]["deny"]
         for m in s.members
     }
-    assert deny["alpha-team-lead-1"] and deny["alpha-team-engineer-1"] == []
+    assert deny["alpha-team-engineer-1"] == ["Agent"]  # no subagents, desktop or not (TASK-248)
+    assert deny["alpha-team-lead-1"] == [*launcher.DESKTOP_DENY, "Agent"]
 
 
 # ---------------------------------------------------------------- TASK-164: desktop roles, permission mode, quiet none
@@ -335,7 +337,8 @@ def test_lead_plus_managers_reaches_the_managers_settings_and_charter(tmp_path):
     )
     by = {m.role_key: m for m in s.members}
     deny = {k: launcher.render_settings(s, m)["permissions"]["deny"] for k, m in by.items()}
-    assert deny["lead"] == [] and deny["manager"] == [] and "mcp__cua-driver__*" in deny["engineer"]
+    assert deny["lead"] == ["Agent"] and deny["manager"] == ["Agent"]
+    assert deny["engineer"] == [*launcher.DESKTOP_DENY, "Agent"]  # every existing entry is kept
     mgr = charter.render_role_md(s, by["manager"])
     assert (
         "You MAY use desktop control" in mgr and "gui.lock" in mgr
