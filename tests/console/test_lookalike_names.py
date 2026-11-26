@@ -155,6 +155,7 @@ def test_no_new_reader_of_display_name_appears_unnoticed():
 
 
 KNOWN_READERS: dict[str, int] = {
+    "messages/attention.py": 2,  # owner lines: through owner_label
     "agents/passport.py": 4,
     "agents/router.py": 6,
     "agents/service.py": 21,
