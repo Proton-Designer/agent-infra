@@ -162,9 +162,11 @@ async def test_untrusted_text_is_escaped_in_the_form_and_the_card(hub):
     r = await c.post(
         "/dashboard/agents/register",
         headers=HX,
-        data={**GOOD, "display_name": "<img src=x onerror=alert(1)>"},
+        data={**GOOD, "display_name": '<img src=x onerror="a(1)">'},
     )
-    assert "<img" not in r.text and "&lt;img" in r.text
+    # the label loses the brackets (TASK-241b) and the template escapes what is left
+    assert "<img" not in r.text and 'onerror="a' not in r.text
+    assert "img src=x onerror=&#34;a1&#34; (research-bot)" in r.text
 
 
 async def test_the_cloud_path_shows_the_connector_address_and_pending_requests(hub):

@@ -38,8 +38,19 @@ def report(path: str, days: int = 7, clock=time.time) -> dict[str, Any]:
         ).fetchall()
         searches = db.execute("SELECT ids, read FROM searches WHERE ts>?", (since,)).fetchall()
         reads = {r[0] for r in db.execute("SELECT drive_id FROM reads WHERE ts>?", (since,))}
+        try:  # TASK-245; a log written before the table existed has none
+            refused = dict(
+                db.execute(
+                    "SELECT reason, COUNT(*) FROM refusals WHERE ts>? GROUP BY reason ORDER BY reason",
+                    (since,),
+                ).fetchall()
+            )
+        except sqlite3.OperationalError:
+            refused = {}
     finally:
         db.close()
+    if refused:
+        out["write_refusals"] = refused
     if not calls:
         return {**out, "note": "no data yet"}
     by_tool: dict[str, list[int]] = {}
@@ -89,12 +100,22 @@ def gate_lines(data: dict[str, Any]) -> list[str]:
     )
 
 
+def refusal_lines(data: dict[str, Any]) -> list[str]:
+    got = data.get("write_refusals")
+    return (
+        ["writes refused by the guards: " + ", ".join(f"{k} {n}" for k, n in got.items())]
+        if got
+        else []
+    )
+
+
 def table(data: dict[str, Any]) -> str:
     lines = [
         f"brain doctor: last {data['days']} days, usage log {data['log']}, eval {data['eval']}"
     ]
     if "calls" not in data:
-        return "\n".join([*lines, data.get("note", "no data yet"), *gate_lines(data)])
+        note = data.get("note", "no data yet")
+        return "\n".join([*lines, note, *refusal_lines(data), *gate_lines(data)])
     lines.append(f"{'tool':<18}{'calls':>7}{'p50 tok':>9}{'p95 tok':>9}{'total':>10}")
     lines += [
         f"{t:<18}{v['calls']:>7}{v['p50']:>9}{v['p95']:>9}{v['total']:>10}"
@@ -111,4 +132,4 @@ def table(data: dict[str, Any]) -> str:
         f"  retrieved {n['retrieved']}x, never read: {n['drive_id']}"
         for n in data["retrieved_never_read"]
     ]
-    return "\n".join([*lines, *gate_lines(data)])
+    return "\n".join([*lines, *refusal_lines(data), *gate_lines(data)])

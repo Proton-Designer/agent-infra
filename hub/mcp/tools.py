@@ -22,6 +22,7 @@ from pydantic import Field
 
 from hub.agents import passport
 from hub.agents import service as agents
+from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.delivery import briefing as briefings
@@ -286,6 +287,7 @@ async def list_agents(
             card = r.get("agent_card") or {}
             item.update(
                 display_name=r.get("display_name"),
+                label=owner_label(r["id"], r.get("display_name")),
                 machine=r.get("machine"),
                 lifecycle=r["lifecycle"],
                 task=r["presence"]["task"],

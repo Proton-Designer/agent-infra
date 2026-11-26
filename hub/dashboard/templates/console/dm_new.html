@@ -1,7 +1,7 @@
 {% extends "console/base_console.html" %}
 {% block title %}New message · Agent Hub{% endblock %}
 {% block content %}
-<section class="wide"><h2><a href="/dashboard/channels">Chat</a> / New message to <b>{{ agent.id }}</b> <span class="muted">{{ agent.kind }} · {{ agent.tier }}{% if agent.display_name %} · {{ agent.display_name }}{% endif %}</span></h2>
+<section class="wide"><h2><a href="/dashboard/channels">Chat</a> / New message to <b>{{ agent.id }}</b> <span class="muted">{{ agent.kind }} · {{ agent.tier }}{% if agent.name and agent.name != agent.id %} · {{ agent.name }}{% endif %}</span></h2>
 <p class="muted">There is no conversation with this agent yet. Your first message opens a direct message; the agent's contact policy and the hub's limits apply as for any sender, and the agent is woken the way its settings say.</p>
 {% include "console/_dm_post.html" %}
 </section>

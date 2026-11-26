@@ -21,6 +21,7 @@ from typing import Any
 import aiosqlite
 
 from hub.agents import alias
+from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
@@ -317,6 +318,7 @@ async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
         "owner": r["owner"],
         "machine": r["machine"],
         "display_name": r["display_name"],
+        "label": owner_label(r["id"], r["display_name"]),
         "purpose": r["purpose"] or ((tpl or {}).get("default_purpose") if tpl else None),
         "purpose_declared": bool(r["purpose"]),
         "created_at": r["created_at"],

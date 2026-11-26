@@ -48,6 +48,8 @@ class BrainMcpSettings(BaseSettings):
     # TASK-216 (default off = v1 behaviour): capped, paged tool output; and a local usage log for `brain doctor`
     budgets: bool = False
     usage_log: bool = False
+    # TASK-245: extra refusals on every Brain write (read by the writer processes, not by this server)
+    write_guards: bool = False
     usage_db: str = "data/brain-usage.db"
     # TASK-219: "v1" = full-text/vector search as before; "hybrid" = exact + BM25 (+ vector) with priors (brain/search.py)
     search: Literal["v1", "hybrid"] = "v1"
