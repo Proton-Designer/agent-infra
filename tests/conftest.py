@@ -15,6 +15,10 @@ from pathlib import Path
 import pytest
 from pydantic_settings import BaseSettings
 
+from tests import docker_env
+
+docker_env.configure()  # W2-13: before any test imports testcontainers
+
 _SETTINGS_MODULES = ("hub.config", "brain.config", "brain.mcp.config")
 _PREFIXES = ("HUB_", "BRAIN_", "NEO4J_")
 _KEEP_PREFIX = "NEO4J_TEST_"
