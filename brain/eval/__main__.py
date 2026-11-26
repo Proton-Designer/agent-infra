@@ -24,6 +24,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--questions", type=Path, required=True)
     r.add_argument("--domain", action="append", default=[], help="see only these domains (default: all)")  # fmt: skip
     r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--repeat", type=int, default=1, help="timed searches per question")
     return p
 
 
@@ -34,6 +35,7 @@ async def run(args: argparse.Namespace, reader: BrainReader) -> str:
         questions.load(args.questions),
         args.config,
         args.compare,
+        args.repeat,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
