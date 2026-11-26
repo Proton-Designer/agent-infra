@@ -156,6 +156,17 @@ async def messaging(c: Ctx) -> None:
     lines = [m for m in msgs if isinstance(m, str)]
     owner = [x for x in lines if "hello from the owner" in x]
     peer = [x for x in lines if "hello from a peer" in x]
+    await c.call(
+        a, "POST", f"/v1/dm/{b}/messages", json={"body": "with data", "data": {"smoke": "w214"}}
+    )
+    seen = await c.tool(b, "read_inbox", {"mark_read": False})
+    whole = (
+        [m for m in seen.get("messages", []) if "with data" in str(m)]
+        if isinstance(seen, dict)
+        else []
+    )
+    record("compact: small data arrives with the message", bool(whole) and '\n= {"smoke":"w214"}' in str(whole[0]),
+           str(whole[0]).split("\n")[0][:60] if whole else "not seen")  # fmt: skip
     record(
         "compact read_inbox: format and legend",
         str(got.get("format", "")).startswith("compact"),
@@ -642,6 +653,27 @@ async def role_addressing(c: Ctx) -> None:
     )
     r = await c.call(sender, "POST", f"/v1/dm/{TAG}-nobody@/messages", json={"body": "x"})
     record("an unknown role is refused (422)", r.status_code == 422, r.status_code)
+    # W2-2: a directive to a role nobody holds waits, then goes to the one granted later
+    later, third = f"{TAG}-later", n("r3")
+    c.make(third)
+    await c.call("ayman", "PUT", f"/v1/roles/{later}/holders/{third}")  # a role exists once granted
+    await c.call("ayman", "DELETE", f"/v1/roles/{later}/holders/{third}")
+    r = await c.call("ayman", "POST", "/v1/directives", json={"title": "role smoke", "definition_of_done": "seen",
+                     "assign": {"agent_ids": [f"{later}@"]}})  # fmt: skip
+    made = r.json() if r.status_code == 201 else {}
+    record("a directive to an unheld role waits", made.get("waiting_for") == [f"{later}@"] and made.get("assignees") == [],
+           r.status_code if r.status_code != 201 else made.get("waiting_for"))  # fmt: skip
+    if not made:
+        return
+    await c.call("ayman", "PUT", f"/v1/roles/{later}/holders/{third}")
+
+    async def assigned() -> Any:
+        got = (await c.call("ayman", "GET", f"/v1/directives/{made['id']}")).json()
+        return got if not got.get("waiting_for") and got.get("assignees") else None
+
+    got = await until(assigned, 90)
+    record("it is assigned once to the holder granted later", bool(got) and len(got["assignees"]) == 1,
+           len(got["assignees"]) if got else "still waiting after 90 s")  # fmt: skip
 
 
 async def decision_ledger(c: Ctx) -> None:

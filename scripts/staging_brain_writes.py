@@ -35,6 +35,8 @@ NAMES = (
     "bw: only Ayman's console login can accept",
     "bw: write guards refuse each class, note unchanged",
     "bw: refusals counted; control without guards writes",
+    "bw: playbook bullets are added, never rewritten",
+    "bw: a link suggestion never names a closed note",
 )
 
 
@@ -110,6 +112,11 @@ def vault(fake: Any) -> dict[str, str]:
         ("aud", "Audience.md", "business", note("Audience", "line one\nline two")),
         ("guard", "Guard.md", "business", note("Guard", words)),
         ("loose", "Loose.md", "business", note("Loose", words)),
+        ("play", "Playbook.md", "business", note("Playbook", "## Rules\n\n- keep the first rule", "playbook")),
+        ("linka", "Link Source.md", "business", note("Link Source", "source body")),
+        ("linkb", "Link Target.md", "business", note("Link Target", "target body")),
+        ("linkc", "Closing Target.md", "business", note("Closing Target", "closing body")),
+        ("linkd", "Other Source.md", "business", note("Other Source", "other body")),
         ("deen", "Quiet Hours.md", "deenf", note("Quiet Hours", "restricted body")),
         ("hidden", "Hidden.md", "privatef", note("Hidden", "private body")),
     ):  # fmt: skip
@@ -181,7 +188,7 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
     import uvicorn
 
     import brain.service as service
-    from brain import findings, nightly, proposals, rebuild_diff, write_mcp
+    from brain import findings, link_suggest, nightly, proposals, rebuild_diff, write_mcp
     from brain.config import BrainSettings
     from brain.mcp import __main__ as mcp_main
 
@@ -203,7 +210,8 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
         BRAIN_SERVICE_TOKEN_FILE=str(Path(c.a.scratch, "brain_service_token")), BRAIN_WRITE_LOG=str(work / "write.log"),
         BRAIN_GOOGLE_SA_KEY_FILE=str(work / "none"), BRAIN_TOKEN_FILE=str(work / "none"), BRAIN_HOST="127.0.0.1",
         BRAIN_INDEXER_V2="1", BRAIN_DETECTORS="1", BRAIN_NIGHTLY="1", BRAIN_PROPOSALS="1", BRAIN_WRITE_GUARDS="1",
-        BRAIN_ADMIN_VIEWS="1",
+        BRAIN_ADMIN_VIEWS="1", BRAIN_ACE="1", BRAIN_LINK_SUGGEST="1", BRAIN_BUDGETS="1", BRAIN_SEARCH="hybrid",
+        BRAIN_INDEX_NOTE="1",
     )  # fmt: skip
     # the one substitution: where the real wiring would build a Google client, it gets the fake Drive
     service.resolve_credentials = lambda *a, **kw: SimpleNamespace(creds=None, kind="fake")  # type: ignore[assignment]
@@ -236,21 +244,8 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
         # ---- indexer v2, detectors, rebuild diff, nightly -----------------------------------------------------------------------
         await indexer.bootstrap(rebuild=True)
         notes, edges = await live()
-        files = {
-            ids[k]
-            for k in (
-                "alpha",
-                "beta",
-                "gamma",
-                "mover",
-                "renamed",
-                "leased",
-                "aud",
-                "guard",
-                "loose",
-                "deen",
-            )
-        }
+        absent = {"root", "business", "archive", "personal", "deenf", "privatef", "hidden"}
+        files = {v for k, v in ids.items() if k not in absent}
         check(
             0,
             set(notes) == files,
@@ -467,6 +462,47 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
             and applied.get("state") == "applied" and ids["aud"] not in gone and proposals.get(db, hide["id"]) is None,
             f"before yes: {wait1.get('state')}/{wait2.get('state')}, direct write {direct.get('error')}; console {yes.status_code}; "
             f"then {applied.get('state')}; in graph: {ids['aud'] in gone}; its proposals kept: {proposals.get(db, hide['id']) is not None}",
+        )  # fmt: skip
+
+        before = drive.text(ids["play"])
+        bullets = [
+            {
+                "op": "add_bullets",
+                "section": "Rules",
+                "bullets": ["second rule", "keep the first rule"],
+            }
+        ]
+        added = await apply(await propose(p1, "play", bullets))
+        after = drive.text(ids["play"])
+        refused = await propose(
+            p1, "beta", [{"op": "add_bullets", "section": "", "bullets": ["x"]}]
+        )
+        left = iter(after.splitlines())
+        check(
+            13,
+            added.get("state") == "applied" and "- second rule" in after and after.count("keep the first rule") == 1
+            and all(any(x == y for y in left) for x in before.splitlines()) and isinstance(refused, str) and "422" in refused,
+            f"{added.get('state')}; on a note that is not a playbook: {str(refused)[-60:]}",
+        )  # fmt: skip
+
+        async def suggest(source: str, target: str) -> dict[str, Any]:
+            await link_suggest.propose(
+                fake, [link_suggest.Suggestion(ids[source], ids[target], 3.0, ())], db
+            )
+            return next(p for p in proposals.rows(db) if p["note_id"] == ids[source])
+
+        good = await apply(await suggest("linka", "linkb"))
+        closing = await suggest("linkd", "linkc")
+        fake.move(
+            ids["linkc"], ids["privatef"]
+        )  # closed after it was suggested; the indexer has not polled yet
+        bad = await apply(closing)
+        named = "Closing Target" in drive.text(ids["linkd"])
+        check(
+            14,
+            good.get("state") == "applied" and "[[Link Target]]" in drive.text(ids["linka"]) and bad.get("state") == "rejected"
+            and not named and "Closing Target" not in str(bad),
+            f"{good.get('state')}; target closed since: {bad.get('state')}, its title written: {named}",
         )  # fmt: skip
 
         await guards(drive, writes, ids, work, check)
