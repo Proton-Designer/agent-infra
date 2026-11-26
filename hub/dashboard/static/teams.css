@@ -253,3 +253,5 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 @media (prefers-reduced-motion: no-preference) { #loose.lfade .t-lview { animation:lfade .12s ease-out; } }
 @keyframes lfade { from { opacity:.35; } to { opacity:1; } }
 .t-lboard.filtered { grid-template-columns:minmax(0,1fr); }
+/* the "What the statuses mean" box sits between the team cards and the next section: give it the same gap as the cards */
+.t-grid + .t-help { margin:14px 0; } .t-help > summary { cursor:pointer; }
