@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 from hub.db.conn import Database
+from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
 OWNER = "ayman"
@@ -22,6 +23,7 @@ FULL_SQL = (
     "(m.sender_id='ayman' OR r.kind='dm'"
     " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
     " OR json_extract(m.data,'$.to')=:me"
+    f" OR {directive_sql()}"  # from the hub's delivery table, never from data
     " OR EXISTS (SELECT 1 FROM messages p WHERE p.id IN (m.thread_root, m.caused_by) AND p.sender_id=:me)"
     " OR EXISTS (SELECT 1 FROM messages mine WHERE mine.thread_root=m.thread_root AND mine.sender_id=:me)"  # I replied in it
     " OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.thread_root AND t.assignee_id=:me))"

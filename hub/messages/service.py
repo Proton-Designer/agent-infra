@@ -18,7 +18,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import reactions, system_posts
+from hub.messages import reactions, reserved, system_posts
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -160,6 +160,7 @@ async def send_message(
     limits: Limits,  # required: no silent unlimited path
     client_msg_id: str
     | None = None,  # TASK-228: the caller's own id for this send; a repeat returns the first result
+    from_hub: bool = False,  # hub code writing its own typed message; no request can set it
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -168,6 +169,8 @@ async def send_message(
     # before every limit: a retry of something already stored costs nothing and cannot be refused for having been sent
     if client_msg_id and (first := await _sent_committed(db, ctx.agent_id, client_msg_id)):
         return first
+    if not (from_hub or ctx.agent_id == "system"):
+        reserved.check_data(data)  # nobody else may pass for the hub's directives and notices
     room = await rooms.get_room(db, room_ref)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
@@ -426,6 +429,8 @@ async def send_dm(
         and (first := await _sent_committed(db, ctx.agent_id, key))
     ):
         return first
+    if not (kw.get("from_hub") or ctx.agent_id == "system"):
+        reserved.check_data(kw.get("data"))  # before a room is created for a refused message
     await limits.guard_paused(db, ctx)  # pause and send budget both apply BEFORE a room exists
     await limits.peek_send(db, ctx)
     to_agent = await alias.resolve(
