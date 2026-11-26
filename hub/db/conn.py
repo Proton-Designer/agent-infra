@@ -2,11 +2,14 @@
 
 One connection is shared, and SQLite shows a connection its own uncommitted rows. So a read made while ANOTHER task's write
 transaction was open saw half of it (a quota release notice without the message it releases; a message before its hold was
-stored). `fetchall` / `fetchone` therefore wait for the writer, except inside that writer's own transaction."""
+stored). `fetchall` / `fetchone` therefore wait for the writer, except inside that writer's own transaction. A read that waits
+longer than READ_WAIT_S is a bug (a write block that waits for somebody who is reading): it logs the write's call site and raises."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -14,8 +17,24 @@ from typing import Any
 
 import aiosqlite
 
+log = logging.getLogger("hub.db")
+READ_WAIT_S = 5.0
 # which write transaction the running code is part of (tasks started inside it inherit this; it means nothing once it ended)
 _TXN: ContextVar[object | None] = ContextVar("db_txn", default=None)
+
+
+class ReadStalled(RuntimeError):
+    """A read gave up waiting for a write transaction (never a normal condition: no write takes seconds)."""
+
+
+def _call_site() -> str:
+    """file:line (function) of the code that opened the write, past this module and contextlib."""
+    frame = sys._getframe(1)  # noqa: SLF001
+    while frame and frame.f_code.co_filename.endswith(("db/conn.py", "contextlib.py")):
+        frame = frame.f_back
+    if frame is None:
+        return "unknown"
+    return f"{frame.f_code.co_filename}:{frame.f_lineno} ({frame.f_code.co_name})"
 
 
 class Database:
@@ -25,6 +44,8 @@ class Database:
         self.conn = conn
         self._write_lock = asyncio.Lock()
         self._txn: object | None = None  # the open write transaction, if any
+        self._writer = ""  # where the open write was started, for the log
+        self.read_wait_s = READ_WAIT_S
 
     @classmethod
     async def open(cls, path: str, busy_timeout_ms: int = 5000) -> Database:
@@ -52,7 +73,9 @@ class Database:
     @asynccontextmanager
     async def write(self) -> AsyncIterator[aiosqlite.Connection]:
         """Exclusive write transaction: commits on success, rolls back on error or cancellation."""
+        site = _call_site()
         async with self._write_lock:
+            self._writer = site
             try:
                 await self._shielded(self.conn.execute("BEGIN IMMEDIATE"))
             except BaseException:
@@ -82,8 +105,21 @@ class Database:
         if self._txn is not None and _TXN.get() is self._txn:
             yield
             return
-        async with self._write_lock:
+        if not self._write_lock.locked():
+            await self._write_lock.acquire()  # free: no wait, no timer
+        else:
+            try:
+                await asyncio.wait_for(self._write_lock.acquire(), self.read_wait_s)
+            except TimeoutError:
+                message = (
+                    f"a read waited {self.read_wait_s:g} s for the write opened at {self._writer}"
+                )
+                log.error(message)
+                raise ReadStalled(message) from None
+        try:
             yield
+        finally:
+            self._write_lock.release()
 
     async def fetchall(self, sql: str, params: tuple | dict = ()) -> list[aiosqlite.Row]:
         async with self._reading(), self.conn.execute(sql, params) as cur:

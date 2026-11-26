@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
-from hub.db.conn import Database
+import pytest
+
+from hub.db.conn import Database, ReadStalled
 
 
 async def make(tmp_path) -> Database:
@@ -92,4 +95,34 @@ async def test_a_task_that_outlives_its_transaction_waits_like_anyone_else(tmp_p
         assert not child.done()  # an old transaction's task gets no view into this one
     await child
     assert seen == [2]
+    await db.close()
+
+
+async def test_a_write_that_waits_for_another_tasks_read_fails_fast_and_says_where(
+    tmp_path, caplog
+):
+    db = await make(tmp_path)
+    db.read_wait_s = 0.2
+    start = asyncio.Event()
+
+    async def outsider() -> int:  # created before the write: not part of its transaction
+        await start.wait()
+        return await count(db)
+
+    reader = asyncio.create_task(outsider())
+
+    async def the_stuck_write() -> None:
+        async with db.write() as c:
+            await c.execute("INSERT INTO t VALUES (1)")
+            start.set()
+            await reader  # a deadlock: it waits for a read that waits for this write
+
+    with caplog.at_level(logging.ERROR, logger="hub.db"), pytest.raises(ReadStalled) as stalled:
+        await asyncio.wait_for(the_stuck_write(), 5)
+    assert "test_isolation.py" in str(stalled.value) and "the_stuck_write" in str(stalled.value)
+    assert any("the_stuck_write" in r.getMessage() for r in caplog.records)
+    assert await count(db) == 0  # rolled back, and the database is usable again
+    async with db.write() as c:
+        await c.execute("INSERT INTO t VALUES (2)")
+    assert await count(db) == 1
     await db.close()
