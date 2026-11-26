@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from brain.graph import Neo4jGraph
+from brain.mcp import scope
 from brain.mcp.access import Access
 from brain.mcp.reader import Neo4jReader
 from brain.model import DriveFile, GenericRelation, Link, ParsedNote
@@ -143,5 +144,5 @@ async def test_cypher_read_runs_reads_and_neo4j_itself_refuses_writes(seeded: Ne
         await seeded.cypher("CREATE (:Evil)", {})  # keyword guard
     # defence in depth: even if the guard were bypassed, the READ transaction is refused by Neo4j
     with pytest.raises(Exception, match="(?i)read|write"):
-        await seeded._run("CREATE (:Evil)", {})  # noqa: SLF001
-    assert (await seeded._rows("MATCH (e:Evil) RETURN count(e) AS c", {}))[0]["c"] == 0  # noqa: SLF001
+        await seeded._run(scope.admin("CREATE (:Evil)", {}))  # noqa: SLF001
+    assert (await seeded.cypher("MATCH (e:Evil) RETURN count(e) AS c", {}))[0][0]["c"] == 0
