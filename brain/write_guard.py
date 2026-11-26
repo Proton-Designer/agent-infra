@@ -14,6 +14,7 @@ import yaml
 
 from brain import v2
 from brain.docs import normalize_export
+from hub.invisible import BIDI, is_invisible
 
 REWRITE_FRACTION = 0.60  # of the old body's words that a write may drop or replace
 REWRITE_FLOOR_WORDS = (
@@ -33,6 +34,12 @@ _SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a Slack token", re.compile(r"\bxox[abprs]-[0-9A-Za-z\-]{10,}")),
     ("a hub token", re.compile(r"\bahk_[0-9A-Za-z_\-]{20,}")),
     ("a bearer token", re.compile(r"(?i)\bbearer[ \t]+(?=[0-9A-Za-z._~+/=\-]*[0-9])[0-9A-Za-z._~+/=\-]{20,}")),
+    (
+        "a password",
+        re.compile(
+            r"""(?i)(["'])(?:password|passwd|pwd)\1[ \t]*:[ \t]*(["'])(?!\*{3}|\.{3}|<|\$|\{)(?:(?!\2)[^\n]){4,}\2"""
+        ),
+    ),
     # `password: value` where the value is the one word that ends the line (prose about passwords is not a password)
     (
         "a password",
@@ -42,10 +49,6 @@ _SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )  # fmt: skip
-_INVISIBLE: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("a zero-width character", re.compile("[\u200b-\u200d\ufeff\u3164]")),
-    ("a text-direction (bidi) control", re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")),
-)
 # what the Brain's readers append when they cut a note (brain/mcp/budget.py, preview and paging)
 _MARKERS = (
     re.compile(r"truncated, call with offset=\d+"),
@@ -85,17 +88,26 @@ def scan(new: str, old: str = "") -> Refusal | None:
                 f"this write would put {what} into a note: secrets never go into the Brain (keep them in Keychain "
                 "or 1Password and write where they are kept, not what they are)",
             )
-    for what, pattern in _INVISIBLE:
-        if len(pattern.findall(plain_new)) > len(pattern.findall(plain_old)):
-            return (
-                "invisible_chars",
-                f"this write would add {what}: remove it and send the text again",
-            )
+    # per character: swapping one hidden character for another is an addition too
+    added = Counter(filter(is_invisible, plain_new)) - Counter(filter(is_invisible, plain_old))
+    if added:
+        what = (
+            "a text-direction (bidi) control"
+            if set(added) & BIDI
+            else "a zero-width or hidden character"
+        )
+        codes = ", ".join(sorted(f"U+{ord(c):04X}" for c in added)[:3])
+        return (
+            "invisible_chars",
+            f"this write would add {what} ({codes}): remove it and send the text again",
+        )
     return None
 
 
 def _bad_frontmatter(old: str, new: str) -> Refusal | None:
     head = v2.block(new)
+    if v2.block(old) and head == v2.block(old):
+        return None  # the header is untouched: a body fix is not held back by what was already wrong with it
     if not head:
         if v2.block(old):
             return ("frontmatter", "this write would lose the note's frontmatter header")

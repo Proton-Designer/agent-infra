@@ -9,10 +9,10 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterable
 
+from hub.invisible import is_invisible
+
 NAME_MAX = 60
 _BRACKETS = frozenset("()[]{}<>⟨⟩⟮⟯《》〈〉【】〔〕（）")
-# letters that draw nothing (Hangul fillers): not in category C, so named here
-_BLANK = frozenset("ᅟᅠㅤﾠ")
 
 
 def plain(name: str | None, limit: int = NAME_MAX) -> str:
@@ -22,7 +22,7 @@ def plain(name: str | None, limit: int = NAME_MAX) -> str:
         " " if ch.isspace() else ch
         for ch in text
         if ch.isspace()
-        or (unicodedata.category(ch)[0] not in "C" and ch not in _BRACKETS and ch not in _BLANK)
+        or (unicodedata.category(ch)[0] not in "C" and ch not in _BRACKETS and not is_invisible(ch))
     )
     one = " ".join(kept.split())
     return one if len(one) <= limit else one[: limit - 1] + "…"
@@ -63,7 +63,7 @@ def skeleton(name: str | None) -> str:
     """NFKC, case-folded, hidden characters and accents gone, confusables folded, letters and digits only."""
     text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", name or "").casefold())
     folded = "".join(
-        ch for ch in text if unicodedata.category(ch)[0] in "LNPS" and ch not in _BLANK
+        ch for ch in text if unicodedata.category(ch)[0] in "LNPS" and not is_invisible(ch)
     ).translate(_SAME)
     kept = "".join(ch for ch in folded if ch.isalnum())
     return kept.replace("rn", "m").replace("vv", "w")

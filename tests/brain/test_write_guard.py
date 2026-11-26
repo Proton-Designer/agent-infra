@@ -112,12 +112,12 @@ def test_a_secret_is_refused_without_repeating_it_but_an_old_one_does_not_block_
         assert write_guard.scan(prose) is None, prose
 
 
-@pytest.mark.parametrize("ch", ["​", "‏", "‮", "⁦", "ㅤ", "﻿"])
+@pytest.mark.parametrize("ch", ["\u200b", "\u200f", "\u202e", "\u2066", "\u3164", "\ufeff"])
 def test_zero_width_and_bidi_characters_are_refused(tmp_path, ch):
     d, w = writer(tmp_path, True)
     with pytest.raises(WriteRefused, match="zero-width|bidi"):
         w.edit_note(MD, "# Build log", f"# Build{ch} log", mt(d, MD))
-    assert d.calls == [] and write_guard.scan("﻿# a file that starts with a BOM") is None
+    assert d.calls == [] and write_guard.scan("\ufeff# a file that starts with a BOM") is None
 
 
 def test_the_header_may_not_be_lost_or_change_shape():
@@ -164,7 +164,7 @@ def test_jarvis_create_and_update_go_through_the_same_guard(rig):  # noqa: F811
     drive, _, jm, _ = rig
     jm.guards = True
     parent = jm.root
-    for name, text in (("n.md", f"key {KEY}"), ("n‮.md", "fine"), ("n.md", "---\na: b: c\n---\n")):
+    for name, text in (("n.md", f"key {KEY}"), ("n\u202e.md", "fine"), ("n.md", "---\na: b: c\n---\n")):
         with pytest.raises(JarvisRefused):
             jm.create_note(parent, name, text)
     note = jm.create_note(parent, "n.md", NOTE)
@@ -195,3 +195,61 @@ def test_refusals_are_counted_by_reason_for_doctor_without_any_note_text(monkeyp
     log.close()
     assert KEY not in json.dumps(rows) and "Build" not in json.dumps(rows)
     assert BrainMcpSettings.model_fields["usage_log"].default is False
+
+
+@pytest.mark.parametrize(
+    "ch",
+    [
+        "\u00ad",
+        "\u2060",
+        "\u2063",
+        "\u061c",
+        "\u2028",
+        "\u115f",
+        "\uffa0",
+        "\U000e0041",
+        "\U000e0000",
+    ],
+    ids=lambda c: f"U+{ord(c):04X}",
+)
+def test_every_hidden_character_is_refused_and_the_name_rules_use_the_same_set(ch):
+    from hub.agents.label import plain, skeleton
+    from hub.invisible import is_invisible
+
+    assert is_invisible(ch)
+    found = write_guard.scan(f"pay{ch}ment", "payment")
+    assert found and found[0] == "invisible_chars"
+    assert write_guard.scan(f"pay{ch}ment", f"pay{ch}ment") is None  # already there: not held back
+    assert ch not in plain(f"Jar{ch}vis") and skeleton(f"Jar{ch}vis") == skeleton("Jarvis")
+
+
+def test_drawn_arabic_signs_are_ordinary_text():
+    assert write_guard.scan("ayah \u06dd and number \u0600 \u0661") is None
+
+
+def test_a_json_style_password_is_a_secret():
+    for text in ('{"password": "hunter2hunter2"}', "{'pwd': 'two words here'}"):
+        found = write_guard.scan(text)
+        assert (
+            found
+            and found[0] == "secret"
+            and "hunter2" not in found[1]
+            and "two words" not in found[1]
+        ), text
+    for fine in (
+        '{"password": "********"}',
+        '{"password": "${PASSWORD}"}',
+        '"password": null',
+        'the "password" field',
+    ):
+        assert write_guard.scan(fine) is None, fine
+
+
+def test_a_body_fix_passes_on_an_already_broken_header_only_when_the_header_is_left_alone():
+    broken = "---\ntype: note\nsummary: a: b\n---\n\nsome body\n"
+    assert write_guard.check(broken, broken.replace("some body", "some better body")) is None
+    still = write_guard.check(broken, broken.replace("type: note", "type: log"))
+    assert still and still[0] == "frontmatter"
+    good = "---\ntype: note\n---\n\nsome body\n"
+    now_bad = write_guard.check(good, good.replace("type: note", "type: a: b"))
+    assert now_bad and now_bad[0] == "frontmatter"
