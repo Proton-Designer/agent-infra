@@ -22,6 +22,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.delivery import hook_presence
 from hub.rooms.errors import HubError
+from hub.teams import ask_owner
 
 TEST_AGENT = re.compile(
     r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)|[-_](e2e|selftest|redteam|scratch)",
@@ -228,7 +229,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
-        " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest'"
+        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):
@@ -262,6 +263,23 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                     "href": "", "_ops": [r["id"]],
                 }
             )  # fmt: skip
+    # TASK-241: questions waiting for one tap (shown from the ask's own row; the options are exactly what an answer carries)
+    for q in await ask_owner.open_asks(db, now):
+        who = q["asker_id"]
+        if not usable(who):
+            hide(who, "test", 1, q["created_at"], _text(q["question"], 80))
+            continue
+        standalone.append(
+            {
+                "key": f"ask:{q['id']}", "kind": "ask", "agent": None, "team": None, "count": 1, "since": q["created_at"],
+                "latest_at": q["created_at"], "summary": q["question"], "asks": [], "parts": [], "href": "", "_ops": [],
+                "title": f"{friendly_name(who, info.get(who))} asks you",
+                "ask": {
+                    "id": q["id"], "from": who, "question": q["question"], "options": q["options"],
+                    "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
+                },
+            }
+        )  # fmt: skip
     return {"agents": list(cards.values()), "standalone": standalone, "hidden": hidden}
 
 
