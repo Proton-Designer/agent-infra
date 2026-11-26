@@ -2,6 +2,7 @@
 
 - `notify_owner` / `insert_owner`: for Ayman. A DM from `system` to him and nowhere else; the console's Needs-you reads it. Use
   this for anything with a name, title, reason, client, scope, repo or token age in it, and whenever in doubt.
+- `insert_agent`: a DM from `system` to ONE agent about that agent's own queue (TASK-237: ids of what was held for it).
 - `insert_shared`: for the few lines every agent may read. It takes a KEY, never text: the words are the fixed ones below.
 
 A new system post that does neither fails tests/messages/test_system_posts.py."""
@@ -69,6 +70,19 @@ async def insert_owner(
             return None
     await _ensure_dm(c, "system", OWNER)
     return await _insert(c, OWNER_ROOM, text, data, at)
+
+
+async def insert_agent(
+    c: aiosqlite.Connection,
+    agent_id: str,
+    text: str,
+    data: dict[str, Any],
+    *,
+    at: str | None = None,
+) -> tuple[str, int]:
+    """A line for one agent only, inside the caller's transaction."""
+    room = await _ensure_dm(c, "system", agent_id)
+    return room, await _insert(c, room, text, data, at)
 
 
 async def published(notifier: Any, room: str, seq: int | None) -> None:

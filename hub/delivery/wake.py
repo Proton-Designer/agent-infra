@@ -52,6 +52,7 @@ from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
+from hub.delivery import quota
 from hub.delivery.notify import Notifier
 from hub.messages import system_posts
 
@@ -500,7 +501,10 @@ class WakeDispatcher:
             :-3
         ] + "Z"
         label = room_label(row["rname"], row["rkind"])
+        held = await quota.held(self.db, seq)  # TASK-237: no wake for what waits
         for m in members:
+            if m["agent_id"] in held:
+                continue
             if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso) or not m["wake"]:
                 continue
             if m["notify"] == "none":

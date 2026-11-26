@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import admission
+from hub.delivery import admission, quota
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
@@ -49,6 +49,8 @@ async def fetch_inbox(
         " WHERE m.seq > COALESCE(:since, mem.last_read_seq) AND m.sender_id != :me"
         " AND (m.expires_at IS NULL OR m.expires_at > :now)"
     )
+    if not show_all:  # TASK-237: what waits for the usage window to reset
+        sql += f" AND {quota.NOT_HELD_SQL}"
     params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
     if addressed:  # TASK-223 scoped wait: only what is for ME: a DM, an @mention, Ayman's own words, a reply on a task of mine
         sql += (
@@ -73,7 +75,11 @@ async def fetch_inbox(
     sql += " ORDER BY m.seq LIMIT :limit"
     params["limit"] = limit
     found = await reactions.attach(db, [to_envelope(r) for r in await db.fetchall(sql, params)])
-    return await admission.project(db, agent_id, found) if filtered else found
+    # TASK-237: near the usage limit, what is not FULL comes as a header even with admission control off
+    lite = not show_all and not filtered and bool(found) and await quota.lite(db, agent_id)
+    if filtered or lite:
+        return await admission.project(db, agent_id, found, force=lite)
+    return found
 
 
 @router.get("/inbox/peek")
@@ -94,7 +100,8 @@ async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
         "             AND (t.assignee_id=:me OR root.sender_id=:me))), 0) AS for_me,"
         " COALESCE(SUM(m.sender_id='ayman'), 0) AS from_ayman"
         " FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq JOIN rooms r ON r.id=m.room_id"
-        " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)",
+        " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
+        f" AND {quota.NOT_HELD_SQL}",
         {"me": agent_id, "now": now()},
     )
     assert r is not None  # an aggregate always returns a row

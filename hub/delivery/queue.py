@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
+from hub.delivery import quota
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.queue")
@@ -171,6 +172,15 @@ async def delivery(
     db: Database, agent_id: str, seq: int, now: datetime | None = None
 ) -> dict[str, Any]:
     """What to tell the sender about one recipient: delivered | queued (position, eta_s) | offline (last_seen) | paused."""
+    until = (await quota.held(db, seq)).get(agent_id)
+    if until:  # TASK-237
+        return {
+            "agent": agent_id,
+            "state": "held_quota",
+            "held_until": until,
+            "note": f"held until ~{quota.hhmm(until)} when its window resets; do not resend",
+            "check_after_s": 600,
+        }
     a = await availability(db, agent_id, now)
     state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
     out: dict[str, Any] = {"agent": agent_id, "state": state}
@@ -186,7 +196,8 @@ async def delivery(
 def summary(items: list[dict[str, Any]]) -> str:
     states = {i["state"] for i in items}
     return next(
-        (s for s in ("queued", "delivered", "paused", "offline") if s in states), "delivered"
+        (s for s in ("held_quota", "queued", "delivered", "paused", "offline") if s in states),
+        "delivered",
     )
 
 
@@ -245,6 +256,23 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
         item: dict[str, Any] = {
             k: r[k] for k in ("agent", "state", "delivered_at", "read_at", "replied_at")
         }
+        hold = await db.fetchone(
+            "SELECT h.released_at, h.notice_seq, n.room_id FROM quota_holds h LEFT JOIN messages n ON n.seq=h.notice_seq"
+            " WHERE h.agent_id=? AND h.seq=?",
+            (r["agent"], m["seq"]),
+        )
+        if hold is not None and r["state"] != "replied":
+            # a cursor that moved past a held message did not read it: until the release notice is read, it is still waiting
+            unread = hold["released_at"] is None or await db.fetchone(
+                "SELECT 1 FROM members WHERE room_id=? AND agent_id=? AND last_read_seq < ?",
+                (hold["room_id"], r["agent"], hold["notice_seq"]),
+            )
+            if unread:
+                at = m["seq"] if hold["released_at"] is None else hold["notice_seq"]
+                item.update(state="sent", delivered_at=None, read_at=None)
+                item.update(await delivery(db, r["agent"], at))
+                items.append(item)
+                continue
         if (
             r["state"] in ("sent", "delivered") and tier in PRESENCE_TIERS
         ):  # not read yet: where is the recipient now?
@@ -252,7 +280,17 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
         else:
             item["check_after_s"] = 0 if r["state"] == "replied" else 60
         items.append(item)
-    order = ("replied", "working", "read", "queued", "delivered", "paused", "offline", "sent")
+    order = (
+        "replied",
+        "held_quota",
+        "working",
+        "read",
+        "queued",
+        "delivered",
+        "paused",
+        "offline",
+        "sent",
+    )
     state = next((s for s in order if any(i["state"] == s for i in items)), "sent")
     first = next((i for i in items if i["state"] == state), {})
     out = {
@@ -263,7 +301,7 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
         "check_after_s": first.get("check_after_s", 60),
         "recipients": items,
     }
-    for k in ("position", "eta_s", "last_seen"):
+    for k in ("position", "eta_s", "last_seen", "held_until", "note"):
         if k in first:
             out[k] = first[k]
     return out

@@ -976,6 +976,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         state_dir() / f"pid-{claude_pid()}.doorbell",
         state_dir() / f"pid-{claude_pid()}.beacon",
         state_dir() / f"pid-{claude_pid()}.beacon-latest",
+        state_dir() / f"pid-{claude_pid()}.usage",
     ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
@@ -1011,6 +1012,56 @@ def _send_beacon(token: str, state: str) -> str:
         return "sent" if (got or {}).get("enabled") else "off"
     except HubError as e:
         return "off" if e.status in (404, 405) else "down"
+
+
+USAGE_EVENTS = ("session-start", "prompt-submit", "tool", "stop")
+USAGE_EVERY_S = 60.0
+
+
+def usage_reading(session_id: str) -> dict[str, Any] | None:
+    """The 5-hour and weekly figures this session's status line last saved (statusline-sessions/<session>.json), numbers only.
+    Per session on purpose: sessions on one machine can run under different accounts."""
+    base = env("HUB_STATUSLINE_DIR") or str(Path.home() / ".claude" / "statusline-sessions")
+    try:
+        d = json.loads((Path(base) / f"{session_id}.json").read_text())
+        limits = d.get("rate_limits") or {}
+        five, week = limits.get("five_hour") or {}, limits.get("seven_day") or {}
+        out = {
+            "five_hour_pct": five.get("used_percentage"),
+            "five_hour_resets_at": five.get("resets_at"),
+            "seven_day_pct": week.get("used_percentage"),
+            "seven_day_resets_at": week.get("resets_at"),
+            "captured_at": d.get("captured_at"),
+        }
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not all(isinstance(v, (int, float)) or v is None for v in out.values()):
+        return None
+    return None if out["five_hour_pct"] is None or out["captured_at"] is None else out
+
+
+def report_usage(event: str, data: dict[str, Any]) -> None:
+    """TASK-237: at most once a minute; silent when there is nothing to read or the hub has the feature off."""
+    sid = safe_session_id(data.get("session_id"))
+    if event not in USAGE_EVENTS or not sid:
+        return
+    try:
+        mark = state_dir() / f"pid-{claude_pid()}.usage"
+        last, _, at = (read_private(mark) or "").partition(" ")
+        if time.time() - float(at or 0) < (BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
+            return
+        reading = usage_reading(sid)
+        token = session_token(sid) if reading else None
+        if not token:
+            return
+        try:
+            got = call("POST", "/v1/agents/me/usage", token, reading, 1.0)
+            said = "sent" if (got or {}).get("enabled") else "off"
+        except HubError as e:
+            said = "off" if e.status in (404, 405) else "down"
+        write_private(mark, f"{said} {time.time()}")
+    except (OSError, ValueError, AttributeError) as e:
+        log(f"usage: {type(e).__name__}")
 
 
 def beacon(event: str, data: dict[str, Any]) -> None:
@@ -1083,6 +1134,7 @@ def main(argv: list[str]) -> int:
             return fn(data)
         code = fn(data)
         beacon(cmd, data)
+        report_usage(cmd, data)
         return code
     except Exception as e:  # a hook must never break the session
         log(f"{cmd}: unexpected {type(e).__name__}")

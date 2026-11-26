@@ -977,6 +977,19 @@ class TeamSupervisor:
         tr = self._transcript(str(sid)) if sid else None
         return blocked.blocked_seconds(tr, time.time()) if tr else 0
 
+    def _usage_reading(self) -> dict[str, Any] | None:
+        """TASK-237: the account's 5-hour window as this machine's status line last wrote it. None = nothing to say."""
+        u = policies.read_usage(self.usage_file)
+        if u is None or u.five_hour_pct is None:
+            return None
+        return {
+            "five_hour_pct": u.five_hour_pct,
+            "five_hour_resets_at": u.five_hour_resets_at,
+            "seven_day_pct": u.weekly_pct,
+            "seven_day_resets_at": u.weekly_resets_at,
+            "captured_at": u.captured_at,
+        }
+
     # ------------------------------------------------------------------ state reports to the hub
     def _report(
         self, spec: TeamSpec, now: float, status: str, facts: list[dict[str, Any]] | None = None
@@ -998,11 +1011,14 @@ class TeamSupervisor:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
         events = set(self._events.get(spec.slug, ()))
+        usage = self._usage_reading()
         for f in facts:
             if f["state"] != "down":
                 f["identity"] = self._ident.get(spec.slug, {}).get(f["agent_id"])
             if f["agent_id"] in events:
                 f["identity_relaunched"] = True
+            if usage and not spec.adopted:  # TASK-237: members run without the user's status line
+                f["usage"] = usage
             if f["state"] == "busy" and (
                 n := self._blocked_s(spec, f["agent_id"])
             ):  # idle: a call cut off by a restart

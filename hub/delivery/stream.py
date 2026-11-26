@@ -22,7 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import receipts
+from hub.delivery import admission, quota, receipts
 from hub.delivery.inbox import fetch_inbox
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
@@ -125,6 +125,8 @@ async def frames(
                 if env is None or env["from"]["id"] == ctx.agent_id:
                     continue
                 last = seq
+                if await quota.lite(db, ctx.agent_id):  # TASK-237
+                    env = (await admission.project(db, ctx.agent_id, [env], force=True))[0]
                 yield str(seq), "message", env
                 # TASK-183/185: the message reached this agent's push stream (any sender: the red-team scorer needs it too)
                 await receipts.record(db, "delivered", seq, ctx.agent_id)

@@ -20,7 +20,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
-from hub.delivery import hook_presence
+from hub.delivery import hook_presence, quota
 from hub.oauth import identity as oauth_identity
 
 SNIPPET = 160
@@ -110,6 +110,7 @@ def flags_of(
     wake_age_s: float | None,
     blocked: bool = False,
     evidence: dict[str, Any] | None = None,
+    holding: int = 0,
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
@@ -130,6 +131,10 @@ def flags_of(
         )
     elif evidence and evidence["stale"]:
         out.append(("no recent signal", "warn", "Its last report is too old to be believed"))
+    if holding:  # TASK-237
+        out.append(
+            (f"holding {holding}", "warn", "New requests wait until its 5-hour window resets")
+        )
     if blocked:
         out.append(
             ("blocked in a long command", "warn", "Messages are waiting while one command runs")
@@ -242,6 +247,8 @@ async def agent_cards(
             (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
+    five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
+    held = await quota.holding(db)
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
         for d in DEVICE_ORDER
@@ -311,6 +318,7 @@ async def agent_cards(
             "plumbing": is_plumbing(aid),
             "protected": aid in agents.PROTECTED_IDS,
             "machine": a.get("machine") or "",
+            "five_hour": round(five_hour[aid]) if aid in five_hour else None,
         }  # fmt: skip
         card["flags"] = flags_of(
             expired=(card["pp"] or {}).get("state") == "expired",
@@ -321,6 +329,7 @@ async def agent_cards(
             wake_age_s=_age_s(w["at"], now) if w else None,
             blocked=aid in blocked and aid in teams,
             evidence=a["presence"].get("evidence"),
+            holding=held.get(aid, 0),
         )
         dev = devices[device_of(a)]
         if card["plumbing"]:

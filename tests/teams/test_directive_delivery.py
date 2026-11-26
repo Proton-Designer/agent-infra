@@ -502,3 +502,34 @@ async def test_an_fyi_at_the_same_version_is_not_taken_for_the_delivery_itself(h
     assert [m["data"]["role"] for m in got] == ["fyi", "holder"] and "Definition of done" in got[
         -1
     ]["content"]
+
+
+async def test_a_directive_held_for_the_usage_window_is_not_chased(hub):
+    """TASK-237: it has not reached the lead yet, so no reminder and no Needs-you."""
+    t = await setup(hub)
+    d = await create(t)
+    [row] = await rows(hub, d["id"])
+    seq = await hub.db.fetchone("SELECT seq FROM messages WHERE id=?", (row["message_id"],))
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO quota_holds(agent_id, seq, message_id, sender_id, release_at, created_at)"
+            " VALUES (?,?,?,'system','2999-01-01T00:00:00.000Z','x')",
+            (LEAD, seq["seq"], row["message_id"]),
+        )
+    await sweep(hub, 45, live=(LEAD,))
+    [row] = await rows(hub, d["id"])
+    assert (row["wait_s"], row["reminded_at"], row["escalated_at"]) == (0, None, None)
+    assert await delivery.needs_a_look(hub.db) == []
+
+
+async def test_a_team_host_s_usage_reading_is_kept_only_with_quota_aware_delivery_on(hub):
+    t = await setup(hub)
+    now = datetime.now(UTC).timestamp()
+    usage = {"five_hour_pct": 91, "five_hour_resets_at": now + 600, "captured_at": now}
+    report = {"host": "mini", "members": [{"agent_id": E1, "state": "idle", "usage": usage}]}
+    for on, expected in ((False, []), (True, [(E1, 91)])):
+        hub.app.state.settings.quota_aware = on
+        r = await t.call("owner", "PUT", "/v1/teams/kg2/member-state", json=report)
+        assert r.status_code == 200, r.text
+        got = await hub.db.fetchall("SELECT agent_id, five_hour_pct FROM agent_usage")
+        assert [(x["agent_id"], x["five_hour_pct"]) for x in got] == expected

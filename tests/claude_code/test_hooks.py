@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1071,3 +1072,36 @@ async def test_compaction_and_resume_get_task_pointers_only_with_handoffs_on(tmp
         _, out, _ = await e.run("session-start", again)
         ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         assert '01TASK [working] "fix it"; no handoff yet' in ctx and "SECRET-BODY" not in ctx
+
+
+async def test_the_hooks_report_the_session_s_own_five_hour_figure_and_nothing_else(
+    tmp_path, monkeypatch
+):
+    """TASK-237: numbers from this session's status line file; no file or the feature off: nothing, and no output either way."""
+    monkeypatch.setenv("HUB_QUOTA_AWARE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        lines = tmp_path / "statusline"
+        lines.mkdir()
+        on = {**e.env(), "HUB_STATUSLINE_DIR": str(lines)}
+        data = {"session_id": "sess-aaa", "prompt": "hello"}
+
+        async def row():
+            return await hub.db.fetchone("SELECT * FROM agent_usage WHERE agent_id=?", (agent_id,))
+
+        assert (await e.run("prompt-submit", data, env=on))[1] == "" and await row() is None
+        (lines / "sess-other.json").write_text('{"rate_limits": {}}')
+        now = time.time()
+        (lines / "sess-aaa.json").write_text(
+            json.dumps(
+                {
+                    "captured_at": now,
+                    "cwd": "/SECRET/PATH",
+                    "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": now + 900}},
+                }
+            )
+        )
+        code, out, _ = await e.run("prompt-submit", data, env=on)
+        got = await row()
+        assert code == 0 and out == "" and got["five_hour_pct"] == 42

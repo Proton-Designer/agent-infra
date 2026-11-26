@@ -14,6 +14,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import quota
 from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
@@ -374,6 +375,20 @@ async def _insert(
             ),
         )
         seq = cur.lastrowid
+        assert seq is not None
+        # TASK-237: in this transaction, so no reader sees the message before it is held
+        await quota.hold_new(
+            c,
+            seq=seq,
+            message_id=msg_id,
+            room_id=room["id"],
+            room_kind=room["kind"],
+            sender=ctx.agent_id,
+            kind=kind,
+            data=json.loads(data_json) if data_json else None,
+            mentions=mentions,
+            requires_ack=requires_ack,
+        )
         if att_ids:
             await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
@@ -451,7 +466,10 @@ async def notify_committed(app_state: Any, db: Database, sent: dict[str, Any], s
             "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
             (sent["room_id"], sender),
         )
-        await notifier.publish(sent["room_id"], sent["seq"], [r["agent_id"] for r in rows])
+        held = await quota.held(db, sent["seq"])  # TASK-237: nothing rings for what waits
+        await notifier.publish(
+            sent["room_id"], sent["seq"], [r["agent_id"] for r in rows if r["agent_id"] not in held]
+        )
     except Exception:  # the message is already durable; never turn it into a client error
         log.exception("notify failed after commit", extra={"seq": sent["seq"]})
 
