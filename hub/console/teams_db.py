@@ -717,10 +717,19 @@ class DbTeams(td.TeamsSource):
                     )
                 await dirs.update_directive(self.db, self.state, self.ctx, did, status=status)
             elif action == "edit":
+                seen = form.get("version", "")
+                if not seen.isdigit():
+                    raise td.TeamsError("Reopen the directive and make your edit again.")
                 now = await dirs.get_directive(self.db, self.ctx, did)
                 sets: dict[str, Any] = {}
                 for key in ("title", "definition_of_done", "details"):
-                    if key in form and cm.clean_text(form[key]) != cm.clean_text(now[key]):
+                    # compared with what the drawer showed (same version): only what Ayman altered is written as his
+                    old = cm.clean_text(now[key])
+                    if (
+                        key == "title" and old
+                    ):  # a browser shows a title without its line breaks (rows from before they were refused)
+                        old = old.replace("\n", "")
+                    if key in form and cm.clean_text(form[key]) != old:
                         sets[key] = form[
                             key
                         ]  # the service normalises it, like every other writer's
@@ -728,7 +737,9 @@ class DbTeams(td.TeamsSource):
                     sets["due_at"] = self._due(form["due"], form.get("past_ok") == "yes")
                 if not sets:
                     raise td.TeamsError("Nothing changed.")
-                await dirs.update_directive(self.db, self.state, self.ctx, did, **sets)
+                await dirs.update_directive(
+                    self.db, self.state, self.ctx, did, expect_version=int(seen), **sets
+                )
             else:
                 raise td.TeamsError("unknown action")
         except HubError as e:

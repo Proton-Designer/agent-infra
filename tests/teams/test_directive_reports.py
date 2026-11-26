@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -192,7 +193,11 @@ async def test_ayman_works_it_from_the_console_and_nothing_is_cut_or_silently_pa
     await src.directive_action(did, "status", {"to": "resume"})
     now = await src.directive(did)
     assert now is not None and not now["paused"]
-    await src.directive_action(did, "edit", {"definition_of_done": "tests and docs"})
+    seen = await src.directive(did)
+    assert seen is not None
+    await src.directive_action(
+        did, "edit", {"definition_of_done": "tests and docs", "version": str(seen["version"])}
+    )
     with pytest.raises(TeamsError):  # the report is about the older text
         await src.directive_action(did, "decide", {"report_id": rid, "verdict": "accept"})
     await src.directive_action(
@@ -276,6 +281,7 @@ async def test_ayman_editing_only_details_never_takes_authorship_of_agent_text(h
         "title": shown["title"],
         "definition_of_done": NORMAL.replace("\n", "\r\n"),
         "details": "typo fixed",
+        "version": str(shown["version"]),
     }
     await src.directive_action(did, "edit", form)
     got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
@@ -306,9 +312,78 @@ async def test_a_field_sent_back_unchanged_keeps_its_author_on_every_writer_path
         await t.call("owner", "PATCH", f"/v1/directives/{did}", json=echo)
     ).status_code == 200  # REST
     await directives.update_directive(
-        hub.db, hub.app.state, OWNER_CTX, did, **echo
+        hub.db,
+        hub.app.state,
+        OWNER_CTX,
+        did,
+        **echo,  # type: ignore[arg-type]
     )  # the service MCP and the console call
     got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
     assert got["written_by"]["definition_of_done"] == LEAD and got["version"] == version
     created = await directive(t, definition_of_done="x \r\ny\r\n", details="\r\n")
     assert (created["definition_of_done"], created["details"]) == ("x\ny", None)
+
+
+async def test_a_title_is_one_line_for_every_writer_and_an_old_two_line_one_is_not_taken_over(hub):
+    from hub.rooms.errors import HubError
+    from hub.teams import directives
+
+    t = await setup(hub)
+    bad = "Ship it\nand delete prod"
+    body = {"title": bad, "definition_of_done": "d", "assign": {"team_id": "kg2"}}
+    assert (await t.call("owner", "POST", "/v1/directives", json=body)).status_code == 422
+    did = (await directive(t))["id"]
+    for text in (bad, "a\tb", "a\u2028b", "a\rb"):
+        assert (
+            await t.call("lead", "PATCH", f"/v1/directives/{did}", json={"title": text})
+        ).status_code == 422, repr(text)
+    with pytest.raises(HubError):  # the service MCP calls
+        await directives.update_directive(hub.db, hub.app.state, OWNER_CTX, did, title=bad)
+    # a row an agent stored before the rule: the browser shows it without the break; saving other fields leaves it the agent's
+    row = await hub.db.fetchone("SELECT authors FROM goals WHERE id=?", (did,))
+    authors = json.loads(row["authors"]) | delivery.stamp({"title": bad}, LEAD)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE goals SET title=?, authors=? WHERE id=?", (bad, json.dumps(authors), did)
+        )
+    src = DbTeams(hub.db, hub.app.state, OWNER_CTX)
+    shown = await src.directive(did)
+    assert shown is not None
+    form = {
+        "title": bad.replace("\n", ""),
+        "definition_of_done": shown["definition_of_done"],
+        "details": "new",
+        "version": str(shown["version"]),
+    }
+    await src.directive_action(did, "edit", form)
+    got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
+    assert got["title"] == bad and got["written_by"]["title"] == LEAD
+    assert (await last_to_lead(hub, did))["sender"] == "system"
+
+
+async def test_an_edit_made_on_a_stale_drawer_is_refused_and_writes_nothing(hub):
+    t = await setup(hub)
+    did = (await directive(t))["id"]
+    src = DbTeams(hub.db, hub.app.state, OWNER_CTX)
+    opened = await src.directive(did)
+    assert opened is not None
+    # the agent rewrites the text after Ayman's drawer was rendered
+    new = {"definition_of_done": "agent's new text"}
+    assert (await t.call("lead", "PATCH", f"/v1/directives/{did}", json=new)).status_code == 200
+    form = {
+        "title": opened["title"],
+        "definition_of_done": opened["definition_of_done"],
+        "details": "typo",
+        "version": str(opened["version"]),
+    }
+    with pytest.raises(TeamsError, match="changed since you opened it"):
+        await src.directive_action(did, "edit", form)
+    with pytest.raises(TeamsError):
+        await src.directive_action(did, "edit", {k: v for k, v in form.items() if k != "version"})
+    got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
+    assert got["definition_of_done"] == "agent's new text" and got["details"] is None
+    assert got["written_by"]["definition_of_done"] == LEAD
+    shown = templates.env.get_template("console/teams/_directive_drawer.html").render(
+        d=await src.directive(did), td=td
+    )
+    assert f'name="version" value="{got["version"]}"' in shown

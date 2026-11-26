@@ -292,7 +292,13 @@ async def create_directive(
 
 
 async def update_directive(
-    db: Database, state: Any, ctx: AuthContext, did: str, **f: Any
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    did: str,
+    *,
+    expect_version: int | None = None,
+    **f: Any,
 ) -> dict[str, Any]:
     _need_write(ctx)
     allowed = {"title", "definition_of_done", "details", "due_at", "status", "rank"}
@@ -330,6 +336,12 @@ async def update_directive(
         if r is None:
             raise HubError(404, "directive not found")
         await _check_goal(db, ctx, r)
+        # the editor says which version it was looking at; checked under the write lock, so nothing can slip in between
+        if expect_version is not None and expect_version != r["version"]:
+            raise HubError(
+                409,
+                "this directive changed since you opened it: reopen it and make your edit again",
+            )
         # "changed" is judged on the normal form of both sides; a field sent back unchanged is not written at all, so it keeps its
         # bytes and with them its recorded author
         same = [

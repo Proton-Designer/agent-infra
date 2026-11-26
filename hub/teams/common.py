@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -217,6 +218,9 @@ def check_title(title: Any) -> str:
     t = title.strip() if isinstance(title, str) else ""
     if not t:
         raise HubError(422, "title is required (max 60 chars; put the rest in details)")
+    # one line, for every writer: a browser silently drops line breaks from a title field, which made an untouched title look edited
+    if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in t):
+        raise HubError(422, "a title is one line: no line breaks, tabs or control characters")
     if len(t) > TITLE_MAX:
         raise HubError(422, TITLE_MSG)
     return t
