@@ -4,6 +4,7 @@ wait for the reset, Ayman's words and anything urgent never do, and old or missi
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +17,7 @@ from hub.console import agents as console_agents
 from hub.delivery import briefing, quota
 from hub.limits import get_limits
 from hub.messages import service as messages
+from hub.messages import system_posts
 from tests.delivery.conftest import hub  # noqa: F401
 
 
@@ -255,3 +257,40 @@ async def test_the_briefing_shows_held_items_as_held_not_as_waiting_for_an_answe
     await quota.release(on.db, on.app.state.notifier, datetime.now(UTC) + timedelta(hours=2))
     got = await briefing.build(on.db, "w1")
     assert "held" not in got["summary"] and "1 needs an answer" in got["summary"]
+
+
+async def test_a_read_during_a_release_sees_the_notice_only_with_what_it_releases(on, monkeypatch):
+    boss, w1 = await pair(on)
+    await usage(on, w1, 95)
+    await dm(on, boss, "w1", "held job", requires_ack=True)
+    await usage(on, w1, 3)
+    real = system_posts.insert_agent
+
+    async def slow(*args, **kw):
+        out = await real(*args, **kw)
+        await asyncio.sleep(0.2)  # the notice is in; the hold is not yet marked released
+        return out
+
+    monkeypatch.setattr(system_posts, "insert_agent", slow)
+    job = asyncio.create_task(quota.release(on.db, None))
+    await asyncio.sleep(0.05)
+    got = await texts(on, w1)
+    await job
+    assert ("held job" in got) == any("released now" in t for t in got), got
+
+
+async def test_nobody_reads_a_message_before_its_hold_is_stored(on, monkeypatch):
+    boss, w1 = await pair(on)
+    await usage(on, w1, 95)
+    real = quota.hold_new
+
+    async def slow(c, **kw):
+        await asyncio.sleep(0.2)  # the message row is in; its hold is not yet
+        return await real(c, **kw)
+
+    monkeypatch.setattr(quota, "hold_new", slow)
+    job = asyncio.create_task(dm(on, boss, "w1", "must be held", requires_ack=True))
+    await asyncio.sleep(0.05)
+    assert "must be held" not in await texts(on, w1)
+    await job
+    assert "must be held" not in await texts(on, w1)
