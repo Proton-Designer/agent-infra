@@ -1036,6 +1036,11 @@ async def report_member_state(
     await cm.emit(
         state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
     )
+    from hub.delivery import queue
+
+    for m in members:  # TASK-213: how long turns take (after the write above: its own transaction)
+        if m.get("agent_id") in ok:
+            await queue.turn(db, m["agent_id"], str(m.get("state")))
     return {
         "ok": True,
         "accepted": len(ok),

@@ -12,6 +12,7 @@ from typing import Any
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import queue
 from hub.delivery.notify import Notifier
 
 STALE_S = 120
@@ -103,6 +104,7 @@ class Presence:
     ) -> dict[str, Any]:
         """Also counts as a heartbeat."""
         await self._touch(agent_id, status, task, eta)
+        await queue.turn(self.db, agent_id, status)  # TASK-213: how long turns take
         await self._announce(agent_id)
         return {"agent_id": agent_id, "status": status, "task": task, "eta": eta}
 
