@@ -74,16 +74,6 @@ async def _insert_agent(
     created_by: str | None = None,
     owner_named: bool = False,  # Ayman (or the CLI on his machine) chose the name: exempt, the id is still shown
 ) -> Created:
-    if display_name and not owner_named and await _lookalike(conn, id, display_name):
-        # TASK-241b: a name that reads as another agent's. Sessions and subagents are made automatically: they go by their id.
-        if lifecycle != "permanent":
-            display_name = None
-        else:
-            raise AgentError(
-                422,
-                "lookalike_name",
-                "display_name reads like another agent's name or id: choose another",
-            )
     if await _exists(conn, id):
         raise AgentError(409, "conflict", f"agent {id} already exists")
     async with conn.execute("SELECT 1 FROM agent_aliases WHERE alias=?", (id,)) as cur:
@@ -91,6 +81,22 @@ async def _insert_agent(
             await cur.fetchone() is not None
         ):  # one namespace: an agent id never equals an alias (TASK-121)
             raise AgentError(409, "conflict", f"{id} is an alias of another agent")
+    # TASK-241b, after the id checks (a repeat create must still answer 409): only a name that IS the id is exempt
+    if display_name and not owner_named and display_name.casefold() != id:
+        clash = await name_clash(conn, id, display_name)
+        if clash is not None:
+            if lifecycle != "permanent":
+                display_name = (
+                    None  # sessions and subagents are made automatically: they go by their id
+                )
+            elif created_by:  # a team host naming its members: two "Engineer"s are numbered, anything else goes by id
+                display_name = await _numbered(conn, id, display_name) if clash == "team" else None
+            else:
+                raise AgentError(
+                    422,
+                    "lookalike_name",
+                    "display_name reads like another agent's name or id: choose another",
+                )
     if contact_policy is None:
         contact_policy = default_contact_policy(kind, tier)
     ts = now()
@@ -283,17 +289,35 @@ async def create_permanent(
     return created
 
 
-async def _lookalike(conn: aiosqlite.Connection, agent_id: str, name: str) -> bool:
-    if label.skeleton(name) == label.skeleton(agent_id):
-        return False
+async def name_clash(conn: aiosqlite.Connection, agent_id: str, name: str) -> str | None:
+    """Does the WHOLE name read as another agent's name, id or alias, or as a reserved one? None = no. "team" = only other
+    members a team host named; "other" = anything else."""
+    mine = label.skeleton(name)
+    if not mine:
+        return None
+    if any(label.skeleton(r) == mine for r in label.RESERVED_NAMES):
+        return "other"
     async with conn.execute(
-        "SELECT id AS a, display_name AS b FROM agents WHERE id != :i AND revoked_at IS NULL"
+        "SELECT id AS a, display_name AS b, created_by AS made_by FROM agents WHERE id != :i AND revoked_at IS NULL"
         " AND (expires_at IS NULL OR expires_at > :now) UNION ALL"
-        " SELECT alias, NULL FROM agent_aliases WHERE agent_id != :i",
+        " SELECT alias, NULL, NULL FROM agent_aliases WHERE agent_id != :i",
         {"i": agent_id, "now": now()},
     ) as cur:
         rows = await cur.fetchall()
-    return label.looks_like(name, [x for r in rows for x in (r["a"], r["b"])]) is not None
+    hits = [r for r in rows if mine in (label.skeleton(r["a"]), label.skeleton(r["b"]))]
+    if not hits:
+        return None
+    return "team" if all(r["made_by"] for r in hits) else "other"
+
+
+async def _numbered(conn: aiosqlite.Connection, agent_id: str, name: str) -> str | None:
+    """ "Engineer (KG2)" -> "Engineer 2 (KG2)": the first free number, or None (the id) when there is none."""
+    head, sep, tail = name.partition(" (")
+    for n in range(2, 100):
+        candidate = f"{head} {n}{sep}{tail}"
+        if await name_clash(conn, agent_id, candidate) is None:
+            return candidate
+    return None
 
 
 async def spawn_session(

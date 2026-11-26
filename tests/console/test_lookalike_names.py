@@ -32,6 +32,9 @@ LOOKALIKES = (
     "Ｊarvis",  # fullwidth
     "Jarvís",
     "Aym an",
+    "Jarㅤvis",  # Hangul filler, draws nothing
+    "Jarvisᅟ",
+    "Jarﾠvis",
 )
 
 
@@ -154,7 +157,7 @@ def test_no_new_reader_of_display_name_appears_unnoticed():
 KNOWN_READERS: dict[str, int] = {
     "agents/passport.py": 4,
     "agents/router.py": 6,
-    "agents/service.py": 18,
+    "agents/service.py": 21,
     "console/agents.py": 3,
     "console/agents_router.py": 6,
     "console/home.py": 2,
@@ -167,7 +170,7 @@ KNOWN_READERS: dict[str, int] = {
     "console/teams_db.py": 5,
     "mcp/tools.py": 3,
     "oauth/identity.py": 2,
-    "oauth/service.py": 6,
+    "oauth/service.py": 4,
     "oauth/slots.py": 4,
     "teams/identities.py": 2,
 }
@@ -213,3 +216,42 @@ async def test_every_payload_row_keeps_display_name_raw_and_carries_a_label(hub)
     assert mine and all(
         r["display_name"] == "Jarvis" and r["label"] == "Jarvis (evil-1)" for r in mine
     )
+
+
+async def test_only_a_name_that_is_the_id_is_exempt_and_an_alias_counts(hub):
+    from hub.agents import alias
+
+    for aid, name in (("jarv1s", "Jarvis"), ("a-yman", "Ayman")):
+        with pytest.raises(service.AgentError) as e:
+            await make(hub, aid, name)
+        assert e.value.status == 422, aid
+    await make(hub, "cc-big", "CC Big")  # reads like its own id only: fine
+    await make(hub, "real", "Real One")
+    await alias.set_alias(hub.db, "ayman", "duet", "real")
+    with pytest.raises(service.AgentError):
+        await make(hub, "copy", "Du et")
+    async with hub.db.write() as c:
+        assert await service.name_clash(c, "oauth-x", "DUET") == "other"
+
+
+async def test_team_members_with_the_same_title_are_numbered_and_a_repeat_is_still_a_409(hub):
+    """eng2 review M1: a provisioner names every engineer "Engineer (KG2)": the second one must not fail the run."""
+
+    async def member(aid, name):
+        return await service.create_permanent(
+            hub.db, "adm", id=aid, kind="claude_code", tier="local", scopes=["hub:read"], display_name=name,
+            created_by="adm",
+        )  # fmt: skip
+
+    for n in (1, 2, 3):
+        await member(f"kg2-engineer-{n}", "Engineer (KG2)")
+    assert [await name_of(hub, f"kg2-engineer-{n}") for n in (1, 2, 3)] == [
+        "Engineer (KG2)",
+        "Engineer 2 (KG2)",
+        "Engineer 3 (KG2)",
+    ]
+    await member("kg2-engineer-4", "Jarvis")  # never numbered into a near-copy: it goes by its id
+    assert await name_of(hub, "kg2-engineer-4") == "kg2-engineer-4"
+    with pytest.raises(service.AgentError) as e:
+        await member("kg2-engineer-1", "Engineer (KG2)")
+    assert e.value.status == 409
