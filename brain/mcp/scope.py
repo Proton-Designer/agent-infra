@@ -28,6 +28,13 @@ _YIELDED = re.compile(r"\bYIELD\s+node\b(?:\s+AS\s+([A-Za-z_]\w*))?", re.IGNOREC
 _VAR_LENGTH = re.compile(r"\[[^\]]*\*[^\]]*\]")
 _EVERY_STEP = re.compile(r"\ball\(\s*(\w+) IN nodes\(\w+\) WHERE [^)]*\bSEE\(\1\)")
 
+# the other ways to a node than binding it in a pattern: through its relationship, or through a path
+_END_OF = re.compile(r"\b(?:startNode|endNode)\s*\(\s*\w+\s*\)", re.IGNORECASE)
+_COMPARED_AFTER = re.compile(r"\s*(?:=|<>)\s*[A-Za-z_]\w*(?![\w.(\[])")
+_COMPARED_BEFORE = re.compile(r"(?<![\w.])[A-Za-z_]\w*\s*(?:=|<>)\s*$")
+_PATH_PARTS = re.compile(r"\b(?:nodes|relationships)\s*\(", re.IGNORECASE)
+_NAMED_PATH = re.compile(r"(?:\bMATCH|,)\s*[A-Za-z_]\w*\s*=\s*(?:\w+\s*\()?\s*\(", re.IGNORECASE)
+
 _MAKE = object()  # only this module builds a Query
 
 META: dict[str, LiteralString] = {
@@ -74,8 +81,20 @@ def check(template: str) -> None:
     for m in _YIELDED.finditer(bare):
         if m[1] not in seen:
             raise UnscopedRead("an index lookup yields notes: name them and SEE() them")
-    if _VAR_LENGTH.search(bare) and not _EVERY_STEP.search(template):
+    every_step = bool(_EVERY_STEP.search(template))
+    if _VAR_LENGTH.search(bare) and not every_step:
         raise UnscopedRead("a path of any length must SEE() every node on it")
+    # a node nobody SEE()'d must not be reached sideways: only a path whose every node is SEE()'d may be taken apart
+    if not every_step:
+        if _NAMED_PATH.search(bare) or _PATH_PARTS.search(bare):
+            raise UnscopedRead("a path carries nodes: SEE() every node on it")
+        for m in _END_OF.finditer(bare):
+            if not (
+                _COMPARED_AFTER.match(bare, m.end()) or _COMPARED_BEFORE.search(bare[: m.start()])
+            ):
+                raise UnscopedRead(
+                    "startNode/endNode may only be compared with a node that was SEE()'d"
+                )
 
 
 def scoped(access: Access, template: str, params: dict[str, Any] | None = None) -> Query:
