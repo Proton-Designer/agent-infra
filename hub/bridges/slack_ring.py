@@ -18,7 +18,6 @@ the ring only says "look there". Properties:
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ import httpx
 
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.bridges.slack_doorbell import SlackConfigError
-from hub.db.util import new_id
+from hub.messages import system_posts
 
 if TYPE_CHECKING:
     from hub.bridges.slack_bridge import SlackBridge
@@ -51,7 +50,7 @@ AUTH_ERRORS = frozenset(
         "no_permission",
     }
 )
-EXPIRED_TEXT = "Slack session expired: refresh the ring session"
+EXPIRED_TEXT = system_posts.SHARED_TEXT["slack_ring_expired"]
 CHANNEL_RE = re.compile(r"^[CGD][A-Z0-9]+$")  # channel, private channel or DM
 ERROR_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 HTTP_TIMEOUT_S = 15.0
@@ -297,17 +296,7 @@ class SlackRinger:
         seq = None
         with contextlib.suppress(Exception):
             async with self.b.db.write() as c:
-                cur = await c.execute(
-                    "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-                    " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-                    (
-                        new_id(),
-                        EXPIRED_TEXT,
-                        json.dumps({"alert": "slack_ring_expired"}),
-                        self.b._ts(),
-                    ),
-                )
-                seq = cur.lastrowid
+                seq = await system_posts.insert_shared(c, "slack_ring_expired", at=self.b._ts())
         n = self.b.notifier
         if n is not None and seq is not None:
             with contextlib.suppress(Exception):

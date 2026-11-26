@@ -118,7 +118,7 @@ async def test_a_two_agent_exchange_can_be_capped_below_the_hop_limit_and_is_sai
             got.append(r.status_code if r.status_code == 201 else r.json()["detail"]["code"])
         assert got == [201] * 4 + ["pair_limit"] * 4
         alerts = await db.fetchall(
-            "SELECT body FROM messages WHERE room_id='room-ops' AND body LIKE 'Loop breaker: two agents%'"
+            "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE 'Loop breaker: two agents%'"
         )
         assert len(alerts) == 1
         assert (await dm(c, "ayman", "bob", "go on")).status_code == 201

@@ -294,7 +294,7 @@ async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
         f"/v1/tasks/{k}/block",
         json={"on_kind": "owner", "on_id": "ayman", "reason": "Neo4j or SQLite?"},
     )
-    assert r.status_code == 200 and r.json()["notified"] == ["ops", "jarvis"]
+    assert r.status_code == 200 and r.json()["notified"] == ["owner", "jarvis"]
     # Needs-you list: owner only
     items = (await t.call("owner", "GET", "/v1/needs-you")).json()["items"]
     assert [(i["task_id"], i["title"], i["team_id"], i["blocked_by"]) for i in items] == [
@@ -303,7 +303,7 @@ async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
     assert (await t.call("lead", "GET", "/v1/needs-you")).status_code == 403
     # an #ops system line with an alert key, and exactly one spoken line to jarvis-mini
     ops = await hub.db.fetchall(
-        "SELECT body, data FROM messages WHERE room_id='room-ops' AND kind='system'"
+        "SELECT body, data FROM messages WHERE room_id='dm:ayman:system' AND kind='system'"
     )
     assert any(
         "Needs you: Pick the DB" in o["body"] and json.loads(o["data"])["alert"] == f"needs-you:{k}"
@@ -362,8 +362,8 @@ async def test_quiet_hours_queue_the_spoken_line_and_send_it_once_when_they_end(
         json={"on_kind": "owner", "on_id": "ayman", "reason": "q"},
     )
     assert r.json()["notified"] == [
-        "ops"
-    ]  # Needs-you and #ops still happen at night, the voice line is queued
+        "owner"
+    ]  # Needs-you and the owner line still happen at night, the voice line is queued
     assert await dms(hub, "jarvis-mini") == []
     assert (
         await pipeline.sweep_notifications(hub.db, hub.app.state) == 0

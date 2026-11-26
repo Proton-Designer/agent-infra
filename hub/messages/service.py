@@ -18,7 +18,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import reactions
+from hub.messages import reactions, system_posts
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -231,24 +231,18 @@ class _PairLimit(Exception):
 
 
 async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> None:
-    """One line to #ops per paused chain (ids only); every refused send is audited."""
+    """One line to Ayman per paused chain; every refused send is audited."""
     async with db.write() as c:
         async with c.execute(
-            "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system' AND json_extract(data,'$.chain_key')=?",
-            (f"pair:{chain}",),
+            "SELECT 1 FROM messages WHERE room_id=? AND kind='system' AND json_extract(data,'$.chain_key')=?",
+            (system_posts.OWNER_ROOM, f"pair:{chain}"),
         ) as cur:
             told = await cur.fetchone()
         if told is None:
-            await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-                (
-                    new_id(),
-                    f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
-                    json.dumps(
-                        {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]}
-                    ),
-                    now(),
-                ),
+            await system_posts.insert_owner(
+                c,
+                f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
+                {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
             )
         await audit(c, ctx.agent_id, "limit.pair", room["id"], {"chain": chain}, ok=False)
 
@@ -259,7 +253,7 @@ class _HopLimit(Exception):
 
 
 async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None) -> None:
-    """Post to #ops exactly once per tripped chain (a human reply reopens it, so a later trip is a
+    """Tell Ayman exactly once per tripped chain (a human reply reopens it, so a later trip is a
     new alert), and audit every refused send."""
     chain = root or room["id"]
     where, params = (
@@ -278,9 +272,9 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
             row = await cur.fetchone()
         key = f"{chain}@{row['s'] if row else 0}"
         async with c.execute(
-            "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system' "
+            "SELECT 1 FROM messages WHERE room_id=? AND kind='system' "
             "AND json_extract(data, '$.chain_key') = ?",
-            (key,),
+            (system_posts.OWNER_ROOM, key),
         ) as cur:
             already = await cur.fetchone() is not None
         if not already:
@@ -293,25 +287,12 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
                 else (f"room {room['name'] or room['id']}")
             )
             # TODO(TASK-007): publish this alert via publish_committed once it is on main, so
-            # watchers of #ops get a push instead of waiting for their next poll.
-            async with c.execute("SELECT retention_days FROM rooms WHERE id='room-ops'") as cur:
-                ops = await cur.fetchone()
-            expires = (
-                (datetime.now(UTC) + timedelta(days=ops["retention_days"] if ops else 90))
-                .isoformat(timespec="milliseconds")
-                .replace("+00:00", "Z")
-            )
-            await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, "
-                "expires_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?, ?)",
-                (
-                    new_id(),
-                    f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
-                    "are blocked until a human replies.",
-                    data,
-                    now(),
-                    expires,
-                ),
+            # Ayman gets a push instead of waiting for the next poll.
+            await system_posts.insert_owner(
+                c,
+                f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
+                "are blocked until a human replies.",
+                json.loads(data),
             )
         await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
 

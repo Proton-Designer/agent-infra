@@ -188,7 +188,7 @@ async def test_ack_reminder_after_ten_connected_minutes_then_needs_you_and_ops_o
         "why": f"{LEAD} has not acknowledged it",
     }
     ops = await hub.db.fetchall(
-        "SELECT body FROM messages WHERE room_id='room-ops' AND body LIKE '%directive%'"
+        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%directive%'"
     )
     assert len(ops) == 1 and d["id"] in ops[0]["body"] and "Ship KG" not in ops[0]["body"]
 
@@ -207,7 +207,7 @@ async def test_quiet_hours_keep_the_escalation_on_the_console_only(hub):
     hub.app.state.settings.wake_timezone = "America/Chicago"
     end = await sweep(hub, 32, at=night)  # never connected: escalates too
     assert await delivery.needs_a_look(hub.db)
-    q = "SELECT body FROM messages WHERE room_id='room-ops' AND body LIKE '%acknowledged directive%'"
+    q = "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%acknowledged directive%'"
     assert await hub.db.fetchall(q) == []
     await sweep(hub, 0, at=end.replace(hour=15))
     assert len(await hub.db.fetchall(q)) == 1

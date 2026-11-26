@@ -53,6 +53,7 @@ from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
 from hub.delivery.notify import Notifier
+from hub.messages import system_posts
 
 log = logging.getLogger("hub.wake")
 
@@ -792,7 +793,7 @@ class WakeDispatcher:
                     prev.marks.update(marks)
                 await self._save_lapses()
         else:
-            await self._ops_alert(
+            await self._owner_alert(
                 f"Doorbell for {name} failed ({error}): the GitHub PR comment on "
                 f"{target.get('repo')}#{target.get('pr')} was not posted. "
                 + (
@@ -804,40 +805,22 @@ class WakeDispatcher:
                 (agent_id, str(error)),
             )
 
-    async def _ops_alert(
+    async def _owner_alert(
         self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
     ) -> None:
-        """One system post in #ops (the console's Needs-you lists it); the same (agent, reason) at most once an hour."""
+        """One line to Ayman (it names agents and repos; the console's Needs-you lists it); the same (agent, reason) at most hourly."""
         now = self._now()
         if once_per_hour:
             if self._failed_logged.get(key, 0) > now:
                 return
             self._failed_logged[key] = now + 3600
         ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-        expires = (self._clock() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-        async with self.db.write() as c:
-            cur = await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, expires_at)"
-                " VALUES (?, ?, 'system', 'system', ?, ?, ?, ?)",
-                (
-                    new_id(),
-                    OPS_ROOM_ID,
-                    text,
-                    json.dumps({"alert": alert, "agent": key[0]}),
-                    ts,
-                    expires,
-                ),
-            )
-            seq = cur.lastrowid
         try:
-            members = await self.db.fetchall(
-                "SELECT agent_id FROM members WHERE room_id=?", (OPS_ROOM_ID,)
+            await system_posts.notify_owner(
+                self.db, self.notifier, text, {"alert": alert, "agent": key[0]}, at=ts
             )
-            await self.notifier.publish(
-                OPS_ROOM_ID, int(seq or 0), [m["agent_id"] for m in members]
-            )
-        except Exception:  # the post is durable; never fail the wake loop over the push
-            log.exception("ops alert push failed")
+        except Exception:  # never fail the wake loop over an alert
+            log.exception("owner alert failed")
 
     async def _has_read(self, agent_id: str, ring: _Ring) -> bool:
         """A read since the ring: a cursor at or past the triggering message in every room it rang for, or a heartbeat after the ring."""
@@ -958,7 +941,7 @@ class WakeDispatcher:
                     )
                 except ValueError:
                     name = agent_id
-                await self._ops_alert(
+                await self._owner_alert(
                     f"{name}'s doorbell may have lapsed: no read in 20 minutes after a ring. "
                     f"Open {name} once so it re-subscribes.",
                     "doorbell_lapsed",

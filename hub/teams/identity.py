@@ -12,6 +12,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.messages import system_posts
 
 LIVE_S = (
     120  # a stream, or a heartbeat this recent, = on the hub (the same rule as the agents list)
@@ -35,7 +36,7 @@ async def live_map(db: Database, agent_ids: list[str]) -> dict[str, bool]:
 
 
 async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> bool:
-    """Post the one line (team room + #ops) and audit it. False when one was posted for this member in the last 10 minutes."""
+    """Post the one line (team room + Ayman) and audit it. False when one was posted for this member in the last 10 minutes."""
     row = await db.fetchone(
         "SELECT identity_noted_at FROM team_member_state WHERE team_id=? AND agent_id=?",
         (team["id"], agent_id),
@@ -59,9 +60,9 @@ async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> b
             "UPDATE team_member_state SET identity_noted_at=? WHERE team_id=? AND agent_id=?",
             (now(), team["id"], agent_id),
         )
-        for room in dict.fromkeys((team["room_id"], "room-ops")):
-            if not room:
-                continue
+        if room := team[
+            "room_id"
+        ]:  # the team's own room, and Ayman; not #ops (a team name is not for every agent)
             cur = await c.execute(
                 "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
                 " SELECT ?, id, 'system', 'system', ?, ?, ? FROM rooms WHERE id=?",
@@ -69,6 +70,9 @@ async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> b
             )
             if cur.rowcount and cur.lastrowid:
                 posted.append((room, cur.lastrowid))
+        owner_seq = await system_posts.insert_owner(c, text, json.loads(data))
+        if owner_seq:
+            posted.append((system_posts.OWNER_ROOM, owner_seq))
         await audit(c, None, "team.identity.restored", agent_id, {"team": team["id"]})
     notifier = getattr(state, "notifier", None)
     if notifier is not None:

@@ -27,6 +27,7 @@ from starlette.routing import Route
 
 from hub.auth.limiter import client_ip
 from hub.limits.ratelimit import RateLimiter
+from hub.messages import system_posts
 from hub.oauth import identity, service, slots
 from hub.oauth.cimd import ClientMetadataError, fetch_client_metadata, valid_redirect_uri
 from hub.public.app import SCOPES_SUPPORTED, PublicGate
@@ -147,7 +148,7 @@ def oauth_routes(
             log.exception("oauth auto-approve failed; leaving the request pending for the owner")
             return False
         try:
-            seq = await service.post_ops_line(
+            seq = await service.post_owner_line(
                 db,
                 service.ops_text(
                     res["client_name"],
@@ -159,8 +160,7 @@ def oauth_routes(
                 "oauth_auto_approve",
             )
             notifier = getattr(gate.hub_app.state, "notifier", None)
-            if notifier is not None and seq is not None:
-                await notifier.publish("room-ops", seq, [])
+            await system_posts.published(notifier, system_posts.OWNER_ROOM, seq)
         except Exception:  # the approval stands; a missing #ops line must not break a connection
             log.exception("oauth auto-approve: could not post the #ops line")
         return True

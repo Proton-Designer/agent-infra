@@ -375,7 +375,7 @@ async def move_task(
 
 
 @tool(
-    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, #ops, a spoken line).',
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line).',
     public=False,
 )
 async def block_task(

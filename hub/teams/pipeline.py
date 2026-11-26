@@ -15,6 +15,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
 from hub.limits import get_limits
+from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 
@@ -440,22 +441,9 @@ def _in_quiet_hours(policies: dict[str, Any], tz_name: str, at: datetime | None 
     return (s <= t < e) if s <= e else (t >= s or t < e)
 
 
-async def _ops_line(db: Database, state: Any, text: str, alert: str) -> None:
-    from hub.db.util import new_id
-
-    ts = now()
-    async with db.write() as c:
-        cur = await c.execute(
-            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-            (new_id(), text, json.dumps({"alert": alert}), ts),
-        )
-        seq = cur.lastrowid
-    n = getattr(state, "notifier", None)
-    if n is not None and seq is not None:
-        try:
-            await n.publish("room-ops", seq, [])
-        except Exception:
-            cm.log.exception("ops notify failed")
+async def _owner_line(db: Database, state: Any, text: str, alert: str) -> None:
+    """Task titles, reasons and directive ids go to Ayman only (TASK-235): never to a room agents read."""
+    await system_posts.notify_owner(db, getattr(state, "notifier", None), text, {"alert": alert})
 
 
 async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> bool:
@@ -529,13 +517,13 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
                 await _room_system(db, state, target["room_id"], text, target["lead_agent_id"])
                 sent.append(f"room:{b['on_id']}")
     elif b["on_kind"] == "owner":
-        await _ops_line(
+        await _owner_line(
             db,
             state,
             f"Needs you: {title} ({team['name']}): {b['reason']}",
             f"needs-you:{b['task_id']}",
         )
-        sent.append("ops")
+        sent.append("owner")
         if await _send_voice(db, state, ctx, b):
             sent.append("jarvis")
     if not sent:  # nothing went out: leave it claimable for the sweep
