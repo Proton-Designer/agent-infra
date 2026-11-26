@@ -8,6 +8,20 @@
 .agent-card.plumbing { opacity:.75; }
 .agent-card header { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }
 .agent-card .row { font-size:13px; }
+/* TASK-212: four fixed lines, one height; long text is cut with an ellipsis (full text in the title); buttons at the bottom */
+.agent-card header { flex-wrap:nowrap; } .agent-card header .avatar { flex:none; }
+.ac-name, .ac-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card .ac-line { flex-wrap:nowrap; align-items:center; gap:6px; height:20px; overflow:hidden; white-space:nowrap; }
+.agent-card .ac-line > .dot, .agent-card .ac-line > .t-ctx { flex:none; }
+.agent-card .card-actions { margin-top:auto; padding-top:10px; flex-wrap:nowrap; align-items:center; }
+.agent-card .card-actions > .btn, .agent-card .card-actions > button, .agent-card .card-actions > form { flex:none; width:auto; white-space:nowrap; word-break:normal; overflow-wrap:normal; margin:0; }
+.agent-card .card-actions button, .agent-card .card-actions .btn { white-space:nowrap; word-break:normal; overflow-wrap:normal; width:auto; }
+.agent-card .card-actions > .ping-res { flex:1 1 0; }
+.agent-card .ping-res { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.ap-dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 16px; margin:0; } .ap-dl dt { color:var(--muted); } .ap-dl dd { margin:0; overflow-wrap:anywhere; }
+.t-taskdlg .drawer-head { position:sticky; top:0; z-index:2; align-items:center; background:var(--t-card); }
+.t-taskdlg .drawer-tools { display:flex; gap:6px; flex:none; } .t-taskdlg .tp-body { overflow-wrap:anywhere; }
+.t-taskdlg .tp-body h4 { margin:0 0 6px; } .ap-links { gap:8px; flex-wrap:wrap; }
 .ic { vertical-align:-2px; }
 .tier-owner { border-color:var(--accent); } .tier-public, .tier-external { border-color:var(--busy); }
 .sessions { margin-top:6px; }

@@ -9,6 +9,7 @@ autoescaped by Jinja. The owner actions (revoke, rotate) live in hub/console/age
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,6 +24,9 @@ from hub.db.conn import Database
 SNIPPET = 160
 TASK_TEXT = 80
 CHANNELS_MAX = 8
+ROOMS_MAX = 60
+FULL_TASK = 500
+QUALIFIER_RE = re.compile(r"^(.*\S)\s*\(([^()]*)\)$")
 DRAWER_ROWS = 10
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
@@ -83,6 +87,24 @@ def is_plumbing(agent_id: str) -> bool:
     return services.is_service(agent_id)
 
 
+def split_name(name: str, team: str = "") -> tuple[str, str]:
+    """("Engineer 1", "Agent Hub") for the card. A member of a team shows its team in place of any trailing "(...)"; otherwise
+    the "(...)" itself is shown muted. The full name stays in the title and the popup."""
+    m = QUALIFIER_RE.match(name)
+    return (m.group(1) if m else name), (team or (m.group(2) if m else ""))
+
+
+async def memberships(db: Database) -> dict[str, Any]:
+    """agent id -> its team row (name, role, who it reports to, model): current members of teams that are not archived."""
+    return {
+        r["agent_id"]: r
+        for r in await db.fetchall(
+            "SELECT m.agent_id, m.team_id, t.name AS team, m.role_title, m.parent_agent_id, m.model FROM team_members m"
+            " JOIN teams t ON t.id = m.team_id WHERE m.removed_at IS NULL AND t.status <> 'archived'"
+        )
+    }
+
+
 def _wake_type(raw: str | None) -> str | None:
     try:
         d = json.loads(raw) if raw else None
@@ -134,6 +156,7 @@ async def agent_cards(
     from hub.agents import ctx as agent_ctx
 
     own_ctx = await agent_ctx.self_reports(db)
+    teams = await memberships(db)
     sup_ctx = {
         r["agent_id"]: dict(r)
         for r in await db.fetchall(
@@ -154,9 +177,13 @@ async def agent_cards(
             (x for x in (a["presence"]["heartbeat_at"], tk["used"] if tk else None) if x),
             default=None,
         )
+        name = trunc(a.get("display_name") or aid, 40)
+        short, qualifier = split_name(name, trunc((teams[aid]["team"] if aid in teams else ""), 40))
         card = {
             "id": aid,
-            "name": trunc(a.get("display_name") or aid, 40),
+            "name": name,
+            "short": short,
+            "qualifier": qualifier,
             "kind": a["kind"],
             "icon": KIND_ICON.get(a["kind"], "gear"),
             "tier": a["trust_tier"],
@@ -164,6 +191,7 @@ async def agent_cards(
             "status": a["presence"]["status"] if a["presence"]["status"] in STATES else "offline",
             "reach": a["presence"].get("reachability"),
             "task": trunc(a["presence"]["task"], TASK_TEXT),
+            "task_full": trunc(a["presence"]["task"], FULL_TASK),
             "linked_task": (
                 {"state": task["state"], "title": trunc(_task_title(task["body"], task["data"]), TASK_TEXT)}
                 if task
@@ -186,6 +214,7 @@ async def agent_cards(
             ),
             "channels": [trunc(c["name"], 30) for c in (chans.get(aid) or [])][:CHANNELS_MAX],
             "channels_more": max(0, len(chans.get(aid) or []) - CHANNELS_MAX),
+            "rooms": [trunc(c["name"], 40) for c in (chans.get(aid) or [])][:ROOMS_MAX],
             "token": (
                 {"age": ago(tk["first"], now), "used": ago(tk["used"], now), "expires": until(tk["expires"], now), "n": tk["n"]}
                 if tk
@@ -258,8 +287,35 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "SELECT action, target, at FROM audit_log WHERE agent_id = ? OR target = ? ORDER BY at DESC LIMIT ?",
         (agent_id, agent_id, DRAWER_ROWS),
     )
+    cards = await agent_cards(db, now, keep_services=True)
+    card = next(
+        (
+            c
+            for d in cards["devices"]
+            for k in ("agents", "sessions", "services")
+            for c in d[k]
+            if c["id"] == agent_id
+        ),
+        None,
+    )
+    teams = await memberships(db)
+    team = None
+    if agent_id in teams:
+        t = teams[agent_id]
+        boss = t["parent_agent_id"]
+        boss_row = await agents.get_agent(db, boss) if boss else None
+        team = {
+            "id": t["team_id"],
+            "name": trunc(t["team"], 40),
+            "role": trunc(t["role_title"], 60),
+            "reports_to": trunc((boss_row or {}).get("display_name") or boss, 40) if boss else "",
+            "model": trunc(t["model"], 30),
+        }
     return {
         "id": agent_id,
+        "card": card,
+        "team": team,
+        "device": device_of(a),
         "pp": await passports.passport(db, agent_id),
         "name": trunc(a.get("display_name") or agent_id, 40),
         "kind": a["kind"],

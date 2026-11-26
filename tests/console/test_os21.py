@@ -141,12 +141,14 @@ async def test_passport_on_the_agent_card_and_in_the_detail_drawer(hub):
     c = await login(hub)
     page = (await c.get("/dashboard/agents")).text
     card = page.split('data-name="w1')[1].split("</article>")[0]
-    assert number in card and f'data-copy="{number}"' in card
     assert (
-        "&lt;b&gt;hi&lt;/b&gt; be nice" in card and "<b>hi</b>" not in card
-    )  # peer-authored: escaped
+        number not in card and "be nice" not in card
+    )  # TASK-212: in the Details popup, not on the card
     drawer = (await c.get("/dashboard/agents/w1/drawer")).text
     assert number in drawer and f'data-copy="{number}"' in drawer and "self-declared" in drawer
+    assert (
+        "&lt;b&gt;hi&lt;/b&gt; be nice" in drawer and "<b>hi</b>" not in drawer
+    )  # peer-authored: escaped
 
 
 def _static(name: str) -> str:
