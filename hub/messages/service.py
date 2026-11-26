@@ -166,6 +166,40 @@ async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) ->
     return found
 
 
+async def _task_back(
+    conn: Any, room_id: str, sender_id: str, targets: list[str], now_ts: str
+) -> Any:
+    """W2-1b: the task a NEW task for `targets` hands back, or None. One of them gave the sender a task (mentioned it, or the
+    sender took it on) that the sender still has open, or that is inside the idle window, since a person last spoke; of those,
+    the deepest. It counts once per turn: not again until they have handed the sender another, so a lead with one task from an
+    engineer can go on handing out work."""
+    marks = ",".join("?" * len(targets))
+    spoke = await _person_spoke_at(conn, room_id)
+    async with conn.execute(
+        "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier, t.state FROM messages m"
+        " JOIN tasks t ON t.message_id=m.id JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ?"
+        f" AND m.sender_id IN ({marks}) AND m.sender_id != ?"
+        " AND (t.assignee_id=? OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?))"
+        " ORDER BY m.hop DESC, m.seq DESC LIMIT 50",
+        (room_id, spoke, *targets, sender_id, sender_id, sender_id),
+    ) as cur:
+        handed = await cur.fetchall()
+    handed = [
+        r
+        for r in handed
+        if r["state"] not in ("review", "completed", "failed", "canceled") or not _idle(r, now_ts)
+    ]
+    if not handed:
+        return None
+    async with conn.execute(
+        "SELECT 1 FROM messages m JOIN tasks t ON t.message_id=m.id WHERE m.room_id=? AND m.seq > ? AND m.sender_id=?"
+        f" AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN ({marks}))",
+        (room_id, max(r["seq"] for r in handed), sender_id, *targets),
+    ) as cur:
+        answered = await cur.fetchone()
+    return None if answered else handed[0]
+
+
 async def _compute_hop(
     conn: Any,
     room: Any,
@@ -176,6 +210,7 @@ async def _compute_hop(
     now_ts: str,
     mentions: list[str] | None = None,
     anchor: bool = False,  # this message is itself a task assignment, directive, ask or report
+    task: bool = False,  # ... a new task
 ) -> tuple[int, str | None, str | None]:
     """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
@@ -185,6 +220,10 @@ async def _compute_hop(
     if not _is_agent(sender_kind, tier):
         return 0, None, None
     if anchor and room["kind"] != "dm" and limits_cfg.PAIR_LIMIT:
+        if task and mentions:
+            back = await _task_back(conn, room["id"], sender_id, mentions, now_ts)
+            if back is not None:  # W2-1b: two agents handing new tasks at each other are one chain
+                return _depth(back, sender_id), back["chain_id"] or back["id"], None
         return 0, None, None  # new work: a chain of its own
     before = []
     answered: list[Any] = []
@@ -453,6 +492,7 @@ async def _insert(
             ts,
             mentions,
             _is_anchor(kind, task, json.loads(data_json) if data_json else None),
+            task or kind == "task",
         )
         if hop >= HOP_LIMIT:
             raise _HopLimit(root, mention=answers is not None)

@@ -401,3 +401,80 @@ async def test_a_task_flip_loop_is_stopped_at_the_limit_with_every_flag_off(
                     "update_task", {"message_id": work["id"], "task_state": states[i % 2]}
                 )
             assert stopped and len(hops) <= 6 and max(hops) == 5, (hops, stopped)
+
+
+async def _hop(env, message_id: str) -> int:
+    row = await env.app.state.db.fetchone("SELECT hop FROM messages WHERE id=?", (message_id,))
+    return row["hop"]
+
+
+@pytest.mark.parametrize(
+    "gap", ["claims", "never-claims", "finishes", "twice-in-a-row"]
+)  # W2-1b: whatever each side does between
+async def test_two_agents_handing_new_tasks_at_each_other_are_stopped(tmp_path, monkeypatch, gap):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            sent, stopped = 0, False
+            for i in range(80):
+                who, other = (lead, "e1") if i % 2 == 0 else (e1, "lead")
+                kw = {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                r = await who.call_tool("post_task", kw)
+                if r.is_error:
+                    stopped = True
+                    break
+                sent += 1
+                taker = e1 if other == "e1" else lead
+                if gap in ("claims", "finishes"):
+                    await taker.call_tool("claim_task", {"message_id": parse(r)["id"]})
+                if gap == "finishes":
+                    await taker.call_tool(
+                        "update_task", {"message_id": parse(r)["id"], "task_state": "completed"}
+                    )
+                if gap == "twice-in-a-row":
+                    again = await who.call_tool("post_task", {**kw, "title": f"u{i}"})
+                    if again.is_error:
+                        stopped = True
+                        break
+                    sent += 1
+            assert stopped and sent <= 45, (sent, stopped)
+
+
+async def test_a_lead_hands_out_fifty_tasks_and_one_task_back_does_not_stop_it(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            for i in range(50):
+                kw = {
+                    "room": rid,
+                    "title": f"t{i}",
+                    "spec": "s",
+                    "mentions": [("e1", "e2", "e3")[i % 3]],
+                }
+                r = await lead.call_tool("post_task", kw)
+                assert not r.is_error, (i, parse(r))
+            back = await e1.call_tool(
+                "post_task", {"room": rid, "title": "for you", "spec": "s", "mentions": ["lead"]}
+            )
+            assert await _hop(env, parse(back)["id"]) == 1
+            for i in range(50):
+                kw = {"room": rid, "title": f"v{i}", "spec": "s", "mentions": ["e1"]}
+                r = await lead.call_tool("post_task", kw)
+                assert not r.is_error, (i, parse(r))
+
+
+async def test_task_ping_pong_is_not_counted_with_the_pair_limit_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 0)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with env.session("lead") as lead, env.session("e1") as e1:
+            for i in range(30):
+                who, other = (lead, "e1") if i % 2 == 0 else (e1, "lead")
+                r = await who.call_tool(
+                    "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                )
+                assert not r.is_error and await _hop(env, parse(r)["id"]) == 0, (i, parse(r))
