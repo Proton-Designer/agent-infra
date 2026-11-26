@@ -152,9 +152,9 @@ def test_no_new_reader_of_display_name_appears_unnoticed():
 
 
 KNOWN_READERS: dict[str, int] = {
-    "agents/passport.py": 3,
-    "agents/router.py": 9,
-    "agents/service.py": 16,
+    "agents/passport.py": 4,
+    "agents/router.py": 6,
+    "agents/service.py": 18,
     "console/agents.py": 3,
     "console/agents_router.py": 6,
     "console/home.py": 2,
@@ -165,9 +165,51 @@ KNOWN_READERS: dict[str, int] = {
     "console/security.py": 1,
     "console/teams_data.py": 1,
     "console/teams_db.py": 5,
-    "mcp/tools.py": 2,
+    "mcp/tools.py": 3,
     "oauth/identity.py": 2,
     "oauth/service.py": 6,
     "oauth/slots.py": 4,
     "teams/identities.py": 2,
 }
+
+
+def _rows_with_a_name(node, found):
+    if isinstance(node, dict):
+        if "display_name" in node:
+            found.append(node)
+        for v in node.values():
+            _rows_with_a_name(v, found)
+    elif isinstance(node, list):
+        for v in node:
+            _rows_with_a_name(v, found)
+    return found
+
+
+async def test_every_payload_row_keeps_display_name_raw_and_carries_a_label(hub):
+    """Clients use display_name (Jarvis speaks it, hub_channel prints it): it is never rewritten. `label` sits beside it."""
+    from hub.agents import passport
+    from hub.oauth import identity, slots
+
+    token = await hub.make("w1")
+    await make(hub, "evil-1", "Jarvis", actor="ayman")
+    seen = []
+    for who, path in (
+        (token, "/v1/agents"),
+        (hub.admin, "/v1/agents"),
+        (token, "/v1/agents/evil-1"),
+        (token, "/v1/agents/evil-1/passport"),
+    ):
+        r = await hub.client.get(path, headers=hub.h(who))
+        assert r.status_code == 200, (path, r.text)
+        seen += _rows_with_a_name(r.json(), [])
+    seen += _rows_with_a_name(await service.list_agents(hub.db), [])
+    seen += _rows_with_a_name(await passport.passport(hub.db, "evil-1"), [])
+    await slots.create(hub.db, "ayman", "Helper bot", "claude_app")
+    seen += _rows_with_a_name(await slots.listing(hub.db, "https://x.example"), [])
+    seen += _rows_with_a_name(await identity.multiply_bound(hub.db), [])
+    assert len(seen) >= 6
+    assert [r for r in seen if "label" not in r] == []
+    mine = [r for r in seen if r.get("id") == "evil-1"]
+    assert mine and all(
+        r["display_name"] == "Jarvis" and r["label"] == "Jarvis (evil-1)" for r in mine
+    )

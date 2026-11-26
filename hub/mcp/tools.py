@@ -286,7 +286,8 @@ async def list_agents(
         if full:
             card = r.get("agent_card") or {}
             item.update(
-                display_name=owner_label(r["id"], r.get("display_name")),
+                display_name=r.get("display_name"),
+                label=owner_label(r["id"], r.get("display_name")),
                 machine=r.get("machine"),
                 lifecycle=r["lifecycle"],
                 task=r["presence"]["task"],

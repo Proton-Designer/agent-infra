@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hub.agents import brain_defaults
-from hub.agents.label import plain
+from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -48,7 +48,7 @@ async def multiply_bound(db: Database) -> list[dict[str, Any]]:
     return [
         {
             **dict(r),
-            "name": plain(r["display_name"]) or r["agent_id"],
+            "label": owner_label(r["agent_id"], r["display_name"]),
             "mixed": bool(r["plain"] and r["named"]),
         }
         for r in rows

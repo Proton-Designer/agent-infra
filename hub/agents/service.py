@@ -578,6 +578,8 @@ async def list_agents(
     names = await alias.aliases_of(db)
     out = [_row(r) for r in rows]
     for d in out:
+        # TASK-241b: display_name stays as registered (clients use it); `label` is it with the verified id, for showing
+        d["label"] = label.owner_label(d["id"], d["display_name"])
         if d["id"] in names:
             d["aliases"] = names[d["id"]]
     return out
