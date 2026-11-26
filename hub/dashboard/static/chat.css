@@ -8,11 +8,12 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .av { grid-column:1; gri
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me .av { background:var(--accent); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont .av { visibility:hidden; height:0; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mbody { grid-column:2; min-width:0; }
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mhead { display:flex; align-items:baseline; gap:8px; line-height:1.25; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mhead { display:flex; align-items:baseline; gap:8px; line-height:1.25; min-width:0; max-width:100%; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont .mhead { display:none; }
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .who { font-size:13.5px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60%; }
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .ts { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mroom { font-size:11.5px; color:var(--muted); }
+/* the sender shows in full; it is shortened only when the header is wider than the column (full name in its title) */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .who { font-size:13.5px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:0 1 auto; min-width:0; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .ts { flex:none; font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mroom { font-size:11.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 /* the text: tight, no stray whitespace (the old pre-wrap on the whole row was the gap under short messages) */
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext { font-size:14px; line-height:1.45; overflow-wrap:anywhere; white-space:normal; color:var(--fg); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > :first-child { margin-top:0; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext > :last-child { margin-bottom:0; }
