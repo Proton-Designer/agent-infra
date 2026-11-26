@@ -169,35 +169,41 @@ async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) ->
 async def _task_back(
     conn: Any, room_id: str, sender_id: str, targets: list[str], now_ts: str
 ) -> Any:
-    """W2-1b: the task a NEW task for `targets` hands back, or None. One of them gave the sender a task (mentioned it, or the
-    sender took it on) that the sender still has open, or that is inside the idle window, since a person last spoke; of those,
-    the deepest. It counts once per turn: not again until they have handed the sender another, so a lead with one task from an
-    engineer can go on handing out work."""
+    """W2-1b: the task chain a NEW task for `targets` carries on, or None. As with @mentions, being handed the turn is what
+    counts, whoever it is passed to next (a ring of any size): somebody gave the sender a task (mentioned it, or the sender took
+    it on) that is still open or inside the idle window, since a person last spoke; of those, the deepest. Once per turn and
+    target: not again until the sender has been handed another, so one task from an engineer does not stop a lead handing out
+    work."""
     marks = ",".join("?" * len(targets))
     spoke = await _person_spoke_at(conn, room_id)
+    cutoff = (
+        datetime.fromisoformat(now_ts.replace("Z", "+00:00"))
+        - timedelta(seconds=limits_cfg.CHAIN_IDLE_RESET_S)
+    ).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # fmt: skip
+    handed_sql = (
+        " FROM messages m JOIN tasks t ON t.message_id=m.id JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ?"
+        " AND m.sender_id != ? AND (t.assignee_id=? OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?))"
+        " AND (t.state NOT IN ('review','completed','failed','canceled') OR m.created_at >= ?)"
+    )
+    args = (room_id, spoke, sender_id, sender_id, sender_id, cutoff)
     async with conn.execute(
-        "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier, t.state FROM messages m"
-        " JOIN tasks t ON t.message_id=m.id JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ?"
-        f" AND m.sender_id IN ({marks}) AND m.sender_id != ?"
-        " AND (t.assignee_id=? OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?))"
-        " ORDER BY m.hop DESC, m.seq DESC LIMIT 50",
-        (room_id, spoke, *targets, sender_id, sender_id, sender_id),
+        "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier"
+        + handed_sql
+        + " ORDER BY m.hop DESC, m.seq DESC LIMIT 1",
+        args,
     ) as cur:
-        handed = await cur.fetchall()
-    handed = [
-        r
-        for r in handed
-        if r["state"] not in ("review", "completed", "failed", "canceled") or not _idle(r, now_ts)
-    ]
-    if not handed:
+        back = await cur.fetchone()
+    if back is None:
         return None
+    async with conn.execute("SELECT MAX(m.seq) AS s" + handed_sql, args) as cur:
+        newest = await cur.fetchone()
     async with conn.execute(
         "SELECT 1 FROM messages m JOIN tasks t ON t.message_id=m.id WHERE m.room_id=? AND m.seq > ? AND m.sender_id=?"
         f" AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN ({marks}))",
-        (room_id, max(r["seq"] for r in handed), sender_id, *targets),
+        (room_id, newest["s"], sender_id, *targets),
     ) as cur:
         answered = await cur.fetchone()
-    return None if answered else handed[0]
+    return None if answered else back
 
 
 async def _compute_hop(
@@ -222,7 +228,7 @@ async def _compute_hop(
     if anchor and room["kind"] != "dm" and limits_cfg.PAIR_LIMIT:
         if task and mentions:
             back = await _task_back(conn, room["id"], sender_id, mentions, now_ts)
-            if back is not None:  # W2-1b: two agents handing new tasks at each other are one chain
+            if back is not None:  # W2-1b: agents passing new tasks around are one chain
                 return _depth(back, sender_id), back["chain_id"] or back["id"], None
         return 0, None, None  # new work: a chain of its own
     before = []

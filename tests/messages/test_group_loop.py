@@ -478,3 +478,35 @@ async def test_task_ping_pong_is_not_counted_with_the_pair_limit_off(tmp_path, m
                     "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
                 )
                 assert not r.is_error and await _hop(env, parse(r)["id"]) == 0, (i, parse(r))
+
+
+@pytest.mark.parametrize("ring", [("lead", "e1", "e2"), ("lead", "e1", "e2", "e3")], ids=["3", "4"])
+@pytest.mark.parametrize("gap", ["claims", "never-claims", "finishes"])
+async def test_a_ring_of_new_tasks_is_one_chain_and_stopped(tmp_path, monkeypatch, ring, gap):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 20)
+    async with open_env(tmp_path) as env:
+        rid = await _team(env)
+        async with (
+            env.session("lead") as lead,
+            env.session("e1") as e1,
+            env.session("e2") as e2,
+            env.session("e3") as e3,
+        ):
+            by = {"lead": lead, "e1": e1, "e2": e2, "e3": e3}
+            hops, stopped = [], False
+            for i in range(60):
+                who, other = ring[i % len(ring)], ring[(i + 1) % len(ring)]
+                r = await by[who].call_tool(
+                    "post_task", {"room": rid, "title": f"t{i}", "spec": "s", "mentions": [other]}
+                )
+                if r.is_error:
+                    stopped = True
+                    break
+                hops.append(await _hop(env, parse(r)["id"]))
+                if gap in ("claims", "finishes"):
+                    await by[other].call_tool("claim_task", {"message_id": parse(r)["id"]})
+                if gap == "finishes":
+                    await by[other].call_tool(
+                        "update_task", {"message_id": parse(r)["id"], "task_state": "completed"}
+                    )
+            assert stopped and max(hops) == 5 and len(hops) <= 6, (hops, stopped)
