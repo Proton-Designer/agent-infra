@@ -71,6 +71,7 @@ def test_a_long_digest_is_capped_and_says_how_many_agents_it_left_out():
             "directives_to_ack",
             "questions_open",
             "unread_by_ayman",
+            "open_ledger_lines",
         )
     }
     rows = [
