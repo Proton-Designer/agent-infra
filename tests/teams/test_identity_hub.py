@@ -48,17 +48,13 @@ async def test_identity_report_live_map_card_and_one_line_per_relaunch(hub):  # 
     assert (await report(t, "e1", identity="ok")).status_code == 403
 
 
-async def test_a_paused_hub_says_nothing_about_who_is_live(hub):  # noqa: F811
+async def test_a_paused_hub_says_nothing_about_who_is_live(hub, monkeypatch):  # noqa: F811
     t = await make_team(hub)
     from hub.limits import Limits
 
     async def paused(db):
         return True
 
-    old = Limits.is_paused
-    Limits.is_paused = staticmethod(paused)  # type: ignore[assignment]
-    try:
-        r = await report(t, identity="ok")
-    finally:
-        Limits.is_paused = old  # type: ignore[method-assign]
+    monkeypatch.setattr(Limits, "is_paused", staticmethod(paused))
+    r = await report(t, identity="ok")
     assert r.status_code == 200 and r.json()["live"] == {}

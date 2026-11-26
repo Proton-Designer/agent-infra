@@ -18,6 +18,7 @@ import os
 import shlex
 import shutil
 import stat
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -114,6 +115,20 @@ def render_mcp(hub_url: str, hub_repo: Path) -> dict:
     }
 
 
+def token_command(spec: TeamSpec, m: Member, token_cmd: str = "") -> str:
+    """The shell that prints this member's hub token. token_cmd: tests and scratch proofs only ("{agent}" = the member's id)."""
+    q = shlex.quote
+    cmd = (
+        token_cmd.replace("{agent}", q(m.agent_id))
+        or f"security find-generic-password -s {q(KEYCHAIN_ITEM)} -a {q(m.agent_id)} -w"
+    ) + " 2>/dev/null"
+    if (
+        m.existing and not token_cmd
+    ):  # an adopted identity that predates the team (the build lead): its own Keychain item, read in place, never copied
+        cmd += f" || security find-generic-password -s {q('agent-hub-' + m.agent_id)} -a {q(spec.host)} -w 2>/dev/null"
+    return cmd
+
+
 def render_launch_sh(
     spec: TeamSpec,
     m: Member,
@@ -125,15 +140,7 @@ def render_launch_sh(
     md = member_dir(spec, m)
     effort = f"--effort {shlex.quote(m.effort)} " if m.effort else ""
     q = shlex.quote
-    # token_cmd: tests and scratch proofs only ("{agent}" = the member's id)
-    get_token = (
-        token_cmd.replace("{agent}", q(m.agent_id))
-        or f"security find-generic-password -s {q(KEYCHAIN_ITEM)} -a {q(m.agent_id)} -w"
-    ) + " 2>/dev/null"
-    if (
-        m.existing and not token_cmd
-    ):  # an adopted identity that predates the team (the build lead): its own Keychain item, read in place, never copied
-        get_token += f" || security find-generic-password -s {q('agent-hub-' + m.agent_id)} -a {q(spec.host)} -w 2>/dev/null"
+    get_token = token_command(spec, m, token_cmd)
     fresh = (
         f'if [ -n "${{TEAM_NEW_SESSION:-}}" ]; then SESS=(--session-id "$SID" --name {q(m.agent_id)}); else echo "no transcript for session $SID: not starting a blank one in its place"; sleep 30; exit 4; fi'
         if resume_only
@@ -227,6 +234,16 @@ class TeamLauncher:
             self.token_cmd,
             resume_only=spec.adopted,
         )
+
+    def token_available(self, spec: TeamSpec, m: Member) -> bool:
+        """Would launch.sh get a token? Asked before a LIVE member is replaced. The value stays inside that one shell: only the exit
+        status comes back."""
+        script = f'[ -n "$({token_command(spec, m, self.token_cmd)} || true)" ]'
+        try:
+            r = subprocess.run(["bash", "-c", script], capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return r.returncode == 0
 
     def start_member(self, spec: TeamSpec, m: Member) -> bool:
         _never_adopted(spec)

@@ -298,8 +298,14 @@ class TeamSupervisor:
             sid = identity.restorable_session(
                 md, identity.session_of(proc.command) or m.session_id, self._transcript
             )
-            if len(times) >= IDENTITY_MAX_PER_H or not sid:
-                why = "relaunched twice in an hour" if sid else "no session to resume"
+            why = ""
+            if not sid:
+                why = "no session to resume"
+            elif len(times) >= IDENTITY_MAX_PER_H:
+                why = "relaunched twice in an hour"
+            elif not self.launcher.token_available(spec, m):
+                why = "no hub token found for it: a relaunch would only take it down"
+            if why:
                 if self._once(mem, "identity_gave_up", m, why):
                     self.log("identity_gave_up", team=spec.slug, member=m.agent_id, reason=why)
                 continue

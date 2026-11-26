@@ -254,6 +254,19 @@ def test_identity_relaunches_stop_after_two_an_hour(idrig):
     assert [e for e, _ in idrig.logs].count("identity_gave_up") == 1
 
 
+def test_a_live_member_is_never_replaced_when_its_token_cannot_be_found(idrig):
+    idrig.host.claude(LEAD)
+    idrig.host.claude(E2)
+    idrig.host.claude(E1, named=False)
+    idrig.launcher.token_cmd = "false"
+    idrig.tick(600)
+    assert idrig.host.opened == [] and idrig.host.killed == []
+    assert [kw["member"] for e, kw in idrig.logs if e == "identity_gave_up"] == [E1]
+    idrig.launcher.token_cmd = "echo t"
+    idrig.tick(20)
+    assert idrig.host.opened == [E1]
+
+
 def test_absent_from_the_hub_needs_two_minutes_and_a_teammate_who_is_there(idrig):
     for a in SID:
         idrig.host.claude(a)
