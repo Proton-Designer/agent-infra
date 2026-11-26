@@ -54,8 +54,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
-from hub.messages import attention
-from hub.messages import roles
+from hub.messages import attention, roles
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router

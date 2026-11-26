@@ -175,11 +175,23 @@ async def test_the_wake_gate_classes_input_required_as_a_question_that_rings(on)
         on.db, on.app.state.notifier, clock=lambda: NOON, default_tz="UTC", policy=POLICY
     )
     assert (
-        await d._owner_may(1, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "input_required"}'})
+        await d._owner_may(
+            1, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "input_required"}'}
+        )
         is True
     )
-    assert await d._owner_may(2, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "working"}'}) is False
-    assert await d._owner_may(3, {"kind": "text", "sender_id": "w1", "data": '{"state": "input_required"}'}) is False
+    assert (
+        await d._owner_may(
+            2, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "working"}'}
+        )
+        is False
+    )
+    assert (
+        await d._owner_may(
+            3, {"kind": "text", "sender_id": "w1", "data": '{"state": "input_required"}'}
+        )
+        is False
+    )
 
 
 async def test_the_hub_down_alarm_is_recorded_once_and_counts_but_never_rings_again(on, tmp_path):
