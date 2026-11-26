@@ -54,6 +54,7 @@ class Policies:
     desktop_roles: tuple[
         str, ...
     ] = ()  # agent ids (or role keys) allowed desktop control; empty = denied for all
+    no_subagents: bool = False  # TASK-248: the Agent tool is denied to every member
     max_busy: int = 0  # 0 = all
     quiet_hours: str = "23:00-07:00"
     hard_stop: str = ""  # "" = none, else ISO local time
@@ -72,6 +73,7 @@ class Policies:
             weekly_guard_pct=int(d.get("weekly_guard_pct", 0)),
             permission_mode=str(d.get("permission_mode", "bypassPermissions")),
             desktop_roles=tuple(str(x) for x in d.get("desktop_roles", ())),
+            no_subagents=d.get("no_subagents") is True,
             max_busy=int(d.get("max_busy", 0)),
             quiet_hours=str(d.get("quiet_hours", "23:00-07:00")),
             hard_stop=str(d.get("hard_stop", "")),
@@ -396,6 +398,7 @@ def policies_from_hub(p: dict[str, Any] | None) -> dict[str, Any]:
             str(p.get("permission_mode", "bypass_gate")), "bypassPermissions"
         ),
         "desktop_roles": list(dc.get("allowed_roles") or []),
+        "no_subagents": p.get("no_subagents") is True,
         "max_busy": p.get("max_busy") or 0,
         "quiet_hours": f"{qh.get('start', '23:00')}-{qh.get('end', '07:00')}",
         "hard_stop": (p.get("hard_stop") or "")[:16],
@@ -489,6 +492,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
             "weekly_guard_pct": p.weekly_guard_pct,
             "permission_mode": p.permission_mode,
             "desktop_roles": list(p.desktop_roles),
+            "no_subagents": p.no_subagents,
             "max_busy": p.max_busy,
             "quiet_hours": p.quiet_hours,
             "hard_stop": p.hard_stop,

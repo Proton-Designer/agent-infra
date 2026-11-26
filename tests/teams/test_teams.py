@@ -120,6 +120,7 @@ async def test_policies_validation_and_merge(hub):
     )  # merged over defaults
     for bad in (
         {"max_busy": 9},
+        {"no_subagents": "yes"},
         {"compaction_lead": {"mode": "percent", "percent": 90}},
         {"permission_mode": "yolo"},
         {"quiet_hours": {"start": "25:00", "end": "07:00"}},

@@ -319,3 +319,18 @@ def test_a_lead_running_claude_under_a_bash_wrapper_is_up_not_down(rig):
     assert {m["agent_id"]: m["state"] for m in rig.hub.states[-1][2]}[
         LEAD
     ] == "down" and rig.tmux.mutations == []
+
+
+@pytest.mark.parametrize("forbidden", [False, True])
+def test_an_adopted_member_gets_the_agent_tool_disallowed_only_when_the_team_says_so(
+    tmp_path, forbidden
+):
+    d = spec_dict_from_hub(payload(tmp_path))
+    d["run_id"] = "R"
+    if forbidden:
+        d["policies"]["no_subagents"] = True
+    s = parse_spec(d, (tmp_path.parent,))
+    for m in s.members:
+        sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
+        assert ("--disallowedTools Agent \\\n  --mcp-config" in sh) is forbidden, sh
+        assert ("--disallowedTools" in sh) is forbidden and "--settings" not in sh

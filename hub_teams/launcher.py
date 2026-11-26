@@ -31,7 +31,8 @@ ASSETS = Path(__file__).parent / "assets"
 HOOK_SRC = Path(__file__).parent / "hooks" / "session_start.py"
 JOBS_SRC = Path(__file__).parent / "jobs.py"  # installed as bin/agent-job (TASK-214)
 DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
-# TASK-248: no team member starts subagents. A bare tool name in permissions.deny removes the tool, in every permission mode
+# TASK-248, for a team with policies.no_subagents: a bare tool name in permissions.deny (managed members) or --disallowedTools
+# (adopted members, who run on their own profile) removes the tool, in every permission mode
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
 SUBAGENT_DENY = ["Agent"]
 KEYCHAIN_ITEM = "agent-hub-team"
@@ -72,7 +73,8 @@ def desktop_allowed(spec: TeamSpec, m: Member) -> bool:
 def render_settings(spec: TeamSpec, m: Member) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
-    deny += SUBAGENT_DENY
+    if spec.policies.no_subagents:
+        deny += SUBAGENT_DENY
     # the team's bypass mode was chosen when it was created: recorded as the documented setting (read from --settings), so the
     # one-time acceptance dialog does not appear and nothing answers it off the screen
     bypass = spec.policies.permission_mode == "bypassPermissions"
@@ -192,6 +194,10 @@ def render_launch_sh(
     if spec.adopted:
         # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
         flags = " ".join(q(f) for f in adopted_flags(spec, m))
+        if (
+            spec.policies.no_subagents
+        ):  # the one restriction an adopted member takes (its profile is otherwise its own)
+            flags += " --disallowedTools " + " ".join(q(t) for t in SUBAGENT_DENY)
         run = f'exec {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'
     else:
         run = (
