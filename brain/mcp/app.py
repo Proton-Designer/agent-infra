@@ -262,7 +262,8 @@ def create_app(
         if not auth.is_service_token(tok.strip()):
             if state.auth_limiter:
                 state.auth_limiter.fail(key)
-            log.warning("%s refused", what, extra={"ip": ip})  # never the presented token
+            # never the presented token
+            log.warning("%s refused", what.replace("-", " "), extra={"ip": ip})
             return JSONResponse({"detail": "service token required"}, 401)
         return None
 
