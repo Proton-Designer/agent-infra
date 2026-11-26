@@ -80,10 +80,7 @@ async def test_only_who_is_on_the_task_writes_for_every_kind_of_sender(hub, on):
         ctx("w2", "public", "claude_app"),  # an OAuth cloud agent
         ctx("w2", "public", "chatgpt"),
         ctx("w2", "external", "spectre"),
-        ctx("w2", "owner", "system"),
     ):
-        if outsider.tier == "owner":
-            continue
         await refused(add(hub, outsider, tid), 403)
     await refused(add(hub, "w1", "no-such-task"), 404)
     assert [x["author"] for x in (await ledger.lines(hub.db, tid))["lines"]] == ["w1", "ayman"]
@@ -165,7 +162,7 @@ async def test_the_assignee_gets_a_ledger_message_header_only(hub, on, monkeypat
     monkeypatch.setattr(admission, "ON", True)
     await people(hub)
     tid = await task(hub)
-    made = await add(hub, OWNER if False else ctx("w1"), tid)
+    made = await add(hub, "w1", tid)
     await add(hub, OWNER, tid, text="owner says")
     async with hub.db.write() as c:
         await c.execute("UPDATE members SET notify='mentions' WHERE agent_id IN ('w1','w2')")
