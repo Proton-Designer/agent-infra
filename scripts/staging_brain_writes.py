@@ -11,10 +11,13 @@ import json
 import os
 import secrets
 import sqlite3
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # brain is imported inside the checks
 
 IMAGE = "neo4j:2026.10"  # as tests/brain/test_graph_live.py
 MARK = "BODYMARK7f3a"  # in every note BODY: it must never reach the graph
