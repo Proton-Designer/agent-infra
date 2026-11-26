@@ -17,7 +17,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import directives, discipline, files, pipeline, provision, service, stats
+from hub.teams import delivery, directives, discipline, files, pipeline, provision, service, stats
 
 router = APIRouter(tags=["teams"])
 Body_ = Body(default_factory=dict)
@@ -391,6 +391,31 @@ async def get_pipeline(
         stages=[s for s in (stages or "").split(",") if s],
         include_complete=include_complete,
     )
+
+
+@router.get("/v1/agents/me/pending")
+async def pending_directives(
+    ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """TASK-210: the directives this agent holds (identity from the token), unacknowledged first. hub_channel reads it at every start."""
+    return await delivery.pending(db, ctx.agent_id)
+
+
+@router.post("/v1/directives/{did}/ack")
+async def ack_directive(
+    did: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    v = body.get("version")
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise HubError(422, "version must be an integer")
+    acc = body.get("acceptance")
+    if acc is not None and not isinstance(acc, list):
+        raise HubError(422, "acceptance must be a list")
+    return await delivery.ack(db, _st(request), ctx, did, v, str(body.get("plan") or ""), acc)
 
 
 @router.get("/v1/agents/me/pipeline-brief")

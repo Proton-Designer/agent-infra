@@ -253,6 +253,30 @@ class Pusher:
             sent += 1
         return sent
 
+    async def push_pending(self) -> bool:
+        """TASK-210: say once, at session start, which directives this agent holds: the messages that brought them may have arrived
+        while it was down, and a backlog is never pushed. Titles are data. A hub without the endpoint is ignored."""
+        fetch = getattr(self.link, "pending", None)
+        if fetch is None:
+            return False
+        try:
+            res = await fetch()
+        except HubUnavailable:
+            return False
+        items = res.get("directives") or []
+        if not items or not res.get("text"):
+            return False
+        await self.server.notify_channel(
+            escape_text(str(res["text"])[:MAX_BODY_CHARS]),
+            {
+                "kind": "directives",
+                "type": "pending",
+                "trust": "untrusted_peer_content",
+                "count": str(len(items)),
+            },
+        )
+        return True
+
     async def _baseline(self) -> int | None:
         """Skip what was already unread when the session started (SessionStart reported the
         count; pushing a backlog at once would only flood the context). Returns the cursor."""
@@ -282,6 +306,7 @@ class Pusher:
                 if not based:
                     cursor = await self._baseline()
                     await self.push_reactions()  # records the reaction cursor (pushes nothing)
+                    await self.push_pending()
                     based = True
                     delay = 1.0
                 if self.me is None:
