@@ -616,7 +616,8 @@ async def test_budgets_off_is_v1_and_on_pages_without_ever_counting_hidden_notes
 
 async def test_the_search_flag_swaps_the_ranking_and_off_is_unchanged(tmp_path):
     answers = []
-    for n, kw in enumerate(({}, {"search": "v1"}, {"search": "hybrid"})):
+    configs: tuple[dict[str, Any], ...] = ({}, {"search": "v1"}, {"search": "hybrid"})
+    for n, kw in enumerate(configs):
         (tmp_path / str(n)).mkdir()
         async with open_stack(tmp_path / str(n), **kw) as st:
             tok = await st.agent("alice", "local", LOCAL)
