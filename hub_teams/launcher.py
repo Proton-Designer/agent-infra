@@ -300,7 +300,9 @@ class TeamLauncher:
 
     def _open_window(self, spec: TeamSpec, m: Member) -> bool:
         sh = self.write_files(spec, m)
-        trust.ensure_trusted(spec.home_dir)  # in config, so no trust prompt needs answering
+        # in config, so no trust prompt needs answering. Busy = nothing is killed or started now; the supervisor tries again
+        if trust.ensure_trusted(spec.home_dir) is None:
+            return False
         cmd = f"bash {shlex.quote(str(sh))}"
         s = spec.tmux_session
         if self.t.has_session(s) and m.window in self.t.windows(s):

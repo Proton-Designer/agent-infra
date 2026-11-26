@@ -3,30 +3,43 @@ that no code ever has to say yes to a prompt it read off the screen. The key is 
 (Claude Code 2.1.332). Only that one directory; never the user's home or anything above it.
 
 EVERY Claude Code session writes that file and it holds the user's whole configuration, so a write here must never lose one of theirs.
-Same steps as Jarvis's writer (l6_orchestrator/claude_trust.py, TASK-208), under THE SHARED LOCK `<config>.jarvis-lock` (flock,
-exclusive), so our two writers never race each other: nothing is written when the key is already true; otherwise read, change, write a
-temp file beside it, fsync, check the original is still the very file that was read, and only then rename over it (else start again,
-at most 5 times). An unreadable file is left alone. The replaced version is kept as a timestamped backup (the last 5). Claude Code takes
-no lock of ours, so a write landing in the instant between that last check and the rename could still be lost: the backup is for that."""
+THE SHARED STEPS, identical in Jarvis's writer (l6_orchestrator/claude_trust.py):
+ 0. the key is already true -> nothing is written.
+ 1. Claude Code's own lock (2.1.332, proper-lockfile): mkdir `<config path as given, NOT realpath>.lock`. Stale = mtime older than 10 s
+    (a holder refreshes every 5 s): rmdir and mkdir again. Waited for at most 2 s in 50 ms steps; still held -> write nothing.
+ 2. flock `<realpath config>.jarvis-lock`, non-blocking, waited for at most 1 s; else give the lock of step 1 back and write nothing.
+ 3. remove ONLY `<name>.jarvis-tmp-*` older than 60 s (left by a crashed write).
+ 4. temp `<name>.jarvis-tmp-XXXX.tmp`, fsync; the original's mtime_ns and size re-checked; atomic rename; at most 5 tries; nothing is
+    renamed once the locks have been held 2 s or the lock directory is no longer the one we made.
+ 5. backups `<name>.jarvis-bak-<UTC>`, the last 5.
+ 6. release the flock, then rmdir the lock directory ONLY if it is the one we created. No other name is ever touched.
+An unreadable file is left alone."""
 
 from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import stat
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 TRIES = 5
 BACKUPS = 5
-BACKUP_MARK = ".agent-teams-bak-"
+BACKUP_MARK = ".jarvis-bak-"
+TMP_MARK = ".jarvis-tmp-"
 LOCK_SUFFIX = ".jarvis-lock"  # the shared lock: Jarvis's writer takes the same one
-LOCK_WAIT_S = 10.0  # the supervisor must not hang on a holder that never lets go
+LOCK_WAIT_S = 1.0
+CLAUDE_LOCK_WAIT_S = 2.0
+CLAUDE_LOCK_STALE_S = 10.0
+HOLD_MAX_S = 2.0  # Claude Code waits behind us
+TMP_LEFTOVER_S = 60.0
+log = logging.getLogger("hub_teams.trust")
 
 
 def config_path() -> Path | None:
@@ -39,17 +52,17 @@ def config_path() -> Path | None:
     return Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
 
 
-def _signature(path: Path) -> tuple[int, int, int] | None:
+def _signature(path: Path) -> tuple[int, int] | None:
     try:
         s = path.stat()
     except FileNotFoundError:
         return None
-    return s.st_mtime_ns, s.st_size, s.st_ino
+    return s.st_mtime_ns, s.st_size
 
 
 def _temp(path: Path, data: bytes, mode: int) -> Path:
     """`data` in a new file beside `path`, flushed to disk."""
-    fd, name = tempfile.mkstemp(prefix=path.name + ".tmp-", dir=path.parent)
+    fd, name = tempfile.mkstemp(prefix=path.name + TMP_MARK, suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -63,7 +76,7 @@ def _temp(path: Path, data: bytes, mode: int) -> Path:
 
 
 def _backup(path: Path, data: bytes, mode: int) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%f")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     saved = path.with_name(path.name + BACKUP_MARK + stamp)
     _temp(path, data, mode & 0o600).replace(saved)
     return saved
@@ -93,7 +106,59 @@ def _shared_lock(config: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def _attempt(config: Path, key: str) -> bool | None:
+def _sweep_leftovers(config: Path) -> None:
+    """Temp copies left by a crashed write of ours (they hold the whole config). No other name is touched."""
+    for p in config.parent.iterdir():
+        try:
+            if (
+                p.name.startswith(config.name + TMP_MARK)
+                and time.time() - p.lstat().st_mtime > TMP_LEFTOVER_S
+            ):
+                p.unlink()
+        except OSError:
+            continue
+
+
+def _inode(path: Path) -> int | None:
+    try:
+        return path.lstat().st_ino
+    except FileNotFoundError:
+        return None
+
+
+@contextmanager
+def _claude_lock(config: Path) -> Iterator[Callable[[], bool]]:
+    """Claude Code's own config lock. Yields "may I still commit?": the directory is the one we made and not held too long.
+    TimeoutError (an OSError) when someone else keeps it; a lock we did not make is removed only when stale by Claude's rule."""
+    lock = config.with_name(config.name + ".lock")
+    end = time.monotonic() + CLAUDE_LOCK_WAIT_S
+    while True:
+        try:
+            os.mkdir(lock)
+            break
+        except FileExistsError:
+            try:
+                s = lock.lstat()
+                if stat.S_ISDIR(s.st_mode) and time.time() - s.st_mtime > CLAUDE_LOCK_STALE_S:
+                    os.rmdir(lock)  # fails unless it is an empty directory
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() >= end:
+                raise TimeoutError("Claude Code's config lock stayed held") from None
+            time.sleep(0.05)
+    mine, since = _inode(lock), time.monotonic()
+    try:
+        yield lambda: _inode(lock) == mine and time.monotonic() - since < HOLD_MAX_S
+    finally:
+        if _inode(lock) == mine:
+            try:
+                os.rmdir(lock)
+            except OSError:
+                pass
+
+
+def _attempt(config: Path, key: str, may_commit: Callable[[], bool]) -> bool | None:
     """True = written, False = nothing to do or not ours to touch, None = the file moved under us (try again)."""
     before = _signature(config)
     try:
@@ -116,7 +181,7 @@ def _attempt(config: Path, key: str) -> bool | None:
         if before:
             saved = _backup(config, raw, mode)
         _before_commit()
-        if _signature(config) != before:
+        if not may_commit() or _signature(config) != before:
             if saved is not None:  # that version was never replaced: its copy backs up nothing
                 saved.unlink(missing_ok=True)
             return None
@@ -137,21 +202,36 @@ def _before_commit() -> None:
     """Tests interpose another writer here."""
 
 
-def ensure_trusted(home_dir: Path, config: Path | None = None) -> bool:
-    """True when the key was written now."""
+def _trusted(config: Path, key: str) -> bool:
+    try:
+        return json.loads(config.read_bytes())["projects"][key]["hasTrustDialogAccepted"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def ensure_trusted(home_dir: Path, config: Path | None = None) -> bool | None:
+    """True = the key was written now; False = nothing to write (already true, or not a folder we may trust); None = it needs
+    writing but could not be done now (a lock stayed held, the file kept changing): try again later."""
     config = config or config_path()
     real = Path(os.path.realpath(home_dir))
     user = Path(os.path.realpath(Path.home()))
     if config is None or not real.is_dir() or real == user or real in user.parents:
         return False
-    config = Path(os.path.realpath(config))  # a symlinked config stays a symlink
+    target = Path(os.path.realpath(config))  # a symlinked config stays a symlink
     try:
-        with _shared_lock(config):
-            for attempt in range(TRIES):
-                done = _attempt(config, str(real))
+        if _trusted(target, str(real)):
+            return False  # nothing to write: take no lock at all
+        with _claude_lock(config) as may_commit, _shared_lock(target):
+            _sweep_leftovers(target)
+            for _ in range(TRIES):
+                done = _attempt(target, str(real), may_commit)
                 if done is not None:
                     return done
-                time.sleep(0.05 * (attempt + 1))
-    except OSError:
-        return False
-    return False
+                if not may_commit():
+                    break
+                time.sleep(0.05)
+    except OSError as e:
+        log.warning("config not written: %s", type(e).__name__)
+        return None
+    log.warning("config not written: it kept changing or the locks were held too long")
+    return None

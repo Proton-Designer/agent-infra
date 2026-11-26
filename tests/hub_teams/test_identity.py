@@ -669,7 +669,7 @@ def test_a_write_by_someone_else_between_read_and_rename_is_never_lost(
     d = json.loads(cfg.read_text())
     assert (d["mine"], d["theirs1"], d["theirs2"]) == (1, "x", "xx")
     assert d["projects"][real]["hasTrustDialogAccepted"] is True
-    assert not list(tmp_path.glob("claude.json.tmp-*"))
+    assert not list(tmp_path.glob("claude.json.jarvis-tmp-*"))
 
 
 def test_a_file_that_keeps_changing_is_given_up_on_and_left_as_theirs(idrig, tmp_path, monkeypatch):
@@ -682,7 +682,7 @@ def test_a_file_that_keeps_changing_is_given_up_on_and_left_as_theirs(idrig, tmp
     monkeypatch.setattr(trust, "_before_commit", busy_writer)
     assert not trust.ensure_trusted(idrig.home, cfg)
     assert n["n"] == 5 and json.loads(cfg.read_text()) == {"theirs": "y" * 5}
-    assert not list(tmp_path.glob("claude.json.tmp-*"))
+    assert not list(tmp_path.glob("claude.json.jarvis-tmp-*"))
 
 
 def test_no_write_when_already_trusted_backups_are_kept_to_five_and_a_symlink_stays(
@@ -701,7 +701,7 @@ def test_no_write_when_already_trusted_backups_are_kept_to_five_and_a_symlink_st
     for i in range(8):
         cfg.write_text(json.dumps({"round": i, "projects": {}}))
         assert trust.ensure_trusted(idrig.home, cfg)
-    backups = sorted(tmp_path.glob("claude.json.agent-teams-bak-*"))
+    backups = sorted(tmp_path.glob("claude.json.jarvis-bak-*"))
     assert [json.loads(b.read_text())["round"] for b in backups] == [3, 4, 5, 6, 7]
     assert (
         all(b.stat().st_mode & 0o777 == 0o600 for b in backups)
@@ -758,7 +758,7 @@ def test_the_shared_lock_is_the_one_jarvis_takes_and_holds_our_write_back(
         monkeypatch.setattr(trust, "LOCK_WAIT_S", 0.2)
         assert not trust.ensure_trusted(idrig.home, cfg) and "hasTrust" not in cfg.read_text()
         monkeypatch.setattr(trust, "LOCK_WAIT_S", 5.0)
-        done: list[bool] = []
+        done: list[bool | None] = []
         th = threading.Thread(target=lambda: done.append(trust.ensure_trusted(idrig.home, cfg)))
         th.start()
         time.sleep(0.2)
@@ -768,3 +768,161 @@ def test_the_shared_lock_is_the_one_jarvis_takes_and_holds_our_write_back(
         assert done == [True]
     finally:
         os.close(fd)
+
+
+def test_claude_codes_own_lock_is_taken_first_waited_for_and_released(idrig, tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    lock = tmp_path / "claude.json.lock"
+    order: list[tuple[bool, bool]] = []
+
+    def inside():
+        fd = os.open(f"{cfg}.jarvis-lock", os.O_WRONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = False
+        except BlockingIOError:
+            held = True
+        finally:
+            os.close(fd)
+        order.append((lock.is_dir(), held))
+
+    monkeypatch.setattr(trust, "_before_commit", inside)
+    assert trust.ensure_trusted(idrig.home, cfg) and order == [(True, True)] and not lock.exists()
+    other = tmp_path / "team2"
+    other.mkdir()
+    lock.mkdir()  # a live Claude Code holds it (fresh): wait, give up, leave it
+    monkeypatch.setattr(trust, "CLAUDE_LOCK_WAIT_S", 0.2)
+    assert (
+        not trust.ensure_trusted(other, cfg)
+        and lock.is_dir()
+        and os.path.realpath(other) not in cfg.read_text()
+    )
+    os.utime(lock, (time.time() - 8, time.time() - 8))
+    assert (
+        not trust.ensure_trusted(other, cfg) and lock.is_dir()
+    )  # 8 s old is not stale by Claude's rule
+    os.utime(lock, (time.time() - 11, time.time() - 11))
+    assert trust.ensure_trusted(other, cfg) and not lock.exists()
+    third = tmp_path / "team3"
+    third.mkdir()
+    lock.write_text("not a lock directory")
+    os.utime(lock, (time.time() - 99, time.time() - 99))
+    assert not trust.ensure_trusted(third, cfg) and lock.read_text() == "not a lock directory"
+    lock.unlink()
+    assert (
+        not trust.ensure_trusted(other, cfg) and not lock.exists()
+    )  # already trusted: no lock taken, nothing written
+
+
+def test_nothing_is_renamed_after_the_hold_limit_or_when_our_lock_was_taken_over(
+    idrig, tmp_path, monkeypatch
+):
+    cfg = _config(tmp_path)
+    before = cfg.read_text()
+    lock = tmp_path / "claude.json.lock"
+    monkeypatch.setattr(trust, "HOLD_MAX_S", 0.1)
+    monkeypatch.setattr(trust, "_before_commit", lambda: time.sleep(0.2))
+    assert (
+        not trust.ensure_trusted(idrig.home, cfg)
+        and cfg.read_text() == before
+        and not lock.exists()
+    )
+    monkeypatch.setattr(trust, "HOLD_MAX_S", 2.0)
+
+    def taken_over():
+        os.rmdir(lock)
+        (tmp_path / "keep-inode").mkdir(exist_ok=True)
+        os.mkdir(lock)
+
+    monkeypatch.setattr(trust, "_before_commit", taken_over)
+    assert not trust.ensure_trusted(idrig.home, cfg) and cfg.read_text() == before
+    assert lock.is_dir()  # theirs: not ours to remove
+    assert not list(tmp_path.glob("claude.json.jarvis-tmp-*"))
+
+
+def test_only_our_own_old_temp_leftovers_are_swept(idrig, tmp_path):
+    cfg = _config(tmp_path)
+    old = time.time() - 120
+    mine = tmp_path / "claude.json.jarvis-tmp-ab12cd34.tmp"
+    young = tmp_path / "claude.json.jarvis-tmp-zz99zz99.tmp"
+    others = [
+        tmp_path / n
+        for n in (
+            "claude.json.tmp.4242.17900",
+            "claude.json.ab12cd34.tmp",
+            "other.json.jarvis-tmp-x.tmp",
+        )
+    ]
+    for f in (mine, young, *others):
+        f.write_text("x")
+        if f != young:
+            os.utime(f, (old, old))
+    assert trust.ensure_trusted(idrig.home, cfg)
+    assert not mine.exists() and young.exists() and all(f.exists() for f in others)
+
+
+def test_the_shared_steps_numbers_names_and_busy_answers(idrig, tmp_path, monkeypatch):
+    assert (
+        trust.CLAUDE_LOCK_WAIT_S,
+        trust.CLAUDE_LOCK_STALE_S,
+        trust.LOCK_WAIT_S,
+        trust.HOLD_MAX_S,
+    ) == (2.0, 10.0, 1.0, 2.0)
+    assert (trust.TRIES, trust.BACKUPS, trust.TMP_LEFTOVER_S) == (5, 5, 60.0)
+    cfg = _config(tmp_path)
+    made: list[str] = []
+    monkeypatch.setattr(
+        trust, "_before_commit", lambda: made.extend(p.name for p in tmp_path.iterdir())
+    )
+    assert (
+        trust.ensure_trusted(idrig.home, cfg) is True
+        and trust.ensure_trusted(idrig.home, cfg) is False
+    )  # step 0
+    assert any(
+        n.startswith("claude.json.jarvis-tmp-") and n.endswith(".tmp") for n in made
+    )  # step 4
+    bak = [n for n in made if n.startswith("claude.json.jarvis-bak-")]
+    assert (
+        len(bak) == 1
+        and bak[0].endswith("Z")
+        and "claude.json.lock" in made
+        and "claude.json.jarvis-lock" in made
+    )
+    # Claude's lock is beside the path AS GIVEN, the shared one beside the real file
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    target = real_dir / "c.json"
+    target.write_text("{}")
+    link = tmp_path / "given.json"
+    link.symlink_to(target)
+    made.clear()
+    seen: list[tuple[bool, bool]] = []
+    monkeypatch.setattr(trust, "_before_commit",
+                        lambda: seen.append(((tmp_path / "given.json.lock").is_dir(), (real_dir / "c.json.jarvis-lock").exists())))  # fmt: skip
+    assert trust.ensure_trusted(idrig.home, link) is True and seen == [(True, True)]
+    # busy: Claude's lock held for the whole wait, or ours: None, nothing written, and our lock directory given back
+    home = tmp_path / "t4"
+    home.mkdir()
+    before = cfg.read_text()
+    monkeypatch.setattr(trust, "CLAUDE_LOCK_WAIT_S", 0.1)
+    (tmp_path / "claude.json.lock").mkdir()
+    assert trust.ensure_trusted(home, cfg) is None and cfg.read_text() == before
+    (tmp_path / "claude.json.lock").rmdir()
+    monkeypatch.setattr(trust, "LOCK_WAIT_S", 0.1)
+    fd = os.open(f"{cfg}.jarvis-lock", os.O_WRONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert (
+            trust.ensure_trusted(home, cfg) is None and not (tmp_path / "claude.json.lock").exists()
+        )
+    finally:
+        os.close(fd)
+
+
+def test_a_busy_config_defers_the_start_and_replaces_nothing(idrig, tmp_path, monkeypatch):
+    idrig.host.claude(LEAD)
+    idrig.host.claude(E2)
+    idrig.host.claude(E1, named=False)
+    monkeypatch.setattr(trust, "ensure_trusted", lambda *a, **k: None)
+    idrig.tick(120)
+    assert idrig.host.opened == [] and idrig.host.killed == []
