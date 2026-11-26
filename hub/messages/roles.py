@@ -17,7 +17,8 @@ import json
 import logging
 import os
 import re
-from dataclasses import asdict
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -40,6 +41,7 @@ OWNER = "ayman"
 ROLE = re.compile(r"^[a-z0-9-]{2,32}$")
 MAX_QUEUED_PER_SENDER = 20
 SWEEP_S = 15
+SWEEP_BATCH = 100
 TRANSIENT = (429, 503)  # try again; anything else about a queued message is final
 _lock = asyncio.Lock()
 
@@ -69,6 +71,7 @@ async def grant(db: Database, ctx: AuthContext, role: str, agent_id: str) -> Non
         raise HubError(422, "a role is for an agent")
     await rooms.get_live_agent(db, agent_id)
     async with db.write() as c:
+        await c.execute("INSERT OR IGNORE INTO roles(name, created_at) VALUES (?,?)", (role, now()))
         await c.execute(
             "INSERT OR IGNORE INTO role_holders(role, agent_id, added_by, added_at) VALUES (?,?,?,?)",
             (role, agent_id, ctx.agent_id, now()),
@@ -157,8 +160,15 @@ async def _may_dm(db: Database, ctx: AuthContext, target: Any) -> bool:
     )
 
 
-async def choose(db: Database, ctx: AuthContext, role: str) -> tuple[str, str] | None:
-    """(agent, why) or None when no holder is eligible now."""
+async def _exists(db: Database, role: str) -> None:
+    if await db.fetchone("SELECT 1 FROM roles WHERE name=?", (role,)) is None:
+        raise HubError(422, f"there is no role {role}@: list_roles shows the ones Ayman has given")
+
+
+async def choose(
+    db: Database, ctx: AuthContext, role: str, only: Callable[[str], Awaitable[bool]] | None = None
+) -> tuple[str, str] | None:
+    """(agent, why) or None when no holder is eligible now. `only`: a further rule of the caller's (who can be given work)."""
     holders = await db.fetchall(
         "SELECT h.agent_id, h.last_assigned_at, a.trust_tier, a.contact_policy FROM role_holders h JOIN agents a"
         " ON a.id=h.agent_id WHERE h.role=? AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)",
@@ -175,6 +185,8 @@ async def choose(db: Database, ctx: AuthContext, role: str) -> tuple[str, str] |
         if (await queue.availability(db, agent))["state"] == "paused" or not await _may_dm(
             db, ctx, h
         ):
+            continue
+        if only is not None and not await only(agent):
             continue
         ranked.append(
             (
@@ -199,21 +211,29 @@ async def choose(db: Database, ctx: AuthContext, role: str) -> tuple[str, str] |
     return first[3], why
 
 
-async def assignee(db: Database, ctx: AuthContext, address: str) -> str:
-    """For an assignment (a directive) that cannot wait in a queue: one holder now, or 409."""
+async def pick(
+    db: Database, ctx: AuthContext, address: str, only: Callable[[str], Awaitable[bool]]
+) -> tuple[str, str, str]:
+    """(role, holder, why) for an assignment (a directive), which cannot wait in a queue: 409 when nobody can take it.
+    Records nothing: call `took` once the assignment has passed its own checks."""
     role = role_of(address)
-    got = await choose(db, ctx, role)
+    await _exists(db, role)
+    got = await choose(db, ctx, role, only)
     if got is None:
         raise HubError(
             409, f"no {role}@ available: nothing was assigned; try later or name an agent"
         )
+    return role, got[0], got[1]
+
+
+async def took(db: Database, ctx: AuthContext, picked: tuple[str, str, str]) -> None:
+    role, agent, why = picked
     async with db.write() as c:
         await c.execute(
             "UPDATE role_holders SET last_assigned_at=? WHERE role=? AND agent_id=?",
-            (now(), role, got[0]),
+            (now(), role, agent),
         )
-        await audit(c, ctx.agent_id, "role.assign", got[0], {"role": role, "reason": got[1]})
-    return got[0]
+        await audit(c, ctx.agent_id, "role.assign", agent, {"role": role, "reason": why})
 
 
 # ------------------------------------------------------------------------------------------------ sending
@@ -238,6 +258,7 @@ async def send(
     if "hub:send" not in ctx.scopes:
         raise HubError(403, "missing scope hub:send")
     role = role_of(address)
+    await _exists(db, role)  # an unknown name is never queued
     if thread_root or attachments:
         raise HubError(
             422,
@@ -316,6 +337,17 @@ async def send(
     return out
 
 
+async def _as_of_now(db: Database, ctx: AuthContext) -> AuthContext:
+    """A message that waited goes out with what its sender may do NOW: today's tier, and never a scope taken away since
+    (nor one gained: the intersection with what it held at send)."""
+    a = await db.fetchone("SELECT trust_tier, scopes FROM agents WHERE id=?", (ctx.agent_id,))
+    have = frozenset(json.loads(a["scopes"])) if a else frozenset()
+    scopes = ctx.scopes & have
+    if a is None or "hub:send" not in scopes:
+        raise HubError(403, "the sender may no longer send")
+    return replace(ctx, tier=a["trust_tier"], scopes=scopes)
+
+
 async def _deliver(db: Database, state: Any, rid: str) -> dict[str, Any] | None:
     """Choose and send one queued row. None = nobody eligible (it stays). A HubError is the send's own refusal."""
     async with _lock:
@@ -324,6 +356,8 @@ async def _deliver(db: Database, state: Any, rid: str) -> dict[str, Any] | None:
             return None
         who = json.loads(row["sender"])
         ctx = AuthContext(**{**who, "scopes": frozenset(who["scopes"])})
+        if ctx.agent_id not in (OWNER, "system"):
+            ctx = await _as_of_now(db, ctx)
         got = await choose(db, ctx, row["role"])
         if got is None:
             return None
@@ -335,6 +369,14 @@ async def _deliver(db: Database, state: Any, rid: str) -> dict[str, Any] | None:
             requires_ack=req["requires_ack"], mentions=mentions or None, limits=get_limits(state),
             client_msg_id=f"role:{rid}",
         )  # fmt: skip
+        if sent.get(
+            "duplicate"
+        ):  # a crash after the send: the record names who HAS it, not who was picked now
+            has = await db.fetchone(
+                "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
+                (sent["room_id"], ctx.agent_id),
+            )
+            agent, why = (has["agent_id"] if has else agent), "already_sent"
         async with db.write() as c:
             await c.execute(
                 "UPDATE role_messages SET state='sent', decided_at=?, agent_id=?, reason=?, message_id=?, request=NULL"
@@ -360,9 +402,20 @@ async def sweep(db: Database, state: Any) -> int:
     """Try everything that waits, oldest first. A message that can never be sent is marked dead and its sender is told."""
     if await Limits.is_paused(db):
         return 0
+    # fair paging: never tried first, then longest since a try, oldest first within that: rows that cannot go now
+    # move to the back and can never keep the others from their turn
     rows = await db.fetchall(
-        "SELECT id, role, sender_id FROM role_messages WHERE state='queued' ORDER BY created_at, id LIMIT 100"
+        "SELECT id, role, sender_id FROM role_messages WHERE state='queued'"
+        " ORDER BY COALESCE(tried_at, ''), created_at, id LIMIT ?",
+        (SWEEP_BATCH,),
     )
+    if rows:
+        async with db.write() as c:
+            marks = ",".join("?" * len(rows))  # placeholders only
+            await c.execute(
+                f"UPDATE role_messages SET tried_at=? WHERE id IN ({marks})",  # noqa: S608
+                (now(), *[r["id"] for r in rows]),
+            )
     done = 0
     for r in rows:
         gone = await db.fetchone(

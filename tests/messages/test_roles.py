@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import pytest
 
@@ -108,8 +109,16 @@ async def test_then_the_least_loaded_and_then_in_turn(on):
     assert (await send(on, t["boss"])).json()["to"] == "r-a"  # given something longest ago
 
 
+async def known(hub, role="reviewer"):
+    """A role Ayman has given before and nobody holds now."""
+    await hub.make(f"former-{role}")
+    await roles.grant(hub.db, AYMAN, role, f"former-{role}")
+    await roles.remove(hub.db, AYMAN, role, f"former-{role}")
+
+
 async def test_no_holder_waits_is_never_dropped_and_goes_once_one_appears(on):
     boss = await on.make("boss")
+    await known(on)
     r = (await send(on, boss, client_msg_id="once")).json()
     assert r["state"] == "queued_role" and r["note"].startswith("no reviewer@ available, queued")
     assert (await send(on, boss, client_msg_id="once")).json()["id"] == r["id"]
@@ -141,10 +150,7 @@ async def test_only_ayman_gives_a_role_whatever_kind_of_agent_asks(on):
             with pytest.raises(HubError, match="only Ayman"):
                 await roles.grant(on.db, ctx, "reviewer", name)
     r = await on.client.put("/v1/roles/reviewer/holders/local1", headers=on.h(on.admin))
-    assert r.status_code in (
-        200,
-        403,
-    )  # the fixture's admin token is Ayman's only if it carries his id
+    assert r.status_code == 200, r.text  # the fixture's admin token is Ayman's
     assert await on.db.fetchone("SELECT 1 FROM role_holders WHERE agent_id != 'local1'") is None
 
 
@@ -161,17 +167,19 @@ async def test_by_role_the_over_quota_holder_is_passed_over_by_id_it_is_held(on)
 
 async def test_the_same_rules_as_a_dm_by_id_apply_before_anything_waits(on):
     t = await team(on, "r-a")
-    for bad, code in (
+    refused: list[tuple[dict[str, Any], int]] = [
         ({"data": {"kind": "directive"}}, 422),
         ({"body": "  "}, 422),
         ({"thread_root": "x"}, 422),
-    ):
+    ]
+    for bad, code in refused:
         assert (await send(on, t["boss"], **bad)).status_code == code, bad
     assert (await send(on, t["boss"], to="No Such Role@")).status_code == 422
     assert await on.db.fetchone("SELECT 1 FROM role_messages") is None
     public = await on.make("cloud1", "public")
     local_only = await on.make("lonely", "external")
     await roles.grant(on.db, AYMAN, "outside", "lonely")
+    assert (await send(on, t["boss"], to="never-given@")).status_code == 422
     r = (await send(on, public, to="outside@")).json()
     assert (
         r["state"] == "queued_role" and await inbox(on, local_only) == []
@@ -184,6 +192,7 @@ async def test_the_same_rules_as_a_dm_by_id_apply_before_anything_waits(on):
 
 async def test_a_queued_message_that_can_never_go_is_dead_and_its_sender_hears_it(on):
     boss = await on.make("boss")
+    await known(on)
     r = (await send(on, boss, body="x")).json()
     await on.make("r-a")
     await roles.grant(on.db, AYMAN, "reviewer", "r-a")
@@ -215,12 +224,20 @@ async def test_the_compact_header_says_how_it_was_addressed(on):
 async def test_a_directive_given_to_a_role_goes_to_one_holder_or_is_refused(on):
     from hub.teams import directives
 
-    await on.make("r-a", scopes=["hub:read", "hub:send", "hub:tasks"])
+    await known(on)
     with pytest.raises(HubError, match="no reviewer@ available"):
-        await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]})
-    await roles.grant(on.db, AYMAN, "reviewer", "r-a")
-    got = await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]})
-    assert got == (None, [("r-a", None)])
+        await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]}, [])
+    # a holder that cannot be given work is passed over, not chosen and then refused
+    await on.make("r-a", scopes=["hub:read", "hub:send", "hub:tasks"])
+    await on.make("r-no-tasks", scopes=["hub:read", "hub:send"])
+    for holder in ("r-no-tasks", "r-a"):
+        await roles.grant(on.db, AYMAN, "reviewer", holder)
+    routed = []
+    got = await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]}, routed)
+    assert got == (None, [("r-a", None)]) and routed == [("reviewer", "r-a", "only_eligible")]
+    assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='role.assign'") is None
+    await roles.took(on.db, AYMAN, routed[0])
+    assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='role.assign'")
 
 
 async def test_the_agent_details_popup_gives_and_removes_a_role_for_ayman_only(on):
@@ -240,3 +257,37 @@ async def test_the_agent_details_popup_gives_and_removes_a_role_for_ayman_only(o
     assert r.status_code == 200 and await roles.roles_of(on.db, "r-a") == []
     r = await c.post(url, data={"role": "no spaces!"}, headers=HX)
     assert r.status_code == 200 and "role: 2-32" in r.text
+
+
+async def test_waiting_rows_that_cannot_go_never_keep_a_sendable_one_from_its_turn(on, monkeypatch):
+    """eng2 review M1: a made-up name is refused, and the sweep moves what cannot go to the back."""
+    junk = await on.make("junk")
+    await known(on, "empty")
+    assert (await send(on, junk, to="nobody-1@")).status_code == 422
+    monkeypatch.setattr(roles, "SWEEP_BATCH", 3)
+    for _ in range(7):
+        assert (await send(on, junk, to="empty@")).json()["state"] == "queued_role"
+    boss = await on.make("boss")
+    await known(on)
+    real = (await send(on, boss)).json()
+    token = await on.make("r-new")
+    await roles.grant(on.db, AYMAN, "reviewer", "r-new")
+    sent = sum([await roles.sweep(on.db, on.app.state) for _ in range(3)])
+    assert sent == 1 and (await routed(on, real["id"]))["state"] == "sent"
+    assert len(await inbox(on, token)) == 1
+
+
+@pytest.mark.parametrize("change", ["scopes", "tier"])
+async def test_a_waiting_message_goes_out_only_with_what_its_sender_may_still_do(on, change):
+    boss = await on.make("boss")
+    await known(on)
+    r = (await send(on, boss)).json()
+    async with on.db.write() as c:
+        if change == "scopes":
+            await c.execute("UPDATE agents SET scopes=? WHERE id='boss'", ('["hub:read"]',))
+        else:  # now public: it may DM owner and local agents only
+            await c.execute("UPDATE agents SET trust_tier='public' WHERE id='boss'")
+    other = await on.make("r-ext", "external")
+    await roles.grant(on.db, AYMAN, "reviewer", "r-ext")
+    assert await roles.sweep(on.db, on.app.state) == 0 and await inbox(on, other) == []
+    assert (await routed(on, r["id"]))["state"] == ("dead" if change == "scopes" else "queued")

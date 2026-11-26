@@ -175,8 +175,20 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
     }  # fmt: skip
 
 
+async def _may_target(db: Database, ctx: AuthContext, agent_id: str) -> bool:
+    """Could this caller give work to this agent by name? The same rules `_resolve_assign` and `_check_targets` apply."""
+    if not await assignable.is_assignable(db, agent_id):
+        return False
+    if cm.sees_all(ctx):
+        return True
+    mine = await db.fetchall(
+        "SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL", (agent_id,)
+    )
+    return any([await cm.can_write_directive(db, ctx, m["team_id"]) for m in mine])
+
+
 async def _resolve_assign(
-    db: Database, ctx: AuthContext, assign: Any
+    db: Database, ctx: AuthContext, assign: Any, routed: list[tuple[str, str, str]]
 ) -> tuple[str | None, list[tuple[str | None, str | None]]]:
     if not isinstance(assign, dict) or (("team_id" in assign) == ("agent_ids" in assign)):
         raise HubError(422, "assign must be {team_id} or {agent_ids:[…]}")
@@ -190,10 +202,13 @@ async def _resolve_assign(
     ids = assign["agent_ids"]
     if not isinstance(ids, list) or not ids or len(ids) > 20:
         raise HubError(422, "agent_ids: 1-20 agents")
-    ids = [  # TASK-242: `reviewer@` becomes the one holder that takes it now (409 when none can)
-        await roles.assignee(db, ctx, a) if isinstance(a, str) and roles.is_address(a) else a
-        for a in ids
-    ]
+    named = []
+    for a in ids:  # TASK-242: `reviewer@` becomes one holder that can be given THIS caller's work (409 when none can)
+        if isinstance(a, str) and roles.is_address(a):
+            routed.append(await roles.pick(db, ctx, a, lambda x: _may_target(db, ctx, x)))
+            a = routed[-1][1]
+        named.append(a)
+    ids = named
     for a in ids:
         if not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (a,)):
             raise HubError(404, f"agent {a} not found")
@@ -265,8 +280,11 @@ async def create_directive(
     if details is not None and len(details) > 8000:
         raise HubError(422, "details are at most 8000 characters")
     due = _parse_due(due_at)
-    team_id, targets = await _resolve_assign(db, ctx, assign)
+    routed: list[tuple[str, str, str]] = []
+    team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
+    for picked in routed:  # only now is it really theirs
+        await roles.took(db, ctx, picked)
     if rank is None:
         m = await db.fetchone(
             "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
@@ -397,8 +415,11 @@ async def assign_directive(
     if r is None:
         raise HubError(404, "directive not found")
     await _check_goal(db, ctx, r)
-    team_id, targets = await _resolve_assign(db, ctx, assign)
+    routed: list[tuple[str, str, str]] = []
+    team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
+    for picked in routed:  # only now is it really theirs
+        await roles.took(db, ctx, picked)
     async with db.write() as c:
         await c.execute("DELETE FROM goal_assignees WHERE goal_id=?", (did,))
         for a, t in targets:
