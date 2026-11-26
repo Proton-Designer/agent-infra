@@ -21,6 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from brain import findings
 from brain.mcp import admin, tools
 from brain.mcp.access import Access
 from brain.mcp.auth import AuthUnavailable, HubAuth
@@ -279,7 +280,7 @@ def create_app(
         try:
             if request.method == "POST":
                 done = await asyncio.to_thread(
-                    admin.dismiss, state.state_path, request.path_params["finding"]
+                    findings.dismiss, state.state_path, request.path_params["finding"]
                 )
                 log.info("finding dismissed", extra={"ok": done})
                 return JSONResponse({"dismissed": done}, 200 if done else 404)

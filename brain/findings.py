@@ -1,17 +1,44 @@
-"""Reading the findings table of the indexer's state db (TASK-226). Findings hold ids, kinds and hashes only."""
+"""Reading the findings table of the indexer's state db (TASK-226). Findings hold ids, kinds and hashes only.
+
+brain-mcp faces the network, so it only READS that db (TASK-239 review). What a person dismisses there is kept in a small db of its
+own (finding ids and a time, nothing else), which every reading here lays over the findings."""
 
 from __future__ import annotations
 
+import os
+import re
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 STATES = ("open", "dismissed", "resolved")
+_ID = re.compile(r"^[0-9a-f]{24}$")
 # said instead of an empty list: "nothing found" and "cannot look" are different answers
 UNAVAILABLE = (
     "no findings store here: the indexer's state db is missing or has no findings table "
     "(BRAIN_STATE_PATH; the indexer fills it with BRAIN_DETECTORS=1 or BRAIN_INDEXER_V2=1)"
 )
+
+
+def dismissals_path(state_path: str) -> str:
+    """BRAIN_DISMISSALS_DB, else `dismissals.db` beside the indexer's state db."""
+    return os.environ.get("BRAIN_DISMISSALS_DB") or str(
+        Path(state_path).expanduser().with_name("dismissals.db")
+    )
+
+
+def _dismissed(state_path: str) -> set[str]:
+    p = Path(dismissals_path(state_path)).expanduser()
+    if not p.is_file():
+        return set()
+    db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=2)
+    try:
+        return {r[0] for r in db.execute("SELECT id FROM dismissed")}
+    except sqlite3.DatabaseError:
+        return set()
+    finally:
+        db.close()
 
 
 def read(
@@ -24,20 +51,58 @@ def read(
     db = None
     try:
         db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=2)
-        sql = "SELECT id, kind, note, state, first_seen, last_seen FROM findings WHERE state=?"
-        args: list[Any] = [state]
+        sql = (
+            "SELECT id, kind, note, state, first_seen, last_seen FROM findings WHERE state IN (?,?)"
+        )
+        # a dismissal kept beside the db turns an `open` row into a `dismissed` one
+        args: list[Any] = [state, "open" if state == "dismissed" else state]
         if kind:
             sql, args = sql + " AND kind=?", [*args, kind]
-        rows = db.execute(sql + " ORDER BY kind, first_seen, id LIMIT ?", (*args, limit)).fetchall()
+        rows = db.execute(sql + " ORDER BY kind, first_seen, id", args).fetchall()
     except sqlite3.DatabaseError:
         return None
     finally:
         if db is not None:
             db.close()
-    return [
-        {"id": i, "kind": k, "notes": note.split(), "state": s, "first_seen": f, "last_seen": last}
-        for i, k, note, s, f, last in rows
-    ]
+    gone = _dismissed(path)
+    out = []
+    for i, k, note, s, first, last in rows:
+        shown = "dismissed" if s == "open" and i in gone else s
+        if shown == state:
+            out.append(
+                {"id": i, "kind": k, "notes": note.split(), "state": shown, "first_seen": first, "last_seen": last}
+            )  # fmt: skip
+    return out[:limit]
+
+
+def dismiss(state_path: str, finding_id: str) -> bool:
+    """Hide one OPEN finding until its evidence changes (the id holds the evidence hash). Writes only the dismissals db."""
+    if not _ID.match(finding_id):
+        return False
+    found = read(state_path, limit=100_000)
+    if found is None or finding_id not in {f["id"] for f in found}:
+        return False
+    p = Path(dismissals_path(state_path)).expanduser()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(p, os.O_CREAT | os.O_RDWR, 0o600))
+        db = sqlite3.connect(p, timeout=5)
+    except (OSError, sqlite3.DatabaseError):
+        return False
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS dismissed (id TEXT PRIMARY KEY, at TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO dismissed(id, at) VALUES (?,?)",
+                (finding_id, datetime.now(UTC).isoformat(timespec="seconds")),
+            )
+        return True
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        db.close()
 
 
 def counts(path: str) -> dict[str, int] | None:

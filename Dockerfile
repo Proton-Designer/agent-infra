@@ -22,7 +22,7 @@ COPY hub_teams ./hub_teams
 COPY ops ./ops
 
 # Run as an unprivileged user; /data is the volume holding hub.db.
-RUN useradd --system --uid 10001 --home /app hub && mkdir /data /state && chown hub /data /state
+RUN useradd --system --uid 10001 --home /app hub && mkdir /data /state /dismissals && chown hub /data /state /dismissals
 USER hub
 VOLUME /data
 EXPOSE 8700

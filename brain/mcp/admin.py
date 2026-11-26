@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sqlite3
 import time
 from collections import Counter
@@ -23,7 +22,6 @@ from brain.usage import restricted
 LIMIT = 5000  # notes / edges read for the numbers
 SHOWN = 200  # findings listed
 NOISY = 10
-_FINDING = re.compile(r"^[0-9a-f]{24}$")
 HIDDEN = "(restricted note)"
 
 
@@ -90,25 +88,6 @@ async def finding_list(reader: Any, path: str, kind: str | None, state: str) -> 
         "state": state,
         "kind": kind or "",
     }
-
-
-def dismiss(path: str, finding_id: str) -> bool:
-    """Local state only: the row (its evidence hash is part of its id) turns `dismissed`; the indexer opens a new one if the
-    evidence changes. Never creates the db."""
-    p = Path(path).expanduser()
-    if not _FINDING.match(finding_id) or not p.is_file():
-        return False
-    db = sqlite3.connect(f"file:{p}?mode=rw", uri=True, timeout=5)
-    try:
-        with db:
-            cur = db.execute(
-                "UPDATE findings SET state='dismissed' WHERE id=? AND state='open'", (finding_id,)
-            )
-        return cur.rowcount == 1
-    except sqlite3.DatabaseError:
-        return False
-    finally:
-        db.close()
 
 
 def _usage_rows(path: str, since: float) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
