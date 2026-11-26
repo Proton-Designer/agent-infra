@@ -527,6 +527,9 @@ async def _create_agent(
         agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
         if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
             agent_id = ""
+    others = await db.fetchall("SELECT id, display_name FROM agents WHERE revoked_at IS NULL")
+    if label.looks_like(name, [x for r in others for x in (r["id"], r["display_name"])]):
+        name = agent_id  # TASK-241b: a self-registering client chose it; it never reads as an agent that is here
     await _new_agent(db, owner_id, agent_id, kind, scopes, name)
     async with db.write() as c:
         await _upsert_grant(c, row, agent_id, uris_json, "")

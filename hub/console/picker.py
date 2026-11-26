@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.agents.label import owner_label
 from hub.console.agents import CLOUD_KINDS
 from hub.teams.assignable import assignable_agent
 
@@ -43,7 +44,7 @@ def build(
         r = ok[aid]
         return {
             "id": aid,
-            "name": r.get("display_name") or aid,
+            "name": owner_label(aid, r.get("display_name")),
             "role": role,
             "queue": r.get("queue") or 0,
             "online": _online(r, now),

@@ -16,6 +16,7 @@ from typing import Any
 from hub.agents import passport as passports
 from hub.agents import service as agents
 from hub.agents import services
+from hub.agents.label import owner_label, plain, shown_id
 from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
@@ -263,11 +264,12 @@ async def agent_cards(
             (x for x in (a["presence"]["heartbeat_at"], tk["used"] if tk else None) if x),
             default=None,
         )
-        name = trunc(a.get("display_name") or aid, 40)
+        name = plain(a.get("display_name") or aid, 40) or aid
         short, qualifier = split_name(name, trunc((teams[aid]["team"] if aid in teams else ""), 40))
         card = {
             "id": aid,
             "name": name,
+            "vid": shown_id(aid, name),  # TASK-241b: the verified id, printed under any other name
             "short": short,
             "qualifier": qualifier,
             "kind": a["kind"],
@@ -406,7 +408,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
             "id": t["team_id"],
             "name": trunc(t["team"], 40),
             "role": trunc(t["role_title"], 60),
-            "reports_to": trunc((boss_row or {}).get("display_name") or boss, 40) if boss else "",
+            "reports_to": owner_label(boss, (boss_row or {}).get("display_name")) if boss else "",
             "model": trunc(t["model"], 30),
         }
     return {
@@ -416,7 +418,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "device": device_of(a),
         "via": (await oauth_identity.labels(db)).get(agent_id),  # TASK-222
         "pp": await passports.passport(db, agent_id),
-        "name": trunc(a.get("display_name") or agent_id, 40),
+        "name": plain(a.get("display_name") or agent_id, 40) or agent_id,
         "kind": a["kind"],
         "tier": a["trust_tier"],
         "lifecycle": a["lifecycle"],

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from hub.agents.label import plain
 from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -78,7 +79,8 @@ async def listing(db: Database, origin: str) -> list[dict[str, Any]]:
         (origin + "/a/%",),
     )
     return [
-        {**dict(r), "url": connector_url(origin, r["slug"]), "brain_url": origin + slot_path(r["slug"], True),
+        {**dict(r), "name": plain(r["display_name"]) or r["slug"], "url": connector_url(origin, r["slug"]),
+         "brain_url": origin + slot_path(r["slug"], True),
          "active": r["agent_id"] is not None and r["revoked_at"] is None}
         for r in rows
     ]  # fmt: skip

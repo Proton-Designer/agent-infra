@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from hub.agents import passport, service
+from hub.agents.label import owner_label
 from hub.agents.service import AgentError
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
@@ -389,6 +390,8 @@ async def revoke_agent(
 def _visible(row: dict[str, Any], ctx: AuthContext) -> dict[str, Any]:
     """Scopes are only shown to admins and to the agent itself. Free-text presence (task, eta:
     it can hold the first line of a user's prompt) is not shown to public/external identities."""
+    if "display_name" in row:  # TASK-241b: never a name without the verified id
+        row = {**row, "display_name": owner_label(row["id"], row["display_name"])}
     if "admin" in ctx.scopes or row["id"] == ctx.agent_id:
         return row
     out = {k: v for k, v in row.items() if k != "scopes"}
