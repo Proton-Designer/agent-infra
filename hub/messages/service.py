@@ -14,6 +14,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.limits import Limits
+from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
 from hub.messages import reactions
@@ -41,19 +42,39 @@ async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
     """Previous message in the chain: the thread if thread_root is set, else the room."""
     if root is not None:
         sql = (
-            "SELECT m.seq, m.sender_id, m.hop, a.kind, a.trust_tier FROM messages m "
+            "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
             "JOIN agents a ON a.id=m.sender_id WHERE m.id=? OR m.thread_root=? "
             "ORDER BY m.seq DESC LIMIT 1"
         )
         params: tuple = (root, root)
     else:
         sql = (
-            "SELECT m.seq, m.sender_id, m.hop, a.kind, a.trust_tier FROM messages m "
+            "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
             "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? ORDER BY m.seq DESC LIMIT 1"
         )
         params = (room_id,)
     async with conn.execute(sql, params) as cur:
         return await cur.fetchone()
+
+
+def _depth(last: Any, sender_id: str) -> int:
+    """The hop of an agent's message that follows `last`: 0 after nothing or after a human/system message; one deeper after another
+    agent; the same agent again goes no deeper, but at the limit it must not slip past the breaker by monologuing."""
+    if last is None or not _is_agent(last["kind"], last["trust_tier"]):
+        return 0
+    if last["sender_id"] != sender_id:
+        return last["hop"] + 1
+    return last["hop"] if last["hop"] < HOP_LIMIT - 1 else HOP_LIMIT
+
+
+def _idle(last: Any, now_ts: str) -> bool:
+    try:
+        then = datetime.fromisoformat(str(last["created_at"]).replace("Z", "+00:00"))
+        return (
+            datetime.fromisoformat(now_ts.replace("Z", "+00:00")) - then
+        ).total_seconds() > limits_cfg.CHAIN_IDLE_RESET_S
+    except ValueError:
+        return False
 
 
 async def _compute_hop(
@@ -63,26 +84,46 @@ async def _compute_hop(
     sender_id: str,
     sender_kind: str,
     tier: str,
-) -> int:
-    """Reply depth in agent-only chains (lead decision): the chain is the thread when
-    thread_root is set; unthreaded, only a DM room forms a chain (group/channel posts that aren't
-    replies always get hop 0; agent replies there use reply_to -> thread_root). hop = previous hop
-    + 1 when the previous message came from a non-human agent other than the sender; 0 when the
-    sender is human/owner tier or the previous message was human/system. One agent posting twice
-    in a row doesn't deepen the chain."""
-    if not _is_agent(sender_kind, tier):
-        return 0
-    if root is None and room["kind"] != "dm":
-        return 0
-    room_id = room["id"]
-    last = await _chain_prev(conn, room_id, root)
-    if last is None or not _is_agent(last["kind"], last["trust_tier"]):
-        return 0
-    if last["sender_id"] != sender_id:
-        return last["hop"] + 1
-    # Same agent again: no deeper, but at the limit it must not slip past the breaker by
-    # monologuing; only a human reply reopens the chain.
-    return last["hop"] if last["hop"] < HOP_LIMIT - 1 else HOP_LIMIT
+    now_ts: str,
+) -> tuple[int, str | None]:
+    """(hop, chain id of the message this one continues). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
+    room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
+    loop for ever); a group post that is not a reply has hop 0. A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
+    a new top-level DM message after a long silence starts a new chain."""
+    if not _is_agent(sender_kind, tier) or (root is None and room["kind"] != "dm"):
+        return 0, None
+    before = []
+    if root is not None:
+        before.append(await _chain_prev(conn, room["id"], root))
+    if room["kind"] == "dm":
+        last = await _chain_prev(conn, room["id"], None)
+        if root is None and limits_cfg.CHAINS and last is not None and _idle(last, now_ts):
+            return 0, None
+        before.append(last)
+    best: tuple[int, str | None] = (0, None)
+    for last in before:
+        hop = _depth(last, sender_id)
+        if hop > best[0] or (
+            best[1] is None
+            and hop == best[0]
+            and last is not None
+            and _is_agent(last["kind"], last["trust_tier"])
+        ):
+            best = (hop, last["chain_id"] or last["id"])
+    return best
+
+
+async def _pair_paused(conn: Any, room_id: str, chain: str, sender_id: str) -> bool:
+    """TASK-223: two agents and nobody else, PAIR_LIMIT messages into one chain: it stops until a person speaks."""
+    if not limits_cfg.PAIR_LIMIT:
+        return False
+    async with conn.execute(
+        "SELECT COUNT(*) AS n, COUNT(DISTINCT sender_id) AS who FROM (SELECT sender_id FROM messages WHERE room_id=? AND"
+        " (chain_id=? OR id=?) UNION ALL SELECT ?)",
+        (room_id, chain, chain, sender_id),
+    ) as cur:
+        r = await cur.fetchone()
+    return r["who"] == 2 and r["n"] > limits_cfg.PAIR_LIMIT
 
 
 async def send_message(
@@ -139,6 +180,15 @@ async def send_message(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
             thread_root, mentions, requires_ack, task, att_ids,
         )  # fmt: skip
+    except _PairLimit as e:
+        await _pair_alert(db, ctx, room, e.chain)
+        raise HubError(
+            409,
+            {
+                "code": "pair_limit",
+                "message": f"two agents exchanged {limits_cfg.PAIR_LIMIT} messages in this chain; it is paused until a person posts here",
+            },
+        ) from None
     except _HopLimit as e:
         await _hop_alert(db, ctx, room, e.root)
         raise HubError(
@@ -148,6 +198,34 @@ async def send_message(
                 "message": f"chain reached hop {HOP_LIMIT}; further agent messages are blocked",
             },
         ) from None
+
+
+class _PairLimit(Exception):
+    def __init__(self, chain: str) -> None:
+        self.chain = chain
+
+
+async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> None:
+    """One line to #ops per paused chain (ids only); every refused send is audited."""
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system' AND json_extract(data,'$.chain_key')=?",
+            (f"pair:{chain}",),
+        ) as cur:
+            told = await cur.fetchone()
+        if told is None:
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
+                (
+                    new_id(),
+                    f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
+                    json.dumps(
+                        {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]}
+                    ),
+                    now(),
+                ),
+            )
+        await audit(c, ctx.agent_id, "limit.pair", room["id"], {"chain": chain}, ok=False)
 
 
 class _HopLimit(Exception):
@@ -253,12 +331,14 @@ async def _insert(
             if parent is None or parent["room_id"] != room["id"]:
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
-        hop = await _compute_hop(c, room, root, ctx.agent_id, sender_kind, ctx.tier)
+        hop, chain = await _compute_hop(c, room, root, ctx.agent_id, sender_kind, ctx.tier, ts)
         if hop >= HOP_LIMIT:
             raise _HopLimit(root)
+        if hop and chain and await _pair_paused(c, room["id"], chain, ctx.agent_id):
+            raise _PairLimit(chain)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
-            "requires_ack, hop, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "requires_ack, hop, created_at, expires_at, chain_id, caused_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 msg_id,
                 room["id"],
@@ -272,6 +352,8 @@ async def _insert(
                 hop,
                 ts,
                 expires,
+                chain or msg_id,
+                thread_root,
             ),
         )
         seq = cur.lastrowid
