@@ -150,3 +150,53 @@ def test_a_new_context_starts_counting_again_and_the_flag_is_off_by_default(
 def test_the_plugin_listens_for_failed_tools():
     hooks = json.loads((SCRIPT.parents[1] / "hooks/hooks.json").read_text())["hooks"]
     assert hooks["PostToolUseFailure"][0]["hooks"][0]["args"][-1] == "tool-failed"
+
+
+def transcript(tmp_path, *models: str) -> str:
+    path = tmp_path / "transcript.jsonl"
+    rows = [{"type": "user", "message": {"content": "an assistant wrote this"}}]
+    rows += [{"type": "assistant", "message": {"model": m, "content": []}} for m in models]
+    rows += [{"type": "assistant", "message": {"model": "<synthetic>"}}]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    return str(path)
+
+
+def struggles(hook, capsys, **extra: Any) -> str:
+    start(hook, extra.pop("started", "claude-sonnet-5-5"))
+    for name, to in extra.pop("switches", []):
+        hook.cmd_model_switch({"from_model": name, "to_model": to})
+    for _ in range(3):
+        hook.cmd_tool_failed({**fail(), **extra})
+    return out(capsys)
+
+
+@pytest.mark.parametrize("strong", ["claude-opus-5-5", "claude-fable-5-2"])
+def test_a_switch_to_the_strongest_tier_mid_session_stops_the_cards(hook, capsys, tmp_path, strong):
+    assert struggles(hook, capsys, switches=[("claude-sonnet-5-5", strong)]) == ""
+    assert (
+        struggles(hook, capsys, transcript_path=transcript(tmp_path, "claude-sonnet-5-5", strong))
+        == ""
+    )
+    assert struggles(hook, capsys, model=strong) == "" and hook.asked == []
+    assert capsys.readouterr().out == ""
+
+
+def test_the_current_model_decides_not_the_one_the_session_started_with(hook, capsys, tmp_path):
+    got = struggles(hook, capsys, started="claude-opus-5-5", switches=[("claude-opus-5-5", "claude-sonnet-5-5")],
+                    transcript_path=transcript(tmp_path, "claude-opus-5-5"))  # fmt: skip
+    assert "CARD0" in got  # switched down: the transcript still shows the old answers
+    assert "CARD0" in struggles(
+        hook, capsys, started=None, transcript_path=transcript(tmp_path, "claude-haiku-5-5")
+    )
+    start(hook)
+    hook.cmd_model_switch({"to_model": "claude-opus-5-5"})
+    start(hook, None, "compact")  # a compaction is the same session: the switch stands
+    for _ in range(3):
+        hook.cmd_tool_failed(fail())
+    assert out(capsys) == ""
+
+
+def test_a_model_switch_prints_nothing(hook, capsys):
+    start(hook)
+    hook.cmd_model_switch({"to_model": "claude-opus-5-5"})
+    assert capsys.readouterr().out == ""

@@ -373,6 +373,7 @@ def test_plugin_files_match_the_documented_shapes():
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
+        "PostModelSwitch",
         "Notification",
         "Stop",
         "SessionEnd",
