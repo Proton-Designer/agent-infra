@@ -284,7 +284,9 @@ def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
             and "pause-gate.sh" in pre
             and str(s.team_dir / "PAUSE") in pre
         )
-        assert "mcp__cua-driver__*" in cfg["permissions"]["deny"]
+        assert cfg["permissions"]["deny"] == list(
+            launcher.DESKTOP_DENY
+        )  # subagents allowed unless the team says no
         assert cfg["permissions"]["defaultMode"] == "bypassPermissions"
         mcp = json.loads((md / "mcp.json").read_text())["mcpServers"]["hub"]
         assert mcp["env"]["HUB_TOKEN"] == "${HUB_TOKEN}" and mcp["env"]["HUB_CHANNEL_PUSH"] == "1"
@@ -378,3 +380,22 @@ def test_quiet_none_is_start_equals_end_everywhere(tmp_path):
     assert "stay quiet 22:00-08:00" in charter._plain_policies(
         spec_for(tmp_path, policies={"quiet_hours": {"start": "22:00", "end": "08:00"}}).policies
     )
+
+
+# ---------------------------------------------------------------- TASK-248: a team may forbid subagents (default: it may use them)
+def test_no_subagents_is_off_by_default_and_adds_the_agent_deny_beside_the_others(tmp_path):
+    off = spec_for(tmp_path)
+    assert off.policies.no_subagents is False
+    assert all(
+        "Agent" not in launcher.render_settings(off, m)["permissions"]["deny"] for m in off.members
+    )
+    assert "--disallowedTools" not in launcher.render_launch_sh(
+        off, off.members[0], "http://127.0.0.1:8700"
+    )
+    on = spec_for(
+        tmp_path,
+        policies={"no_subagents": True, "desktop_control": {"allowed_roles": ["engineer"]}},
+    )
+    deny = {m.role_key: launcher.render_settings(on, m)["permissions"]["deny"] for m in on.members}
+    assert deny["engineer"] == ["Agent"] and deny["lead"] == [*launcher.DESKTOP_DENY, "Agent"]
+    assert parse_spec(spec_to_dict(on), (tmp_path,)) == on  # the host's registry keeps it

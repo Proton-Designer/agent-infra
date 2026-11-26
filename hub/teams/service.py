@@ -36,6 +36,7 @@ DEFAULT_POLICIES: dict[str, Any] = {
     "weekly_guard": {"enabled": False, "percent": 90},
     "permission_mode": "bypass_gate",
     "desktop_control": {"allowed_roles": []},
+    "no_subagents": False,  # TASK-248: members of this team cannot start subagents (the Agent tool is denied)
     "max_busy": None,
     "reports_to": {"kind": "owner", "team_id": None},
     "quiet_hours": {"start": "23:00", "end": "07:00"},
@@ -112,6 +113,11 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
                 errs.append(_bad(k, "{allowed_roles: [role_key]}"))
             else:
                 out[k] = {"allowed_roles": sorted(set(roles))}
+        elif k == "no_subagents":
+            if not isinstance(v, bool):
+                errs.append(_bad(k, "true or false"))
+            else:
+                out[k] = v
         elif k == "max_busy":
             if v is not None and not rng(v, 1, 8):
                 errs.append(_bad(k, "1-8 or null"))
@@ -147,6 +153,17 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
     if errs:
         raise HubError(422, {"code": "invalid", "message": "invalid policies", "errors": errs})
     return out
+
+
+def owner_only_policies(ctx: AuthContext, policies: Any) -> None:
+    """TASK-248: `no_subagents` is Ayman's order about how a team runs. Only he sets or unsets it: not a lead, a director,
+    hub:teams or any agent token (an owner-tier admin agent included)."""
+    if (
+        isinstance(policies, dict)
+        and "no_subagents" in policies
+        and not (ctx.agent_id == "ayman" and cm.is_owner(ctx))
+    ):
+        raise HubError(403, "only Ayman can change no_subagents")
 
 
 # ------------------------------------------------------------------------------------ serialisers
@@ -351,6 +368,7 @@ async def create_team(
 ) -> dict[str, Any]:
     if not cm.sees_all(ctx):
         raise HubError(403, "creating a team needs the owner, admin or hub:teams")
+    owner_only_policies(ctx, spec.get("policies"))
     errs: list[dict[str, str]] = []
     name = str(spec.get("name") or "").strip()
     if not (1 <= len(name) <= 80):
@@ -501,6 +519,7 @@ async def update_team(
         raise HubError(422, f"cannot change: {sorted(bad)}")
     if not fields:
         raise HubError(422, "nothing to change")
+    owner_only_policies(ctx, fields.get("policies"))
     sets: dict[str, Any] = {}
     for k, v in fields.items():
         if k == "name":
