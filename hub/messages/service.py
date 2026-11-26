@@ -43,18 +43,20 @@ def _is_agent(kind: str, tier: str | None = None) -> bool:
 
 
 async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
-    """Previous message in the chain: the thread if thread_root is set, else the room."""
+    """Previous message in the chain: the thread if thread_root is set, else the room. A task's state changes (`task_update`,
+    written by the hub with hop 0) are not part of it: counting them let an assignee flip working / input_required between two
+    messages and start from zero every time."""
     if root is not None:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.id=? OR m.thread_root=? "
+            "JOIN agents a ON a.id=m.sender_id WHERE (m.id=? OR m.thread_root=?) AND m.kind != 'task_update' "
             "ORDER BY m.seq DESC LIMIT 1"
         )
         params: tuple = (root, root)
     else:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? ORDER BY m.seq DESC LIMIT 1"
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.kind != 'task_update' ORDER BY m.seq DESC LIMIT 1"
         )
         params = (room_id,)
     async with conn.execute(sql, params) as cur:
@@ -92,6 +94,78 @@ async def _person_spoke_at(conn: Any, room_id: str) -> int:
     return row["s"] if row else 0
 
 
+# Comms v2 §6: work anchored to the hub is not chatter. `x` is a message row. A task assignment, a directive or an ask STARTS a
+# chain of its own; a report CLOSES its chain; the hub's decisions and events never count. `data.kind` of these is refused from
+# anyone but the hub (reserved.check_data), so a sender cannot claim it.
+_ANCHOR_SQL = (
+    "(m.kind='task' OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.id)"
+    " OR lower(COALESCE(json_extract(m.data,'$.kind'),'')) LIKE 'directive%'"
+    " OR lower(COALESCE(json_extract(m.data,'$.kind'),'')) IN ('ask','report','decision','event'))"
+)
+# a chain is over once its task is up for review or finished, or a report is in it
+_CLOSED_SQL = (
+    "(EXISTS (SELECT 1 FROM tasks t WHERE (t.message_id=COALESCE(m.chain_id, m.id) OR t.message_id=m.thread_root)"
+    " AND t.state IN ('review','completed'))"
+    " OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id AND x.chain_id=COALESCE(m.chain_id, m.id)"
+    " AND lower(COALESCE(json_extract(x.data,'$.kind'),''))='report'))"
+)
+
+
+def _is_anchor(kind: str, task: bool, data: dict[str, Any] | None) -> bool:
+    word = str((data or {}).get("kind") or "").strip().lower()
+    return (
+        task
+        or kind == "task"
+        or word.startswith("directive")
+        or word in ("ask", "report", "decision", "event")
+    )
+
+
+async def _reopened_since(conn: Any, last: Any) -> int:
+    """How many times the task `last` belongs to was taken back out of review / done after `last` was said. Each counts as one
+    hop: reopening is not a way to start again."""
+    async with conn.execute(
+        "SELECT COUNT(*) AS n FROM messages u JOIN messages x ON x.seq=? AND u.room_id=x.room_id"
+        " AND u.thread_root IN (x.id, x.thread_root, x.chain_id)"
+        " WHERE u.kind='task_update' AND u.seq > x.seq AND json_extract(u.data,'$.state') NOT IN ('review','completed')"
+        " AND (SELECT json_extract(p.data,'$.state') FROM messages p WHERE p.thread_root=u.thread_root AND p.kind='task_update'"
+        " AND p.seq < u.seq ORDER BY p.seq DESC LIMIT 1) IN ('review','completed')",
+        (last["seq"],),
+    ) as cur:
+        row = await cur.fetchone()
+    return row["n"] if row else 0
+
+
+async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) -> list[Any]:
+    """W2-1: what an agent's post that @mentions someone in a group room continues. Every chain in which somebody's CHATTER
+    @mentioned the sender since a person last spoke there (that is what handed them the turn): the chain's newest message, if it
+    is still inside the idle window. Handing out a task (or a directive, ask, report) is work, not chatter: being mentioned by
+    one continues nothing, so a lead dispatching and hearing back is not a loop; and a chain whose task is done or in review is
+    over. Everything else said, in a task's thread too, counts: two agents at each other, and a ring of any size, are one
+    chain, and posting twice cannot slip past the limit."""
+    spoke = await _person_spoke_at(conn, room_id)
+    async with conn.execute(
+        "SELECT COALESCE(m.chain_id, m.id) AS chain, MAX(m.seq) AS s FROM messages m WHERE m.room_id=? AND m.seq > ?"
+        " AND m.mentions IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?)"
+        f" AND NOT {_ANCHOR_SQL} AND NOT {_CLOSED_SQL}"
+        " GROUP BY chain ORDER BY s DESC LIMIT 20",
+        (room_id, spoke, sender_id),
+    ) as cur:
+        chains = await cur.fetchall()
+    found = []
+    for r in chains:
+        async with conn.execute(
+            "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ? AND (m.chain_id=? OR m.id=?)"
+            " ORDER BY m.seq DESC LIMIT 1",
+            (room_id, spoke, r["chain"], r["chain"]),
+        ) as cur:
+            last = await cur.fetchone()
+        if last is not None and not _idle(last, now_ts):
+            found.append(last)
+    return found
+
+
 async def _compute_hop(
     conn: Any,
     room: Any,
@@ -100,36 +174,46 @@ async def _compute_hop(
     sender_kind: str,
     tier: str,
     now_ts: str,
-) -> tuple[int, str | None]:
-    """(hop, chain id of the message this one continues). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
+    mentions: list[str] | None = None,
+    anchor: bool = False,  # this message is itself a task assignment, directive, ask or report
+) -> tuple[int, str | None, str | None]:
+    """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
-    loop for ever); a group post that is not a reply has hop 0. A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
+    loop for ever); a group post that is not a reply has hop 0, except with HUB_COMMS_V2_PAIR_LIMIT set (W2-1): then an
+    @mentioning post continues the chain that @mentioned its sender. A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
     a new top-level DM message after a long silence starts a new chain."""
-    if not _is_agent(sender_kind, tier) or (root is None and room["kind"] != "dm"):
-        return 0, None
+    if not _is_agent(sender_kind, tier):
+        return 0, None, None
+    if anchor and room["kind"] != "dm" and limits_cfg.PAIR_LIMIT:
+        return 0, None, None  # new work: a chain of its own
     before = []
+    answered: list[Any] = []
     if root is not None:
         before.append(await _chain_prev(conn, room["id"], root))
     if room["kind"] == "dm":
         last = await _chain_prev(conn, room["id"], None)
         if root is None and limits_cfg.CHAINS and last is not None and _idle(last, now_ts):
-            return 0, None
+            return 0, None, None
         before.append(last)
         spoke = await _person_spoke_at(
             conn, room["id"]
         )  # a person anywhere in the DM reopens every thread of it
         before = [m for m in before if m is not None and m["seq"] >= spoke]
+    elif (
+        mentions and limits_cfg.PAIR_LIMIT
+    ):  # W2-1, a group room, threaded or not; with the loop caps on
+        answered = await _mention_prev(conn, room["id"], sender_id, now_ts)
+        before += answered
     best: tuple[int, str | None] = (0, None)
+    cause: str | None = None
     for last in before:
-        hop = _depth(last, sender_id)
-        if hop > best[0] or (
-            best[1] is None
-            and hop == best[0]
-            and last is not None
-            and _is_agent(last["kind"], last["trust_tier"])
-        ):
+        if last is None or not _is_agent(last["kind"], last["trust_tier"]):
+            continue  # nothing, or a person / the hub spoke: hop 0 and no chain to carry on
+        hop = _depth(last, sender_id) + await _reopened_since(conn, last)
+        if hop > best[0] or (best[1] is None and hop == best[0]):
             best = (hop, last["chain_id"] or last["id"])
-    return best
+            cause = last["id"] if any(last is a for a in answered) else None
+    return best[0], best[1], cause
 
 
 async def _pair_paused(conn: Any, room_id: str, chain: str, sender_id: str) -> bool:
@@ -221,7 +305,7 @@ async def send_message(
             },
         ) from None
     except _HopLimit as e:
-        await _hop_alert(db, ctx, room, e.root)
+        await _hop_alert(db, ctx, room, e.root, e.mention)
         raise HubError(
             409,
             {
@@ -255,11 +339,13 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> 
 
 
 class _HopLimit(Exception):
-    def __init__(self, root: str | None) -> None:
-        self.root = root
+    def __init__(self, root: str | None, mention: bool = False) -> None:
+        self.root, self.mention = root, mention
 
 
-async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None) -> None:
+async def _hop_alert(
+    db: Database, ctx: AuthContext, room: Any, root: str | None, mention: bool = False
+) -> None:
     """Tell Ayman exactly once per tripped chain (a human reply reopens it, so a later trip is a
     new alert), and audit every refused send."""
     chain = root or room["id"]
@@ -297,7 +383,10 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
             # Ayman gets a push instead of waiting for the next poll.
             await system_posts.dispatch_owner(
                 c,
-                f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
+                f"Loop breaker: agents @mentioning each other in {room['name'] or room['id']} reached hop {HOP_LIMIT}; "
+                "that exchange is blocked until a person posts there."
+                if mention
+                else f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
                 "are blocked until a human replies.",
                 json.loads(data),
                 cls=attention.REPORT,
@@ -354,9 +443,19 @@ async def _insert(
             if parent is None or parent["room_id"] != room["id"]:
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
-        hop, chain = await _compute_hop(c, room, root, ctx.agent_id, sender_kind, ctx.tier, ts)
+        hop, chain, answers = await _compute_hop(
+            c,
+            room,
+            root,
+            ctx.agent_id,
+            sender_kind,
+            ctx.tier,
+            ts,
+            mentions,
+            _is_anchor(kind, task, json.loads(data_json) if data_json else None),
+        )
         if hop >= HOP_LIMIT:
-            raise _HopLimit(root)
+            raise _HopLimit(root, mention=answers is not None)
         if hop and chain and await _pair_paused(c, room["id"], chain, ctx.agent_id):
             raise _PairLimit(chain)
         cur = await c.execute(
@@ -376,7 +475,7 @@ async def _insert(
                 ts,
                 expires,
                 chain or msg_id,
-                thread_root,
+                thread_root or answers,
             ),
         )
         seq = cur.lastrowid

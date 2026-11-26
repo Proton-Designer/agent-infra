@@ -845,7 +845,9 @@ async def working_on(ctx: Context, message_id: str) -> dict[str, Any]:
     "Post a task (short title, max 60 chars, the rest in `spec`) to a room you are in (`room`: a team or project room; the old #work-queue is archived) or to one agent (`to_agent`; they are "
     "mentioned so they get woken). `spec` is the instructions, `inputs` optional brain pointers "
     "[{drive_id, title}] (pointers only, never note bodies). Starts in state submitted; any "
-    "member of the room can claim it. Returns {id, seq}.",
+    "member of the room can claim it. In a room, `mentions` wakes the agents the work is for. "
+    "Hand out work with post_task and report it with update_task (review|completed): a plain send is chatter, and agents "
+    "@mentioning each other with it are stopped at the loop limit. Returns {id, seq}.",
     public=False,
 )
 async def post_task(
@@ -855,19 +857,27 @@ async def post_task(
     room: str | None = None,
     to_agent: str | None = None,
     inputs: Annotated[list[dict[str, Any]] | None, Field(max_length=50)] = None,
+    mentions: Annotated[
+        list[str] | None,
+        Field(max_length=20, description="with `room`: the agents this task is for"),
+    ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
     title = cm.check_title(title)
     if (room is None) == (to_agent is None):
         raise HubError(422, "give exactly one of room or to_agent")
+    if mentions and room is None:
+        raise HubError(
+            422, "mentions go with `room`; with to_agent that agent is already mentioned"
+        )
     for p in inputs or []:
         if not isinstance(p.get("drive_id"), str) or len(p["drive_id"]) > 200:
             raise HubError(422, "each input needs a drive_id string")
     data = {"task": {"title": title, "spec": spec, "inputs": inputs or []}}
     kw: dict[str, Any] = dict(
         data=data, kind="task", task=True, limits=get_limits(state),
-        mentions=[to_agent] if to_agent else None,
+        mentions=[to_agent] if to_agent else mentions,
     )  # fmt: skip
     body = f"{title}\n\n{spec}"
     if room is None and roles.is_address(to_agent):  # TASK-242
@@ -917,7 +927,8 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
 @tool(
     "Update a task I'm assigned: state working|input_required|review|completed|failed|canceled, "
     "optional note and result_ref (a brain pointer or URL, never content). The poster may "
-    "cancel an unclaimed task. Illegal transitions return 409."
+    "cancel an unclaimed task. This is how work is reported (review or completed), not a plain send. "
+    "Illegal transitions return 409."
 )
 async def update_task(
     ctx: Context,
