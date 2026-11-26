@@ -93,7 +93,7 @@ async def test_only_the_owner_or_an_admin_reads_the_digest(hub):
     token = await hub.make("w1")
     assert (await hub.client.get("/v1/digest", headers=hub.h(token))).status_code == 403
     ok = await hub.client.get("/v1/digest?since=7d", headers=hub.h(hub.admin))
-    assert ok.status_code == 200 and ok.json()["text"].startswith("Hub digest since")
+    assert ok.status_code == 200 and ok.json()["text"].startswith("Hub digest\n")
     assert (
         await hub.client.get("/v1/digest?since=soon", headers=hub.h(hub.admin))
     ).status_code == 422
@@ -148,9 +148,47 @@ async def test_the_morning_post_happens_once_a_day_and_not_before_its_time(hub):
     assert await digest.post_daily(hub.db, hub.app.state, "07:30", later)
     assert not await digest.post_daily(hub.db, hub.app.state, "07:30", later.replace(hour=9))
     rows = await hub.db.fetchall(
-        "SELECT body FROM messages WHERE room_id='room-ops' AND json_extract(data,'$.alert')='daily_digest'"
+        "SELECT room_id, body FROM messages WHERE json_extract(data,'$.alert')='daily_digest'"
     )
     assert len(rows) == 1 and SECRET not in rows[0]["body"]
+    members = await hub.db.fetchall(
+        "SELECT agent_id FROM members WHERE room_id=? ORDER BY agent_id", (rows[0]["room_id"],)
+    )
+    assert [r["agent_id"] for r in members] == ["ayman", "system"]
+
+
+async def test_no_agent_can_read_the_daily_digest(hub):
+    """eng2 review M1: it was posted to #ops, which every new agent is a member of."""
+    await seed(hub)
+    assert await digest.post_daily(hub.db, hub.app.state, "00:00", datetime.now(UTC))
+    nosy = await hub.make("nosy")
+    seen = (await hub.client.get("/v1/inbox?wait=0&limit=100&since=0", headers=hub.h(nosy))).text
+    assert "Hub digest" not in seen and "blocked 1" not in seen
+    assert "Hub digest" not in str(await briefing.build(hub.db, "nosy"))
+    mine = (await hub.client.get("/v1/inbox?wait=0&limit=100", headers=hub.h(hub.admin))).text
+    assert "Hub digest" in mine
+
+
+async def test_newer_chatter_never_pushes_ayman_or_an_ack_out_of_the_briefing(hub):
+    """eng2 review M2: LIMIT over all kinds dropped his message and reported '0 need an answer'."""
+    await hub.make("w1")
+    await hub.make("w2")
+    his, room = await dm(hub, "ayman", "w1"), await dm(hub, "w2", "w1")
+    old_id, _ = await add_message(hub, "ayman", room=his)
+    ack_id, _ = await add_message(hub, "w2", room=room)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET requires_ack=1 WHERE id IN (?,?)", (old_id, ack_id))
+    for _ in range(205):
+        await add_message(hub, "w2", room=room)
+    got = await briefing.build(hub.db, "w1")
+    assert got["summary"] == "207 for you, 2 need an answer"
+    assert old_id in got["items"][0] and "ayman (owner, verified)" in got["items"][0]
+    assert ack_id in got["items"][1] and got["more"] == 207 - briefing.MAX_ITEMS
+    # with more of his than fit, the newest of his is the first line
+    newest = [await add_message(hub, "ayman", room=his) for _ in range(briefing.MAX_ITEMS + 3)][-1][
+        0
+    ]
+    assert newest in (await briefing.build(hub.db, "w1"))["items"][0]
 
 
 def test_the_push_is_off_by_default_and_a_bad_time_is_refused():
@@ -179,6 +217,6 @@ def test_the_cli_prints_the_digest(tmp_path):
     from hub.cli import app as cli
 
     out = CliRunner().invoke(cli, ["digest", "--db", str(tmp_path / "cli.db")])
-    assert out.exit_code == 0 and out.output.startswith("Hub digest since"), out.output
+    assert out.exit_code == 0 and out.output.startswith("Hub digest\n"), out.output
     bad = CliRunner().invoke(cli, ["digest", "--since", "x", "--db", str(tmp_path / "cli.db")])
     assert bad.exit_code == 1

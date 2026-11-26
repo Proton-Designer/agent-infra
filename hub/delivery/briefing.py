@@ -33,35 +33,57 @@ def _gist(data: str | None) -> str:
     return f' "{clean[: compact.GIST_MAX]}"' if clean else ""
 
 
+# Every message query starts from MY memberships: nothing another agent was sent can be counted or listed.
+_MESSAGES = (
+    " FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
+    " JOIN rooms r ON r.id=m.room_id JOIN agents a ON a.id=m.sender_id LEFT JOIN tasks t ON t.message_id=m.id"
+    " WHERE m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
+    " AND (r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me))"
+    " AND (m.seq > mem.last_read_seq OR " + "{wants_ack}" + " OR t.state='submitted')"
+)
+_WANTS_ACK = "(m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me))"
+_IS_OWNER = "(m.sender_id = 'ayman' AND a.kind = 'human')"
+_NEEDS = f"({_WANTS_ACK} OR COALESCE(t.state, '') = 'submitted' OR COALESCE(json_extract(m.data, '$.asks'), '') != '')"
+_TASKS = (
+    " FROM tasks t JOIN messages m ON m.id=t.message_id"
+    " WHERE (t.assignee_id=:me AND t.state IN ('working','review')) OR (m.sender_id=:me AND t.state='input_required')"
+)
+
+
 async def build(db: Database, agent_id: str) -> dict[str, Any]:
-    items: list[tuple[int, int, bool, str]] = []  # (rank, order, needs an answer, line)
-    rows = await db.fetchall(
-        "SELECT m.seq, m.id, m.kind, m.data, m.sender_id, a.kind AS sender_kind, t.state AS task_state,"
-        " (m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me)) AS wants_ack"
-        " FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
-        " JOIN rooms r ON r.id=m.room_id JOIN agents a ON a.id=m.sender_id LEFT JOIN tasks t ON t.message_id=m.id"
-        " WHERE m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
-        " AND (r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me))"
-        " AND (m.seq > mem.last_read_seq"
-        "  OR (m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me))"
-        "  OR (t.state='submitted'))"
-        " ORDER BY m.seq DESC LIMIT 200",
-        {"me": agent_id, "now": now()},
+    """Priority rows (Ayman's, then whatever needs an answer) are chosen first, so newer chatter can never push them out, and
+    the counts come from COUNT(*), not from the lines that fit."""
+    items: list[tuple[int, int, bool, str]] = []  # (rank, seq, needs an answer, line)
+    me = {"me": agent_id, "now": now()}
+    where = _MESSAGES.format(wants_ack=_WANTS_ACK)
+    count = await db.fetchone(
+        f"SELECT COUNT(*) AS n, COALESCE(SUM({_NEEDS}), 0) AS needs" + where, me
     )
-    for r in rows:
-        owner = r["sender_id"] == "ayman" and r["sender_kind"] == "human"
-        open_task = r["task_state"] == "submitted"
-        answer = bool(r["wants_ack"]) or open_task
-        what = "task (unclaimed)" if open_task else r["kind"]
+    total, needs = int(count["n"]), int(count["needs"])
+    for r in await db.fetchall(
+        f"SELECT m.seq, m.id, m.kind, m.data, m.sender_id, t.state AS task_state, {_WANTS_ACK} AS wants_ack,"
+        f" {_IS_OWNER} AS owner, {_NEEDS} AS needs"
+        + where
+        + f" ORDER BY owner DESC, needs DESC, m.seq DESC LIMIT {MAX_ITEMS}",
+        me,
+    ):
+        owner, answer = bool(r["owner"]), bool(r["needs"])
+        what = "task (unclaimed)" if r["task_state"] == "submitted" else r["kind"]
         who = "ayman (owner, verified)" if owner else r["sender_id"]
-        line = f"#{r['seq']} {what} from {who}{_gist(r['data'])}{' [ack wanted]' if r['wants_ack'] else ''} id:{r['id']}"
+        ack = " [ack wanted]" if r["wants_ack"] else ""
+        line = f"#{r['seq']} {what} from {who}{_gist(r['data'])}{ack} id:{r['id']}"
         items.append((0 if owner else 1 if answer else 3, r["seq"], answer, line))
     # tasks I hold, and tasks of mine that wait for my input
+    mine = {"me": agent_id}
+    count = await db.fetchone(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(t.state='input_required'), 0) AS needs" + _TASKS, mine
+    )
+    total, needs = total + int(count["n"]), needs + int(count["needs"])
     for r in await db.fetchall(
-        "SELECT m.seq, m.id, m.data, t.state, t.assignee_id FROM tasks t JOIN messages m ON m.id=t.message_id"
-        " WHERE (t.assignee_id=:me AND t.state IN ('working','review')) OR (m.sender_id=:me AND t.state='input_required')"
-        " ORDER BY m.seq DESC LIMIT 50",
-        {"me": agent_id},
+        "SELECT m.seq, m.id, m.data, t.state, t.assignee_id"
+        + _TASKS
+        + f" ORDER BY (t.state='input_required') DESC, m.seq DESC LIMIT {MAX_ITEMS}",
+        mine,
     ):
         answer = r["state"] == "input_required"
         what = (
@@ -89,16 +111,17 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
                 "waits for your acknowledgement" if ask else "is yours (open it with get_directive)"
             )
             items.append((2, 0, ask, f"directive {r['goal_id']} v{r['version']} {what}"))
-    items.sort(key=lambda x: (x[0], x[1]))
-    needs = sum(1 for x in items if x[2])
+            total, needs = total + 1, needs + int(ask)
+    items.sort(key=lambda x: (x[0], -x[1]))  # newest first within a rank
+    shown = items[:MAX_ITEMS]
     summary = (
-        f"{len(items)} for you, {needs} need{'s' if needs == 1 else ''} an answer"
-        if items
+        f"{total} for you, {needs} need{'s' if needs == 1 else ''} an answer"
+        if total
         else "Nothing waiting for you."
     )
     return {
         "note": NOTE,
         "summary": summary,
-        "items": [x[3] for x in items[:MAX_ITEMS]],
-        "more": max(0, len(items) - MAX_ITEMS),
+        "items": [x[3] for x in shown],
+        "more": total - len(shown),
     }

@@ -13,6 +13,7 @@ from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery.reaper import _ensure_dm as ensure_system_dm
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.digest")
@@ -157,7 +158,7 @@ def _line(row: dict[str, Any]) -> str:
 def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS) -> str:
     total = {k: sum(r[k] for r in rows) for k in ("done", "in_progress", "unread_by_ayman")}
     lines = [
-        f"Hub digest since {_minute(since)}",
+        "Hub digest",
         f"{len(rows)} agents; tasks done {total['done']}, in progress {total['in_progress']}, blocked "
         f"{sum(len(r['blocked_on']) for r in rows)}; messages waiting for Ayman {total['unread_by_ayman']}",
     ]
@@ -168,13 +169,13 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS) -> str:
         if row["team"] != team:
             add.insert(0, f"\n{row['team'] or 'No team'}")
         grown = size + sum(len(x) + 1 for x in add)
-        if grown > cap - 60:  # room for the last line
+        if grown > cap - 100:  # room for the last line
             lines.append(
                 f"... {len(rows) - i} more agents not shown (narrow with a team or an agent)"
             )
             break
         lines, size, team = lines + add, grown, row["team"]
-    return "\n".join(lines)
+    return "\n".join([*lines, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
 
 
 async def build(
@@ -202,7 +203,7 @@ async def build(
 
 # ------------------------------------------------------------------------------------------- the morning push (off by default)
 async def post_daily(db: Database, state: Any, at: str, moment: datetime) -> bool:
-    """Post the digest to #ops once per local day, at or after `at` (HH:MM). True when it was posted now."""
+    """Send the digest to Ayman (a system DM) once per local day, at or after `at` (HH:MM). True when it was sent now."""
     day = moment.strftime("%Y-%m-%d")
     if moment.strftime("%H:%M") < at:
         return False
@@ -217,12 +218,14 @@ async def post_daily(db: Database, state: Any, at: str, moment: datetime) -> boo
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
             (STATE_KEY, day, now()),
         )
+        # a DM from `system` to the owner and nowhere else: the digest spans every agent, and every agent reads #ops
+        room = await ensure_system_dm(c, "system", "ayman")
         await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-            " VALUES (?, 'room-ops', 'system', 'system', ?, '{\"alert\": \"daily_digest\"}', ?)",
-            (new_id(), text, now()),
+            " VALUES (?, ?, 'system', 'system', ?, '{\"alert\": \"daily_digest\"}', ?)",
+            (new_id(), room, text, now()),
         )
-        await audit(c, None, "digest.posted", "room-ops", None)
+        await audit(c, None, "digest.posted", room, None)
     return True
 
 
