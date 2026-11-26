@@ -18,10 +18,11 @@ import yaml
 
 from brain import proposals, v2
 from brain.docs import normalize_export
-from brain.indexer import BROKEN_PREFIX, Indexer, may_be_hidden
+from brain.indexer import Indexer
 from brain.parser import may_hold_restricted
 from brain.rebuild_diff import MemoryGraph
 from brain.state import IndexerState
+from brain.visibility import BROKEN_PREFIX, may_be_hidden
 
 AUTHOR = "brain-lint"
 _KEY_VALUE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*:[ \t]+)(.*?)[ \t]*$")

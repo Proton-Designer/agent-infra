@@ -391,7 +391,17 @@ def _relation_type(key: str) -> str:
     return re.sub(r"[\s\-]+", "_", key.strip()).upper()
 
 
-def _split_relations(meta: dict[str, Any], note: ParsedNote) -> None:
+def frontmatter_value(text: str, key: str) -> Any:
+    """The value of one top-level header key as it is written (strings, lists, maps), or None. For a header that parses."""
+    inner = v2.block(text).rstrip("\n").split("\n")[1:-1]
+    try:
+        meta = yaml.load("\n".join(inner), Loader=v2.StrictLoader)  # noqa: S506 - builds text, lists and maps only
+    except yaml.YAMLError:
+        return None
+    return meta.get(key) if isinstance(meta, dict) else None
+
+
+def _split_relations(meta: dict[str, Any], note: ParsedNote, top_related: bool = False) -> None:
     def add(rel: str, targets: list[str]) -> None:
         if targets:
             note.relations.setdefault(rel, []).extend(targets)
@@ -412,6 +422,10 @@ def _split_relations(meta: dict[str, Any], note: ParsedNote) -> None:
                 note.generic_relations.extend(GenericRelation(kind, t) for t in targets)
     elif raw is not None:
         note.warnings.append("relations: expected a mapping; ignored")
+    if (
+        top_related
+    ):  # W2-6: `related_to:` on its own line, where an accepted link suggestion is written
+        add("RELATED_TO", _targets(meta.get("related_to")))
     for rel, targets in list(note.relations.items()):
         note.relations[rel] = _capped(
             _dedupe(targets), MAX_RELATION_TARGETS, f"relation {rel}", note
@@ -502,7 +516,7 @@ def parse_note(
     note.domain_unsure = bool(note.parse_error or domain_warning) or bool(
         declared and (keys != ["domain"] or len(_strings(declared[0])) != 1)
     )
-    _split_relations(meta, note)
+    _split_relations(meta, note, top_related=strict)
     if strict:
         fields, warnings = v2.lint(meta, note.type)
         note.maturity, note.volatility = fields.get("maturity"), fields.get("volatility")

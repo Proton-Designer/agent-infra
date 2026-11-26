@@ -26,6 +26,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from brain import visibility
+
 OWNER = "ayman"
 DEFAULT_WRITER = "librarian"
 STATES = ("pending", "applied", "stale", "rejected", "expired")
@@ -44,6 +46,14 @@ OPS = {
 _ID = re.compile(r"^[0-9a-f]{24}$")
 _TS = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z$")
 _REV = re.compile(r"^[A-Za-z0-9_\-]{1,200}$")
+_NOTE_ID = re.compile(r"^[A-Za-z0-9_\-]{3,80}$")
+
+
+def _links_on() -> bool:
+    from brain import link_suggest  # imports this module
+
+    return link_suggest.enabled()
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
@@ -109,6 +119,13 @@ def check_ops(ops: Any) -> dict[str, Any]:
         )
     op = dict(ops[0])
     name = op.pop("op", None)
+    if name == "link_notes" and _links_on():  # W2-6: drive ids only, never a title
+        ids = op.get("targets")
+        if sorted(op) != ["targets"] or not isinstance(ids, list) or not 1 <= len(ids) <= 10:
+            raise ProposalError(422, "link_notes takes targets: 1-10 drive ids")
+        if not all(isinstance(i, str) and _NOTE_ID.match(i) for i in ids):
+            raise ProposalError(422, "targets are drive ids")
+        return {"op": name, "targets": list(dict.fromkeys(ids))}
     if name not in OPS or sorted(op) != sorted(OPS[name]):
         shapes = "; ".join(f"{k}({', '.join(v)})" for k, v in OPS.items())
         raise ProposalError(422, f'ops[0]: {{"op": ..., ...}} as one of {shapes}')
@@ -308,25 +325,72 @@ def folder_names(writer: Any, parents: list[str]) -> list[str]:
     raise ProposalError(409, "cannot tell where in the Brain this is")
 
 
-def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
-    """Would a reader be refused this note if it lay under `folders`? The indexer's rules: the top-level private folder,
-    `visibility: private`, and the restricted domains. Anything that cannot be read counts as closed."""
-    from brain.docs import doc_is_private, normalize_export
-    from brain.mcp.access import RESTRICTED
-    from brain.parser import parse_note
+def _now_in_drive(writer: Any, meta: dict[str, Any], folders: list[str]) -> tuple[str, Any]:
+    """(text, what a reader would see) of the note as it is in Drive, were it under `folders`: brain/visibility.py decides,
+    as for the indexer. The second is None when it would not be shown."""
+    from brain.docs import normalize_export
     from brain.write_mcp import DOC_MIME
 
-    if folders and folders[0].casefold() == "_private":
-        return True
     name, mime = str(meta.get("name") or ""), str(meta.get("mimeType") or "")
+    doc = mime == DOC_MIME
     text = writer.drive.read_full(meta["id"], mime)
-    if mime == DOC_MIME:
+    if doc:
         text = normalize_export(text)
-        if doc_is_private(text):
-            return True
-    note = parse_note(text, filename=name, path="/".join([*folders, name]))
-    domain = (note.domain or "").casefold()
-    return note.private or any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
+    one, two = visibility.both_ways(text, name=name, folders=folders, doc=doc)
+    return text, (two.note if one.shown and two.shown else None)
+
+
+def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
+    """Would a proposal be refused this note if it lay under `folders`? Not shown to readers, or restricted. Anything that
+    cannot be read counts as closed (the caller sees the error)."""
+    one = _now_in_drive(writer, meta, folders)[1]
+    return one is None or visibility.restricted(one.domain)
+
+
+def _seen_now(writer: Any, note_id: str) -> tuple[dict[str, Any], str, Any] | None:
+    """(meta, text, parsed) of a note as it is in Drive at this moment, or None when a proposal may not name or touch it: gone,
+    in the trash, outside the Brain, not shown to readers, restricted, or with a header that does not parse."""
+    try:
+        meta = writer._guarded(note_id)  # noqa: SLF001
+        folders = folder_names(writer, list(meta.get("parents") or []))
+        text, note = _now_in_drive(writer, meta, folders)
+    except Exception:  # noqa: BLE001  whatever cannot be looked at is not shown
+        return None
+    if note is None or note.broken or visibility.restricted(note.domain):
+        return None
+    return meta, text, note
+
+
+class _Unnameable(Exception):
+    """A link that may not be written (the message holds no title and no id)."""
+
+
+def _link(writer: Any, note_id: str, targets: list[str]) -> None:
+    """W2-6: both ends are looked at again, now: only a note that every reader of the source may see is named, by the title it
+    has at this moment."""
+    from brain import link_suggest
+    from brain.parser import frontmatter_value
+
+    source = _seen_now(writer, note_id)
+    if source is None:
+        raise _Unnameable("the note is private or restricted now")
+    meta, text, note = source
+    titles: list[str] = []
+    for target in targets:
+        other = _seen_now(writer, target)
+        if other is None or not link_suggest.may_name(note.domain, other[2].domain):
+            raise _Unnameable("a linked note is no longer visible to this note's readers")
+        if not link_suggest.linkable(other[2].title):
+            raise _Unnameable("a linked note's title cannot be written as a link")
+        titles.append(other[2].title)
+    current = frontmatter_value(text, link_suggest.FIELD)
+    values = link_suggest.merged(current, titles)
+    if values is None:
+        raise _Unnameable(
+            f"{link_suggest.FIELD} is written in a way that would not survive: add by hand"
+        )
+    if values != ([current] if isinstance(current, str) else current or []):
+        writer.set_frontmatter(note_id, {link_suggest.FIELD: values}, str(meta.get("modifiedTime")))
 
 
 def _changed_under_us(writer: Any, p: dict[str, Any]) -> bool:
@@ -379,7 +443,14 @@ def apply(
             if _closed(writer, meta, folder_names(writer, list(meta.get("parents") or []))):
                 return end("rejected", "the note is private or restricted now")
             op = p["ops"][0]
-            if op["op"] == "edit_note":
+            if op["op"] == "link_notes":
+                if not _links_on():
+                    raise ProposalError(409, "link suggestions are off (BRAIN_LINK_SUGGEST)")
+                try:
+                    _link(writer, note, op["targets"])
+                except _Unnameable as e:
+                    return end("rejected", str(e))
+            elif op["op"] == "edit_note":
                 writer.edit_note(note, op["old_text"], op["new_text"], base)
             elif op["op"] == "set_frontmatter":
                 writer.set_frontmatter(note, op["fields"], base)
