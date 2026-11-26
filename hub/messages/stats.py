@@ -13,6 +13,10 @@ from hub.db.util import now
 
 async def record(db: Database, agent_id: str, tool: str, result: Any) -> None:
     messages = result.get("messages") if isinstance(result, dict) else None
+    if isinstance(result, dict) and isinstance(
+        result.get("message"), dict
+    ):  # get_message: the follow-up fetch costs too
+        messages = [result["message"]]
     size = len(json.dumps(result, ensure_ascii=False, default=str).encode())
     async with db.write() as c:
         await c.execute(

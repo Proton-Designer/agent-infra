@@ -91,7 +91,11 @@ def tool(description: str, *, read_only: bool = False, public: bool = True):
                 await _audit(state, who, name, kw, False, "internal error")
                 raise ToolError("500: internal error") from None
             await _audit(state, who, name, kw, True, None, result)
-            if name in MEASURED and isinstance(result, dict) and result.get("messages"):
+            if (
+                name in MEASURED
+                and isinstance(result, dict)
+                and (result.get("messages") or result.get("message"))
+            ):
                 with contextlib.suppress(Exception):  # measuring never fails a call
                     await comms_stats.record(state.db, who.agent_id, name, result)
             return result
