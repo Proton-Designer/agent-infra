@@ -4,12 +4,15 @@ named; dismissing changes only the local findings row."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from brain import findings
 from brain.mcp import admin
 from brain.mcp.app import create_app
 from brain.usage import UsageLog
@@ -73,16 +76,30 @@ async def test_usage_says_who_retrieved_and_read_and_hides_restricted_titles(tmp
     assert "off" in await admin.usage(FakeReader(notes()), path, False)
 
 
-async def test_dismiss_changes_one_open_row_and_never_creates_a_store(tmp_path):
+def test_dismiss_writes_only_its_own_db_and_never_the_findings_store(tmp_path):
     path = state_db(tmp_path)
-    assert admin.dismiss(path, FID) is True and admin.dismiss(path, FID) is False
-    assert admin.dismiss(path, "x'; DROP TABLE findings;--") is False
-    assert (
-        admin.dismiss(str(tmp_path / "none.db"), FID) is False
-        and not (tmp_path / "none.db").exists()
-    )
-    rows = dict(sqlite3.connect(path).execute("SELECT id, state FROM findings"))
-    assert rows == {FID: "dismissed", OTHER: "open"}
+    before = Path(path).read_bytes()
+    os.chmod(path, 0o400)  # brain-mcp's mount of the indexer's state is read only
+    assert findings.dismiss(path, FID) is True and findings.dismiss(path, FID) is False
+    assert findings.dismiss(path, "x'; DROP TABLE findings;--") is False
+    assert findings.dismiss(path, "f" * 24) is False  # no such finding: nothing recorded
+    assert Path(path).read_bytes() == before
+    assert [f["id"] for f in findings.read(path) or []] == [OTHER]
+    assert [(f["id"], f["state"]) for f in findings.read(path, state="dismissed") or []] == [
+        (FID, "dismissed")
+    ]
+    assert sum((findings.counts(path) or {}).values()) == 1
+    store = findings.dismissals_path(path)
+    assert os.stat(store).st_mode & 0o777 == 0o600
+    assert list(sqlite3.connect(store).execute("SELECT id FROM dismissed")) == [(FID,)]
+    none = tmp_path / "other" / "none.db"
+    assert findings.dismiss(str(none), FID) is False and not none.parent.exists()
+
+
+def test_brain_mcp_mounts_the_indexer_state_read_only():
+    compose = (Path(__file__).resolve().parents[2] / "compose.yaml").read_text()
+    block = compose.split("\n  brain-mcp:\n")[1].split("\n    secrets:\n")[0]
+    assert "indexer-state:/state:ro" in block and "brain-dismissals:/dismissals" in block
 
 
 def test_the_eval_baseline_is_numbers_with_its_draft_label(tmp_path):

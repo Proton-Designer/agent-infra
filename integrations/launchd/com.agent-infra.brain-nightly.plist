@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Brain nightly (TASK-239) at 03:30 local (a Mac asleep then runs it at wake): `python -m ops brain nightly`, with the same
+     production environment as the indexer. No KeepAlive: it is a job. Does nothing unless prod.env has BRAIN_NIGHTLY=1.
+     Install: integrations/launchd/install-brain-nightly.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.brain-nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>ops</string>
+    <string>brain</string>
+    <string>nightly</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/brain-nightly.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/brain-nightly.log</string>
+</dict>
+</plist>

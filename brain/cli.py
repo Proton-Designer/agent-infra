@@ -127,6 +127,28 @@ def rebuild(
         raise _fail(str(e)) from e
 
 
+@app.command()
+def nightly() -> None:
+    """TASK-239: rebuild diff, all detectors, today's health row, trend notices. Does nothing unless BRAIN_NIGHTLY=1."""
+    configure_logging()
+    settings = get_settings()
+    if not settings.nightly:
+        typer.echo("nightly is off (BRAIN_NIGHTLY=1 turns it on)")
+        return
+    from brain.mcp.config import BrainMcpSettings
+    from brain.nightly import run_live
+
+    try:
+        row = asyncio.run(run_live(settings, BrainMcpSettings().usage_db))
+    except (IndexerError, AuthError) as e:
+        raise _fail(str(e)) from e
+    typer.echo(
+        f"nightly {row['day']}: {row['notes']} notes, {row['rebuild_differences']} rebuild differences, "
+        f"errors: {', '.join(row['errors']) or 'none'}"
+    )
+    raise typer.Exit(1 if row["errors"] else 0)
+
+
 @app.command("index")
 def index_cmd(
     domain: str = typer.Option("", "--domain", help="only this domain, e.g. business/mhb"),

@@ -56,6 +56,11 @@ class BrainSettings(BaseSettings):
     indexer_v2: bool = False
     # TASK-226: zero-LLM health checks over metadata, written to the findings table (default off)
     detectors: bool = False
+    usage_db: str = (
+        "data/brain-usage.db"  # brain-mcp's usage log: a note that goes away is forgotten there too
+    )
+    # TASK-239: `brain nightly` (rebuild diff, all detectors, one scorecard row, trend notices). Off = it does nothing.
+    nightly: bool = False
 
     @field_validator("embeddings")
     @classmethod

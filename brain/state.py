@@ -8,9 +8,11 @@ content and is not a backup target: losing it only forces a rebuild.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS findings (
   state TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
   reason TEXT NOT NULL DEFAULT '');  -- fixed words chosen by the indexer, never text from a note
 CREATE INDEX IF NOT EXISTS idx_findings_note ON findings(note, kind);
+-- TASK-239: one row of health numbers per day (JSON, numbers and ids only); a rebuild keeps it
+CREATE TABLE IF NOT EXISTS scorecard (day TEXT PRIMARY KEY, data TEXT NOT NULL);
 """
 
 
@@ -228,6 +232,20 @@ class IndexerState:
             (kind, *seen),
         )  # noqa: S608
         await self.conn.commit()
+
+    async def put_scorecard(self, day: str, row: dict[str, Any]) -> None:
+        await self.conn.execute(
+            "INSERT INTO scorecard(day, data) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET data=excluded.data",
+            (day, json.dumps(row)),
+        )
+        await self.conn.commit()
+
+    async def scorecards(self, limit: int) -> list[dict[str, Any]]:
+        """The newest `limit` rows, oldest first."""
+        async with self.conn.execute(
+            "SELECT data FROM scorecard ORDER BY day DESC LIMIT ?", (limit,)
+        ) as cur:
+            return [json.loads(r["data"]) for r in await cur.fetchall()][::-1]
 
     async def dismiss_finding(self, finding_id: str) -> bool:
         cur = await self.conn.execute(

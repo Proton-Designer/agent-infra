@@ -13,6 +13,11 @@
 <tr><th>Index note</th><td>{% if h.index.off %}<span class="muted">off: {{ h.index.off }}</span>{% else %}{{ h.index.tokens }} tokens, {{ h.index.listed }} of {{ h.index.total }} notes{% endif %}</td></tr>
 </tbody></table></div>
 
+<div class="card bh-card"><h3>Nightly <span class="muted">last 14 rows</span></h3>
+{% if h.nightly %}<table class="list"><thead><tr><th>Day</th><th>Notes</th><th>Orphan %</th><th>Dead %</th><th>Findings</th><th>Index tok</th><th>Rebuild diffs</th></tr></thead><tbody>
+{% for r in h.nightly %}<tr>{% for v in r %}<td>{{ "?" if v is none else v }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table>{% else %}<p class="muted">No nightly run recorded (BRAIN_NIGHTLY=1 and the brain-nightly job).</p>{% endif %}</div>
+
 <div class="card bh-card"><h3>Usage{% if h.usage.days %} <span class="muted">last {{ h.usage.days }} days</span>{% endif %}</h3>
 {% if h.usage.off %}<p class="muted">off: {{ h.usage.off }}</p>{% else %}
 {% if h.usage.tools %}<table class="list"><thead><tr><th>Tool</th><th>Calls</th><th>p50 tok</th><th>p95 tok</th></tr></thead><tbody>{% for t in h.usage.tools %}<tr><td>{{ t[0] }}</td><td>{{ t[1] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">No calls recorded yet.</p>{% endif %}

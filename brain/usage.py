@@ -51,6 +51,36 @@ def restricted(domain: str | None) -> bool:
     return any(d == r or d.startswith(r + "/") for r in RESTRICTED)
 
 
+def _forget(db: sqlite3.Connection, drive_id: str) -> None:
+    db.execute("DELETE FROM reads WHERE drive_id=?", (drive_id,))
+    for sid, ids, read in db.execute("SELECT id, ids, read FROM searches").fetchall():
+        had = json.loads(ids)
+        if drive_id in had:
+            db.execute(
+                "UPDATE searches SET ids=?, read=?, query='' WHERE id=?",
+                (
+                    json.dumps([i for i in had if i != drive_id]),
+                    json.dumps([i for i in json.loads(read) if i != drive_id]),
+                    sid,
+                ),
+            )
+
+
+def forget_in(path: str, drive_id: str) -> None:
+    """For the indexer, which does not keep the log open. Never creates the file; a log it cannot change is only warned about."""
+    p = Path(path).expanduser()
+    if not p.is_file():
+        return
+    try:
+        db = sqlite3.connect(f"file:{p}?mode=rw", uri=True, timeout=2, isolation_level=None)
+        try:
+            _forget(db, drive_id)
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        log.warning("usage rows not forgotten: %s", type(e).__name__)
+
+
 class UsageLog:
     def __init__(self, path: str, clock=time.time) -> None:
         self.path, self.clock = Path(path).expanduser(), clock
@@ -109,19 +139,8 @@ class UsageLog:
                 )
 
     def forget(self, drive_id: str) -> None:
-        """The note turned private: no row keeps pointing at it, and searches that returned it lose their query text."""
-        self.db.execute("DELETE FROM reads WHERE drive_id=?", (drive_id,))
-        for sid, ids, read in self.db.execute("SELECT id, ids, read FROM searches").fetchall():
-            had = json.loads(ids)
-            if drive_id in had:
-                self.db.execute(
-                    "UPDATE searches SET ids=?, read=?, query='' WHERE id=?",
-                    (
-                        json.dumps([i for i in had if i != drive_id]),
-                        json.dumps([i for i in json.loads(read) if i != drive_id]),
-                        sid,
-                    ),
-                )
+        """The note is gone or private: no row keeps pointing at it, and searches that returned it lose their query text."""
+        _forget(self.db, drive_id)
 
     def used_ids(self, window_s: float = 60 * 86400) -> set[str] | None:
         """Notes read within the window, or None while the log itself is younger than the window (nothing is "unused" yet)."""

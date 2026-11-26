@@ -128,6 +128,19 @@ def shape_health(raw: dict[str, Any]) -> dict[str, Any]:
             for name, v in (ev.get("configs") or {}).items()
         ],
     }
+    out["nightly"] = [  # TASK-239: totals only, newest first (per-domain numbers stay in the store)
+        (
+            clean(r.get("day"), 10),
+            _num(r.get("notes")),
+            _num(r.get("orphan_pct")),
+            _num(r.get("dead_link_pct")),
+            sum(n for _, n in _counts(r.get("open_findings")) if n is not None),
+            _num(r.get("index_tokens_total")),
+            _num(r.get("rebuild_differences")),
+        )
+        for r in (raw.get("nightly") or [])[:14]
+        if isinstance(r, dict)
+    ]
     return out
 
 

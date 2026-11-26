@@ -37,6 +37,7 @@ from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import digest, hook_presence, ladder
+from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.digest_api import router as digest_router
 from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
@@ -229,6 +230,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(inbox_router)
     app.include_router(handoffs_router)
     app.include_router(digest_router)
+    app.include_router(brain_notices_router)
     app.include_router(hook_presence.router)
     app.include_router(tasks_router)
     app.include_router(goals_router)

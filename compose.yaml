@@ -81,6 +81,7 @@ services:
       BRAIN_ROOT_FOLDER_ID: ${BRAIN_ROOT_FOLDER_ID:?set BRAIN_ROOT_FOLDER_ID in .env}
       BRAIN_POLL_INTERVAL_S: ${BRAIN_POLL_INTERVAL_S:-45}
       BRAIN_STATE_PATH: /state/indexer.db
+      BRAIN_DISMISSALS_DB: /dismissals/dismissals.db
       BRAIN_NEO4J_URI: bolt://neo4j:7687
       BRAIN_NEO4J_USER: neo4j
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
@@ -94,6 +95,7 @@ services:
       - brain_indexer_hub_token
     volumes:
       - indexer-state:/state
+      - brain-dismissals:/dismissals  # read: a dismissed finding is not counted here either
     mem_limit: 256m
     healthcheck:  # the indexer's own /healthz binds 127.0.0.1 INSIDE the container
       test:
@@ -141,9 +143,11 @@ services:
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
       # Host name Tailscale Serve presents for /mcp (DNS-rebinding protection)
       BRAIN_MCP_ALLOWED_HOSTS: ${BRAIN_MCP_ALLOWED_HOSTS:-}
-      BRAIN_STATE_PATH: /state/indexer.db  # the indexer's findings, read only
+      BRAIN_STATE_PATH: /state/indexer.db  # the indexer's findings, read only here
+      BRAIN_DISMISSALS_DB: /dismissals/dismissals.db  # the one thing this service writes about findings (TASK-236)
     volumes:
       - indexer-state:/state:ro
+      - brain-dismissals:/dismissals
     secrets:
       - brain_service_token
       - brain_google_sa
@@ -176,4 +180,5 @@ volumes:
   hub-data:
   neo4j-data:
   neo4j-logs:
+  brain-dismissals:
   indexer-state:
