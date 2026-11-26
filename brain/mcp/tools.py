@@ -549,7 +549,10 @@ async def brain_doctor(
 ) -> dict[str, Any]:
     _, state = ctx_parts(ctx)
     out = doctor.report(state.usage_db, days)
-    return {**out, "findings_open": findings.counts(state.state_path)}
+    open_now = findings.counts(state.state_path)
+    if open_now is None:
+        return {**out, "findings_open": None, "findings_unavailable": findings.UNAVAILABLE}
+    return {**out, "findings_open": open_now}
 
 
 @tool(
@@ -565,9 +568,10 @@ async def brain_findings(
     access, brain = ctx_parts(ctx)
     if state not in findings.STATES:
         raise BrainError(422, "state must be open, dismissed or resolved")
-    shown = await findings.visible(
-        brain.reader, access, findings.read(brain.state_path, kind, state)
-    )
+    found = findings.read(brain.state_path, kind, state)
+    if found is None:
+        return wrap(findings=None, unavailable=findings.UNAVAILABLE)
+    shown = await findings.visible(brain.reader, access, found)
     return wrap(
         findings=shown[:100], **({"more": f"{len(shown) - 100} more"} if len(shown) > 100 else {})
     )

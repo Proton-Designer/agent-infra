@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
+
 from brain import detectors, findings
 from brain.drive import FakeDrive
 from brain.indexer import Indexer
 from brain.mcp.access import from_introspection
 from brain.state import IndexerState
+from hub.agents.service import create_permanent
 from tests.brain.fakes import FakeGraph
 from tests.brain.mcp_fakes import FakeReader, N
+from tests.brain.test_mcp_server import open_stack, parse
 
 NOW = dt.datetime(2026, 11, 26, tzinfo=dt.UTC)
 OLD = "2026-09-01T00:00:00Z"
@@ -64,26 +68,35 @@ def test_each_check_finds_its_case_and_nothing_else():
     assert set(detectors.CHECKS) == set(detectors.ALL)
 
 
+def listed(path: str, state: str = "open") -> list:
+    got = findings.read(path, state=state)
+    assert got is not None
+    return got
+
+
 async def test_findings_follow_the_graph_and_a_dismissal_lasts_until_the_evidence_changes(tmp_path):
     graph, state = FakeGraph(), await IndexerState.open(str(tmp_path / "s.db"))
     path = str(tmp_path / "s.db")
     graph.view = ({"a": note(size=30_000)}, [])
     await detectors.run(graph, state, ["oversize"], NOW)
-    (one,) = findings.read(path)
+    (one,) = listed(path)
     assert one["notes"] == ["a"] and findings.counts(path) == {"oversize": 1}
     assert await state.dismiss_finding(one["id"]) and not await state.dismiss_finding("nope")
     await detectors.run(graph, state, ["oversize"], NOW)
-    assert findings.read(path) == []
+    assert listed(path) == []
     await state.reset()  # a rebuild keeps what a person dismissed
     await detectors.run(graph, state, ["oversize"], NOW)
-    assert findings.read(path) == [] and len(findings.read(path, state="dismissed")) == 1
+    assert listed(path) == [] and len(listed(path, state="dismissed")) == 1
     graph.view = ({"a": note(size=90_000)}, [])
     await detectors.run(graph, state, ["oversize"], NOW)
-    assert [f["id"] for f in findings.read(path)] != [one["id"]] and len(findings.read(path)) == 1
+    assert [f["id"] for f in listed(path)] != [one["id"]] and len(listed(path)) == 1
     graph.view = ({"a": note(size=10)}, [])
     await detectors.run(graph, state, ["oversize"], NOW)
-    assert findings.read(path) == []
-    assert findings.read(str(tmp_path / "absent.db")) == []
+    assert listed(path) == []
+    absent = str(tmp_path / "absent.db")
+    assert findings.read(absent) is None and findings.counts(absent) is None
+    (tmp_path / "junk.db").write_text("not a database" * 100)
+    assert findings.read(str(tmp_path / "junk.db")) is None
 
 
 async def test_a_finding_is_listed_only_to_someone_who_sees_every_note_in_it():
@@ -94,6 +107,9 @@ async def test_a_finding_is_listed_only_to_someone_who_sees_every_note_in_it():
     assert access is not None
     found = [{"notes": ["v"]}, {"notes": ["h"]}, {"notes": ["v", "h"]}, {"notes": ["gone"]}]
     assert await findings.visible(reader, access, found) == [{"notes": ["v"]}]
+    # who sees every domain also gets findings about notes that are not indexed
+    admin = from_introspection({"agent_id": "r", "tier": "owner", "scopes": ["brain:admin"]})
+    assert admin is not None and await findings.visible(reader, admin, found) == found
 
 
 async def test_the_indexer_runs_them_only_with_the_flag_and_drops_those_of_a_note_turning_private(
@@ -114,3 +130,48 @@ async def test_the_indexer_runs_them_only_with_the_flag_and_drops_those_of_a_not
         drive.edit(nid, "---\nvisibility: private\n---\nx")
         await idx.poll_once()
         assert await state.findings() == []
+
+
+async def test_an_idle_poll_reads_no_graph_and_a_batch_with_a_change_does(tmp_path):
+    drive = FakeDrive()
+    root = drive.add_folder("Brain")
+    nid = drive.add_file("N.md", "body", root)
+    graph, state = FakeGraph(), await IndexerState.open(":memory:")
+    reads, view = [], graph.detector_view
+
+    async def counted():
+        reads.append(1)
+        return await view()
+
+    graph.detector_view = counted
+    idx = Indexer(drive, graph, state, root, detectors=True)
+    await idx.bootstrap()
+    first = len(reads)
+    await idx.poll_once()
+    assert first == 1 and len(reads) == first
+    drive.edit(nid, "changed")
+    await idx.poll_once()
+    assert len(reads) == first + 1
+    await state.set("detectors_full_at", "2000-01-01T00:00:00+00:00")  # the daily pass is due
+    await idx.poll_once()
+    assert len(reads) == first + 2
+
+
+@pytest.mark.parametrize("exists", [False, True])
+async def test_the_tools_say_when_they_cannot_look_instead_of_listing_nothing(tmp_path, exists):
+    path = str(tmp_path / "state.db")
+    if exists:
+        await (await IndexerState.open(path)).close()
+    async with open_stack(tmp_path, state_path=path) as st:
+        made = await create_permanent(
+            st.hub.state.db, None, id="root", kind="human", tier="owner",
+            scopes=["brain:admin", "brain:read"], allow_owner=True,
+        )  # fmt: skip
+        async with st.session(made.token) as s:
+            got = parse(await s.call_tool("brain_findings", {}))
+            doc = parse(await s.call_tool("brain_doctor", {}))
+    if exists:
+        assert got["findings"] == [] and "unavailable" not in got and doc["findings_open"] == {}
+    else:
+        assert got["findings"] is None and "state db" in got["unavailable"]
+        assert doc["findings_open"] is None and "state db" in doc["findings_unavailable"]

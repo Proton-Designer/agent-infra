@@ -112,6 +112,7 @@ async def open_stack(
     usage_log=False,
     usage_db="data/brain-usage.db",
     search="v1",
+    state_path="data/indexer.db",
 ) -> AsyncIterator[Stack]:  # reindexer recorded on the stack
     hub = create_hub_app(Settings(db_path=str(tmp_path / "hub.db")))
     async with hub.router.lifespan_context(hub):
@@ -140,6 +141,7 @@ async def open_stack(
             usage_log=usage_log,
             usage_db=usage_db,
             search=search,
+            state_path=state_path,
         )
         async with brain.router.lifespan_context(brain):
             yield Stack(hub, brain, reader, source, counting, svc.token, reindexer)

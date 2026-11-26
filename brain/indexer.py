@@ -369,12 +369,15 @@ class Indexer:
         )
         return False
 
-    async def _detect(self) -> None:
-        """Cheap checks after every batch; all of them once a day. A failing check never fails the batch."""
+    async def _detect(self, changed: bool) -> None:
+        """Cheap checks after a batch that changed something; all of them once a day. An idle poll reads nothing.
+        A failing check never fails the batch."""
         now = datetime.now(UTC)
         try:
             last = await self.state.get("detectors_full_at")
             full = last is None or (now - datetime.fromisoformat(last)).total_seconds() >= 86400
+            if not (full or changed):
+                return
             await detectors.run(
                 self.graph, self.state, detectors.ALL if full else detectors.CHEAP, now
             )
@@ -439,7 +442,11 @@ class Indexer:
         if prev is None:
             return
         assert self._run is not None
-        if prev.private:  # never indexed: just forget the skip record
+        if (
+            prev.private
+        ):  # never indexed: just forget the skip record (and any "not indexed" finding)
+            if self.v2 or self.detectors:
+                await self.state.forget_findings(file_id)
             await self.state.delete_file(file_id)
             return
         if self.v2 or self.detectors:
@@ -547,7 +554,7 @@ class Indexer:
         if self.embed is not None:  # never raises, never blocks the batch on Ollama being up
             await self.embed.run()
         if self.detectors:
-            await self._detect()
+            await self._detect(bool(self._counts) or run.changes > 0)
         run.finished_at = _now()
         await self.graph.record_run(run)
         self.health.notes = len(await self.state.all_files())

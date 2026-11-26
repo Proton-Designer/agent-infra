@@ -213,6 +213,10 @@ def test_service_wiring_cannot_be_overridden_and_binds_loopback(tmp_path):
     )
     assert env["HUB_PUBLIC_ENABLED"] == "true"  # site settings that are not wiring pass through
     assert service_env("brain-mcp", lay, site)["BRAIN_HOST"] == "127.0.0.1"
+    # brain-mcp lists the findings the indexer wrote: both must name the same state db
+    assert {
+        service_env(n, lay, site)["BRAIN_STATE_PATH"] for n in ("brain-mcp", "brain-indexer")
+    } == {str(lay.indexer_db)}
     assert set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "USER", "PYTHONPATH"} <= set(site) | {
         "HUB_BRAIN_MCP_URL",
         "HUB_BRAIN_SERVICE_TOKEN_FILE",

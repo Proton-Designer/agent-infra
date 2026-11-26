@@ -190,6 +190,7 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
             "BRAIN_HUB_URL": "http://127.0.0.1:8700",
             "BRAIN_SERVICE_TOKEN_FILE": str(sec / "brain_service_token"),
             "BRAIN_NEO4J_PASSWORD_FILE": str(sec / "neo4j_password"),
+            "BRAIN_STATE_PATH": str(lay.indexer_db),  # opened read only: the findings listing
         }
     elif name == "brain-indexer":
         env |= {

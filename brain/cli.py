@@ -257,9 +257,12 @@ def doctor_cmd(days: int = 7, as_json: bool = typer.Option(False, "--json")) -> 
     from brain.mcp.config import BrainMcpSettings
 
     s = BrainMcpSettings()
-    data = {**doctor.report(s.usage_db, days), "findings_open": findings.counts(s.state_path)}
-    shown = doctor.table(data) + "".join(
-        f"\nfindings {k}: {n}" for k, n in data["findings_open"].items()
+    open_now = findings.counts(s.state_path)
+    data = {**doctor.report(s.usage_db, days), "findings_open": open_now}
+    shown = doctor.table(data) + (
+        f"\n{findings.UNAVAILABLE}"
+        if open_now is None
+        else "".join(f"\nfindings {k}: {n}" for k, n in open_now.items())
     )
     typer.echo(json.dumps(data, indent=1) if as_json else shown)
 
@@ -289,7 +292,10 @@ def findings_cmd(
             raise _fail("no open finding with that id")
         typer.echo("dismissed")
         return
-    for f in findings.read(settings.state_path, kind or None, state):
+    found = findings.read(settings.state_path, kind or None, state)
+    if found is None:
+        raise _fail(findings.UNAVAILABLE)
+    for f in found:
         typer.echo(
             f"{f['id']}  {f['kind']:<16} {' '.join(f['notes'])}  since {f['first_seen'][:10]}"
         )
