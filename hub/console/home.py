@@ -216,9 +216,13 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             c["since"] = r["first"]
         c["_dm_room"], c["_dm_top"] = r["room"], max(c["_dm_top"], r["top"])
         c["href"] = f"/dashboard/channels/{r['room']}"
+    # TASK-232: a permission prompt nobody has answered (from the hooks' own report; gone as soon as the session works again)
+    for who, since_at in await hook_presence.long_waits(db):
+        if usable(who):
+            text = f"Waits on a permission prompt since {hook_presence.local_hhmm(since_at)}"
+            add(card(who), "permission", text, who, since_at)
     # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
     acked = await _acked(db, owner, "ops_alert")
-    waiting_cards = await hook_presence.open_cards(db)
     since = _iso(now - timedelta(hours=OPS_HOURS))
     standalone: list[dict[str, Any]] = []
     known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
@@ -228,8 +232,6 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         (since,),
     ):
         body = r["body"] or ""
-        if r["alert"] == "permission_wait" and r["id"] not in waiting_cards:
-            continue  # TASK-232: the prompt was answered
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
             continue
         if SYSTEM_LINE.match(body.strip()):

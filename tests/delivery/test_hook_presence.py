@@ -30,13 +30,6 @@ async def of(hub, agent_id):
     return got["presence"]
 
 
-async def cards(hub):
-    return await hub.db.fetchall(
-        "SELECT body FROM messages WHERE room_id='room-ops' AND json_extract(data,'$.alert')=?",
-        (hook_presence.ALERT,),
-    )
-
-
 async def waits(hub) -> list[str]:
     got = await home._gather(hub.db, "ayman", home.datetime.now(home.UTC))
     texts = [x["summary"] for x in got["standalone"]]
@@ -67,7 +60,7 @@ async def test_a_beacon_speaks_only_for_its_token_and_carries_no_content(on):
     assert (await beacon(on, token, "working")).status_code == 200
     rows = await on.db.fetchall("SELECT * FROM agent_beacons")
     assert [r["agent_id"] for r in rows] == ["w1"]
-    assert set(rows[0].keys()) == {"agent_id", "state", "at", "since", "card_message_id"}
+    assert set(rows[0].keys()) == {"agent_id", "state", "at", "since"}
 
 
 async def test_evidence_beats_the_declared_status_until_it_is_stale(on):
@@ -88,22 +81,22 @@ async def test_evidence_beats_the_declared_status_until_it_is_stale(on):
     assert (await of(on, "w1"))["status"] == "offline"
 
 
-async def test_a_long_permission_wait_raises_one_card_and_the_next_work_clears_it(on):
+async def test_a_long_permission_wait_is_one_card_for_ayman_only_and_the_next_work_clears_it(on):
     token = await on.make("w1")
+    nosy = await on.make("nosy")
     await beacon(on, token, "blocked_permission")
-    assert await hook_presence.raise_cards(on.db) == []  # not yet two minutes
+    assert await waits(on) == []  # not yet two minutes
     await age(on, "since", hook_presence.CARD_AFTER_S + 5)
     await beacon(on, token, "blocked_permission")  # a repeat does not restart the clock
-    assert await hook_presence.raise_cards(on.db) == ["w1"]
-    assert await hook_presence.raise_cards(on.db) == []
-    [card] = await cards(on)
-    assert card["body"].startswith("w1 waits on a permission prompt since ")
-    assert len(await waits(on)) == 1
+    [card] = await waits(on)
+    assert card.startswith("Waits on a permission prompt since ")
+    assert await waits(on) == [card]  # one card, however often it is looked at
+    seen = (await on.client.get("/v1/inbox?wait=0&limit=100&since=0", headers=on.h(nosy))).text
+    assert "permission prompt" not in seen  # no room an agent reads says it
     await age(on, "at", hook_presence.STALE_S + 5)
     assert (await of(on, "w1"))["status"] == "blocked"  # a prompt is silent: no beacon is expected
     await beacon(on, token, "working")
-    assert await waits(on) == [] and await hook_presence.open_cards(on.db) == set()
-    assert (await of(on, "w1"))["status"] == "busy"
+    assert await waits(on) == [] and (await of(on, "w1"))["status"] == "busy"
 
 
 def test_the_agents_card_says_it() -> None:

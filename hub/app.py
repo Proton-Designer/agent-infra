@@ -150,10 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         morning: asyncio.Task[None] | None = None
         if settings.digest_at:
             morning = asyncio.create_task(digest.daily_loop(db, app.state, settings.digest_at))
-        permission_cards: asyncio.Task[None] | None = None
-        if settings.hook_presence:
-            permission_cards = asyncio.create_task(hook_presence.loop(db))
-        else:
+        if not settings.hook_presence:
             await hook_presence.forget(db)  # nothing from an earlier run may colour presence
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
@@ -186,10 +183,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 morning.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await morning
-            if permission_cards is not None:
-                permission_cards.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await permission_cards
             if librarian is not None:
                 librarian.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
