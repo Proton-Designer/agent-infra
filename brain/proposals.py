@@ -339,6 +339,13 @@ def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
     return note.private or any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
 
 
+def _time_moved(writer: Any, note_id: str, meta: dict[str, Any]) -> bool:
+    try:
+        return writer.drive.get(note_id).get("modifiedTime") != meta.get("modifiedTime")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _changed_under_us(writer: Any, p: dict[str, Any]) -> bool:
     """False when the note cannot be read at all (that refusal stands as it is)."""
     try:
@@ -428,8 +435,8 @@ def apply(
                 "reason": reason,
             }
         except WriteRefused as e:
-            if p["op"] == ace.OP and "changed while" in str(
-                e
+            if p["op"] == ace.OP and _time_moved(
+                writer, note, meta
             ):  # raced: the same bullets still apply next time
                 return {
                     "id": proposal_id,

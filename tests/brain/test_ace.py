@@ -35,15 +35,15 @@ def test_bullets_are_added_in_their_section_and_nothing_else_moves():
     assert n == 1 and inserted_only(NOTE, new)
     assert "  with a continuation\n- read the diff\n\n## Avoid" in new
     new, n = ace.add_bullets(NOTE, "Avoid", ["skipping review"])
-    assert "```\n\n* skipping review\n" in new and inserted_only(NOTE, new)
+    assert "```\n\n- skipping review\n" in new and inserted_only(NOTE, new)
     new, _ = ace.add_bullets(NOTE, "", ["last"])
     assert new.endswith("```\n\n- last\n") and inserted_only(NOTE, new)
-    assert ace.add_bullets(NOTE, "Do", ["run the tests", "pushing on Friday"]) == (
+    assert ace.add_bullets(NOTE, "Avoid", ["pushing on Friday"]) == (
         NOTE,
         0,
     )  # merged by exact text
     new, n = ace.add_bullets(
-        NOTE, "Do", ["not a bullet", "Run the tests", "x", "x"]
+        NOTE, "Avoid", ["not a bullet", "Pushing on Friday", "x", "x"]
     )  # fenced text and case differ
     assert n == 3
     crlf = NOTE.replace("\n", "\r\n")
@@ -92,9 +92,7 @@ def propose(db, drive, section, wanted, who="w1"):
 
 def test_ten_runs_on_one_base_only_ever_grow_the_playbook(tmp_path):
     drive, writer, db = store(tmp_path)
-    made = [
-        propose(db, drive, "Do", [f"lesson {i % 7}", "run the tests"], f"w{i}") for i in range(10)
-    ]
+    made = [propose(db, drive, "Do", [f"lesson {i % 7}", "lesson 0"], f"w{i}") for i in range(10)]
     seen = bullets(drive.text[MD])
     for (
         row
@@ -140,3 +138,89 @@ def test_off_by_default_the_op_does_not_exist(tmp_path, monkeypatch):
     with pytest.raises(proposals.ProposalError):  # one stored while it was on waits
         proposals.apply(db, writer, made["id"], "librarian")
     assert drive.text[MD] == NOTE
+
+
+def section_of(text: str, title: str) -> list[str]:
+    """What a reader sees as the list items of a section (read with the parser, not by eye)."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt("commonmark").parse(text.split("---\n", 2)[2])
+    out, current = [], None
+    for i, t in enumerate(tokens):
+        if t.type == "heading_open" and t.level == 0:
+            current = tokens[i + 1].content
+        if t.type == "list_item_open" and current == title:
+            out.append(next(x.content for x in tokens[i:] if x.type == "inline"))
+    return out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Rules\n\n- a\n\n```\n~~~\n## x\n- y\n```\n\n## Other\n",  # another fence character inside
+        "## Rules\n\n- a\n\n````\n```\n## x\n```\n````\n\n## Other\n",  # a longer fence
+        "## Rules\n\n- a\n\nNever do this\n-----\n\n- b\n",  # a setext heading ends the section
+        "Rules\n-----\n- a\n\nOther\n=====\n",
+        "## Rules\n\n- a\n\n<!--\n## hidden\n- not seen\n-->\n\n## Other\n",
+        "## Rules\n\n- a\nlazy continuation\n\n> ## quoted\n> - quoted\n\n## Other\n",
+        "## Rules\n\n1. one\n2. two\n## Other\n",
+        "## Rules\n## Other\n",
+    ],
+    ids=[
+        "tilde-in-backtick",
+        "long-fence",
+        "setext-after",
+        "setext-itself",
+        "comment",
+        "quote-and-lazy",
+        "ordered",
+        "empty",
+    ],
+)
+def test_a_bullet_lands_in_its_section_as_a_reader_sees_it(body):
+    text = HEAD + body
+    new, n = ace.add_bullets(text, "Rules", ["ZZ new"])
+    assert n == 1 and inserted_only(text, new)
+    assert "ZZ new" in section_of(new, "Rules"), new
+    for other in ("Other", "Never do this"):
+        assert "ZZ new" not in section_of(new, other)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Rules\n\n- a\n\n```\nopen code\n",
+        "## Rules\n\n- a\n\n<!--\nopen comment\n",
+        "## Rules\n\n<pre>\nopen\n",
+    ],
+)
+def test_what_would_swallow_the_bullet_refuses_the_write(body):
+    with pytest.raises(ace.AceError):
+        ace.add_bullets(HEAD + body, "Rules", ["ZZ new"])
+
+
+def test_a_duplicate_is_one_of_the_same_section_and_odd_line_breaks_are_not_lines():
+    text = HEAD + "## Do\n\n- same\n\n## Avoid\n\n- other\u2028still one line\n"
+    assert ace.add_bullets(text, "Do", ["same"]) == (text, 0)
+    new, n = ace.add_bullets(text, "Avoid", ["same"])
+    assert n == 1 and new == text + "- same\n"
+
+
+def test_an_edit_in_the_middle_of_an_apply_leaves_the_bullets_waiting(tmp_path, monkeypatch):
+    drive, writer, db = store(tmp_path)
+    made = propose(db, drive, "Do", ["a lesson"])
+    real = drive.read_full
+    calls = []
+
+    def meanwhile(*a):
+        calls.append(1)
+        if (
+            len(calls) == 2
+        ):  # the applier looked at the note; somebody writes while the bullets are prepared
+            drive._touch(MD)  # noqa: SLF001
+        return real(*a)
+
+    monkeypatch.setattr(drive, "read_full", meanwhile)
+    assert proposals.apply(db, writer, made["id"], "librarian")["state"] == "pending"
+    monkeypatch.setattr(drive, "read_full", real)
+    assert proposals.apply(db, writer, made["id"], "librarian")["state"] == "applied"

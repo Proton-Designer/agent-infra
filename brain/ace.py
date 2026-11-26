@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import os
 import re
+from typing import Any
+
+from markdown_it import MarkdownIt
 
 from brain import v2
 
@@ -15,8 +18,9 @@ OP = "add_bullets"
 MAX_BULLETS = 20
 MAX_BULLET_CHARS = 500
 _BULLET = re.compile(r"^(\s*)([-*+])[ \t]+(.*?)\s*$")
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_LINE = re.compile(
+    r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$"
+)  # the line ends a Markdown parser knows, no others
 
 
 class AceError(ValueError):
@@ -51,66 +55,105 @@ def check(section: object, bullets: object) -> tuple[str, list[str]]:
     return section.strip().lstrip("#").strip(), out
 
 
-def add_bullets(text: str, section: str, bullets: list[str]) -> tuple[str, int]:
-    """(new text, how many were written). The result is `text` with whole lines inserted, or `text` itself."""
-    newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
-    plain = [ln.rstrip("\r\n") for ln in lines]
-    body = len(v2.block(text).splitlines()) if v2.block(text) else 0
+def _parse(body: str) -> list[Any]:
+    """CommonMark block tokens, each with the lines it covers. What a heading, a list, a code block or a comment is, is the
+    parser's to say: no line rules of our own."""
+    return MarkdownIt("commonmark").parse(body)
 
-    fenced, inside = False, []
-    for line in plain:
-        mark = bool(_FENCE.match(line))
-        inside.append(fenced or mark)
-        fenced ^= mark
-    have = {
-        m[3]
-        for i, ln in enumerate(plain)
-        if i >= body and not inside[i] and (m := _BULLET.match(ln))
-    }
+
+def _headings(tokens: list[Any]) -> list[tuple[int, int, str]]:
+    """(first line, line after, title) of every heading of the note itself (not one quoted or inside a list)."""
+    return [
+        (t.map[0], t.map[1], tokens[i + 1].content.strip())
+        for i, t in enumerate(tokens)
+        if t.type == "heading_open" and t.level == 0
+    ]  # fmt: skip
+
+
+def _range(tokens: list[Any], section: str, total: int) -> tuple[int, int]:
+    """The lines of `section` (up to the next heading of any level), or of the whole body for ""."""
+    if not section:
+        return 0, total
+    heads = _headings(tokens)
+    found = [h for h in heads if h[2].casefold() == section.casefold()]
+    if len(found) != 1:
+        raise AceError("no such section" if not found else "two sections have that name")
+    start = found[0][1]
+    return start, next((first for first, _, _ in heads if first >= start), total)
+
+
+def _items(tokens: list[Any], start: int, end: int, *, top_bullets: bool = False) -> list[str]:
+    """The text of the list items in those lines; `top_bullets`: only of bullet lists that are not inside anything."""
+    out: list[str] = []
+    inside = False
+    for i, t in enumerate(tokens):
+        if t.level == 0 and t.type.endswith("_list_open"):
+            inside = t.type == "bullet_list_open"
+        if t.type != "list_item_open" or t.map is None or not start <= t.map[0] < end:
+            continue
+        if top_bullets and not (inside and t.level == 1):
+            continue
+        j = next(
+            (
+                j
+                for j in range(i + 1, len(tokens))
+                if tokens[j].type in ("inline", "list_item_close")
+            ),
+            None,
+        )
+        if j is not None and tokens[j].type == "inline":
+            out.append(tokens[j].content.strip())
+    return out
+
+
+def add_bullets(text: str, section: str, bullets: list[str]) -> tuple[str, int]:
+    """(new text, how many were written). The result is `text` with whole lines inserted, or `text` itself. It is read back
+    with the same parser: unless every added bullet is then a bullet of that section, nothing is written."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = _LINE.findall(text)
+    block = v2.block(text)
+    skip = block.count("\n") + (0 if not block or block.endswith("\n") else 1)
+    body = "".join(lines[skip:])
+    tokens = _parse(body)
+    total = len(lines) - skip
+    start, end = _range(tokens, section, total)
+    have = set(_items(tokens, start, end))
     new = [b for b in dict.fromkeys(bullets) if b not in have]
     if not new:
         return text, 0
 
-    headings = [
-        (i, m[2]) for i, ln in enumerate(plain) if i >= body and not inside[i] and (m := _HEADING.match(ln))
-    ]  # fmt: skip
-    if section:
-        found = [i for i, title in headings if title.casefold() == section.casefold()]
-        if len(found) != 1:
-            raise AceError("no such section" if not found else "two sections have that name")
-        start = found[0] + 1
-        end = next(
-            (i for i, _ in headings if i >= start), len(plain)
-        )  # before any heading, its own sub-sections too
-    else:
-        if fenced:
-            raise AceError("the note ends inside a code block")
-        start, end = body, len(plain)
-
+    plain = [ln.rstrip("\r\n") for ln in lines[skip:]]
+    blocks = [t for t in tokens if t.level == 0 and t.map is not None and start <= t.map[0] < end]
+    last = blocks[-1] if blocks else None
     filled = [i for i in range(start, end) if plain[i].strip()]
     after = filled[-1] + 1 if filled else start
-    if (
-        filled
-        and inside[filled[-1]]
-        and sum(bool(_FENCE.match(plain[i])) for i in range(after)) % 2
-    ):
-        raise AceError("that section ends inside a code block")
-    marks = [m for i in range(start, end) if not inside[i] and (m := _BULLET.match(plain[i]))]
-    indent, marker = (marks[-1][1], marks[-1][2]) if marks else ("", "-")
-    if marks:  # at the list's own level, not a nested one
-        indent, marker = min(((m[1], m[2]) for m in marks), key=lambda p: len(p[0]))
+    marker, indent = "-", ""
+    joins = last is not None and last.type == "bullet_list_open"
+    if joins:
+        assert last is not None and last.map is not None
+        m = _BULLET.match(plain[last.map[0]])
+        if m:
+            indent, marker = m[1], m[2]
     added = [f"{indent}{marker} {b}{newline}" for b in new]
-    last_is_list = bool(filled) and (
-        bool(_BULLET.match(plain[filled[-1]]))
-        or (bool(marks) and plain[filled[-1]][:1] in (" ", "\t"))
-    )
-    if filled and not last_is_list:
-        added.insert(0, newline)  # a paragraph, fence or heading before: start the list on its own
-    head = lines[:after]
+    if filled and not joins:
+        added.insert(0, newline)  # after a paragraph, a code block, a heading: its own list
+    head = lines[: skip + after]
     if head and not head[-1].endswith(("\n", "\r")):
         head[-1] += newline
-    tail = lines[after:]
-    if tail and tail[0].strip() and _HEADING.match(tail[0].rstrip("\r\n")):
+    tail = lines[skip + after :]
+    if tail and tail[0].strip():
         added.append(newline)
-    return "".join([*head, *added, *tail]), len(new)
+    result = "".join([*head, *added, *tail])
+
+    # read it back: a bullet that landed in code, a comment or another section does not count, and no heading may change
+    after_tokens = _parse("".join(_LINE.findall(result)[skip:]))
+    total_after = len(_LINE.findall(result)) - skip
+    begin, stop = _range(after_tokens, section, total_after)
+    landed = _items(after_tokens, begin, stop, top_bullets=True)
+    if [h[2] for h in _headings(after_tokens)] != [h[2] for h in _headings(tokens)] or not set(
+        new
+    ) <= set(landed):
+        raise AceError(
+            "the bullets would not read as bullets of that section (an open code block or comment?)"
+        )
+    return result, len(new)
