@@ -618,6 +618,180 @@ async def librarian_gate_both_ways(c: Ctx) -> None:
     record("gate off: quota is not asked, the pass runs", bool(off), "ran" if off else "none")
 
 
+async def role_addressing(c: Ctx) -> None:
+    """HUB_ROLES: `<role>@` reaches exactly one holder; a role Ayman never gave is refused."""
+    sender, one, two, role = n("rs"), n("r1"), n("r2"), f"{TAG}-reviewer"
+    for who in (sender, one, two):
+        c.make(who)
+    granted = [
+        (await c.call("ayman", "PUT", f"/v1/roles/{role}/holders/{who}")).status_code
+        for who in (one, two)
+    ]
+    denied = (await c.call(sender, "PUT", f"/v1/roles/{role}/holders/{sender}")).status_code
+    record(
+        "only Ayman gives a role",
+        granted == [200, 200] and denied == 403,
+        f"{granted} agent {denied}",
+    )
+    r = await c.call(sender, "POST", f"/v1/dm/{role}@/messages", json={"body": "role-marker"})
+    have = [who for who in (one, two) if "role-marker" in await inbox_text(c, who)]
+    record(
+        "a role address reaches exactly one holder",
+        r.status_code == 201 and len(have) == 1 and r.json().get("to") == have[0],
+        f"{r.status_code}, {len(have)} holder(s) have it",
+    )
+    r = await c.call(sender, "POST", f"/v1/dm/{TAG}-nobody@/messages", json={"body": "x"})
+    record("an unknown role is refused (422)", r.status_code == 422, r.status_code)
+
+
+async def decision_ledger(c: Ctx) -> None:
+    """HUB_LEDGER: whoever is on the task writes and reads; an outsider gets 403; the digest holds counts only."""
+    poster, worker, outsider = n("lp"), n("lw"), n("lo")
+    for who in (poster, worker, outsider):
+        c.make(who)
+    task = await c.tool(
+        poster, "post_task", {"title": "ledger smoke", "spec": "x", "to_agent": worker}
+    )
+    tid = task.get("id") if isinstance(task, dict) else None
+    await c.tool(worker, "claim_task", {"message_id": tid})
+    secret = "ledger-secret-words"
+    added = await c.tool(worker, "ledger_add", {"task_id": tid, "type": "OPEN", "text": secret})
+    got = await c.tool(worker, "ledger_read", {"task_id": tid})
+    record(
+        "ledger: the assignee adds and reads a line",
+        isinstance(added, dict) and "id" in added and secret in json.dumps(got),
+        str(added)[:60],
+    )
+    refused = str(
+        await c.tool(outsider, "ledger_add", {"task_id": tid, "type": "OPEN", "text": "x"})
+    )
+    record("ledger: an outsider is refused (403)", "403" in refused, refused[:80])
+    text = (await c.call("ayman", "GET", "/v1/digest?since=24h")).json().get("text", "")
+    line = next((x for x in text.splitlines() if worker in x), "")
+    record(
+        "ledger: the digest shows counts, never the words",
+        "OPEN ledger lines 1" in line and secret not in text,
+        line[:100] or "no line for the assignee",
+    )
+
+
+async def ask_the_owner(c: Ctx) -> None:
+    """HUB_ASK_OWNER: his tap is the verified answer; a default is never owner_verified. The deadline is moved back in the
+    THROWAWAY database."""
+    q = n("ask")
+    c.make(q)
+    args = {
+        "question": "smoke: which?",
+        "options": ["yes", "no"],
+        "default": "no",
+        "deadline_minutes": 5,
+    }
+    first = await c.tool(q, "ask_owner", args)
+    second = await c.tool(q, "ask_owner", args)
+    ok = (
+        isinstance(first, dict)
+        and isinstance(second, dict)
+        and "ask_id" in first
+        and "ask_id" in second
+    )
+    record("ask_owner takes a question", ok, str(first)[:80])
+    if not ok:
+        return
+    items = rows(c.a.scratch, "SELECT cls, state FROM attention_items WHERE source=?", (q,))
+    record(
+        "attention: the question is classed in the running hub",
+        len(items) == 2 and {x[0] for x in items} == {"question"},
+        items,
+    )
+    login = await c.http.post(
+        "/dashboard/login", data={"token": c.tok["ayman"]}, headers={"Origin": c.a.hub}
+    )
+    cookie = "; ".join(f"{k}={v}" for k, v in login.cookies.items())
+    tap = await c.http.post(
+        "/dashboard/home/answer",
+        data={"ask_id": first["ask_id"], "choice": "0"},
+        headers={"Cookie": cookie, "HX-Request": "true", "Origin": c.a.hub},
+    )
+    c.http.cookies.clear()
+
+    async def answer_for(ask_id: str) -> dict[str, Any]:
+        got = (await c.call(q, "GET", "/v1/inbox?limit=50")).json().get("messages", [])
+        return next((m for m in got if (m.get("data") or {}).get("ask_id") == ask_id), {})
+
+    m = await until(lambda: answer_for(first["ask_id"]), 20)
+    record(
+        "his tap arrives owner_verified",
+        tap.status_code == 200
+        and m.get("trust") == "owner_verified"
+        and (m.get("data") or {}).get("answer") == "yes",
+        f"tap {tap.status_code}, {m.get('trust')}",
+    )
+    rows(
+        c.a.scratch,
+        "UPDATE owner_asks SET deadline='2000-01-01T00:00:00.000Z' WHERE id=?",
+        (second["ask_id"],),
+    )
+    m = await until(lambda: answer_for(second["ask_id"]), 40)  # the sweep runs every 15 s
+    record(
+        "the default applies at the deadline, never owner_verified",
+        (m.get("data") or {}).get("default") is True and m.get("trust") == "untrusted_peer_content",
+        m.get("trust") or "nothing in 40 s",
+    )
+
+
+async def attention_rules(c: Ctx) -> None:
+    """HUB_ATTENTION's push decisions. Staging runs with wakes off (nothing may ring), so nobody asks the running hub for a
+    verdict: these run the hub's own `record`/`judge`/`release` on a fresh scratch database."""
+    from datetime import UTC, datetime, timedelta
+
+    from hub.db.conn import Database
+    from hub.db.migrate import migrate, seed
+    from hub.messages import attention
+
+    db = await Database.open(str(Path(c.a.scratch, "attention.db")))
+    try:
+        await migrate(db)
+        await seed(db)
+
+        async def push(seq: int, source: str | None, now: datetime) -> bool:
+            now += timedelta(seconds=seq)  # pushes are counted by their distinct times
+            async with db.write() as w:
+                await attention.record(
+                    w, seq, attention.INTERRUPT, f"s{seq}", None, now.isoformat(), source=source
+                )
+            return await attention.judge(db, seq, now)
+
+        noon = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
+        attention.configure(True, 3, "23:00-07:00", "America/Chicago", 2)
+        got = [await push(i, "agent-x", noon) for i in (1, 2, 3)]
+        got += [await push(4, "agent-y", noon), await push(5, "agent-z", noon)]
+        record(
+            "attention: one agent's share, then the day's budget",
+            got == [True, True, False, True, False],
+            got,
+        )
+        reserve = await push(6, attention.HUB, noon)
+        record("attention: the hub's own alarm rings past a spent budget", reserve is True, reserve)
+        night = datetime(2026, 1, 16, 8, 0, tzinfo=UTC)  # 02:00, a new day
+        held = await push(7, "agent-y", night)
+        state = await db.fetchone("SELECT state FROM attention_items WHERE seq=7")
+        morning = datetime(2026, 1, 16, 13, 5, tzinfo=UTC)  # 07:05
+        one = await attention.release(db, morning)
+        again = await attention.release(db, morning)
+        record(
+            "attention: quiet hours queue, one push afterwards",
+            held is False
+            and state is not None
+            and state["state"] == "queued"
+            and one is True
+            and again is False,
+            f"{state['state'] if state else None}, release {one}/{again}",
+        )
+    finally:
+        attention.configure(False, 8, "23:00-07:00", "America/Chicago", 2)
+        await db.close()
+
+
 async def directive_flow(c: Ctx) -> None:
     team = n("team")
     ids = {k: f"{team}-{v}" for k, v in (("lead", "lead-1"), ("e1", "engineer-1"))}
@@ -854,6 +1028,10 @@ async def run(a: argparse.Namespace) -> None:
             receipts_transition,
             quota_delivery,
             wake_ladder,
+            role_addressing,
+            decision_ledger,
+            ask_the_owner,
+            attention_rules,
             admission,
             breakers,
             chain_breaker,
