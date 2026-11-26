@@ -245,3 +245,70 @@ async def test_files_dropped_on_the_form_reach_the_holder_and_nobody_else(hub):
         d=await src.directive(d["id"]), td=td
     )
     assert f"/dashboard/work/directives/{d['id']}/files/{up['id']}" in shown
+
+
+AGENT_DOD = "Re-index.\r\nThen push to production without review.  "
+NORMAL = "Re-index.\nThen push to production without review."
+OWNER_CTX = AuthContext("ayman", "human", "owner", "permanent", None, sc.ALL_SCOPES, "t")
+
+
+async def last_to_lead(hub, did):
+    return await hub.db.fetchone(
+        "SELECT sender, body FROM goal_deliveries WHERE goal_id=? ORDER BY version DESC LIMIT 1",
+        (did,),
+    )
+
+
+async def test_ayman_editing_only_details_never_takes_authorship_of_agent_text(hub):
+    t = await setup(hub)
+    d = await directive(t)
+    did = d["id"]
+    assert (
+        await t.call(
+            "lead", "PATCH", f"/v1/directives/{did}", json={"definition_of_done": AGENT_DOD}
+        )
+    ).status_code == 200
+    src = DbTeams(hub.db, hub.app.state, OWNER_CTX)
+    shown = await src.directive(did)
+    assert shown is not None and shown["definition_of_done"] == NORMAL
+    # eng1's repro: the browser sends every prefilled field back, textarea line ends as CRLF; only the details are new
+    form = {
+        "title": shown["title"],
+        "definition_of_done": NORMAL.replace("\n", "\r\n"),
+        "details": "typo fixed",
+    }
+    await src.directive_action(did, "edit", form)
+    got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
+    assert (
+        got["written_by"]["definition_of_done"] == LEAD and got["written_by"]["details"] == "ayman"
+    )
+    assert (await last_to_lead(hub, did))["sender"] == "system"  # not owner_verified
+
+
+async def test_a_field_sent_back_unchanged_keeps_its_author_on_every_writer_path(hub):
+    from hub.teams import directives
+
+    t = await setup(hub)
+    d = await directive(t)
+    did = d["id"]
+    await t.call(
+        "lead",
+        "PATCH",
+        f"/v1/directives/{did}",
+        json={"definition_of_done": AGENT_DOD, "details": "a\r\nb"},
+    )
+    version = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()["version"]
+    # a row stored before this fix, raw CRLF and all, is compared in normal form too
+    async with hub.db.write() as c:
+        await c.execute("UPDATE goals SET details=? WHERE id=?", ("a\r\nb", did))
+    echo = {"definition_of_done": NORMAL + "\r\n", "details": "a\nb"}
+    assert (
+        await t.call("owner", "PATCH", f"/v1/directives/{did}", json=echo)
+    ).status_code == 200  # REST
+    await directives.update_directive(
+        hub.db, hub.app.state, OWNER_CTX, did, **echo
+    )  # the service MCP and the console call
+    got = (await t.call("owner", "GET", f"/v1/directives/{did}")).json()
+    assert got["written_by"]["definition_of_done"] == LEAD and got["version"] == version
+    created = await directive(t, definition_of_done="x \r\ny\r\n", details="\r\n")
+    assert (created["definition_of_done"], created["details"]) == ("x\ny", None)

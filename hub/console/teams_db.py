@@ -720,8 +720,10 @@ class DbTeams(td.TeamsSource):
                 now = await dirs.get_directive(self.db, self.ctx, did)
                 sets: dict[str, Any] = {}
                 for key in ("title", "definition_of_done", "details"):
-                    if key in form and form[key].strip().replace("\r\n", "\n") != (now[key] or ""):
-                        sets[key] = form[key].strip().replace("\r\n", "\n")
+                    if key in form and cm.clean_text(form[key]) != cm.clean_text(now[key]):
+                        sets[key] = form[
+                            key
+                        ]  # the service normalises it, like every other writer's
                 if form.get("due"):  # empty = leave the date as it is
                     sets["due_at"] = self._due(form["due"], form.get("past_ok") == "yes")
                 if not sets:

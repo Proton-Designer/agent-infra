@@ -252,6 +252,8 @@ async def create_directive(
 ) -> dict[str, Any]:
     _need_write(ctx)
     files = directive_files.check_ids(file_ids)
+    definition_of_done = cm.clean_text(definition_of_done) or ""
+    details = cm.clean_text(details)
     cm.check_title(title)
     if not (1 <= len(definition_of_done.strip()) <= 2000):
         raise HubError(422, "definition_of_done must be 1-2000 characters")
@@ -301,10 +303,12 @@ async def update_directive(
         if k == "title":
             sets[k] = cm.check_title(v)
         elif k == "definition_of_done":
-            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 2000):
+            v = cm.clean_text(v) if isinstance(v, str) else None
+            if not v or len(v) > 2000:
                 raise HubError(422, "definition_of_done must be 1-2000 characters")
-            sets[k] = v.strip()
+            sets[k] = v
         elif k == "details":
+            v = cm.clean_text(v)
             if v is not None and len(v) > 8000:
                 raise HubError(422, "details are at most 8000 characters")
             sets[k] = v
@@ -326,6 +330,15 @@ async def update_directive(
         if r is None:
             raise HubError(404, "directive not found")
         await _check_goal(db, ctx, r)
+        # "changed" is judged on the normal form of both sides; a field sent back unchanged is not written at all, so it keeps its
+        # bytes and with them its recorded author
+        same = [
+            k
+            for k in ("title", "definition_of_done", "details")
+            if k in sets and cm.clean_text(sets[k]) == cm.clean_text(r[k])
+        ]
+        for k in same:
+            del sets[k]
         changed = [k for k in delivery.FIELDS if k in sets and sets[k] != r[k]]
         status = sets.get("status", r["status"])
         if status == "done" and r["status"] != "done":  # F10: done is accepted, not declared
@@ -345,9 +358,9 @@ async def update_directive(
                 {k: sets[k] for k in changed}, ctx.agent_id
             )
             sets["authors"], sets["version"] = json.dumps(authors), r["version"] + 1
-        cols = ", ".join(f"{k}=?" for k in sets)  # keys validated above
+        cols = "".join(f"{k}=?, " for k in sets)  # keys validated above
         await c.execute(
-            f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), did)
+            f"UPDATE goals SET {cols}updated_at=? WHERE id=?", (*sets.values(), now(), did)
         )
         await audit(c, ctx.agent_id, "directive.update", did, {"fields": sorted(sets)})
         if kind:
