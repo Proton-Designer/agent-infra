@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../../hub/dashboard/static/os.css">
+<link rel="stylesheet" href="../../../hub/dashboard/static/chat.css">
+<link rel="stylesheet" href="../../../hub/dashboard/static/chat-split.css">
+<body>
+<section id="cpane" style="width:360px"><div class="cp-chat"><ul id="feed" class="bubbles imsg" data-chat></ul></div></section>
+<section style="width:360px"><ul id="msgfeed" class="bubbles" data-chat></ul></section>
+<pre id="out">PENDING</pre>
+<script>
+var LONG = "agent-hub-engineer-with-a-really-very-long-name-that-cannot-fit-a-column", fails = [], n = 0;
+function check(name, ok) { n++; if (!ok) fails.push(name); }
+function row(ul, from, text, mine) {
+  var li = document.createElement("li");
+  li.className = "msg" + (mine ? " me" : "");
+  li.innerHTML = '<div class="mbody"><div class="mhead"><b class="who"></b><time class="ts">10:21 PM</time></div><div class="mtext"></div></div>';
+  li.querySelector(".who").textContent = from;
+  li.querySelector(".mtext").textContent = text;
+  ul.appendChild(li);
+  return li;
+}
+["feed", "msgfeed"].forEach(function (id) {
+  var ul = document.getElementById(id);
+  [["agent-hub-eng1", "ok"], ["lead", "go"], ["agent-hub-eng1", "a much longer message, wider than the name above it"], [LONG, "ok"]].forEach(function (m) {
+    var li = row(ul, m[0], m[1]), who = li.querySelector(".who"), ts = li.querySelector(".ts"), box = ul.getBoundingClientRect();
+    var cut = who.scrollWidth > who.clientWidth + 1;
+    check(id + " " + m[0].slice(0, 20) + (m[0] === LONG ? " is shortened" : " shows in full"), cut === (m[0] === LONG));
+    check(id + " " + m[0].slice(0, 20) + " header stays in the column", ts.getBoundingClientRect().right <= box.right + 1 && who.getBoundingClientRect().left >= box.left - 1);
+  });
+});
+// the bubble itself keeps its old limit: the toolbar still has its room beside it with a pointer
+var feed = document.getElementById("feed"), cs = getComputedStyle(feed), col = feed.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+var wide = row(feed, "lead", new Array(40).join("a long sentence "));
+var limit = matchMedia("(hover:none), (max-width:800px)").matches ? col * 0.88 : col - 150;
+check("a long bubble is no wider than before", wide.querySelector(".mtext").getBoundingClientRect().width <= limit + 1);
+document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails, width: innerWidth });
+</script>
+</body>

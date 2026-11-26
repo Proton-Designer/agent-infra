@@ -61,11 +61,15 @@
 #cpane ul.bubbles.imsg li.msg.me .mtext { background:var(--accent); color:var(--accent-fg); border-color:transparent; border-radius:18px 18px 5px 18px; }
 #cpane ul.bubbles.imsg li.msg.me .mtext a, #cpane ul.bubbles.imsg li.msg.me .mtext .mention { color:inherit; } #cpane ul.bubbles.imsg li.msg.me .mtext .mention { background:rgba(255,255,255,.22); } #cpane ul.bubbles.imsg li.msg.me .mtext code, #cpane ul.bubbles.imsg li.msg.me .mtext pre { background:rgba(0,0,0,.2); border-color:rgba(255,255,255,.2); color:inherit; }
 #cpane ul.bubbles.imsg .mhead { order:5; margin:2px 4px 0; gap:6px; } #cpane ul.bubbles.imsg.dm .who { display:none; } #cpane ul.bubbles.imsg.dm li.msg.cont .mhead { display:none; }
-#cpane ul.bubbles.imsg:not(.dm) .mhead { order:0; margin:0 6px 3px; } #cpane ul.bubbles.imsg:not(.dm) li.msg.me .who { display:none; } #cpane ul.bubbles.imsg li.msg .ts { font-size:11px; }
+#cpane ul.bubbles.imsg:not(.dm) .mhead { order:0; margin:0 0 3px; padding:0 6px; box-sizing:border-box; } #cpane ul.bubbles.imsg:not(.dm) li.msg.me .who { display:none; } #cpane ul.bubbles.imsg li.msg .ts { font-size:11px; }
 #cpane ul.bubbles.imsg .quote { background:var(--s2); border-radius:8px; margin:0 0 4px; max-width:100%; } #cpane ul.bubbles.imsg li.msg.me .quote { background:rgba(255,255,255,.16); color:inherit; }
 #cpane ul.bubbles.imsg .rcpt { align-items:flex-end; margin:3px 4px 0; } #cpane ul.bubbles.imsg li.msg:not(.me) .rcpt { display:none; }
 /* each message row is as wide as its bubble, so the hover toolbar (react, reply, copy) sits RIGHT beside the bubble, never over the name */
-#cpane ul.bubbles.imsg li.msg { width:fit-content; max-width:min(620px, calc(100% - 150px)); position:relative; align-self:flex-start; } #cpane ul.bubbles.imsg li.msg.me { margin-left:auto; align-self:flex-end; }
+/* TASK-206: the 150px kept free for that toolbar limits the bubble and what hangs under the header, never the header itself: the sender
+   name may use the whole column. cqi = the feed's own width, a real length (a % of a fit-content row is what cut the names). */
+#cpane ul.bubbles.imsg { container-type:inline-size; }
+#cpane ul.bubbles.imsg li.msg .mbody > :not(.mhead) { max-width:min(620px, calc(100cqi - 150px)); }
+#cpane ul.bubbles.imsg li.msg { width:fit-content; max-width:100%; position:relative; align-self:flex-start; } #cpane ul.bubbles.imsg li.msg.me { margin-left:auto; align-self:flex-end; }
 #cpane ul.bubbles.imsg li.msg .mbody { max-width:100%; }
 #cpane ul.bubbles.imsg li.msg .mact { top:50%; transform:translateY(-50%); }
 #cpane ul.bubbles.imsg li.msg:not(.me) .mact { right:auto; left:calc(100% + 6px); } #cpane ul.bubbles.imsg li.msg.me .mact { left:auto; right:calc(100% + 6px); }
@@ -81,7 +85,7 @@
   .cs-list { flex:1 1 auto; width:100%; border-right:0; } .cs-pane { display:none; }
   .cs[data-view="pane"] .cs-list { display:none; } .cs[data-view="pane"] .cs-pane { display:flex; }
   .cp-back { display:inline-block; } .cp-head { padding:10px 12px; gap:8px; } #cpane .cp-chat > ul.bubbles { padding:12px 12px 8px; } #cpane .cp-chat > .post { padding:8px 10px 10px; }
-  #cpane ul.bubbles.imsg li.msg .mbody { max-width:88%; } .cmenu { opacity:.55; } .cp-pin { padding:0 10px; }
+  .cmenu { opacity:.55; } .cp-pin { padding:0 10px; }
 }
 @media (prefers-reduced-motion:reduce) { .cf-car { transition:none; } }
 
@@ -91,7 +95,7 @@
 .cg-h .rl-pick, .cfold > summary .rl-pick { width:28px; align-self:center; }
 /* touch screens and narrow windows: no hover, so the toolbar is a small row UNDER the bubble instead of beside it */
 @media (hover:none), (max-width:800px) {
-  #cpane ul.bubbles.imsg li.msg { max-width:88%; }
+  #cpane ul.bubbles.imsg li.msg { max-width:88%; } #cpane ul.bubbles.imsg li.msg .mbody > :not(.mhead) { max-width:100%; }
   #cpane ul.bubbles.imsg li.msg .mact, #cpane ul.bubbles.imsg li.msg:not(.me) .mact, #cpane ul.bubbles.imsg li.msg.me .mact { position:static; transform:none; left:auto; right:auto; margin-top:2px; align-self:inherit; }
   #cpane ul.bubbles.imsg li.msg .mact::before { display:none; }
 }

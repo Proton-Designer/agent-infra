@@ -137,6 +137,7 @@
     if (m.id) li.setAttribute("data-id", m.id);
     li.setAttribute("data-from", m.from || ""); li.setAttribute("data-ts", m.sent_at || ""); li.setAttribute("data-seq", m.seq != null ? m.seq : ""); li.setAttribute("data-kind", m.kind || "");
     var body = el("div", "mbody"), head = el("div", "mhead"), who = el("b", "who", m.from || "");
+    who.title = m.from || "";
     head.appendChild(who);
     if (opts.room) head.appendChild(el("span", "mroom", opts.room));
     var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = m.sent_at || ""; tm.textContent = window.Fmt ? window.Fmt.time(m.sent_at) : ""; head.appendChild(tm);
