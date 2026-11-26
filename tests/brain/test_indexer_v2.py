@@ -65,39 +65,62 @@ def test_alias_keys_and_hashes():
     )
 
 
-async def test_broken_yaml_keeps_the_indexed_version_and_records_a_finding_until_fixed():
+BROKEN = [
+    "---\nsummary: [broken\n---\nnew body\n",
+    "---\nvisibility: [private\n---\nx",
+    "---\nsummary: [x\ndomain: personal/deen\n---\nx",
+    '---\n"domain": personal/deen\nsummary: [x\n---\nx',  # eng3 M1: quoted key
+    "---\n{title: x, domain: personal/deen\n---\nx",  # eng3 M1: flow style
+    "---\n"
+    + "k: v\n" * 5000
+    + "visibility: private\n---\nx",  # eng3 M2: marker past 16 KB of frontmatter
+    "---\nvisibility: private\nsummary: never closed\n",
+]
+
+
+@pytest.mark.parametrize("broken", BROKEN, ids=range(len(BROKEN)))
+async def test_frontmatter_that_cannot_be_read_removes_the_note_and_leaves_only_an_id(broken):
     drive, _root, parent, graph, state, idx = await make()
     nid = drive.add_file("N.md", GOOD, parent)
     await idx.bootstrap()
-    drive.edit(nid, content="---\nsummary: [broken\n---\nnew body\n")
+    drive.edit(nid, broken)
     await idx.poll_once()
-    assert graph.notes[nid][1].summary == "the good version" and ops(graph).count("upsert") == 1
-    (found,) = await state.findings()
-    assert (found["kind"], found["note"]) == ("schema", nid) and "broken" not in str(found)
-    drive.edit(nid, content=GOOD)
-    await idx.poll_once()
+    assert nid not in graph.notes and "tombstone" not in ops(graph)
+    row = await state.get_file(nid)
     assert (
-        await state.findings() == [] and ops(graph).count("upsert") == 1
-    )  # same content as indexed: only touched
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        "---\nvisibility: [private\n---\nx",
-        "---\nsummary: [x\nVisibility = Private\n---\nx",
-        "---\nsummary: [x\ndomain: personal/deen\n---\nx",
-        "---\nvisibility:\n  - private\nsummary: [x\n---\nx",
-    ],
-)
-async def test_a_broken_edit_that_may_be_private_or_changes_domain_removes_the_note(broken):
-    drive, _root, parent, graph, state, idx = await make()
-    nid = drive.add_file("N.md", GOOD, parent)
-    await idx.bootstrap()
-    drive.edit(nid, content=broken)
+        row is not None
+        and row.private
+        and (row.name, row.path, row.title_key, row.domain) == ("", "", "", None)
+    )
+    found = await state.findings()
+    assert all(f["note"] == nid and "deen" not in str(f) and "N.md" not in str(f) for f in found)
+    drive.edit(nid, GOOD)  # repaired: indexed again, the finding goes
     await idx.poll_once()
-    assert nid not in graph.notes and await state.findings() == []
-    assert "tombstone" not in ops(graph) and getattr(await state.get_file(nid), "private", False)
+    assert graph.notes[nid][1].summary == "the good version" and await state.findings() == []
+
+
+async def test_a_new_note_that_does_not_parse_is_not_indexed_with_the_flag_and_is_as_before_without_it():
+    for flag in (True, False):
+        drive, _root, parent, graph, _state, idx = await make(flag)
+        nid = drive.add_file("N.md", "---\nsummary: [broken\n---\nbody\n", parent)
+        await idx.bootstrap()
+        assert (nid in graph.notes) is (not flag)
+
+
+async def test_a_private_note_that_can_no_longer_be_read_stays_private(monkeypatch):
+    from brain.drive import DriveError
+
+    drive, _root, parent, graph, state, idx = await make()
+    nid = drive.add_file("N.md", "---\nvisibility: private\n---\nx", parent)
+    await idx.bootstrap()
+
+    async def gone(*a, **kw):
+        raise DriveError(404, "gone")
+
+    monkeypatch.setattr(drive, "download", gone)
+    drive.edit(nid, "---\nvisibility: private\n---\ny")
+    await idx.poll_once()
+    assert nid not in graph.notes and getattr(await state.get_file(nid), "private", False)
 
 
 async def test_a_note_turning_private_is_removed_at_once_and_its_findings_go():

@@ -34,7 +34,7 @@ from brain.docs import (
 )
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
-from brain.parser import MAX_PARSE_BYTES, domain_for, is_private_head, normalize_name, parse_note
+from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
 
@@ -289,7 +289,15 @@ class Indexer:
                 head = data.decode("utf-8", errors="replace")
                 if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
                     return await self._make_private(f, prev)
+                if self.v2 and oversize and frontmatter.unclosed(head):
+                    return await self._make_unreadable(
+                        f, prev, "frontmatter is longer than what is read"
+                    )
                 text = None if oversize else head
+        if self.v2 and text is None and prev and prev.private:
+            return await self._make_private(
+                f, prev
+            )  # it was private and the new content cannot be read: it stays private
         note = parse_note(text, filename=f.name, path=path, size=size, strict=self.v2)
         if note.private:
             return await self._make_private(f, prev)
@@ -297,19 +305,12 @@ class Indexer:
         if self.v2 and text is not None:
             marks = frontmatter.hashes(text)
             indexed = prev if prev and not prev.private else None
-            if note.broken:
-                if self._unsafe_while_broken(text, path, indexed):
-                    return await self._make_private(f, prev)  # fail closed
-                await self.state.add_finding(
-                    "schema", f.drive_id, f"{note.parse_error}|{marks[0]}", _now()
-                )
-                if indexed:  # keep the version already indexed; the graph's md5 stays old, so read_note says stale
-                    await self.state.put_file(
-                        replace(indexed, md5=f.md5, modified_time=f.modified_time)
-                    )
-                    self._run.errors += 1
-                    return False
-            elif (
+            if (
+                note.broken
+            ):  # fail closed: what cannot be read may say "private" or name another domain
+                self._run.errors += 1
+                return await self._make_unreadable(f, prev, "frontmatter does not parse")
+            if (
                 indexed
                 and (indexed.hash_fm, indexed.hash_body) == marks
                 and (indexed.name, indexed.path) == (f.name, path)
@@ -318,9 +319,7 @@ class Indexer:
                 await self.state.put_file(
                     replace(indexed, md5=f.md5, modified_time=f.modified_time)
                 )
-                await self._record_schema(
-                    f.drive_id, note
-                )  # a kept-while-broken version is whole again
+                await self._record_schema(f.drive_id, note)
                 return False
         if error:
             note.parse_error = error
@@ -345,7 +344,7 @@ class Indexer:
                 domain=note.domain if self.v2 else None,
             )  # fmt: skip
         )
-        if self.v2 and not note.broken:
+        if self.v2:
             await self._record_schema(f.drive_id, note)
         self._run.changes += 1
         self._count("updated" if prev and not prev.private else "created")
@@ -356,22 +355,23 @@ class Indexer:
                 self._run.warnings.append(warning)
         return True
 
+    async def _make_unreadable(self, f: DriveFile, prev: FileRow | None, reason: str) -> bool:
+        """Remove the note exactly as a private one (no copy kept, no marker) and record why: the id and fixed words only."""
+        await self._make_private(f, prev)
+        await self.state.add_finding(
+            "schema",
+            f.drive_id,
+            f"{reason}|{f.md5 or f.modified_time}",
+            _now(),
+            f"{reason}; not indexed",
+        )
+        return False
+
     async def _record_schema(self, drive_id: str, note: Any) -> None:
         """Replace the note's schema findings with what this version of it has."""
         await self.state.resolve_findings("schema", drive_id)
         for message in note.schema:
             await self.state.add_finding("schema", drive_id, message, _now())
-
-    def _unsafe_while_broken(self, text: str, path: str, indexed: FileRow | None) -> bool:
-        """The frontmatter does not parse, so privacy and domain are judged from the raw text: any doubt removes the note."""
-        if frontmatter.might_be_private(text):
-            return True
-        expected = (indexed.domain if indexed else None) or domain_for(path)
-        declared = frontmatter.declared_domains(text) or [None]
-        return any(
-            (d.casefold() if d is not None else domain_for(path).casefold()) != expected.casefold()
-            for d in declared
-        )
 
     async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
         """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to

@@ -1,5 +1,5 @@
 """Indexer v2 helpers (TASK-218, BRAIN_INDEXER_V2=1): strict frontmatter, v2 fields and lint, alias keys, change hashes and the
-fail-closed checks for a note whose frontmatter does not parse. Pure functions; nothing here stores text."""
+check for a frontmatter that does not close. Pure functions; nothing here stores text."""
 
 from __future__ import annotations
 
@@ -16,15 +16,9 @@ MATURITIES = ("draft", "validated", "core")
 VOLATILITIES = ("stable", "slow", "volatile")
 DEFAULT_VOLATILITY = {"decision": "stable", "architecture": "stable", "person": "stable",
                       "project": "volatile", "status": "volatile", "agent": "volatile", "case": "slow"}  # fmt: skip
-HEAD_CHARS = 16 * 1024
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NULLS = ("", "~", "null", "Null", "NULL")
 _BLOCK = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
-# deliberately wide: anything near the top that looks like it was meant to make the note private
-_MAYBE_PRIVATE = re.compile(
-    r"visib\w*[\s\S]{0,60}priv|^\s*private\s*[:=]", re.IGNORECASE | re.MULTILINE
-)
-_DOMAIN_LINE = re.compile(r"^\s*domain\b\s*[:=]?(.*)$", re.IGNORECASE | re.MULTILINE)
 
 
 class StrictLoader(yaml.BaseLoader):
@@ -90,18 +84,7 @@ def hashes(text: str) -> tuple[str, str]:
     return tuple(hashlib.sha256(part.encode()).hexdigest() for part in (front, body.strip("\n")))  # type: ignore[return-value]
 
 
-def frontmatter_region(text: str) -> str:
-    """The frontmatter block; when it is not closed, the head of the file."""
-    text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")[:HEAD_CHARS]
-    m = _BLOCK.match(text)
-    return m.group(1) if m else text
-
-
-def might_be_private(text: str) -> bool:
-    return bool(_MAYBE_PRIVATE.search(unicodedata.normalize("NFKC", frontmatter_region(text))))
-
-
-def declared_domains(text: str) -> list[str]:
-    """Every value a `domain` line near the top might declare, readable YAML or not."""
-    found = _DOMAIN_LINE.findall(frontmatter_region(text))
-    return [v.strip().strip("\"'").strip() for v in found]
+def unclosed(head: str) -> bool:
+    """The text opens a frontmatter block that does not close within what we have."""
+    text = head.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    return text.startswith("---") and _BLOCK.match(text) is None

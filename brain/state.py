@@ -26,7 +26,8 @@ CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
 CREATE INDEX IF NOT EXISTS idx_files_title ON files(title_key);
 CREATE TABLE IF NOT EXISTS findings (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, note TEXT NOT NULL, evidence_hash TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
+  state TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '');  -- fixed words chosen by the indexer, never text from a note
 CREATE INDEX IF NOT EXISTS idx_findings_note ON findings(note, kind);
 """
 
@@ -174,15 +175,17 @@ class IndexerState:
             return [r["id"] for r in await cur.fetchall()]
 
     # ---- findings (indexer v2) -------------------------------------------------------------
-    async def add_finding(self, kind: str, note: str, evidence: str, now: str) -> None:
+    async def add_finding(
+        self, kind: str, note: str, evidence: str, now: str, reason: str = ""
+    ) -> None:
         """`note` is a drive id (or several, space separated); only a hash of the evidence is kept."""
         digest = hashlib.sha256(evidence.encode()).hexdigest()
         key = hashlib.sha256(f"{kind}|{note}|{digest}".encode()).hexdigest()[:24]
         await self.conn.execute(
-            "INSERT INTO findings(id, kind, note, evidence_hash, first_seen, last_seen) VALUES (?,?,?,?,?,?)"
+            "INSERT INTO findings(id, kind, note, evidence_hash, first_seen, last_seen, reason) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,"
             " state=CASE WHEN findings.state='resolved' THEN 'open' ELSE findings.state END",
-            (key, kind, note, digest, now, now),
+            (key, kind, note, digest, now, now, reason),
         )
         await self.conn.commit()
 
