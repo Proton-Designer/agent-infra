@@ -294,6 +294,83 @@ async def breakers(c: Ctx) -> None:
     record("owner post reopens the chain", r.status_code == 201, r.status_code)
 
 
+def error_code(r: httpx.Response) -> str:
+    detail = r.json().get("detail")
+    return str(detail.get("code") if isinstance(detail, dict) else r.status_code)
+
+
+async def chain_breaker(c: Ctx) -> None:
+    """Three agents replying to each other in one thread: not a pair, so it is the hop limit that must stop them."""
+    who = [n(x) for x in ("x", "y", "z")]
+    for agent in who:
+        c.make(agent)
+    c.make(n("host"), LEAD_SCOPES)
+    r = await c.call(
+        n("host"), "POST", "/v1/rooms", json={"name": n("chain"), "members": [*who, "ayman"]}
+    )
+    rid = r.json().get("id")
+    root = (
+        (await c.call(who[0], "POST", f"/v1/rooms/{rid}/messages", json={"body": "root"}))
+        .json()
+        .get("id")
+    )
+    codes: list[str] = []
+    for i in range(1, 12):
+        r = await c.call(
+            who[i % 3],
+            "POST",
+            f"/v1/rooms/{rid}/messages",
+            json={"body": f"r{i}", "thread_root": root},
+        )
+        codes.append("ok" if r.status_code == 201 else error_code(r))
+        if r.status_code != 201:
+            break
+    record(
+        "chain breaker stops a three-agent thread (hop limit)",
+        codes[-1:] == ["hop_limit"],
+        f"{codes.count('ok')} replies, then {codes[-1:]}",
+    )
+    await c.call(
+        "ayman", "POST", f"/v1/rooms/{rid}/messages", json={"body": "go on", "thread_root": root}
+    )
+    r = await c.call(
+        who[1],
+        "POST",
+        f"/v1/rooms/{rid}/messages",
+        json={"body": "after the owner", "thread_root": root},
+    )
+    record("owner post reopens the thread", r.status_code == 201, r.status_code)
+
+
+async def home_card(c: Ctx, agent: str) -> None:
+    """The card appears after 2 minutes of waiting: age the beacon in the THROWAWAY database, then read Home as the owner."""
+    db = sqlite3.connect(Path(c.a.scratch, "hub.db"), timeout=10)
+    try:
+        with db:
+            db.execute(
+                "UPDATE agent_beacons SET since=strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 minutes') WHERE agent_id=?",
+                (agent,),
+            )
+    finally:
+        db.close()
+    login = await c.http.post(
+        "/dashboard/login", data={"token": c.tok["ayman"]}, headers={"Origin": c.a.hub}
+    )
+    cookie = "; ".join(f"{k}={v}" for k, v in login.cookies.items())
+    # the cards are the fragment the Home page loads
+    page = await c.http.get(
+        "/dashboard/fragments/home", headers={"Cookie": cookie, "HX-Request": "true"}
+    )
+    c.http.cookies.clear()
+    record(
+        "a long permission wait gets a card on Home",
+        page.status_code == 200
+        and "Waits on a permission prompt" in page.text
+        and agent in page.text,
+        f"login {login.status_code}, home {page.status_code}",
+    )
+
+
 async def directive_flow(c: Ctx) -> None:
     team = n("team")
     ids = {k: f"{team}-{v}" for k, v in (("lead", "lead-1"), ("e1", "engineer-1"))}
@@ -427,8 +504,13 @@ async def presence_and_reports(c: Ctx) -> None:
         me.get("presence", {}).get("status") == "blocked",
         me.get("presence", {}).get("status"),
     )
-    before = (await c.call(a, "GET", "/v1/rooms/%23ops/messages?limit=5")).text
-    record("nothing about the permission wait in #ops", a not in before, "")
+    await home_card(c, a)
+    ops = (await c.call("ayman", "GET", "/v1/rooms/%23ops/messages?limit=20")).text
+    record(
+        "nothing about the permission wait in #ops",
+        a not in ops and "permission prompt" not in ops,
+        "",
+    )
     r = await c.call("ayman", "GET", "/v1/digest?since=24h")
     record(
         "digest for the owner",
@@ -517,7 +599,15 @@ async def run(a: argparse.Namespace) -> None:
     c = Ctx(a)
     try:
         await setup(c)
-        for step in (messaging, admission, breakers, directive_flow, presence_and_reports, brain):
+        for step in (
+            messaging,
+            admission,
+            breakers,
+            chain_breaker,
+            directive_flow,
+            presence_and_reports,
+            brain,
+        ):
             try:
                 await step(c)
             except Exception as e:  # noqa: BLE001  one scenario failing must not hide the others
