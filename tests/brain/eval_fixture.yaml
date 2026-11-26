@@ -1,0 +1,8 @@
+# Synthetic questions for the eval harness tests. Nothing here names a real note.
+version: 1
+labelled_by: draft
+questions:
+  - {id: f1, class: entity, query: widget, relevant: [a]}
+  - {id: f2, class: theme, query: pipeline, relevant: {b: 2, c: 1}}
+  - {id: f3, class: temporal, query: secretword, relevant: [d]}
+  - {id: f4, class: bridge, query: nothing-labelled, relevant: []}
