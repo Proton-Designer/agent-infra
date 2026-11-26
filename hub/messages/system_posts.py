@@ -78,7 +78,10 @@ async def insert_shared(c: aiosqlite.Connection, alert: str, *, at: str | None =
         attention.ON
     ):  # TASK-244: something broken (the public exposure, a bridge) interrupts; a recovery does not
         cls = attention.REPORT if alert in SHARED_QUIET else attention.INTERRUPT
-        await attention.record(c, seq, cls, f"ops:{alert}", None, at or now())
+        source = (
+            attention.HUB if cls == attention.INTERRUPT else None
+        )  # its own reserve: never behind agents
+        await attention.record(c, seq, cls, f"ops:{alert}", None, at or now(), source=source)
     return seq
 
 

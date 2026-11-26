@@ -194,7 +194,9 @@ async def test_the_wake_gate_classes_input_required_as_a_question_that_rings(on)
     )
 
 
-async def test_the_hub_down_alarm_is_recorded_once_and_counts_but_never_rings_again(on, tmp_path):
+async def test_the_hub_down_alarm_is_recorded_once_outside_the_budget_and_never_rings_again(
+    on, tmp_path
+):
     alerts = tmp_path / "alerts"
     alerts.write_text(
         f"{int(NIGHT.timestamp())} hub and brain\nrubbish\n{int(NIGHT.timestamp()) - 10**6} hub\n"
@@ -208,7 +210,7 @@ async def test_the_hub_down_alarm_is_recorded_once_and_counts_but_never_rings_ag
     assert (
         await attention.judge(on.db, row["seq"], NOON) is False
     )  # it already rang, in quiet hours
-    assert await attention.pushes_today(on.db, NOON) == 1
+    assert await attention.pushes_today(on.db, NOON) == 0  # the hub's own reserve, not the budget
 
 
 async def test_held_requests_are_told_to_him_without_a_ring(on):
@@ -247,6 +249,32 @@ async def test_with_the_flag_off_nothing_is_recorded(hub):
         await system_posts.dispatch_owner(c, "x", {"alert": "x"}, cls=attention.INTERRUPT)
         await system_posts.insert_shared(c, "public_exposure_failed")
     assert await hub.db.fetchone("SELECT 1 FROM attention_items") is None
+
+
+async def test_the_hubs_own_alarms_never_wait_behind_agents_and_are_still_deduped(on):
+    for n in range(8):  # four agents, two each: the whole day's budget
+        async with on.db.write() as c:
+            at = attention._iso(NOON + timedelta(seconds=n))
+            await attention.record(
+                c, 700 + n, attention.INTERRUPT, f"s{n}", None, at, source=f"a{n // 2}"
+            )
+        assert await attention.judge(on.db, 700 + n, NOON + timedelta(seconds=n))
+    assert not await item(on, attention.INTERRUPT, "ninth", NOON + timedelta(minutes=1))
+
+    async def alarm(key, now) -> bool:
+        async with on.db.write() as c:
+            seq = await system_posts.insert_shared(c, key, at=attention._iso(now))
+        return await attention.judge(on.db, seq, now)
+
+    assert await alarm("public_exposure_failed", NOON + timedelta(minutes=2))
+    assert await alarm("email_bridge_auth", NOON + timedelta(minutes=3))
+    assert not await alarm(
+        "public_exposure_failed", NOON + timedelta(minutes=4)
+    )  # the same one, within the hour
+    assert await alarm(
+        "public_exposure_failed", NIGHT + timedelta(days=1)
+    )  # quiet hours do not silence it
+    assert await attention.pushes_today(on.db, NOON + timedelta(minutes=5)) == 8
 
 
 def test_every_ring_of_the_owner_goes_through_the_dispatcher():

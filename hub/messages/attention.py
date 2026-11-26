@@ -37,6 +37,10 @@ INTERRUPT, DECISION, QUESTION, REPORT, ACTIVITY = (
     "activity",
 )
 DEDUPE_S = 3600
+# `source` of the hub's own alarms (public exposure, a broken bridge, hub down): their own reserve. They ring always (deduped),
+# in quiet hours too, and never use up or wait for the daily budget. No agent id can contain "@".
+HUB = "@hub"
+_BUDGETED = "IFNULL(source, '') != '@hub'"
 RELEASE_LABEL = "held overnight"
 
 ON = False
@@ -190,6 +194,7 @@ async def collect(
                 dict(
                     subject=f"hubdown:{m.group(1)}",
                     cls=INTERRUPT,
+                    source=HUB,
                     pushed_at=_iso(rang),
                     text=f"The {m.group(2)} on the Mac Mini was down at {rang.astimezone(ZoneInfo(TZ)):%H:%M} "
                     "(the heartbeat alarm rang you directly).",
@@ -230,7 +235,7 @@ async def loop(db: Database, notifier: Any, alerts: Path | None, every_s: float 
 
 async def pushes_today(db: Database, now: datetime | None = None) -> int:
     row = await db.fetchone(
-        "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ?",
+        f"SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ? AND {_BUDGETED}",  # noqa: S608
         (_day_start(now or datetime.now(UTC)),),
     )
     return int(row["n"]) if row else 0
@@ -269,6 +274,9 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
             await decided("repeat")
             await _count_repeat(c, first["seq"])
             return False
+        if item["source"] == HUB:
+            await decided("pushed", pushed_at=stamp)
+            return True
         until = quiet_until(now)
         if until is not None and not (cls == QUESTION and deadline and _t(deadline) <= until):
             await decided("queued", due_at=_iso(until))
@@ -284,7 +292,7 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
                 await decided("held")
                 return False
         async with c.execute(
-            "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ?",
+            f"SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ? AND {_BUDGETED}",  # noqa: S608
             (_day_start(now),),
         ) as cur:
             counted = await cur.fetchone()
