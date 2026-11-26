@@ -21,8 +21,7 @@ ENVELOPE_SELECT = (
     "SELECT m.seq, m.id, m.room_id, m.sender_id, m.kind, m.body, m.data, m.thread_root, "
     "m.mentions, m.requires_ack, m.hop, m.created_at, "
     "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport, "
-    "(SELECT group_concat(g.slot, ',') FROM oauth_grants g WHERE g.agent_id = m.sender_id) AS sender_slots, "
-    "(SELECT MIN(g.client_id) FROM oauth_grants g WHERE g.agent_id = m.sender_id) AS sender_client "
+    "m.via_slots AS sender_slots, m.via_client AS sender_client "
     "FROM messages m JOIN rooms r ON r.id = m.room_id JOIN agents a ON a.id = m.sender_id"
 )
 
@@ -66,7 +65,7 @@ def to_envelope(row: Any) -> dict[str, Any]:
     if "sender_slots" in row.keys() and row["sender_slots"] is not None:
         sender["via"] = via_label(
             row["sender_client"], row["sender_slots"]
-        )  # hub-stamped, from the grants
+        )  # hub-stamped from the grants as they were when the message was sent (migration 031)
     return {
         "id": row["id"],
         "seq": row["seq"],

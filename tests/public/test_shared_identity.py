@@ -186,3 +186,56 @@ async def test_nothing_moves_unless_it_is_switched_on_and_a_failure_never_breaks
     assert await owner_of(hub, "oauth_grants", "slot=''") == "oauth-claude-ai-chat"
     audit = await hub.db.fetchone("SELECT detail FROM audit_log WHERE action='oauth.split_shared'")
     assert json.loads(audit["detail"])["to"] == "oauth-claude-ai-chat"
+
+
+async def scopes_of(hub, agent_id: str) -> list[str]:
+    row = await hub.db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent_id,))
+    return json.loads(row["scopes"])
+
+
+@pytest.mark.asyncio
+async def test_the_split_never_widens_a_narrowed_identity(hub):
+    """eng3 review M1: the owner narrowed the shared identity; the plain connector must not come out with the defaults."""
+    access = await shape(hub)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET scopes=?, contact_policy='block_all' WHERE id='oauth-claude-ai-cb7f'",
+            (json.dumps(["hub:read"]),),
+        )
+    await identity.split_shared(hub.db)
+    assert await owner_of(hub, "tokens", "id=?", access[CLAUDE]) == "oauth-claude-ai-chat"
+    assert await scopes_of(hub, "oauth-claude-ai-chat") == ["hub:read"]
+    row = await hub.db.fetchone("SELECT contact_policy FROM agents WHERE id='oauth-claude-ai-chat'")
+    assert row["contact_policy"] == "block_all"
+
+
+@pytest.mark.asyncio
+async def test_an_existing_chat_identity_is_narrowed_to_what_the_old_one_holds(hub):
+    await shape(hub)
+    await hub.make("oauth-claude-ai-chat", "public", scopes=["hub:read", "hub:send"])
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET scopes=? WHERE id='oauth-claude-ai-cb7f'",
+            (json.dumps(["hub:read", "hub:tasks"]),),
+        )
+    await identity.split_shared(hub.db)
+    assert await scopes_of(hub, "oauth-claude-ai-chat") == ["hub:read"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_keeps_the_label_it_had_when_it_was_sent(hub):
+    """eng3 review S1: the split must not credit shared-connector messages to the named address."""
+    await shape(hub)
+    peer = await hub.make("w1")
+    async with hub.db.write() as c:
+        _, token = await issue_token(c, "oauth-claude-ai-cb7f", in_seconds(600))
+        await c.execute("UPDATE agents SET contact_policy='open' WHERE id='w1'")
+    r = await hub.client.post("/v1/dm/w1/messages", headers=hub.h(token), json={"body": "old"})
+    assert r.status_code == 201, r.text
+    await identity.split_shared(hub.db)
+    r = await hub.client.post("/v1/dm/w1/messages", headers=hub.h(token), json={"body": "new"})
+    assert r.status_code == 201, r.text
+    got = (await hub.client.get("/v1/inbox?wait=0&limit=10", headers=hub.h(peer))).json()
+    vias = {m["content"]: m["from"].get("via") for m in got["messages"]}
+    assert vias["old"] == "claude.ai /a/duet AND the shared connector"
+    assert vias["new"] == "claude.ai /a/duet"

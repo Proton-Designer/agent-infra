@@ -65,6 +65,15 @@ async def _target(db: Database, grant: Any) -> tuple[str, str, bool]:
     return f"oauth-{stem}-{secrets.token_hex(3)}", name, True
 
 
+async def _held(c: Any, agent_id: str) -> tuple[list[str], str]:
+    """(scopes, contact policy) of an agent, read on the open write transaction."""
+    async with c.execute(
+        "SELECT scopes, contact_policy FROM agents WHERE id = ?", (agent_id,)
+    ) as cur:
+        r = await cur.fetchone()
+    return json.loads(r["scopes"]), r["contact_policy"]
+
+
 async def enforce(db: Database, enabled: bool) -> None:
     """The invariant at sign-in and refresh time (HUB_OAUTH_SPLIT_SHARED). A failure is logged and never fails the sign-in: the
     Connections warning stays until it succeeds."""
@@ -91,13 +100,20 @@ async def split_shared(db: Database) -> list[dict[str, str]]:
         old, ts = g["agent_id"], now()
         new, name, create = await _target(db, g)
         if create:
-            scopes = brain_defaults.approve_scopes(list(service.AUTO_SCOPES), new, auto=True)
-            await service._new_agent(db, None, new, g["kind"], list(service.AUTO_SCOPES), name)
-            async with db.write() as c:
-                await c.execute(
-                    "UPDATE agents SET scopes = ? WHERE id = ?", (json.dumps(scopes), new)
-                )
+            await service._new_agent(db, None, new, g["kind"], [], name)
         async with db.write() as c:
+            # the split never widens: the new identity gets at most what the old one holds NOW (the owner may have narrowed it)
+            held, policy = await _held(c, old)
+            if create:
+                wanted = brain_defaults.approve_scopes(list(service.AUTO_SCOPES), new, auto=True)
+            else:
+                wanted, _ = await _held(c, new)
+            await c.execute(
+                "UPDATE agents SET scopes = ? WHERE id = ?",
+                (json.dumps([s for s in wanted if s in held]), new),
+            )
+            if policy != "open":
+                await c.execute("UPDATE agents SET contact_policy = ? WHERE id = ?", (policy, new))
             await c.execute(
                 "UPDATE oauth_grants SET agent_id = ? WHERE client_id = ? AND slot = ?",
                 (new, g["client_id"], ""),
