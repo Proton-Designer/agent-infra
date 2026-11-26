@@ -51,6 +51,8 @@ class BrainMcpSettings(BaseSettings):
     usage_db: str = "data/brain-usage.db"
     # TASK-219: "v1" = full-text/vector search as before; "hybrid" = exact + BM25 (+ vector) with priors (brain/search.py)
     search: Literal["v1", "hybrid"] = "v1"
+    # TASK-246 (BRAIN_PROPOSALS, default off): propose_edit / list_proposals; the file is BRAIN_PROPOSALS_DB or beside the state db
+    proposals: bool = False
     state_path: str = (
         "data/indexer.db"  # BRAIN_STATE_PATH, as the indexer's: read only, for findings
     )

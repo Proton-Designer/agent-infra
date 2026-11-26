@@ -1,0 +1,13 @@
+{# TASK-246: changes agents proposed to notes. Titles and ids only, never the proposed text. Accept = a yes for the librarian to apply. #}
+<div class="card bh-card"><h3>Proposed changes</h3>
+{% if note %}<p role="status">{{ note }}</p>{% endif %}
+{% if not p %}<p class="muted">{{ why }}</p>
+{% else %}
+<p class="muted">{% for k, n in p.counts %}{{ n }} {{ k }}{% if not loop.last %} · {% endif %}{% else %}Nothing proposed yet.{% endfor %}</p>
+<ul class="bh-list">
+{% for r in p.rows %}<li><div><b>{{ r.title }}</b> <span class="muted">{{ r.op }} by {{ r.author }}, {{ r.since }}</span><br>
+<span class="muted">{{ r.state }}{% if r.reason %}: {{ r.reason }}{% endif %}{% if r.accepted and r.state == "pending" %} · you accepted it; waiting for the librarian{% endif %}</span></div>
+{% if r.state == "pending" and r.id %}{% if not r.accepted %}<form class="inline" hx-post="/dashboard/brain/proposals/{{ r.id }}/accept" hx-target="#bh-proposals" hx-swap="innerHTML"><button id="bh-a-{{ r.id }}">Accept</button></form>{% endif %}
+<form class="inline" hx-post="/dashboard/brain/proposals/{{ r.id }}/reject" hx-target="#bh-proposals" hx-swap="innerHTML"><button id="bh-r-{{ r.id }}">Reject</button></form>{% endif %}</li>
+{% endfor %}
+</ul>{% endif %}</div>

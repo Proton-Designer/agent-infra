@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from brain import doctor, findings
+from brain import doctor, findings, proposals
 from brain.mcp.access import from_introspection
 from brain.mcp.tools import build_index
 from brain.usage import restricted
@@ -88,6 +88,24 @@ async def finding_list(reader: Any, path: str, kind: str | None, state: str) -> 
         "state": state,
         "kind": kind or "",
     }
+
+
+async def proposal_list(reader: Any, path: str) -> dict[str, Any]:
+    """What waits and what was decided lately, with each note's title (restricted notes unnamed). Never the proposed text."""
+    pending = await asyncio.to_thread(proposals.rows, path, "pending", 50)
+    recent = await asyncio.to_thread(proposals.rows, path, None, 60)
+    shown = pending + [p for p in recent if p["state"] != "pending"][:20]
+    access = from_introspection({"agent_id": "console", "tier": "owner", "scopes": ["brain:read"]})
+    assert access is not None
+    out = []
+    for p in shown:
+        ptr = await reader.pointer(access, p["note_id"])
+        hidden = ptr is None or restricted(str(ptr.get("domain") or ""))
+        out.append(
+            {k: p[k] for k in ("id", "state", "reason", "author", "op", "at", "accepted_by_owner")}
+            | {"title": HIDDEN if hidden or ptr is None else str(ptr.get("title") or "")}
+        )
+    return {"counts": await asyncio.to_thread(proposals.counts, path), "proposals": out}
 
 
 def _usage_rows(path: str, since: float) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:

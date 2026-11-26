@@ -1,0 +1,209 @@
+"""TASK-246: proposals to edit a note. Two on one base give one `applied` and one `stale`; only the single writer applies; a lease
+keeps a second applier out; private and restricted notes take none; only the change is stored. Fake Drive, no Google calls."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from brain import proposals
+from brain.mcp import tools
+from brain.write_mcp import Writer, build_server
+from tests.brain.mcp_fakes import N
+from tests.brain.test_mcp_server import NOTES, open_stack
+from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive, mt
+
+NOTE = "# a\n\nline one\nline two\n"
+
+
+@pytest.fixture
+def world(tmp_path):
+    drive = FakeWriteDrive()
+    drive.text[MD] = NOTE
+    writer = Writer(drive, root_id=ROOT, log_path=str(tmp_path / "write.log"))
+    return drive, writer, str(tmp_path / "proposals.db")
+
+
+def edit(old: str, new: str) -> list[dict]:
+    return [{"op": "edit_note", "old_text": old, "new_text": new}]
+
+
+def refused(status: int, fn, *a, **kw) -> None:
+    with pytest.raises(proposals.ProposalError) as e:
+        fn(*a, **kw)
+    assert e.value.status == status, e.value
+
+
+def test_two_proposals_on_one_base_give_one_apply_and_one_stale(world):
+    drive, writer, db = world
+    base = mt(drive, MD)
+    first = proposals.add(db, MD, base, edit("line one", "LINE ONE"), "w1")
+    second = proposals.add(db, MD, base, edit("line two", "LINE TWO"), "w2")
+    assert [p["author"] for p in proposals.rows(db)] == ["w1", "w2"]
+    assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "applied"
+    got = proposals.apply(db, writer, second["id"], "librarian")
+    assert (got["state"], got["reason"]) == ("stale", "note changed")
+    assert drive.text[MD] == NOTE.replace("line one", "LINE ONE")  # nothing lost, nothing half done
+    assert [c[0] for c in drive.calls] == ["update"]
+    assert proposals.counts(db) == {"applied": 1, "stale": 1}
+    refused(409, proposals.apply, db, writer, first["id"], "librarian")
+
+
+def test_only_the_writer_or_ayman_applies_or_rejects(world):
+    drive, writer, db = world
+    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    for actor in ("w1", "oauth-claude-ai-cb7f", "chatgpt", "agent-hub-eng3", ""):
+        refused(403, proposals.apply, db, writer, made["id"], actor)
+        refused(403, proposals.reject, db, made["id"], actor)
+    assert drive.calls == [] and proposals.get(db, made["id"])["state"] == "pending"
+    assert proposals.apply(db, writer, made["id"], "ayman")["state"] == "applied"
+
+
+def test_a_lease_blocks_a_second_applier_until_it_runs_out(world):
+    drive, writer, db = world
+    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    now = datetime.now(UTC)
+    assert proposals.lease(db, MD, "other", now) and not proposals.lease(db, MD, "third", now)
+    refused(409, proposals.apply, db, writer, made["id"], "librarian", now)
+    assert drive.calls == [] and proposals.get(db, made["id"])["state"] == "pending"
+    later = now + timedelta(
+        seconds=proposals.LEASE_S + 1
+    )  # a crashed holder does not block for ever
+    assert proposals.apply(db, writer, made["id"], "librarian", later)["state"] == "applied"
+    assert proposals.lease(db, MD, "next", later)  # released after the apply
+
+
+def test_a_refused_write_is_rejected_and_a_drive_failure_leaves_it_waiting(world, monkeypatch):
+    drive, writer, db = world
+    made = proposals.add(db, MD, mt(drive, MD), edit("not there", "x"), "w1")
+    got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "rejected" and "not found" in got["reason"]
+    again = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+
+    def boom(*a):
+        raise OSError("drive down")
+
+    monkeypatch.setattr(drive, "update_content", boom)
+    with pytest.raises(OSError):
+        proposals.apply(db, writer, again["id"], "librarian")
+    assert proposals.get(db, again["id"])["state"] == "pending"
+    assert proposals.lease(db, MD, "next")
+
+
+def test_only_one_small_change_is_stored_never_the_note(world):
+    drive, writer, db = world
+    base = mt(drive, MD)
+    for bad in (
+        [{"op": "update_note", "markdown": "the whole note"}],
+        edit("a", "b") * 2,
+        edit("x" * (proposals.TEXT_CAP + 1), "y"),
+        [{"op": "edit_note", "old_text": "a"}],
+        [{"op": "edit_note", "old_text": "a", "new_text": "b", "markdown": "body"}],
+        [],
+        "edit",
+    ):
+        refused(422, proposals.add, db, MD, base, bad, "w1")
+    refused(422, proposals.add, db, MD, "yesterday", edit("a", "b"), "w1")
+    assert proposals.rows(db) == []
+    for _ in range(proposals.PENDING_PER_AUTHOR):
+        proposals.add(db, MD, base, edit("a", "b"), "w1")
+    refused(429, proposals.add, db, MD, base, edit("a", "b"), "w1")
+    assert os.stat(db).st_mode & 0o777 == 0o600
+    assert "line two" not in str(proposals.rows(db))
+    proposals.forget_in(db, MD)  # the note turned private or went away
+    assert proposals.rows(db, None) == []
+    absent = db + ".absent"
+    proposals.forget_in(absent, MD)
+    assert not os.path.exists(absent)
+
+
+def test_old_proposals_expire(world):
+    drive, writer, db = world
+    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    later = datetime.now(UTC) + timedelta(days=proposals.EXPIRE_DAYS + 1)
+    assert proposals.rows(db, "pending", now=later) == []
+    assert proposals.get(db, made["id"])["state"] == "expired"
+
+
+def test_the_writer_server_offers_apply_only_with_the_store(world):
+    drive, writer, db = world
+    made = proposals.add(db, MD, mt(drive, MD), edit("line one", "via server"), "w1")
+
+    async def go():
+        plain = sorted(t.name for t in await build_server(writer).list_tools())
+        mcp = build_server(writer, proposals_db=db)
+        names = sorted(t.name for t in await mcp.list_tools())
+        listed = await mcp.call_tool("list_proposals", {})
+        out = await mcp.call_tool("apply_proposal", {"proposal_id": made["id"]})
+        return plain, names, listed, out
+
+    plain, names, listed, out = asyncio.run(go())
+    assert not [n for n in plain if "proposal" in n]
+    assert set(names) - set(plain) == {"list_proposals", "apply_proposal", "reject_proposal"}
+    assert "via server" in str(listed) and "applied" in str(out) and "via server" in drive.text[MD]
+
+
+BASE = "2026-11-02T00:00:00Z"  # what FakeSource says the note's modifiedTime is
+
+
+async def call(st, token: str, name: str, args: dict) -> tuple[bool, str]:
+    async with st.session(token) as s:
+        r = await s.call_tool(name, args)
+    return bool(r.is_error), r.content[0].text if r.content else ""
+
+
+async def test_brain_mcp_takes_a_proposal_only_for_a_note_the_agent_may_read(tmp_path, monkeypatch):
+    db = str(tmp_path / "proposals.db")
+    deen = N("d1", "Deen Note", "personal/deen", path="Personal/Deen/Deen Note.md")
+    import tests.brain.test_mcp_server as server
+
+    monkeypatch.setitem(server.TEXTS, "d1", "restricted body")
+    monkeypatch.setitem(server.TEXTS, "gone", "x")
+    real = server.create_brain_app
+    monkeypatch.setattr(
+        server, "create_brain_app", lambda *a, **kw: real(*a, **kw, proposals_db=db)
+    )
+    async with open_stack(tmp_path, notes=[*NOTES, deen]) as st:
+        local = await st.agent("w1", "local", ["hub:read", "brain:read", "brain:read_content"])
+        reader = await st.agent("r1", "local", ["hub:read", "brain:read"])
+        cloud = await st.agent(
+            "c1", "public", ["brain:read"], ["brain:read:business", "brain:read_content:business"]
+        )
+        args = {"drive_id": "b1", "base_modified": BASE, "ops": edit("Acme", "ACME")}
+        err, out = await call(st, local, "propose_edit", args)
+        assert not err and '"pending"' in out, out
+        assert [p["author"] for p in proposals.rows(db)] == ["w1"]  # from the token
+        for token, change, why in (
+            (local, {"drive_id": "d1"}, "404"),  # restricted, even for an agent that can read it
+            (local, {"drive_id": "gone"}, "404"),  # not in the graph: private notes never are
+            (local, {"base_modified": "2026-01-01T00:00:00Z"}, "409"),
+            (cloud, {}, "403"),
+        ):
+            err, out = await call(st, token, "propose_edit", {**args, **change})
+            assert err and why in out, (change, out)
+        st.source.parents["b1"] = ["_Private-folder"]  # moved since the index run
+        err, out = await call(st, local, "propose_edit", args)
+        assert err and "404" in out
+        assert len(proposals.rows(db)) == 1
+        async with st.session(reader) as s:
+            names = {t.name for t in (await s.list_tools()).tools}
+        assert "propose_edit" not in names and "list_proposals" in names
+        assert not [n for n in names if n.startswith(("apply", "reject"))]  # brain-mcp never writes
+        err, mine = await call(st, local, "list_proposals", {})
+        err, other = await call(st, reader, "list_proposals", {})
+        assert "ACME" in mine and "ACME" not in other and '"w1"' in other
+        stranger = await st.agent("c2", "public", ["brain:read"], ["brain:read:businessx"])
+        err, none = await call(st, stranger, "list_proposals", {})
+        assert json.loads(none)["proposals"] == []
+
+
+async def test_off_by_default_the_tools_are_not_listed(tmp_path):
+    async with open_stack(tmp_path) as st:
+        local = await st.agent("w1", "local", ["hub:read", "brain:read", "brain:read_content"])
+        async with st.session(local) as s:
+            names = {t.name for t in (await s.list_tools()).tools}
+    assert not set(tools.PROPOSAL_TOOLS) & names

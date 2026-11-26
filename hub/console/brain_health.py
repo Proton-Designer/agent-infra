@@ -163,5 +163,27 @@ def shape_findings(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def shape_proposals(raw: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
+    """`labels`: agent id -> how Ayman sees it (display name plus verified id)."""
+    rows = []
+    for p in raw.get("proposals") or []:
+        if not isinstance(p, dict):
+            continue
+        author = str(p.get("author") or "")
+        rows.append(
+            {
+                "id": p["id"] if _FINDING.match(str(p.get("id"))) else "",
+                "title": clean(p.get("title") or "?", 90),
+                "op": clean(p.get("op"), 20),
+                "author": labels.get(author) or clean(author, 60),
+                "state": clean(p.get("state"), 12),
+                "reason": clean(p.get("reason"), 160),
+                "since": clean(p.get("at"), 10),
+                "accepted": bool(p.get("accepted_by_owner")),
+            }
+        )
+    return {"rows": rows, "counts": _counts(raw.get("counts"))}
+
+
 def valid_finding(finding_id: str) -> bool:
     return bool(_FINDING.match(finding_id))

@@ -108,3 +108,42 @@ async def test_each_failure_is_said_in_words(hub, tmp_path):
     ):
         configure(hub, tmp_path, [], status)
         assert words in (await c.get("/dashboard/brain/health")).text, status
+
+
+async def test_proposals_show_the_verified_author_and_title_and_deciding_is_owner_only(
+    hub, tmp_path
+):
+    """TASK-246: accept / reject are CSRF-checked, audited calls; the panel never has the proposed text."""
+    seen: list = []
+    pid = "d" * 24
+    row = {"id": pid, "state": "pending", "reason": "", "author": "w1", "op": "edit_note", "at": "2026-11-26T09:00:00Z",
+           "accepted_by_owner": False, "title": "<b>Acme</b>"}  # fmt: skip
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path))
+        if req.method == "POST":
+            return httpx.Response(200, json={"done": True})
+        return httpx.Response(200, json={"counts": {"pending": 1}, "proposals": [row]})
+
+    configure(hub, tmp_path, [])
+    hub.app.state.brain_admin_client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    await hub.make("w1")
+    c = await login(hub)
+    assert 'hx-get="/dashboard/brain/proposals"' in (await c.get("/dashboard/brain")).text
+    html = (await c.get("/dashboard/brain/proposals")).text
+    assert (
+        "&lt;b&gt;Acme" in html
+        and "<b>Acme</b>" not in html
+        and "w1" in html
+        and "1 pending" in html
+    )
+    assert f"/dashboard/brain/proposals/{pid}/accept" in html
+    url = f"/dashboard/brain/proposals/{pid}/accept"
+    assert (await c.post(url)).status_code == 403  # no CSRF header
+    assert (await client(hub.app).post(url, headers=HX)).status_code in (303, 401)
+    assert (await c.post(f"/dashboard/brain/proposals/{pid}/apply", headers=HX)).status_code == 404
+    done = await c.post(url, headers=HX)
+    assert done.status_code == 200 and "The librarian applies it" in done.text
+    assert [p for m, p in seen if m == "POST"] == [f"/admin/proposals/{pid}/accept"]
+    (a,) = await hub.db.fetchall("SELECT * FROM audit_log WHERE action='brain.proposal.accept'")
+    assert a["target"] == pid
