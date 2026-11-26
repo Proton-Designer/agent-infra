@@ -53,7 +53,7 @@ async def test_each_rule(tmp_path, monkeypatch):
         await post(c, quiet, "alice", "muted: not followed " + LONG)
         await post(c, quiet, "alice", "full: mention " + LONG, mentions=["bob"])
         await post(c, quiet, "ayman", "full: owner " + LONG)
-        await post(c, quiet, "alice", "full: to me " + LONG, data={"kind": "ask", "to": "bob"})
+        await post(c, quiet, "alice", "full: to me " + LONG, data={"kind": "question", "to": "bob"})
         mine = await post(c, quiet, "bob", "my question")
         await post(c, quiet, "carol", "full: reply to me " + LONG, thread_root=mine["id"])
         await post(c, followed, "alice", "lite: followed " + LONG)

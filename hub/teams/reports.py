@@ -83,7 +83,9 @@ async def _dm(
     if await Limits.is_paused(db):
         return None
     try:
-        out = await messages.send_dm(db, sender, to, body, data=data, limits=get_limits(state))
+        out = await messages.send_dm(
+            db, sender, to, body, data=data, limits=get_limits(state), from_hub=True
+        )
         await messages.notify_committed(state, db, out, sender.agent_id)
         return out["id"]
     except Exception as e:  # noqa: BLE001

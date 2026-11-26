@@ -356,6 +356,7 @@ async def send_pending(db: Database, state: Any) -> int:
                         row["body"],
                         data=data,
                         limits=get_limits(state),
+                        from_hub=True,
                     )
                     await messages.notify_committed(state, db, out, row["sender"])
                     mid = out["id"]
@@ -622,7 +623,7 @@ async def _remind(db: Database, state: Any, row: Any) -> bool:
             db, _ctx_for("system"), row["agent_id"],
             f"Reminder: directive {row['goal_id']} (version {row['version']}) is waiting for your ack_directive.",
             data={"kind": "directive_reminder", "directive_id": row["goal_id"], "version": row["version"]},
-            limits=get_limits(state),
+            limits=get_limits(state), from_hub=True,
         )  # fmt: skip
         await messages.notify_committed(state, db, out, "system")
         return True
