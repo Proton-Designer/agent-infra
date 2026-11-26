@@ -180,7 +180,9 @@ async def search_notes(
     try:
         if state.search == "hybrid" and mode != "vector":  # TASK-219; vector-only stays as it was
             used = state.usage.used_ids() if state.usage else None
-            rows = await hybrid.search(state.reader, access, query, limit, kind, wanted, mode, used)
+            rows = await hybrid.search(
+                state.reader, access, query, limit, kind, wanted, mode, used, ppr=state.ppr
+            )
         else:
             rows = await state.reader.search(access, query, limit, kind, wanted, mode)
     except ModelMismatch as e:

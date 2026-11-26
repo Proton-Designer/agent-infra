@@ -59,6 +59,7 @@ def build() -> object:
         usage_log=s.usage_log,
         usage_db=s.usage_db,
         search=s.search,
+        ppr=s.ppr,
         index_tokens=s.index_max_tokens if s.index_note else None,
         state_path=s.state_path,
         admin_views=s.admin_views,

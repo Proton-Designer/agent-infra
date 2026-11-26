@@ -19,7 +19,7 @@ from brain.usage import estimate_tokens
 
 # v1 = text only; hybrid = what search_notes does by default; v2 = BRAIN_SEARCH=hybrid (brain/search.py, no usage prior);
 # v2-novec = the same without the vector list (identical to v2 where embeddings are off)
-CONFIGS = {"v1": "text", "hybrid": "hybrid", "v2": "hybrid", "v2-novec": "text"}
+CONFIGS = {"v1": "text", "hybrid": "hybrid", "v2": "hybrid", "v2-novec": "text", "v2-ppr": "hybrid"}
 
 
 def caller(domains: Sequence[str] = ()) -> Access:
@@ -35,7 +35,9 @@ async def _ask(
     reader: BrainReader, access: Access, query: str, config: str
 ) -> list[dict[str, Any]]:
     if config.startswith("v2"):
-        hits = await search.search(reader, access, query, metrics.K, None, [], CONFIGS[config])
+        hits = await search.search(
+            reader, access, query, metrics.K, None, [], CONFIGS[config], ppr=config.endswith("-ppr")
+        )
         return [{k: v for k, v in h.items() if k != "matched_by"} for h in hits]
     return await reader.search(access, query, metrics.K, None, [], CONFIGS[config])
 
