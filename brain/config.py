@@ -54,6 +54,8 @@ class BrainSettings(BaseSettings):
 
     # TASK-218: strict frontmatter, findings, tombstones, collision-safe aliases (default off = v1). Switching rebuilds.
     indexer_v2: bool = False
+    # TASK-226: zero-LLM health checks over metadata, written to the findings table (default off)
+    detectors: bool = False
 
     @field_validator("embeddings")
     @classmethod

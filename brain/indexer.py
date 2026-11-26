@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from brain import detectors
 from brain import v2 as frontmatter
 from brain.alerts import Alerts
 from brain.docs import (
@@ -143,8 +144,9 @@ class Indexer:
         health: Health | None = None,
         embed: Any = None,
         v2: bool = False,  # BRAIN_INDEXER_V2 (TASK-218)
+        detectors: bool = False,  # BRAIN_DETECTORS (TASK-226)
     ) -> None:
-        self.v2 = v2
+        self.v2, self.detectors = v2, detectors
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
         self.events = events or NullEvents()
@@ -367,6 +369,20 @@ class Indexer:
         )
         return False
 
+    async def _detect(self) -> None:
+        """Cheap checks after every batch; all of them once a day. A failing check never fails the batch."""
+        now = datetime.now(UTC)
+        try:
+            last = await self.state.get("detectors_full_at")
+            full = last is None or (now - datetime.fromisoformat(last)).total_seconds() >= 86400
+            await detectors.run(
+                self.graph, self.state, detectors.ALL if full else detectors.CHEAP, now
+            )
+            if full:
+                await self.state.set("detectors_full_at", now.isoformat())
+        except Exception as e:  # the graph and the page token are already right: findings are extra
+            log.warning("detectors failed: %s", type(e).__name__)
+
     async def _record_schema(self, drive_id: str, note: Any) -> None:
         """Replace the note's schema findings with what this version of it has."""
         await self.state.resolve_findings("schema", drive_id)
@@ -402,8 +418,9 @@ class Indexer:
         """Remove the note from the graph (idempotent) and remember only id + md5."""
         assert self._run is not None
         await self.graph.delete_note(f.drive_id)
-        if self.v2:  # never tombstoned, and no finding keeps pointing at it
+        if self.v2:  # never tombstoned
             await self.graph.forget_tombstone(f.drive_id)
+        if self.v2 or self.detectors:  # no finding keeps pointing at it
             await self.state.forget_findings(f.drive_id)
         await self.state.put_file(
             FileRow(f.drive_id, "", f.md5, f.modified_time, None, "", "", private=True)
@@ -425,7 +442,7 @@ class Indexer:
         if prev.private:  # never indexed: just forget the skip record
             await self.state.delete_file(file_id)
             return
-        if self.v2:
+        if self.v2 or self.detectors:
             await self.state.forget_findings(file_id)
         if (
             self.v2 and trashed
@@ -529,6 +546,8 @@ class Indexer:
             await self.graph.purge_tombstones(TOMBSTONE_DAYS)
         if self.embed is not None:  # never raises, never blocks the batch on Ollama being up
             await self.embed.run()
+        if self.detectors:
+            await self._detect()
         run.finished_at = _now()
         await self.graph.record_run(run)
         self.health.notes = len(await self.state.all_files())

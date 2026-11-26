@@ -51,6 +51,9 @@ class BrainMcpSettings(BaseSettings):
     usage_db: str = "data/brain-usage.db"
     # TASK-219: "v1" = full-text/vector search as before; "hybrid" = exact + BM25 (+ vector) with priors (brain/search.py)
     search: Literal["v1", "hybrid"] = "v1"
+    state_path: str = (
+        "data/indexer.db"  # BRAIN_STATE_PATH, as the indexer's: read only, for findings
+    )
 
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod

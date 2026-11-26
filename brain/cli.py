@@ -253,11 +253,46 @@ def suggest_links(
 @app.command("doctor")
 def doctor_cmd(days: int = 7, as_json: bool = typer.Option(False, "--json")) -> None:
     """What the Brain costs agents in tokens and whether it is used (from the local usage log, BRAIN_USAGE_LOG=1)."""
-    from brain import doctor
+    from brain import doctor, findings
     from brain.mcp.config import BrainMcpSettings
 
-    data = doctor.report(BrainMcpSettings().usage_db, days)
-    typer.echo(json.dumps(data, indent=1) if as_json else doctor.table(data))
+    s = BrainMcpSettings()
+    data = {**doctor.report(s.usage_db, days), "findings_open": findings.counts(s.state_path)}
+    shown = doctor.table(data) + "".join(
+        f"\nfindings {k}: {n}" for k, n in data["findings_open"].items()
+    )
+    typer.echo(json.dumps(data, indent=1) if as_json else shown)
+
+
+@app.command("findings")
+def findings_cmd(
+    kind: str = typer.Option("", "--kind"),
+    state: str = typer.Option("open", "--state"),
+    dismiss: str = typer.Option(
+        "", "--dismiss", help="finding id: hide it until its evidence changes"
+    ),
+) -> None:
+    """The indexer's health findings (BRAIN_DETECTORS=1): list them, or dismiss one."""
+    from brain import findings
+
+    settings = get_settings()
+    if dismiss:
+
+        async def go() -> bool:
+            db = await IndexerState.open(settings.state_path)
+            try:
+                return await db.dismiss_finding(dismiss)
+            finally:
+                await db.close()
+
+        if not asyncio.run(go()):
+            raise _fail("no open finding with that id")
+        typer.echo("dismissed")
+        return
+    for f in findings.read(settings.state_path, kind or None, state):
+        typer.echo(
+            f"{f['id']}  {f['kind']:<16} {' '.join(f['notes'])}  since {f['first_seen'][:10]}"
+        )
 
 
 @app.command()

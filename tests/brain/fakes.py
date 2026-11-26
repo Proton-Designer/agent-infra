@@ -56,6 +56,11 @@ class FakeGraph:
     async def isolate_ambiguous(self) -> list[list[str]]:
         return []
 
+    view: tuple = field(default_factory=lambda: ({}, []))
+
+    async def detector_view(self):
+        return self.view
+
     async def resolve_stubs(self) -> int:
         return self.stub_merges
 
