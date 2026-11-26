@@ -126,6 +126,9 @@ class BrainReader(Protocol):
         since: str | None, limit: int,
     ) -> list[dict[str, Any]]: ...  # fmt: skip
     async def tags(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
+    async def index_rows(
+        self, a: Access, domain: str | None, limit: int
+    ) -> list[dict[str, Any]]: ...
     async def types(self, a: Access) -> list[dict[str, Any]]: ...
     async def recent(self, a: Access, since: str | None, limit: int) -> list[dict[str, Any]]: ...
     async def unresolved(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
@@ -407,6 +410,17 @@ class Neo4jReader:
             {**p, "type": type_, "tag": tag.casefold() if tag else None, "folder": folder,
              "since": since, "limit": clamp(limit)},
         )  # fmt: skip
+
+    async def index_rows(self, a, domain, limit):
+        """Pointer metadata for the INDEX (TASK-220): the caller's domains first, then the optional domain; superseded left out."""
+        dom, p = domain_clause(a, "n")
+        return await self._rows(
+            f"MATCH (n:Note) WHERE {dom} AND ($domain IS NULL OR n.domain = $domain OR n.domain STARTS WITH $domain + '/') "
+            f"WITH n WHERE NOT (coalesce(n.status = 'superseded', false) OR EXISTS {{ (n)-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
+            "RETURN n.drive_id AS drive_id, n.title AS title, n.type AS type, n.summary AS summary, n.domain AS domain "
+            "ORDER BY n.domain, n.type, n.title, n.drive_id LIMIT $limit",
+            {**p, "domain": domain, "limit": limit},
+        )
 
     async def tags(self, a, limit):
         dom, p = domain_clause(a, "n")

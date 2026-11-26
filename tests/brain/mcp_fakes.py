@@ -133,6 +133,14 @@ class FakeReader:
     async def list_notes(self, a, type_, tag, folder, since, limit):
         return [self._ptr(n) for n in self._vis(a) if (type_ is None or n.type == type_)][:limit]
 
+    async def index_rows(self, a, domain, limit):
+        return [
+            self._ptr(n)
+            for n in self._vis(a)
+            if not n.superseded
+            and (domain is None or n.domain == domain or (n.domain or "").startswith(domain + "/"))
+        ][:limit]
+
     async def tags(self, a, limit):
         counts: dict[str, int] = {}
         for n in self._vis(a):
