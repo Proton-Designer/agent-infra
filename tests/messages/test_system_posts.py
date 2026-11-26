@@ -16,13 +16,12 @@ HUB = Path(__file__).resolve().parents[2] / "hub"
 SECRET = "title-of-private-work"
 
 # Every statement in hub/ that inserts a message, and who can read what it writes. A new one fails here on purpose:
-# post through system_posts (notify_owner / insert_owner / insert_shared), or add it with the reason it cannot leak.
+# post through system_posts (notify_owner / dispatch_owner / insert_shared), or add it with the reason it cannot leak.
 KNOWN_INSERTS = {
     "messages/system_posts.py": 1,  # owner DM, or fixed SHARED_TEXT
     "messages/service.py": 1,  # an agent's or Ayman's own send, with room permissions
     "delivery/tasks.py": 1,  # task_update in the task's own room
     "delivery/reaper.py": 1,  # hand-over notices into the room / DM concerned
-    "delivery/digest.py": 1,  # system DM to Ayman
     "delivery/librarian.py": 1,  # system DM to the librarian: a count
     "teams/pipeline.py": 1,  # a team's own room
     "teams/identity.py": 1,  # a team's own room
@@ -51,7 +50,9 @@ def test_the_shared_room_path_takes_a_key_not_text():
 
 async def test_an_owner_notice_reaches_ayman_and_nobody_else(tmp_path):
     async with hub(tmp_path) as (_c, db):
-        assert await system_posts.notify_owner(db, None, SECRET, {"alert": "needs-you:t1"})
+        assert await system_posts.notify_owner(
+            db, None, SECRET, {"alert": "needs-you:t1"}, cls="report"
+        )
         for who in ("alice", "pub", "spectre"):
             got = await fetch_inbox(
                 db, who, since=0, room=None, mentions_only=False, limit=100, show_all=True
@@ -85,7 +86,9 @@ async def test_a_hub_without_an_owner_posts_nothing_rather_than_somewhere_else(t
     await migrate.seed(db)
     try:
         assert await db.fetchone("SELECT 1 FROM agents WHERE id='ayman'") is None
-        assert await system_posts.notify_owner(db, None, SECRET, {"alert": "x"}) is None
+        assert (
+            await system_posts.notify_owner(db, None, SECRET, {"alert": "x"}, cls="report") is None
+        )
         assert await db.fetchone("SELECT 1 FROM messages WHERE body=?", (SECRET,)) is None
     finally:
         await db.close()

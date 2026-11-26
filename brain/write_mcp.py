@@ -11,7 +11,8 @@ Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, 
 - NO create, trash, delete, permission or sharing tools exist (the service account has no storage quota; new notes stay on the connector);
 - update_note, edit_note and set_frontmatter refuse when the file changed since `expected_modified_time` (no lost edits);
 - edit_note / set_frontmatter work SERVER-side on the full stored text (no 60 KB cap): the caller sends only the change, never the note (TASK-167);
-- every write appends one JSON line to ~/Library/Logs/agent-infra/brain-write.log (BRAIN_WRITE_LOG overrides)."""
+- every write appends one JSON line to ~/Library/Logs/agent-infra/brain-write.log (BRAIN_WRITE_LOG overrides);
+- BRAIN_WRITE_GUARDS=1 (TASK-245, off by default) adds the refusals of brain/write_guard.py to every write path."""
 
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
+from brain import usage, write_guard
+from brain.docs import normalize_export
 from brain.write_docs import (
     DocsApi,
     DocsRefused,
@@ -245,8 +248,10 @@ class Writer:
         log_path: str | None = None,
         clock: Callable[[], float] = time.time,
         docs: DocsApi | None = None,
+        guards: bool | None = None,  # TASK-245; None = the BRAIN_WRITE_GUARDS setting
     ) -> None:
         self.drive, self.root, self.docs = drive, root_id, docs
+        self.guards = write_guard.enabled() if guards is None else guards
         self.log_path = Path(
             os.path.expanduser(log_path or os.environ.get("BRAIN_WRITE_LOG") or LOG_FILE)
         )
@@ -308,6 +313,12 @@ class Writer:
         ):
             raise WriteRefused("the destination is not a live folder inside the Atlas folder")
         return meta
+
+    def _refuse(self, tool: str, found: write_guard.Refusal | None) -> None:
+        """TASK-245: count the reason (never the text) and say no."""
+        if found:
+            usage.record_refusal(tool, found[0])
+            raise WriteRefused(found[1])
 
     def _log(
         self, tool: str, meta: dict[str, Any], old: str | None, new: str | None, **extra: Any
@@ -373,6 +384,13 @@ class Writer:
         if meta.get("modifiedTime") != expected_modified_time:
             raise WriteRefused(
                 f"the note changed since you read it (modifiedTime is now {meta.get('modifiedTime')}): read it again"
+            )
+        if self.guards:
+            current, doc = self.drive.read_full(file_id, mime), mime == DOC_MIME
+            self._refuse(
+                "update_note",
+                write_guard.check_whole_replace(current, markdown, TEXT_CAP, doc=doc)
+                or write_guard.check(current, markdown, doc=doc),
             )
         body = doc_markdown(markdown) if mime == DOC_MIME else markdown
         new = self.drive.update_content(file_id, body, mime)
@@ -510,6 +528,12 @@ class Writer:
                 reqs = plan_frontmatter(flatten(doc), lines)
             except DocsRefused as e:
                 raise WriteRefused(str(e)) from None
+            if self.guards:  # the header as the indexer will read it, before and after
+                before = normalize_export(flatten(doc).text)
+                self._refuse(
+                    "set_frontmatter",
+                    write_guard.check(before, merge_frontmatter(before, fields)),
+                )
             res = self._doc_apply(
                 file_id, meta, doc, reqs, "set_frontmatter", fields=sorted(fields)
             )
@@ -517,6 +541,8 @@ class Writer:
             return res
         full = self.drive.read_full(file_id, mime)
         merged = merge_frontmatter(full, fields)
+        if self.guards:
+            self._refuse("set_frontmatter", write_guard.check(full, merged))
         res = self._write_back(
             file_id, meta, mime, merged, "set_frontmatter", fields=sorted(fields)
         )
@@ -550,6 +576,12 @@ class Writer:
                 reqs = plan_edit(flatten(doc), old_text, new_text)
             except DocsRefused as e:
                 raise WriteRefused(str(e)) from None
+            if self.guards:
+                before = flatten(doc).text
+                self._refuse(
+                    "edit_note",
+                    write_guard.check(before, before.replace(old_text, new_text, 1), doc=True),
+                )
             res = self._doc_apply(
                 file_id, meta, doc, reqs, "edit_note", removed=len(old_text), added=len(new_text)
             )
@@ -565,11 +597,14 @@ class Writer:
             raise WriteRefused(
                 f"old_text appears {n} times: include more surrounding text so it matches exactly once"
             )
+        edited = full.replace(old_text, new_text, 1)
+        if self.guards:
+            self._refuse("edit_note", write_guard.check(full, edited))
         res = self._write_back(
             file_id,
             meta,
             mime,
-            full.replace(old_text, new_text, 1),
+            edited,
             "edit_note",
             removed=len(old_text),
             added=len(new_text),
@@ -584,6 +619,8 @@ class Writer:
             raise WriteRefused("new_title must be 1-200 characters without slashes")
         if not (meta.get("capabilities") or {}).get("canRename", False):
             raise WriteRefused("the service account cannot rename this file (canRename=false)")
+        if self.guards:
+            self._refuse("rename_note", write_guard.check_name(meta.get("name") or "", title))
         new = self.drive.rename(file_id, title)
         self._log(
             "rename_note",

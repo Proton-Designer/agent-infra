@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from hub.agents.label import plain
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
@@ -238,7 +239,7 @@ async def _live_agent(db: Any, agent_id: str) -> dict | None:
         "SELECT id, kind, trust_tier AS tier, display_name FROM agents WHERE id=? AND revoked_at IS NULL",
         (agent_id,),
     )
-    return dict(row) if row else None
+    return {**dict(row), "name": plain(row["display_name"])} if row else None
 
 
 @router.get("/dm/{agent_id}", response_class=HTMLResponse)

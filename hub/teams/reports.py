@@ -19,6 +19,7 @@ from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.db.util import now as now_iso
 from hub.limits import Limits, get_limits
+from hub.messages import attention
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 from hub.teams import delivery
@@ -75,17 +76,24 @@ async def _emit(db: Database, state: Any, goal: Any) -> None:
 
 
 async def _dm(
-    db: Database, state: Any, sender: AuthContext, to: str, body: str, data: dict[str, Any]
-) -> str | None:
-    """None = not sent (hub paused, or the send failed): the caller leaves the mark empty and the sweep tries again."""
+    db: Database, state: Any, sender: AuthContext, to: str, body: str, data: dict[str, Any], *, cls: str = "",
+) -> str | None:  # fmt: skip
+    """None = not sent (hub paused, or the send failed): the caller leaves the mark empty and the sweep tries again.
+    `cls`: this message blocks on its reader; if that is Ayman it still rings him (TASK-244)."""
     from hub.messages import service as messages
 
     if await Limits.is_paused(db):
         return None
     try:
-        out = await messages.send_dm(
-            db, sender, to, body, data=data, limits=get_limits(state), from_hub=True
+        wants = (
+            (cls, f"{data.get('kind')}:{sender.agent_id}:{data.get('directive_id')}")
+            if cls
+            else None
         )
+        out = await messages.send_dm(
+            db, sender, to, body, data=data, limits=get_limits(state), from_hub=True,
+            owner_attention=wants if to == delivery.OWNER else None,
+        )  # fmt: skip
         await messages.notify_committed(state, db, out, sender.agent_id)
         return out["id"]
     except Exception as e:  # noqa: BLE001
@@ -129,6 +137,7 @@ async def ask(
             creator,
             body,
             {"kind": "ask", "directive_id": goal_id, "question_id": qid},
+            cls=attention.QUESTION,
         )
     await _emit(db, state, goal)
     return {
@@ -201,6 +210,7 @@ async def report(
             db, state, ctx, creator,
             f"Report on directive {goal_id} (report {rid}): {sum(i['met'] for i in clean)} of {len(clean)} items met. get_directive for the evidence.",
             {"kind": "report", "directive_id": goal_id, "report_id": rid},
+            cls=attention.DECISION,  # it waits for him to accept or send back
         )  # fmt: skip
     await _emit(db, state, goal)
     return {"ok": True, "report_id": rid, "next": "the creator or Ayman accepts or sends it back"}

@@ -10,6 +10,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.agents.label import owner_label
 from hub.console.service import ago
 from hub.console.text import clean
 from hub.db.conn import Database
@@ -64,7 +65,7 @@ async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[s
             else ("expiring" if exp_d is not None and exp_d < 14 else "")
         )
         out.append({
-            "id": clean(r["id"], 64), "name": clean(r["name"] or r["id"], 40), "kind": clean(r["kind"], 20), "tier": clean(r["tier"], 10),
+            "id": clean(r["id"], 64), "name": owner_label(r["id"], clean(r["name"] or r["id"], 40)), "kind": clean(r["kind"], 20), "tier": clean(r["tier"], 10),
             "age": ago(r["first"], when), "used": ago(r["used"], when) if r["used"] else "never",
             "expires": "never" if not r["expires"] else (f"in {exp_d} d" if exp_d is not None else "?"),
             "tokens": r["n"], "flag": flag,

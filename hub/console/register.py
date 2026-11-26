@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from hub.agents.label import owner_label
 from hub.auth import scopes as sc
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -60,6 +61,10 @@ class Form:
     tier: str
     machine: str
     purpose: str
+
+    @property
+    def label(self) -> str:
+        return owner_label(self.id, self.display_name)
 
 
 def default_scopes(tier: str) -> list[str]:

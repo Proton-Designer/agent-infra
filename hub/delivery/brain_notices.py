@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 
 router = APIRouter(prefix="/v1", tags=["brain"])
 
@@ -58,7 +58,7 @@ async def brain_notice(
         ) as cur:
             told = await cur.fetchone()
         if told is None:
-            seq = await system_posts.insert_owner(c, text, {"alert": alert})
+            seq = await system_posts.dispatch_owner(c, text, {"alert": alert}, cls=attention.REPORT)
     await system_posts.published(
         getattr(request.app.state, "notifier", None), system_posts.OWNER_ROOM, seq
     )

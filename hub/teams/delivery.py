@@ -28,6 +28,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
 from hub.limits import Limits, get_limits
+from hub.messages import attention
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 
@@ -668,6 +669,7 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
             state,
             f"Needs you: {r['agent_id']} has not acknowledged directive {r['goal_id']}.",
             f"directive:{r['goal_id']}",
+            attention.INTERRUPT,  # TASK-244: an escalation
         )
 
 

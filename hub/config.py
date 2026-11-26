@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
     # TASK-232: presence from the Claude Code plugin's hook beacons, and a card for a long permission wait
     hook_presence: bool = False
+    # TASK-244 (HUB_ATTENTION): one dispatcher for what may interrupt Ayman; C1 defaults, all reversible
+    attention: bool = False
+    attention_budget: int = 8  # pushes a day
+    attention_per_agent: int = 2  # of those, at most this many caused by any one agent
+    attention_quiet: str = "23:00-07:00"
+    attention_tz: str = "America/Chicago"
+    # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back
+    heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
     wake_ladder: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit

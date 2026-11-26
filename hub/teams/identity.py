@@ -12,7 +12,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 
 LIVE_S = (
     120  # a stream, or a heartbeat this recent, = on the hub (the same rule as the agents list)
@@ -70,7 +70,9 @@ async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> b
             )
             if cur.rowcount and cur.lastrowid:
                 posted.append((room, cur.lastrowid))
-        owner_seq = await system_posts.insert_owner(c, text, json.loads(data))
+        owner_seq = await system_posts.dispatch_owner(
+            c, text, json.loads(data), cls=attention.REPORT
+        )
         if owner_seq:
             posted.append((system_posts.OWNER_ROOM, owner_seq))
         await audit(c, None, "team.identity.restored", agent_id, {"team": team["id"]})
