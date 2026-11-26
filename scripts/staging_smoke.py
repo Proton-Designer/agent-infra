@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -771,7 +772,8 @@ async def case_cards(c: Ctx) -> None:
     """W2-15: cards only from a listed room, only for its members, accepted only by Ayman."""
     names = ("cards: built from a listed room only", "cards: a non-member gets nothing",
              "cards: an admin's accept is 403, Ayman's goes through", "cards: rejected: out of the listing at once",
-             "cards: made owner-only: out of the listing at once", "cards: left the room: out of the listing at once")  # fmt: skip
+             "cards: made owner-only: out of the listing at once", "cards: left the room: out of the listing at once",
+             "cards: hint hook: smaller model told, strongest tier and flag off not")  # fmt: skip
     # asking the hub would build its card list (kept 60 s) before the tasks below exist: look at the build instead
     if not Path(c.a.repo, "hub", "teams", "cards.py").is_file():  # noqa: ASYNC240
         for name in names:
@@ -849,6 +851,33 @@ async def case_cards(c: Ctx) -> None:
     yes = await c.call("ayman", "POST", accept, params={"content_hash": digest})
     record(names[2], no == 403 and yes.status_code == 200 and yes.json().get("state") == "validated",
            f"admin {no}; Ayman {yes.status_code}")  # fmt: skip
+
+    # W2-16: the real hook script, as Claude Code runs it, for a member whose command fails twice
+    async def hint(pid: int, model: str, flag: str) -> str:
+        folder = Path(c.a.scratch, f"hook{pid}")
+        folder.mkdir(mode=0o700, exist_ok=True)  # noqa: ASYNC240
+        sid = f"smoke{pid}"
+        with os.fdopen(os.open(folder / f"{sid}.token", os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            f.write(c.tok[member])
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": c.a.scratch, "HUB_URL": c.a.hub, "HUB_SESSION_DIR": str(folder),
+               "HUB_CLAUDE_PID": str(pid), "BRAIN_CARD_HOOK": flag}  # fmt: skip
+        failed = json.dumps({"session_id": sid, "model": model, "tool_name": "Bash", "tool_input": {"command": "run it"},
+                             "error": f"Exit code 1\nValueError: {words} broke"})  # fmt: skip
+        script = str(Path(c.a.repo, "integrations/claude-code/plugin/scripts/hub_hook.py"))
+        said = ""
+        for _ in range(2):  # the second identical failure is the struggle
+            done = await asyncio.to_thread(subprocess.run, [sys.executable, script, "tool-failed"], input=failed,
+                                           capture_output=True, text=True, timeout=30, env=env)  # fmt: skip
+            said += done.stdout
+        return said
+
+    smaller = await hint(4201, "claude-sonnet-5-5", "1")
+    strongest, off = (
+        await hint(4202, "claude-opus-5-5", "1"),
+        await hint(4203, "claude-sonnet-5-5", ""),
+    )
+    record(names[6], made["main"] in smaller and "get_card" in smaller and not strongest and not off,
+           f"smaller model hinted: {made['main'] in smaller}; strongest tier output {len(strongest)}; flag off output {len(off)}")  # fmt: skip
 
     # a cache may delay a NEW card, never a removal: all inside the 60 s the built list is kept
     async def gone(name: str, key: str, change: Any) -> None:
