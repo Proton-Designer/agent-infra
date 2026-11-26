@@ -1010,3 +1010,20 @@ async def test_real_system_alerts_in_ops_are_exempt_from_the_ping_budget(rig):
     rig.clock.advance(61)
     await rig.say("system", "room-ops", kind="system")  # ...but an indexer-down alert still rings
     assert len(rig.posts) == 7
+
+
+async def test_nothing_wakes_for_a_message_held_for_the_usage_window(rig):
+    """TASK-237: a wake for a message the agent cannot see would only spend the quota being saved."""
+    await rig.agent("bob")
+    room = await rig.dm("sender", "bob")
+    _, seq = await add_message(rig.hub, "sender", room=room, body="job")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO quota_holds(agent_id, seq, message_id, sender_id, release_at, created_at)"
+            " VALUES ('bob',?,'m','sender','2999-01-01T00:00:00.000Z','x')",
+            (seq,),
+        )
+    await rig.d.on_message(seq)
+    assert rig.posts == []
+    await rig.say("sender", room)
+    assert len(rig.posts) == 1  # the next one is not held

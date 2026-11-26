@@ -1036,7 +1036,12 @@ async def report_member_state(
     await cm.emit(
         state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
     )
-    from hub.delivery import queue
+    from hub.delivery import queue, quota
+
+    if state.settings.quota_aware:  # TASK-237: members run without the user's status line
+        for m in members:
+            if m.get("agent_id") in ok and m.get("usage"):
+                await quota.record_host(db, m["agent_id"], m["usage"])
 
     for m in members:  # TASK-213: how long turns take (after the write above: its own transaction)
         if m.get("agent_id") in ok:

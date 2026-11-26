@@ -8,6 +8,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import quota
 from hub.mcp import compact
 
 MAX_ITEMS = 15
@@ -44,6 +45,8 @@ _MESSAGES = (
 _WANTS_ACK = "(m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me))"
 _IS_OWNER = "(m.sender_id = 'ayman' AND a.kind = 'human')"
 _NEEDS = f"({_WANTS_ACK} OR COALESCE(t.state, '') = 'submitted' OR COALESCE(json_extract(m.data, '$.asks'), '') != '')"
+# TASK-237: when what waits for the usage window may be read (NULL = not held)
+_HELD_UNTIL = "(SELECT qh.release_at FROM quota_holds qh WHERE qh.agent_id=:me AND qh.seq=m.seq AND qh.released_at IS NULL)"
 _TASKS = (
     " FROM tasks t JOIN messages m ON m.id=t.message_id"
     " WHERE (t.assignee_id=:me AND t.state IN ('working','review')) OR (m.sender_id=:me AND t.state='input_required')"
@@ -57,13 +60,15 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
     me = {"me": agent_id, "now": now()}
     where = _MESSAGES.format(wants_ack=_WANTS_ACK)
     count = await db.fetchone(
-        f"SELECT COUNT(*) AS n, COALESCE(SUM({_NEEDS}), 0) AS needs" + where, me
+        f"SELECT COUNT(*) AS n, COALESCE(SUM({_NEEDS} AND {_HELD_UNTIL} IS NULL), 0) AS needs,"
+        f" COALESCE(SUM({_HELD_UNTIL} IS NOT NULL), 0) AS held" + where,
+        me,
     )
     assert count is not None
-    total, needs = int(count["n"]), int(count["needs"])
+    total, needs, held = int(count["n"]), int(count["needs"]), int(count["held"])
     for r in await db.fetchall(
         f"SELECT m.seq, m.id, m.kind, m.data, m.sender_id, t.state AS task_state, {_WANTS_ACK} AS wants_ack,"
-        f" {_IS_OWNER} AS owner, {_NEEDS} AS needs"
+        f" {_IS_OWNER} AS owner, ({_NEEDS} AND {_HELD_UNTIL} IS NULL) AS needs, {_HELD_UNTIL} AS held_until"
         + where
         + f" ORDER BY owner DESC, needs DESC, m.seq DESC LIMIT {MAX_ITEMS}",
         me,
@@ -72,6 +77,10 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
         what = "task (unclaimed)" if r["task_state"] == "submitted" else r["kind"]
         who = "ayman (owner, verified)" if owner else r["sender_id"]
         ack = " [ack wanted]" if r["wants_ack"] else ""
+        if r["held_until"]:  # not waiting for an answer yet: header only, without the sender's gist
+            line = f"#{r['seq']} {what} from {who} [held until ~{quota.hhmm(r['held_until'])}] id:{r['id']}"
+            items.append((5, r["seq"], False, line))
+            continue
         line = f"#{r['seq']} {what} from {who}{_gist(r['data'])}{ack} id:{r['id']}"
         items.append((0 if owner else 1 if answer else 3, r["seq"], answer, line))
     # tasks I hold, and tasks of mine that wait for my input
@@ -105,6 +114,8 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
             " JOIN goals g ON g.id=d.goal_id WHERE d.agent_id=? AND d.role='holder' AND d.superseded=0 AND d.acked_at IS NULL"
             # a chat connector is never asked to acknowledge: it is listed until it has opened the directive
             " AND (d.pull_only=0 OR d.received_at IS NULL) AND d.event IN ('new','changed') AND g.status='active'"
+            " AND NOT EXISTS (SELECT 1 FROM quota_holds qh WHERE qh.agent_id=d.agent_id AND qh.message_id=d.message_id"
+            " AND qh.released_at IS NULL)"  # TASK-237: its message is already listed as held
             " GROUP BY d.goal_id ORDER BY g.rank, d.goal_id",
             (agent_id,),
         ):
@@ -121,6 +132,8 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
         if total
         else "Nothing waiting for you."
     )
+    if held:
+        summary += f", {held} held until your usage window resets"
     return {
         "note": NOTE,
         "summary": summary,

@@ -49,9 +49,11 @@ def header_only(env: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def project(db: Database, agent_id: str, envs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def project(
+    db: Database, agent_id: str, envs: list[dict[str, Any]], *, force: bool = False
+) -> list[dict[str, Any]]:
     """What was admitted, each whole or header only."""
-    if not envs or not active(agent_id):
+    if not envs or not (force or active(agent_id)):  # force: TASK-237, near the usage limit
         return envs
     marks = ",".join(f":s{i}" for i in range(len(envs)))  # placeholders only
     params: dict[str, Any] = {"me": agent_id} | {f"s{i}": e["seq"] for i, e in enumerate(envs)}

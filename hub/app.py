@@ -36,7 +36,7 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest, hook_presence, ladder
+from hub.delivery import digest, hook_presence, ladder, quota
 from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.digest_api import router as digest_router
 from hub.delivery.handoffs import router as handoffs_router
@@ -160,6 +160,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rungs = asyncio.create_task(ladder.loop(db))
         else:
             await ladder.forget(db)  # nothing from an earlier run rings or shows later
+        quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
+        quota_task: asyncio.Task[None] | None = None
+        if settings.quota_aware:  # TASK-237: release what was held when its window resets
+            quota_task = asyncio.create_task(quota.loop(db, app.state.notifier))
+        else:
+            await quota.switch_off(db, app.state.notifier)
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -179,6 +185,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            if quota_task is not None:
+                quota_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await quota_task
             if exposure_task is not None:
                 exposure_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -232,6 +242,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(digest_router)
     app.include_router(brain_notices_router)
     app.include_router(hook_presence.router)
+    app.include_router(quota.router)
     app.include_router(tasks_router)
     app.include_router(goals_router)
     app.include_router(teams_router)

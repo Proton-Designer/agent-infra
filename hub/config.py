@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     hook_presence: bool = False
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
     wake_ladder: bool = False
+    # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
+    quota_aware: bool = False
+    quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL
+    quota_hold_pct: float = 90.0  # at or above this, new non-urgent requests wait for the reset
     reaper_interval_s: float = 60  # 0 disables the reaper loop
     token_rotate_days: int = (
         90  # #ops reminder for permanent-agent tokens older than this (0 = off)

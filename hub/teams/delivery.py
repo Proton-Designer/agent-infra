@@ -561,6 +561,15 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> None:
     await _ping(db, state, at)
 
 
+async def _ticked(db: Database, row: Any, stamp: str) -> None:
+    """Time passed that counts for nothing: move the mark only."""
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE goal_deliveries SET ticked_at=? WHERE goal_id=? AND version=? AND agent_id=?",
+            (stamp, row["goal_id"], row["version"], row["agent_id"]),
+        )
+
+
 async def _tick(db: Database, state: Any, at: datetime) -> None:
     ts = at.timestamp()
     stamp = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -574,6 +583,12 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
         if r["event"] != "stop" and (r["gstatus"] != "active" or r["archived_at"]):
             continue
         step = int(min(max(ts - _t(r["ticked_at"] or r["sent_at"]), 0), TICK_CAP_S))
+        if await db.fetchone(  # TASK-237: held for the usage window: it has not been asked yet
+            "SELECT 1 FROM quota_holds WHERE agent_id=? AND message_id=? AND released_at IS NULL",
+            (r["agent_id"], r["message_id"]),
+        ):
+            await _ticked(db, r, stamp)
+            continue
         frozen = r["tstatus"] is not None and r["tstatus"] != "running"
         live = await _live(db, r["agent_id"], ts)
         wait = r["wait_s"] + (step if live and not frozen else 0)
