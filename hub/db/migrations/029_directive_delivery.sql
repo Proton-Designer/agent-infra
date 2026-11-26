@@ -19,6 +19,7 @@ CREATE TABLE goal_deliveries (
   superseded INTEGER NOT NULL DEFAULT 0,
   message_id TEXT,
   sent_at TEXT,
+  received_at TEXT,                     -- the recipient opened it (get_directive): proof it arrived
   acked_at TEXT,
   plan TEXT,
   acceptance TEXT,

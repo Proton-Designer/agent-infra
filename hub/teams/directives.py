@@ -152,6 +152,8 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
         raise HubError(404, "directive not found")
     from hub.teams.pipeline import stage_of
 
+    await delivery.opened(db, ctx.agent_id, did)
+
     tasks = await db.fetchall(
         "SELECT t.message_id, t.title, t.state, t.assignee_id, (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blk"
         " FROM tasks t WHERE t.goal_id=? ORDER BY t.updated_at DESC LIMIT 200",

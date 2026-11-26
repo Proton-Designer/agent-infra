@@ -185,7 +185,7 @@ async def _insert(
         "INSERT INTO goal_deliveries(goal_id, version, agent_id, team_id, role, event, sender, body, pull_only, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(goal_id, version, agent_id) DO UPDATE SET team_id=excluded.team_id,"
         " role=excluded.role, event=excluded.event, sender=excluded.sender, body=excluded.body, pull_only=excluded.pull_only,"
-        " superseded=0, message_id=NULL, sent_at=NULL, acked_at=NULL, plan=NULL, acceptance=NULL, wait_s=0, offline_s=0,"
+        " superseded=0, message_id=NULL, sent_at=NULL, received_at=NULL, acked_at=NULL, plan=NULL, acceptance=NULL, wait_s=0, offline_s=0,"
         " ticked_at=NULL, reminded_at=NULL, escalated_at=NULL, pinged_at=NULL",
         (
             goal["id"],
@@ -374,6 +374,18 @@ async def _room_line(db: Database, state: Any, row: Any) -> None:
 
 
 # ---------------------------------------------------------------------------------------- the holder's side
+async def opened(db: Database, agent_id: str, goal_id: str) -> None:
+    """The holder read the directive itself: the one proof it arrived, short of an acknowledgement."""
+    row = (await latest(db, goal_id)).get(agent_id)
+    if row is None or row["role"] != "holder" or row["received_at"]:
+        return
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE goal_deliveries SET received_at=? WHERE goal_id=? AND version=? AND agent_id=?",
+            (now_iso(), goal_id, row["version"], agent_id),
+        )
+
+
 async def ack(
     db: Database, state: Any, ctx: AuthContext, goal_id: str, version: int, plan: str, acceptance: list[str] | None = None
 ) -> dict[str, Any]:  # fmt: skip
@@ -480,10 +492,10 @@ async def states(db: Database, goal_id: str) -> list[dict[str, Any]]:
             state = "acknowledged"
         elif r["pull_only"]:
             state = "pull_only"
-        elif await db.fetchone(
-            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=? AND mem.last_read_seq>=m.seq"
-            " UNION SELECT 1 FROM receipt_events e JOIN messages m ON m.seq=e.seq WHERE m.id=? AND e.agent_id=?",
-            (agent, r["message_id"], r["message_id"], agent),
+        elif r["received_at"] or await db.fetchone(
+            # "delivered" is not evidence: the hub records it when it answers the open poll of a session that has just died
+            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=? AND mem.last_read_seq>=m.seq",
+            (agent, r["message_id"]),
         ):
             state = "received"
         out.append({

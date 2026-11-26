@@ -376,3 +376,20 @@ async def test_old_directives_are_not_sent_by_the_upgrade(hub):
         await c.execute("DELETE FROM goal_deliveries")
     await sweep(hub)
     assert await rows(hub, d["id"]) == [] and await delivery.needs_a_look(hub.db) == []
+
+
+async def test_received_needs_proof_not_a_delivered_receipt(hub):
+    t = await setup(hub)
+    d = await create(t)
+    row = (await rows(hub, d["id"]))[0]
+    m = await hub.db.fetchone("SELECT seq FROM messages WHERE id=?", (row["message_id"],))
+    from hub.delivery import receipts
+
+    await receipts.record(
+        hub.db, "delivered", m["seq"], LEAD
+    )  # answered to the poll of a session that may be dead
+    [s] = (await t.call("owner", "GET", f"/v1/directives/{d['id']}")).json()["deliveries"]
+    assert s["state"] == "sent"
+    await t.call("lead", "GET", f"/v1/directives/{d['id']}")
+    [s] = (await t.call("owner", "GET", f"/v1/directives/{d['id']}")).json()["deliveries"]
+    assert s["state"] == "received"
