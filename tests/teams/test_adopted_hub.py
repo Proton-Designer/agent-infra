@@ -64,9 +64,8 @@ async def test_adopted_team_has_no_host_lifecycle_and_archives_without_a_run(hub
     for action in ("stop", "start"):
         r = await c.post(f"/v1/teams/agent-hub/{action}", headers=h)
         assert r.status_code == 409 and "adopted" in r.text, action
-    assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
-        "status"
-    ] == "running"
+    row = await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'")
+    assert row is not None and row["status"] == "running"
     r = await c.delete("/v1/teams/agent-hub", headers=h)
     assert (
         r.status_code == 204
@@ -100,10 +99,10 @@ async def test_lead_pauses_and_resumes_an_adopted_team_without_a_run(hub):
     lead = hub.h(lead_tok)  # the REAL lead (work scopes only), not the owner
     r = await c.post("/v1/teams/agent-hub/pause", headers=lead)
     assert r.status_code == 202 and r.json()["run"] is None and not r.json()["noop"], r.text
-    assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
-        "status"
-    ] == "paused"
-    assert (await ts.load_pause(hub.db, "agent-hub"))["reason"]
+    row = await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'")
+    assert row is not None and row["status"] == "paused"
+    paused = await ts.load_pause(hub.db, "agent-hub")
+    assert paused is not None and paused["reason"]
     # the host keeps observing: a report with no pause note must not wipe the lead's
     members = [{"agent_id": "lead-x", "state": "idle", "ctx_pct": 5}]
     await c.put(
@@ -115,9 +114,8 @@ async def test_lead_pauses_and_resumes_an_adopted_team_without_a_run(hub):
     assert (await c.post("/v1/teams/agent-hub/pause", headers=lead)).json()["noop"]
     r = await c.post("/v1/teams/agent-hub/resume", headers=lead)
     assert r.status_code == 202 and r.json()["run"] is None
-    assert (await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'"))[
-        "status"
-    ] == "running"
+    row = await hub.db.fetchone("SELECT status FROM teams WHERE id='agent-hub'")
+    assert row is not None and row["status"] == "running"
     assert await ts.load_pause(hub.db, "agent-hub") is None
     runs = await hub.db.fetchall(
         "SELECT action FROM provision_runs WHERE team_id='agent-hub' AND step='_run'"
