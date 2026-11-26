@@ -350,8 +350,18 @@ class TeamsSource:
         raise TeamsError("the teams service is not available")
 
     async def create_directive(
-        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str]
-    ) -> dict[str, Any]:
+        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str],
+        past_ok: bool = False, file_ids: list[str] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        raise TeamsError("the teams service is not available")
+
+    async def upload_directive_file(self, name: str, data: bytes) -> dict[str, Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def directive_file(self, did: str, file_id: str) -> tuple[dict[str, Any], Any]:
+        raise TeamsError("the teams service is not available")
+
+    async def directive_action(self, did: str, action: str, form: dict[str, str]) -> None:
         raise TeamsError("the teams service is not available")
 
     async def post_message(self, tid: str, text: str, attachments: list[str] | None = None) -> None:
@@ -1079,8 +1089,9 @@ class FixtureTeams(TeamsSource):
         return t
 
     async def create_directive(
-        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str]
-    ) -> dict[str, Any]:
+        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str],
+        past_ok: bool = False, file_ids: list[str] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
         title = " ".join((title or "").split())[:200]
         missing = []
         if not title:

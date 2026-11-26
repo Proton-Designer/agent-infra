@@ -292,9 +292,12 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         for p in await oauth.pending(db):
             items.append({"kind": "oauth", "text": f"{p['host'] or p['client_name']}{' (self-registered, unverified)' if p.get('registered') else ''} wants to connect (code {p['code']})",
                           "ref": None, "href": "/dashboard/classic#oauth-section"})  # fmt: skip
-    from hub.teams import delivery
+    from hub.teams import delivery, reports
 
-    for d in await delivery.needs_a_look(db):  # TASK-210: a directive nobody is working
+    for d in [
+        *await delivery.needs_a_look(db),
+        *await reports.waiting_on_ayman(db),
+    ]:  # TASK-210: a directive nobody is working
         items.append(
             {
                 "kind": "directive",

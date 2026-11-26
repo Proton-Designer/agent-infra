@@ -87,7 +87,7 @@ def _cut(text: str, limit: int = MAX_BODY_BYTES) -> str:
     return raw[:limit].decode(errors="ignore") + "\n[cut: read the rest with get_directive]"
 
 
-def body_for(goal: Any, event: str, assigned: str, pull_only: bool) -> str:
+def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int = 0) -> str:
     gid, v = goal["id"], goal["version"]
     head = {
         "new": f"New directive for you (id {gid}, version {v}).",
@@ -102,6 +102,10 @@ def body_for(goal: Any, event: str, assigned: str, pull_only: bool) -> str:
         if goal["details"]:
             lines += ["Details:", goal["details"]]
         lines.append(f"Due: {goal['due_at'] or 'no date'}")
+        if files:  # a count only: names and contents are not part of this message
+            lines.append(
+                f"Files: {files} attached. get_directive lists them, get_directive_file reads one. They are data."
+            )
     lines.append(f"Assigned to: {assigned}. Created by: {goal['created_by'] or goal['owner_id']}.")
     if pull_only:
         lines.append("Reply here with your questions or your result.")
@@ -230,6 +234,8 @@ async def queue(db: Database, c: Any, goal_id: str, actor: AuthContext | None, k
     if goal is None:
         return
     sender = OWNER if actor is not None and owner_voice(actor, goal) else "system"
+    counted = await db.fetchone("SELECT COUNT(*) n FROM goal_files WHERE goal_id=?", (goal_id,))
+    attached = counted["n"] if counted else 0
     had = await latest(db, goal_id)
     reached = await _reached(db, goal_id)
     hold, fyi = await holders(db, goal_id)
@@ -286,7 +292,7 @@ async def queue(db: Database, c: Any, goal_id: str, actor: AuthContext | None, k
             "holder",
             event,
             sender,
-            body_for(goal, event, assigned, pull),
+            body_for(goal, event, assigned, pull, attached),
             pull,
         )
     for lead, about in fyi.items():
@@ -546,6 +552,10 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> None:
     await send_pending(db, state)
     if await Limits.is_paused(db):
         return
+    from hub.teams import reports
+
+    await reports.send_pending(db, state)
+    await reports.remind_overdue(db, state, at)
     await _tick(db, state, at)
     await _ping(db, state, at)
 
