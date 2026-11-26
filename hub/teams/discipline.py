@@ -90,6 +90,12 @@ STAGE = {
 }
 
 
+HANDOFF_RULE = (  # TASK-233
+    "When a task goes to review, blocked or complete, and before a compaction, write_handoff(task_id, goal, decisions, files, "
+    "next_steps): short pointers in your own words."
+)
+
+
 async def brief(db: Database, agent_id: str) -> dict[str, Any]:
     """The live block for `agent_id` (identity from the token). {"text": "", "teams": []} when it is on no team. Everything a teammate wrote
     (titles, names) is sanitised to one line and quoted as DATA: only the RULE line and the lines starting `You` are the hub's own."""
@@ -117,6 +123,10 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
     if any(t["lead_agent_id"] == agent_id for t in teams):
         lines.append(LEAD_RULE)
     text = ("\n".join(lines) + "\n" + RULE + "\n" + NEVER_BLOCK + " " + USE_LANES) if lines else ""
+    from hub.delivery import handoffs
+
+    if text and handoffs.ON:
+        text += "\n" + HANDOFF_RULE
     from hub.teams import delivery
 
     held = await delivery.pending(

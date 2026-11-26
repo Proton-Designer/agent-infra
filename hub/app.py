@@ -38,6 +38,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import digest, hook_presence
 from hub.delivery.digest_api import router as digest_router
+from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
 from hub.delivery.librarian_gate import Gate
@@ -217,6 +218,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
+    app.include_router(handoffs_router)
     app.include_router(digest_router)
     app.include_router(hook_presence.router)
     app.include_router(tasks_router)
