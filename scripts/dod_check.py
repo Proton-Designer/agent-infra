@@ -812,6 +812,51 @@ def check_context(db_path: Path, now: datetime, window_min: float = 10.0) -> lis
     ]
 
 
+def check_identity(db_path: Path, now: datetime, window_min: float = 5.0) -> list[Check]:
+    """TASK-204: no running team member is without its hub identity (the host supervisor's latest report). WARN names them. Read-only."""
+    cut = iso(now - timedelta(minutes=window_min))
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        try:
+            lost = [
+                r[0]
+                for r in con.execute(
+                    "SELECT s.agent_id FROM team_member_state s JOIN teams t ON t.id = s.team_id"
+                    " WHERE t.status IN ('running','paused') AND s.identity = 'lost' AND s.state <> 'down' AND s.reported_at >= ?"
+                    " ORDER BY s.agent_id",
+                    (cut,),
+                )
+            ]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return [
+            Check(
+                "identity",
+                "team member without its hub identity",
+                "WARN",
+                f"cannot read the team tables ({type(e).__name__})",
+            )
+        ]
+    if lost:
+        return [
+            Check(
+                "identity",
+                "team member without its hub identity",
+                "WARN",
+                f"running without it: {', '.join(lost)}",
+            )
+        ]
+    return [
+        Check(
+            "identity",
+            "team member without its hub identity",
+            "PASS",
+            "none reported",
+        )
+    ]
+
+
 def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
     rc, text = run(["ps", "-axo", "rss=,command="], 10)
     if rc != 0:
@@ -969,6 +1014,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
     )
     checks += check_pipeline(db, now)
     checks += check_context(db, now)
+    checks += check_identity(db, now)
     checks += check_ram(run)
     checks += check_neo4j_bind(run)
     return [c.scrub() for c in checks]

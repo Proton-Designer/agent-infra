@@ -313,8 +313,11 @@ def render_adopted_md(spec: TeamSpec) -> str:
     )
     return f"""# {spec.name}: an ADOPTED team (TASK-173)
 
-This team already ran when it was registered in the hub. The host supervisor only OBSERVES it: it reports each member's state and
-context % to the hub and never launches, restarts, kills, compacts or types into these windows (the overnight-session scripts own that).
+This team already ran when it was registered in the hub. The host supervisor reports each member's state and context % to the hub and
+never compacts, pauses, stops or types into these windows (the overnight-session scripts own that). It does keep every member ON the hub
+(TASK-204): a window that is missing or dead is restored (same session, same hub identity), and a member running without its identity is
+relaunched the same way at its next idle moment. Identities are never created, rotated or revoked. Taking the team down on purpose:
+`touch {spec.team_dir}/NO_RESTORE` first (remove it to turn restore back on).
 
 | member | existing tmux window | launch script (hub_channel wired) |
 |---|---|---|
@@ -327,7 +330,7 @@ when it is idle (RESUME_PLAN written, nothing in flight):
 2. In the same window run: `TEAM_SESSION_ID=<sid> bash {spec.team_dir}/members/<agent id>/launch.sh`
    (the script reads the member's hub token from the Keychain into the process env, uses the member's `mcp.json` and resumes the SAME session).
 3. The member re-reads its RESUME_PLAN and carries on. Nobody restarts anyone else.
-Nothing here is run by the hub or the supervisor.
+The supervisor does the same by itself; these steps are for doing it by hand.
 
 ## Pipeline rule (hard)
 {PIPELINE_RULE}

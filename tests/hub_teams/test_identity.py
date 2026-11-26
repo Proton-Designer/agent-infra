@@ -1,0 +1,372 @@
+"""TASK-204: every team member comes back WITH its hub identity: restore of dead adopted windows (same session, same identity), the
+identity check (anonymous or absent -> relaunch at idle only), the permission rules, and the facts the parsing rests on."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hub_teams import identity, launcher
+from hub_teams.hooks import session_start
+from hub_teams.spec import parse_spec, spec_dict_from_hub
+from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.test_adopted import E1, E2, LEAD, Rig, payload
+
+SID = {LEAD: "aaaaaaaa-0000-0000-0000-000000000001", E1: "aaaaaaaa-0000-0000-0000-000000000002",
+       E2: "aaaaaaaa-0000-0000-0000-000000000003"}  # fmt: skip
+WIN = {LEAD: "lead", E1: "eng1", E2: "eng2"}
+PROMPT = "❯ \n  ⏵⏵ bypass permissions on\n"
+
+
+class Host:
+    """A fake tmux + ps: windows hold at most one process; opening a window starts 'claude' from its launch.sh."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.sessions: dict[str, dict[str, int]] = {}
+        self.procs: dict[int, identity.Proc] = {1: identity.Proc(1, 0, 9e6, "/sbin/launchd")}
+        self.panes: dict[str, str] = {}
+        self.opened: list[str] = []
+        self.killed: list[str] = []
+        self.typed: list[Any] = []
+        self.pid = 100
+
+    # --- helpers
+    def start(self, window: str, command: str, age: float = 600.0, session: str = "agent-infra"):
+        self.pid += 1
+        self.sessions.setdefault(session, {})[window] = self.pid
+        self.procs[self.pid] = identity.Proc(self.pid, 1, age, command)
+        self.panes[window] = PROMPT
+        return self.pid
+
+    def claude(self, agent: str, named: bool = True, sid: str | None = None, **kw: Any) -> int:
+        md = self.home / ".agent-team" / "members" / agent
+        flags = f" --mcp-config {md / 'mcp.json'}" if named else ""
+        return self.start(WIN[agent], f"claude --resume {sid or SID[agent]} --model x{flags}", **kw)
+
+    def die(self, window: str, session: str = "agent-infra") -> None:
+        self.procs.pop(self.sessions[session].pop(window))
+        if not self.sessions[session]:
+            del self.sessions[session]
+
+    def ps(self) -> list[identity.Proc]:
+        return list(self.procs.values())
+
+    # --- the tmux interface
+    def has_session(self, s: str) -> bool:
+        return s in self.sessions
+
+    def windows(self, s: str) -> list[str]:
+        return list(self.sessions.get(s, {}))
+
+    def pane(self, s: str, w: str, lines: int = 60) -> str:
+        return self.panes.get(w, "")
+
+    def pane_command(self, s: str, w: str) -> str:
+        p = self.procs.get(self.sessions.get(s, {}).get(w, 0))
+        return "claude" if p and identity.is_claude(p.command) else "bash"
+
+    def pane_pid(self, s: str, w: str) -> int | None:
+        return self.sessions.get(s, {}).get(w)
+
+    def type(self, *a: Any) -> None:
+        self.typed.append(a)
+
+    def key(self, *a: Any) -> None:
+        pass
+
+    def new_session(self, s: str, w: str, cwd: str, cmd: str) -> bool:
+        return self.new_window(s, w, cwd, cmd)
+
+    def new_window(self, s: str, w: str, cwd: str, cmd: str) -> bool:
+        sh = Path(cmd.split(" ", 1)[1])
+        agent = sh.parent.name
+        sid = sh.read_text().split("TEAM_SESSION_ID:-")[1].split("}")[0]
+        self.claude(agent, sid=sid, age=1.0, session=s)
+        self.opened.append(agent)
+        return True
+
+    def kill_window(self, s: str, w: str) -> None:
+        self.killed.append(w)
+        self.die(w, s)
+
+    def kill_session(self, s: str) -> None:
+        raise AssertionError("never kills a session")
+
+
+class IdRig(Rig):
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        self.tmp = tmp
+        assert self.run().ok
+        self.reg.set_status("agent-hub", "running")
+        self.host = Host(self.home)
+        self.live: dict[str, bool] | None = None
+        self.logs: list[tuple[str, dict]] = []
+        plain = self.hub.member_state
+
+        def member_state(team, host, members, pause=None):
+            plain(team, host, members, pause)
+            return {"ok": True, "live": self.live if self.live is not None else {}}
+
+        self.hub.member_state = member_state  # type: ignore[method-assign]
+        self.projects = tmp / "projects" / "p"
+        self.projects.mkdir(parents=True)
+        for sid in SID.values():
+            (self.projects / f"{sid}.jsonl").write_text("{}\n")
+        for a, sid in SID.items():
+            identity.write_record(self.md(a), sid, "process", 1.0)
+        self.launcher.t = self.host  # type: ignore[assignment]
+        self.launcher._sleep = lambda s: None
+        self.sup = self.supervisor()
+
+    def supervisor(self) -> TeamSupervisor:
+        return TeamSupervisor(
+            "mini", self.hub, self.reg, self.launcher, self.prov, self.host,  # type: ignore[arg-type]
+            self.tmp / "usage.json", self.tmp / "projects", (self.tmp,), clock=lambda: self.now,
+            log=lambda e, kw: self.logs.append((e, kw)), procs=self.host.ps,
+        )  # fmt: skip
+
+    def md(self, agent: str) -> Path:
+        return self.home / ".agent-team" / "members" / agent
+
+    def tick(self, seconds: float = 0.0, step: float = 10.0) -> None:
+        self.sup.tick()
+        end = self.now + seconds
+        while self.now < end:
+            self.now += step
+            self.sup.tick()
+
+    def last_report(self) -> dict[str, dict]:
+        return {m["agent_id"]: m for m in self.hub.states[-1][2]}
+
+
+@pytest.fixture
+def idrig(tmp_path):
+    return IdRig(tmp_path)
+
+
+# ------------------------------------------------------------------ restore
+def test_a_lost_tmux_session_brings_every_member_back_as_the_same_session_with_its_identity(idrig):
+    idrig.tick(10)
+    assert idrig.host.opened == []  # not yet dead long enough
+    idrig.tick(30)
+    assert sorted(idrig.host.opened) == sorted(SID)
+    for a, sid in SID.items():
+        sh = (idrig.md(a) / "launch.sh").read_text()
+        assert f"TEAM_SESSION_ID:-{sid}" in sh and "not starting a blank one" in sh
+        p = idrig.host.procs[idrig.host.pane_pid("agent-infra", WIN[a])]
+        assert identity.session_of(p.command) == sid and identity.has_identity(
+            p.command, idrig.md(a) / "mcp.json"
+        )
+    assert not [c for c in idrig.hub.calls[3:] if c[0] in ("create_agent", "rotate", "revoke")]
+    idrig.tick(120)
+    assert len(idrig.host.opened) == 3 and idrig.host.killed == []
+
+
+def test_one_dead_pane_is_restored_alone_and_a_restarted_supervisor_duplicates_nothing(idrig):
+    for a in SID:
+        idrig.host.claude(a)
+    idrig.host.die("eng1")
+    idrig.tick(40)
+    assert idrig.host.opened == [E1] and idrig.host.killed == []
+    idrig.sup = idrig.supervisor()
+    idrig.tick(120)
+    assert idrig.host.opened == [E1]
+
+
+def test_a_bare_shell_with_something_running_in_it_is_left_alone(idrig):
+    for a in (LEAD, E2):
+        idrig.host.claude(a)
+    pid = idrig.host.start("eng1", "bash")
+    idrig.host.procs[999] = identity.Proc(999, pid, 5, "ssh somewhere")
+    idrig.host.panes["eng1"] = "$ "
+    idrig.tick(60)
+    assert idrig.host.opened == [] and idrig.host.killed == []
+    del idrig.host.procs[999]
+    idrig.tick(60)
+    assert idrig.host.opened == [E1] and idrig.host.killed == ["eng1"]
+
+
+def test_no_restore_without_a_resumable_session_when_held_or_when_it_runs_elsewhere(idrig):
+    idrig.host.claude(LEAD)
+    (idrig.projects / f"{SID[E1]}.jsonl").unlink()  # nothing to resume: never a blank session
+    idrig.host.start("elsewhere", f"claude --resume {SID[E2]}", session="other")
+    idrig.tick(60)
+    assert idrig.host.opened == []
+    skipped = [kw["member"] for e, kw in idrig.logs if e == "restore_skipped"]
+    assert sorted(skipped) == [E1, E2]  # said once each
+    (idrig.home / ".agent-team" / "NO_RESTORE").touch()
+    idrig.host.die("elsewhere", "other")
+    idrig.tick(60)
+    assert idrig.host.opened == []
+    (idrig.home / ".agent-team" / "NO_RESTORE").unlink()
+    idrig.tick(10)
+    assert idrig.host.opened == [E2]
+
+
+def test_a_stopped_adopted_team_is_not_restored(idrig):
+    idrig.reg.set_status("agent-hub", "stopped")
+    idrig.tick(90)
+    assert idrig.host.opened == []
+
+
+# ------------------------------------------------------------------ identity
+def test_an_anonymous_member_is_reported_lost_and_relaunched_only_after_idle_with_empty_input(
+    idrig,
+):
+    idrig.host.claude(LEAD)
+    idrig.host.claude(E2)
+    idrig.host.claude(E1, named=False)
+    idrig.host.panes["eng1"] = "✢ Working… (3s · esc to interrupt)\n" + PROMPT
+    idrig.tick(180)
+    assert idrig.host.opened == [] and idrig.last_report()[E1]["identity"] == "lost"
+    assert idrig.last_report()[E2]["identity"] == "ok"
+    idrig.host.panes["eng1"] = "❯ half a sentence Ayman is typ\n"
+    idrig.tick(180)
+    assert idrig.host.opened == []
+    idrig.host.panes["eng1"] = PROMPT
+    idrig.tick(50)
+    assert idrig.host.opened == []  # not idle long enough
+    idrig.tick(40)
+    assert idrig.host.opened == [E1] and idrig.host.killed == ["eng1"] and idrig.host.typed == []
+    assert [m for _, _, ms in idrig.hub.states for m in ms if m.get("identity_relaunched")][0][
+        "agent_id"
+    ] == E1
+    idrig.tick(300)
+    assert idrig.host.opened == [E1] and idrig.last_report()[E1]["identity"] == "ok"
+    told = [m for _, _, ms in idrig.hub.states for m in ms if m.get("identity_relaunched")]
+    assert len(told) == 1
+
+
+def test_identity_relaunches_stop_after_two_an_hour(idrig):
+    idrig.host.claude(LEAD)
+    idrig.host.claude(E2)
+    for _ in range(4):
+        if "eng1" in idrig.host.windows("agent-infra"):
+            idrig.host.die("eng1")
+        idrig.host.claude(E1, named=False)
+        idrig.tick(100)
+    assert idrig.host.opened == [E1, E1]
+    assert [e for e, _ in idrig.logs].count("identity_gave_up") == 1
+
+
+def test_absent_from_the_hub_needs_two_minutes_and_a_teammate_who_is_there(idrig):
+    for a in SID:
+        idrig.host.claude(a)
+    idrig.live = {a: False for a in SID}  # the hub (or the network), not the member
+    idrig.tick(600)
+    assert idrig.host.opened == [] and idrig.last_report()[E1]["identity"] == "ok"
+    idrig.live = {}  # hub paused: it says nothing
+    idrig.tick(300)
+    assert idrig.host.opened == []
+    idrig.live = {LEAD: True, E1: False, E2: True}
+    idrig.tick(100)
+    assert idrig.host.opened == []
+    idrig.tick(200)
+    assert idrig.host.opened == [E1]
+
+
+def test_managed_members_get_the_same_identity_check(idrig):
+    d = spec_dict_from_hub(payload(idrig.home))
+    d.update(mode="managed", tmux_session="", run_id="R")
+    d["home_dir"] = str(idrig.home)
+    spec = parse_spec(d, (idrig.tmp,))
+    idrig.reg.save(spec, "running")
+    session = spec.tmux_session
+    for m in spec.members:
+        md = launcher.member_dir(spec, m)
+        named = "" if m.agent_id == E1 else f" --mcp-config {md / 'mcp.json'}"
+        idrig.host.start(m.window, f"claude --resume {SID[m.agent_id]}{named}", session=session)
+    started: list[tuple[str, str]] = []
+    idrig.launcher.start_member = lambda s, m: started.append((m.agent_id, m.session_id)) or False  # type: ignore[method-assign]
+    idrig.tick(90)
+    assert started == [(E1, SID[E1])]
+
+
+# ------------------------------------------------------------------ the generated script, the hook, the parsing
+def test_launch_script_reads_the_lead_item_in_place_and_resume_only_refuses_a_blank_session(
+    idrig, tmp_path
+):
+    spec = idrig.reg.load("agent-hub")[0]  # type: ignore[index]
+    sh = launcher.render_launch_sh(
+        spec, spec.member(LEAD), "http://127.0.0.1:8700", resume_only=True
+    )
+    assert (
+        "-s agent-hub-team -a lead -w" in sh
+        and "|| security find-generic-password -s agent-hub-lead -a mini -w" in sh
+    )
+    eng = launcher.render_launch_sh(spec, spec.member(E1), "http://127.0.0.1:8700")
+    assert (
+        "agent-hub-agent-hub-eng1" not in eng
+    )  # only an identity that predates the team has a second place
+    f = tmp_path / "launch.sh"
+    f.write_text(launcher.render_launch_sh(spec, spec.member(E1), "http://127.0.0.1:8700", "echo", "echo t-{agent}", True)
+                 .replace("sleep 30", "true"))  # fmt: skip
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    r = subprocess.run(["bash", str(f)], capture_output=True, text=True, env=env, timeout=20)
+    assert r.returncode == 4 and "not starting a blank one" in r.stdout
+    r = subprocess.run(
+        ["bash", str(f)],
+        capture_output=True,
+        text=True,
+        env={**env, "TEAM_NEW_SESSION": "1"},
+        timeout=20,
+    )
+    assert r.returncode == 0 and "--session-id" in r.stdout
+
+
+def test_the_hook_records_the_session_and_a_newer_hook_record_beats_the_command_line(idrig):
+    md = idrig.md(E1)
+    new = "bbbbbbbb-0000-0000-0000-000000000009"
+    session_start.record_session(idrig.home / ".agent-team", E1, new)
+    assert identity.read_record(md)["session_id"] == new
+    proc = identity.Proc(1, 0, 100.0, f"claude --resume {SID[E1]}")
+    import time
+
+    identity.learn_session(md, proc, time.time())
+    assert identity.read_record(md)["session_id"] == new  # /clear since the process started
+    identity.learn_session(
+        md, identity.Proc(2, 0, 0.0, f"claude --resume {SID[E1]}"), time.time() + 3600
+    )
+    assert identity.read_record(md)["session_id"] == SID[E1]
+    for bad in ("../x", "x" * 36, ""):
+        session_start.record_session(idrig.home / ".agent-team", E1, bad)
+        session_start.record_session(idrig.home / ".agent-team", bad, new)
+    assert identity.read_record(md)["session_id"] == SID[E1]
+    assert not (idrig.home / ".agent-team" / "x").exists()
+
+
+def test_process_facts():
+    ps = identity.parse_ps(
+        "  10     1 01-02:03:04 bash /x/.claude/overnight/lead-handoff.sh\n"
+        "  11    10       05:00 claude hello --resume " + SID[LEAD] + "\n"
+        "  12    11       00:01 claude -p child\n  13     1       00:02 python /x/claude-code/scripts/hub_hook.py\n"
+    )
+    assert ps[0].age_s == 93784
+    assert identity.claude_under(ps, 10).pid == 11  # type: ignore[union-attr]
+    assert identity.claude_under(ps, 13) is None and identity.claude_under(ps, None) is None
+    assert identity.session_of(ps[1].command) == SID[LEAD]
+    assert (
+        identity.running_elsewhere(ps, SID[LEAD]) == 11
+        and identity.running_elsewhere(ps, SID[E1]) is None
+    )
+    assert identity.has_identity("claude --mcp-config /a/mcp.json", Path("/a/mcp.json"))
+    assert not identity.has_identity("claude --mcp-config /b/mcp.json", Path("/a/mcp.json"))
+    assert identity.input_is_empty("x\n│ ❯                │\n") and identity.input_is_empty(
+        '❯ Try "fix lint"\n'
+    )
+    for pane in ("❯ rm", "❯ 1. Yes\n  2. No", "no prompt here", ""):
+        assert not identity.input_is_empty(pane)
+
+
+def test_restore_member_is_the_only_way_into_an_adopted_window(idrig):
+    spec = idrig.reg.load("agent-hub")[0]  # type: ignore[index]
+    for call in (lambda: idrig.launcher.start_member(spec, spec.member(E1)), lambda: idrig.launcher.launch(spec),
+                 lambda: idrig.launcher.stop(spec)):  # fmt: skip
+        with pytest.raises(launcher.AdoptedTeam):
+            call()
+    assert idrig.host.opened == [] and idrig.host.killed == []

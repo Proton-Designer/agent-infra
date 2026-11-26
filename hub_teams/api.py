@@ -45,7 +45,7 @@ class HubApi(Protocol):
         host: str,
         members: list[dict[str, Any]],
         pause: dict[str, Any] | None = None,
-    ) -> None: ...
+    ) -> dict[str, Any] | None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
@@ -154,8 +154,8 @@ class HttpHubApi:
         host: str,
         members: list[dict[str, Any]],
         pause: dict[str, Any] | None = None,
-    ) -> None:
-        self._req(
+    ) -> dict[str, Any] | None:
+        return self._req(
             "PUT",
             f"/v1/teams/{quote(team_id, safe='')}/member-state",
             {"host": host, "members": members, "pause": pause},

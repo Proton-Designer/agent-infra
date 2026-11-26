@@ -155,7 +155,7 @@ async def _members(
 ) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT m.*, (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.revoked_at IS NULL) AS ready,"
-        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at,"
+        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at, s.identity,"
         # TASK-188: what the member is on = the title of its newest in-progress pipeline task; `since` of the untracked-work warning
         " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
@@ -190,6 +190,7 @@ async def _members(
             "ctx_pct": cv["pct"],
             "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
             "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
+            "identity_lost": bool(status and status != "down" and r["identity"] == "lost"),
         })  # fmt: skip
     return out
 
@@ -984,12 +985,18 @@ async def report_member_state(
             w = m.get("working_on") or None
             if w is not None:
                 w = str(w)[:200]
+            who = m.get("identity")
+            if who not in (None, "ok", "lost"):
+                raise HubError(422, "identity must be ok|lost")
             await c.execute(
-                "INSERT INTO team_member_state(team_id, agent_id, state, ctx_pct, working_on, host, last_active, reported_at)"
-                " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET state=excluded.state, ctx_pct=excluded.ctx_pct,"
-                " working_on=excluded.working_on, host=excluded.host, reported_at=excluded.reported_at,"
+                "INSERT INTO team_member_state(team_id, agent_id, state, ctx_pct, working_on, host, last_active, reported_at, identity,"
+                " identity_since) VALUES (?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(team_id, agent_id) DO UPDATE SET state=excluded.state, ctx_pct=excluded.ctx_pct,"
+                " working_on=excluded.working_on, host=excluded.host, reported_at=excluded.reported_at, identity=excluded.identity,"
+                " identity_since=CASE WHEN excluded.identity IS team_member_state.identity THEN team_member_state.identity_since"
+                " ELSE excluded.identity_since END,"
                 " last_active=CASE WHEN excluded.state='busy' THEN excluded.reported_at ELSE team_member_state.last_active END",
-                (team["id"], m["agent_id"], st, pct, w, host, ts if st == "busy" else None, ts),
+                (team["id"], m["agent_id"], st, pct, w, host, ts if st == "busy" else None, ts, who, ts if who else None),
             )  # fmt: skip
             ok.append(m["agent_id"])
         if (
@@ -998,10 +1005,20 @@ async def report_member_state(
             await team_status.store_pause(
                 c, team["id"], pause, ctx.agent_id
             )  # TASK-196: why/until when it paused (None clears)
+    from hub.teams import identity as team_identity
+
+    for m in members:  # TASK-204: the host relaunched a member to give it its identity back
+        if m.get("identity_relaunched") is True and m.get("agent_id") in ok:
+            await team_identity.note_relaunch(db, state, team, m["agent_id"])
     await cm.emit(
         state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
     )
-    return {"ok": True, "accepted": len(ok), "ignored": ignored}
+    return {
+        "ok": True,
+        "accepted": len(ok),
+        "ignored": ignored,
+        "live": await team_identity.live_map(db, sorted(active)),
+    }
 
 
 # ------------------------------------------------------------------------------------------ links

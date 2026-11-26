@@ -69,6 +69,11 @@ class Tmux:
         )
         return r.stdout.strip() if r.returncode == 0 else ""
 
+    def pane_pid(self, session: str, window: str) -> int | None:
+        r = self._run("display-message", "-p", "-t", self.target(session, window), "#{pane_pid}")
+        out = r.stdout.strip() if r.returncode == 0 else ""
+        return int(out) if out.isdigit() else None
+
     def type(self, session: str, window: str, text: str) -> None:
         t = self.target(session, window)
         self._run("send-keys", "-t", t, "-l", text)

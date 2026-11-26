@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -127,6 +128,23 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
     return "\n\n".join(parts)
 
 
+def record_session(team_dir: Path, agent: str, sid: str) -> None:
+    """TASK-204: remember this member's session id (it changes at /clear) so a restore resumes the same session. Never blocks."""
+    md = team_dir / "members" / agent
+    if (
+        not (sid and len(sid) == 36 and all(c in "0123456789abcdef-" for c in sid) and md.is_dir())
+        or not agent
+        or "/" in agent
+    ):
+        return
+    try:
+        tmp = md / "session.json.tmp"
+        tmp.write_text(json.dumps({"session_id": sid, "source": "hook", "at": time.time()}) + "\n")
+        os.replace(tmp, md / "session.json")
+    except OSError:
+        pass
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -135,6 +153,7 @@ def main() -> int:
     event = payload.get("source") or "startup"
     team_dir = Path(os.environ.get("AGENT_TEAM_DIR", "")).expanduser()
     agent = os.environ.get("AGENT_TEAM_AGENT", "")
+    record_session(team_dir, agent, str(payload.get("session_id") or ""))
     tasks = open_tasks(
         os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
     )

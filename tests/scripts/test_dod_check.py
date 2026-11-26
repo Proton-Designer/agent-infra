@@ -1002,3 +1002,28 @@ def test_context_row_warns_naming_live_claude_code_agents_that_have_not_reported
     old = tmp_path / "old.db"
     sqlite3.connect(old).execute("CREATE TABLE x(a)").connection.commit()
     assert dod.check_context(old, NOW)[0].status == "WARN"
+
+
+def test_identity_row_warns_naming_running_team_members_without_their_hub_identity(tmp_path):
+    db = tmp_path / "hub.db"
+    con = make_db(db)
+    con.execute(
+        "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('tt','TT','mini','running',?,?)",
+        (ts(days=3), ts(days=3)),
+    )
+    for agent, state, who, age in (
+        ("m-lost", "idle", "lost", 1),
+        ("m-ok", "idle", "ok", 1),
+        ("m-down", "down", "lost", 1),
+        ("m-old", "idle", "lost", 60),
+    ):
+        con.execute(
+            "INSERT INTO team_member_state(team_id, agent_id, state, identity, reported_at) VALUES ('tt',?,?,?,?)",
+            (agent, state, who, ts(hours=age / 60)),
+        )
+    con.commit()
+    [c] = dod.check_identity(db, NOW)
+    assert c.status == "WARN" and c.detail == "running without it: m-lost"
+    con.execute("UPDATE team_member_state SET identity='ok' WHERE agent_id='m-lost'")
+    con.commit()
+    assert dod.check_identity(db, NOW)[0].status == "PASS"
