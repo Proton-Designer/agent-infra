@@ -28,9 +28,22 @@ def test_a_read_that_forgets_a_note_is_refused_before_it_runs():
         "CALL db.index.fulltext.queryNodes('note_text', $q) YIELD node AS n RETURN n.title",
         "CALL db.index.fulltext.queryNodes('note_text', $q) YIELD node, score RETURN node.title",
         "MATCH p = shortestPath((a:Note)-[*..3]-(b:Note)) WHERE SEE(a) AND SEE(b) RETURN [x IN nodes(p) | x.title]",
+        # a node reached through its relationship or a path, never bound where SEE() could be asked of it
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN endNode(r).title",
+        "MATCH ()-[r]->() RETURN startNode(r).title",
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN ENDNODE( r ) AS other",
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() WITH endNode(r) AS m RETURN m.title",
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN properties(endNode(r))",
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN endNode(r) = n.title",
+        "MATCH (n:Note) WHERE SEE(n) MATCH p = (n)-[:LINKS_TO]->() RETURN p",
+        "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN [x IN nodes(p) | x.title]",
     ):
         with pytest.raises(scope.UnscopedRead):
             scope.scoped(PUB, bad)
+    # comparing which end a node is stays allowed
+    scope.scoped(
+        PUB, "MATCH (n:Note) WHERE SEE(n) MATCH (n)-[r]->() RETURN startNode(r) = n AS outgoing"
+    )
     q = scope.scoped(
         PUB, "MATCH (n:Note {drive_id: $id}) WHERE SEE(n) RETURN count(n)", {"id": "x"}
     )
