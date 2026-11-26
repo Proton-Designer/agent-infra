@@ -117,6 +117,45 @@ async def read_modes(reader: Neo4jReader, repeat: int, rng: random.Random) -> di
     return out
 
 
+async def v2_runs(
+    reader: Neo4jReader,
+    questions: Sequence[Question],
+    repeat: int,
+    *,
+    cold: bool = False,
+    used: set[str] | None = None,
+) -> dict[str, Any]:
+    """brain/search.py as search_notes runs it, the questions in turn (not one question back to back). `cold`: the cached
+    ranking is dropped before every search. `used`: the ids the usage prior is told were read."""
+    access = runner.caller()
+    times: list[float] = []
+    tokens: list[float] = []
+    await search.search(reader, access, questions[0].query, 8, None, [], "text", used)
+    for _ in range(repeat):
+        for q in questions:
+            if cold:
+                reader.__dict__.pop("_rankings", None)
+            start = time.perf_counter()
+            hits = await search.search(reader, access, q.query, 8, None, [], "text", used)
+            times.append((time.perf_counter() - start) * 1000)
+            tokens.append(estimate_tokens(hits))
+    return latency.summary(times) | {"tokens": round(sum(tokens) / len(tokens))}
+
+
+async def same_as_uncached(
+    reader: Neo4jReader, questions: Sequence[Question], used: set[str]
+) -> int:
+    """How many searches differ (ids, order or score) from ranking a freshly read corpus. Must be 0."""
+    access = runner.caller()
+    different = 0
+    for q in questions:
+        for prior in (None, used):
+            cached = await search.search(reader, access, q.query, 8, None, [], "text", prior)
+            fresh = search.rank(await reader.corpus(access), q.query, 8, None, [], [], prior)
+            different += cached != fresh
+    return different
+
+
 async def bench(url: str, password: str, args: argparse.Namespace) -> dict[str, Any]:
     rng = random.Random(24)
     graph = Neo4jGraph.connect(url, "neo4j", password, embeddings_enabled=True)
@@ -148,7 +187,14 @@ async def bench(url: str, password: str, args: argparse.Namespace) -> dict[str, 
             configs[name] = latency.summary([t for r in rows for t in r["ms"]]) | {
                 "tokens": round(sum(r["tokens"] for r in rows) / len(rows))
             }
+        used = {f"n{i:05d}" for i in range(0, args.notes, 3)}
+        configs["hybrid v2, cold ranking"] = await v2_runs(plain, questions, args.repeat, cold=True)
+        configs["hybrid v2, warm, in turn"] = await v2_runs(plain, questions, args.repeat)
+        configs["hybrid v2, warm, usage prior on"] = await v2_runs(
+            plain, questions, args.repeat, used=used
+        )
         return {
+            "differs_from_uncached": await same_as_uncached(plain, questions, used),
             "notes": args.notes,
             "questions": len(questions),
             "embedder": embedder.model,
@@ -164,7 +210,7 @@ async def bench(url: str, password: str, args: argparse.Namespace) -> dict[str, 
 def table(report: dict[str, Any]) -> str:
     lines = [
         f"{report['notes']} synthetic notes, {report['questions']} questions, embedder {report['embedder']}"
-        f" ({report['embedded']} embedded); in-memory Drive"
+        f" ({report['embedded']} embedded); in-memory Drive; cached v2 searches differing from uncached: {report['differs_from_uncached']}"
     ]
     for part in ("search", "read"):
         lines += ["", f"{part:<44} {'n':>5} {'p50 ms':>8} {'p95 ms':>8} {'tokens':>7}"]

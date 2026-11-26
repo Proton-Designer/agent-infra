@@ -146,3 +146,32 @@ async def test_cypher_read_runs_reads_and_neo4j_itself_refuses_writes(seeded: Ne
     with pytest.raises(Exception, match="(?i)read|write"):
         await seeded._run(scope.admin("CREATE (:Evil)", {}))  # noqa: SLF001
     assert (await seeded.cypher("MATCH (e:Evil) RETURN count(e) AS c", {}))[0][0]["c"] == 0
+
+
+async def test_the_corpus_stamp_moves_with_everything_the_corpus_is_built_from(
+    seeded: Neo4jReader,
+    g: Neo4jGraph,  # noqa: F811
+):
+    seen = [await seeded.corpus_stamp(PUB)]
+
+    async def moved(what: str) -> None:
+        now = await seeded.corpus_stamp(PUB)
+        assert now != seen[-1], what
+        seen.append(now)
+
+    assert await seeded.corpus_stamp(PUB) == seen[-1]  # reading changes nothing
+    await g.upsert_note(f("b9", "New.md", "Business/MHB/New.md"), n("New", "business/mhb"))
+    await moved("a new note")
+    await g.upsert_note(
+        f("b9", "New.md", "Business/MHB/New.md"), n("New", "business/mhb", summary="edited")
+    )
+    await moved("an edit")
+    await rows(
+        g,
+        "MATCH (a:Note {drive_id: 'b9'}), (b:Note {drive_id: 'b1'}) MERGE (a)-[:SUPERSEDED_BY]->(b)",
+    )
+    await moved("a successor edge with no note rewritten")
+    await g.upsert_note(f("b9", "New.md", "Personal/New.md"), n("New", "personal"))
+    await moved("a note moved out of sight")
+    await g.delete_note("b1")
+    await moved("a removed note")

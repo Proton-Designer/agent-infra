@@ -269,6 +269,18 @@ class Neo4jReader:
             "AS successors",
         ))  # fmt: skip
 
+    async def corpus_stamp(self, a) -> tuple[Any, ...]:
+        """What the corpus is built from, in four numbers (W2-4b): how many visible notes, the last time one was written, and
+        how many SUPERSEDED_BY edges they have (all, and to a visible note): those can move without a note being rewritten."""
+        rows = await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) RETURN count(n) AS notes, max(n.indexed_at) AS at, "
+            f"sum(size([(n)-[:{c.rel('SUPERSEDED_BY')}]->() | 1])) AS replaced, "
+            f"sum(size([(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE SEE(m) | 1])) AS successors",
+        ))  # fmt: skip
+        r = rows[0] if rows else {}
+        return (r.get("notes"), r.get("at"), r.get("replaced"), r.get("successors"))
+
     async def vector_candidates(self, a, query, type_, tags, limit):
         """Ids of the nearest visible notes; [] whenever embeddings are off or not usable (the search goes on without them)."""
         if self._embedder is None:
