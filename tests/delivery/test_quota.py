@@ -12,7 +12,7 @@ import pytest
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.console import agents as console_agents
-from hub.delivery import quota
+from hub.delivery import briefing, quota
 from hub.limits import get_limits
 from hub.messages import service as messages
 from tests.delivery.conftest import hub  # noqa: F401
@@ -97,11 +97,10 @@ async def test_only_a_fresh_reading_over_the_line_holds_a_request(on, pct, reset
         assert await quota.held(on.db, sent["seq"]) == {}
 
 
-async def test_owner_urgent_stop_notices_and_plain_chat_are_never_held(on):
+async def test_owner_stop_notices_and_plain_chat_are_never_held(on):
     boss, w1 = await pair(on)
     await usage(on, w1, 99)
     await dm(on, boss, "w1", "just so you know")
-    await dm(on, boss, "w1", "now please", requires_ack=True, data={"urgent": True})
     hubs_own = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
     stop = {"kind": "directive", "event": "stop", "to": "w1", "role": "holder"}
     await messages.send_dm(
@@ -111,7 +110,7 @@ async def test_owner_urgent_stop_notices_and_plain_chat_are_never_held(on):
     await messages.send_dm(
         on.db, owner, "w1", "from Ayman", requires_ack=True, limits=get_limits(on.app.state)
     )
-    assert await texts(on, w1) == ["just so you know", "now please", "stop that", "from Ayman"]
+    assert await texts(on, w1) == ["just so you know", "stop that", "from Ayman"]
     assert await on.db.fetchone("SELECT 1 FROM quota_holds") is None
 
 
@@ -222,3 +221,35 @@ async def test_the_agents_card_shows_the_five_hour_figure_and_what_it_is_holding
     )
     assert card["five_hour"] == 93
     assert "holding 1" in [f["label"] for f in card["flags"]]
+
+
+async def test_only_the_hub_or_ayman_can_say_urgent(on):
+    """eng2 review: data is the sender's, so a peer's `urgent` buys nothing."""
+    boss, w1 = await pair(on)
+    await usage(on, w1, 99)
+    sent = await dm(on, boss, "w1", "now!", requires_ack=True, data={"urgent": True})
+    assert list(await quota.held(on.db, sent["seq"])) == ["w1"]
+    hubs_own = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
+    sent = await messages.send_dm(
+        on.db,
+        hubs_own,
+        "w1",
+        "alarm",
+        data={"urgent": True},
+        requires_ack=True,
+        limits=get_limits(on.app.state),
+    )
+    assert await quota.held(on.db, sent["seq"]) == {}
+
+
+async def test_the_briefing_shows_held_items_as_held_not_as_waiting_for_an_answer(on):
+    boss, w1 = await pair(on)
+    await usage(on, w1, 99)
+    held = await dm(on, boss, "w1", "job", requires_ack=True)
+    got = await briefing.build(on.db, "w1")
+    assert got["summary"] == "1 for you, 0 need an answer, 1 held until your usage window resets"
+    [line] = got["items"]
+    assert "held until ~" in line and held["id"] in line and "ack wanted" not in line
+    await quota.release(on.db, on.app.state.notifier, datetime.now(UTC) + timedelta(hours=2))
+    got = await briefing.build(on.db, "w1")
+    assert "held" not in got["summary"] and "1 needs an answer" in got["summary"]

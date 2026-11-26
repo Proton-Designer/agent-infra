@@ -245,9 +245,7 @@ async def add_task(
             "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
             (team["room_id"], ctx.agent_id, ts),
         )
-    data: dict[str, Any] = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
-    if priority == "urgent":
-        data["urgent"] = True  # TASK-237: never held for a usage window
+    data = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
     sent = await messages.send_message(
         db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
         data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee else None,

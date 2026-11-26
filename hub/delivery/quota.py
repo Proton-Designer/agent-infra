@@ -6,7 +6,7 @@ A reading older than FRESH_S, or from a window that has already reset, is "unkno
 
 At or above LITE %: everything that would not be delivered whole under admission control (TASK-230) arrives as a header only.
 At or above HOLD %: a NEW request for work addressed to that agent is held until its window resets. Never held: anything from
-Ayman, anything marked urgent (data.urgent = true), a stop or unassign notice, and anything that asks for nothing.
+Ayman, anything the hub itself (`system`) marks urgent, a stop or unassign notice, and anything that asks for nothing.
 
 A held message is left out of the agent's inbox, push and wakes. On release the hub sends it one short notice naming the ids:
 the agent may have read past them meanwhile, so the cursor alone would lose them."""
@@ -166,7 +166,8 @@ async def hold_new(
 ) -> None:
     """Inside the transaction that stores the message, so no reader can see it before it is held."""
     data = data if isinstance(data, dict) else {}
-    if sender == OWNER or data.get("urgent") is True or kind == "system":
+    # urgency is server state: Ayman (never held), or the hub's own `system` saying so. A peer's data.urgent buys nothing.
+    if sender == OWNER or kind == "system" or (sender == "system" and data.get("urgent") is True):
         return
     if not wants_work(sender, kind, data, requires_ack):
         return
