@@ -197,3 +197,26 @@ async def test_the_tool_text_tells_agents_not_to_resend() -> None:
         and "message_status" in send
     )
     assert "do not resend" in ask and "MY OWN" in ask and "check_after_s" in ask
+
+
+async def test_a_public_or_external_caller_cannot_ask_even_about_its_own_message(hub) -> None:
+    """eng1 review M1: the status shows when others received and read, which cloud connectors are not told."""
+    lead = await hub.make("lead", scopes=WORK)
+    for tier in ("public", "external"):
+        cloud = await hub.make(f"cloud-{tier}", tier, scopes=["hub:read", "hub:send"])
+        async with hub.db.write() as c:
+            await c.execute("UPDATE agents SET contact_policy='open'")
+        if tier == "external":  # it cannot open a DM, only answer in one it is already in
+            opened = await hub.client.post(
+                f"/v1/dm/cloud-{tier}/messages", headers=hub.h(lead), json={"body": "hi"}
+            )
+            assert opened.status_code == 201, opened.text
+        r = await hub.client.post("/v1/dm/lead/messages", headers=hub.h(cloud), json={"body": "x"})
+        assert r.status_code == 201 and "delivery" not in r.json(), r.text
+        got = await hub.client.get(f"/v1/messages/{r.json()['id']}/status", headers=hub.h(cloud))
+        assert (
+            got.status_code == 403 and "delivered_at" not in got.text and "read_at" not in got.text
+        )
+    from hub.mcp import tools
+
+    assert tools.REGISTRY["message_status"].public is False

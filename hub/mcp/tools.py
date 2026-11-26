@@ -447,7 +447,9 @@ async def send(
 @tool(
     "Where one of MY OWN messages is now: per recipient replied | working | read | queued (with position and eta_s: it WILL be "
     "read, do not resend) | delivered | offline (not connected, with last_seen) | paused, and check_after_s. Use it instead of "
-    "resending or assuming the recipient is offline."
+    "resending or assuming the recipient is offline.",
+    read_only=True,
+    public=False,  # it shows when others received and read: owner and local agents only
 )
 async def message_status(
     ctx: Context,

@@ -228,6 +228,10 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
     from hub.delivery import receipts
     from hub.rooms.errors import HubError
 
+    if (
+        tier not in PRESENCE_TIERS
+    ):  # when others received and read is not a cloud connector's to know
+        raise HubError(403, "message status is for the owner's and local agents")
     m = await db.fetchone(
         "SELECT room_id, seq, created_at FROM messages WHERE id=? AND sender_id=?",
         (message_id, agent_id),
