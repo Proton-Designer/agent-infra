@@ -14,10 +14,11 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, host_metrics, launcher, policies
+from hub_teams import charter, dialogs, host_metrics, identity, launcher, policies
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -37,6 +38,22 @@ CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
 BACKOFF_CAP_S = 300.0
 CRASHLOOP_N = 4  # more than this many restarts inside 10 minutes = a crash loop
+# TASK-204: restore and identity
+DEAD_FOR_S = 20.0  # an adopted window must look dead this long (someone may be restarting claude in it by hand)
+ABSENT_FOR_S = 120.0  # running with its own mcp.json but not on the hub this long = identity lost
+IDLE_FOR_S = 60.0  # relaunch for identity only after this long idle with an empty input box
+IDENTITY_MAX_PER_H = (
+    2  # then stop trying and say so: a bad token must not restart a member for ever
+)
+DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out loud
+SHELL_DEAD_S = (
+    300.0  # a window with a bare shell is replaced only after this long with an EMPTY command line
+)
+TRANSCRIPT_FRESH_S = 60.0  # a transcript written this recently: someone is using the session
+LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never look idle)
+HOLD_FILE = (
+    "NO_RESTORE"  # `<home>/.agent-team/NO_RESTORE`: someone is taking the team down on purpose
+)
 
 
 class TeamSupervisor:
@@ -53,6 +70,7 @@ class TeamSupervisor:
         roots: tuple[Path, ...] | None = None,
         clock: Callable[[], float] = time.time,
         log: Callable[[str, dict[str, Any]], None] | None = None,
+        procs: Callable[[], list[identity.Proc]] = identity.read_procs,
     ):
         self.host, self.api, self.reg, self.launcher, self.prov, self.t = (
             host,
@@ -79,6 +97,22 @@ class TeamSupervisor:
             log=lambda s: self.log("teardown", msg=s),
         )
         self._last_report: dict[str, float] = {}
+        self.procs = procs
+        self._live: dict[
+            str, dict[str, bool]
+        ] = {}  # team -> agent id -> on the hub (last report's answer)
+        self._ident: dict[
+            str, dict[str, str]
+        ] = {}  # team -> agent id -> ok|lost (the heartbeat reads it)
+        self._events: dict[
+            str, set[str]
+        ] = {}  # team -> members relaunched for identity, not yet told to the hub
+        self._since: dict[
+            tuple[str, str, str], float
+        ] = {}  # (kind, team, agent) -> when first seen so
+        self._refreshed: set[str] = (
+            set()
+        )  # adopted teams whose member files this process has rewritten
 
     def _stop_for_teardown(self, spec: TeamSpec) -> None:
         if self.reg.status(spec.slug) is not None:
@@ -110,6 +144,31 @@ class TeamSupervisor:
             return None
         tr = launcher.transcript_for(m.session_id, self.projects_dir)
         return policies.context_pct(tr) if tr else None
+
+    def _transcript(self, sid: str) -> Path | None:
+        return launcher.transcript_for(sid, self.projects_dir)
+
+    def _proc(self, spec: TeamSpec, m: Member, procs: list[identity.Proc]) -> identity.Proc | None:
+        pid_of = getattr(self.t, "pane_pid", None)
+        if pid_of is None or not procs:
+            return None
+        if not self.t.has_session(spec.tmux_session) or m.window not in self.t.windows(
+            spec.tmux_session
+        ):
+            return None
+        return identity.claude_under(procs, pid_of(spec.tmux_session, m.window))
+
+    def _dead(self, spec: TeamSpec, m: Member, procs: list[identity.Proc]) -> bool:
+        """An adopted member is dead only when nothing says otherwise: no window, or a bare shell with no status line, no claude under
+        it and no other child process (someone's ssh or editor in that pane is left alone)."""
+        if self._proc(spec, m, procs) is not None or self._adopted_alive(spec, m):
+            return False
+        s = spec.tmux_session
+        if not self.t.has_session(s) or m.window not in self.t.windows(s):
+            return True
+        pid_of = getattr(self.t, "pane_pid", None)
+        pid = pid_of(s, m.window) if pid_of else None
+        return pid is None or not identity.has_children(procs, pid)
 
     def _adopted_alive(self, spec: TeamSpec, m: Member) -> bool:
         """An adopted window is up when it exists AND either its foreground process is not a bare shell or its pane shows Claude's status
@@ -146,6 +205,233 @@ class TeamSupervisor:
                 }
             )
         self._report(spec, now, status, facts)
+
+    # ------------------------------------------------------------------ TASK-204: restore and identity (the main loop only)
+    def _held(self, spec: TeamSpec) -> bool:
+        return (spec.team_dir / HOLD_FILE).exists()
+
+    def _for(self, kind: str, spec: TeamSpec, m: Member, cond: bool, now: float) -> float:
+        """How long `cond` has held for this member (0 when it does not)."""
+        key = (kind, spec.slug, m.agent_id)
+        if not cond:
+            self._since.pop(key, None)
+            return 0.0
+        return now - self._since.setdefault(key, now)
+
+    def restore_adopted(self, spec: TeamSpec, now: float) -> None:
+        """Bring back every adopted member whose window is missing or dead: same session, same identity. Live members are not touched."""
+        if spec.slug not in self._refreshed and spec.team_dir.is_dir():
+            # once per supervisor start: the member files (also used by hand and by start-team.sh) match this code
+            launcher.install_bin(spec)
+            for m in spec.members:
+                self.launcher.write_files(spec, m)
+            self._refreshed.add(spec.slug)
+        if self._held(spec):
+            return
+        mem = self.reg.memory(spec.slug)
+        procs = self.procs()
+        if not procs:
+            return  # `ps` failed: know nothing, start nothing
+        for m in spec.members:
+            dead = self._dead(spec, m, procs)
+            window = dead and self.t.has_session(spec.tmux_session)
+            window = window and m.window in self.t.windows(spec.tmux_session)
+            need = DEAD_FOR_S
+            if window:  # a shell someone may be using: only an empty command line, and only after 5 minutes of it
+                need, dead = SHELL_DEAD_S, identity.shell_line_is_empty(self._styled(spec, m))
+            if self._for("dead", spec, m, dead, now) < need or not dead:
+                continue
+            sid = identity.restorable_session(
+                launcher.member_dir(spec, m), m.session_id, self._transcript
+            )
+            why = (
+                self._session_in_use(spec, m, sid, procs)
+                if sid
+                else "no recorded session with a transcript to resume"
+            )
+            if why:
+                if self._once(mem, "no_restore", m, why):
+                    self.log("restore_skipped", team=spec.slug, member=m.agent_id, reason=why)
+                continue
+            mem.get("no_restore", {}).pop(m.agent_id, None)
+            self._restart(spec, m, mem, now, sid)
+            procs = self.procs()
+        self.reg.save_memory(spec.slug, mem)
+
+    @staticmethod
+    def _once(mem: dict[str, Any], key: str, m: Member, value: str) -> bool:
+        seen = mem.setdefault(key, {})
+        if seen.get(m.agent_id) == value:
+            return False
+        seen[m.agent_id] = value
+        return True
+
+    def _styled(self, spec: TeamSpec, m: Member) -> str:
+        styled = getattr(self.t, "pane_styled", None)
+        return styled(spec.tmux_session, m.window) if styled else self._pane(spec, m)
+
+    def _session_in_use(
+        self,
+        spec: TeamSpec,
+        m: Member,
+        sid: str,
+        procs: list[identity.Proc],
+        own_pid: int | None = None,
+        transcript_too: bool = True,
+    ) -> str:
+        """Why this session must not be resumed now ("" = it is free): resuming a live conversation twice corrupts it. `own_pid` is the
+        process about to be replaced."""
+        if identity.running_elsewhere([p for p in procs if p.pid != own_pid], sid):
+            return "its session is already running elsewhere on this host"
+        for (
+            slug
+        ) in self.reg.slugs():  # a claude that took it with /resume shows no id on its command line
+            loaded = self.reg.load(slug)
+            if loaded is None:
+                continue
+            for other in loaded[0].members:
+                if (slug, other.agent_id) == (spec.slug, m.agent_id):
+                    continue
+                proc = self._proc(loaded[0], other, procs)
+                rec = identity.read_record(launcher.member_dir(loaded[0], other))
+                if proc is not None and proc.pid != own_pid and rec.get("session_id") == sid:
+                    return f"its session is live in {other.agent_id}'s pane"
+        tr = self._transcript(sid) if transcript_too else None
+        try:
+            if tr is not None and time.time() - tr.stat().st_mtime < TRANSCRIPT_FRESH_S:
+                return "its transcript was written in the last minute"
+        except OSError:
+            pass
+        return ""
+
+    def check_lost(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], lost: bool, now: float
+    ) -> None:
+        """Without its identity for 15 minutes (never idle, held, or given up): one message to the lead (Ayman for the lead)."""
+        told = mem.setdefault("lost_alert", {})
+        held = self._for("lost", spec, m, lost, now)
+        if not lost:
+            told.pop(m.agent_id, None)
+            return
+        if held < LOST_ALERT_S or told.get(m.agent_id):
+            return
+        to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+        try:
+            self.api.send_dm(
+                to,
+                f"{m.agent_id} ({m.role_title}) has been running without its hub identity for 15 minutes and has not been "
+                f"relaunched. It is in tmux window {spec.tmux_session}:{m.window}.",
+                {"kind": "team_identity_lost", "team_id": spec.slug, "agent_id": m.agent_id},
+            )
+        except ApiError as e:
+            self.log("lost_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+            return
+        told[m.agent_id] = True
+        self.log("identity_lost_alert", team=spec.slug, member=m.agent_id)
+
+    def check_dialogs(self, spec: TeamSpec, now: float) -> None:
+        """A member never sits at a dialog unnoticed: after 2 minutes its lead (Ayman for the lead) gets one message. Nothing is typed."""
+        mem = self.reg.memory(spec.slug)
+        told = mem.setdefault("dialog_alert", {})
+        for m in spec.members:
+            up = self.t.has_session(spec.tmux_session) and m.window in self.t.windows(
+                spec.tmux_session
+            )
+            waiting = up and dialogs.showing_dialog(self._pane(spec, m))
+            held = self._for("dialog", spec, m, waiting, now)
+            if not waiting:
+                told.pop(m.agent_id, None)
+                continue
+            if held < DIALOG_ALERT_S or told.get(m.agent_id):
+                continue
+            to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+            try:
+                self.api.send_dm(
+                    to,
+                    f"{m.agent_id} ({m.role_title}) has been waiting at a dialog for 2 minutes in tmux window "
+                    f"{spec.tmux_session}:{m.window}. It needs a keypress there.",
+                    {"kind": "team_member_dialog", "team_id": spec.slug, "agent_id": m.agent_id},
+                )
+            except ApiError as e:
+                self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+                continue  # tried again next tick
+            told[m.agent_id] = True
+            self.log("member_dialog", team=spec.slug, member=m.agent_id)
+        self.reg.save_memory(spec.slug, mem)
+
+    def check_identity(self, spec: TeamSpec, status: str, now: float) -> None:
+        """A running member must be its team agent: its own mcp.json on the command line and, after 2 minutes, on the hub. One that is
+        not is relaunched at its next idle moment (never mid-turn, never over typed input), at most twice an hour."""
+        procs = self.procs()
+        mem = self.reg.memory(spec.slug)
+        states = self._ident.setdefault(spec.slug, {})
+        live = self._live.get(spec.slug) or {}
+        for m in spec.members:
+            proc = self._proc(spec, m, procs)
+            if proc is None:
+                states.pop(m.agent_id, None)  # down or unknown: nothing to judge
+                self.check_lost(spec, m, mem, False, now)
+                self._for("idle", spec, m, False, now)
+                continue
+            md = launcher.member_dir(spec, m)
+            identity.learn_session(md, proc, now)
+            named = identity.has_identity(proc.command, md / "mcp.json")
+            # absent from the hub counts only when a teammate IS there: otherwise it is the hub or the network, not this member
+            absent = (
+                named
+                and proc.age_s >= ABSENT_FOR_S
+                and live.get(m.agent_id) is False
+                and any(v for a, v in live.items() if a != m.agent_id)
+            )
+            absent_s = self._for("absent", spec, m, absent, now)
+            lost = not named or (absent and absent_s >= ABSENT_FOR_S)
+            states[m.agent_id] = "lost" if lost else "ok"
+            self.check_lost(spec, m, mem, lost, now)
+            pane = self._pane(spec, m)
+            idle = (
+                lost
+                and not policies.pane_busy(pane)
+                and not policies.pane_compacting(pane)
+                and identity.input_is_empty(self._styled(spec, m))
+            )
+            if self._for("idle", spec, m, idle, now) < IDLE_FOR_S or not idle:
+                continue
+            if status != "running" or self._held(spec) or m.agent_id in mem.get("ops", {}):
+                continue
+            times = [
+                t for t in mem.setdefault("identity", {}).get(m.agent_id, []) if now - t < 3600
+            ]
+            sid = identity.restorable_session(
+                md, identity.session_of(proc.command) or m.session_id, self._transcript
+            )
+            why = ""
+            if not sid:
+                why = "no session to resume"
+            elif len(times) >= IDENTITY_MAX_PER_H:
+                why = "relaunched twice in an hour"
+            elif not self.launcher.token_available(spec, m):
+                why = "no hub token found for it: a relaunch would only take it down"
+            else:
+                why = self._session_in_use(spec, m, sid, procs, own_pid=proc.pid)
+            if why:
+                if self._once(mem, "identity_gave_up", m, why):
+                    self.log("identity_gave_up", team=spec.slug, member=m.agent_id, reason=why)
+                continue
+            mem["identity"][m.agent_id] = [*times, now]
+            mem.get("identity_gave_up", {}).pop(m.agent_id, None)
+            self.reg.save_memory(spec.slug, mem)  # counted before it is done: a crash must not loop
+            if spec.adopted:
+                ok = self.launcher.restore_member(spec, m, sid)
+            else:
+                ok = self.launcher.start_member(spec, replace(m, session_id=sid))
+            ok = ok and self.launcher.settle_member(spec, m)
+            for kind in ("idle", "absent"):
+                self._since.pop((kind, spec.slug, m.agent_id), None)
+            if ok:
+                self._events.setdefault(spec.slug, set()).add(m.agent_id)
+                self._last_report.pop(spec.slug, None)
+            self.log("identity_relaunch", team=spec.slug, member=m.agent_id, ok=ok)
+        self.reg.save_memory(spec.slug, mem)
 
     def _idle(self, spec: TeamSpec, m: Member, checks: int = 2, gap: float = 0.0) -> bool:
         for _ in range(checks):
@@ -482,8 +768,14 @@ class TeamSupervisor:
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
         if spec.adopted:
+            if status == "running":
+                self.restore_adopted(spec, now)
+            self.check_identity(spec, status, now)
+            self.check_dialogs(spec, now)
             self.observe(spec, status, now)
             return
+        self.check_identity(spec, status, now)
+        self.check_dialogs(spec, now)
         mem = self.reg.memory(spec.slug)
         pol = spec.policies
         # hard stop
@@ -519,10 +811,10 @@ class TeamSupervisor:
             if op:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
             elif m.agent_id in mem.get("restart_at_idle", []) and not busy:
-                mem["restart_at_idle"].remove(m.agent_id)
-                self.launcher.start_member(spec, m)
-                self.launcher.settle_member(spec, m)
-                self.log("model_restart", team=spec.slug, member=m.agent_id)
+                if self.launcher.start_member(spec, m):  # else (config busy) it stays queued
+                    mem["restart_at_idle"].remove(m.agent_id)
+                    self.launcher.settle_member(spec, m)
+                    self.log("model_restart", team=spec.slug, member=m.agent_id)
             elif (
                 status == "running" and pct is not None
             ):  # an unknown context is never compacted on a guess
@@ -559,7 +851,9 @@ class TeamSupervisor:
         self._report(spec, now, status, facts)
 
     # ------------------------------------------------------------------ crash restart with backoff
-    def _restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float) -> None:
+    def _restart(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float, sid: str = ""
+    ) -> None:
         times = [t for t in mem.setdefault("restarts", {}).get(m.agent_id, []) if now - t < 600]
         backoff = min(5 * 2 ** max(len(times) - 1, 0), BACKOFF_CAP_S) if times else 0
         if times and now - times[-1] < backoff:
@@ -570,7 +864,21 @@ class TeamSupervisor:
             len(times) > CRASHLOOP_N
         ):  # a member that keeps dying: say so once per window instead of restarting in silence
             self._crashloop_alert(spec, m, mem, now, len(times))
-        ok = self.launcher.start_member(spec, m)
+        if spec.adopted:
+            ok = self.launcher.restore_member(spec, m, sid)
+        else:  # the recorded session (it changes at `/clear`), else the one the spec fixes
+            sid = identity.restorable_session(
+                launcher.member_dir(spec, m), m.session_id, self._transcript
+            )
+            why = (
+                self._session_in_use(spec, m, sid, self.procs(), transcript_too=False)
+                if sid
+                else ""
+            )
+            if why:
+                self.log("restart_skipped", team=spec.slug, member=m.agent_id, reason=why)
+                return
+            ok = self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id))
         settled = self.launcher.settle_member(spec, m) if ok else False
         self.log(
             "member_restart",
@@ -680,10 +988,21 @@ class TeamSupervisor:
         if p:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
+        events = set(self._events.get(spec.slug, ()))
+        for f in facts:
+            if f["state"] != "down":
+                f["identity"] = self._ident.get(spec.slug, {}).get(f["agent_id"])
+            if f["agent_id"] in events:
+                f["identity_relaunched"] = True
         try:
-            self.api.member_state(spec.slug, self.host, facts, pause)
+            out = self.api.member_state(spec.slug, self.host, facts, pause)
         except ApiError as e:
+            self._live.pop(spec.slug, None)
             self.log("report_failed", team=spec.slug, error=str(e))
+            return
+        self._events.get(spec.slug, set()).difference_update(events)
+        live = out.get("live") if isinstance(out, dict) else None
+        self._live[spec.slug] = live if isinstance(live, dict) else {}
 
 
 def _iso(t: float) -> str:

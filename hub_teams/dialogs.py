@@ -1,10 +1,12 @@
-"""First-run / restart dialogs of Claude Code (v2.1.331), answered unattended (same approach as the Jarvis l6 supervisor).
+"""Claude Code dialogs seen when a member (re)starts (checked on 2.1.332).
 
-  * folder trust and bypass-permissions: the cursor starts on "No, exit": Down, Enter
-  * "N new MCP servers found": a checklist where Enter TOGGLES the row under the cursor: Space any unticked row, Down to
-    "Enable selected", Enter  (launched members use --strict-mcp-config, so this should not appear; handled for safety)
-  * development channels warning: the cursor is already on "1. I am using this for local development": Enter
-`answer_once` presses at most one dialog's keys and says which; `settle` loops until the main prompt shows.
+NOTHING THAT GRANTS A PERMISSION IS ANSWERED BY READING THE SCREEN. Folder trust and the bypass-permissions acceptance are set in
+config before the launch (hub_teams.trust, the member's settings.json); a new-MCP-server prompt or any other prompt is left on screen
+and the supervisor says so after 2 minutes. Only two kinds are answered, and only when the dialog's own structure is what ends the
+pane (title, its exact option lines, its key hint as the LAST line: the same words quoted in a transcript sit above the input box):
+  * the resume prompts for an old, large session: always the SAME conversation in full, never a summary or a new one
+  * the development-channels warning for exactly `server:hub`, the channel this launcher itself puts on the command line (Claude Code
+    has no setting that records this acceptance)
 """
 
 from __future__ import annotations
@@ -13,41 +15,87 @@ import re
 import time
 from collections.abc import Callable
 
+MODE_FOOTERS = ("bypass permissions on", "accept edits on", "shift+tab to cycle", "? for shortcuts")
+KEY_HINT = re.compile(r"^(Enter to [a-z]+|Esc to [a-z ]+|Space to select)\b")
+CHOOSE_HINT = re.compile(r"^(Enter to confirm|Esc to (cancel|dismiss|resume))( · Esc to \w+)?$")
+SUMMARY, FULL, NEVER = (
+    "Resume from summary (instant, recommended)",
+    "Resume full session as-is",
+    "Don't ask again",
+)
+LOOK_BACK = 12  # lines above the options in which the dialog's title must be
+
+
+def _lines(pane: str) -> list[str]:
+    return [s for ln in pane.splitlines() if (s := ln.strip().strip("│").strip())]
+
+
+def _menu(pane: str, options: tuple[str, ...]) -> tuple[int, list[str]] | None:
+    """(selected index, the lines above) when the pane ENDS in a menu of exactly these options followed by its key hint."""
+    lines = _lines(pane)
+    if len(lines) < len(options) + 1 or not CHOOSE_HINT.match(lines[-1]):
+        return None
+    block = lines[-1 - len(options) : -1]
+    selected = []
+    for i, (line, want) in enumerate(zip(block, options, strict=True)):
+        m = re.fullmatch(rf"(?P<cur>❯\s*)?(\d+\.\s+)?{re.escape(want)}(\s{{2,}}.*)?", line)
+        if not m:
+            return None
+        if m["cur"]:
+            selected.append(i)
+    if len(selected) != 1:
+        return None
+    return selected[0], lines[: -1 - len(options)][-LOOK_BACK:]
+
+
+def _which(pane: str) -> tuple[str, int, int] | None:
+    """(kind, selected, wanted) for the dialogs that may be answered."""
+    got = _menu(pane, (SUMMARY, FULL, NEVER))
+    if got and any(re.fullmatch(r"This session is .+ old and .+ tokens\.", x) for x in got[1]):
+        return "resume", got[0], 1
+    got = _menu(pane, ("Resume", "Start a new conversation"))
+    if got and any(x.startswith("This conversation has been inactive for ") for x in got[1]):
+        return "resume", got[0], 0
+    got = _menu(pane, ("I am using this for local development", "Exit"))
+    if (
+        got
+        and "WARNING: Loading development channels" in got[1]
+        and "Channels: server:hub" in got[1]
+    ):
+        return "channels", got[0], 0
+    return None
+
 
 def answer_once(
     pane: str, key: Callable[[str], None], sleep: Callable[[float], None] = time.sleep
 ) -> str:
-    """Return the dialog kind answered ("trust", "mcp", "channels") or "" when the pane shows none."""
-    if "No, exit" in pane and ("Yes, I trust" in pane or "Yes, I accept" in pane):
-        key("Down")
+    """Return the dialog kind answered ("resume", "channels") or "" (nothing is pressed)."""
+    found = _which(pane)
+    if not found:
+        return ""
+    kind, selected, wanted = found
+    for _ in range(abs(wanted - selected)):
+        key("Down" if wanted > selected else "Up")
         sleep(0.3)
-        key("Enter")
-        return "trust"
-    if re.search(r"new MCP servers? found", pane) and "Enable selected" in pane:
-        for ln in [ln for ln in pane.splitlines() if re.search(r"\[(✔| )\]", ln)]:
-            if "[ ]" in ln:
-                key("Space")
-                sleep(0.2)
-            key("Down")
-            sleep(0.2)
-        key("Enter")
-        return "mcp"
-    if "I am using this for local development" in pane and "Exit" in pane:
-        key("Enter")
-        return "channels"
-    return ""
+    key("Enter")
+    return kind
+
+
+def showing_dialog(pane: str) -> bool:
+    """Something is waiting for a keypress: a dialog's key hint ends the pane, with no input box mode line."""
+    tail = _lines(pane)[-3:]
+    return not any(f in x for x in tail for f in MODE_FOOTERS) and any(
+        KEY_HINT.match(x) for x in tail
+    )
 
 
 def at_prompt(pane: str) -> bool:
-    """The main input is showing: the mode footer and the prompt glyph, and no dialog still on screen."""
+    """The main input is showing: the prompt glyph and the mode footer under it, and no dialog."""
+    tail = _lines(pane)[-8:]
     return (
-        (
-            "bypass permissions on" in pane
-            or "accept edits on" in pane
-            or "shift+tab to cycle" in pane
-        )
-        and "❯" in pane
-        and "No, exit" not in pane
+        any(f in x for x in tail[-4:] for f in MODE_FOOTERS)
+        and any(x.startswith("❯") for x in tail)
+        and not showing_dialog(pane)
     )
 
 
@@ -60,7 +108,8 @@ def settle(
     poll: float = 1.5,
     on_dialog: Callable[[str], None] | None = None,
 ) -> bool:
-    """Answer every dialog in sequence until the main prompt shows twice in a row. False on timeout."""
+    """Wait until the main prompt shows twice in a row, answering what `answer_once` may. False on timeout (a prompt nobody may
+    answer stays up)."""
     end, clean = clock() + timeout, 0
     while clock() < end:
         p = get_pane()

@@ -415,7 +415,9 @@ async def test_member_state_reports(hub):
     }
     assert (await t.call("e1", "PUT", "/v1/teams/kg2/member-state", json=body)).status_code == 403
     r = await t.call("director", "PUT", "/v1/teams/kg2/member-state", json=body)
-    assert r.json() == {"ok": True, "accepted": 1, "ignored": 1}
+    got = r.json()
+    assert (got["ok"], got["accepted"], got["ignored"]) == (True, 1, 1)
+    assert set(got["live"]) and not any(got["live"].values())  # TASK-204: nobody is connected
     m = next(
         x
         for x in (await t.call("owner", "GET", "/v1/teams/kg2")).json()["members"]

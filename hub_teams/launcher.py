@@ -18,11 +18,12 @@ import os
 import shlex
 import shutil
 import stat
+import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from hub_teams import dialogs
+from hub_teams import dialogs, identity, trust
 from hub_teams.spec import Member, TeamSpec
 from hub_teams.tmuxio import SHELLS, Tmux
 
@@ -62,7 +63,11 @@ def desktop_allowed(spec: TeamSpec, m: Member) -> bool:
 def render_settings(spec: TeamSpec, m: Member) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
+    # the team's bypass mode was chosen when it was created: recorded as the documented setting (read from --settings), so the
+    # one-time acceptance dialog does not appear and nothing answers it off the screen
+    bypass = spec.policies.permission_mode == "bypassPermissions"
     return {
+        **({"skipDangerousModePermissionPrompt": True} if bypass else {}),
         "permissions": {"defaultMode": spec.policies.permission_mode, "deny": deny},
         "hooks": {
             "SessionStart": [
@@ -114,28 +119,89 @@ def render_mcp(hub_url: str, hub_repo: Path) -> dict:
     }
 
 
+def token_command(spec: TeamSpec, m: Member, token_cmd: str = "") -> str:
+    """The shell that prints this member's hub token. token_cmd: tests and scratch proofs only ("{agent}" = the member's id)."""
+    q = shlex.quote
+    cmd = (
+        token_cmd.replace("{agent}", q(m.agent_id))
+        or f"security find-generic-password -s {q(KEYCHAIN_ITEM)} -a {q(m.agent_id)} -w"
+    ) + " 2>/dev/null"
+    if (
+        m.existing and not token_cmd
+    ):  # an adopted identity that predates the team (the build lead): its own Keychain item, read in place, never copied
+        cmd += f" || security find-generic-password -s {q('agent-hub-' + m.agent_id)} -a {q(spec.host)} -w 2>/dev/null"
+    return cmd
+
+
+# Claude Code asks "resume from summary?" for an old, large session (age >= 70 min and >= 100k tokens by default): unattended nobody
+# answers, so the thresholds are put out of reach. dialogs.py answers it too, should a version ignore these.
+NO_RESUME_PROMPT = "export CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=100000000 CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=2000000000"
+# a parent Claude session's variables must not reach a member (the tmux server may have been started from one)
+PARENT_VARS = (
+    "CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN "
+    "CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT"
+)
+
+
+def adopted_flags(spec: TeamSpec, m: Member) -> list[str]:
+    """An adopted member keeps the profile it had: the flags last seen on its command line, else its model and the team's permission
+    mode."""
+    seen = identity.safe_flags(identity.read_record(member_dir(spec, m)).get("flags"))
+    if "--model" not in seen:
+        seen = ["--model", m.model, *seen]
+    if "--dangerously-skip-permissions" not in seen and "--permission-mode" not in seen:
+        mode = spec.policies.permission_mode
+        seen += (
+            ["--dangerously-skip-permissions"]
+            if mode == "bypassPermissions"
+            else ["--permission-mode", mode]
+        )
+    return seen
+
+
 def render_launch_sh(
-    spec: TeamSpec, m: Member, hub_url: str, claude: str = "claude", token_cmd: str = ""
+    spec: TeamSpec,
+    m: Member,
+    hub_url: str,
+    claude: str = "claude",
+    token_cmd: str = "",
+    resume_only: bool = False,
 ) -> str:
     md = member_dir(spec, m)
     effort = f"--effort {shlex.quote(m.effort)} " if m.effort else ""
     q = shlex.quote
-    get_token = (
-        token_cmd or f"security find-generic-password -s {q(KEYCHAIN_ITEM)} -a {q(m.agent_id)} -w"
-    )  # token_cmd: tests only
+    get_token = token_command(spec, m, token_cmd)
+    fresh = (
+        f'if [ -n "${{TEAM_NEW_SESSION:-}}" ]; then SESS=(--session-id "$SID" --name {q(m.window if spec.adopted else m.agent_id)}); else echo "no transcript for session $SID: not starting a blank one in its place"; sleep 30; exit 4; fi'
+        if resume_only
+        else f'SESS=(--session-id "$SID" --name {q(m.agent_id)})'
+    )
+    mcp = (
+        f"--mcp-config {q(str(md / 'mcp.json'))} --dangerously-load-development-channels server:hub"
+    )
+    if spec.adopted:
+        # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
+        flags = " ".join(q(f) for f in adopted_flags(spec, m))
+        run = f'exec {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'
+    else:
+        run = (
+            f'exec {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\\n'
+            f"  --setting-sources project,local --settings {q(str(md / 'settings.json'))} \\\n"
+            f"  --strict-mcp-config {mcp}"
+        )
     return f"""#!/usr/bin/env bash
 # Generated by hub_teams for {m.agent_id} (team {spec.slug}). Do not edit: it is rewritten on every launch.
 # The hub token is read from the Keychain into the claude process env only: never a file, never a command line.
 set -uo pipefail
 cd {q(str(spec.home_dir))} || {{ echo "no team home {spec.home_dir}"; sleep 30; exit 2; }}
-HUB_TOKEN="$({get_token} 2>/dev/null || true)"
+HUB_TOKEN="$({get_token} || true)"
 [ -n "$HUB_TOKEN" ] || {{ echo "{m.agent_id}: no token in Keychain item {KEYCHAIN_ITEM}"; sleep 30; exit 3; }}
+unset {PARENT_VARS}
+{NO_RESUME_PROMPT}
 export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
-if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else SESS=(--session-id "$SID" --name {q(m.agent_id)}); fi
-exec {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\
-  --setting-sources project,local --settings {q(str(md / "settings.json"))} \\
-  --strict-mcp-config --mcp-config {q(str(md / "mcp.json"))} --dangerously-load-development-channels server:hub
+if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
+{run}
 """
 
 
@@ -146,6 +212,7 @@ def write_member_files(
     hub_repo: Path | None = None,
     claude: str = "claude",
     token_cmd: str = "",
+    resume_only: bool = False,
 ) -> Path:
     md = member_dir(spec, m)
     md.mkdir(parents=True, exist_ok=True)
@@ -154,7 +221,7 @@ def write_member_files(
         json.dumps(render_mcp(hub_url, hub_repo or repo_root()), indent=1) + "\n"
     )
     sh = md / "launch.sh"
-    sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd))
+    sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd, resume_only))
     _exe(sh)
     return sh
 
@@ -166,7 +233,7 @@ class AdoptedTeam(RuntimeError):
 def _never_adopted(spec: TeamSpec) -> None:
     if spec.adopted:
         raise AdoptedTeam(
-            f"{spec.slug} is adopted: its tmux windows are never launched, restarted or killed by the host"
+            f"{spec.slug} is adopted: its tmux windows are never launched or stopped as a team by the host (restore_member only)"
         )
 
 
@@ -200,14 +267,47 @@ class TeamLauncher:
             return False
         return self.t.pane_command(s, m.window) not in SHELLS
 
+    def write_files(self, spec: TeamSpec, m: Member) -> Path:
+        return write_member_files(
+            spec,
+            m,
+            self.hub_url,
+            self.hub_repo,
+            self.claude,
+            self.token_cmd,
+            resume_only=spec.adopted,
+        )
+
+    def token_available(self, spec: TeamSpec, m: Member) -> bool:
+        """Would launch.sh get a token? Asked before a LIVE member is replaced. The value stays inside that one shell: only the exit
+        status comes back."""
+        script = f'[ -n "$({token_command(spec, m, self.token_cmd)} || true)" ]'
+        try:
+            r = subprocess.run(["bash", "-c", script], capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return r.returncode == 0
+
     def start_member(self, spec: TeamSpec, m: Member) -> bool:
         _never_adopted(spec)
-        sh = write_member_files(spec, m, self.hub_url, self.hub_repo, self.claude, self.token_cmd)
+        return self._open_window(spec, m)
+
+    def restore_member(self, spec: TeamSpec, m: Member, session_id: str) -> bool:
+        """TASK-204, the ONE way an adopted member is (re)started: resume `session_id` (never a blank session) under its existing hub
+        identity. The supervisor calls this only for a window that is missing or dead, or idle without its identity."""
+        install_bin(spec)
+        return self._open_window(spec, replace(m, session_id=session_id))
+
+    def _open_window(self, spec: TeamSpec, m: Member) -> bool:
+        sh = self.write_files(spec, m)
+        # in config, so no trust prompt needs answering. Busy = nothing is killed or started now; the supervisor tries again
+        if trust.ensure_trusted(spec.home_dir) is None:
+            return False
         cmd = f"bash {shlex.quote(str(sh))}"
         s = spec.tmux_session
+        if self.t.has_session(s) and m.window in self.t.windows(s):
+            self.t.kill_window(s, m.window)  # replaced; killing the last window ends the session
         if self.t.has_session(s):
-            if m.window in self.t.windows(s):
-                self.t.kill_window(s, m.window)  # a dead pane (shell only) is replaced
             return self.t.new_window(s, m.window, str(spec.home_dir), cmd)
         return self.t.new_session(s, m.window, str(spec.home_dir), cmd)
 

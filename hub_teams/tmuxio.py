@@ -69,6 +69,18 @@ class Tmux:
         )
         return r.stdout.strip() if r.returncode == 0 else ""
 
+    def pane_styled(self, session: str, window: str, lines: int = 40) -> str:
+        """Like `pane`, with the colour/attribute escapes (to tell faint placeholder text from typed text)."""
+        r = self._run(
+            "capture-pane", "-e", "-p", "-t", self.target(session, window), "-S", f"-{lines}"
+        )
+        return r.stdout if r.returncode == 0 else ""
+
+    def pane_pid(self, session: str, window: str) -> int | None:
+        r = self._run("display-message", "-p", "-t", self.target(session, window), "#{pane_pid}")
+        out = r.stdout.strip() if r.returncode == 0 else ""
+        return int(out) if out.isdigit() else None
+
     def type(self, session: str, window: str, text: str) -> None:
         t = self.target(session, window)
         self._run("send-keys", "-t", t, "-l", text)
