@@ -79,6 +79,7 @@ NODE_TYPES = frozenset({"resume", "tmux", "codex"})
 # W2-3: wake a Codex session through its app-server on the machine's loopback. Off unless set; admin-configured only
 CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
 _THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
 HTTP_TYPES = frozenset({"routine", "ntfy"})
 UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
 GITHUB_TYPES = frozenset({"github_comment"})
@@ -1097,6 +1098,35 @@ class WakeDispatcher:
             await c.execute(
                 "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
             )
+        if error == CODEX_AUTH_REJECTED:
+            await self._codex_refused(wid)
+
+    async def _codex_refused(self, wid: str) -> None:
+        """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,
+        once an hour per agent."""
+        row = await self.db.fetchone("SELECT agent_id, at FROM wake_log WHERE id=?", (wid,))
+        if row is None:
+            return
+        agent = row["agent_id"]
+        earlier = await self.db.fetchone(
+            "SELECT 1 FROM wake_log WHERE agent_id=? AND error=? AND id != ? AND julianday(at) > julianday(?) - 1.0/24",
+            (agent, CODEX_AUTH_REJECTED, wid, row["at"]),
+        )
+        if earlier is not None:
+            return
+        try:
+            await system_posts.notify_owner(
+                self.db,
+                self.notifier,
+                f"Codex wake for {agent} failed: its app-server refused the hub node's token. Check "
+                "HUB_NODE_CODEX_TOKEN_FILE and the server's --ws-token-file on that machine.",
+                {"alert": "codex_auth", "agent": agent},
+                cls=attention.INTERRUPT,  # a broken bridge
+                subject=f"codex-auth:{agent}",
+                source=attention.HUB,
+            )
+        except Exception:  # never fail the wake loop over an alert
+            log.exception("codex refusal alert failed")
 
     async def _log(
         self,

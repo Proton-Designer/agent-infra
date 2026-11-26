@@ -4,6 +4,7 @@ https://developers.openai.com/codex/app-server (a real `codex app-server` is not
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from contextlib import asynccontextmanager
@@ -215,3 +216,43 @@ async def test_the_node_takes_no_host_and_no_odd_values_from_the_hub(home, targe
             never,
         )
     assert no.value.code == code and codex.HOST == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    "status,code",
+    [(401, "codex_auth_rejected"), (403, "codex_auth_rejected"), (500, "codex_handshake_rejected")],
+)
+async def test_a_server_that_refuses_the_handshake_is_never_followed_by_typing(home, status, code):  # noqa: F811
+    async def never(ws):
+        raise AssertionError("no connection should be accepted")
+
+    def refuse(connection, request):
+        return connection.respond(status, "no")
+
+    async with serve(never, "127.0.0.1", 0, process_request=refuse) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        runner = FakeRunner()
+        res = await HubNode(settings(home), lambda: "tok", runner).execute(
+            req(port, session_id=SESSION)
+        )
+    assert res["ok"] is False and res["error"] == code and runner.calls == []
+
+
+async def test_a_handshake_that_times_out_falls_back_like_a_refused_connection(home):  # noqa: F811
+    held: list[asyncio.StreamWriter] = []
+
+    async def silent(reader, writer):
+        held.append(writer)
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert await codex.poke(port, None, timeout_s=0.5) == codex.UNREACHABLE
+        runner = FakeRunner()
+        node = HubNode(settings(home, codex_timeout_s=0.5), lambda: "tok", runner)
+        assert (await node.execute(req(port, session_id=SESSION)))["ok"] is True
+        assert any("send-keys" in c[0] for c in runner.calls)
+    finally:
+        for w in held:
+            w.close()
+        server.close()

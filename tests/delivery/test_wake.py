@@ -1066,3 +1066,32 @@ async def test_a_codex_wake_is_off_by_default_admin_only_and_goes_to_the_machine
     await rig.say("sender", room)
     assert node.queue.empty()
     assert (await rig.log("cdx"))[-1]["error"] == "codex_off"
+
+
+async def test_a_refused_codex_token_is_a_failed_wake_and_one_fixed_line_for_ayman(
+    rig, monkeypatch
+):
+    from hub.delivery import wake as W
+
+    monkeypatch.setattr(W, "CODEX_ON", True)
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("cdx", {"type": "codex", "target": {"port": 4500}}, machine="mini")
+    room = await rig.dm("sender", "cdx")
+    for n in range(2):  # twice within the hour: one line
+        rig.clock.t += timedelta(minutes=20)
+        await rig.say("sender", room)
+        data = None
+        while not node.queue.empty():
+            data = node.queue.get_nowait()[1]
+        assert data is not None, n
+        assert await rig.d.on_result(
+            "node-mini", {"id": data["id"], "ok": False, "error": "codex_auth_rejected"}
+        )
+    assert [(r["ok"], r["error"]) for r in await rig.log("cdx")] == [(0, "codex_auth_rejected")] * 2
+    lines = await rig.hub.db.fetchall(
+        "SELECT body, room_id FROM messages WHERE json_extract(data,'$.alert')='codex_auth'"
+    )
+    [line] = lines
+    assert line["room_id"] == "dm:ayman:system" and line["body"].startswith(
+        "Codex wake for cdx failed:"
+    )

@@ -16,14 +16,15 @@ import json
 from typing import Any
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import InvalidStatus, WebSocketException
 
 from hub_node.actions import TMUX_TEXT
 
 HOST = "127.0.0.1"
 TIMEOUT_S = 10.0
 MAX_FRAME = 4 * 1024 * 1024
-UNREACHABLE = "codex_unreachable"  # the one outcome the tmux doorbell may take over from
+UNREACHABLE = "codex_unreachable"  # refused or timed out before any answer: the one outcome tmux may take over from
+AUTH_REJECTED = "codex_auth_rejected"  # a server IS there and refused the token: the hub tells Ayman; nothing is typed
 
 
 class _Rpc(Exception):
@@ -116,6 +117,10 @@ async def poke(
                 return await _poke(ws, thread_id)
     except _Rpc:
         return "codex_rpc_error"
-    except (TimeoutError, OSError, WebSocketException, ValueError, AttributeError, TypeError):
-        # nothing was acknowledged. Before the handshake = no server there; after it = a server that misbehaved
+    except InvalidStatus as e:  # it answered the handshake with an HTTP refusal
+        return AUTH_REJECTED if e.response.status_code in (401, 403) else "codex_handshake_rejected"
+    except (ConnectionRefusedError, TimeoutError):
+        # before the handshake = no server answers there; after it = a server that stopped talking
         return "codex_protocol_error" if connected else UNREACHABLE
+    except (OSError, WebSocketException, ValueError, AttributeError, TypeError):
+        return "codex_protocol_error"  # something answered and made no sense: never type into whatever it is
