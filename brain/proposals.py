@@ -274,6 +274,14 @@ def forget_in(path: str, note_id: str) -> None:
         db.execute("DELETE FROM proposals WHERE note_id=?", (note_id,))
 
 
+def _moved(writer: Any, note_id: str, base: str) -> bool:
+    """Is the note a different revision now? False when it cannot be read at all (that refusal stands as it is)."""
+    try:
+        return writer.drive.get(note_id).get("modifiedTime") != base
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def apply(
     path: str, writer: Any, proposal_id: str, actor: str, now: datetime | None = None
 ) -> dict[str, Any]:
@@ -319,8 +327,9 @@ def apply(
             else:
                 writer.move_note(note, op["new_parent_id"])
         except WriteRefused as e:
-            if "changed" in str(e):  # it moved between our read and the write: nothing was written
-                return end("stale", "note changed")
+            # whose fault is asked of the NOTE, not of the refusal's words (guards add their own, TASK-245)
+            if _moved(writer, p["note_id"], p["base_modified"]):
+                return end("stale", "note changed")  # it moved between our read and the write
             return end("rejected", str(e))
         return end("applied")
     finally:

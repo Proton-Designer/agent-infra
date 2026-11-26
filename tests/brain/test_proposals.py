@@ -100,6 +100,27 @@ def test_a_refused_write_is_rejected_and_a_drive_failure_leaves_it_waiting(world
     assert proposals.lease(db, MD, "next")
 
 
+def test_stale_or_rejected_is_decided_by_the_note_not_by_the_refusals_words(world, monkeypatch):
+    from brain.write_mcp import WriteRefused
+
+    drive, writer, db = world
+
+    def guard(*a):  # a guard that happens to say "changed" while the note did not move
+        raise WriteRefused("too much of the note would be changed: use smaller steps")
+
+    first = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    monkeypatch.setattr(writer, "edit_note", guard)
+    assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "rejected"
+
+    def raced(*a):  # somebody else wrote between the applier's read and the write
+        drive._touch(MD)  # noqa: SLF001
+        raise WriteRefused("read it again")
+
+    second = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
+    monkeypatch.setattr(writer, "edit_note", raced)
+    assert proposals.apply(db, writer, second["id"], "librarian")["state"] == "stale"
+
+
 def test_only_one_small_change_is_stored_never_the_note(world):
     drive, writer, db = world
     base = mt(drive, MD)
