@@ -4,9 +4,14 @@ loop caps: only with HUB_COMMS_V2_PAIR_LIMIT set."""
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 
+from hub.auth.deps import AuthContext
 from hub.limits import manager
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
 from tests.hubtest import as_, hub
 
 
@@ -154,3 +159,84 @@ async def test_without_the_loop_caps_a_group_room_behaves_as_before(tmp_path, mo
             )
             is None
         )
+
+
+class Free:
+    """No rate limit in the way: the loop breakers are what is under test."""
+
+    async def guard_paused(self, *a):
+        return None
+
+    async def check_send(self, *a):
+        return None
+
+    async def peek_send(self, *a):
+        return None
+
+
+def who(agent: str) -> AuthContext:
+    return AuthContext(
+        agent,
+        "claude_code",
+        "local",
+        "permanent",
+        None,
+        frozenset({"hub:read", "hub:send", "hub:tasks"}),
+        "t",
+    )
+
+
+async def say(db, rid, sender, to, body="x", **kw):
+    limits = cast(Any, Free())
+    return await messages.send_message(
+        db, who(sender), rid, body, mentions=[to], limits=limits, **kw
+    )
+
+
+async def test_fifty_rounds_of_a_lead_dispatching_to_three_engineers_all_pass(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, "alice", "bob", "carol", "dave")  # alice leads
+        for n in range(50):
+            eng = ("bob", "carol", "dave")[n % 3]
+            work = await say(db, rid, "alice", eng, f"task {n}", kind="task", task=True)
+            assert work["hop"] == 0, n
+            ack = await say(db, rid, eng, "alice", "on it")
+            done = await say(db, rid, eng, "alice", "done, see the task", kind="status")
+            assert max(ack["hop"], done["hop"]) < 6, (n, ack, done)
+
+
+async def test_directive_and_report_messages_of_the_hub_start_and_close_their_chain(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, "alice", "bob")
+        for n in range(20):
+            ask = await say(
+                db, rid, "alice", "bob", f"ask {n}", data={"kind": "ask"}, from_hub=True
+            )
+            rep = await say(
+                db, rid, "bob", "alice", f"report {n}", data={"kind": "report"}, from_hub=True
+            )
+            assert (ask["hop"], rep["hop"]) == (0, 0), n
+
+
+@pytest.mark.parametrize(
+    "ring", [("alice", "bob", "carol"), ("alice", "bob", "carol", "dave")], ids=["3", "4"]
+)
+async def test_a_ring_of_chatter_is_still_stopped_after_real_work_in_the_room(tmp_path, ring):
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, *ring)
+        await say(db, rid, ring[0], ring[1], "task", kind="task", task=True)
+        got = []
+        with pytest.raises(HubError):
+            for i in range(12):
+                got.append(
+                    (await say(db, rid, ring[i % len(ring)], ring[(i + 1) % len(ring)]))["hop"]
+                )
+        assert got == [0, 1, 2, 3, 4, 5], got
+
+
+async def test_nobody_but_the_hub_can_claim_the_anchoring_kinds(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, "alice", "bob")
+        for kind in ("ask", "report", "decision", "event", "directive"):
+            r = await post(c, rid, "alice", "bob", data={"kind": kind})
+            assert r.status_code == 422, kind

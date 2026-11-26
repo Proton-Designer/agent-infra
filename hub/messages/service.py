@@ -92,15 +92,38 @@ async def _person_spoke_at(conn: Any, room_id: str) -> int:
     return row["s"] if row else 0
 
 
+# Comms v2 §6: work anchored to the hub is not chatter. `x` is a message row. A task assignment, a directive or an ask STARTS a
+# chain of its own; a report CLOSES its chain; the hub's decisions and events never count. `data.kind` of these is refused from
+# anyone but the hub (reserved.check_data), so a sender cannot claim it.
+_ANCHOR_SQL = (
+    "(x.kind='task' OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=x.id)"
+    " OR lower(COALESCE(json_extract(x.data,'$.kind'),'')) LIKE 'directive%'"
+    " OR lower(COALESCE(json_extract(x.data,'$.kind'),'')) IN ('ask','report','decision','event'))"
+)
+
+
+def _is_anchor(kind: str, task: bool, data: dict[str, Any] | None) -> bool:
+    word = str((data or {}).get("kind") or "").strip().lower()
+    return (
+        task
+        or kind == "task"
+        or word.startswith("directive")
+        or word in ("ask", "report", "decision", "event")
+    )
+
+
 async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) -> list[Any]:
     """W2-1: what an agent's post that @mentions someone in a group room continues. Every chain in which somebody @mentioned the
     sender since a person last spoke there (that is what handed them the turn): the chain's NEWEST message, if it is still
-    inside the idle window. So two agents at each other, and a ring of any size (A to B to C to A), are one chain, and posting
+    inside the idle window. Only free chatter: a chain that a task, directive or ask started, or that holds a report, is not
+    continued (a lead handing out work and hearing back is not a loop). So two agents at each other, and a ring of any size (A to B to C to A), are one chain, and posting
     twice cannot slip past the limit. Without this, top-level @mentions stayed at hop 0 for ever."""
     spoke = await _person_spoke_at(conn, room_id)
     async with conn.execute(
         "SELECT COALESCE(m.chain_id, m.id) AS chain, MAX(m.seq) AS s FROM messages m WHERE m.room_id=? AND m.seq > ?"
         " AND m.mentions IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?)"
+        f" AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id AND (x.id=COALESCE(m.chain_id, m.id)"
+        f" OR x.chain_id=COALESCE(m.chain_id, m.id)) AND {_ANCHOR_SQL})"
         " GROUP BY chain ORDER BY s DESC LIMIT 20",
         (room_id, spoke, sender_id),
     ) as cur:
@@ -128,6 +151,7 @@ async def _compute_hop(
     tier: str,
     now_ts: str,
     mentions: list[str] | None = None,
+    anchor: bool = False,  # this message is itself a task assignment, directive, ask or report
 ) -> tuple[int, str | None, str | None]:
     """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
@@ -136,6 +160,8 @@ async def _compute_hop(
     a new top-level DM message after a long silence starts a new chain."""
     if not _is_agent(sender_kind, tier):
         return 0, None, None
+    if anchor and room["kind"] != "dm" and limits_cfg.PAIR_LIMIT:
+        return 0, None, None  # new work: a chain of its own
     before = []
     answered: list[Any] = []
     if root is not None:
@@ -397,7 +423,15 @@ async def _insert(
                 raise HubError(422, "thread_root not found in this room")
             root = parent["thread_root"] or parent["id"]  # flatten replies-to-replies
         hop, chain, answers = await _compute_hop(
-            c, room, root, ctx.agent_id, sender_kind, ctx.tier, ts, mentions
+            c,
+            room,
+            root,
+            ctx.agent_id,
+            sender_kind,
+            ctx.tier,
+            ts,
+            mentions,
+            _is_anchor(kind, task, json.loads(data_json) if data_json else None),
         )
         if hop >= HOP_LIMIT:
             raise _HopLimit(root, mention=answers is not None)
