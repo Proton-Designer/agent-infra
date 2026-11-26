@@ -17,6 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from brain import doctor
+from brain import search as hybrid
 from brain.docs import (
     EXPORT_MARKDOWN,
     EXPORT_PLAIN,
@@ -168,11 +169,14 @@ async def search_notes(
         raise BrainError(422, "mode must be hybrid, text or vector")
     if mode == "vector" and not state.reader.vector_enabled:
         raise BrainError(422, "vector search is not enabled (BRAIN_EMBEDDINGS is off); use text")
+    limit = MAX_LIMIT if state.budgets else k
+    kind, wanted = type.casefold() if type else None, [t.casefold() for t in tags or []]
     try:
-        rows = await state.reader.search(
-            access, query, min(offset + (MAX_LIMIT if state.budgets else k), MAX_LIMIT) if state.budgets else k,
-            type.casefold() if type else None, [t.casefold() for t in tags or []], mode,
-        )  # fmt: skip
+        if state.search == "hybrid" and mode != "vector":  # TASK-219; vector-only stays as it was
+            used = state.usage.used_ids() if state.usage else None
+            rows = await hybrid.search(state.reader, access, query, limit, kind, wanted, mode, used)
+        else:
+            rows = await state.reader.search(access, query, limit, kind, wanted, mode)
     except ModelMismatch as e:
         raise BrainError(409, f"vector search refused: {e}; use mode=text") from None
     except EmbedError:

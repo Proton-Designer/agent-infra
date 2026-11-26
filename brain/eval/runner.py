@@ -4,19 +4,20 @@ The report holds question ids, classes and numbers only: no query text, note ids
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from statistics import fmean
 from typing import Any
 
+from brain import search
 from brain.eval import metrics
 from brain.eval.questions import DRAFT, Question
 from brain.mcp.access import Access, from_introspection
 from brain.mcp.reader import BrainReader
 from brain.mcp.tools import wrap
+from brain.usage import estimate_tokens
 
-# config name -> the `mode` given to reader.search. v1 = text only; hybrid = what search_notes does by default
-CONFIGS = {"v1": "text", "hybrid": "hybrid"}
+# v1 = text only; hybrid = what search_notes does by default; v2 = BRAIN_SEARCH=hybrid (brain/search.py, no usage prior)
+CONFIGS = {"v1": "text", "hybrid": "hybrid", "v2": "hybrid"}
 
 
 def caller(domains: Sequence[str] = ()) -> Access:
@@ -36,14 +37,18 @@ async def run_config(
     for q in questions:
         if not any(q.grades.values()):
             continue  # nothing to score against (counted as skipped in the report)
-        hits = await reader.search(access, q.query, metrics.K, None, [], mode)
+        if config == "v2":
+            hits = await search.search(reader, access, q.query, metrics.K, None, [], mode)
+            hits = [{k: v for k, v in h.items() if k != "matched_by"} for h in hits]
+        else:
+            hits = await reader.search(access, q.query, metrics.K, None, [], mode)
         ranked = [h["drive_id"] for h in hits]
         rows.append({
             "id": q.id,
             "class": q.cls,
             "ndcg": metrics.ndcg_at_k(ranked, q.grades),
             "recall": metrics.recall_at_k(ranked, q.grades),
-            "tokens": metrics.estimate_tokens(json.dumps(wrap(results=hits), ensure_ascii=False, default=str)),
+            "tokens": estimate_tokens(wrap(results=hits)),
             "results": len(ranked),
         })  # fmt: skip
     return rows

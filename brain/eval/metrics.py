@@ -34,11 +34,6 @@ def recall_at_k(ranked: Sequence[str], grades: Mapping[str, float], k: int = K) 
     return len(relevant & set(_top(ranked, k))) / len(relevant)
 
 
-def estimate_tokens(text: str) -> int:
-    """About 4 characters per token: good enough to compare two configs, not a billing figure."""
-    return math.ceil(len(text) / 4)
-
-
 def paired_bootstrap(
     a: Sequence[float], b: Sequence[float], *, resamples: int = RESAMPLES, seed: int = SEED
 ) -> dict[str, float]:
