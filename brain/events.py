@@ -61,5 +61,20 @@ class HubEvents:
         """An `#ops` alert (see brain/alerts.py): generic text only."""
         await self._post(OPS, text)
 
+    async def notice(self, kind: str, week: str, numbers: dict[str, float], ids: list[str]) -> bool:
+        """TASK-239: ask the hub to tell Ayman (fixed words there; numbers and ids from here). False = not delivered."""
+        try:
+            r = await self._client.post(
+                f"{self.url}/v1/brain/notices",
+                headers={"Authorization": f"Bearer {read_secret_file(self.token_file)}"},
+                json={"kind": kind, "week": week, "ids": ids, **numbers},
+            )
+        except Exception:  # includes an unusable token file
+            log.warning("hub notice failed", exc_info=False)
+            return False
+        if r.status_code >= 400:
+            log.warning("hub notice refused: %s", r.status_code)
+        return r.status_code < 400
+
     async def close(self) -> None:
         await self._client.aclose()

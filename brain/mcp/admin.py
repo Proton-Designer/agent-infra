@@ -186,6 +186,23 @@ async def index_tokens(state: Any) -> dict[str, Any]:
     return {k: built[k] for k in ("tokens", "listed", "total")}
 
 
+def scorecard_rows(path: str, limit: int = 14) -> list[dict[str, Any]]:
+    """TASK-239: the newest nightly rows, newest first. [] when there is no store or no nightly has run."""
+    p = Path(path).expanduser()
+    if not p.is_file():
+        return []
+    db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=2)
+    try:
+        found = db.execute(
+            "SELECT data FROM scorecard ORDER BY day DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [json.loads(r[0]) for r in found]
+    except (sqlite3.DatabaseError, ValueError):
+        return []
+    finally:
+        db.close()
+
+
 async def health(state: Any) -> dict[str, Any]:
     found = await asyncio.to_thread(findings.counts, state.state_path)
     return {
@@ -194,4 +211,5 @@ async def health(state: Any) -> dict[str, Any]:
         "index": await index_tokens(state),
         "usage": await usage(state.reader, state.usage_db, state.usage is not None),
         "eval": await asyncio.to_thread(last_eval, state.eval_report),
+        "nightly": await asyncio.to_thread(scorecard_rows, state.state_path),
     }
