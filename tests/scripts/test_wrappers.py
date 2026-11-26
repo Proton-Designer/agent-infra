@@ -25,6 +25,7 @@ WRAPPERS = {
     "oauth-smoke.sh": ["--help"],
     "drill-backup.sh": ["--help"],
     "dod-check.sh": ["--help"],
+    "staging-smoke.sh": ["--help"],
 }
 ENV = {"HUB_TOKEN_ADMIN": "x", "HUB_TOKEN_OUTSIDE": "x"}
 
