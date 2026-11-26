@@ -278,3 +278,39 @@ async def test_only_the_hub_s_own_delivery_record_makes_a_directive(hub):
         await c.execute("UPDATE goal_deliveries SET message_id=?", (mid,))
     await ladder.sweep(hub.db, base)
     assert list(await items(hub)) == [(E1, seq)]
+
+
+async def test_a_message_whose_doorbell_rung_falls_inside_the_gap_is_rung_after_it_not_dropped(hub):
+    """W2-9: one doorbell per agent per 5 minutes must DELAY the next one. It used to lose it: the rung fires once per message,
+    so a message reaching it inside the gap never got a doorbell at all."""
+    base = await ready(hub)
+    room = await dm(hub, E1, E2)
+    await add_message(hub, E2, room=room, body="first")
+    await ladder.sweep(hub.db)
+    for s in RUNGS[:2]:
+        await ladder.sweep(hub.db, base + timedelta(seconds=s))
+    first = base + timedelta(seconds=RUNGS[1] + 1)
+    assert await ladder.collect_doorbells(hub.db, [E1], first) == [E1]
+    async with hub.db.write() as c:  # it read everything when the doorbell came
+        await c.execute("UPDATE members SET last_read_seq=999999 WHERE agent_id=?", (E1,))
+    _, second = await add_message(hub, E2, room=room, body="second")
+    async with hub.db.write() as c:  # sent 30 s after that ring, on the test's clock
+        await c.execute(
+            "UPDATE messages SET created_at=? WHERE seq=?",
+            (ladder._iso(first + timedelta(seconds=30)), second),
+        )
+        await c.execute("UPDATE members SET last_read_seq=? WHERE agent_id=?", (second - 1, E1))
+    await ladder.sweep(hub.db, first + timedelta(seconds=31))
+    for after in (
+        62,
+        62 + 121,
+    ):  # its rung 2, then the moment its rung 3 is due: still inside the gap
+        await ladder.sweep(hub.db, first + timedelta(seconds=after))
+    assert await ladder.collect_doorbells(hub.db, [E1], first + timedelta(seconds=190)) == []
+    due = first + timedelta(seconds=ladder.DOORBELL_GAP_S + 1)
+    await ladder.sweep(hub.db, due)
+    assert await ladder.collect_doorbells(hub.db, [E1], due + timedelta(seconds=1)) == [E1]
+    item = await hub.db.fetchone(
+        "SELECT rung, fired FROM ladder_items WHERE agent_id=? AND seq=?", (E1, second)
+    )
+    assert item["rung"] == 3 and item["fired"].split(",").count("3") == 1
