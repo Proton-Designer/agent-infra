@@ -82,6 +82,8 @@ def _added(pattern: re.Pattern[str], old: str, new: str) -> bool:
 # overrides and isolates) anywhere, and the joiners between two Arabic-script letters (Urdu and Persian spelling).
 _MARKS = frozenset("\u200e\u200f\u061c")
 _JOINERS = frozenset("\u200c\u200d")
+# the secret patterns read the text without them: a character allowed in prose must not split a token in two
+_UNSPLIT = {ord(c): None for c in _MARKS | _JOINERS}
 _ARABIC = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFC))
 
 
@@ -114,8 +116,9 @@ def scan(new: str, old: str = "", *, strict: bool = False) -> Refusal | None:
     """Secrets and invisible characters that `new` has and `old` did not. `strict`: a file or folder name, not note text."""
     # a Google Doc export escapes punctuation (`ahk\_…`): look at the text as it reads
     plain_old, plain_new = (_ESCAPED.sub(r"\1", t.removeprefix("\ufeff")) for t in (old, new))
+    bare_old, bare_new = (t.translate(_UNSPLIT) for t in (plain_old, plain_new))
     for what, pattern in _SECRETS:
-        if _added(pattern, plain_old, plain_new):
+        if _added(pattern, bare_old, bare_new):
             return (
                 "secret",
                 f"this write would put {what} into a note: secrets never go into the Brain (keep them in Keychain "

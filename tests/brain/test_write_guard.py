@@ -282,3 +282,15 @@ def test_urdu_and_persian_typing_is_not_hidden_text_but_names_stay_strict():
         found = write_guard.check_name("a.md", name)
         assert found and found[0] == "invisible_chars", ascii(name)
     assert "\u200c" not in plain(ZWNJ_TEXT) and "\u200f" not in plain(RLM_TEXT)
+
+
+@pytest.mark.parametrize("mark", ["\u200e", "\u200f", "\u061c", "\u200c", "\u200d"])
+def test_a_mark_or_joiner_allowed_in_prose_cannot_split_a_secret(mark):
+    # the joiners are only allowed between Arabic letters, so put Arabic around them as well as the plain split
+    for split in (
+        KEY[:6] + mark + KEY[6:],
+        "ghp_" + "a" * 10 + mark + "a" * 26,
+        f"pass\u0628{mark}\u0628 {KEY[:6]}{mark}{KEY[6:]}",
+    ):
+        found = write_guard.check("body\n", f"body\n{split}\n")
+        assert found and found[0] == "secret", split.encode("unicode_escape")

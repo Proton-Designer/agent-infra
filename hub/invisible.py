@@ -11,7 +11,9 @@ import unicodedata
 
 _HANGUL_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
 # Cf by category but DRAWN: Arabic and Syriac number / verse signs (ordinary in Urdu and Quran text)
-_DRAWN = frozenset("\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd")
+_DRAWN = frozenset(
+    "\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd"
+)
 # the characters that reorder what is shown
 BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
