@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from brain import detectors, proposals, usage
+from brain import detectors, proposals, usage, visibility
 from brain import v2 as frontmatter
 from brain.alerts import Alerts
 from brain.docs import (
@@ -29,7 +29,6 @@ from brain.docs import (
     EXPORT_MARKDOWN,
     EXPORT_PLAIN,
     GOOGLE_DOC_MIME,
-    doc_is_private,
     is_too_large,
     normalize_export,
 )
@@ -37,13 +36,11 @@ from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPag
 from brain.model import DriveFile
 from brain.parser import (
     MAX_PARSE_BYTES,
-    is_private_head,
-    may_hold_restricted,
     normalize_name,
-    parse_note,
 )
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
+from brain.visibility import BROKEN_PREFIX, decide
 
 log = logging.getLogger("brain.indexer")
 
@@ -52,7 +49,6 @@ BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 60.0
 HEALTH_MAX_AGE_S = 300.0
 MAX_TREE_DEPTH = 64
-PRIVATE_FOLDER = "_private"  # a TOP-LEVEL folder with this name (any case) is never indexed
 HEAD_BYTES = 16 * 1024  # enough to see the frontmatter flag of an oversize note
 
 
@@ -226,7 +222,7 @@ class Indexer:
         return out
 
     def _is_private_folder(self, name: str, parent_id: str | None) -> bool:
-        return parent_id == self.root_id and name.casefold() == PRIVATE_FOLDER
+        return parent_id == self.root_id and name.casefold() == visibility.PRIVATE_FOLDER
 
     async def _is_inside(self, folder_id: str, depth: int = 0) -> bool:
         """True if `folder_id` is the brain root or a descendant. Unknown ancestors are looked
@@ -290,22 +286,14 @@ class Indexer:
         if not self._chain_known(folder_id):
             return await self._make_unreadable(f, prev, "folder is not known")
         text: str | None = None
-        head_matter: str | None = None  # an oversize note's frontmatter, from the downloaded head
+        head: str | None = None  # an oversize note: only its first bytes
         size = f.size
-        if f.mime_type == GOOGLE_DOC_MIME:
+        doc = f.mime_type == GOOGLE_DOC_MIME
+        if doc:
             text, error = await self._export_doc(f)
             if error:
                 return await self._make_unreadable(f, prev, error)
-            if text is None:  # too large to export: metadata only, unless that could widen it
-                if may_hold_restricted(path):
-                    return await self._make_unreadable(f, prev, "export is too large")
-                if prev and prev.private:
-                    return await self._make_private(f, prev)
-            else:
-                if doc_is_private(
-                    text
-                ):  # `visibility: private` near the top, in any shape (fails closed)
-                    return await self._make_private(f, prev)
+            if text is not None:
                 size = len(text.encode("utf-8"))  # Docs report no size: the export's own
         elif not f.is_google_native:
             oversize = (f.size or 0) > MAX_PARSE_BYTES
@@ -321,30 +309,27 @@ class Indexer:
                 return await self._make_unreadable(
                     f, prev, f"download failed: {e.status} {e.reason}"
                 )
-            head = data.decode("utf-8", errors="replace")
-            if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
-                return await self._make_private(f, prev)
-            if not oversize:
-                text = head
-            elif frontmatter.unclosed(head):
-                return await self._make_unreadable(
-                    f, prev, "frontmatter is longer than what is read"
-                )
-            else:
-                head_matter = frontmatter.block(head)
-        note = parse_note(text, filename=f.name, path=path, size=size, strict=self.v2)
-        if head_matter is not None:  # metadata only, but the declared domain still counts
-            top = parse_note(head_matter, filename=f.name, path=path, strict=self.v2)
-            note.domain, note.domain_unsure = top.domain, top.domain_unsure
-            note.parse_error, note.broken = top.parse_error, top.broken
-        if note.private:
+            decoded = data.decode("utf-8", errors="replace")
+            text, head = (None, decoded) if oversize else (decoded, None)
+        # THE decision, the same one every other caller makes (brain/visibility.py)
+        verdict = decide(
+            text,
+            name=f.name,
+            folders=path.split("/")[:-1],
+            doc=doc,
+            strict=self.v2,
+            size=size,
+            head=head,
+        )
+        if verdict.private:
             return await self._make_private(f, prev)
+        if verdict.note is None or verdict.why:
+            return await self._make_unreadable(f, prev, verdict.why)
         if (
-            note.broken
-        ):  # v2, fail closed: what cannot be read may say "private" or name another domain
-            return await self._make_unreadable(f, prev, "frontmatter does not parse")
-        if note.domain_unsure and may_hold_restricted(path):
-            return await self._make_unreadable(f, prev, "domain cannot be determined")
+            doc and text is None and prev and prev.private
+        ):  # known private, now too large to look at
+            return await self._make_private(f, prev)
+        note = verdict.note
         marks: tuple[str | None, str | None] = (None, None)
         if self.v2 and text is not None:
             marks = frontmatter.hashes(text)
@@ -432,7 +417,9 @@ class Indexer:
         """Replace the note's schema findings with what this version of it has."""
         await self.state.resolve_findings("schema", drive_id)
         for message in note.schema:
-            await self.state.add_finding("schema", drive_id, message, _now())
+            # the reason is kept only for the fixed broken-header words; other messages can name keys from the note
+            reason = message if message.startswith(BROKEN_PREFIX) else ""
+            await self.state.add_finding("schema", drive_id, message, _now(), reason)
 
     async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
         """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to

@@ -63,6 +63,10 @@ class Settings:
     max_concurrent: int = 2
     min_resume_interval_s: float = 30.0  # per session, on top of the hub's own limits
     min_tmux_interval_s: float = 5.0  # per pane
+    codex_token_file: str = (
+        ""  # HUB_NODE_CODEX_TOKEN_FILE: the app-server's --ws-token-file capability token, 0600
+    )
+    codex_timeout_s: float = 10.0
 
     @property
     def agent_id(self) -> str:
@@ -142,6 +146,8 @@ def validate(s: Settings) -> Settings:
         raise ConfigError("HUB_NODE_MAX_BUDGET_USD must be between 0.01 and 20")
     if s.max_pending < 1 or s.tmux_timeout_s <= 0 or s.action_timeout_s <= 0:
         raise ConfigError("pending cap and timeouts must be positive")
+    if s.codex_token_file and not os.path.isabs(s.codex_token_file):
+        raise ConfigError("HUB_NODE_CODEX_TOKEN_FILE must be an absolute path")
     if s.debug_output_file and not os.path.isabs(s.debug_output_file):
         raise ConfigError("HUB_NODE_DEBUG_OUTPUT_FILE must be an absolute path")
     for name, path in (("claude", s.claude), ("tmux", s.tmux)):
@@ -166,6 +172,8 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         tmux_timeout_s=float(e.get("HUB_NODE_TMUX_TIMEOUT_S", "10")),
         max_budget_usd=float(e.get("HUB_NODE_MAX_BUDGET_USD", "0.50")),
         debug_output_file=e.get("HUB_NODE_DEBUG_OUTPUT_FILE", ""),
+        codex_token_file=e.get("HUB_NODE_CODEX_TOKEN_FILE", ""),
+        codex_timeout_s=float(e.get("HUB_NODE_CODEX_TIMEOUT_S", "10")),
         max_pending=int(e.get("HUB_NODE_MAX_PENDING", "20")),
         session_dir=Path(
             e.get("HUB_NODE_SESSION_DIR") or home / ".local/state/agent-hub/sessions"

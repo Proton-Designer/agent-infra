@@ -88,8 +88,8 @@ def reject(req, bins) -> str:
 
 
 # ---------------------------------------------------------------- the allowlist
-def test_only_resume_and_tmux_exist():
-    assert ACTIONS == ("resume", "tmux")
+def test_only_resume_tmux_and_codex_exist():
+    assert ACTIONS == ("resume", "tmux", "codex")
 
 
 @pytest.mark.parametrize(

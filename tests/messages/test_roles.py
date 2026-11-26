@@ -221,12 +221,16 @@ async def test_the_compact_header_says_how_it_was_addressed(on):
     assert " via-role:reviewer@ " in compact.render(m, "r-a").splitlines()[0]
 
 
-async def test_a_directive_given_to_a_role_goes_to_one_holder_or_is_refused(on):
+async def test_a_directive_given_to_a_role_goes_to_one_holder_or_waits(on):
     from hub.teams import directives
 
     await known(on)
-    with pytest.raises(HubError, match="no reviewer@ available"):
-        await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]}, [])
+    waits = []
+    assert await directives._resolve_assign(on.db, AYMAN, {"agent_ids": ["reviewer@"]}, waits) == (
+        None,
+        [],
+    )
+    assert waits == [("reviewer", None, "waiting")]
     # a holder that cannot be given work is passed over, not chosen and then refused
     await on.make("r-a", scopes=["hub:read", "hub:send", "hub:tasks"])
     await on.make("r-no-tasks", scopes=["hub:read", "hub:send"])
@@ -238,6 +242,124 @@ async def test_a_directive_given_to_a_role_goes_to_one_holder_or_is_refused(on):
     assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='role.assign'") is None
     await roles.took(on.db, AYMAN, routed[0])
     assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='role.assign'")
+
+
+async def _create(on, assign, ctx=AYMAN, title="review the release"):
+    from hub.teams import directives
+
+    return await directives.create_directive(
+        on.db, on.app.state, ctx, title=title, definition_of_done="reviewed", assign=assign
+    )
+
+
+async def _holders(on, did):
+    from hub.teams import delivery
+
+    return list((await delivery.holders(on.db, did))[0])
+
+
+async def _sent_directives(on, agent):
+    return await on.db.fetchall(
+        "SELECT message_id FROM goal_deliveries WHERE agent_id=? AND message_id IS NOT NULL",
+        (agent,),
+    )
+
+
+async def test_a_directive_for_a_role_with_no_holder_waits_and_is_assigned_exactly_once(on):
+    from hub.teams import delivery
+
+    await known(on)
+    d = await _create(on, {"agent_ids": ["reviewer@"]})
+    assert d["assignees"] == [] and d["waiting_for"] == ["reviewer@"]
+    assert [(w["directive_id"], w["why"]) for w in await delivery.needs_a_look(on.db)] == [
+        (d["id"], "waiting for a holder of reviewer@")
+    ]
+    assert await roles.sweep(on.db, on.app.state) == 0  # still nobody
+    for who in ("r-a", "r-b"):
+        await on.make(who, scopes=["hub:read", "hub:send", "hub:tasks"])
+        await roles.grant(on.db, AYMAN, "reviewer", who)
+    assert await roles.sweep(on.db, on.app.state) == 1
+    assert await roles.sweep(on.db, on.app.state) == 0  # once
+    [chosen] = await _holders(on, d["id"])
+    assert chosen in ("r-a", "r-b")
+    assert len(await _sent_directives(on, chosen)) == 1
+    other = "r-b" if chosen == "r-a" else "r-a"
+    assert await _sent_directives(on, other) == []
+    from hub.teams import directives
+
+    now_ = await directives.get_directive(on.db, AYMAN, d["id"])
+    assert now_["waiting_for"] == [] and [a["agent_id"] for a in now_["assignees"]] == [chosen]
+    assert await on.db.fetchone(
+        "SELECT 1 FROM audit_log WHERE action='role.assign' AND target=?", (chosen,)
+    )
+
+
+async def test_a_waiting_directive_is_dropped_when_it_ends_or_is_reassigned_and_keeps_its_place_when_paused(
+    on,
+):
+    from hub.teams import directives
+
+    await known(on)
+    ids = {}
+    for name in ("archived", "dropped", "reassigned", "paused"):
+        ids[name] = (await _create(on, {"agent_ids": ["reviewer@"]}, title=name))["id"]
+    await on.make("named", scopes=["hub:read", "hub:send", "hub:tasks"])
+    await directives.archive_directive(on.db, on.app.state, AYMAN, ids["archived"])
+    await directives.update_directive(on.db, on.app.state, AYMAN, ids["dropped"], status="dropped")
+    await directives.assign_directive(
+        on.db, on.app.state, AYMAN, ids["reassigned"], {"agent_ids": ["named"]}
+    )
+    await directives.update_directive(on.db, on.app.state, AYMAN, ids["paused"], status="paused")
+    await on.make("r-a", scopes=["hub:read", "hub:send", "hub:tasks"])
+    await roles.grant(on.db, AYMAN, "reviewer", "r-a")
+    assert await roles.sweep(on.db, on.app.state) == 0
+    assert await _holders(on, ids["reassigned"]) == ["named"]
+    assert [await _holders(on, ids[k]) for k in ("archived", "dropped", "paused")] == [[], [], []]
+    await directives.update_directive(on.db, on.app.state, AYMAN, ids["paused"], status="active")
+    assert await roles.sweep(on.db, on.app.state) == 1 and await _holders(on, ids["paused"]) == [
+        "r-a"
+    ]
+
+
+async def test_the_senders_cap_covers_waiting_directives_and_nothing_is_written_past_it(
+    on, monkeypatch
+):
+    monkeypatch.setattr(roles, "MAX_QUEUED_PER_SENDER", 2)
+    await known(on)
+    for n in range(2):
+        await _create(on, {"agent_ids": ["reviewer@"]}, title=f"d{n}")
+    with pytest.raises(HubError) as no:
+        await _create(on, {"agent_ids": ["reviewer@"]}, title="third")
+    assert no.value.status_code == 429
+    assert await on.db.fetchone("SELECT 1 FROM goals WHERE title='third'") is None
+    with pytest.raises(HubError) as unknown:
+        await _create(on, {"agent_ids": ["nobody-9@"]})
+    assert unknown.value.status_code == 422
+
+
+async def test_a_giver_who_lost_the_right_does_not_assign_later(on):
+    from hub.auth.deps import AuthContext
+
+    await known(on)
+    await on.make("boss", scopes=["hub:read", "hub:send", "hub:tasks", "hub:teams"])
+    boss = AuthContext(
+        "boss",
+        "sdk_worker",
+        "local",
+        "permanent",
+        None,
+        frozenset({"hub:read", "hub:send", "hub:teams"}),
+        "t",
+    )
+    d = await _create(on, {"agent_ids": ["reviewer@"]}, ctx=boss)
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET scopes=? WHERE id='boss'", ('["hub:read","hub:send"]',))
+    await on.make("r-a", scopes=["hub:read", "hub:send", "hub:tasks"])
+    await roles.grant(on.db, AYMAN, "reviewer", "r-a")
+    assert await roles.sweep(on.db, on.app.state) == 0
+    assert await _holders(on, d["id"]) == []
+    row = await on.db.fetchone("SELECT state, reason FROM role_messages")
+    assert row["state"] == "dead" and "403" in row["reason"]
 
 
 async def test_the_agent_details_popup_gives_and_removes_a_role_for_ayman_only(on):

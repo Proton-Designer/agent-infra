@@ -636,7 +636,7 @@ def reachability(
     except ValueError:
         w = None
     wtype = w.get("type") if isinstance(w, dict) else None
-    if wtype in ("tmux", "channel", "stop_hook"):
+    if wtype in ("tmux", "codex", "channel", "stop_hook"):
         return "reachable (doorbell)"
     if wtype == "resume":
         return "reachable (resume)"

@@ -683,7 +683,15 @@ async def needs_a_look(db: Database) -> list[dict[str, Any]]:
         hold, _ = await holders(db, g["id"])
         why = ""
         if not hold:
-            why = "nobody can take it: no live lead or agent is assigned"
+            roles_wanted = await db.fetchall(  # W2-2: it waits for a role; say so, he is the one who gives roles
+                "SELECT DISTINCT role FROM role_messages WHERE state='queued' AND json_extract(request, '$.directive')=?",
+                (g["id"],),
+            )
+            why = (
+                f"waiting for a holder of {', '.join(sorted(r['role'] + '@' for r in roles_wanted))}"
+                if roles_wanted
+                else "nobody can take it: no live lead or agent is assigned"
+            )
         else:
             for s in rows:
                 if s["agent_id"] not in hold:

@@ -1016,6 +1016,18 @@ async def brain(c: Ctx) -> None:
     record(names[4], len(data.get("configs", {})) == 2, f"{fact} ({data.get('labels', '')[:12]})")
 
 
+async def brain_writes(c: Ctx) -> None:
+    """W2-8: fake Drive + scratch Neo4j (scripts/staging_brain_writes.py)."""
+    from scripts import staging_brain_writes
+
+    if not c.a.brain_writes:
+        for name in staging_brain_writes.NAMES:
+            record(name, None, "run with --brain-writes")
+        return
+    c.a.tag = TAG
+    await staging_brain_writes.run(c, c.a.brain_writes, record)
+
+
 async def run(a: argparse.Namespace) -> None:
     c = Ctx(a)
     try:
@@ -1038,6 +1050,7 @@ async def run(a: argparse.Namespace) -> None:
             directive_flow,
             presence_and_reports,
             brain,
+            brain_writes,  # last: it sets BRAIN_* in this process
         ):
             try:
                 await step(c)
@@ -1053,7 +1066,7 @@ def main() -> int:
     argv = sys.argv[1:]
     cut = argv.index("--")
     p = argparse.ArgumentParser()
-    for name in ("--repo", "--scratch", "--hub", "--brain", "--source", "--out"):
+    for name in ("--repo", "--scratch", "--hub", "--brain", "--brain-writes", "--source", "--out"):
         p.add_argument(name, default="")
     a = p.parse_args(argv[:cut])
     a.hubenv = argv[cut + 1 :]

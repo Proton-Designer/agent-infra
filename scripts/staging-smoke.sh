@@ -2,23 +2,26 @@
 # Staging smoke test (TASK-240): a THROWAWAY hub on a copy of the production database with every new flag on, scripted scenarios,
 # a PASS/FAIL table, then everything is killed and the copy deleted. Never touches production processes or ports.
 #
-#   scripts/staging-smoke.sh [--out report.md] [--brain] [--keep]
+#   scripts/staging-smoke.sh [--out report.md] [--brain] [--brain-writes] [--keep]
 #     --brain   also start a second brain-mcp, read-only, against the live Neo4j and run the search eval (needs the Neo4j
 #               password FILE; its path is passed to those two processes only and it is never read or printed here)
+#     --brain-writes  the Brain write paths (W2-8): indexer, brain-mcp, brain_write, nightly and the console, against a FAKE
+#               Drive and a scratch Neo4j container (needs Docker). No Google call, nothing of the live Brain.
 #     --keep    keep the scratch directory (it holds a copy of real data: delete it yourself)
 #
 # Safety: the copy is opened only after every wake is removed and every token revoked, the hub runs with an empty environment
 # (no Keychain, no site settings, no bridges, no public endpoint, wakes off) and binds 127.0.0.1 on a free port.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-OUT=""; BRAIN=0; KEEP=0
+OUT=""; BRAIN=0; WRITES=0; KEEP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --brain) BRAIN=1; shift ;;
+    --brain-writes) WRITES=1; shift ;;
     --keep) KEEP=1; shift ;;
-    -h|--help) echo "usage: $0 [--out report.md] [--brain] [--keep]  (throwaway hub on a copy of the database)"; exit 0 ;;
-    *) echo "usage: $0 [--out report.md] [--brain] [--keep]" >&2; exit 2 ;;
+    -h|--help) echo "usage: $0 [--out report.md] [--brain] [--brain-writes] [--keep]  (throwaway hub on a copy of the database)"; exit 0 ;;
+    *) echo "usage: $0 [--out report.md] [--brain] [--brain-writes] [--keep]" >&2; exit 2 ;;
   esac
 done
 PY="$REPO/.venv/bin/python"
@@ -38,8 +41,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 free_port() { "$PY" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-HUB_PORT="$(free_port)"; BRAIN_PORT="$(free_port)"
-for p in "$HUB_PORT" "$BRAIN_PORT"; do case "$p" in 8700|8710|8711|8720) echo "drew a production port, run again" >&2; exit 2 ;; esac; done
+HUB_PORT="$(free_port)"; BRAIN_PORT="$(free_port)"; WRITES_PORT="$(free_port)"
+for p in "$HUB_PORT" "$BRAIN_PORT" "$WRITES_PORT"; do case "$p" in 8700|8710|8711|8720) echo "drew a production port, run again" >&2; exit 2 ;; esac; done
 
 if [ -f "$PROD_DB" ]; then
   sqlite3 "file:${PROD_DB// /%20}?mode=ro" ".backup $S/hub.db"; SOURCE="copy of the production database"
@@ -56,7 +59,7 @@ flags=(HUB_COMMS_FORMAT=compact HUB_COMMS_V2_CHAINS=1 HUB_COMMS_V2_PAIR_LIMIT=4 
   HUB_LIBRARIAN_UPDATES_SENDER=staging-indexer HUB_LIBRARIAN_CHECK_INTERVAL_S=2
   HUB_ROLES=1 HUB_LEDGER=1 HUB_ASK_OWNER=1 HUB_ATTENTION=1)
 hubenv=("${base[@]}" "HUB_DB_PATH=$S/hub.db" HUB_WAKE_ENABLED=false HUB_PUBLIC_ENABLED=false HUB_LOG_LEVEL=WARNING
-  "HUB_BRAIN_SERVICE_TOKEN_FILE=$S/brain_service_token" "HUB_BRAIN_MCP_URL=http://127.0.0.1:$BRAIN_PORT" "${flags[@]}")
+  "HUB_BRAIN_SERVICE_TOKEN_FILE=$S/brain_service_token" "HUB_BRAIN_MCP_URL=http://127.0.0.1:$([ "$WRITES" = 1 ] && echo "$WRITES_PORT" || echo "$BRAIN_PORT")" "${flags[@]}")
 
 cd "$S"   # no .env here, so none is read
 # init applies the migrations; on a copy that already has an owner it stops there (exit 1), which is fine. Output holds a token: dropped
@@ -91,8 +94,16 @@ if [ "$BRAIN" = 1 ] && [ -f "$NEO4J_PW" ]; then
   fi
 fi
 
-env -i "PATH=$PATH" "HOME=$S" "PYTHONPATH=$REPO" PYTHONDONTWRITEBYTECODE=1 "$PY" "$REPO/scripts/staging_smoke.py" \
+# the scratch Neo4j needs the Docker socket; HOME is the scratch folder from here on, so it is passed explicitly
+dockerenv=()
+if [ "$WRITES" = 1 ]; then
+  dockerenv=("DOCKER_HOST=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || echo unix:///var/run/docker.sock)}"
+    TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock)
+fi
+
+env -i "PATH=$PATH" "HOME=$S" "PYTHONPATH=$REPO" PYTHONDONTWRITEBYTECODE=1 ${dockerenv[@]+"${dockerenv[@]}"} "$PY" "$REPO/scripts/staging_smoke.py" \
   --repo "$REPO" --scratch "$S" --hub "http://127.0.0.1:$HUB_PORT" --brain "$([ -n "$BRAIN_PID" ] && echo "http://127.0.0.1:$BRAIN_PORT")" \
+  --brain-writes "$([ "$WRITES" = 1 ] && echo "http://127.0.0.1:$WRITES_PORT")" \
   --source "$SOURCE" --out "$S/report.md" -- "${hubenv[@]}" && rc=0 || rc=$?
 cat "$S/report.md" 2>/dev/null || true
 if [ -n "$OUT" ] && [ -f "$S/report.md" ]; then case "$OUT" in /*) cp "$S/report.md" "$OUT" ;; *) cp "$S/report.md" "$REPO/$OUT" ;; esac; fi

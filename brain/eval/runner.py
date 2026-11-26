@@ -4,20 +4,22 @@ The report holds question ids, classes and numbers only: no query text, note ids
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from statistics import fmean
 from typing import Any
 
 from brain import search
-from brain.eval import metrics
+from brain.eval import latency, metrics
 from brain.eval.questions import DRAFT, Question
 from brain.mcp.access import Access, from_introspection
 from brain.mcp.reader import BrainReader
 from brain.mcp.tools import wrap
 from brain.usage import estimate_tokens
 
-# v1 = text only; hybrid = what search_notes does by default; v2 = BRAIN_SEARCH=hybrid (brain/search.py, no usage prior)
-CONFIGS = {"v1": "text", "hybrid": "hybrid", "v2": "hybrid"}
+# v1 = text only; hybrid = what search_notes does by default; v2 = BRAIN_SEARCH=hybrid (brain/search.py, no usage prior);
+# v2-novec = the same without the vector list (identical to v2 where embeddings are off)
+CONFIGS = {"v1": "text", "hybrid": "hybrid", "v2": "hybrid", "v2-novec": "text"}
 
 
 def caller(domains: Sequence[str] = ()) -> Access:
@@ -29,19 +31,38 @@ def caller(domains: Sequence[str] = ()) -> Access:
     return access
 
 
-async def run_config(
-    reader: BrainReader, access: Access, questions: Sequence[Question], config: str
+async def _ask(
+    reader: BrainReader, access: Access, query: str, config: str
 ) -> list[dict[str, Any]]:
-    mode = CONFIGS[config]
+    if config.startswith("v2"):
+        hits = await search.search(reader, access, query, metrics.K, None, [], CONFIGS[config])
+        return [{k: v for k, v in h.items() if k != "matched_by"} for h in hits]
+    return await reader.search(access, query, metrics.K, None, [], CONFIGS[config])
+
+
+async def run_config(
+    reader: BrainReader,
+    access: Access,
+    questions: Sequence[Question],
+    config: str,
+    repeat: int = 1,
+) -> list[dict[str, Any]]:
+    """`repeat`: how many timed searches per question (the first answer is the one scored)."""
     rows = []
+    scored = [q for q in questions if any(q.grades.values())]
+    if scored:  # one untimed call: a cold page cache and query plan are not what is compared
+        await _ask(reader, access, scored[0].query, config)
     for q in questions:
         if not any(q.grades.values()):
             continue  # nothing to score against (counted as skipped in the report)
-        if config == "v2":
-            hits = await search.search(reader, access, q.query, metrics.K, None, [], mode)
-            hits = [{k: v for k, v in h.items() if k != "matched_by"} for h in hits]
-        else:
-            hits = await reader.search(access, q.query, metrics.K, None, [], mode)
+        times: list[float] = []
+        hits: list[dict[str, Any]] = []
+        for i in range(max(1, repeat)):
+            start = time.perf_counter()
+            got = await _ask(reader, access, q.query, config)
+            times.append((time.perf_counter() - start) * 1000)
+            if i == 0:
+                hits = got
         ranked = [h["drive_id"] for h in hits]
         rows.append({
             "id": q.id,
@@ -50,6 +71,7 @@ async def run_config(
             "recall": metrics.recall_at_k(ranked, q.grades),
             "tokens": estimate_tokens(wrap(results=hits)),
             "results": len(ranked),
+            "ms": [round(t, 3) for t in times],
         })  # fmt: skip
     return rows
 
@@ -63,7 +85,7 @@ def summarise(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "recall": fmean(r["recall"] for r in rows),
         "tokens": fmean(r["tokens"] for r in rows),
         "empty": sum(r["results"] == 0 for r in rows),
-    }
+    } | latency.summary([t for r in rows for t in r["ms"]])
 
 
 def _section(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -83,8 +105,9 @@ async def evaluate(
     questions: Sequence[Question],
     config: str,
     compare: str | None = None,
+    repeat: int = 1,
 ) -> dict[str, Any]:
-    rows = await run_config(reader, access, questions, config)
+    rows = await run_config(reader, access, questions, config, repeat)
     draft = sum(q.labelled_by == DRAFT for q in questions)
     report: dict[str, Any] = {
         "labels": "DRAFT LABELS: not usable for any decision" if draft else "reviewed",
@@ -96,7 +119,7 @@ async def evaluate(
         "configs": {config: _section(rows)},
     }
     if compare:
-        other = await run_config(reader, access, questions, compare)
+        other = await run_config(reader, access, questions, compare, repeat)
         report["configs"][compare] = _section(other)
         if rows:
             report["comparison"] = {
@@ -109,11 +132,11 @@ async def evaluate(
 
 
 def table(report: dict[str, Any]) -> str:
-    lines = [str(report["labels"]), f"{'config':<8} {'class':<13} {'n':>3} {'nDCG@8':>7} {'Recall@8':>8} {'tokens':>7} {'empty':>5}"]  # fmt: skip
+    lines = [str(report["labels"]), f"{'config':<8} {'class':<13} {'n':>3} {'nDCG@8':>7} {'Recall@8':>8} {'tokens':>7} {'empty':>5} {'p50 ms':>7} {'p95 ms':>7}"]  # fmt: skip
     for name, sec in report["configs"].items():
         for cls, s in [("all", sec["overall"]), *sec["by_class"].items()]:
             if s["questions"]:
-                lines.append(f"{name:<8} {cls:<13} {s['questions']:>3} {s['ndcg']:>7.3f} {s['recall']:>8.3f} {s['tokens']:>7.0f} {s['empty']:>5}")  # fmt: skip
+                lines.append(f"{name:<8} {cls:<13} {s['questions']:>3} {s['ndcg']:>7.3f} {s['recall']:>8.3f} {s['tokens']:>7.0f} {s['empty']:>5} {s['p50_ms']:>7.1f} {s['p95_ms']:>7.1f}")  # fmt: skip
     if c := report.get("comparison"):
         lines.append(f"{c['what']}: {c['mean_diff']:+.3f} (95% CI {c['ci95_low']:+.3f} to {c['ci95_high']:+.3f})")  # fmt: skip
     if report["skipped_no_labels"]:
