@@ -26,6 +26,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from brain import ace
+
 OWNER = "ayman"
 DEFAULT_WRITER = "librarian"
 STATES = ("pending", "applied", "stale", "rejected", "expired")
@@ -109,6 +111,14 @@ def check_ops(ops: Any) -> dict[str, Any]:
         )
     op = dict(ops[0])
     name = op.pop("op", None)
+    if name == ace.OP and ace.enabled():  # W2-7: bullets added to a playbook, nothing else
+        if sorted(op) != ["bullets", "section"]:
+            raise ProposalError(422, "add_bullets takes section and bullets")
+        try:
+            section, bullets = ace.check(op["section"], op["bullets"])
+        except ace.AceError as e:
+            raise ProposalError(422, str(e)) from None
+        return {"op": ace.OP, "section": section, "bullets": bullets}
     if name not in OPS or sorted(op) != sorted(OPS[name]):
         shapes = "; ".join(f"{k}({', '.join(v)})" for k, v in OPS.items())
         raise ProposalError(422, f'ops[0]: {{"op": ..., ...}} as one of {shapes}')
@@ -373,13 +383,26 @@ def apply(
         note, base = p["note_id"], p["base_modified"]
         try:
             meta = writer._guarded(note)  # noqa: SLF001  inside Atlas, not trashed, not a folder
-            if _moved(writer, p, meta):
+            # added bullets compose with whatever was written meanwhile; the note must only still be where it was
+            delta = p["op"] == ace.OP
+            if delta and (
+                sorted(meta.get("parents") or []) != p["base_parents"]
+                or meta.get("name") != p["base_name"]
+            ):
+                return end("stale", "note moved or renamed")
+            if not delta and _moved(writer, p, meta):
                 return end("stale", "note changed")
             # looked at again, now, under the lease: it may have been closed without its time moving
             if _closed(writer, meta, folder_names(writer, list(meta.get("parents") or []))):
                 return end("rejected", "the note is private or restricted now")
             op = p["ops"][0]
-            if op["op"] == "edit_note":
+            if op["op"] == ace.OP:
+                if not ace.enabled():
+                    raise ProposalError(409, "playbook updates are off (BRAIN_ACE)")
+                writer.append_bullets(
+                    note, op["section"], op["bullets"], str(meta.get("modifiedTime"))
+                )
+            elif op["op"] == "edit_note":
                 writer.edit_note(note, op["old_text"], op["new_text"], base)
             elif op["op"] == "set_frontmatter":
                 writer.set_frontmatter(note, op["fields"], base)
@@ -405,6 +428,15 @@ def apply(
                 "reason": reason,
             }
         except WriteRefused as e:
+            if p["op"] == ace.OP and "changed while" in str(
+                e
+            ):  # raced: the same bullets still apply next time
+                return {
+                    "id": proposal_id,
+                    "note_id": p["note_id"],
+                    "state": "pending",
+                    "reason": "note changed: apply again",
+                }
             # whose fault is asked of the NOTE, not of the refusal's words (guards add their own, TASK-245)
             if _changed_under_us(writer, p):
                 return end("stale", "note changed")  # it moved between our read and the write

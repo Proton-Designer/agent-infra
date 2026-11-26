@@ -27,8 +27,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from brain import proposals, usage, write_guard
+from brain import ace, proposals, usage, write_guard
 from brain.docs import normalize_export
+from brain.parser import parse_note
 from brain.write_docs import (
     DocsApi,
     DocsRefused,
@@ -640,6 +641,29 @@ class Writer:
             added=len(new_text),
         )
         res["replaced_characters"] = len(old_text)
+        return res
+
+    def append_bullets(
+        self, file_id: str, section: str, bullets: list[str], expected_modified_time: str
+    ) -> dict[str, Any]:
+        """W2-7: add bullets to a playbook note. The stored text only ever gains lines. Markdown files only."""
+        meta, mime = self._writable(file_id, expected_modified_time)
+        if mime == DOC_MIME:
+            raise WriteRefused("playbook updates need a markdown file, not a Google Doc")
+        full = self.drive.read_full(file_id, mime)
+        if parse_note(full, filename=str(meta.get("name") or ""), strict=True).type != ace.PLAYBOOK:
+            raise WriteRefused("only a note with `type: playbook` takes bullet updates")
+        try:
+            new, count = ace.add_bullets(full, *ace.check(section, bullets))
+        except ace.AceError as e:
+            raise WriteRefused(str(e)) from None
+        if not count:
+            return {"id": file_id, "added": 0, "modifiedTime": meta.get("modifiedTime")}
+        if self.guards:
+            self._refuse("append_bullets", write_guard.check(full, new))
+        self._audience("append_bullets", meta, full, new)
+        res = self._write_back(file_id, meta, mime, new, "append_bullets", added=count)
+        res["added"] = count
         return res
 
     def rename_note(self, file_id: str, new_title: str) -> dict[str, Any]:

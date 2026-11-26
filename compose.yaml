@@ -147,6 +147,7 @@ services:
       BRAIN_STATE_PATH: /state/indexer.db  # the indexer's findings, read only here
       BRAIN_DISMISSALS_DB: /dismissals/dismissals.db  # the one thing this service writes about findings (TASK-236)
       BRAIN_PROPOSALS: ${BRAIN_PROPOSALS:-0}
+      BRAIN_ACE: ${BRAIN_ACE:-0}
       BRAIN_PROPOSALS_DB: /dismissals/proposals.db
     volumes:
       - indexer-state:/state:ro
