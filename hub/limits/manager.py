@@ -23,6 +23,15 @@ HOP_LIMIT = max(
 )  # loop breaker; Ayman 2026-11-23: agents must be able to converse
 
 
+# TASK-223 (Comms v2): behaviour changes are off unless set; the hop fix itself is a bug fix and always on
+CHAINS = os.environ.get("HUB_COMMS_V2_CHAINS", "") in ("1", "true", "on")
+CHAIN_IDLE_RESET_S = max(60, int(os.environ.get("HUB_CHAIN_IDLE_RESET_S", "1800")))
+PAIR_LIMIT = max(
+    0, int(os.environ.get("HUB_COMMS_V2_PAIR_LIMIT", "0"))
+)  # 0 = off; the spec suggests 20
+SCOPED_WAIT = os.environ.get("HUB_COMMS_V2_SCOPED_WAIT", "") in ("1", "true", "on")
+
+
 class Limits:
     def __init__(
         self,

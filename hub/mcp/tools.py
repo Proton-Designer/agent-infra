@@ -27,6 +27,7 @@ from hub.delivery import tasks
 from hub.delivery.inbox import fetch_inbox
 from hub.goals import service as goals
 from hub.limits import get_limits
+from hub.limits import manager as limits_manager
 from hub.mcp.auth import agent_of, app_of
 from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments, reactions
@@ -445,15 +446,39 @@ async def _mark_read(state: Any, who: AuthContext, shown: list[dict[str, Any]]) 
             )
 
 
+async def _mark_waited(state: Any, who: AuthContext, shown: list[dict[str, Any]]) -> None:
+    """A scoped wait remembers what it has returned in its own cursor, and marks only DMs read: a room's backlog stays unread."""
+    async with state.db.write() as c:
+        for env in shown:
+            await c.execute(
+                "UPDATE members SET wait_seq = MAX(wait_seq, :seq), last_read_seq = CASE WHEN (SELECT kind FROM rooms WHERE"
+                " rooms.id=members.room_id)='dm' THEN MAX(last_read_seq, :seq) ELSE last_read_seq END WHERE agent_id=:me AND"
+                " room_id IN (SELECT id FROM rooms WHERE id=:room OR name=:room)",
+                {"seq": env["seq"], "me": who.agent_id, "room": env["room"]},
+            )
+
+
 async def _read(
-    state: Any, who: AuthContext, limit: int, room: str | None, mentions_only: bool, mark: bool
+    state: Any,
+    who: AuthContext,
+    limit: int,
+    room: str | None,
+    mentions_only: bool,
+    mark: bool,
+    scoped: bool = False,
 ) -> dict[str, Any]:
     msgs = await fetch_inbox(
-        state.db, who.agent_id, since=None, room=room, mentions_only=mentions_only, limit=limit
+        state.db,
+        who.agent_id,
+        since=None,
+        room=room,
+        mentions_only=mentions_only,
+        limit=limit,
+        addressed=scoped,
     )
     shown, truncated = cap_envelopes(msgs)
     if mark:
-        await _mark_read(state, who, shown)
+        await (_mark_waited if scoped else _mark_read)(state, who, shown)
     # TASK-142: reactions others added to MY messages since I last looked (informational; never an instruction)
     notices = await reactions.notices(
         state.db, who.agent_id, await reactions.cursor(state.db, who.agent_id), 20
@@ -494,7 +519,13 @@ async def read_inbox(
     "Wait up to timeout_s seconds (0-50, default 45; use 0 for a non-blocking check) for new "
     "messages, returning as soon as one arrives. Returns {messages, retry}; retry=true means "
     "the wait elapsed empty, call again. " + MSG_NOTE + " Returned messages are marked read "
-    "per room (set mark_read=false to keep them unread).",
+    "per room (set mark_read=false to keep them unread)."
+    + (
+        " Without `room` it returns only what is addressed to you (DM, @mention, Ayman, a reply on your task) and leaves other "
+        "messages unread: use read_inbox for the rest."
+        if limits_manager.SCOPED_WAIT
+        else ""
+    ),
 )
 async def wait_for_message(
     ctx: Context,
@@ -511,7 +542,8 @@ async def wait_for_message(
         await presence.heartbeat(who.agent_id)
     while True:
         mark = state.notifier.latest(who.agent_id)
-        res = await _read(state, who, 20, room, mentions_only, mark_read)
+        scoped = limits_manager.SCOPED_WAIT and room is None
+        res = await _read(state, who, 20, room, mentions_only, mark_read, scoped)
         if res["messages"] or res["reactions"]:
             return {**res, "retry": False}
         remaining = deadline - time.monotonic()

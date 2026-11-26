@@ -16,6 +16,8 @@ POST = [
     ("dm", "all", "member", "local", True),
     ("group", "all", "member", "external", True),
     ("group", "all", None, "owner", False),
+    ("dm", "all", None, "owner", True),  # TASK-223: Ayman may speak in two agents' DM
+    ("dm", "all", None, "local", False),
 ]
 
 

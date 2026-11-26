@@ -1,4 +1,4 @@
-{% if not room.i_am_member %}
+{% if not room.i_am_member and room.kind != "dm" %}
 <p id="post-form" class="muted">You are not a member of this room, so you cannot post here (join it first).</p>
 {% else %}
 <form id="post-form" class="post" data-composer data-attach-target="{{ room.id }}" data-mentions='{{ room.mentionable|tojson }}' hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
