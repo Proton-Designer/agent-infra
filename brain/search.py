@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Sequence
+from itertools import islice
 from typing import Any
 
 from brain.parser import normalize_name
@@ -39,43 +40,60 @@ def _fields(row: dict[str, Any], common: set[str]) -> dict[str, list[str]]:
     }
 
 
+class Ranking:
+    """Everything about one caller's corpus that does not depend on the query: built once, then each query only looks at the
+    notes its words or its name point to (W2-4b). The scores are the same arithmetic as ranking the whole corpus."""
+
+    def __init__(self, corpus: Sequence[dict[str, Any]]) -> None:
+        self.by_id = {r["drive_id"]: r for r in corpus}
+        tag_count = Counter(t for r in corpus for t in set(r.get("tags") or []))
+        common = {t for t, n in tag_count.items() if n > COMMON_TAG}
+        self.postings: dict[
+            str, list[tuple[str, float, float]]
+        ] = {}  # word -> (id, weighted count, weighted length)
+        self.names: dict[str, set[str]] = {}
+        total = 0.0
+        for row in corpus:
+            tf: Counter[str] = Counter()
+            length = 0.0
+            for name, tokens in _fields(row, common).items():
+                length += FIELDS[name] * len(tokens)
+                for t in tokens:
+                    tf[t] += FIELDS[name]  # type: ignore[assignment] - weighted counts
+            total += length
+            for t, n in tf.items():
+                self.postings.setdefault(t, []).append((row["drive_id"], n, length))
+            for n in [row.get("title") or "", *(row.get("aliases") or [])]:
+                self.names.setdefault(normalize_name(n), set()).add(row["drive_id"])
+        self.count = len(corpus)
+        self.average = total / self.count or 1.0 if self.count else 1.0
+
+    def bm25(self, query: str) -> list[str]:
+        """Ids of the notes matching any query word, best first (BM25 over weighted field counts)."""
+        parts: dict[str, list[float]] = {}
+        for t in set(words(query)):
+            found = self.postings.get(t)
+            if not found:
+                continue
+            idf = math.log(1 + (self.count - len(found) + 0.5) / (len(found) + 0.5))
+            for drive_id, n, length in found:
+                parts.setdefault(drive_id, []).append(
+                    idf * n * (K1 + 1) / (n + K1 * (1 - B + B * length / self.average))
+                )
+        scored = [(-score, drive_id) for drive_id, p in parts.items() if (score := sum(p)) > 0]
+        return [drive_id for _, drive_id in sorted(scored)]
+
+    def exact(self, query: str) -> list[str]:
+        key = normalize_name(query)
+        return sorted(self.names.get(key, ())) if key else []
+
+
 def bm25(corpus: Sequence[dict[str, Any]], query: str) -> list[str]:
-    """Ids of the notes matching any query word, best first (BM25 over weighted field counts)."""
-    tag_count = Counter(t for r in corpus for t in set(r.get("tags") or []))
-    common = {t for t, n in tag_count.items() if n > COMMON_TAG}
-    docs: list[tuple[str, Counter[str], float]] = []
-    for row in corpus:
-        tf: Counter[str] = Counter()
-        length = 0.0
-        for name, tokens in _fields(row, common).items():
-            length += FIELDS[name] * len(tokens)
-            for t in tokens:
-                tf[t] += FIELDS[name]  # type: ignore[assignment] - weighted counts
-        docs.append((row["drive_id"], tf, length))
-    if not docs:
-        return []
-    average = sum(d[2] for d in docs) / len(docs) or 1.0
-    terms = set(words(query))
-    df = {t: sum(t in tf for _, tf, _ in docs) for t in terms}
-    scored = []
-    for drive_id, tf, length in docs:
-        score = sum(
-            math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
-            * tf[t] * (K1 + 1) / (tf[t] + K1 * (1 - B + B * length / average))
-            for t in terms if t in tf
-        )  # fmt: skip
-        if score > 0:
-            scored.append((-score, drive_id))
-    return [drive_id for _, drive_id in sorted(scored)]
+    return Ranking(corpus).bm25(query)
 
 
 def exact(corpus: Sequence[dict[str, Any]], query: str) -> list[str]:
-    key = normalize_name(query)
-    return sorted(
-        r["drive_id"]
-        for r in corpus
-        if key and key in {normalize_name(n) for n in [r.get("title") or "", *(r.get("aliases") or [])]}
-    )  # fmt: skip
+    return Ranking(corpus).exact(query)
 
 
 def prior(row: dict[str, Any], used: set[str] | None) -> float:
@@ -142,7 +160,7 @@ def _fold(
 
 
 def rank(
-    corpus: Sequence[dict[str, Any]],
+    corpus: Sequence[dict[str, Any]] | Ranking,
     query: str,
     k: int,
     type_: str | None = None,
@@ -150,22 +168,25 @@ def rank(
     vector_ids: Sequence[str] = (),
     used: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    def wanted(r: dict[str, Any]) -> bool:
-        return (type_ is None or r.get("type") == type_) and all(
-            t in (r.get("tags") or []) for t in tags
+    def wanted(i: str) -> bool:
+        r = by_id.get(i)
+        return (
+            r is not None
+            and (type_ is None or r.get("type") == type_)
+            and all(t in (r.get("tags") or []) for t in tags)
         )
 
-    by_id = {r["drive_id"]: r for r in corpus}
-    allowed = {i for i, r in by_id.items() if wanted(r)}
+    index = corpus if isinstance(corpus, Ranking) else Ranking(corpus)
+    by_id = index.by_id
     rankings = {
-        "exact": exact(corpus, query),
-        "text": bm25(corpus, query),
+        "exact": index.exact(query),
+        "text": index.bm25(query),
         "vector": list(vector_ids),
     }
     scores: dict[str, float] = {}
     matched: dict[str, list[str]] = {}
     for name, ids in rankings.items():
-        for position, drive_id in enumerate([i for i in ids if i in allowed][:POOL], start=1):
+        for position, drive_id in enumerate(islice(filter(wanted, ids), POOL), start=1):
             scores[drive_id] = scores.get(drive_id, 0.0) + WEIGHTS[name] / (RRF_K + position)
             matched.setdefault(drive_id, []).append(name)
     scores = {i: s * prior(by_id[i], used) for i, s in scores.items()}
@@ -187,6 +208,35 @@ def rank(
     return out
 
 
+CACHED_SCOPES = 8  # rankings kept per reader: one per distinct set of domains a caller may see
+
+
+async def ranking_for(reader: Any, access: Any) -> Ranking:
+    """The caller's ranking, kept while the graph says nothing it was built from has changed. The stamp is read on EVERY search
+    through the same scope door as the corpus, so a note that turned private or moved away is gone from the next answer.
+
+    Held in memory only, and only what the corpus query returns (the graph's pointer metadata). A reader without a stamp
+    is not cached."""
+    stamp_of = getattr(reader, "corpus_stamp", None)
+    if stamp_of is None:
+        return Ranking(await reader.corpus(access))
+    key = (access.all_domains, tuple(access.domains), tuple(access.deny))
+    cache: OrderedDict[Any, tuple[Any, Ranking]] = reader.__dict__.setdefault(
+        "_rankings", OrderedDict()
+    )
+    stamp = await stamp_of(access)  # read BEFORE the corpus: a change in between rebuilds next time
+    held = cache.get(key)
+    if held and held[0] == stamp:
+        cache.move_to_end(key)
+        return held[1]
+    built = Ranking(await reader.corpus(access))
+    cache[key] = (stamp, built)
+    cache.move_to_end(key)
+    while len(cache) > CACHED_SCOPES:
+        cache.popitem(last=False)
+    return built
+
+
 async def search(
     reader: Any,
     access: Any,
@@ -197,7 +247,7 @@ async def search(
     mode: str = "hybrid",
     used: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    corpus = await reader.corpus(access)
+    corpus = await ranking_for(reader, access)
     vector_ids: list[str] = []
     if mode == "hybrid" and reader.vector_enabled:
         vector_ids = await reader.vector_candidates(access, query, type_, tags, POOL)
