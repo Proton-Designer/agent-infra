@@ -30,6 +30,7 @@ OWNER = "ayman"
 DEFAULT_WRITER = "librarian"
 STATES = ("pending", "applied", "stale", "rejected", "expired")
 LEASE_S = 300
+NEEDS_OWNER = "waits for Ayman"  # TASK-246: starts the reason of a change to who can see the note
 EXPIRE_DAYS = 14
 TEXT_CAP = 4000  # each of old_text / new_text: a change, never a note
 OPS_CAP = 12_000  # the whole op as stored
@@ -293,7 +294,7 @@ def _moved(writer: Any, p: dict[str, Any], meta: dict[str, Any]) -> bool:
     )
 
 
-def _folders(writer: Any, parents: list[str]) -> list[str]:
+def folder_names(writer: Any, parents: list[str]) -> list[str]:
     """Folder names from the Brain root down to the folder holding something. Refused when there is not exactly one way up."""
     names: list[str] = []
     for _ in range(30):
@@ -341,7 +342,8 @@ def apply(
 ) -> dict[str, Any]:
     """Apply one pending proposal through brain_write's own guarded methods. Blocking (the caller uses a thread).
     `actor` is the identity of the process or person applying, never something taken from the proposal."""
-    from brain.write_mcp import WriteRefused
+    from brain import write_guard
+    from brain.write_mcp import NeedsOwner, WriteRefused
 
     if actor not in (writer_id(), OWNER):
         raise ProposalError(403, "only the single writer (or Ayman) applies a proposal")
@@ -359,17 +361,22 @@ def apply(
             _decide(db, proposal_id, state, reason, actor, _now(now))
         return {"id": proposal_id, "note_id": p["note_id"], "state": state, "reason": reason}
 
+    token = write_guard.ACCEPTED.set(False)
     try:
         fresh = get(path, proposal_id)  # decided while we waited for the lease?
         if fresh is None or fresh["state"] != "pending":
             raise ProposalError(409, "the proposal was already decided")
+        # his yes counts for a change of audience only when he gave it after the proposal said what would change
+        write_guard.ACCEPTED.set(
+            fresh["accepted_by_owner"] and fresh["reason"].startswith(NEEDS_OWNER)
+        )
         note, base = p["note_id"], p["base_modified"]
         try:
             meta = writer._guarded(note)  # noqa: SLF001  inside Atlas, not trashed, not a folder
             if _moved(writer, p, meta):
                 return end("stale", "note changed")
             # looked at again, now, under the lease: it may have been closed without its time moving
-            if _closed(writer, meta, _folders(writer, list(meta.get("parents") or []))):
+            if _closed(writer, meta, folder_names(writer, list(meta.get("parents") or []))):
                 return end("rejected", "the note is private or restricted now")
             op = p["ops"][0]
             if op["op"] == "edit_note":
@@ -379,19 +386,24 @@ def apply(
             elif op["op"] == "rename_note":
                 writer.rename_note(note, op["new_title"])
             else:
-                dest = writer._guarded_folder(op["new_parent_id"])  # noqa: SLF001
-                there = [
-                    *_folders(writer, list(dest.get("parents") or [])),
-                    str(dest.get("name") or ""),
-                ]
-                if op["new_parent_id"] == writer.root:
-                    there = []
-                if _closed(writer, meta, there):
-                    return end(
-                        "rejected",
-                        "that folder is private or restricted: a proposal cannot move a note there",
-                    )
                 writer.move_note(note, op["new_parent_id"])
+        except NeedsOwner as e:
+            if _changed_under_us(writer, p):
+                return end("stale", "note changed")
+            reason = f"{NEEDS_OWNER}: {e}"[:300]
+            with _open(
+                path
+            ) as db:  # still pending; an earlier yes was given without this in front of him
+                db.execute(
+                    "UPDATE proposals SET reason=?, owner_ok=0 WHERE id=? AND state='pending'",
+                    (reason, proposal_id),
+                )
+            return {
+                "id": proposal_id,
+                "note_id": p["note_id"],
+                "state": "pending",
+                "reason": reason,
+            }
         except WriteRefused as e:
             # whose fault is asked of the NOTE, not of the refusal's words (guards add their own, TASK-245)
             if _changed_under_us(writer, p):
@@ -399,4 +411,5 @@ def apply(
             return end("rejected", str(e))
         return end("applied")
     finally:
+        write_guard.ACCEPTED.reset(token)
         release(path, p["note_id"], holder)

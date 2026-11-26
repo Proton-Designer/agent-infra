@@ -168,22 +168,79 @@ def test_two_moves_on_one_base_give_one_apply_and_one_stale(world, monkeypatch):
     monkeypatch.setattr(drive, "move", move)
     first = propose(db, drive, [{"op": "move_note", "new_parent_id": OTHER}], "w1")
     second = propose(db, drive, [{"op": "move_note", "new_parent_id": ROOT}], "w2")
+    # another folder is another domain: it takes his yes
+    assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "pending"
+    assert proposals.accept(db, first["id"])
     assert proposals.apply(db, writer, first["id"], "librarian")["state"] == "applied"
     assert proposals.apply(db, writer, second["id"], "librarian")["state"] == "stale"
     assert [c[0] for c in drive.calls] == ["move"] and drive.files[MD]["parents"] == [OTHER]
 
 
-@pytest.mark.parametrize("where", [PRIVATE, DEEN])
-def test_a_proposal_cannot_move_a_note_into_a_private_or_restricted_folder(world, where):
+def front(line: str) -> list[dict]:
+    return [{"op": "set_frontmatter", "fields": dict([line.split("=")])}]
+
+
+@pytest.mark.parametrize(
+    "ops, says",
+    [
+        ([{"op": "move_note", "new_parent_id": PRIVATE}], "hidden"),
+        ([{"op": "move_note", "new_parent_id": DEEN}], "personal/deen (restricted)"),
+        ([{"op": "move_note", "new_parent_id": OTHER}], "from system:inbox to projects"),
+        (front("visibility=private"), "hidden"),
+        (edit("# a", "---\nvisibility: private\n---\n# a"), "hidden"),
+    ],
+)
+def test_a_change_of_who_can_see_a_note_waits_for_ayman_to_accept_what_it_says(world, ops, says):
     drive, writer, db = world
     folders(drive)
-    made = propose(db, drive, [{"op": "move_note", "new_parent_id": where}], "w1")
+    made = propose(db, drive, ops, "w1")
+    assert proposals.accept(db, made["id"])  # a yes given before anyone said what would change
     got = proposals.apply(db, writer, made["id"], "librarian")
+    assert got["state"] == "pending" and got["reason"].startswith(proposals.NEEDS_OWNER)
+    assert says in got["reason"] and drive.calls == []
+    found = proposals.get(db, made["id"])
+    assert found is not None and not found["accepted_by_owner"] and found["reason"] == got["reason"]
     assert (
-        got["state"] == "rejected"
-        and "private or restricted" in got["reason"]
-        and drive.calls == []
+        proposals.apply(db, writer, made["id"], "ayman")["state"] == "pending"
+    )  # not a yes either
+    assert drive.calls == []
+    assert proposals.accept(db, made["id"])
+    assert proposals.apply(db, writer, made["id"], "librarian")["state"] == "applied"
+    assert len(drive.calls) == 1
+
+
+def test_a_direct_write_never_changes_who_can_see_a_note(world, monkeypatch, tmp_path):
+    from brain.write_mcp import NeedsOwner
+
+    drive, _, _ = world
+    folders(drive)
+    monkeypatch.setenv("BRAIN_PROPOSALS", "1")
+    writer = Writer(drive, root_id=ROOT, log_path=str(tmp_path / "w.log"), guards=False)
+    base = drive.files[MD]["modifiedTime"]
+    for call in (
+        lambda: writer.set_frontmatter(MD, {"visibility": "private"}, base),
+        lambda: writer.edit_note(MD, "# a", "---\nvisibility: private\n---\n# a", base),
+        lambda: writer.update_note(MD, "---\nvisibility: private\n---\n" + NOTE, base),
+        lambda: writer.move_note(MD, OTHER),
+    ):
+        with pytest.raises(NeedsOwner):
+            call()
+    assert drive.calls == []
+    writer.set_frontmatter(MD, {"summary": "two lines"}, base)  # anything else is as before
+    assert len(drive.calls) == 1
+
+
+def test_the_audience_of_a_google_doc_header_under_a_heading_counts():
+    from brain import write_guard
+
+    head = "My note\n\ntype: note\ndomain: personal/health\n\nbody\n"
+    before = write_guard.audience(head, "n", ["Personal"], doc=True)
+    after = write_guard.audience(
+        head.replace("personal/health", "personal/deen"), "n", ["Personal"], doc=True
     )
+    assert write_guard.check_audience(before, after)
+    same = write_guard.audience(head.replace("body", "more body"), "n", ["Personal"], doc=True)
+    assert write_guard.check_audience(before, same) is None
 
 
 def test_a_note_marked_private_without_a_new_time_takes_no_write(world):

@@ -12,7 +12,8 @@ Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, 
 - update_note, edit_note and set_frontmatter refuse when the file changed since `expected_modified_time` (no lost edits);
 - edit_note / set_frontmatter work SERVER-side on the full stored text (no 60 KB cap): the caller sends only the change, never the note (TASK-167);
 - every write appends one JSON line to ~/Library/Logs/agent-infra/brain-write.log (BRAIN_WRITE_LOG overrides);
-- BRAIN_WRITE_GUARDS=1 (TASK-245, off by default) adds the refusals of brain/write_guard.py to every write path."""
+- BRAIN_WRITE_GUARDS=1 (TASK-245, off by default) adds the refusals of brain/write_guard.py to every write path;
+- with that or BRAIN_PROPOSALS=1, no write changes who can see a note (private, domain) unless Ayman accepted the proposal."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from brain import usage, write_guard
+from brain import proposals, usage, write_guard
 from brain.docs import normalize_export
 from brain.write_docs import (
     DocsApi,
@@ -144,6 +145,10 @@ class WriteRefused(Exception):
     """A guard said no (the message is safe to show the librarian)."""
 
 
+class NeedsOwner(WriteRefused):
+    """TASK-246: the write would change who can see the note, and Ayman has not accepted that."""
+
+
 class WriteDrive(Protocol):
     """The slice of Drive this server uses. Real: GoogleWriteDrive; tests: a fake."""
 
@@ -252,6 +257,7 @@ class Writer:
     ) -> None:
         self.drive, self.root, self.docs = drive, root_id, docs
         self.guards = write_guard.enabled() if guards is None else guards
+        self.audience_guard = self.guards or proposals.enabled()
         self.log_path = Path(
             os.path.expanduser(log_path or os.environ.get("BRAIN_WRITE_LOG") or LOG_FILE)
         )
@@ -299,26 +305,44 @@ class Writer:
             raise WriteRefused("that file is not inside the Atlas folder")
         return meta
 
-    def _guarded_folder(self, folder_id: str) -> dict[str, Any]:
-        """A live folder inside Atlas (TASK-246: the proposal applier looks at a move's destination before moving)."""
-        self._check_id(folder_id, "new_parent_id")
-        try:
-            meta = self.drive.get(folder_id)
-        except Exception:
-            raise WriteRefused("cannot read the destination folder") from None
-        if (
-            meta.get("mimeType") != FOLDER_MIME
-            or meta.get("trashed")
-            or not self.in_atlas(folder_id)
-        ):
-            raise WriteRefused("the destination is not a live folder inside the Atlas folder")
-        return meta
-
     def _refuse(self, tool: str, found: write_guard.Refusal | None) -> None:
         """TASK-245: count the reason (never the text) and say no."""
         if found:
             usage.record_refusal(tool, found[0])
             raise WriteRefused(found[1])
+
+    def _watch_audience(self) -> bool:
+        """Is this write to be checked for a change of who can see the note?"""
+        accepted = write_guard.ACCEPTED.get()
+        return not accepted and (accepted is False or self.audience_guard)
+
+    def _folder_names(self, parents: list[str]) -> list[str]:
+        try:
+            return proposals.folder_names(self, parents)
+        except proposals.ProposalError as e:
+            raise WriteRefused(e.message) from None
+
+    def _audience(
+        self,
+        tool: str,
+        meta: dict[str, Any],
+        old: str,
+        new: str,
+        *,
+        doc: bool = False,
+        to: list[str] | None = None,  # a move: the folder names it would lie under
+    ) -> None:
+        if not self._watch_audience():
+            return
+        here = self._folder_names(list(meta.get("parents") or []))
+        name = str(meta.get("name") or "")
+        found = write_guard.check_audience(
+            write_guard.audience(old, name, here, doc=doc),
+            write_guard.audience(new, name, here if to is None else to, doc=doc),
+        )
+        if found:
+            usage.record_refusal(tool, found[0])
+            raise NeedsOwner(found[1])
 
     def _log(
         self, tool: str, meta: dict[str, Any], old: str | None, new: str | None, **extra: Any
@@ -385,13 +409,15 @@ class Writer:
             raise WriteRefused(
                 f"the note changed since you read it (modifiedTime is now {meta.get('modifiedTime')}): read it again"
             )
-        if self.guards:
+        if self.guards or self._watch_audience():
             current, doc = self.drive.read_full(file_id, mime), mime == DOC_MIME
-            self._refuse(
-                "update_note",
-                write_guard.check_whole_replace(current, markdown, TEXT_CAP, doc=doc)
-                or write_guard.check(current, markdown, doc=doc),
-            )
+            if self.guards:
+                self._refuse(
+                    "update_note",
+                    write_guard.check_whole_replace(current, markdown, TEXT_CAP, doc=doc)
+                    or write_guard.check(current, markdown, doc=doc),
+                )
+            self._audience("update_note", meta, current, markdown, doc=doc)
         body = doc_markdown(markdown) if mime == DOC_MIME else markdown
         new = self.drive.update_content(file_id, body, mime)
         self._log(
@@ -528,12 +554,14 @@ class Writer:
                 reqs = plan_frontmatter(flatten(doc), lines)
             except DocsRefused as e:
                 raise WriteRefused(str(e)) from None
-            if self.guards:  # the header as the indexer will read it, before and after
+            if (
+                self.guards or self._watch_audience()
+            ):  # the header as the indexer will read it, before and after
                 before = normalize_export(flatten(doc).text)
-                self._refuse(
-                    "set_frontmatter",
-                    write_guard.check(before, merge_frontmatter(before, fields)),
-                )
+                after = merge_frontmatter(before, fields)
+                if self.guards:
+                    self._refuse("set_frontmatter", write_guard.check(before, after))
+                self._audience("set_frontmatter", meta, before, after, doc=True)
             res = self._doc_apply(
                 file_id, meta, doc, reqs, "set_frontmatter", fields=sorted(fields)
             )
@@ -543,6 +571,7 @@ class Writer:
         merged = merge_frontmatter(full, fields)
         if self.guards:
             self._refuse("set_frontmatter", write_guard.check(full, merged))
+        self._audience("set_frontmatter", meta, full, merged)
         res = self._write_back(
             file_id, meta, mime, merged, "set_frontmatter", fields=sorted(fields)
         )
@@ -576,12 +605,12 @@ class Writer:
                 reqs = plan_edit(flatten(doc), old_text, new_text)
             except DocsRefused as e:
                 raise WriteRefused(str(e)) from None
-            if self.guards:
+            if self.guards or self._watch_audience():
                 before = flatten(doc).text
-                self._refuse(
-                    "edit_note",
-                    write_guard.check(before, before.replace(old_text, new_text, 1), doc=True),
-                )
+                after = before.replace(old_text, new_text, 1)
+                if self.guards:
+                    self._refuse("edit_note", write_guard.check(before, after, doc=True))
+                self._audience("edit_note", meta, before, after, doc=True)
             res = self._doc_apply(
                 file_id, meta, doc, reqs, "edit_note", removed=len(old_text), added=len(new_text)
             )
@@ -600,6 +629,7 @@ class Writer:
         edited = full.replace(old_text, new_text, 1)
         if self.guards:
             self._refuse("edit_note", write_guard.check(full, edited))
+        self._audience("edit_note", meta, full, edited)
         res = self._write_back(
             file_id,
             meta,
@@ -652,6 +682,20 @@ class Writer:
             raise WriteRefused(
                 "the service account cannot move this file (canMoveItemWithinDrive=false)"
             )
+        if self._watch_audience():
+            mime = str(meta.get("mimeType") or "")
+            text = (
+                self.drive.read_full(file_id, mime) if mime == DOC_MIME or mime in MD_MIMES else ""
+            )
+            there = (
+                []
+                if new_parent_id == self.root
+                else [
+                    *self._folder_names(list(dest.get("parents") or [])),
+                    str(dest.get("name") or ""),
+                ]
+            )
+            self._audience("move_note", meta, text, text, doc=mime == DOC_MIME, to=there)
         new = self.drive.move(file_id, new_parent_id, parents[0])
         self._log(
             "move_note",
@@ -765,7 +809,8 @@ def _proposal_tools(mcp: Any, writer: Writer, db: str) -> None:
     @mcp.tool()
     async def apply_proposal(proposal_id: str) -> dict[str, Any]:
         """Apply one pending proposal. It is written only if the note is still the revision it was proposed against; otherwise it
-        becomes `stale` and nothing is written."""
+        becomes `stale` and nothing is written. A change to who can see the note (private, domain, a move between domains) stays
+        `pending` with a "waits for Ayman" reason: apply it again after he accepts it in the console."""
         return await run(proposals.apply, db, writer, proposal_id, proposals.writer_id())
 
     @mcp.tool()
