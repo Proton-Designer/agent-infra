@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from brain import visibility
+from brain import ace, visibility
 
 OWNER = "ayman"
 DEFAULT_WRITER = "librarian"
@@ -119,6 +119,14 @@ def check_ops(ops: Any) -> dict[str, Any]:
         )
     op = dict(ops[0])
     name = op.pop("op", None)
+    if name == ace.OP and ace.enabled():  # W2-7: bullets added to a playbook, nothing else
+        if sorted(op) != ["bullets", "section"]:
+            raise ProposalError(422, "add_bullets takes section and bullets")
+        try:
+            section, bullets = ace.check(op["section"], op["bullets"])
+        except ace.AceError as e:
+            raise ProposalError(422, str(e)) from None
+        return {"op": ace.OP, "section": section, "bullets": bullets}
     if name == "link_notes" and _links_on():  # W2-6: drive ids only, never a title
         ids = op.get("targets")
         if sorted(op) != ["targets"] or not isinstance(ids, list) or not 1 <= len(ids) <= 10:
@@ -393,6 +401,13 @@ def _link(writer: Any, note_id: str, targets: list[str]) -> None:
         writer.set_frontmatter(note_id, {link_suggest.FIELD: values}, str(meta.get("modifiedTime")))
 
 
+def _time_moved(writer: Any, note_id: str, meta: dict[str, Any]) -> bool:
+    try:
+        return writer.drive.get(note_id).get("modifiedTime") != meta.get("modifiedTime")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _changed_under_us(writer: Any, p: dict[str, Any]) -> bool:
     """False when the note cannot be read at all (that refusal stands as it is)."""
     try:
@@ -437,13 +452,26 @@ def apply(
         note, base = p["note_id"], p["base_modified"]
         try:
             meta = writer._guarded(note)  # noqa: SLF001  inside Atlas, not trashed, not a folder
-            if _moved(writer, p, meta):
+            # added bullets compose with whatever was written meanwhile; the note must only still be where it was
+            delta = p["op"] == ace.OP
+            if delta and (
+                sorted(meta.get("parents") or []) != p["base_parents"]
+                or meta.get("name") != p["base_name"]
+            ):
+                return end("stale", "note moved or renamed")
+            if not delta and _moved(writer, p, meta):
                 return end("stale", "note changed")
             # looked at again, now, under the lease: it may have been closed without its time moving
             if _closed(writer, meta, folder_names(writer, list(meta.get("parents") or []))):
                 return end("rejected", "the note is private or restricted now")
             op = p["ops"][0]
-            if op["op"] == "link_notes":
+            if op["op"] == ace.OP:
+                if not ace.enabled():
+                    raise ProposalError(409, "playbook updates are off (BRAIN_ACE)")
+                writer.append_bullets(
+                    note, op["section"], op["bullets"], str(meta.get("modifiedTime"))
+                )
+            elif op["op"] == "link_notes":
                 if not _links_on():
                     raise ProposalError(409, "link suggestions are off (BRAIN_LINK_SUGGEST)")
                 try:
@@ -476,6 +504,15 @@ def apply(
                 "reason": reason,
             }
         except WriteRefused as e:
+            if p["op"] == ace.OP and _time_moved(
+                writer, note, meta
+            ):  # raced: the same bullets still apply next time
+                return {
+                    "id": proposal_id,
+                    "note_id": p["note_id"],
+                    "state": "pending",
+                    "reason": "note changed: apply again",
+                }
             # whose fault is asked of the NOTE, not of the refusal's words (guards add their own, TASK-245)
             if _changed_under_us(writer, p):
                 return end("stale", "note changed")  # it moved between our read and the write

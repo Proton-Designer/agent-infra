@@ -17,7 +17,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain import doctor, findings, index_note, proposals, visibility
+from brain import ace, doctor, findings, index_note, proposals, visibility
 from brain import search as hybrid
 from brain.docs import (
     EXPORT_MARKDOWN,
@@ -615,7 +615,8 @@ def _proposals_db(state: Any) -> str:
 @tool(
     "Propose ONE change to a note you can read, for the single writer to apply. `base_modified` = the modified_time read_note gave "
     'you; `ops` = a list with one of {"op":"edit_note","old_text","new_text"}, {"op":"set_frontmatter","fields"}, '
-    '{"op":"rename_note","new_title"}, {"op":"move_note","new_parent_id"}. Send only the change, never the note. If the note changes '
+    '{"op":"rename_note","new_title"}, {"op":"move_note","new_parent_id"}. For a note of type playbook, where this hub allows it, also {"op":"add_bullets","section","bullets"} (adds bullets, '
+    "never rewrites). Send only the change, never the note. If the note changes "
     "before it is applied the proposal becomes `stale`: read again and propose again. Restricted and private notes take none.",
     content=True,
 )
@@ -639,6 +640,13 @@ async def propose_edit(
         raise BrainError(404, "no such note")  # no fragment of a restricted note is stored anywhere
     if meta.modified_time != base_modified:
         raise BrainError(409, "the note changed since you read it: read it again")
+    if (
+        ops
+        and isinstance(ops[0], dict)
+        and ops[0].get("op") == ace.OP
+        and live.type != ace.PLAYBOOK
+    ):
+        raise BrainError(422, "add_bullets is for notes with `type: playbook`")
     try:
         made = await asyncio.to_thread(
             proposals.add,

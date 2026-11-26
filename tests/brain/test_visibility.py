@@ -68,22 +68,23 @@ def in_write_drive(folder: str, text: str, doc: bool):
     return drive
 
 
-async def read_live(folder: str, text: str) -> bool:
+async def read_live(folder: str, text: str, doc: bool = False) -> bool:
     """read_note's own re-check, for a caller who sees everything, of a pointer indexed before the note became `text`."""
     admin = from_introspection(
         {"agent_id": "a", "tier": "owner", "scopes": ["brain:admin", "brain:read_content"]}
     )
     assert admin is not None
-    ptr = {"drive_id": "n", "folder_id": "fold-n", "path": f"{folder}/Note.md", "domain": "x", "mime_type": "text/markdown",
+    ptr = {"drive_id": "n", "folder_id": "fold-n", "path": f"{folder}/Note.md", "domain": "x", "mime_type": DOC_MIME if doc else "text/markdown",
            "title": "Note"}  # fmt: skip
 
     class Reader:
         async def pointer(self, access, drive_id):
             return ptr
 
-    state = SimpleNamespace(
-        reader=Reader(), source=FakeSource({"n": text}), usage=None, reindexer=None
-    )
+    source = FakeSource({"n": text})
+    if doc:
+        source.docs = {"n": (text, text)}  # exported, not downloaded
+    state = SimpleNamespace(reader=Reader(), source=source, usage=None, reindexer=None)
     try:
         await tools._live_note(state, admin, "n")  # noqa: SLF001
     except tools.BrainError as e:
@@ -122,6 +123,7 @@ async def test_every_caller_gives_the_same_answer(case, tmp_path):
 async def test_a_google_doc_gets_the_same_answer(folder, text, tmp_path):
     v1, v2 = await indexed(folder, text, False, True), await indexed(folder, text, True, True)
     shown = v1 is not None and v2 is not None
+    assert await read_live(folder, text, doc=True) is shown, "read_note"
     assert write_guard.audience(text, "Note", [folder], doc=True)[0] is not shown
     writer = Writer(
         in_write_drive(folder, text, True), root_id=ROOT, log_path=str(tmp_path / "w.log")
