@@ -59,6 +59,7 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
     count = await db.fetchone(
         f"SELECT COUNT(*) AS n, COALESCE(SUM({_NEEDS}), 0) AS needs" + where, me
     )
+    assert count is not None
     total, needs = int(count["n"]), int(count["needs"])
     for r in await db.fetchall(
         f"SELECT m.seq, m.id, m.kind, m.data, m.sender_id, t.state AS task_state, {_WANTS_ACK} AS wants_ack,"
@@ -78,6 +79,7 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
     count = await db.fetchone(
         "SELECT COUNT(*) AS n, COALESCE(SUM(t.state='input_required'), 0) AS needs" + _TASKS, mine
     )
+    assert count is not None
     total, needs = total + int(count["n"]), needs + int(count["needs"])
     for r in await db.fetchall(
         "SELECT m.seq, m.id, m.data, t.state, t.assignee_id"
