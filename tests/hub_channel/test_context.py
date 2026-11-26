@@ -145,3 +145,78 @@ def test_the_reporter_sends_on_change_and_at_least_every_minute_and_survives_a_d
     asyncio.run(go())
     off = ctx.ContextReporter(link, settings(tmp_path, ctx_interval_s=0))
     asyncio.run(off.run())  # 0 = off: returns at once
+
+
+def test_a_synthetic_last_line_keeps_the_previous_real_number(tmp_path):
+    p = transcript(tmp_path, "sid-1", "claude-sonnet-5-5", 300_000)
+    with p.open("a") as f:
+        f.write(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "model": "<synthetic>",
+                        "usage": {"input_tokens": 0, "cache_read_input_tokens": 0},
+                    },
+                }
+            )
+            + "\n"
+        )
+    r = ctx.measure(settings(tmp_path), tmp_path)
+    assert r["ctx_pct"] == 30.0 and r["model"] == "claude-sonnet-5-5"
+
+
+def test_an_unchanged_transcript_is_not_read_again_and_a_change_or_a_new_session_is(
+    tmp_path, monkeypatch
+):
+    p = transcript(tmp_path, "sid-1", "claude-sonnet-5-5", 100_000)
+    reads = []
+    real = ctx._tail_lines
+    monkeypatch.setattr(ctx, "_tail_lines", lambda path, n: (reads.append(n), real(path, n))[1])
+    memo: dict = {}
+    s = settings(tmp_path)
+    assert ctx.measure(s, tmp_path, memo)["ctx_pct"] == 10.0 and len(reads) == 1
+    assert (
+        ctx.measure(s, tmp_path, memo)["ctx_pct"] == 10.0 and len(reads) == 1
+    )  # same path, mtime and size: served from the memo
+    with p.open("a") as f:  # the transcript grew
+        f.write(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "model": "claude-sonnet-5-5",
+                        "usage": {"input_tokens": 3, "cache_read_input_tokens": 400_000},
+                    },
+                }
+            )
+            + "\n"
+        )
+    assert ctx.measure(s, tmp_path, memo)["ctx_pct"] == 40.0 and len(reads) == 2
+    transcript(tmp_path, "sid-2", "claude-sonnet-5-5", 20_000)
+    assert (
+        ctx.measure(settings(tmp_path, "sid-2"), tmp_path, memo)["ctx_pct"] == 2.0
+        and len(reads) == 3
+    )  # another session id: not the old answer
+    # the returned dict is a copy: a caller cannot corrupt the memo
+    a = ctx.measure(settings(tmp_path, "sid-2"), tmp_path, memo)
+    a["ctx_pct"] = 99
+    assert ctx.measure(settings(tmp_path, "sid-2"), tmp_path, memo)["ctx_pct"] == 2.0
+
+
+def test_a_missing_hub_teams_package_is_logged_once_at_warning_and_reports_unknown_with_the_reason(
+    tmp_path, monkeypatch, caplog
+):
+    import logging
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules, "hub_teams", None
+    )  # `from hub_teams import policies` now raises ImportError
+    monkeypatch.setattr(ctx, "_import_warned", False)
+    with caplog.at_level(logging.INFO, logger="hub_channel.context"):
+        a = ctx.measure(settings(tmp_path), tmp_path)
+        b = ctx.measure(settings(tmp_path), tmp_path)
+    assert a["ctx_pct"] is None and "hub_teams missing" in a["reason"] and a == b
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1 and "hub_teams" in warns[0].getMessage()

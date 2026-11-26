@@ -14,6 +14,7 @@ from hub.db.util import now as now_iso
 
 FRESH_SELF_S = 60  # a self-report younger than this beats the supervisor's number
 STALE_S = 120  # older than this: the card shows its age
+CLAMP_GAP = 15  # a fresh supervisor number this many points ABOVE a fresh self-report wins: an agent must not be able to look cooler than its transcript says
 WARN_PCT, BAD_PCT = 50, 70  # green < 50, amber 50-70, red > 70 (the compaction rule is 70)
 
 
@@ -61,6 +62,11 @@ async def self_reports(db: Database, ids: list[str] | None = None) -> dict[str, 
     return {r["agent_id"]: dict(r) for r in rows}
 
 
+def self_wins(own_pct: float, sup_pct: float | None) -> bool:
+    """Should a fresh self-report beat a fresh supervisor number? Yes, unless the supervisor reads more than CLAMP_GAP points higher."""
+    return sup_pct is None or sup_pct - own_pct <= CLAMP_GAP
+
+
 def fresh_self(own: dict[str, Any], now: datetime | None = None) -> bool:
     """True when this self-report is younger than FRESH_SELF_S."""
     return ((now or datetime.now(UTC)).timestamp() - _t(own.get("reported_at"))) < FRESH_SELF_S
@@ -84,8 +90,21 @@ def choose(
     if own_pct is not None and own_at:
         cands.append((_t(own_at), float(own_pct), "self", own_at))
     pick = None
-    if own_pct is not None and own_at and ts - _t(own_at) < FRESH_SELF_S:
+    sup_fresh = sup_pct is not None and bool(sup_at) and ts - _t(sup_at) < STALE_S
+    if (
+        own_pct is not None
+        and own_at
+        and ts - _t(own_at) < FRESH_SELF_S
+        and self_wins(float(own_pct), float(sup_pct) if sup_fresh and sup_pct is not None else None)
+    ):
         pick = (_t(own_at), float(own_pct), "self", own_at)
+    elif own_pct is not None and own_at and ts - _t(own_at) < FRESH_SELF_S and sup_fresh and sup_at:
+        pick = (
+            _t(sup_at),
+            float(sup_pct or 0),
+            "supervisor",
+            sup_at,
+        )  # the clamp: the supervisor reads much higher than the agent says
     elif cands:
         pick = max(cands, key=lambda c: c[0])
     if pick is None:
