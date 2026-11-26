@@ -1,0 +1,334 @@
+# ruff: noqa: F811
+"""TASK-244: one dispatcher decides what interrupts Ayman: class from the code path, budget, quiet hours, dedupe."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+
+from hub.delivery import digest, hook_presence
+from hub.delivery.wake import WakeDispatcher
+from hub.messages import attention, system_posts
+from tests.delivery.conftest import add_message, hub  # noqa: F401
+from tests.delivery.test_wake import POLICY, public_dns
+
+pytestmark = pytest.mark.asyncio
+HUB = Path(__file__).resolve().parents[2] / "hub"
+NOON = datetime(2026, 11, 26, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
+NIGHT = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)  # 02:00 in Chicago
+MORNING = datetime(2026, 11, 26, 13, 1, tzinfo=UTC)  # 07:01
+
+
+@pytest.fixture
+def on(hub, monkeypatch):
+    attention.configure(True, 8, "23:00-07:00", "America/Chicago")
+    yield hub
+    attention.configure(False, 8, "23:00-07:00", "America/Chicago")
+
+
+async def item(hub, cls, subject, now=NOON, deadline=None, text="a line") -> bool:
+    async with hub.db.write() as c:
+        seq = await system_posts.dispatch_owner(
+            c,
+            text,
+            {"alert": "x"},
+            cls=cls,
+            subject=subject,
+            deadline=deadline,
+            at=attention._iso(now),
+        )
+    assert seq is not None
+    return await attention.judge(hub.db, seq, now)
+
+
+async def states(hub) -> list[str]:
+    return [
+        r["state"] for r in await hub.db.fetchall("SELECT state FROM attention_items ORDER BY seq")
+    ]
+
+
+async def test_class_and_deadline_decide_whether_it_may_push(on):
+    assert await item(on, attention.INTERRUPT, "a")
+    assert await item(on, attention.DECISION, "b", deadline="2026-11-27T00:00:00.000Z")
+    for cls, subject in (
+        (attention.DECISION, "c"),
+        (attention.QUESTION, "d"),
+        (attention.REPORT, "e"),
+        (attention.ACTIVITY, "f"),
+    ):
+        assert not await item(on, cls, subject), cls
+    assert await states(on) == ["pushed", "pushed", "digest", "digest", "digest", "digest"]
+
+
+async def test_the_ninth_interrupt_of_the_day_is_held_for_the_digest(on):
+    got = [
+        await item(on, attention.INTERRUPT, f"s{n}", NOON + timedelta(minutes=n)) for n in range(9)
+    ]
+    assert got == [True] * 8 + [False]
+    assert await attention.status(on.db, NOON + timedelta(minutes=10)) == {
+        "pushes": 8,
+        "budget": 8,
+        "quiet": False,
+        "held": 1,
+    }
+    text = (await digest.build(on.db, at=NOON + timedelta(minutes=10)))["text"]
+    assert text.endswith("1 more held (over today's push limits).")
+    assert await item(on, attention.INTERRUPT, "tomorrow", NOON + timedelta(days=1))
+
+
+async def test_the_same_subject_within_an_hour_pushes_once_and_the_line_counts(on):
+    assert await item(on, attention.INTERRUPT, "same", text="eng2 is stuck")
+    for minutes in (5, 50):
+        assert not await item(on, attention.INTERRUPT, "same", NOON + timedelta(minutes=minutes))
+    first = await on.db.fetchone(
+        "SELECT body FROM messages WHERE room_id=? ORDER BY seq LIMIT 1", (system_posts.OWNER_ROOM,)
+    )
+    assert first["body"] == "eng2 is stuck\n(again 2 more time(s))"
+    assert await item(on, attention.INTERRUPT, "same", NOON + timedelta(minutes=70))
+
+
+async def test_quiet_hours_queue_for_seven_and_a_question_due_before_then_still_pushes(on):
+    assert not await item(on, attention.INTERRUPT, "night-1", NIGHT)
+    assert not await item(on, attention.INTERRUPT, "night-2", NIGHT)
+    assert await item(
+        on, attention.QUESTION, "due-soon", NIGHT, deadline="2026-11-26T10:00:00.000Z"
+    )  # 04:00
+    assert not await item(
+        on, attention.QUESTION, "due-later", NIGHT, deadline="2026-11-26T20:00:00.000Z"
+    )
+    assert await attention.release(on.db, NIGHT) is False
+    assert await attention.release(on.db, MORNING) is True
+    assert await attention.release(on.db, MORNING) is False  # once
+    assert await states(on) == ["pushed"] * 4
+    assert (
+        await attention.pushes_today(on.db, MORNING) == 2
+    )  # the night one, and ONE for everything that waited
+
+
+async def test_the_wake_dispatcher_rings_him_only_when_the_dispatcher_says_so(on):
+    posts = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 0,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+    d = WakeDispatcher(
+        on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        clock=lambda: NOON, default_tz="UTC", policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
+    await on.make("w1")
+    room = "dm:ayman:w1"
+    async with on.db.write() as c:
+        await c.execute("INSERT INTO rooms(id, kind, created_at) VALUES (?, 'dm', 'x')", (room,))
+        for a in ("ayman", "w1"):
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, joined_at, notify) VALUES (?,?,'x','all')",
+                (room, a),
+            )
+    # an agent's own message, whatever it claims about itself: never a push
+    _, seq = await add_message(on, "w1", room=room, body="URGENT")
+    async with on.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET data=? WHERE seq=?",
+            ('{"cls":"interrupt","class":"interrupt","urgent":true}', seq),
+        )
+    await d.on_message(seq)
+    assert posts == [] and await states(on) == ["digest"]
+    async with on.db.write() as c:
+        seq = await system_posts.dispatch_owner(
+            c, "needs you", {"alert": "x"}, cls=attention.INTERRUPT, subject="s"
+        )
+    assert seq is not None
+    await d.on_message(seq)
+    assert len(posts) == 1 and "needs you" not in posts[0].content.decode()
+
+
+async def test_a_task_waiting_on_him_still_rings_and_so_does_a_permission_prompt_but_not_in_quiet_hours(
+    on,
+):
+    async with on.db.write() as c:
+        await attention.record(
+            c, 901, attention.QUESTION, "msg:901", None, attention._iso(NOON), ring=True
+        )
+        await attention.record(
+            c, 902, attention.QUESTION, "msg:902", None, attention._iso(NIGHT), ring=True
+        )
+    assert await attention.judge(on.db, 901, NOON) is True
+    assert await attention.judge(on.db, 902, NIGHT) is False
+    assert await states(on) == ["pushed", "queued"]
+
+
+async def test_the_wake_gate_classes_input_required_as_a_question_that_rings(on):
+    d = WakeDispatcher(
+        on.db, on.app.state.notifier, clock=lambda: NOON, default_tz="UTC", policy=POLICY
+    )
+    assert (
+        await d._owner_may(
+            1, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "input_required"}'}
+        )
+        is True
+    )
+    assert (
+        await d._owner_may(
+            2, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "working"}'}
+        )
+        is False
+    )
+    assert (
+        await d._owner_may(
+            3, {"kind": "text", "sender_id": "w1", "data": '{"state": "input_required"}'}
+        )
+        is False
+    )
+
+
+async def test_the_hub_down_alarm_is_recorded_once_outside_the_budget_and_never_rings_again(
+    on, tmp_path
+):
+    alerts = tmp_path / "alerts"
+    alerts.write_text(
+        f"{int(NIGHT.timestamp())} hub and brain\nrubbish\n{int(NIGHT.timestamp()) - 10**6} hub\n"
+    )
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 1
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 0
+    row = await on.db.fetchone(
+        "SELECT m.body, i.cls, i.state, i.seq FROM attention_items i JOIN messages m ON m.seq=i.seq"
+    )
+    assert (row["cls"], row["state"]) == ("interrupt", "pushed") and "hub and brain" in row["body"]
+    assert (
+        await attention.judge(on.db, row["seq"], NOON) is False
+    )  # it already rang, in quiet hours
+    assert await attention.pushes_today(on.db, NOON) == 0  # the hub's own reserve, not the budget
+
+
+async def test_held_requests_are_told_to_him_without_a_ring(on):
+    await on.make("w1")
+    async with on.db.write() as c:
+        await c.execute(
+            "INSERT INTO quota_holds(agent_id, seq, message_id, sender_id, release_at, created_at)"
+            " VALUES ('w1', 1, 'm', 'x', '2999-01-01T00:00:00.000Z', 'x')"
+        )
+    assert await attention.collect(on.db, None, NOON) == 1
+    row = await on.db.fetchone("SELECT cls, seq FROM attention_items")
+    assert row["cls"] == "report" and await attention.judge(on.db, row["seq"], NOON) is False
+
+
+async def test_a_waiting_permission_prompt_is_raised_once_naming_the_verified_id(on):
+    await on.make("w1")
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET display_name='Jarvis' WHERE id='w1'")
+    await hook_presence.record(on.db, "w1", "blocked_permission")
+    async with on.db.write() as c:
+        await c.execute("UPDATE agent_beacons SET since='2000-01-01T00:00:00.000Z'")
+    assert await attention.collect(on.db, None) == 1
+    assert await attention.collect(on.db, None) == 0
+    row = await on.db.fetchone(
+        "SELECT m.body, i.cls FROM attention_items i JOIN messages m ON m.seq=i.seq"
+    )
+    assert (
+        row["body"].startswith("Jarvis (w1) waits on a permission prompt since ")
+        and row["cls"] == "question"
+    )
+
+
+async def test_with_the_flag_off_nothing_is_recorded(hub):
+    assert attention.ON is False
+    async with hub.db.write() as c:
+        await system_posts.dispatch_owner(c, "x", {"alert": "x"}, cls=attention.INTERRUPT)
+        await system_posts.insert_shared(c, "public_exposure_failed")
+    assert await hub.db.fetchone("SELECT 1 FROM attention_items") is None
+
+
+async def test_the_hubs_own_alarms_never_wait_behind_agents_and_are_still_deduped(on):
+    for n in range(8):  # four agents, two each: the whole day's budget
+        async with on.db.write() as c:
+            at = attention._iso(NOON + timedelta(seconds=n))
+            await attention.record(
+                c, 700 + n, attention.INTERRUPT, f"s{n}", None, at, source=f"a{n // 2}"
+            )
+        assert await attention.judge(on.db, 700 + n, NOON + timedelta(seconds=n))
+    assert not await item(on, attention.INTERRUPT, "ninth", NOON + timedelta(minutes=1))
+
+    async def alarm(key, now) -> bool:
+        async with on.db.write() as c:
+            seq = await system_posts.insert_shared(c, key, at=attention._iso(now))
+        return await attention.judge(on.db, seq, now)
+
+    assert await alarm("public_exposure_failed", NOON + timedelta(minutes=2))
+    assert await alarm("email_bridge_auth", NOON + timedelta(minutes=3))
+    assert not await alarm(
+        "public_exposure_failed", NOON + timedelta(minutes=4)
+    )  # the same one, within the hour
+    assert await alarm(
+        "public_exposure_failed", NIGHT + timedelta(days=1)
+    )  # quiet hours do not silence it
+    assert await attention.pushes_today(on.db, NOON + timedelta(minutes=5)) == 8
+
+
+def test_every_ring_of_the_owner_goes_through_the_dispatcher():
+    """A new `_note` call is a new way to interrupt him: it must be gated, then counted here."""
+    src = (HUB / "delivery" / "wake.py").read_text()
+    calls = [i for i in range(len(src)) if src.startswith("await self._note(", i)]
+    assert len(calls) == 3, "a new ring path: gate it with _owner_may (or the release) and count it"
+    on_message, owner_watch, release = calls
+    assert "_owner_may(seq, row)" in src[on_message - 250 : on_message]
+    assert "_owner_may(seq, row)" in src[owner_watch - 150 : owner_watch]
+    assert "attention.release(" in src[release - 600 : release]
+    others = [
+        p.name
+        for p in HUB.rglob("*.py")
+        if p.name != "wake.py"
+        and "_note(" in p.read_text()
+        and "wake" in p.read_text().lower()
+        and "self._note(OWNER" in p.read_text()
+    ]
+    assert others == []
+
+
+def test_nothing_reaches_the_owner_except_through_dispatch_owner():
+    """Every owner line states its class (who may write his system DM at all is test_system_posts' KNOWN_INSERTS, which no
+    longer lists the digest); nothing but the gated wake dispatcher
+    (and the heartbeat's hub-down alarm, which the hub records) can ring his phone."""
+    import ast
+
+    calls, unclassed = 0, []
+    for p in HUB.rglob("*.py"):
+        text = p.read_text()
+        assert "insert_owner" not in text, p
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if name in ("dispatch_owner", "notify_owner"):
+                    calls += 1
+                    if not any(k.arg in ("cls", None) for k in node.keywords):
+                        unclassed.append(f"{p.name}:{node.lineno}")
+    assert calls >= 10 and unclassed == []
+    pushers = sorted(
+        p.relative_to(HUB).as_posix()
+        for p in HUB.rglob("*.py")
+        if "ntfy" in p.read_text()
+        and re.search(r"\bimport httpx\b|\bfrom httpx\b|urllib\.request", p.read_text())
+    )
+    assert pushers == ["delivery/wake.py"], (
+        "a new way to push: it must be gated by the attention dispatcher"
+    )
+    scripts = sorted(
+        p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
+    )
+    assert scripts == ["heartbeat.sh"]
+    assert (
+        'echo "$(date +%s) $what" >>"$STATE/alerts"'
+        in (HUB.parent / "scripts" / "heartbeat.sh").read_text()
+    )

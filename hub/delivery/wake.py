@@ -55,7 +55,7 @@ from hub.db.util import new_id
 from hub.db.util import now as utc_now
 from hub.delivery import quota
 from hub.delivery.notify import Notifier
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.wake")
 
@@ -525,6 +525,8 @@ class WakeDispatcher:
                 or (m["heartbeat_at"] or "") > grace
             ):
                 continue  # push is enough: it is listening
+            if attention.ON and m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row):
+                continue  # TASK-244: it waits in its room and the digest
             await self._note(
                 m["agent_id"], label, wake, m["machine"], row["sender_id"], row["rid"], seq
             )
@@ -571,7 +573,39 @@ class WakeDispatcher:
             and not await self._ops_budget(OWNER_ID)
         ):
             return  # a flooded #ops cannot spend the budget real DMs and input_required need
+        if attention.ON and not await self._owner_may(seq, row):
+            return  # TASK-244
         await self._note(OWNER_ID, reason, wake, a["machine"], row["sender_id"], row["rid"], seq)
+
+    async def _owner_may(self, seq: int, row: Any) -> bool:
+        """TASK-244. The class of a message the hub did not class itself comes from where it was posted, never from what it
+        says: nothing an agent sends interrupts him by itself."""
+        cls, ring, subject, source = attention.REPORT, False, f"msg:{seq}", None
+        if row["kind"] == "task_update":  # a hub-written kind: the task's own state machine
+            try:
+                data = json.loads(row["data"]) if row["data"] else {}
+            except ValueError:
+                data = {}
+            if data.get("state") == "input_required":
+                # an agent waits on him now: it rings, once an hour per task and within that agent's share of the day
+                cls, ring, source = attention.QUESTION, True, row["sender_id"]
+                subject = f"input:{source}:{data.get('task') or seq}"
+        return await attention.allow(
+            self.db, seq, cls, subject, self._clock(), ring=ring, source=source
+        )
+
+    async def _release_held(self) -> None:
+        """Quiet hours are over: one ring for everything that waited."""
+        if not await attention.release(self.db, self._clock()):
+            return
+        a = await self.db.fetchone(
+            "SELECT wake, machine, revoked_at FROM agents WHERE id=?", (OWNER_ID,)
+        )
+        if a is None or a["revoked_at"] or not a["wake"]:
+            return
+        wake = json.loads(a["wake"])
+        if wake.get("type") in WAKE_TYPES and wake.get("type") not in NOOP_TYPES:
+            await self._note(OWNER_ID, attention.RELEASE_LABEL, wake, a["machine"])
 
     async def _ops_budget(self, agent_id: str) -> bool:
         """At most OPS_PINGS_PER_HOUR #ops-triggered rings per hour; the first refusal in a window
@@ -626,6 +660,11 @@ class WakeDispatcher:
             await self._check_lapses()
         except Exception:
             log.exception("doorbell lapse check failed")
+        if attention.ON:
+            try:
+                await self._release_held()
+            except Exception:
+                log.exception("releasing held attention items failed")
         for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
             a = self._awaiting.pop(wid)
             await self._finish(wid, ok=False, error="no_result")
@@ -822,7 +861,12 @@ class WakeDispatcher:
         ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         try:
             await system_posts.notify_owner(
-                self.db, self.notifier, text, {"alert": alert, "agent": key[0]}, at=ts
+                self.db,
+                self.notifier,
+                text,
+                {"alert": alert, "agent": key[0]},
+                at=ts,
+                cls=attention.REPORT,
             )
         except Exception:  # never fail the wake loop over an alert
             log.exception("owner alert failed")

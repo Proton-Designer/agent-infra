@@ -24,7 +24,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import hash_token, in_seconds, issue_token
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 from hub.oauth import slots
 
 ACCESS_TTL_S = 3600
@@ -424,7 +424,10 @@ async def _approve_row(
 
 async def post_owner_line(db: Database, text: str, alert: str) -> int | None:
     """The auto-approval line, to Ayman only (it names a client and its scopes; the client chooses its own name)."""
-    return await system_posts.notify_owner(db, None, text, {"alert": alert})
+    # an app just got access: worth interrupting him (TASK-244)
+    return await system_posts.notify_owner(
+        db, None, text, {"alert": alert}, cls=attention.INTERRUPT
+    )
 
 
 def ops_text(

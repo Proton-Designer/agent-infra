@@ -54,7 +54,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
-from hub.messages import roles
+from hub.messages import attention, roles
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
@@ -172,6 +172,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await quota.switch_off(db, app.state.notifier)
         # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
         role_task = asyncio.create_task(roles.loop(db, app.state))
+        attention.configure(
+            settings.attention,
+            settings.attention_budget,
+            settings.attention_quiet,
+            settings.attention_tz,
+            settings.attention_per_agent,
+        )
+        attention_task: asyncio.Task[None] | None = None
+        if settings.attention:  # TASK-244
+            attention_task = asyncio.create_task(
+                attention.loop(db, app.state.notifier, Path(settings.heartbeat_alerts))
+            )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -225,6 +237,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             asks.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await asks
+            if attention_task is not None:
+                attention_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await attention_task
             teams_sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await teams_sweep

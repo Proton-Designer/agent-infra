@@ -15,7 +15,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import new_id
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.rotation")
 ACTION = "token.rotation_reminder"
@@ -58,8 +58,8 @@ async def check_rotation(
         )
         seq = None
         async with db.write() as c:
-            seq = await system_posts.insert_owner(
-                c, text, {"alert": f"token-rotation:{r['id']}"}, at=_ts(now)
+            seq = await system_posts.dispatch_owner(
+                c, text, {"alert": f"token-rotation:{r['id']}"}, at=_ts(now), cls=attention.REPORT
             )
             # same row shape as hub.db.audit.audit, but `at` comes from the injected clock
             await c.execute(

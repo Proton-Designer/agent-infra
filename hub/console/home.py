@@ -22,6 +22,7 @@ from hub.console.text import reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.delivery import hook_presence, ladder
+from hub.messages import attention
 from hub.rooms.errors import HubError
 from hub.teams import ask_owner
 
@@ -238,7 +239,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
-        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask')"
+        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):
@@ -433,6 +434,7 @@ async def build(
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
         "earlier": await _earlier(db, now, zone, done_today),
+        "attention": await attention.status(db) if attention.ON else None,  # TASK-244: counts only
         "online_count": online, "health": health,
     }  # fmt: skip
 

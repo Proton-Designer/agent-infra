@@ -18,7 +18,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import hook_presence
 from hub.delivery.wake import WakePolicy, validate_wake
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
@@ -472,10 +472,11 @@ async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
         await audit(c, actor, "agent.revoke", agent_id, {"cascade": ids})
         if actor not in EXPECTED_REVOKERS and await _was_permanent(c, agent_id):
             # TASK-186: a permanent agent revoked by something other than the owner is an alert: one line to Ayman, nothing else
-            await system_posts.insert_owner(
+            await system_posts.dispatch_owner(
                 c,
                 f"permanent agent {agent_id} was revoked by {actor}",
                 {"alert": f"revoked:{agent_id}"},
+                cls=attention.REPORT,
                 at=ts,
             )
     return ids

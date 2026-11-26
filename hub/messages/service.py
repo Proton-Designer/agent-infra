@@ -19,7 +19,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import reactions, reserved, system_posts
+from hub.messages import attention, reactions, reserved, system_posts
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -162,6 +162,8 @@ async def send_message(
     client_msg_id: str
     | None = None,  # TASK-228: the caller's own id for this send; a repeat returns the first result
     from_hub: bool = False,  # hub code writing its own typed message; no request can set it
+    owner_attention: tuple[str, str]
+    | None = None,  # TASK-244: (class, subject) of a message to Ayman, set by hub code only
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -207,7 +209,7 @@ async def send_message(
     try:
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
-            thread_root, mentions, requires_ack, task, att_ids, client_msg_id,
+            thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention,
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain)
@@ -243,10 +245,11 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> 
         ) as cur:
             told = await cur.fetchone()
         if told is None:
-            await system_posts.insert_owner(
+            await system_posts.dispatch_owner(
                 c,
                 f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
                 {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
+                cls=attention.REPORT,
             )
         await audit(c, ctx.agent_id, "limit.pair", room["id"], {"chain": chain}, ok=False)
 
@@ -292,11 +295,12 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
             )
             # TODO(TASK-007): publish this alert via publish_committed once it is on main, so
             # Ayman gets a push instead of waiting for the next poll.
-            await system_posts.insert_owner(
+            await system_posts.dispatch_owner(
                 c,
                 f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
                 "are blocked until a human replies.",
                 json.loads(data),
+                cls=attention.REPORT,
             )
         await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
 
@@ -318,6 +322,7 @@ async def _insert(
     task: bool,
     att_ids: list[str],
     client_msg_id: str | None = None,
+    owner_attention: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     async with db.write() as c:
         # the first check ran outside the lock: two retries racing each other are settled here
@@ -389,6 +394,11 @@ async def _insert(
             mentions=mentions,
             requires_ack=requires_ack,
         )
+        if (
+            owner_attention and attention.ON
+        ):  # TASK-244: before commit, so the dispatcher finds the class
+            cls, subject = owner_attention
+            await attention.record(c, seq, cls, subject, None, ts, ring=True, source=ctx.agent_id)
         if att_ids:
             await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
