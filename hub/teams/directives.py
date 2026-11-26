@@ -12,6 +12,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.messages import roles
 from hub.rooms.errors import HubError
 from hub.teams import assignable, delivery, directive_files, reports
 from hub.teams import common as cm
@@ -175,7 +176,7 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
 
 
 async def _resolve_assign(
-    db: Database, assign: Any
+    db: Database, ctx: AuthContext, assign: Any
 ) -> tuple[str | None, list[tuple[str | None, str | None]]]:
     if not isinstance(assign, dict) or (("team_id" in assign) == ("agent_ids" in assign)):
         raise HubError(422, "assign must be {team_id} or {agent_ids:[…]}")
@@ -189,6 +190,10 @@ async def _resolve_assign(
     ids = assign["agent_ids"]
     if not isinstance(ids, list) or not ids or len(ids) > 20:
         raise HubError(422, "agent_ids: 1-20 agents")
+    ids = [  # TASK-242: `reviewer@` becomes the one holder that takes it now (409 when none can)
+        await roles.assignee(db, ctx, a) if isinstance(a, str) and roles.is_address(a) else a
+        for a in ids
+    ]
     for a in ids:
         if not await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (a,)):
             raise HubError(404, f"agent {a} not found")
@@ -260,7 +265,7 @@ async def create_directive(
     if details is not None and len(details) > 8000:
         raise HubError(422, "details are at most 8000 characters")
     due = _parse_due(due_at)
-    team_id, targets = await _resolve_assign(db, assign)
+    team_id, targets = await _resolve_assign(db, ctx, assign)
     await _check_targets(db, ctx, team_id, targets)
     if rank is None:
         m = await db.fetchone(
@@ -392,7 +397,7 @@ async def assign_directive(
     if r is None:
         raise HubError(404, "directive not found")
     await _check_goal(db, ctx, r)
-    team_id, targets = await _resolve_assign(db, assign)
+    team_id, targets = await _resolve_assign(db, ctx, assign)
     await _check_targets(db, ctx, team_id, targets)
     async with db.write() as c:
         await c.execute("DELETE FROM goal_assignees WHERE goal_id=?", (did,))

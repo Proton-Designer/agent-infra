@@ -54,6 +54,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
+from hub.messages import roles
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
@@ -169,6 +170,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             quota_task = asyncio.create_task(quota.loop(db, app.state.notifier))
         else:
             await quota.switch_off(db, app.state.notifier)
+        # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
+        role_task = asyncio.create_task(roles.loop(db, app.state))
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -188,6 +191,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            role_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await role_task
             if quota_task is not None:
                 quota_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

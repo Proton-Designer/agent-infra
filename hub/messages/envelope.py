@@ -21,7 +21,8 @@ ENVELOPE_SELECT = (
     "SELECT m.seq, m.id, m.room_id, m.sender_id, m.kind, m.body, m.data, m.thread_root, "
     "m.mentions, m.requires_ack, m.hop, m.created_at, "
     "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport, "
-    "m.via_slots AS sender_slots, m.via_client AS sender_client "
+    "m.via_slots AS sender_slots, m.via_client AS sender_client, "
+    "(SELECT rm.role FROM role_messages rm WHERE rm.message_id = m.id) AS to_role "
     "FROM messages m JOIN rooms r ON r.id = m.room_id JOIN agents a ON a.id = m.sender_id"
 )
 
@@ -74,6 +75,8 @@ def to_envelope(row: Any) -> dict[str, Any]:
         "sent_at": row["created_at"],
         "kind": row["kind"],
         "trust": OWNER_TRUST if owner else TRUST,
+        # TASK-242: how it was addressed (hub-stamped); absent for everything sent by id
+        **({"to_role": f"{row['to_role']}@"} if "to_role" in row.keys() and row["to_role"] else {}),
         **({"note": OWNER_NOTE} if owner else {}),
         "content": row["body"],
         "data": _loads(row["data"], None),
