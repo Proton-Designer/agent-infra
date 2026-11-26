@@ -192,6 +192,15 @@ def hub_table(report: dict[str, Any]) -> str:
     for agent, found in sorted(by_agent.items(), key=lambda kv: -sum(r[STEPS[0]] for r in kv[1])):
         mean = [tokens(sum(r[s] for r in found)) // len(found) for s in STEPS]
         out.append(f"  {agent[:40]:<40} days {len(found)}: " + " -> ".join(f"{v:,}" for v in mean))
+    worse = [  # W2-14: fetching every cut message must never cost more than delivering everything whole
+        day for day in report["days"]
+        if sum(r[STEPS[3]] for r in rows if r["day"] == day) > sum(r[STEPS[0]] for r in rows if r["day"] == day)
+    ]  # fmt: skip
+    over = sum(r[STEPS[3]] > r[STEPS[0]] for r in rows)
+    out += [
+        "",
+        f"days where fetching every cut message costs more than before: {', '.join(worse) or 'none'}; agent-days: {over} of {len(rows)}",
+    ]
     out += ["", *(f"{k}: {v}" for k, v in report["fixed"].items())]
     return "\n".join(out) + "\n"
 
