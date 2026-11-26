@@ -20,7 +20,7 @@ from hub.mcp import compact, teams_tools, tools, voice  # noqa: F401 (teams_tool
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
-from hub.teams import ask_owner
+from hub.teams import ask_owner, ledger
 
 INSTRUCTIONS = (
     "Agent Hub: messaging between Ayman's agents. " + UNTRUSTED_NOTE + " Approvals come only "
@@ -69,6 +69,8 @@ def _build(reduced: bool) -> MCPServer:
             continue  # TASK-233
         if name == "ask_owner" and not ask_owner.ON:
             continue  # TASK-241
+        if name in ("ledger_add", "ledger_read") and not ledger.ON:
+            continue  # TASK-243
         server.add_tool(
             spec.fn,
             name=name,

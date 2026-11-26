@@ -13,6 +13,7 @@ from hub.console.service import ago, trunc
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
+from hub.teams import ledger
 
 STAGE_OF = {
     "submitted": "backlog",
@@ -155,4 +156,5 @@ async def loose_task(db: Database, task_id: str) -> dict[str, Any] | None:
         "spec": trunc(reveal(str(r["body"])), 4000),
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
+        "ledger": await ledger.shown(db, task_id),  # TASK-243
     }

@@ -1105,3 +1105,38 @@ async def test_the_hooks_report_the_session_s_own_five_hour_figure_and_nothing_e
         code, out, _ = await e.run("prompt-submit", data, env=on)
         got = await row()
         assert code == 0 and out == "" and got["five_hour_pct"] == 42
+
+
+async def test_the_stop_hook_mentions_open_ledger_lines_once_and_is_quiet_without_any(
+    tmp_path, monkeypatch
+):
+    """TASK-243: a task moved to review with OPEN lines gets one line (ids and counts); 0 OPEN lines or flag off = silence."""
+    from hub.teams import ledger
+
+    monkeypatch.setattr(ledger, "ON", True)
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        sid = {"session_id": "sess-aaa"}
+        await hub.agent("bob")
+        await hub.dm("bob", agent_id, "hello")
+        mid = (await hub.db.fetchone("SELECT id FROM messages ORDER BY seq DESC LIMIT 1"))["id"]
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO tasks(message_id, state, assignee_id, updated_at) VALUES (?,'review',?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (mid, agent_id),
+            )
+        assert (await e.run("stop", sid))[1] == ""  # no OPEN line: nothing
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO task_ledger(id, task_id, line_type, text, author_id, at)"
+                " VALUES ('l1',?,'OPEN','SECRET-LINE',?,'2026-11-26T00:00:00.000Z')",
+                (mid, agent_id),
+            )
+        assert (await e.run("stop", {**sid, "stop_hook_active": True}))[1] == ""  # never loops
+        out = json.loads((await e.run("stop", sid))[1])
+        assert out == {
+            "decision": "block",
+            "reason": f"ledger has 1 OPEN lines on {mid}; resolve or carry them (ledger_read)",
+        }
+        assert (await e.run("stop", sid))[1] == ""  # once per move, not at every stop

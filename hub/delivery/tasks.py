@@ -149,7 +149,12 @@ async def claim_task(
         await audit(c, ctx.agent_id, "task.claim", message_id)
         posted = await _record_update(c, message_id, ctx.agent_id, "working", None, None)
     await _announce(db, notifier, ctx.agent_id, posted)
-    return {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
+    out = {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
+    from hub.teams import ledger  # lazy: the team rules read the delivery modules
+
+    if pointer := await ledger.for_task(db, message_id):
+        out["ledger"] = pointer  # TASK-243
+    return out
 
 
 async def update_task(
