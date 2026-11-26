@@ -32,6 +32,10 @@ CREATE INDEX IF NOT EXISTS idx_findings_note ON findings(note, kind);
 """
 
 
+def _finding_id(kind: str, note: str, evidence_hash: str) -> str:
+    return hashlib.sha256(f"{kind}|{note}|{evidence_hash}".encode()).hexdigest()[:24]
+
+
 @dataclass(frozen=True)
 class FolderRow:
     id: str
@@ -95,8 +99,10 @@ class IndexerState:
         await self.conn.commit()
 
     async def reset(self) -> None:
-        for table in ("kv", "folders", "files", "findings"):
+        for table in ("kv", "folders", "files"):
             await self.conn.execute(f"DELETE FROM {table}")  # fixed table names, no user input
+        # a rebuild forgets what it can find again, never what a person dismissed
+        await self.conn.execute("DELETE FROM findings WHERE state != 'dismissed'")
         await self.conn.commit()
 
     # ---- folders -------------------------------------------------------------------------
@@ -180,7 +186,7 @@ class IndexerState:
     ) -> None:
         """`note` is a drive id (or several, space separated); only a hash of the evidence is kept."""
         digest = hashlib.sha256(evidence.encode()).hexdigest()
-        key = hashlib.sha256(f"{kind}|{note}|{digest}".encode()).hexdigest()[:24]
+        key = _finding_id(kind, note, digest)
         await self.conn.execute(
             "INSERT INTO findings(id, kind, note, evidence_hash, first_seen, last_seen, reason) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,"
@@ -208,3 +214,24 @@ class IndexerState:
             "SELECT * FROM findings WHERE state=? ORDER BY kind, note", (state,)
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
+
+    async def sync_findings(self, kind: str, found: list[tuple[str, str]], now: str) -> None:
+        """`found` = (note ids, evidence) of every current hit of this check: add or refresh them, resolve the open rest."""
+        seen = []
+        for note, evidence in found:
+            await self.add_finding(kind, note, evidence, now)
+            seen.append(_finding_id(kind, note, hashlib.sha256(evidence.encode()).hexdigest()))
+        marks = ",".join("?" * len(seen))
+        extra = f" AND id NOT IN ({marks})" if seen else ""  # only question marks are formatted in
+        await self.conn.execute(
+            f"UPDATE findings SET state='resolved' WHERE kind=? AND state='open'{extra}",
+            (kind, *seen),
+        )  # noqa: S608
+        await self.conn.commit()
+
+    async def dismiss_finding(self, finding_id: str) -> bool:
+        cur = await self.conn.execute(
+            "UPDATE findings SET state='dismissed' WHERE id=? AND state!='resolved'", (finding_id,)
+        )
+        await self.conn.commit()
+        return cur.rowcount == 1

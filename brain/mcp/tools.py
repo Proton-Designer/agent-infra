@@ -16,7 +16,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain import doctor, index_note
+from brain import doctor, findings, index_note
 from brain import search as hybrid
 from brain.docs import (
     EXPORT_MARKDOWN,
@@ -548,7 +548,33 @@ async def brain_doctor(
     ctx: Context, days: Annotated[int, Field(ge=1, le=90)] = 7
 ) -> dict[str, Any]:
     _, state = ctx_parts(ctx)
-    return doctor.report(state.usage_db, days)
+    out = doctor.report(state.usage_db, days)
+    open_now = findings.counts(state.state_path)
+    if open_now is None:
+        return {**out, "findings_open": None, "findings_unavailable": findings.UNAVAILABLE}
+    return {**out, "findings_open": open_now}
+
+
+@tool(
+    "ADMIN. Health findings the indexer recorded about notes (BRAIN_DETECTORS): dead links, orphans, stale or oversize notes, likely "
+    "duplicates, dependents of superseded notes, frontmatter problems. Ids only; nothing is edited by listing.",
+    admin=True,
+)
+async def brain_findings(
+    ctx: Context,
+    kind: Annotated[str | None, Field(max_length=40)] = None,
+    state: Annotated[str, Field(description="open|dismissed|resolved")] = "open",
+) -> dict[str, Any]:
+    access, brain = ctx_parts(ctx)
+    if state not in findings.STATES:
+        raise BrainError(422, "state must be open, dismissed or resolved")
+    found = findings.read(brain.state_path, kind, state)
+    if found is None:
+        return wrap(findings=None, unavailable=findings.UNAVAILABLE)
+    shown = await findings.visible(brain.reader, access, found)
+    return wrap(
+        findings=shown[:100], **({"more": f"{len(shown) - 100} more"} if len(shown) > 100 else {})
+    )
 
 
 @tool("ADMIN. Ask the indexer to re-check one note (drive_id) or everything (omit).", admin=True)

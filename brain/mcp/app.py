@@ -49,6 +49,7 @@ class BrainState:
     usage_db: str = "data/brain-usage.db"
     search: str = "v1"
     index_tokens: int | None = None  # TASK-220: None = the INDEX is off
+    state_path: str = "data/indexer.db"  # the indexer's state db, read only (findings)
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -223,6 +224,7 @@ def create_app(
     usage_db: str = "data/brain-usage.db",
     search: str = "v1",
     index_tokens: int | None = None,
+    state_path: str = "data/indexer.db",
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -236,6 +238,7 @@ def create_app(
         usage_db=usage_db,
         search=search,
         index_tokens=index_tokens,
+        state_path=state_path,
     )
     mcp = BrainMcp(state, allowed_hosts)
 

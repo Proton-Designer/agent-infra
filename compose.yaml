@@ -141,6 +141,9 @@ services:
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
       # Host name Tailscale Serve presents for /mcp (DNS-rebinding protection)
       BRAIN_MCP_ALLOWED_HOSTS: ${BRAIN_MCP_ALLOWED_HOSTS:-}
+      BRAIN_STATE_PATH: /state/indexer.db  # the indexer's findings, read only
+    volumes:
+      - indexer-state:/state:ro
     secrets:
       - brain_service_token
       - brain_google_sa

@@ -345,6 +345,20 @@ class Neo4jGraph:
 
         return await self._read(work)
 
+    async def detector_view(
+        self,
+    ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str, str | None, str | None]]]:
+        """Read only (TASK-226): every note's properties, and every authored edge to a note or a stub."""
+
+        async def work(
+            tx: Any,
+        ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str, str | None, str | None]]]:
+            notes = {r["id"]: dict(r["props"]) async for r in await tx.run(q.SNAPSHOT_NOTES)}
+            result = await tx.run(q.DETECTOR_EDGES, types=list(q.NOTE_EDGE_TYPES))
+            return notes, [(r["src"], r["type"], r["dst"], r["stub"]) async for r in result]
+
+        return await self._read(work)
+
     async def delete_note(self, drive_id: str) -> None:
         now = _now()
 

@@ -311,6 +311,10 @@ def unlink_ambiguous(rel_type: str) -> str:
     )
 
 
+DETECTOR_EDGES: LiteralString = (
+    "MATCH (n:Note)-[r]->(m) WHERE type(r) IN $types AND (m:Note OR m:Stub) "
+    "RETURN n.drive_id AS src, type(r) AS type, m.drive_id AS dst, m.name AS stub"
+)
 SNAPSHOT_NOTES: LiteralString = "MATCH (n:Note) RETURN n.drive_id AS id, properties(n) AS props"
 SNAPSHOT_EDGES: LiteralString = "MATCH (n:Note)-[r]->() WHERE r.key IS NOT NULL RETURN n.drive_id AS src, type(r) AS type, r.key AS key"
 DELETE_ORPHAN_KEYS = "MATCH (k:NoteKey) WHERE k.key IN $keys AND NOT (k)<-[:HAS_KEY]-() DELETE k"

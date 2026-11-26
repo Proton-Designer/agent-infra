@@ -67,6 +67,11 @@ class MemoryGraph:
     async def delete_folder(self, drive_id: str) -> None:
         pass
 
+    async def detector_view(
+        self,
+    ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str, str | None, str | None]]]:
+        return {}, []
+
     async def resolve_stubs(self) -> int:
         return 0
 

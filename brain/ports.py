@@ -18,7 +18,7 @@ Contract notes for implementers:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from brain.model import DriveFile, ParsedNote
 
@@ -70,6 +70,12 @@ class GraphSink(Protocol):
 
     async def isolate_ambiguous(self) -> list[list[str]]:
         """Unlink edges made through names several notes hold; returns those groups of drive ids."""
+        ...
+
+    async def detector_view(
+        self,
+    ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str, str | None, str | None]]]:
+        """TASK-226, read only: (note properties by id, (source, type, target id | None, stub name | None))."""
         ...
 
     async def resolve_stubs(self) -> int:

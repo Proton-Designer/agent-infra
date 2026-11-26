@@ -90,6 +90,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         alerts=Alerts(events) if isinstance(events, HubEvents) else None,
         embed=embed,
         v2=settings.indexer_v2,
+        detectors=settings.detectors,
     )
     return indexer, graph, state, events, drive
 

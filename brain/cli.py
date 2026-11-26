@@ -253,11 +253,52 @@ def suggest_links(
 @app.command("doctor")
 def doctor_cmd(days: int = 7, as_json: bool = typer.Option(False, "--json")) -> None:
     """What the Brain costs agents in tokens and whether it is used (from the local usage log, BRAIN_USAGE_LOG=1)."""
-    from brain import doctor
+    from brain import doctor, findings
     from brain.mcp.config import BrainMcpSettings
 
-    data = doctor.report(BrainMcpSettings().usage_db, days)
-    typer.echo(json.dumps(data, indent=1) if as_json else doctor.table(data))
+    s = BrainMcpSettings()
+    open_now = findings.counts(s.state_path)
+    data = {**doctor.report(s.usage_db, days), "findings_open": open_now}
+    shown = doctor.table(data) + (
+        f"\n{findings.UNAVAILABLE}"
+        if open_now is None
+        else "".join(f"\nfindings {k}: {n}" for k, n in open_now.items())
+    )
+    typer.echo(json.dumps(data, indent=1) if as_json else shown)
+
+
+@app.command("findings")
+def findings_cmd(
+    kind: str = typer.Option("", "--kind"),
+    state: str = typer.Option("open", "--state"),
+    dismiss: str = typer.Option(
+        "", "--dismiss", help="finding id: hide it until its evidence changes"
+    ),
+) -> None:
+    """The indexer's health findings (BRAIN_DETECTORS=1): list them, or dismiss one."""
+    from brain import findings
+
+    settings = get_settings()
+    if dismiss:
+
+        async def go() -> bool:
+            db = await IndexerState.open(settings.state_path)
+            try:
+                return await db.dismiss_finding(dismiss)
+            finally:
+                await db.close()
+
+        if not asyncio.run(go()):
+            raise _fail("no open finding with that id")
+        typer.echo("dismissed")
+        return
+    found = findings.read(settings.state_path, kind or None, state)
+    if found is None:
+        raise _fail(findings.UNAVAILABLE)
+    for f in found:
+        typer.echo(
+            f"{f['id']}  {f['kind']:<16} {' '.join(f['notes'])}  since {f['first_seen'][:10]}"
+        )
 
 
 @app.command()
