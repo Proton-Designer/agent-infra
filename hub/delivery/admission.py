@@ -1,13 +1,15 @@
 """Admission control (TASK-230, Comms v2 §4.5), HUB_ADMISSION=1; off = everything is delivered whole, as before. No model: fixed rules.
 
 FULL  Ayman's own words, an @mention, a message whose data.to is me, a DM, a thread I started, replied in or am assigned, a reply to a message of mine.
-LITE  anything else in a room I follow (members.notify='all'): header only, the body replaced by how to fetch it.
+LITE  anything else in a room I follow (members.notify='all'): header only, the body replaced by how to fetch it (unless body and
+      data are so small that the replacement would cost more).
 MUTE  the rest: rooms I joined but do not follow, hub events. Not delivered or pushed; read_inbox(all=true) and get_history show it.
 
 Nothing from Ayman and nothing addressed to me can be muted or cut: those are the first test in both predicates."""
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -16,7 +18,7 @@ from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
 OWNER = "ayman"
-KEEP_WHOLE = 160  # a body this short costs less than the line that would replace it
+KEEP_WHOLE = 160  # body + data bytes: this little costs less than the header and the get_message that would replace it
 
 # SQL over `m` (messages), `r` (rooms) and `mem` (my membership); :me is the reader. Fixed text only.
 FULL_SQL = (
@@ -42,9 +44,14 @@ def active(agent_id: str) -> bool:
 
 def header_only(env: dict[str, Any]) -> dict[str, Any]:
     body = env.get("content") or ""
-    if len(body) <= KEEP_WHOLE and env.get("data") is None:
-        return env
     size = len(body.encode())
+    data = env.get("data")
+    if (
+        size
+        + (0 if data is None else len(json.dumps(data, ensure_ascii=False, default=str).encode()))
+        <= KEEP_WHOLE
+    ):
+        return env
     return {
         **env,
         "content": f'[{size} bytes not sent: get_message("{env["id"]}")]',
