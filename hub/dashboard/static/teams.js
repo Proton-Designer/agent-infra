@@ -58,7 +58,9 @@
     var d = $("#t-taskdlg"); if (d) return d;
     d = doc.createElement("dialog"); d.id = "t-taskdlg"; d.className = "t-taskdlg t-card"; d.setAttribute("aria-labelledby", "tp-title");
     d.addEventListener("click", function (e) { if (e.target === d) closeTask(); });   // the backdrop is the dialog box itself
-    d.addEventListener("close", finishTask);   // Esc closes natively
+    // Esc closes natively. Chromium delivers "close" with the NEXT ANIMATION FRAME, so it can arrive after the next card was
+    // already opened: only a dialog that is still closed, with nothing loading, is finished (TASK-207: the late event emptied it).
+    d.addEventListener("close", function () { if (!d.open && !tpLoading) finishTask(); });
     doc.body.appendChild(d); return d;
   }
   function finishTask() {   // idempotent: runs once per open, whichever of the close paths comes first

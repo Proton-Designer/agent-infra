@@ -358,7 +358,6 @@ async def test_provision_stream_replays_then_follows(hub):
     assert first[0] == "run" and first[1]["run"]["state"] == "running"
 
     async def drive() -> None:
-        await asyncio.sleep(0.05)
         await t.call(
             "director",
             "POST",

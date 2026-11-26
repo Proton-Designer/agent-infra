@@ -34,12 +34,15 @@ if (!shot) document.addEventListener("DOMContentLoaded", function () {
   var fails = window.__fails = [], n = 0;
   function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
   function eq(a, b, msg) { ok(JSON.stringify(a) === JSON.stringify(b), msg + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); }
-  var seq = [], wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-  function show(state, extra) { window.__data["dm:ayman:bob"] = dm(state, extra); Receipts.refresh(5); return wait(120); }
+  // wait for the state itself, never a fixed time; gives up (and the checks below then fail) rather than hang
+  function until(cond) { return new Promise(function (r) { var end = Date.now() + 15000; (function look() { if (cond() || Date.now() > end) r(); else setTimeout(look, 10); })(); }); }
+  // a refresh has been applied when the feed's receipt node is a new one (apply() removes and re-adds it)
+  function refreshed(ul) { var old = last(ul); Receipts.refresh(5); return until(function () { var now = last(ul); return !!now && now !== old; }); }
+  function show(state, extra) { window.__data["dm:ayman:bob"] = dm(state, extra); return refreshed(feed); }
   function last(ul) { var r = ul.querySelectorAll(".rcpt"); return r[r.length - 1]; }
   function txt(ul) { var r = last(ul), h = r && r.querySelector(".rhead"); return h ? h.textContent.replace(/\s+/g, " ").trim() : null; }
   var T = function (iso_) { return Fmt.time(iso_); };
-  wait(150).then(function () {
+  until(function () { return !!last(feed) && !!last(msgfeed); }).then(function () {
     eq(txt(feed), "Sent", "an own message the server does not know yet shows Sent (optimistic)");
     ok(!feed.querySelector("li.wk"), "no working bubble without activity");
     ok(feed.querySelectorAll(".rcpt").length === 1, "other people's messages get no receipt");
@@ -54,16 +57,16 @@ if (!shot) document.addEventListener("DOMContentLoaded", function () {
     eq(w && w.querySelector(".wktext").textContent, "bob is working on it", "working text"); ok(feed.lastElementChild === w, "the working bubble is the last row of the thread"); ok(w && w.querySelectorAll(".dots i").length === 3, "typing dots");
     ok(feed.querySelector("li.msg[data-id=m3]").querySelector(".rcpt.last") && !feed.querySelector("li.msg[data-id=m1] .rcpt.last"), "only the latest own message is prominent"); return show("replied", { replied_at: iso(320000) });
   }).then(function () {
-    eq(txt(feed), "Replied " + T(iso(320000)), "replied shows when"); ok(!feed.querySelector("li.wk"), "the working bubble goes away once it replied"); return wait(10);
+    eq(txt(feed), "Replied " + T(iso(320000)), "replied shows when"); ok(!feed.querySelector("li.wk"), "the working bubble goes away once it replied");
   }).then(function () {
-    window.__data["room-x"] = roomData(); Receipts.refresh(5); return wait(150);
+    window.__data["room-x"] = roomData(); Receipts.refresh(5); return until(function () { return /Read by/.test(txt(msgfeed) || "") && !!msgfeed.querySelector("li.wk"); });
   }).then(function () {
     eq(txt(msgfeed), "Read by 2 of 4 · 1 working on it", "room summary: read count and who is working"); var btn = last(msgfeed).querySelector("button.rhead"); ok(!!btn, "the room summary is a button");
     var w = msgfeed.querySelector("li.wk"); eq(w && w.querySelector(".wktext").textContent, "cc-eng-1 is working on it", "room working bubble");
     var list = last(msgfeed).querySelector(".rlist"); ok(list && list.hidden, "the who/when list starts closed"); btn.click(); ok(!list.hidden && btn.getAttribute("aria-expanded") === "true", "tap opens the list");
     eq(list.querySelectorAll("li").length, 4, "one row per member"); ok(/cc-lead/.test(list.textContent) && /read /.test(list.textContent), "rows say who and when");
     ok(!msgfeed.querySelector("img") && window.__pwn !== 1, "agent names are text, never markup"); ok(list.textContent.indexOf(evil) >= 0, "the hostile name is shown as plain text");
-    Receipts.refresh(5); return wait(150);
+    return refreshed(msgfeed);
   }).then(function () {
     var list = last(msgfeed).querySelector(".rlist"); ok(list && !list.hidden, "an open list stays open across a live refresh");
     document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });

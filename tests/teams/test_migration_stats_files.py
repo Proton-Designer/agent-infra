@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import shutil
 from datetime import UTC, datetime, timedelta
 
@@ -295,7 +294,6 @@ async def test_events_reach_the_owner_stream_and_bus(hub):
         json={"on_kind": "owner", "on_id": "ayman", "reason": "q"},
     )
     await t.call("owner", "POST", f"/v1/tasks/{k}/unblock")
-    await asyncio.sleep(0.05)
     seen = []
     while not s.queue.empty():
         seen.append(s.queue.get_nowait())
