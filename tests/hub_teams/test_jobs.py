@@ -24,10 +24,14 @@ JOBS = Path(jobs.__file__)
 def env(tmp_path):
     p = tmp_path / "pressure"
     p.write_text("1")
+    free = tmp_path / "free"
+    free.write_text("80")
     e = {
         **os.environ,
         "AGENT_JOBS_DIR": str(tmp_path / "jobs"),
         "AGENT_JOBS_PRESSURE_FILE": str(p),
+        "AGENT_JOBS_FREE_FILE": str(free),
+        "AGENT_JOBS_TEST_SLOTS": "1",  # the lane-order tests are about one slot; the pool has its own tests
         "AGENT_TEAM_AGENT": "eng",
     }
     e.pop(jobs.HELD, None)  # this suite itself usually runs inside a job
@@ -62,6 +66,7 @@ def env(tmp_path):
             "status": staticmethod(status),
             "dir": tmp_path,
             "pressure": p,
+            "free": free,
             "env": e,
         },
     )
@@ -136,7 +141,9 @@ def test_a_dead_holder_and_dead_tickets_free_the_lane_by_themselves(env):
     os.kill(first.pid, signal.SIGKILL)  # no cleanup runs: the note stays, the lock does not
     first.wait(10)
     s = env.status()
-    assert s["heavy"] == {"running": None, "queued": []}
+    assert (
+        s["heavy"]["running"] is None and s["heavy"]["queued"] == [] and s["heavy"]["slots"] == []
+    )
     assert job(env, "test", "next", secs=0).wait(15) == 0
 
 
@@ -268,3 +275,46 @@ def test_the_image_copies_every_first_party_package_the_hub_imports():
             found = set(re.findall(r"^\s*(?:from|import) (\w+)", src.read_text(), re.M))
             todo += [n for n in found & first_party if n not in seen and n not in todo]
     assert seen <= copied, seen - copied
+
+
+def test_a_second_test_runs_beside_the_first_only_while_memory_allows_and_order_holds(env):
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    env.free.write_text("20")  # little memory: the first slot only
+    a = job(env, "test", "a", secs=3)
+    assert wait(lambda: lines(env) == ["start-a"])
+    b = job(env, "build", "b", secs=3)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    c = job(env, "test", "c", secs=1)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
+    time.sleep(1.0)
+    assert lines(env) == ["start-a"]
+    env.free.write_text("80")
+    assert wait(lambda: "start-b" in lines(env))  # b, not c: first come, first served
+    now = env.status()
+    assert [e["slot"] for e in now["heavy"]["slots"]] == ["heavy", "heavy-2"] and now["heavy"][
+        "of"
+    ] == 2
+    assert [e["position"] for e in now["heavy"]["queued"]] == [1] and "start-c" not in lines(env)
+    assert a.wait(20) == 0 and b.wait(20) == 0 and c.wait(20) == 0
+    done = env.status()
+    assert done["heavy"]["slots"] == [] and done["memory_free_pct"] == 80
+    d = job(env, "test", "d", secs=2)
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "1"
+    assert wait(lambda: "start-d" in lines(env))
+    e = job(env, "test", "e", secs=1)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    assert (
+        env.status()["heavy"]["queued"][0]["eta_s"] is not None
+    )  # from the jobs that already finished
+    assert d.wait(20) == 0 and e.wait(20) == 0
+
+
+def test_a_job_in_the_second_slot_calling_agent_job_does_not_queue_behind_itself(env):
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    first = job(env, "test", "first", secs=8)
+    assert wait(lambda: lines(env) == ["start-first"])
+    log = env.dir / "log"
+    code = f"{sys.executable} {JOBS} test -- /bin/sh -c 'echo nested >> {log}'"
+    second = env.start("test", "--", "/bin/sh", "-c", code)
+    assert second.wait(20) == 0 and "nested" in lines(env)
+    first.terminate()
