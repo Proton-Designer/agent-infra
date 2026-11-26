@@ -37,6 +37,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
+from hub.delivery.librarian_gate import Gate
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
 from hub.delivery.reaper import run_forever as reaper_loop
@@ -59,6 +60,16 @@ from hub.teams.api import router as teams_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 
 log = logging.getLogger("hub")
+
+
+def librarian_gate_of(settings: Settings) -> Gate | None:
+    if not settings.librarian_gate:
+        return None
+    return Gate(
+        Path(settings.librarian_usage_file).expanduser(),
+        Path(settings.librarian_gate_log).expanduser(),
+        settings.librarian_usage_stale_s,
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -129,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.librarian_pass_when_idle,
                     settings.librarian_check_interval_s,
                     settings.librarian_updates_sender,
+                    librarian_gate_of(settings),
                 )
             )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
