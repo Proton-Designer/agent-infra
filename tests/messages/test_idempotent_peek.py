@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hub.delivery.inbox import fetch_inbox
+from hub.delivery.inbox import fetch_inbox, peek_counts
 from tests.hubtest import as_, hub
 
 
@@ -50,7 +50,7 @@ async def test_a_repeat_is_not_refused_by_the_loop_limit_it_already_passed(tmp_p
 
 async def test_peek_counts_match_the_inbox_mark_nothing_and_carry_no_text(tmp_path):
     async with hub(tmp_path) as (c, db):
-        assert (await c.get("/v1/inbox/peek", headers=as_("bob"))).json() == {
+        assert await peek_counts(db, "bob") == {
             "for_me": 0,
             "from_ayman": 0,
             "unread": 0,
@@ -73,14 +73,12 @@ async def test_peek_counts_match_the_inbox_mark_nothing_and_carry_no_text(tmp_pa
         await post("alice", "you", mentions=["bob"])
         await post("ayman", "from the owner")
         await dm(c, "carol", "bob", "direct")
-        got = (await c.get("/v1/inbox/peek", headers=as_("bob"))).json()
+        got = await peek_counts(db, "bob")
         assert got == {"for_me": 3, "from_ayman": 1, "unread": 4}
         read = await fetch_inbox(db, "bob", since=None, room=None, mentions_only=False, limit=50)
         assert (
             len(read) == got["unread"]
             and sum(m["trust"] == "owner_verified" for m in read) == got["from_ayman"]
         )
-        assert (
-            await c.get("/v1/inbox/peek", headers=as_("bob"))
-        ).json() == got  # nothing was marked read
+        assert await peek_counts(db, "bob") == got  # nothing was marked read
         assert "secretword" not in str(got)

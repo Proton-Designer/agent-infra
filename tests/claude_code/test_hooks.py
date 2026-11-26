@@ -926,7 +926,9 @@ async def test_the_peek_hook_says_one_line_only_when_something_waits(tmp_path):
     """TASK-228: HUB_PEEK_HOOK=1. An empty inbox injects nothing at all; the flag off changes nothing."""
     async with live_hub(tmp_path) as hub:
         e = await setup(tmp_path, hub)
-        sid, agent_id = await started(e)
+        agent_id, _ = await started(e)
+        sid = "sess-aaa"
+        await hub.agent("bob")
         on = {**e.env(), "HUB_PEEK_HOOK": "1"}
         data = {"session_id": sid, "prompt": "hello"}
         idle = [

@@ -12,7 +12,7 @@ class Link:
         self.calls: list[dict] = []
         self.drop = 0
 
-    async def list_tools(self):
+    async def list_tools(self, wait_s: float = 5.0):
         return [{"name": "send", "inputSchema": {"properties": {"text": {}, "client_msg_id": {}}}}]
 
     async def call_tool(self, name, args):
