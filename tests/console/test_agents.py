@@ -82,7 +82,8 @@ async def test_devices_cards_and_the_hub_node_card(hub):
     assert (
         "busy" in html
         and "TASK-9 &lt;img src=x onerror=alert(1)&gt;" in html
-        and "Worker &lt;b&gt;One&lt;/b&gt;" in html
+        and "Worker bOne/b"
+        in html  # a name loses its brackets (TASK-241b: nothing may pass for the id)
     )
     assert "<img src=x" not in html and "<b>One" not in html  # untrusted text is escaped
     assert 'href="/dashboard/agents"' in html and 'class="on"' in html  # nav marks the Agents page
@@ -188,7 +189,8 @@ async def test_the_popup_names_the_team_role_boss_and_model_and_the_card_shows_n
     pop = (await c.get("/dashboard/agents/eng-1/drawer")).text
     assert (
         "<dt>Role</dt><dd>Builder &lt;i&gt;</dd>" in pop
-        and "<dt>Reports to</dt><dd>Lead (Blue &lt;Team&gt;)</dd>" in pop
+        and "<dt>Reports to</dt><dd>Lead Blue Team (boss-1)</dd>"
+        in pop  # TASK-241b: name + verified id
     )
     assert (
         "<dt>Model</dt><dd>sonnet</dd>" in pop

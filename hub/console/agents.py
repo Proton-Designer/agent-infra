@@ -264,8 +264,13 @@ async def agent_cards(
             (x for x in (a["presence"]["heartbeat_at"], tk["used"] if tk else None) if x),
             default=None,
         )
-        name = plain(a.get("display_name") or aid, 40) or aid
-        short, qualifier = split_name(name, trunc((teams[aid]["team"] if aid in teams else ""), 40))
+        given = " ".join(str(a.get("display_name") or aid).split())
+        name = plain(given, 40) or aid
+        # split "Role (Team)" BEFORE the brackets are removed, then clean each part (TASK-241b)
+        head, tail = split_name(given)
+        short = plain(head, 40) or aid
+        team = trunc((teams[aid]["team"] if aid in teams else ""), 40)
+        qualifier = team or plain(tail, 40)
         card = {
             "id": aid,
             "name": name,

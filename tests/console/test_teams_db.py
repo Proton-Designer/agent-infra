@@ -445,18 +445,15 @@ async def test_hierarchy_step_levels_payload_makes_the_tree_the_wizard_drew(hub)
     assert (await _post_team(c, "lv1", ms)).status_code == 200
     frag = (await c.get("/dashboard/fragments/teams/lv1/hierarchy")).text
 
+    # each name is followed by the verified id (TASK-241b), so match up to it
     def block(title):  # the <li> of one member
-        i = frag.index(f"<b>{title}</b>")
+        i = frag.index(f"<b>{title} (")
         return frag[i:]
 
     # Helper is nested inside Engineer 1's <li>: between Engineer 1 and Engineer 2 in document order, inside a <ul>
-    assert (
-        frag.index("<b>Engineer 1</b>")
-        < frag.index("<b>Helper</b>")
-        < frag.index("<b>Engineer 2</b>")
-    )
-    assert re.search(r"<b>Engineer 1</b>.*?<ul>\s*<li>.*?<b>Helper</b>", frag, re.S)
-    assert block("Engineer 3").count("<b>Helper</b>") == 0
+    assert frag.index("<b>Engineer 1 (") < frag.index("<b>Helper (") < frag.index("<b>Engineer 2 (")
+    assert re.search(r"<b>Engineer 1 \(.*?<ul>\s*<li>.*?<b>Helper \(", frag, re.S)
+    assert block("Engineer 3").count("<b>Helper (") == 0
 
 
 async def test_wizard_post_still_refuses_forged_hierarchies_server_side(hub):
