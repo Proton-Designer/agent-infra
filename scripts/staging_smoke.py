@@ -771,8 +771,8 @@ async def case_cards(c: Ctx) -> None:
     """W2-15: cards only from a listed room, only for its members, accepted only by Ayman."""
     names = ("cards: built from a listed room only", "cards: a non-member gets nothing",
              "cards: an admin's accept is 403, Ayman's goes through")  # fmt: skip
-    probe = await c.call("ayman", "GET", "/v1/agents/me/cards", params={"q": "x y"})
-    if probe.status_code == 404 and "BRAIN_CASE_CARDS" not in probe.text:
+    # asking the hub would build its card list (kept 60 s) before the tasks below exist: look at the build instead
+    if not Path(c.a.repo, "hub", "teams", "cards.py").is_file():
         for name in names:
             record(name, None, "case cards are not on this build (W2-15 not merged)")
         return
