@@ -1,13 +1,12 @@
 """Neo4j behaviour on a real database. Skipped (with the reason) unless one is available:
-  * NEO4J_TEST_URI (+ NEO4J_TEST_USER / NEO4J_TEST_PASSWORD) pointing at a DISPOSABLE database
-    (these tests wipe every brain node), or
-  * Docker plus `testcontainers[neo4j]` (image pinned below).
-Written against the documented semantics; not yet executed (no Docker on the Mini: NU-2)."""
+* NEO4J_TEST_URI (+ NEO4J_TEST_USER / NEO4J_TEST_PASSWORD) pointing at a DISPOSABLE database
+  (these tests wipe every brain node), or
+* a Docker daemon plus `testcontainers[neo4j]` (image pinned below); colima's and Docker Desktop's sockets are found by
+  themselves (tests/docker_env.py)."""
 
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -17,6 +16,7 @@ from brain.cypher import ALLOWED_REL_TYPES
 from brain.graph import Neo4jGraph
 from brain.model import DriveFile, GenericRelation, Link, ParsedNote
 from brain.ports import IndexerRun
+from tests import docker_env
 
 IMAGE = "neo4j:2026.10"
 
@@ -31,8 +31,8 @@ def connection() -> Iterator[tuple[str, str, str]]:
             os.environ["NEO4J_TEST_PASSWORD"],
         )
         return
-    if shutil.which("docker") is None:
-        pytest.skip("no NEO4J_TEST_URI and Docker is not installed (NU-2)")
+    if reason := docker_env.unreachable_reason():
+        pytest.skip(f"no NEO4J_TEST_URI and {reason}")
     neo = pytest.importorskip("testcontainers.neo4j", reason="testcontainers[neo4j] not installed")
     with neo.Neo4jContainer(IMAGE) as c:
         yield c.get_connection_url(), "neo4j", c.password
