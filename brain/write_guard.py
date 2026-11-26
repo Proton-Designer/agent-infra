@@ -7,7 +7,6 @@ unrelated edit: only what the write ADDS is refused."""
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections import Counter
 from contextvars import ContextVar
 from difflib import SequenceMatcher
@@ -17,7 +16,7 @@ import yaml
 from brain import v2
 from brain.docs import doc_is_private, normalize_export
 from brain.parser import RESTRICTED, domain_for, may_hold_restricted, parse_note
-from hub.invisible import BIDI, is_invisible
+from hub.invisible import BIDI, JOINERS, is_invisible, joins
 
 REWRITE_FRACTION = 0.60  # of the old body's words that a write may drop or replace
 REWRITE_FLOOR_WORDS = (
@@ -81,36 +80,18 @@ def _added(pattern: re.Pattern[str], old: str, new: str) -> bool:
 
 
 # In a note's TEXT these are ordinary typing, not hiding: single direction marks (they cannot reorder a span, unlike the
-# overrides and isolates) anywhere, and the joiners between two Arabic-script letters (Urdu and Persian spelling).
+# overrides and isolates) anywhere, and a joiner where hub.invisible.joins says it is one.
 _MARKS = frozenset("\u200e\u200f\u061c")
-_JOINERS = frozenset("\u200c\u200d")
 # the secret patterns read the text without them: a character allowed in prose must not split a token in two
-_UNSPLIT = {ord(c): None for c in _MARKS | _JOINERS}
-_ARABIC = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFC))
-
-
-def _arabic(ch: str) -> bool:
-    """An Arabic-script letter or the mark on one."""
-    return any(a <= ord(ch) <= b for a, b in _ARABIC) and unicodedata.category(ch)[0] in "LM"
+_UNSPLIT = {ord(c): None for c in _MARKS | JOINERS}
 
 
 def _hidden(text: str, strict: bool) -> Counter[str]:
     """The invisible characters of `text` that a write may not add. `strict` (names): every one of them."""
     out: Counter[str] = Counter()
     for i, ch in enumerate(text):
-        if not is_invisible(ch):
-            continue
-        if not strict and (
-            ch in _MARKS
-            or (
-                ch in _JOINERS
-                and 0 < i < len(text) - 1
-                and _arabic(text[i - 1])
-                and _arabic(text[i + 1])
-            )
-        ):
-            continue
-        out[ch] += 1
+        if is_invisible(ch) and (strict or not (ch in _MARKS or joins(text, i))):
+            out[ch] += 1
     return out
 
 
