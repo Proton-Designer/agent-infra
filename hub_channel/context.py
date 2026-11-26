@@ -60,16 +60,42 @@ def _tail_lines(path: Path, nbytes: int) -> list[str]:
     return lines[1:] if size > nbytes and lines else lines  # the first line is cut in the middle
 
 
-def measure(settings: Settings, config_dir: Path | None = None) -> dict[str, Any]:
-    """The report for this session right now: {ctx_pct|None, tokens, window, model, reason}."""
-    from hub_teams import policies
+_import_warned = False
+
+
+def measure(
+    settings: Settings, config_dir: Path | None = None, memo: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The report for this session right now: {ctx_pct|None, tokens, window, model, reason}. `memo` (kept by the caller between calls) lets an
+    unchanged transcript (same path, mtime and size) skip the read and the JSON parsing: the answer is the previous one."""
+    global _import_warned
+    try:
+        from hub_teams import policies
+    except ImportError:  # hub_channel running somewhere without hub_teams: say so ONCE, loudly, and report unknown with the reason
+        if not _import_warned:
+            _import_warned = True
+            log.warning(
+                "hub_teams is not importable: this session cannot report its context window"
+            )
+        return {"ctx_pct": None, "reason": "context reporter unavailable (hub_teams missing)"}
 
     sid = current_session_id(settings)
     if not sid:
         return {"ctx_pct": None, "reason": "no session id yet"}
-    path = transcript_path(sid, config_dir)
+    path = memo.get("path") if memo is not None and memo.get("sid") == sid else None
+    if path is None or not path.exists():
+        path = transcript_path(sid, config_dir)
     if path is None:
         return {"ctx_pct": None, "reason": "no transcript yet"}
+    try:
+        st = path.stat()
+    except OSError:
+        return {"ctx_pct": None, "reason": "transcript unreadable"}
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if memo is not None:
+        if memo.get("key") == key and memo.get("sid") == sid:
+            return dict(memo["result"])
+        memo.update(sid=sid, path=path)
     tokens, model = 0, ""
     try:
         for n in TAIL_BYTES:
@@ -78,6 +104,13 @@ def measure(settings: Settings, config_dir: Path | None = None) -> dict[str, Any
                 break
     except OSError:
         return {"ctx_pct": None, "reason": "transcript unreadable"}
+    result = _result(policies, tokens, model)
+    if memo is not None:
+        memo.update(key=key, result=dict(result))
+    return result
+
+
+def _result(policies: Any, tokens: int, model: str) -> dict[str, Any]:
     if not tokens:
         return {"ctx_pct": None, "model": model[:80], "reason": "no usage in the transcript yet"}
     win = policies.window_for(model)
@@ -105,9 +138,12 @@ class ContextReporter:
         self.interval_s = settings.ctx_interval_s if interval_s is None else interval_s
         self._last: dict[str, Any] | None = None
         self._last_at = 0.0
+        self._memo: dict[
+            str, Any
+        ] = {}  # path + mtime + size of the last read: an unchanged transcript is not read again
 
     async def tick(self, now: float) -> bool:
-        body = await asyncio.to_thread(measure, self.settings)
+        body = await asyncio.to_thread(measure, self.settings, None, self._memo)
         if body == self._last and now - self._last_at < RESEND_S:
             return False
         await self.link.put_context(body)

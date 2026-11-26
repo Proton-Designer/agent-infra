@@ -20,8 +20,9 @@ BUSY_RE = re.compile(r"esc to interrupt|Compacting|…\s+\(|queued messages", re
 
 # ---------------------------------------------------------------------------- context and pane state
 def context_from_lines(lines: list[str]) -> tuple[int, str]:
-    """(context size, model) from the LAST non-sidechain assistant message in these transcript lines: input + cache tokens, what the
-    statusline shows. (0, "") when there is none."""
+    """(context size, model) from the LAST real non-sidechain assistant message in these transcript lines: input + cache tokens, what the
+    statusline shows. Claude Code also writes `<synthetic>` assistant lines with all-zero usage (an API error, an interrupted turn): they
+    carry no context figure, so they are skipped and the walk goes on to the last real reply. (0, "") when there is none."""
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -34,7 +35,10 @@ def context_from_lines(lines: list[str]) -> tuple[int, str]:
                 int(u.get(k) or 0)
                 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
             )
-            return ctx, str(m.get("model") or "")
+            model = str(m.get("model") or "")
+            if ctx <= 0 or model.startswith("<"):
+                continue  # a synthetic / zero-usage line: not a measurement
+            return ctx, model
     return 0, ""
 
 

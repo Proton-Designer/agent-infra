@@ -173,3 +173,43 @@ async def test_agent_cards_show_a_bar_unknown_or_not_reported_by_this_app(hub):
         and cards["kg2-engineer-2"]["ctx"]["label"] == "unknown"
     )
     assert "not reported by this app" in cards["some-chatgpt"]["ctx"]["tip"]
+
+
+# ---- TASK-194b: the clamp
+def test_a_fresh_supervisor_number_more_than_15_points_above_a_fresh_self_report_wins():
+    v = ctx.choose(
+        80, iso(20), own(40.0, 10), NOW
+    )  # the agent says 40, the supervisor's transcript says 80
+    assert v["pct"] == 80 and v["source"] == "supervisor" and v["level"] == "bad"
+    v = ctx.choose(
+        55, iso(20), own(40.0, 10), NOW
+    )  # exactly 15 above: the agent's own number still wins
+    assert v["pct"] == 40.0 and v["source"] == "self"
+    v = ctx.choose(
+        30, iso(20), own(40.0, 10), NOW
+    )  # the supervisor reads LOWER: the self-report wins as before
+    assert v["pct"] == 40.0 and v["source"] == "self"
+    # a stale supervisor number (older than the card's stale limit) does not clamp
+    v = ctx.choose(90, iso(600), own(40.0, 10), NOW)
+    assert v["pct"] == 40.0 and v["source"] == "self"
+    # no supervisor at all: the self-report
+    assert ctx.choose(None, None, own(40.0, 10), NOW)["source"] == "self"
+
+
+async def test_the_supervisor_upsert_keeps_its_own_number_when_it_reads_much_higher(hub):
+    t = await make_team(hub)
+    await put(t, "e1", ctx_pct=20.0, tokens=1, window=1)
+    await put(t, "e2", ctx_pct=40.0, tokens=1, window=1)
+    r = await t.call("owner", "PUT", "/v1/teams/kg2/member-state", json={"host": "mini", "members": [
+        {"agent_id": "kg2-engineer-1", "state": "busy", "ctx_pct": 70}, {"agent_id": "kg2-engineer-2", "state": "busy", "ctx_pct": 50}]})  # fmt: skip
+    assert r.status_code == 200, r.text
+    rows = {
+        x["agent_id"]: x["ctx_pct"]
+        for x in await hub.db.fetchall("SELECT agent_id, ctx_pct FROM team_member_state")
+    }
+    assert (
+        rows["kg2-engineer-1"] == 70
+    )  # self 20 vs supervisor 70: more than 15 apart, the supervisor's number is kept
+    assert (
+        rows["kg2-engineer-2"] == 40
+    )  # self 40 vs supervisor 50: within 15, the agent's own number

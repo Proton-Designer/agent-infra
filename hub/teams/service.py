@@ -974,10 +974,13 @@ async def report_member_state(
                 ignored += 1
                 continue
             mine = own.get(m["agent_id"])
-            if mine and mine["ctx_pct"] is not None and agent_ctx.fresh_self(mine, now_dt):
-                pct = int(
-                    round(float(mine["ctx_pct"]))
-                )  # TASK-194: a self-report younger than FRESH_SELF_S beats the supervisor's number
+            if (
+                mine
+                and mine["ctx_pct"] is not None
+                and agent_ctx.fresh_self(mine, now_dt)
+                and agent_ctx.self_wins(float(mine["ctx_pct"]), None if pct is None else float(pct))
+            ):  # TASK-194: a self-report younger than FRESH_SELF_S beats the supervisor's number, unless that reads > CLAMP_GAP points higher
+                pct = int(round(float(mine["ctx_pct"])))
             w = m.get("working_on") or None
             if w is not None:
                 w = str(w)[:200]

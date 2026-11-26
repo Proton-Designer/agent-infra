@@ -77,3 +77,32 @@ def test_context_from_lines_takes_the_last_main_thread_assistant_usage():
         [line("m1", 100), line("m2", 300), line("m3", 9999, side=True), "not json"]
     ) == (301, "m2")
     assert policies.context_from_lines(["", "{}"]) == (0, "")
+
+
+def test_synthetic_and_zero_usage_lines_do_not_hide_the_last_real_reply():
+    """TASK-194b: Claude Code writes `<synthetic>` assistant lines with zero usage (an API error, an interrupted turn)."""
+    import json
+
+    def line(model, tok):
+        return json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "model": model,
+                    "usage": {"input_tokens": 0, "cache_read_input_tokens": tok},
+                },
+            }
+        )
+
+    real, synth = line("claude-sonnet-5-5", 300_000), line("<synthetic>", 0)
+    assert policies.context_from_lines([real, synth]) == (300_000, "claude-sonnet-5-5")
+    assert policies.context_from_lines([real, synth, synth]) == (300_000, "claude-sonnet-5-5")
+    assert policies.context_from_lines([real, line("claude-sonnet-5-5", 0)]) == (
+        300_000,
+        "claude-sonnet-5-5",
+    )  # a zero-usage real model line too
+    assert policies.context_from_lines([real, line("<synthetic>", 5)]) == (
+        300_000,
+        "claude-sonnet-5-5",
+    )  # and a synthetic line is never a measurement
+    assert policies.context_from_lines([synth, synth]) == (0, "")
