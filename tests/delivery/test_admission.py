@@ -117,3 +117,17 @@ async def test_following_a_room_is_what_makes_its_messages_arrive_and_the_tools_
         names() - off == {"follow_room", "unfollow_room"}
         and not {"follow_room", "unfollow_room"} & off
     )
+
+
+async def test_replying_in_a_thread_makes_it_mine(tmp_path, monkeypatch):
+    monkeypatch.setattr(admission, "ON", True)
+    async with hub(tmp_path) as (c, db):
+        quiet = await room(c, "quiet")
+        await follow(db, quiet, notify="mentions")
+        root = await post(c, quiet, "alice", "a question " + LONG)
+        other = await post(c, quiet, "alice", "another question " + LONG)
+        await post(c, quiet, "bob", "my answer", thread_root=root["id"])
+        await post(c, quiet, "carol", "follow-up " + LONG, thread_root=root["id"])
+        await post(c, quiet, "carol", "elsewhere " + LONG, thread_root=other["id"])
+        got = await read(db)
+        assert [m["content"].split()[0] for m in got] == ["follow-up"] and "lite" not in got[0]

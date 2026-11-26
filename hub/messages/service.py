@@ -166,7 +166,7 @@ async def send_message(
     if client_msg_id is not None and not 0 < len(client_msg_id) <= CLIENT_ID_MAX:
         raise HubError(422, f"client_msg_id must be 1-{CLIENT_ID_MAX} characters")
     # before every limit: a retry of something already stored costs nothing and cannot be refused for having been sent
-    if client_msg_id and (first := await _sent_before(db, ctx.agent_id, client_msg_id)):
+    if client_msg_id and (first := await _sent_committed(db, ctx.agent_id, client_msg_id)):
         return first
     room = await rooms.get_room(db, room_ref)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
@@ -390,6 +390,12 @@ async def _insert(
             ),
         )
         seq = cur.lastrowid
+        if att_ids:
+            await atts.claim(c, ctx, room["id"], msg_id, att_ids)
+        if task:
+            await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
+        await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
+        # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:
             await c.execute(
                 "DELETE FROM client_msgs WHERE created_at < ?", (in_seconds(-CLIENT_ID_KEEP_S),)
@@ -398,12 +404,16 @@ async def _insert(
                 "INSERT INTO client_msgs(sender_id, client_msg_id, message_id, seq, hop, room_id, created_at) VALUES (?,?,?,?,?,?,?)",
                 (ctx.agent_id, client_msg_id, msg_id, seq, hop, room["id"], ts),
             )
-        if att_ids:
-            await atts.claim(c, ctx, room["id"], msg_id, att_ids)
-        if task:
-            await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
-        await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts}
+
+
+async def _sent_committed(
+    db: Database, sender_id: str, client_msg_id: str
+) -> dict[str, Any] | None:
+    """`_sent_before` for callers outside a transaction. The connection is shared, so an unlocked read could see the row of a
+    send still in flight, which may yet roll back: take the write lock, so only committed sends count."""
+    async with db.write():
+        return await _sent_before(db, sender_id, client_msg_id)
 
 
 async def _sent_before(db: Database, sender_id: str, client_msg_id: str) -> dict[str, Any] | None:
@@ -432,7 +442,7 @@ async def send_dm(
         key
         and len(key) <= CLIENT_ID_MAX
         and "hub:send" in ctx.scopes
-        and (first := await _sent_before(db, ctx.agent_id, key))
+        and (first := await _sent_committed(db, ctx.agent_id, key))
     ):
         return first
     await limits.guard_paused(db, ctx)  # pause and send budget both apply BEFORE a room exists
