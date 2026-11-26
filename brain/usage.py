@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -41,6 +42,7 @@ def estimate_tokens(value: Any) -> int:
 
 
 # set by search_notes when ANY row it found is restricted, including rows on pages the caller has not been shown
+log = logging.getLogger("brain.usage")
 restricted_found: ContextVar[bool] = ContextVar("brain_restricted_found", default=False)
 
 
@@ -120,6 +122,22 @@ class UsageLog:
                         sid,
                     ),
                 )
+
+    def used_ids(self, window_s: float = 60 * 86400) -> set[str] | None:
+        """Notes read within the window, or None while the log itself is younger than the window (nothing is "unused" yet)."""
+        since = self.clock() - window_s
+        try:
+            (oldest,) = self.db.execute("SELECT MIN(ts) FROM calls").fetchone()
+            if oldest is None or oldest > since:
+                return None
+            return {
+                r[0] for r in self.db.execute("SELECT drive_id FROM reads WHERE ts >= ?", (since,))
+            }
+        except (
+            sqlite3.Error
+        ) as e:  # a locked or damaged log only loses the "unused" prior, never the search
+            log.warning("usage log unreadable: %s", type(e).__name__)
+            return None
 
     def close(self) -> None:
         self.db.close()

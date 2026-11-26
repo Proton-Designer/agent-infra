@@ -47,6 +47,7 @@ class BrainState:
     budgets: bool = False
     usage: UsageLog | None = None
     usage_db: str = "data/brain-usage.db"
+    search: str = "v1"
     index_tokens: int | None = None  # TASK-220: None = the INDEX is off
 
 
@@ -220,6 +221,7 @@ def create_app(
     budgets: bool = False,
     usage_log: bool = False,
     usage_db: str = "data/brain-usage.db",
+    search: str = "v1",
     index_tokens: int | None = None,
 ) -> Starlette:
     state = BrainState(
@@ -232,6 +234,7 @@ def create_app(
         budgets=budgets,
         usage=UsageLog(usage_db) if usage_log else None,
         usage_db=usage_db,
+        search=search,
         index_tokens=index_tokens,
     )
     mcp = BrainMcp(state, allowed_hosts)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -49,6 +49,8 @@ class BrainMcpSettings(BaseSettings):
     budgets: bool = False
     usage_log: bool = False
     usage_db: str = "data/brain-usage.db"
+    # TASK-219: "v1" = full-text/vector search as before; "hybrid" = exact + BM25 (+ vector) with priors (brain/search.py)
+    search: Literal["v1", "hybrid"] = "v1"
 
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod
