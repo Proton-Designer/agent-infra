@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import picker
 from hub.console import teams_data as td
 from hub.db.conn import Database
 from hub.messages import attachments as atts
@@ -524,12 +525,27 @@ class DbTeams(td.TeamsSource):
         teams = await self.db.fetchall(
             "SELECT id, name, color FROM teams WHERE status!='archived' ORDER BY name"
         )
+        everyone = await self.db.fetchall(
+            "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.scopes, a.expires_at, a.revoked_at, p.status, p.connected,"
+            " p.heartbeat_at, (SELECT COUNT(*) FROM tasks t WHERE t.assignee_id=a.id AND t.state IN"
+            " ('submitted','working','input_required','review')) AS queue"
+            " FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
+        )
+        live = await self.db.fetchall(
+            "SELECT id, name, lead_agent_id FROM teams WHERE status!='archived'"
+        )
+        members = await self.db.fetchall(
+            "SELECT team_id, agent_id, role_title, parent_agent_id, position FROM team_members WHERE removed_at IS NULL"
+        )
         return {
             "agents": [
                 {"id": r["id"], "name": r["display_name"] or r["id"], "queue": r["queue"]}
                 for r in rows
             ],
             "teams": [{"id": t["id"], "name": t["name"], "color": t["color"]} for t in teams],
+            **picker.build(
+                [dict(r) for r in everyone], [dict(t) for t in live], [dict(m) for m in members]
+            ),
         }
 
     async def hosts(self) -> list[dict[str, Any]]:

@@ -255,3 +255,20 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-lboard.filtered { grid-template-columns:minmax(0,1fr); }
 /* the "What the statuses mean" box sits between the team cards and the next section: give it the same gap as the cards */
 .t-grid + .t-help { margin:14px 0; } .t-help > summary { cursor:pointer; }
+
+/* TASK-211: the assignee picker */
+.pk-q { box-sizing:border-box; width:100%; }
+.pk-list { display:flex; flex-direction:column; gap:12px; max-height:min(46vh,420px); overflow:auto; border:1px solid var(--t-line); border-radius:8px; padding:8px; background:var(--s1); }
+.pk-list ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:2px; }
+.pk-group h5 { margin:0 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+.pk-line { display:flex; align-items:center; gap:6px; flex-wrap:wrap-reverse; }
+.pk-kids { margin-left:11px !important; padding-left:11px !important; border-left:1px solid var(--t-line); }
+.pk .pk-row { display:flex; flex-direction:row; align-items:center; gap:8px; flex:1 1 220px; min-width:0; padding:6px 8px; border-radius:6px; font-weight:500; cursor:pointer; }
+.pk .pk-row:hover, .pk .pk-row:focus-within { background:var(--s2); }
+.pk-who { display:flex; flex-direction:column; min-width:0; flex:1; } .pk-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pk-role { font-size:11.5px; font-weight:400; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pk-dot { flex:none; width:8px; height:8px; border-radius:50%; background:#94a3b8; } .pk-dot.on { background:var(--ok); }
+.pk-queue, .pk-tag { flex:none; font-size:11.5px; font-weight:400; color:var(--muted); white-space:nowrap; }
+.pk-tag { border:1px solid var(--t-line); border-radius:999px; padding:0 6px; }
+.pk-more { all:unset; flex:none; order:2; cursor:pointer; font-size:11.5px; color:var(--accent); padding:4px 6px; border-radius:6px; } .pk-more:focus-visible { outline:2px solid var(--accent); }
+.pk-line .pk-row { order:1; } .pk [hidden] { display:none !important; }

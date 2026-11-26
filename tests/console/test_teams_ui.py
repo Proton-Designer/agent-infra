@@ -255,8 +255,9 @@ async def test_directives_page_filters_rows_overdue_and_new_directive_validation
     assert (await c.get("/dashboard/work/directives/nope")).status_code == 404
     nd = (await c.get("/dashboard/work/directives/new")).text
     assert (
-        "People" in nd
-        and "Team" in nd
+        "Agents" in nd
+        and "Agent teams" in nd
+        and "People" not in nd
         and "Definition of done" in nd
         and "in queue" in nd
         and "t-drop" in nd
