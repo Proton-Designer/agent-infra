@@ -388,6 +388,24 @@
     es.onerror = function () { es.close(); };
   }
 
+  // TASK-211b: what is selected is always listed as chips that can be taken off, even when search or a closed branch hides its row.
+  function picked(f) {
+    var total = 0;
+    $$("[data-assign].pk", f).forEach(function (fs) {
+      var box = $(".pk-chips", fs), seen = {};
+      var on = $$(".pk-node input:checked", fs).filter(function (i) { if (seen[i.value]) return false; seen[i.value] = true; return true; });   // an agent in two teams: once
+      box.replaceChildren();
+      on.forEach(function (i) {
+        var name = i.closest(".pk-row").querySelector(".pk-name").textContent;
+        var chip = el("button", "pk-chip", name + " \u00d7"); chip.type = "button"; chip.setAttribute("data-value", i.value); chip.setAttribute("aria-label", "Remove " + name);
+        box.appendChild(chip);
+      });
+      $(".pk-count", fs).textContent = on.length ? on.length + " selected" : "";
+      if (!fs.hidden) total = on.length;
+    });
+    return total;
+  }
+
   // ---------------------------------------------------------------- the assignee picker (TASK-211): search, disclosure, arrows
   function initPicker(f) {
     function open(btn, yes) { btn.setAttribute("aria-expanded", yes ? "true" : "false"); var ul = btn.closest(".pk-node").querySelector(":scope > .pk-kids"); if (ul) ul.hidden = !yes; }
@@ -414,7 +432,13 @@
     $$("[data-assign].pk", f).forEach(function (fs) {
       var q = $("[data-pk-search]", fs);
       q.addEventListener("input", function () { filter(fs, q.value); });
-      fs.addEventListener("click", function (e) { var b = e.target.closest(".pk-more"); if (b) open(b, b.getAttribute("aria-expanded") !== "true"); });
+      fs.addEventListener("click", function (e) {
+        var b = e.target.closest(".pk-more"); if (b) open(b, b.getAttribute("aria-expanded") !== "true");
+        var chip = e.target.closest(".pk-chip"); if (!chip) return;
+        $$(".pk-node input:checked", fs).forEach(function (i) { if (i.value === chip.getAttribute("data-value")) i.checked = false; });
+        f.dispatchEvent(new Event("change", { bubbles: true }));
+        var next = $(".pk-chip", fs); (next || q).focus();
+      });
       fs.addEventListener("keydown", function (e) {
         var rows = visible(fs), at = rows.indexOf(e.target);
         if (e.target === q) {
@@ -446,7 +470,8 @@
       $$("[data-assign]", f).forEach(function (fs) { fs.hidden = fs.getAttribute("data-assign") !== s; $$("input", fs).forEach(function (i) { i.disabled = fs.hidden; }); });
       if (!f.elements.title.value.trim()) miss.push("a title"); if (!f.elements.done.value.trim()) miss.push("a definition of done");
       if (!$$("[data-assign=" + s + "] input:checked", f).length) miss.push(s === "team" ? "a team" : "someone to assign it to");
-      need.textContent = miss.length ? "Still needed: " + miss.join(", ") : "Ready to create"; btn.disabled = miss.length > 0;
+      var n = picked(f);
+      need.textContent = (miss.length ? "Still needed: " + miss.join(", ") : "Ready to create") + (n ? " \u00b7 " + n + " selected" : ""); btn.disabled = miss.length > 0;
     }
     initPicker(f);
     f.addEventListener("input", check); f.addEventListener("change", function (e) { if (e.target.name === "scope") { $$("[data-assign] input", f).forEach(function (i) { i.checked = false; }); } check(); });
