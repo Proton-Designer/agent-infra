@@ -390,21 +390,13 @@ def test_vector_cypher_uses_parameters_and_the_index_dims_are_a_clamped_int():
 
 
 def test_the_hybrid_queries_apply_the_scope_filter_to_every_candidate():
-    from brain.mcp.access import Access, domain_clause
-
-    a = Access("pub", "public", False, ("business",), False, False)
-    dom, _ = domain_clause(a, "n")
     import inspect
 
     import brain.mcp.reader as reader
 
-    src = inspect.getsource(reader.Neo4jReader._vector) + inspect.getsource(
-        reader.Neo4jReader._text
-    )
-    assert (
-        src.count('domain_clause(a, "n")') == 2 and "WHERE {dom}" in src
-    )  # both rankers filter first
-    assert dom.startswith("any(p IN $domains")
+    for ranker in (reader.Neo4jReader._vector, reader.Neo4jReader._text):  # both filter first
+        src = inspect.getsource(ranker)
+        assert "WHERE SEE(n) AND" in src and "scope.scoped(a, cypher" in src
 
 
 # ---------------------------------------------------------------- the reader's modes (no Neo4j: stubbed rows)
@@ -471,11 +463,11 @@ class _Stub:
                 self.kks: list[int] = []
                 self.text_calls = 0
 
-            async def _rows(self, query, params):
-                if "BrainMeta" in query:
+            async def _rows(self, query):
+                if "BrainMeta" in query.text:
                     return [{"model": model_in_index, "dims": 32}] if model_in_index else []
-                self.kks.append(params["kk"])
-                return vec_rows(params["kk"]) if vec_rows else []
+                self.kks.append(query.params["kk"])
+                return vec_rows(query.params["kk"]) if vec_rows else []
 
             async def _text(self, a, query, type_, tags, limit, superseded_last):
                 self.text_calls += 1

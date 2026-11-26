@@ -1,9 +1,8 @@
-"""Read side of the graph for brain-mcp. EVERY query applies the caller's domain filter
-(brain/mcp/access.py) to every :Note it can return or traverse; nothing here writes.
+"""Read side of the graph for brain-mcp. Nothing here writes, and nothing runs here that brain/mcp/scope.py did not build:
+every note a query can return or traverse is marked SEE(var) and gets the caller's domain filter at that one door.
 
-Queries are fixed text plus parameters. The only things formatted into query text are: the domain
-predicate (built by `domain_clause` from a fixed alias), relationship types taken from
-brain.cypher.rel() (whitelist), and one clamped integer path length."""
+Queries are fixed text plus parameters. The only things formatted into query text are: relationship types taken from
+brain.cypher.rel() (whitelist), one clamped integer path length, and fixed fragments of this package."""
 
 from __future__ import annotations
 
@@ -15,7 +14,8 @@ from neo4j import AsyncDriver, unit_of_work
 
 from brain import cypher as c
 from brain.embed import QUERY_TIMEOUT_S, Embedder, EmbedError, ModelMismatch
-from brain.mcp.access import Access, domain_clause
+from brain.mcp import scope
+from brain.mcp.access import Access
 from brain.parser import normalize_name
 
 log = logging.getLogger("brain.mcp.reader")
@@ -163,18 +163,20 @@ class Neo4jReader:
 
     async def _run(
         self,
-        query: str,
-        params: dict[str, Any],
+        query: scope.Query,
         *,
         tx_timeout_s: float = 30,
         limit: int | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """One READ transaction (the server refuses writes in it), with a timeout. Returns
         (rows, truncated)."""
+        if not isinstance(query, scope.Query):
+            raise scope.UnscopedRead("only brain.mcp.scope builds what the reader runs")
+        text, params = query.text, query.params
 
         @unit_of_work(timeout=tx_timeout_s)
         async def work(tx: Any) -> tuple[list[dict[str, Any]], bool]:
-            result = await tx.run(query, **params)
+            result = await tx.run(text, **params)
             rows: list[dict[str, Any]] = []
             async for rec in result:
                 rows.append(rec.data())
@@ -186,22 +188,20 @@ class Neo4jReader:
         async with self._driver.session(database=self._database) as session:
             return await session.execute_read(work)
 
-    async def _rows(self, query: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return (await self._run(query, params))[0]
+    async def _rows(self, query: scope.Query) -> list[dict[str, Any]]:
+        return (await self._run(query))[0]
 
     # --- notes ---------------------------------------------------------------------------------
     async def _text(self, a, query, type_, tags, limit, superseded_last):
-        dom, p = domain_clause(a, "n")
         order = "superseded ASC, score DESC" if superseded_last else "score DESC"
         cypher = (
             "CALL db.index.fulltext.queryNodes('note_text', $q, {limit: 1000}) YIELD node AS n, score "
-            f"WHERE {dom} AND ($type IS NULL OR n.type = $type) "
+            "WHERE SEE(n) AND ($type IS NULL OR n.type = $type) "
             "AND all(t IN $tags WHERE t IN n.tags) "
             f"RETURN {POINTER}, score ORDER BY {order} LIMIT $k"
         )
-        return await self._rows(
-            cypher, {**p, "q": lucene_escape(query), "type": type_, "tags": tags, "k": limit}
-        )
+        params = {"q": lucene_escape(query), "type": type_, "tags": tags, "k": limit}
+        return await self._rows(scope.scoped(a, cypher, params))
 
     async def _vector(self, a, query, type_, tags, limit):
         """Nearest notes by embedding. The scope/type/tag filters run in the query on every candidate
@@ -213,22 +213,21 @@ class Neo4jReader:
         await self._check_model()  # before spending an Ollama call on an incomparable vector
         async with asyncio.timeout(QUERY_TIMEOUT_S):
             (vec,) = await self._embedder.embed([query])
-        dom, p = domain_clause(a, "n")
         cypher = (
-            c.VECTOR_SEARCH + f"WHERE {dom} AND ($type IS NULL OR n.type = $type) "
+            c.VECTOR_SEARCH + "WHERE SEE(n) AND ($type IS NULL OR n.type = $type) "
             "AND all(t IN $tags WHERE t IN n.tags) "
             f"RETURN {POINTER}, score ORDER BY score DESC LIMIT $k"
         )
-        params = {**p, "vec": vec, "type": type_, "tags": tags, "k": limit}
-        rows = await self._rows(cypher, {**params, "kk": VECTOR_CANDIDATES})
+        params = {"vec": vec, "type": type_, "tags": tags, "k": limit}
+        rows = await self._rows(scope.scoped(a, cypher, {**params, "kk": VECTOR_CANDIDATES}))
         if len(rows) < limit:  # a narrow scope can filter away most of the nearest 500: widen once
-            rows = await self._rows(cypher, {**params, "kk": VECTOR_WIDEN})
+            rows = await self._rows(scope.scoped(a, cypher, {**params, "kk": VECTOR_WIDEN}))
         return rows
 
     async def _check_model(self) -> None:
         """The model recorded in :BrainMeta (written by the indexer) must be this reader's model."""
         assert self._embedder is not None
-        rows = await self._rows(c.EMBED_META_GET, {})
+        rows = await self._rows(scope.meta("embed_meta"))
         recorded = rows[0].get("model") if rows else None
         if recorded != self._embedder.model:
             raise ModelMismatch(
@@ -263,14 +262,12 @@ class Neo4jReader:
 
     async def corpus(self, a):
         """Metadata of every note this caller may see (TASK-219 ranks it in process). A successor is listed only if visible too."""
-        dom_n, p = domain_clause(a, "n")
-        dom_m, _ = domain_clause(a, "m")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom_n} RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "
-            f"n.verification AS verification, [(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE {dom_m} | m.drive_id] "
+        return await self._rows(scope.scoped(
+            a,
+            f"MATCH (n:Note) WHERE SEE(n) RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "
+            f"n.verification AS verification, [(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE SEE(m) | m.drive_id] "
             "AS successors",
-            p,
-        )
+        ))  # fmt: skip
 
     async def vector_candidates(self, a, query, type_, tags, limit):
         """Ids of the nearest visible notes; [] whenever embeddings are off or not usable (the search goes on without them)."""
@@ -283,40 +280,40 @@ class Neo4jReader:
             return []
 
     async def pointer(self, a, drive_id):
-        dom, p = domain_clause(a, "n")
-        rows = await self._rows(
-            f"MATCH (n:Note {{drive_id: $id}}) WHERE {dom} RETURN {POINTER}, n.md5 AS md5, "
+        rows = await self._rows(scope.scoped(
+            a,
+            f"MATCH (n:Note {{drive_id: $id}}) WHERE SEE(n) RETURN {POINTER}, n.md5 AS md5, "
             "n.folder_id AS folder_id, n.size AS size, n.mime_type AS mime_type, n.metadata_only AS metadata_only",
-            {**p, "id": drive_id},
-        )
+            {"id": drive_id},
+        ))  # fmt: skip
         return rows[0] if rows else None
 
     async def find(self, a, drive_id, title):
-        dom, p = domain_clause(a, "n")
-        rows = await self._rows(
-            f"MATCH (n:Note) WHERE ($id IS NOT NULL AND n.drive_id = $id) "
-            f"OR ($id IS NULL AND n.title_key = $tk) "
-            f"WITH n WHERE {dom} RETURN {POINTER} ORDER BY superseded ASC, n.modified_time DESC LIMIT 1",
-            {**p, "id": drive_id, "tk": normalize_name(title or "")},
-        )
+        rows = await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE ($id IS NOT NULL AND n.drive_id = $id) "
+            "OR ($id IS NULL AND n.title_key = $tk) "
+            f"WITH n WHERE SEE(n) RETURN {POINTER} ORDER BY superseded ASC, n.modified_time DESC LIMIT 1",
+            {"id": drive_id, "tk": normalize_name(title or "")},
+        ))  # fmt: skip
         return rows[0] if rows else None
 
     async def relations(self, a, drive_id):
-        dom_n, p = domain_clause(a, "n")
-        dom_m, _ = domain_clause(a, "m")
-        dom_r, _ = domain_clause(a, "r")
-        out = await self._rows(
-            f"MATCH (n:Note {{drive_id: $id}})-[r]->(m) WHERE {dom_n} AND type(r) IN $types "
-            f"AND ((m:Stub AND {dom_r}) OR (m:Note AND {dom_m})) "
-            "RETURN type(r) AS type, coalesce(m.title, m.display, m.name) AS target, "
+        params = {"id": drive_id, "types": list(NOTE_TYPES)}
+        out = await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note {drive_id: $id})-[r]->(m) WHERE SEE(n) AND type(r) IN $types "
+            "AND ((m:Stub AND SEE(r)) OR (m:Note AND SEE(m))) "
+            f"RETURN type(r) AS type, CASE WHEN m:Stub THEN {scope.stub_title('m')} ELSE m.title END AS target, "
             "labels(m)[0] AS kind, r.kind AS relation_kind ORDER BY type, target LIMIT 200",
-            {**p, "id": drive_id, "types": list(NOTE_TYPES)},
-        )
-        inc = await self._rows(
-            f"MATCH (m:Note)-[r]->(n:Note {{drive_id: $id}}) WHERE {dom_n} AND {dom_m} "
+            params,
+        ))  # fmt: skip
+        inc = await self._rows(scope.scoped(
+            a,
+            "MATCH (m:Note)-[r]->(n:Note {drive_id: $id}) WHERE SEE(n) AND SEE(m) "
             "AND type(r) IN $types RETURN count(r) AS c",
-            {**p, "id": drive_id, "types": list(NOTE_TYPES)},
-        )
+            params,
+        ))  # fmt: skip
         return {"outgoing": out, "incoming_count": inc[0]["c"] if inc else 0}
 
     async def neighbors(self, a, drive_id, depth, rel_types, direction, limit):
@@ -325,9 +322,6 @@ class Neo4jReader:
         types = [t for t in rel_types if t in c.ALLOWED_REL_TYPES and t in NOTE_TYPES] or list(
             NOTE_TYPES
         )
-        dom_a, p = domain_clause(a, "a")
-        dom_b, _ = domain_clause(a, "b")
-        dom_r, _ = domain_clause(a, "r")  # stub edges carry the LINKING note's domain
         arrow = {"out": "-[r]->", "in": "<-[r]-", "both": "-[r]-"}[
             direction if direction in ("out", "in", "both") else "both"
         ]
@@ -344,15 +338,16 @@ class Neo4jReader:
         edges: list[dict[str, Any]] = []
         frontier = [drive_id]
         for _ in range(max(1, min(depth, 3))):
-            rows = await self._rows(
-                f"MATCH (a:Note) WHERE a.drive_id IN $frontier AND {dom_a} "
-                f"MATCH (a){arrow}(b) WHERE type(r) IN $types AND ((b:Stub AND {dom_r}) OR (b:Note AND {dom_b})) "
+            rows = await self._rows(scope.scoped(
+                a,
+                "MATCH (a:Note) WHERE a.drive_id IN $frontier AND SEE(a) "
+                f"MATCH (a){arrow}(b) WHERE type(r) IN $types AND ((b:Stub AND SEE(r)) OR (b:Note AND SEE(b))) "
                 "RETURN a.drive_id AS a, type(r) AS type, startNode(r) = a AS outgoing, "
                 "labels(b)[0] AS kind, coalesce(b.drive_id, b.name) AS bid, "
-                "coalesce(b.title, b.display, b.name) AS title, b.summary AS summary, "
+                f"CASE WHEN b:Stub THEN {scope.stub_title('b')} ELSE b.title END AS title, b.summary AS summary, "
                 "b.type AS ntype, b.domain AS domain LIMIT $limit",
-                {**p, "frontier": frontier, "types": types, "limit": limit},
-            )
+                {"frontier": frontier, "types": types, "limit": limit},
+            ))  # fmt: skip
             nxt: list[str] = []
             for r in rows:
                 key = r["bid"]
@@ -373,185 +368,160 @@ class Neo4jReader:
         return {"nodes": list(nodes.values())[:limit], "edges": edges[: limit * 3]}
 
     async def backlinks(self, a, drive_id, limit):
-        dom_n, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note {{drive_id: $id}}) WHERE {dom_n} "
-            "MATCH (m:Note)-[r]->(n) WHERE type(r) IN $types AND "
-            + domain_clause(a, "m")[0]
-            + f" RETURN {pointer_cols('m')}, type(r) AS relation "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note {drive_id: $id}) WHERE SEE(n) "
+            "MATCH (m:Note)-[r]->(n) WHERE type(r) IN $types AND SEE(m) "
+            f"RETURN {pointer_cols('m')}, type(r) AS relation "
             "ORDER BY superseded ASC, m.modified_time DESC LIMIT $limit",
-            {**p, "id": drive_id, "types": list(NOTE_TYPES), "limit": clamp(limit)},
-        )
+            {"id": drive_id, "types": list(NOTE_TYPES), "limit": clamp(limit)},
+        ))  # fmt: skip
 
     async def path(self, a, src, dst, max_depth):
         depth = max(1, min(int(max_depth), 6))  # literal in the pattern: clamped int only
-        dom_a, p = domain_clause(a, "a")
-        dom_b, _ = domain_clause(a, "b")
-        dom_x, _ = domain_clause(a, "x")
-        rows = await self._rows(
-            f"MATCH (a:Note {{drive_id: $src}}), (b:Note {{drive_id: $dst}}) WHERE {dom_a} AND {dom_b} "
+        rows = await self._rows(scope.scoped(
+            a,
+            "MATCH (a:Note {drive_id: $src}), (b:Note {drive_id: $dst}) WHERE SEE(a) AND SEE(b) "
             f"MATCH pth = shortestPath((a)-[:{c.rel_union(c.NOTE_EDGE_TYPES)}*..{depth}]-(b)) "
-            f"WHERE all(x IN nodes(pth) WHERE x:Note AND {dom_x}) "
+            "WHERE all(x IN nodes(pth) WHERE x:Note AND SEE(x)) "
             "RETURN [x IN nodes(pth) | {drive_id: x.drive_id, title: x.title, domain: x.domain}] AS nodes, "
             "[r IN relationships(pth) | {from: startNode(r).drive_id, to: endNode(r).drive_id, "
             "type: type(r)}] AS edges LIMIT 1",
-            {**p, "src": src, "dst": dst},
-        )
+            {"src": src, "dst": dst},
+        ))  # fmt: skip
         return rows[0] if rows else None
 
     async def list_notes(self, a, type_, tag, folder, since, limit):
-        dom, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom} AND ($type IS NULL OR n.type = $type) "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) AND ($type IS NULL OR n.type = $type) "
             "AND ($tag IS NULL OR $tag IN n.tags) "
             "AND ($folder IS NULL OR n.path STARTS WITH $folder) "
             "AND ($since IS NULL OR n.modified_time >= $since) "
             f"RETURN {POINTER} ORDER BY superseded ASC, n.modified_time DESC LIMIT $limit",
-            {**p, "type": type_, "tag": tag.casefold() if tag else None, "folder": folder,
+            {"type": type_, "tag": tag.casefold() if tag else None, "folder": folder,
              "since": since, "limit": clamp(limit)},
-        )  # fmt: skip
+        ))  # fmt: skip
 
     async def index_rows(self, a, domain, limit):
         """Pointer metadata for the INDEX (TASK-220): the caller's domains first, then the optional domain; superseded left out."""
-        dom, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom} AND ($domain IS NULL OR n.domain = $domain OR n.domain STARTS WITH $domain + '/') "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) AND ($domain IS NULL OR n.domain = $domain OR n.domain STARTS WITH $domain + '/') "
             f"WITH n WHERE NOT (coalesce(n.status = 'superseded', false) OR EXISTS {{ (n)-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
             "RETURN n.drive_id AS drive_id, n.title AS title, n.type AS type, n.summary AS summary, n.domain AS domain "
             "ORDER BY n.domain, n.type, n.title, n.drive_id LIMIT $limit",
-            {**p, "domain": domain, "limit": limit},
-        )
+            {"domain": domain, "limit": limit},
+        ))  # fmt: skip
 
     async def tags(self, a, limit):
-        dom, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom} UNWIND n.tags AS tag "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) UNWIND n.tags AS tag "
             "RETURN tag AS name, count(*) AS count ORDER BY count DESC, name LIMIT $limit",
-            {**p, "limit": clamp(limit)},
-        )
+            {"limit": clamp(limit)},
+        ))  # fmt: skip
 
     async def types(self, a):
-        dom, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom} RETURN n.type AS name, count(*) AS count "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) RETURN n.type AS name, count(*) AS count "
             "ORDER BY count DESC, name LIMIT 100",
-            p,
-        )
+        ))  # fmt: skip
 
     async def recent(self, a, since, limit):
-        dom, p = domain_clause(a, "n")
-        return await self._rows(
-            f"MATCH (n:Note) WHERE {dom} AND ($since IS NULL OR n.modified_time > $since) "
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) AND ($since IS NULL OR n.modified_time > $since) "
             f"RETURN {POINTER} ORDER BY superseded ASC, n.modified_time DESC LIMIT $limit",
-            {**p, "since": since, "limit": clamp(limit)},
-        )
+            {"since": since, "limit": clamp(limit)},
+        ))  # fmt: skip
 
     async def unresolved(self, a, limit):
-        dom, p = domain_clause(a, "src")
-        dom_r, _ = domain_clause(a, "r")  # both the linking note AND the edge must be visible
-        return await self._rows(
-            f"MATCH (src:Note)-[r]->(s:Stub) WHERE {dom} AND {dom_r} AND type(r) IN $types "
+        return await self._rows(scope.scoped(  # both the linking note AND the edge must be visible
+            a,
+            "MATCH (src:Note)-[r]->(s:Stub) WHERE SEE(src) AND SEE(r) AND type(r) IN $types "
             "WITH s, collect(DISTINCT {drive_id: src.drive_id, title: src.title})[..5] AS linked_from, "
             "count(DISTINCT src) AS referrers "
-            "RETURN coalesce(s.display, s.name) AS name, referrers, linked_from "
+            f"RETURN {scope.stub_title('s')} AS name, referrers, linked_from "
             "ORDER BY referrers DESC, name LIMIT $limit",
-            {**p, "types": list(NOTE_TYPES), "limit": clamp(limit)},
-        )
+            {"types": list(NOTE_TYPES), "limit": clamp(limit)},
+        ))  # fmt: skip
 
     async def stats(self, a):
-        dom, p = domain_clause(a, "n")
-        notes = await self._rows(
-            f"MATCH (n:Note) WHERE {dom} RETURN count(n) AS notes, count(DISTINCT n.domain) AS domains",
-            p,
-        )
+        notes = await self._rows(scope.scoped(
+            a, "MATCH (n:Note) WHERE SEE(n) RETURN count(n) AS notes, count(DISTINCT n.domain) AS domains"
+        ))  # fmt: skip
         out: dict[str, Any] = dict(notes[0]) if notes else {"notes": 0, "domains": 0}
         if a.all_domains:  # indexer health is global: only callers who see everything get it
-            runs = await self._rows(
-                "MATCH (r:IndexerRun) RETURN r.id AS id, r.kind AS kind, r.started_at AS started_at, "
-                "r.finished_at AS finished_at, r.changes AS changes, r.errors AS errors "
-                "ORDER BY r.started_at DESC LIMIT 1",
-                {},
-            )
+            runs = await self._rows(scope.meta("last_run"))
             out["last_run"] = runs[0] if runs else None
             for label in ("Folder", "Tag", "Stub"):
-                row = await self._rows(f"MATCH (x:{label}) RETURN count(x) AS c", {})
+                row = await self._rows(scope.meta(label.lower() + "s"))
                 out[label.lower() + "s"] = row[0]["c"] if row else 0
         return out
 
     # ---- the live graph view (TASK-131): pointer columns only, every query domain-scoped, rows capped
     async def graph_nodes(self, a, limit):
-        dom, p = domain_clause(a, "n")
-        return await self._run(
-            f"MATCH (n:Note) WHERE {dom} RETURN {GRAPH_NODE_COLS} ORDER BY n.drive_id LIMIT $limit",
-            {**p, "limit": limit + 1},
-            limit=limit,
-        )
+        return await self._run(scope.scoped(
+            a,
+            f"MATCH (n:Note) WHERE SEE(n) RETURN {GRAPH_NODE_COLS} ORDER BY n.drive_id LIMIT $limit",
+            {"limit": limit + 1},
+        ), limit=limit)  # fmt: skip
 
     async def graph_edges(self, a, limit):
-        dom_a, p = domain_clause(a, "a")
-        dom_b, _ = domain_clause(a, "b")
-        return await self._run(
-            f"MATCH (a:Note)-[r]->(b:Note) WHERE {dom_a} AND {dom_b} AND type(r) IN $types "
+        return await self._run(scope.scoped(
+            a,
+            "MATCH (a:Note)-[r]->(b:Note) WHERE SEE(a) AND SEE(b) AND type(r) IN $types "
             "RETURN a.drive_id AS s, b.drive_id AS t, type(r) AS rel, r.kind AS kind "
             "ORDER BY s, t, rel LIMIT $limit",
-            {**p, "types": list(NOTE_TYPES), "limit": limit + 1},
-            limit=limit,
-        )
+            {"types": list(NOTE_TYPES), "limit": limit + 1},
+        ), limit=limit)  # fmt: skip
 
     async def graph_stub_edges(self, a, limit):
-        dom_a, p = domain_clause(a, "a")
-        dom_r, _ = domain_clause(
-            a, "r"
-        )  # a stub edge carries the LINKING note's domain: both must be visible
-        return await self._run(
-            f"MATCH (a:Note)-[r]->(s:Stub) WHERE {dom_a} AND {dom_r} AND type(r) IN $types "
-            "RETURN a.drive_id AS s, s.name AS key, coalesce(s.display, s.name) AS title, type(r) AS rel "
+        return await self._run(scope.scoped(  # a stub edge carries the LINKING note's domain: both must be visible
+            a,
+            "MATCH (a:Note)-[r]->(s:Stub) WHERE SEE(a) AND SEE(r) AND type(r) IN $types "
+            f"RETURN a.drive_id AS s, s.name AS key, {scope.stub_title('s')} AS title, type(r) AS rel "
             "ORDER BY key, s LIMIT $limit",
-            {**p, "types": list(NOTE_TYPES), "limit": limit + 1},
-            limit=limit,
-        )
+            {"types": list(NOTE_TYPES), "limit": limit + 1},
+        ), limit=limit)  # fmt: skip
 
     async def graph_totals(self, a):
-        dom_n, p = domain_clause(a, "n")
-        dom_a, _ = domain_clause(a, "a")
-        dom_b, _ = domain_clause(a, "b")
-        dom_r, _ = domain_clause(a, "r")
-        notes = await self._rows(
-            f"MATCH (n:Note) WHERE {dom_n} RETURN count(n) AS c, max(n.indexed_at) AS cursor", p
-        )
-        edges = await self._rows(
-            f"MATCH (a:Note)-[r]->(b:Note) WHERE {dom_a} AND {dom_b} AND type(r) IN $types RETURN count(r) AS c",
-            {**p, "types": list(NOTE_TYPES)},
-        )
-        stubs = await self._rows(
-            f"MATCH (a:Note)-[r]->(s:Stub) WHERE {dom_a} AND {dom_r} AND type(r) IN $types "
-            "RETURN count(DISTINCT s) AS c",
-            {**p, "types": list(NOTE_TYPES)},
-        )
+        types = {"types": list(NOTE_TYPES)}
+        notes = await self._rows(scope.scoped(
+            a, "MATCH (n:Note) WHERE SEE(n) RETURN count(n) AS c, max(n.indexed_at) AS cursor"
+        ))  # fmt: skip
+        edges = await self._rows(scope.scoped(
+            a, "MATCH (a:Note)-[r]->(b:Note) WHERE SEE(a) AND SEE(b) AND type(r) IN $types RETURN count(r) AS c", types
+        ))  # fmt: skip
+        stubs = await self._rows(scope.scoped(
+            a,
+            "MATCH (a:Note)-[r]->(s:Stub) WHERE SEE(a) AND SEE(r) AND type(r) IN $types RETURN count(DISTINCT s) AS c",
+            types,
+        ))  # fmt: skip
         return {
             "notes": notes[0]["c"] if notes else 0, "cursor": notes[0]["cursor"] if notes else None,
             "edges": edges[0]["c"] if edges else 0, "stubs": stubs[0]["c"] if stubs else 0,
         }  # fmt: skip
 
     async def graph_changed(self, a, since, limit):
-        dom, p = domain_clause(a, "n")
-        return await self._run(
-            f"MATCH (n:Note) WHERE {dom} AND n.indexed_at > $since RETURN {GRAPH_NODE_COLS}, "
+        return await self._run(scope.scoped(
+            a,
+            f"MATCH (n:Note) WHERE SEE(n) AND n.indexed_at > $since RETURN {GRAPH_NODE_COLS}, "
             "n.indexed_at AS indexed_at ORDER BY n.indexed_at, n.drive_id LIMIT $limit",
-            {**p, "since": since, "limit": limit + 1},
-            limit=limit,
-        )
+            {"since": since, "limit": limit + 1},
+        ), limit=limit)  # fmt: skip
 
     async def cypher(self, query, params):
         ensure_read_only(query)
-        return await self._run(query, params, tx_timeout_s=CYPHER_TIMEOUT_S, limit=CYPHER_ROWS)
+        return await self._run(
+            scope.admin(query, params), tx_timeout_s=CYPHER_TIMEOUT_S, limit=CYPHER_ROWS
+        )
 
     async def index_age_s(self) -> float | None:
         """Seconds since the last successful indexer run (None if it never finished one)."""
-        rows = await self._rows(
-            "MATCH (r:IndexerRun) WHERE r.finished_at IS NOT NULL RETURN max(r.finished_at) AS at",
-            {},
-        )
+        rows = await self._rows(scope.meta("index_age"))
         at = rows[0]["at"] if rows else None
         if not at:
             return None
@@ -565,7 +535,7 @@ class Neo4jReader:
 
     async def ping(self) -> bool:
         try:
-            await self._rows("RETURN 1 AS ok", {})
+            await self._rows(scope.meta("ping"))
             return True
         except Exception:
             return False

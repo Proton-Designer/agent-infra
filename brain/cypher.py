@@ -277,7 +277,7 @@ def edges_to_stub(rel_type: str, *, stale_only: bool = False) -> str:
     return (
         f"MATCH (n:Note {{drive_id: $id}})<-[r:{rel(rel_type)}]-(src) WHERE src <> n{cond} "
         "MERGE (s:Stub {name: coalesce(r.key, n.title_key)}) "
-        "ON CREATE SET s.first_seen = $now, s.display = n.title "
+        "ON CREATE SET s.first_seen = $now, s.display = coalesce(r.key, n.title_key) "  # never the removed note's title
         + _merge_onto(rel_type, "s", ", r2.domain = src.domain")
         + (" DELETE r" if stale_only else "")
     )
