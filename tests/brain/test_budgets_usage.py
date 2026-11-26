@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import stat
 
 from brain import doctor
 from brain.mcp import budget
+from brain.mcp.tools import REGISTRY
 from brain.usage import UsageLog, estimate_tokens
+from tests.brain.mcp_fakes import N
+from tests.brain.test_mcp_server import LOCAL, open_stack, parse
 
 
 def rows(n, domain="business/mhb"):
@@ -145,3 +149,49 @@ def test_usage_log_follow_through_privacy_retention_and_doctor(tmp_path):
     assert doctor.report(path, 90, clock=lambda: now["t"])["note"] == "no data yet"
     assert doctor.report(str(tmp_path / "none.db"))["log"] == "absent"
     assert "no data yet" in doctor.table(doctor.report(str(tmp_path / "none.db")))
+
+
+async def test_a_restricted_hit_on_a_later_page_keeps_the_query_out_of_the_log(tmp_path):
+    notes = [
+        N(f"b{i:02d}", f"Budget item {i}", "business/x", summary="plan " * 40) for i in range(30)
+    ]
+    notes.append(N("zz", "Budget private plan", "personal/deen", summary="plan"))
+    db = str(tmp_path / "usage.db")
+    async with open_stack(tmp_path, notes=notes, budgets=True, usage_log=True, usage_db=db) as st:
+        tok = await st.agent("alice", "local", LOCAL)
+        async with st.session(tok) as s:
+            first = parse(
+                await s.call_tool("search_notes", {"query": "plan", "budget_tokens": 100})
+            )
+            assert "more" in first and all(h["domain"] != "personal/deen" for h in first["results"])
+            parse(
+                await s.call_tool("search_notes", {"query": "item 1"})
+            )  # nothing restricted: kept as before
+    kept = [r[0] for r in sqlite3.connect(db).execute("SELECT query FROM searches ORDER BY id")]
+    assert kept == ["", "item 1"]
+
+
+def test_the_heading_list_is_inside_the_read_cap_and_says_how_many_are_left():
+    text = "".join(
+        f"## Section number {i} " + "x" * 60 + "\n" + "word " * 200 + "\n" for i in range(100)
+    )
+    for shown in (budget.read(text, None, False, 0), budget.read(text, None, True, 0)):
+        assert (
+            estimate_tokens(shown["content"]) + estimate_tokens(shown["headings"])
+            <= budget.READ_TOKENS
+        )
+        assert shown["headings"][-1].endswith(
+            "more headings, call with section=<heading> or offset="
+        )
+        assert shown["content"]
+    first = budget.read(text, None, True, 0)
+    nxt = int(first["more"].rsplit("=", 1)[1])
+    assert (
+        first["content"] + budget.read(text, None, True, nxt)["content"]
+        == text[: nxt + len(budget.read(text, None, True, nxt)["content"])]
+    )
+
+
+def test_the_read_note_description_says_what_a_capped_read_returns():
+    said = REGISTRY["read_note"].description
+    assert all(w in said for w in ("preview", "section=", "full=true", "offset="))

@@ -12,6 +12,7 @@ import math
 import os
 import sqlite3
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,10 @@ def estimate_tokens(value: Any) -> int:
     """~4 characters a token, the one place this is decided."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return math.ceil(len(text) / 4)
+
+
+# set by search_notes when ANY row it found is restricted, including rows on pages the caller has not been shown
+restricted_found: ContextVar[bool] = ContextVar("brain_restricted_found", default=False)
 
 
 def restricted(domain: str | None) -> bool:
@@ -83,7 +88,8 @@ class UsageLog:
         if tool == "search_notes":
             hits = (result or {}).get("results") or []
             query = str(args.get("query") or "")
-            keep = "" if any(restricted(h.get("domain")) for h in hits) else query[:QUERY_MAX]
+            hidden = restricted_found.get() or any(restricted(h.get("domain")) for h in hits)
+            keep = "" if hidden else query[:QUERY_MAX]
             self.db.execute(
                 "INSERT INTO searches(ts, agent, query_hash, query, ids, tokens) VALUES (?,?,?,?,?,?)",
                 (now, agent, hashlib.sha256(query.encode()).hexdigest(), keep,
