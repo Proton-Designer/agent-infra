@@ -29,6 +29,7 @@ def main(argv: list[str]) -> int:
     if cmd == "supervise":
         sup = runtime.build()
         sup.start_heartbeat()
+        sup.start_machine_reports()
         tick = float(os.environ.get("TEAM_TICK_S", "5"))
         while True:
             try:

@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import channels, chat, service
+from hub.console import channels, chat, machines, service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -53,6 +53,14 @@ async def statusbar_fragment(
     request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     return render(request, "console/_statusbar.html", **await _chrome(request, ctx))
+
+
+@router.get("/fragments/machines", response_class=HTMLResponse)
+async def machines_fragment(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """TASK-203: the MACHINES rows of the left menu (and the More sheet on phones) with each machine's popover content."""
+    return render(request, "console/_machines.html", machines=await machines.rows(get_db(request)))
 
 
 @router.get("/fragments/needs", response_class=HTMLResponse)
