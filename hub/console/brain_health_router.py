@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
+from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext, get_db
 from hub.console import brain_health as bh
 from hub.dashboard import auth
@@ -60,3 +61,48 @@ async def dismiss(
         else f"Not dismissed. {why}"
     )
     return await _findings(request, kind, "open", note)
+
+
+async def _proposals(request: Request, note: str = "") -> HTMLResponse:
+    """TASK-246."""
+    raw, why = await bh.call(request.app.state, "GET", "/admin/proposals")
+    if why == bh.OFF["off"]:
+        why = "Proposals are off (BRAIN_PROPOSALS=1 and BRAIN_ADMIN_VIEWS=1 on brain-mcp turn them on)."
+    labels: dict[str, str] = {}
+    if raw:
+        db = get_db(request)
+        for p in raw.get("proposals") or []:
+            author = str(p.get("author") or "") if isinstance(p, dict) else ""
+            row = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (author,))
+            if row is not None:
+                labels[author] = owner_label(author, row["display_name"])
+    return render(
+        request, "console/_brain_proposals.html",
+        p=bh.shape_proposals(raw, labels) if raw else None, why=why, note=note,
+    )  # fmt: skip
+
+
+@router.get("/proposals", response_class=HTMLResponse)
+async def proposals(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return await _proposals(request)
+
+
+@router.post("/proposals/{proposal_id}/{verb}", response_class=HTMLResponse)
+async def decide_proposal(
+    request: Request, proposal_id: str, verb: str, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    if verb not in ("accept", "reject") or not bh.valid_finding(proposal_id):  # same id shape
+        raise HTTPException(404, "no such proposal")
+    done, why = await bh.call(request.app.state, "POST", f"/admin/proposals/{proposal_id}/{verb}")
+    async with get_db(request).write() as c:
+        await audit(
+            c, ctx.agent_id, f"brain.proposal.{verb}", proposal_id, None, ok=done is not None
+        )
+    if done is None:
+        note = f"Nothing changed. {why}"
+    elif verb == "accept":
+        note = "Accepted. The librarian applies it if the note has not changed since."
+    else:
+        note = "Rejected."
+    return await _proposals(request, note)

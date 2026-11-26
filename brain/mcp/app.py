@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brain import findings
+from brain import findings, proposals
 from brain.mcp import admin, tools
 from brain.mcp.access import Access
 from brain.mcp.auth import AuthUnavailable, HubAuth
@@ -52,6 +52,7 @@ class BrainState:
     index_tokens: int | None = None  # TASK-220: None = the INDEX is off
     state_path: str = "data/indexer.db"  # the indexer's state db, read only (findings)
     eval_report: str = "data/brain-eval/report.json"
+    proposals_db: str | None = None  # TASK-246: None = proposals are off
 
 
 def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
@@ -64,20 +65,23 @@ def _security(allowed_hosts: Sequence[str]) -> TransportSecuritySettings:
     )
 
 
-def _build(content: bool, admin: bool, index: bool = False) -> MCPServer:
+def _build(content: bool, admin: bool, index: bool = False, propose: bool = False) -> MCPServer:
     server = MCPServer("brain-mcp", instructions=INSTRUCTIONS, version="1")
     for name, spec in tools.REGISTRY.items():
         if (
             (spec.needs_content and not content)
             or (spec.admin and not admin)
             or (name == tools.INDEX_TOOL and not index)
+            or (name in tools.PROPOSAL_TOOLS and not propose)
         ):
             continue
         server.add_tool(
             spec.fn,
             name=name,
             description=spec.description,
-            annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+            annotations=ToolAnnotations(
+                read_only_hint=name != "propose_edit", open_world_hint=False
+            ),
         )
     return server
 
@@ -86,7 +90,10 @@ class BrainMcp:
     def __init__(self, state: BrainState, allowed_hosts: Sequence[str] = ()) -> None:
         self.state = state
         index = state.index_tokens is not None
-        self._servers = {(c, a): _build(c, a, index) for c in (False, True) for a in (False, True)}
+        propose = state.proposals_db is not None
+        self._servers = {
+            (c, a): _build(c, a, index, propose) for c in (False, True) for a in (False, True)
+        }
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -229,6 +236,7 @@ def create_app(
     state_path: str = "data/indexer.db",
     admin_views: bool = False,
     eval_report: str = "data/brain-eval/report.json",
+    proposals_db: str | None = None,
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -244,6 +252,7 @@ def create_app(
         index_tokens=index_tokens,
         state_path=state_path,
         eval_report=eval_report,
+        proposals_db=proposals_db,
     )
     mcp = BrainMcp(state, allowed_hosts)
 
@@ -296,6 +305,30 @@ def create_app(
             log.error("admin view failed", extra={"error": type(e).__name__})
             return JSONResponse({"detail": "graph unavailable"}, 503)
 
+    async def proposal_view(request: Request) -> JSONResponse:
+        """TASK-246: GET /admin/proposals, POST /admin/proposals/{id}/accept|reject (the console, for Ayman)."""
+        if refused := refuse(request, "admin-view"):
+            return refused
+        db = state.proposals_db
+        assert db is not None  # the routes exist only with proposals on
+        try:
+            if request.method == "POST":
+                pid, verb = request.path_params["proposal"], request.path_params["verb"]
+                if verb == "accept":
+                    done = await asyncio.to_thread(proposals.accept, db, pid)
+                elif verb == "reject":
+                    done = await asyncio.to_thread(
+                        proposals.reject, db, pid, proposals.OWNER, "rejected by Ayman"
+                    )
+                else:
+                    return JSONResponse({"detail": "not found"}, 404)
+                log.info("proposal decided by the owner", extra={"verb": verb, "ok": done})
+                return JSONResponse({"done": done}, 200 if done else 404)
+            return JSONResponse(await admin.proposal_list(state.reader, db))
+        except Exception as e:  # class name only
+            log.error("proposal view failed", extra={"error": type(e).__name__})
+            return JSONResponse({"detail": "unavailable"}, 503)
+
     async def healthz(_: Request) -> JSONResponse:
         ok = await reader.ping()
         return JSONResponse({"status": "ok" if ok else "graph_unavailable"}, 200 if ok else 503)
@@ -310,6 +343,10 @@ def create_app(
         Route("/admin/findings", admin_view, methods=["GET"]),
         Route("/admin/findings/{finding}/dismiss", admin_view, methods=["POST"]),
     ]
+    proposal_views = [
+        Route("/admin/proposals", proposal_view, methods=["GET"]),
+        Route("/admin/proposals/{proposal}/{verb}", proposal_view, methods=["POST"]),
+    ]
     return Starlette(
         routes=[
             Route("/healthz", healthz),
@@ -317,6 +354,7 @@ def create_app(
             Route("/mcp", endpoint=mcp),
             Route("/index", endpoint=_Index(mcp), methods=["GET"]),
             *(views if admin_views else []),
+            *(proposal_views if admin_views and proposals_db else []),
         ],
         lifespan=lifespan,
     )

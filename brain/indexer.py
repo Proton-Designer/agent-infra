@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from brain import detectors, usage
+from brain import detectors, proposals, usage
 from brain import v2 as frontmatter
 from brain.alerts import Alerts
 from brain.docs import (
@@ -152,9 +152,11 @@ class Indexer:
         v2: bool = False,  # BRAIN_INDEXER_V2 (TASK-218)
         detectors: bool = False,  # BRAIN_DETECTORS (TASK-226)
         usage_db: str | None = None,  # brain-mcp's usage log, to forget notes that go away
+        proposals_db: str | None = None,  # the proposal store (TASK-246)
     ) -> None:
         self.v2, self.detectors = v2, detectors
         self.usage_db = usage_db
+        self.proposals_db = proposals_db
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
         self.events = events or NullEvents()
@@ -477,6 +479,8 @@ class Indexer:
         """A note that is private, gone or unreadable: no finding and no usage row keeps naming it, whatever the flags (the
         nightly job and brain-mcp write them even when the indexer's own features are off)."""
         await self.state.forget_findings(drive_id)
+        if self.proposals_db:  # TASK-246: nor does a proposed change keep fragments of it
+            await asyncio.to_thread(proposals.forget_in, self.proposals_db, drive_id)
         if self.usage_db:
             await asyncio.to_thread(usage.forget_in, self.usage_db, drive_id)
 

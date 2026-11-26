@@ -12,6 +12,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from brain import proposals
 from brain.alerts import Alerts
 from brain.auth import AuthError, default_store, resolve_credentials
 from brain.config import BrainSettings
@@ -85,6 +86,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         graph,
         state,
         settings.root_folder_id,
+        proposals_db=proposals.proposals_path(settings.state_path),
         poll_interval_s=settings.poll_interval_s,
         events=events,
         alerts=Alerts(events) if isinstance(events, HubEvents) else None,

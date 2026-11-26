@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from brain import usage, write_guard
+from brain import proposals, usage, write_guard
 from brain.write_mcp import (
     ATLAS_ID,
     DOC_MIME,
@@ -313,13 +313,24 @@ class JarvisMemory:
             raise JarvisRefused(
                 f"changed in Drive since you read it (now {meta.get('modifiedTime')}): pull first"
             )
-        if self.guards:
+        if self.guards or proposals.enabled():
             mime = meta.get("mimeType", "")
             current, doc = self.drive.read_full(file_id, mime), mime == DOC_MIME
+            if self.guards:
+                self._refuse(
+                    "update",
+                    write_guard.check_whole_replace(current, text, TEXT_CAP, doc=doc)
+                    or write_guard.check(current, text, doc=doc),
+                )
+            # everything here lies under _Agents (one domain): only hiding or unhiding a note can change who sees it
             self._refuse(
                 "update",
-                write_guard.check_whole_replace(current, text, TEXT_CAP, doc=doc)
-                or write_guard.check(current, text, doc=doc),
+                write_guard.check_audience(
+                    write_guard.audience(
+                        current, str(meta.get("name") or ""), ["_Agents"], doc=doc
+                    ),
+                    write_guard.audience(text, str(meta.get("name") or ""), ["_Agents"], doc=doc),
+                ),
             )
         new = self.drive.update_content(file_id, text, meta.get("mimeType", ""))
         self._log(

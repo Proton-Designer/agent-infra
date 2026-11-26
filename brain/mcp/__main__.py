@@ -13,6 +13,7 @@ from brain.mcp.auth import HubAuth
 from brain.mcp.config import BrainMcpSettings
 from brain.mcp.reader import Neo4jReader
 from brain.mcp.source import NotConfiguredSource, NoteSource
+from brain.proposals import proposals_path
 
 log = logging.getLogger("brain.mcp")
 
@@ -62,6 +63,7 @@ def build() -> object:
         state_path=s.state_path,
         admin_views=s.admin_views,
         eval_report=s.eval_report,
+        proposals_db=proposals_path(s.state_path) if s.proposals else None,
     )
 
 

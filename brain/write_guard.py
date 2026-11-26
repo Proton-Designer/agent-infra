@@ -9,12 +9,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 
 import yaml
 
 from brain import v2
-from brain.docs import normalize_export
+from brain.docs import doc_is_private, normalize_export
+from brain.parser import RESTRICTED, domain_for, may_hold_restricted, parse_note
 from hub.invisible import BIDI, is_invisible
 
 REWRITE_FRACTION = 0.60  # of the old body's words that a write may drop or replace
@@ -235,3 +237,56 @@ def check_name(old_name: str, new_name: str) -> Refusal | None:
         if not stem.strip(" ."):
             return ("name", "a .md note keeps the .md ending and a name before it")
     return scan(new_name, old_name, strict=True)
+
+
+# ---- who can see a note (TASK-246): no change to that without Ayman -------------------------------------------------------------
+# None = a direct write; False = the proposal applier without his yes; True = a proposal he accepted after being told what changes.
+ACCEPTED: ContextVar[bool | None] = ContextVar("brain_audience_accepted", default=None)
+# a Doc's header paragraphs are not always read as a header (a heading may sit above them): any change to such a line counts
+_HEADER_KEY = re.compile(r"^\W*(domain|visibility)\W*:(.*)$", re.IGNORECASE)
+_DOC_HEAD_LINES = 40
+
+Audience = tuple[
+    bool, str, tuple[str, ...]
+]  # hidden, domain, (a Doc's own domain/visibility lines)
+
+
+def audience(text: str, name: str, folders: list[str], *, doc: bool = False) -> Audience:
+    """Who the Brain would show this note to if it held `text` and lay under `folders` (root first), by the indexer's rules:
+    the top-level private folder and `visibility: private` hide it; its domain decides who may read it; a `domain:` that cannot
+    be read where the note could be restricted hides it too (TASK-231)."""
+    text = _norm(text, doc)
+    path = "/".join([*folders, name])
+    note = parse_note(text, filename=name, path=path, size=0)  # size=0: read the header however big
+    hidden = (
+        note.private
+        or bool(folders and folders[0].casefold() == "_private")
+        or (doc and doc_is_private(text))
+        or (note.domain_unsure and may_hold_restricted(path))
+    )
+    lines: list[str] = []
+    if doc:
+        for raw in [ln for ln in text.split("\n") if ln.strip()][:_DOC_HEAD_LINES]:
+            if m := _HEADER_KEY.match(raw.strip()):
+                lines.append(f"{m.group(1)}:{m.group(2)}".casefold().replace(" ", ""))
+    return hidden, domain_for(path) if note.private else note.domain, tuple(lines)
+
+
+def check_audience(before: Audience, after: Audience) -> Refusal | None:
+    """Refused when who can see the note would differ. The message names the kind of change and the domains (folder names), never
+    anything from the text."""
+    if before == after:
+        return None
+    if before[0] != after[0]:
+        what = "it would be hidden (private)" if after[0] else "it would stop being hidden"
+    elif before[1] != after[1]:
+        restricted = any(after[1] == r or after[1].startswith(r + "/") for r in RESTRICTED)
+        what = f"its domain would change from {before[1]} to {after[1]}" + (
+            " (restricted)" if restricted else ""
+        )
+    else:
+        what = "its domain/visibility header lines would change"
+    return (
+        "audience",
+        f"it changes who can see the note: {what}. Only Ayman allows that, by accepting a proposal",
+    )
