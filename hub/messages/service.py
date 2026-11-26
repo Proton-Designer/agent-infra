@@ -341,12 +341,12 @@ async def send_message(
             thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention,
         )  # fmt: skip
     except _PairLimit as e:
+        await _pair_alert(db, ctx, room, e.chain, e.tasks)
         said = (
-            f"tasks were handed back {limits_cfg.PAIR_LIMIT} times in one line of work"
+            f"tasks were handed back more than {limits_cfg.PAIR_LIMIT} times in one line of work"
             if e.tasks
             else f"two agents exchanged {limits_cfg.PAIR_LIMIT} messages in this chain"
         )
-        await _pair_alert(db, ctx, room, e.chain, said)
         raise HubError(
             409,
             {"code": "pair_limit", "message": f"{said}; it is paused until a person posts here"},
@@ -367,7 +367,9 @@ class _PairLimit(Exception):
         self.chain, self.tasks = chain, tasks
 
 
-async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str, said: str) -> None:
+async def _pair_alert(
+    db: Database, ctx: AuthContext, room: Any, chain: str, tasks: bool = False
+) -> None:
     """One line to Ayman per paused chain; every refused send is audited."""
     async with db.write() as c:
         async with c.execute(
@@ -378,7 +380,12 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str, sai
         if told is None:
             await system_posts.dispatch_owner(
                 c,
-                f"Loop breaker in {room['name'] or room['id']}: {said}.",
+                (
+                    "Loop breaker: tasks handed back and forth were stopped"
+                    if tasks
+                    else f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages"
+                )
+                + f" in {room['name'] or room['id']}.",
                 {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
                 cls=attention.REPORT,
             )
