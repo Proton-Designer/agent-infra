@@ -1,0 +1,213 @@
+"""TASK-234: the wake ladder. A message that is FOR an agent (a DM, an @mention, Ayman's own words, a directive) and still unread
+climbs one rung after each timeout, using only what already exists:
+
+  1  the push at send time (hub_channel, wake dispatcher): already happened when the item is opened
+  2  the hook drain at the agent's next turn (TASK-228 peek, client side): recorded here, nothing to send
+  3  a tmux doorbell by the team host, for team members that are not the lead, only on evidence of an idle input box
+  4  a dead session: the supervisor's own restore path (it already runs): recorded
+  5  a card on Ayman's Home
+
+Pull-only cloud kinds skip to rung 5 after a longer wait. Reading or replying ends it. No wake carries message content (ADR 0008).
+Off unless HUB_WAKE_LADDER=1: then nothing here runs."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.agents.service import ON_DEMAND_KINDS
+from hub.db.conn import Database
+from hub.limits.manager import Limits
+
+log = logging.getLogger("hub.ladder")
+# seconds between the rung just taken and the next one
+TIMEOUTS = {1: 30, 2: 120, 3: 300, 4: 600}
+CLOUD_TTL_S = 4 * 3600
+LAST_RUNG = 5
+DOORBELL_STALE_S = 120  # a request the host did not collect in time is dropped
+DOORBELL_GAP_S = 300  # at most one doorbell per agent in this window
+CURSOR_KEY = "ladder_cursor"
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+_DIRECTIVE = "COALESCE(json_extract(m.data, '$.kind'), '') LIKE 'directive%'"
+_FOR_ME = (
+    "(r.kind='dm' OR m.sender_id='ayman' OR "
+    + _DIRECTIVE
+    + " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=mem.agent_id))"
+)
+
+
+async def _enrol(db: Database, c: Any, at: datetime) -> None:
+    """Open an item for every new message that is FOR someone. The first run starts at the newest message: no backlog storm."""
+    async with c.execute("SELECT value FROM hub_state WHERE key=?", (CURSOR_KEY,)) as cur:
+        row = await cur.fetchone()
+    async with c.execute("SELECT COALESCE(MAX(seq), 0) AS top FROM messages") as cur:
+        top = (await cur.fetchone())["top"]
+    since = int(row["value"]) if row else top
+    if row is None or top > since:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (CURSOR_KEY, str(top), _iso(at)),
+        )
+    if top <= since:
+        return
+    async with c.execute(
+        "SELECT m.seq, m.sender_id, m.created_at, mem.agent_id, a.kind FROM messages m"
+        " JOIN rooms r ON r.id=m.room_id JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id != m.sender_id"
+        " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL AND a.kind NOT IN ('human','system')"
+        " WHERE m.seq > ? AND m.seq <= ? AND "
+        + _FOR_ME
+        # task updates and status lines are not asks; the hub's own notices are not either, except a directive it delivers
+        + " AND ("
+        + _DIRECTIVE
+        + " OR (m.sender_id != 'system' AND m.kind IN ('text','task','handoff')))",
+        (since, top),
+    ) as cur:
+        found = await cur.fetchall()
+    for r in found:
+        cloud = r["kind"] in ON_DEMAND_KINDS
+        wait = CLOUD_TTL_S if cloud else TIMEOUTS[1]
+        await c.execute(
+            "INSERT OR IGNORE INTO ladder_items(seq, agent_id, sender_id, created_at, rung, fired, due_at) VALUES (?,?,?,?,?,?,?)",
+            (
+                r["seq"],
+                r["agent_id"],
+                r["sender_id"],
+                r["created_at"],
+                LAST_RUNG - 1 if cloud else 1,  # a pull-only app has no rung but the last
+                "" if cloud else "1",
+                _iso(_parse(r["created_at"]) + timedelta(seconds=wait)),
+            ),
+        )
+
+
+# read = the cursor passed it; replying in the room says as much. Either ends the ladder, as does the agent going away.
+_OVER = (
+    "EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
+    " WHERE m.seq=ladder_items.seq AND (mem.last_read_seq >= m.seq OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id"
+    " AND x.seq > m.seq AND x.sender_id=ladder_items.agent_id)))"
+    " OR NOT EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
+    " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL WHERE m.seq=ladder_items.seq)"
+)
+
+
+async def may_ring(db: Any, agent_id: str) -> bool:
+    """Evidence that typing into this member's pane is harmless, as far as the hub can know (the host looks at the pane too):
+    a running team it belongs to and does not lead (Ayman types in the lead's pane), and idle, never waiting on a prompt."""
+    member = await db.fetchone(
+        "SELECT t.id, s.state, s.reported_at FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status='running'"
+        " LEFT JOIN team_member_state s ON s.team_id=t.id AND s.agent_id=m.agent_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND COALESCE(t.lead_agent_id, '') != m.agent_id",
+        (agent_id,),
+    )
+    if member is None:
+        return False
+    beacon = await db.fetchone("SELECT state FROM agent_beacons WHERE agent_id=?", (agent_id,))
+    if beacon is not None:
+        return beacon["state"] == "idle"
+    return member["state"] == "idle"
+
+
+async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str, int]]:
+    """One pass. Returns the rungs taken now as (seq, agent, rung)."""
+    at = at or datetime.now(UTC)
+    if await Limits.is_paused(db):
+        return []  # a paused hub wakes nobody
+    taken: list[tuple[int, str, int]] = []
+    async with db.write() as c:
+        await _enrol(db, c, at)
+        await c.execute(
+            f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
+            (_iso(at),),
+        )
+        async with c.execute(
+            "SELECT seq, agent_id, rung, fired FROM ladder_items WHERE done_at IS NULL AND due_at <= ? ORDER BY seq, agent_id",
+            (_iso(at),),
+        ) as cur:
+            due = await cur.fetchall()
+    for r in due:
+        rung = r["rung"] + 1
+        ring = rung == 3 and await may_ring(db, r["agent_id"])
+        nxt = None if rung >= LAST_RUNG else _iso(at + timedelta(seconds=TIMEOUTS[rung]))
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE ladder_items SET rung=?, fired=?, due_at=? WHERE seq=? AND agent_id=? AND rung=? AND done_at IS NULL",
+                (
+                    rung,
+                    ",".join(x for x in (r["fired"], str(rung)) if x),
+                    nxt,
+                    r["seq"],
+                    r["agent_id"],
+                    r["rung"],
+                ),
+            )
+            if not cur.rowcount:
+                continue
+            if ring:
+                await c.execute(
+                    "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
+                    " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL"
+                    " WHERE sent_at IS NULL OR sent_at <= ?",
+                    (r["agent_id"], _iso(at), _iso(at - timedelta(seconds=DOORBELL_GAP_S))),
+                )
+        taken.append((r["seq"], r["agent_id"], rung))
+    return taken
+
+
+async def collect_doorbells(
+    db: Database, agent_ids: list[str], at: datetime | None = None
+) -> list[str]:
+    """For the team host's state report: which of its members to ring now. Each request is handed out once, and judged again at
+    that moment (the member may have started working or hit a prompt since)."""
+    at = at or datetime.now(UTC)
+    out: list[str] = []
+    for agent_id in agent_ids:
+        row = await db.fetchone(
+            "SELECT requested_at FROM ladder_doorbells WHERE agent_id=? AND sent_at IS NULL",
+            (agent_id,),
+        )
+        if row is None:
+            continue
+        fresh = row["requested_at"] > _iso(at - timedelta(seconds=DOORBELL_STALE_S))
+        unread = await db.fetchone(
+            f"SELECT 1 FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND NOT ({_OVER}) LIMIT 1",
+            (agent_id,),
+        )
+        ring = fresh and unread is not None and await may_ring(db, agent_id)
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE ladder_doorbells SET sent_at=? WHERE agent_id=? AND sent_at IS NULL",
+                (_iso(at), agent_id),
+            )
+        if ring and cur.rowcount:
+            out.append(agent_id)
+    return out
+
+
+async def stuck(db: Database) -> list[dict[str, Any]]:
+    """Rung 5, for Home: who has not read whose message, oldest first, one line per pair."""
+    rows = await db.fetchall(
+        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since FROM ladder_items"
+        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) GROUP BY agent_id, sender_id ORDER BY since"
+    )
+    return [dict(r) for r in rows]
+
+
+async def loop(db: Database, every_s: float = 5.0) -> None:
+    while True:
+        try:
+            await sweep(db)
+        except Exception:
+            log.exception("wake ladder sweep failed")
+        await asyncio.sleep(every_s)

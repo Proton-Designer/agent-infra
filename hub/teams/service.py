@@ -1041,12 +1041,17 @@ async def report_member_state(
     for m in members:  # TASK-213: how long turns take (after the write above: its own transaction)
         if m.get("agent_id") in ok:
             await queue.turn(db, m["agent_id"], str(m.get("state")))
-    return {
+    out = {
         "ok": True,
         "accepted": len(ok),
         "ignored": ignored,
         "live": await team_identity.live_map(db, sorted(active)),
     }
+    if state.settings.wake_ladder:  # TASK-234 rung 3: whom this host should ring now
+        from hub.delivery import ladder
+
+        out["doorbells"] = await ladder.collect_doorbells(db, sorted(ok))
+    return out
 
 
 # ------------------------------------------------------------------------------------------ links

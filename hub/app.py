@@ -36,7 +36,7 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest, hook_presence
+from hub.delivery import digest, hook_presence, ladder
 from hub.delivery.digest_api import router as digest_router
 from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
@@ -154,6 +154,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             morning = asyncio.create_task(digest.daily_loop(db, app.state, settings.digest_at))
         if not settings.hook_presence:
             await hook_presence.forget(db)  # nothing from an earlier run may colour presence
+        rungs: asyncio.Task[None] | None = None
+        if settings.wake_ladder:
+            rungs = asyncio.create_task(ladder.loop(db))
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -185,6 +188,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 morning.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await morning
+            if rungs is not None:
+                rungs.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await rungs
             if librarian is not None:
                 librarian.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

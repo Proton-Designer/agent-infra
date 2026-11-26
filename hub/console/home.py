@@ -20,7 +20,7 @@ from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
-from hub.delivery import hook_presence
+from hub.delivery import hook_presence, ladder
 from hub.rooms.errors import HubError
 
 TEST_AGENT = re.compile(
@@ -221,6 +221,15 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         if usable(who):
             text = f"Waits on a permission prompt since {hook_presence.local_hhmm(since_at)}"
             add(card(who), "permission", text, who, since_at)
+    # TASK-234: the last rung of the wake ladder (shown here only; gone as soon as it is read)
+    for item in await ladder.stuck(db):
+        who = item["agent_id"]
+        if usable(who):
+            minutes = max(1, int((now - (_parse(item["since"]) or now)).total_seconds() // 60))
+            n = item["n"]
+            what = f"{n} messages" if n > 1 else "a message"
+            text = f"Has not read {what} from {item['sender_id']} for {minutes} min"
+            add(card(who), "unread", text, item["sender_id"], item["since"])
     # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
     acked = await _acked(db, owner, "ops_alert")
     since = _iso(now - timedelta(hours=OPS_HOURS))
