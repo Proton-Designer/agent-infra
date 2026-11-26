@@ -40,6 +40,22 @@ class FakeGraph:
         self.notes.pop(drive_id, None)
         self.log.append(("delete", drive_id))
 
+    async def tombstone_note(self, drive_id: str) -> None:
+        self.notes.pop(drive_id, None)
+        self.log.append(("tombstone", drive_id))
+
+    async def forget_tombstone(self, drive_id: str) -> None:
+        self.log.append(("forget_tombstone", drive_id))
+
+    async def purge_tombstones(self, days: int) -> None:
+        pass
+
+    async def touch_note(self, file: DriveFile) -> None:
+        self.log.append(("touch", file.drive_id))
+
+    async def isolate_ambiguous(self) -> list[list[str]]:
+        return []
+
     async def resolve_stubs(self) -> int:
         return self.stub_merges
 

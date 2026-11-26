@@ -7,6 +7,7 @@ content and is not a backup target: losing it only forces a rebuild.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,11 @@ CREATE TABLE IF NOT EXISTS files (
   private INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
 CREATE INDEX IF NOT EXISTS idx_files_title ON files(title_key);
+CREATE TABLE IF NOT EXISTS findings (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, note TEXT NOT NULL, evidence_hash TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open', first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '');  -- fixed words chosen by the indexer, never text from a note
+CREATE INDEX IF NOT EXISTS idx_findings_note ON findings(note, kind);
 """
 
 
@@ -43,6 +49,10 @@ class FileRow:
     path: str
     title_key: str
     private: bool = False  # a private note keeps only id + md5 (+ modifiedTime) here
+    # indexer v2 only: hashes of the two halves of the note (no text), and the domain it was indexed under
+    hash_fm: str | None = None
+    hash_body: str | None = None
+    domain: str | None = None
 
 
 class IndexerState:
@@ -62,6 +72,9 @@ class IndexerState:
             cols = {r["name"] for r in await cur.fetchall()}
         if "private" not in cols:  # state db from before private notes existed
             await conn.execute("ALTER TABLE files ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+        for column in ("hash_fm", "hash_body", "domain"):
+            if column not in cols:
+                await conn.execute(f"ALTER TABLE files ADD COLUMN {column} TEXT")  # fixed names
         await conn.commit()
         return cls(conn)
 
@@ -82,7 +95,7 @@ class IndexerState:
         await self.conn.commit()
 
     async def reset(self) -> None:
-        for table in ("kv", "folders", "files"):
+        for table in ("kv", "folders", "files", "findings"):
             await self.conn.execute(f"DELETE FROM {table}")  # fixed table names, no user input
         await self.conn.commit()
 
@@ -115,6 +128,9 @@ class IndexerState:
             r["path"],
             r["title_key"],
             bool(r["private"]),
+            r["hash_fm"],
+            r["hash_body"],
+            r["domain"],
         )
 
     async def get_file(self, file_id: str) -> FileRow | None:
@@ -128,8 +144,9 @@ class IndexerState:
 
     async def put_file(self, f: FileRow) -> None:
         await self.conn.execute(
-            "INSERT INTO files(id, name, md5, modified_time, folder_id, path, title_key, private)"
-            " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,"
+            "INSERT INTO files(id, name, md5, modified_time, folder_id, path, title_key, private, hash_fm, hash_body, domain)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,"
+            " hash_fm=excluded.hash_fm, hash_body=excluded.hash_body, domain=excluded.domain,"
             " md5=excluded.md5, modified_time=excluded.modified_time,"
             " folder_id=excluded.folder_id, path=excluded.path, title_key=excluded.title_key,"
             " private=excluded.private",
@@ -142,6 +159,9 @@ class IndexerState:
                 f.path,
                 f.title_key,
                 int(f.private),
+                f.hash_fm,
+                f.hash_body,
+                f.domain,
             ),
         )
         await self.conn.commit()
@@ -153,3 +173,38 @@ class IndexerState:
     async def files_titled(self, title_key: str) -> list[str]:
         async with self.conn.execute("SELECT id FROM files WHERE title_key=?", (title_key,)) as cur:
             return [r["id"] for r in await cur.fetchall()]
+
+    # ---- findings (indexer v2) -------------------------------------------------------------
+    async def add_finding(
+        self, kind: str, note: str, evidence: str, now: str, reason: str = ""
+    ) -> None:
+        """`note` is a drive id (or several, space separated); only a hash of the evidence is kept."""
+        digest = hashlib.sha256(evidence.encode()).hexdigest()
+        key = hashlib.sha256(f"{kind}|{note}|{digest}".encode()).hexdigest()[:24]
+        await self.conn.execute(
+            "INSERT INTO findings(id, kind, note, evidence_hash, first_seen, last_seen, reason) VALUES (?,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,"
+            " state=CASE WHEN findings.state='resolved' THEN 'open' ELSE findings.state END",
+            (key, kind, note, digest, now, now, reason),
+        )
+        await self.conn.commit()
+
+    async def resolve_findings(self, kind: str, note: str | None = None) -> None:
+        sql, args = "UPDATE findings SET state='resolved' WHERE kind=? AND state='open'", [kind]
+        if note is not None:
+            sql, args = sql + " AND note=?", [kind, note]
+        await self.conn.execute(sql, args)
+        await self.conn.commit()
+
+    async def forget_findings(self, drive_id: str) -> None:
+        """The note is private now: no finding keeps pointing at it."""
+        await self.conn.execute(
+            "DELETE FROM findings WHERE instr(' ' || note || ' ', ' ' || ? || ' ')", (drive_id,)
+        )
+        await self.conn.commit()
+
+    async def findings(self, state: str = "open") -> list[dict[str, str]]:
+        async with self.conn.execute(
+            "SELECT * FROM findings WHERE state=? ORDER BY kind, note", (state,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
