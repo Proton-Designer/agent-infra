@@ -418,6 +418,21 @@ def _fts_phrase(q: str) -> str:
     return '"' + q.replace('"', '""') + '"'
 
 
+async def get_one(db: Database, ctx: AuthContext, message_id: str) -> dict[str, Any]:
+    """TASK-224: one message by id for a member of its room; anyone else gets the same 404 as for an unknown id."""
+    if "hub:read" not in ctx.scopes:
+        await rooms.deny(db, ctx, "message.get", message_id, (403, "missing scope hub:read"))
+    rows = await db.fetchall(
+        ENVELOPE_SELECT
+        + " JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me WHERE m.id=:id"
+        " AND (m.expires_at IS NULL OR m.expires_at > :now)",
+        {"me": ctx.agent_id, "id": message_id, "now": now()},
+    )
+    if not rows:
+        raise HubError(404, "message not found")
+    return (await reactions.attach(db, [to_envelope(rows[0])]))[0]
+
+
 async def history(
     db: Database,
     ctx: AuthContext,
