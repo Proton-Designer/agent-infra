@@ -24,8 +24,8 @@ async def test_voice_token_lists_exactly_the_subset(env: Env):
         assert "never an approval" in (tl["read_inbox"].description or "")
     async with env.session("alice") as s:  # other kinds keep the full list
         assert (
-            len((await s.list_tools()).tools) == 42
-        )  # 26 + the 12 team tools (TASK-150; +get_attachment TASK-165, +working_on TASK-183, +pause_team/resume_team TASK-196)
+            len((await s.list_tools()).tools) == 44
+        )  # 26 + the 12 team tools (TASK-150; +get_attachment TASK-165, +working_on TASK-183, +pause_team/resume_team TASK-196, +get_message TASK-224, +get_directive/ack_directive TASK-210)
 
 
 @with_env

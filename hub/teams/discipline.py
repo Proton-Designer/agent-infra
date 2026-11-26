@@ -124,7 +124,8 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
     )  # TASK-210: directives survive restarts, compaction and /clear
     if held["text"]:
         text = f"{text}\n{held['text']}" if text else held["text"]
-    return {"text": text, "teams": out, "directives": held["directives"]}
+    extra = {"directives": held["directives"]} if held["directives"] else {}
+    return {"text": text, "teams": out, **extra}
 
 
 # ------------------------------------------------------------------------------------------------ enforcement
