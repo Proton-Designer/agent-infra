@@ -19,6 +19,7 @@ import aiosqlite
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery.reaper import _ensure_dm
+from hub.messages import attention
 
 log = logging.getLogger("hub.system_posts")
 
@@ -56,11 +57,22 @@ async def _insert(
 
 async def insert_shared(c: aiosqlite.Connection, alert: str, *, at: str | None = None) -> int:
     """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here."""
-    return await _insert(c, OPS_ROOM, SHARED_TEXT[alert], {"alert": alert}, at)
+    seq = await _insert(c, OPS_ROOM, SHARED_TEXT[alert], {"alert": alert}, at)
+    if attention.ON:  # TASK-244: of the fixed lines, only a broken public exposure interrupts
+        cls = attention.INTERRUPT if alert == "public_exposure_failed" else attention.REPORT
+        await attention.record(c, seq, cls, f"ops:{alert}", None, at or now())
+    return seq
 
 
 async def insert_owner(
-    c: aiosqlite.Connection, text: str, data: dict[str, Any], *, at: str | None = None
+    c: aiosqlite.Connection,
+    text: str,
+    data: dict[str, Any],
+    *,
+    at: str | None = None,
+    cls: str = attention.REPORT,  # TASK-244: how much this may interrupt him, chosen by the CALLER'S CODE, never from data
+    subject: str | None = None,
+    deadline: str | None = None,
 ) -> int | None:
     """A line for Ayman only, inside the caller's transaction. None (and a log line) on a hub with no owner agent: it is
     never sent anywhere else instead."""
@@ -69,7 +81,12 @@ async def insert_owner(
             log.warning("no owner agent: system notice %s not posted", data.get("alert"))
             return None
     await _ensure_dm(c, "system", OWNER)
-    return await _insert(c, OWNER_ROOM, text, data, at)
+    seq = await _insert(c, OWNER_ROOM, text, data, at)
+    if attention.ON:
+        await attention.record(
+            c, seq, cls, subject or str(data.get("alert") or f"line:{seq}"), deadline, at or now()
+        )
+    return seq
 
 
 async def insert_agent(
@@ -94,9 +111,15 @@ async def published(notifier: Any, room: str, seq: int | None) -> None:
 
 
 async def notify_owner(
-    db: Database, notifier: Any, text: str, data: dict[str, Any], *, at: str | None = None
+    db: Database,
+    notifier: Any,
+    text: str,
+    data: dict[str, Any],
+    *,
+    at: str | None = None,
+    cls: str = attention.REPORT,
 ) -> int | None:
     async with db.write() as c:
-        seq = await insert_owner(c, text, data, at=at)
+        seq = await insert_owner(c, text, data, at=at, cls=cls)
     await published(notifier, OWNER_ROOM, seq)
     return seq

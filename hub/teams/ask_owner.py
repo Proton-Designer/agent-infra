@@ -25,7 +25,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.limits import Limits, get_limits
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.ask_owner")
@@ -119,6 +119,9 @@ async def create(
             f"{ctx.agent_id} asks you a question (ask {ask_id}); its default applies {hhmm(deadline)}. Answer on Home.",
             {"alert": "owner_ask", "ask_id": ask_id, "agent": ctx.agent_id},
             at=_iso(now),
+            cls=attention.QUESTION,  # TASK-244: a question with a deadline may push
+            subject=f"ask:{ask_id}",
+            deadline=deadline,
         )
         await audit(c, ctx.agent_id, "owner.ask", ask_id, {"options": len(choices)})
     await system_posts.published(getattr(state, "notifier", None), system_posts.OWNER_ROOM, seq)

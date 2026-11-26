@@ -14,6 +14,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery.reaper import _ensure_dm as ensure_system_dm
+from hub.messages import attention
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
 
@@ -206,7 +207,10 @@ async def build(
             raise HubError(404, "no such team")
         rows = [r for r in rows if r["team"] == t["name"]]
     latency = latency_line(await comms_stats.read_latency(db, start))
-    return {"since": start, "agents": rows, "text": render(rows, start, latency=latency)}
+    text = render(rows, start, latency=latency)
+    if attention.ON and not agent and not team and (held := await attention.held_today(db)):
+        text += f"\n{held} more held (over today's push budget)."  # TASK-244
+    return {"since": start, "agents": rows, "text": text}
 
 
 # ------------------------------------------------------------------------------------------- the morning push (off by default)
