@@ -114,10 +114,11 @@ async def test_export_failures_retryable_retried_permanent_recorded(env):  # noq
     run = await env.idx.bootstrap()
     assert "Flaky" in g.titles() and run.errors == 0 and env.sleep.delays  # retried with backoff
     d.add_doc("Locked", "x", env.root)
-    d.fail_next("export", 404, "notFound", times=2)  # markdown + nothing else to fall back to
+    d.fail_next("export", 404, "notFound", times=1)  # the new doc's export; a 404 has no fallback
     d.touch(next(k for k, (f, _) in g.notes.items() if f.name == "Flaky"))
-    await env.idx.poll_once()
-    assert g.by_title("Locked").parse_error and "404" in g.by_title("Locked").parse_error
+    run = await env.idx.poll_once()
+    assert g.titles() == {"Flaky"} and run.errors == 1  # TASK-231: unreadable = not indexed
+    assert [f["kind"] for f in await env.state.findings()] == ["schema"]
 
 
 async def test_other_native_files_stay_metadata_only_and_are_not_exported(env):  # noqa: F811

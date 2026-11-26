@@ -35,7 +35,13 @@ from brain.docs import (
 )
 from brain.drive import AuthExpired, Change, DriveClient, DriveError, InvalidPageToken
 from brain.model import DriveFile
-from brain.parser import MAX_PARSE_BYTES, is_private_head, normalize_name, parse_note
+from brain.parser import (
+    MAX_PARSE_BYTES,
+    is_private_head,
+    may_hold_restricted,
+    normalize_name,
+    parse_note,
+)
 from brain.ports import GraphSink, IndexerRun
 from brain.state import FileRow, FolderRow, IndexerState
 
@@ -180,6 +186,18 @@ class Indexer:
     # ------------------------------------------------------------------------------------
     # paths and the inside-the-brain test
     # ------------------------------------------------------------------------------------
+    def _chain_known(self, folder_id: str | None) -> bool:
+        """True if every folder from `folder_id` up to the brain root is cached (else `folder_path` is partial)."""
+        cur = folder_id
+        for _ in range(MAX_TREE_DEPTH):
+            if cur == self.root_id:
+                return True
+            f = self.folders.get(cur) if cur else None
+            if f is None:
+                return False
+            cur = f.parent_id
+        return False
+
     def folder_path(self, folder_id: str | None) -> str:
         """Path of a cached folder under the brain root ('' for the root itself)."""
         names: list[str] = []
@@ -263,12 +281,23 @@ class Indexer:
         ):
             return False  # md5 unchanged (or, for Google-native files, modifiedTime)
         f.path, f.folder_id = path, folder_id
+        # TASK-231: fail closed. The domain comes from the folders (narrowed by frontmatter), so a broken folder
+        # chain or content we could not read means the note is not indexed at all.
+        if not self._chain_known(folder_id):
+            return await self._make_unreadable(f, prev, "folder is not known")
         text: str | None = None
-        error: str | None = None
+        head_matter: str | None = None  # an oversize note's frontmatter, from the downloaded head
         size = f.size
         if f.mime_type == GOOGLE_DOC_MIME:
             text, error = await self._export_doc(f)
-            if text is not None:
+            if error:
+                return await self._make_unreadable(f, prev, error)
+            if text is None:  # too large to export: metadata only, unless that could widen it
+                if may_hold_restricted(path):
+                    return await self._make_unreadable(f, prev, "export is too large")
+                if prev and prev.private:
+                    return await self._make_private(f, prev)
+            else:
                 if doc_is_private(
                     text
                 ):  # `visibility: private` near the top, in any shape (fails closed)
@@ -285,33 +314,37 @@ class Indexer:
             except DriveError as e:
                 if e.retryable:
                     raise  # exhausted retries: fail the batch, the token stays put
-                error = f"download failed: {e.status} {e.reason}"
-                data = None
-            if data is not None:
-                head = data.decode("utf-8", errors="replace")
-                if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
-                    return await self._make_private(f, prev)
-                if self.v2 and oversize and frontmatter.unclosed(head):
-                    return await self._make_unreadable(
-                        f, prev, "frontmatter is longer than what is read"
-                    )
-                text = None if oversize else head
-        if self.v2 and text is None and prev and prev.private:
-            return await self._make_private(
-                f, prev
-            )  # it was private and the new content cannot be read: it stays private
+                return await self._make_unreadable(
+                    f, prev, f"download failed: {e.status} {e.reason}"
+                )
+            head = data.decode("utf-8", errors="replace")
+            if is_private_head(head):  # also covers oversize notes (head only) and bad YAML
+                return await self._make_private(f, prev)
+            if not oversize:
+                text = head
+            elif frontmatter.unclosed(head):
+                return await self._make_unreadable(
+                    f, prev, "frontmatter is longer than what is read"
+                )
+            else:
+                head_matter = frontmatter.block(head)
         note = parse_note(text, filename=f.name, path=path, size=size, strict=self.v2)
+        if head_matter is not None:  # metadata only, but the declared domain still counts
+            top = parse_note(head_matter, filename=f.name, path=path, strict=self.v2)
+            note.domain, note.domain_unsure = top.domain, top.domain_unsure
+            note.parse_error, note.broken = top.parse_error, top.broken
         if note.private:
             return await self._make_private(f, prev)
+        if (
+            note.broken
+        ):  # v2, fail closed: what cannot be read may say "private" or name another domain
+            return await self._make_unreadable(f, prev, "frontmatter does not parse")
+        if note.domain_unsure and may_hold_restricted(path):
+            return await self._make_unreadable(f, prev, "domain cannot be determined")
         marks: tuple[str | None, str | None] = (None, None)
         if self.v2 and text is not None:
             marks = frontmatter.hashes(text)
             indexed = prev if prev and not prev.private else None
-            if (
-                note.broken
-            ):  # fail closed: what cannot be read may say "private" or name another domain
-                self._run.errors += 1
-                return await self._make_unreadable(f, prev, "frontmatter does not parse")
             if (
                 indexed
                 and (indexed.hash_fm, indexed.hash_body) == marks
@@ -323,8 +356,6 @@ class Indexer:
                 )
                 await self._record_schema(f.drive_id, note)
                 return False
-        if error:
-            note.parse_error = error
         if note.parse_error:
             self._run.errors += 1
             log.warning("drive_id=%s indexed with %s", f.drive_id, _error_kind(note.parse_error))
@@ -348,6 +379,8 @@ class Indexer:
         )
         if self.v2:
             await self._record_schema(f.drive_id, note)
+        else:
+            await self.state.resolve_findings("schema", f.drive_id)  # readable again
         self._run.changes += 1
         self._count("updated" if prev and not prev.private else "created")
         twins = await self.state.files_titled(key)
@@ -358,8 +391,13 @@ class Indexer:
         return True
 
     async def _make_unreadable(self, f: DriveFile, prev: FileRow | None, reason: str) -> bool:
-        """Remove the note exactly as a private one (no copy kept, no marker) and record why: the id and fixed words only."""
+        """Remove the note exactly as a private one (no copy kept, no marker) and record why: the id and fixed words only.
+        No version is remembered, so the next change event for the file tries again."""
+        assert self._run is not None
+        self._run.errors += 1
+        log.warning("drive_id=%s not indexed: %s", f.drive_id, reason)
         await self._make_private(f, prev)
+        await self.state.put_file(FileRow(f.drive_id, "", None, "", None, "", "", private=True))
         await self.state.add_finding(
             "schema",
             f.drive_id,
@@ -423,8 +461,7 @@ class Indexer:
         await self.graph.delete_note(f.drive_id)
         if self.v2:  # never tombstoned
             await self.graph.forget_tombstone(f.drive_id)
-        if self.v2 or self.detectors:  # no finding keeps pointing at it
-            await self.state.forget_findings(f.drive_id)
+        await self.state.forget_findings(f.drive_id)  # no finding keeps pointing at it
         await self.state.put_file(
             FileRow(f.drive_id, "", f.md5, f.modified_time, None, "", "", private=True)
         )
@@ -442,11 +479,8 @@ class Indexer:
         if prev is None:
             return
         assert self._run is not None
-        if (
-            prev.private
-        ):  # never indexed: just forget the skip record (and any "not indexed" finding)
-            if self.v2 or self.detectors:
-                await self.state.forget_findings(file_id)
+        if prev.private:  # never indexed: just forget the skip record
+            await self.state.forget_findings(file_id)
             await self.state.delete_file(file_id)
             return
         if self.v2 or self.detectors:

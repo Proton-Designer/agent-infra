@@ -84,6 +84,13 @@ def hashes(text: str) -> tuple[str, str]:
     return tuple(hashlib.sha256(part.encode()).hexdigest() for part in (front, body.strip("\n")))  # type: ignore[return-value]
 
 
+def block(head: str) -> str:
+    """The closed frontmatter block at the top of `head`, fences included ('' if there is none)."""
+    text = head.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    m = _BLOCK.match(text)
+    return m.group(0) if m else ""
+
+
 def unclosed(head: str) -> bool:
     """The text opens a frontmatter block that does not close within what we have."""
     text = head.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
