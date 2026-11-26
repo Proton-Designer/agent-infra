@@ -21,6 +21,8 @@ from hub.console import register, service
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
+from hub.messages import roles
+from hub.rooms.errors import HubError
 
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
@@ -41,7 +43,8 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     d = await view.drawer(get_db(request), agent_id)
     if d is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
-    return render(request, "console/_agent_drawer.html", d=d, **extra)
+    held = await roles.roles_of(get_db(request), agent_id) if roles.ON else None
+    return render(request, "console/_agent_drawer.html", d=d, held_roles=held, **extra)
 
 
 @router.get("/agents", response_class=HTMLResponse)
@@ -80,6 +83,33 @@ async def drawer(
     async with get_db(request).write() as c:  # message snippets are shown: the view is audited
         await audit(c, ctx.agent_id, "console.agent_view", agent_id, {"ip": client_ip(request)})
     return await _drawer(request, agent_id)
+
+
+@router.post("/agents/{agent_id}/roles", response_class=HTMLResponse)
+async def change_role(
+    agent_id: str,
+    request: Request,
+    role: str = Form(max_length=40),
+    remove: str = Form(default="", max_length=3),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """TASK-242: Ayman gives an agent a role, or takes it back (owner session and CSRF; the service checks it is him)."""
+    auth.check_csrf(request)
+    agent_id = _id(agent_id)
+    if not roles.ON:
+        raise HTTPException(404, detail={"code": "not_found", "message": "roles are off"})
+    db, error = get_db(request), None
+    name = role.strip().lower().removesuffix("@")
+    try:
+        if remove:
+            await roles.remove(db, ctx, name, agent_id)
+        else:
+            await roles.grant(db, ctx, name, agent_id)
+    except HubError as e:
+        error = str(
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+    return await _drawer(request, agent_id, role_error=error)
 
 
 def _guard(agent_id: str, action: str) -> None:

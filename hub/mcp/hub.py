@@ -20,6 +20,7 @@ from hub.mcp import compact, teams_tools, tools, voice  # noqa: F401 (teams_tool
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
+from hub.messages import roles
 from hub.teams import ask_owner
 
 INSTRUCTIONS = (
@@ -56,6 +57,12 @@ def _security(allowed_hosts: str) -> TransportSecuritySettings:
     )
 
 
+ROLE_HINT = (
+    ' to_agent may be a role address such as "reviewer@": the hub gives it to one available holder of that role (the result '
+    "says which), or keeps it until one is available. No reply_to or attachments with a role address."
+)
+
+
 def _build(reduced: bool) -> MCPServer:
     server = MCPServer(
         "agent-hub-public" if reduced else "agent-hub", instructions=INSTRUCTIONS, version="1"
@@ -69,10 +76,13 @@ def _build(reduced: bool) -> MCPServer:
             continue  # TASK-233
         if name == "ask_owner" and not ask_owner.ON:
             continue  # TASK-241
+        if name == "list_roles" and not roles.ON:
+            continue  # TASK-242
         server.add_tool(
             spec.fn,
             name=name,
-            description=spec.description,
+            description=spec.description
+            + (ROLE_HINT if roles.ON and name in ("send", "post_task") else ""),
             annotations=ToolAnnotations(
                 read_only_hint=spec.read_only,
                 destructive_hint=False

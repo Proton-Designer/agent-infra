@@ -33,7 +33,7 @@ from hub.limits import manager as limits_manager
 from hub.mcp import compact
 from hub.mcp.auth import agent_of, app_of
 from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
-from hub.messages import attachments, reactions
+from hub.messages import attachments, reactions, roles
 from hub.messages import service as messages
 from hub.messages import stats as comms_stats
 from hub.oauth import identity as oauth_identity
@@ -449,6 +449,9 @@ async def send(
         limits=get_limits(state),
         client_msg_id=client_msg_id,
     )
+    if room is None and roles.is_address(to_agent):  # TASK-242: one holder of the role takes it
+        kw.pop("limits")
+        return await roles.send(state.db, state, who, str(to_agent), text, **kw)
     if room is not None:
         sent = await messages.send_message(state.db, who, room, text, **kw)
     else:
@@ -476,6 +479,19 @@ async def message_status(
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
     return await queue.message_status(state.db, who.agent_id, who.tier, message_id)
+
+
+@tool(
+    'The roles you can address a message to (send to_agent="<role>@"): their holders and whether each is there now. No messages.',
+    read_only=True,
+    public=False,  # presence is for the owner's and local agents; and listed only with HUB_ROLES
+)
+async def list_roles(ctx: Context) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    if who.tier not in queue.PRESENCE_TIERS:
+        raise HubError(403, "roles are listed for the owner's and local agents")
+    return {"roles": await roles.listing(state.db)}
 
 
 async def _mark_read(state: Any, who: AuthContext, shown: list[dict[str, Any]]) -> None:
@@ -851,6 +867,18 @@ async def post_task(
         mentions=[to_agent] if to_agent else None,
     )  # fmt: skip
     body = f"{title}\n\n{spec}"
+    if room is None and roles.is_address(to_agent):  # TASK-242
+        return await roles.send(
+            state.db,
+            state,
+            who,
+            str(to_agent),
+            body,
+            data=data,
+            kind="task",
+            task=True,
+            mention_chosen=True,
+        )
     if room is not None:
         sent = await messages.send_message(state.db, who, room, body, **kw)
     else:

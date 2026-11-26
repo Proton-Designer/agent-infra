@@ -22,6 +22,10 @@
 {% if c.task_full %}<dt>Doing</dt><dd>{{ c.task_full }}</dd>{% endif %}
 {% if c.linked_task %}<dt>Hub task</dt><dd>{{ c.linked_task.title }} <span class="muted">({{ c.linked_task.state }})</span></dd>{% endif %}
 </dl></section>{% endif %}
+{% if held_roles is not none and not d.protected %}<section><h4>Roles</h4>
+{% if role_error %}<p class="muted" role="alert">{{ role_error }}</p>{% endif %}
+{% for r in held_roles %}<form class="inline" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input type="hidden" name="role" value="{{ r }}"><input type="hidden" name="remove" value="1"><span class="badge">{{ r }}@</span> <button type="submit" aria-label="Remove the role {{ r }}">Remove</button></form> {% else %}<p class="muted">No roles. A message to “role@” goes to one available agent holding that role.</p>{% endfor %}
+<form class="row" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="role" required maxlength="33" pattern="[a-z0-9-]{2,32}@?" placeholder="reviewer" aria-label="Role to give"><button type="submit">Give role</button></form></section>{% endif %}
 {% if t %}<section><h4>Team</h4><dl class="ap-dl">
 <dt>Team</dt><dd>{{ t.name }}</dd>
 {% if t.role %}<dt>Role</dt><dd>{{ t.role }}</dd>{% endif %}

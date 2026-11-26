@@ -248,7 +248,9 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
         (message_id, agent_id),
     )
     if m is None:
-        raise HubError(404, "no such message")
+        from hub.messages import roles  # TASK-242: the id of a role message that waits or is dead
+
+        return await roles.status(db, agent_id, tier, message_id)
     got = await receipts.for_room(db, m["room_id"], owner=agent_id, message_id=message_id)
     entry = got["messages"].get(message_id)
     items: list[dict[str, Any]] = []
@@ -301,6 +303,9 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
         "check_after_s": first.get("check_after_s", 60),
         "recipients": items,
     }
+    role = await db.fetchone("SELECT role FROM role_messages WHERE message_id=?", (message_id,))
+    if role is not None:
+        out["to_role"] = f"{role['role']}@"
     for k in ("position", "eta_s", "last_seen", "held_until", "note"):
         if k in first:
             out[k] = first[k]
