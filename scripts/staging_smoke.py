@@ -834,8 +834,8 @@ async def case_cards(c: Ctx) -> None:
     built_at = time.monotonic()  # the first listing builds the card list, kept for 60 s
     owner, mine, theirs = await seen("ayman"), await seen(member), await seen(outsider)
     record(names[0], made["main"] in owner and made["other"] not in owner,
-           f"listed room: {made['smoke-cards'] in owner}; unlisted: {made['smoke-nocards'] in owner}; member sees it: {made['smoke-cards'] in mine}")  # fmt: skip
-    card = f"/v1/agents/me/cards/{made['smoke-cards']}"
+           f"listed room: {made['main'] in owner}; unlisted: {made['other'] in owner}; member sees it: {made['main'] in mine}")  # fmt: skip
+    card = f"/v1/agents/me/cards/{made['main']}"
     direct = (await c.call(outsider, "GET", card)).status_code
     record(
         names[1],
@@ -844,7 +844,7 @@ async def case_cards(c: Ctx) -> None:
     )
     got = await c.call("ayman", "GET", card)
     digest = got.json().get("content_hash", "") if got.status_code == 200 else ""
-    accept = f"/v1/cards/{made['smoke-cards']}/accept"
+    accept = f"/v1/cards/{made['main']}/accept"
     no = (await c.call(admin, "POST", accept, params={"content_hash": digest})).status_code
     yes = await c.call("ayman", "POST", accept, params={"content_hash": digest})
     record(names[2], no == 403 and yes.status_code == 200 and yes.json().get("state") == "validated",
