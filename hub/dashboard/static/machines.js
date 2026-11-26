@@ -33,9 +33,21 @@
     if (open && !pop.contains(e.target)) close(false);
   });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && open) { e.preventDefault(); close(true); } });
+  // a refresh replaces the row buttons: remember which one had keyboard focus and give it back
+  var focused = null;
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    var box = e.target, el = document.activeElement;
+    if (box.classList && box.classList.contains("machines") && box.contains(el)) focused = { box: box, host: el.getAttribute("data-machine") };
+  });
   document.body.addEventListener("htmx:afterSwap", function (e) {
     var box = e.target;
-    if (!open || !box.classList || !box.classList.contains("machines")) return;
+    if (!box.classList || !box.classList.contains("machines")) return;
+    if (focused && focused.box === box) {
+      var was = box.querySelector('[data-machine="' + focused.host + '"]');
+      focused = null;
+      if (was) was.focus();
+    }
+    if (!open) return;
     if (opener && !box.contains(opener) && opener.isConnected) { mark(); return; }  // the other menu's copy refreshed
     var next = box.querySelector('[data-machine="' + open + '"]');
     if (next) { opener = next; var keep = pop.contains(document.activeElement); fill(); mark(); if (keep) pop.focus(); } else close(false);

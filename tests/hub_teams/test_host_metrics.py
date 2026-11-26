@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from hub_teams import host_metrics as h
 from tests.hub_teams.fakes import FakeHub
 
@@ -54,38 +56,69 @@ def test_sysctl_and_friends():
     )
 
 
-def test_process_names_never_carry_arguments_or_paths():
+def test_known_processes_get_friendly_names():
     n = h.process_name
-    assert n(
-        "/Users/x/dev/jarvis/l1_wakeword/.venv/bin/python /Users/x/dev/jarvis/l1_wakeword/daemon.py --live-deliver"
-    ) == ("Jarvis listener", False)
-    assert n("/opt/homebrew/bin/whisper-server -m model.bin --port 8811") == (
-        "whisper-server",
+    jarvis = "/Users/x/dev/jarvis/l1_wakeword/.venv/bin/python /Users/x/dev/jarvis/l1_wakeword/daemon.py --live-deliver"
+    assert n("/Users/x/.local/share/uv/python/cpython-3.13/bin/python3.13", jarvis) == (
+        "Jarvis listener",
         False,
     )
-    assert n("/usr/bin/java -cp neo4j-server.jar org.neo4j.server") == ("Neo4j", False)
-    assert n("claude --resume abc --model opus") == ("Claude Code", True)
-    assert n("/Users/x/.local/share/claude/versions/3.1/claude --x") == ("Claude Code", True)
+    assert n("/usr/bin/grep", "grep l1_wakeword daemon.py") == (
+        "grep",
+        False,
+    )  # not python: not the listener
     assert n(
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge --headless --user-data-dir=/secret"
-    ) == ("Microsoft Edge", False)
-    assert n("/usr/bin/python3 /home/x/secret-script.py --token abc") == ("python3", False)
-    for args in ("/x/y/tool --password hunter2", "node /Users/me/private/server.js --key=1"):
-        name = n(args)[0]
-        assert (
-            "/" not in name and "--" not in name and "hunter2" not in name and "private" not in name
-        )
+        "/opt/homebrew/Cellar/whisper.cpp/1.9/bin/whisper-server", "whisper-server -m m.bin"
+    ) == ("whisper-server", False)
+    assert n(
+        "/opt/homebrew/Cellar/openjdk@21/bin/java", "java -cp neo4j-server.jar org.neo4j.server"
+    ) == ("Neo4j", False)
+    assert n("/Users/x/.local/share/claude/versions/2.1.332", "claude --resume abc") == (
+        "Claude Code",
+        True,
+    )
+    assert n("/opt/homebrew/bin/node", "node /x/@anthropic-ai/claude-code/cli.js") == (
+        "Claude Code",
+        True,
+    )
+    edge = "/Applications/Microsoft Edge.app/Contents/Frameworks/F.framework/Helpers/Microsoft Edge Helper.app/Contents/MacOS/x"
+    assert n(edge, "x --user-data-dir=/secret") == ("Microsoft Edge", False)
+    assert n("/usr/bin/python3", "python3 /home/x/secret-script.py --token abc") == (
+        "python3",
+        False,
+    )
+    assert n("", "anything --at all") == ("other", False)
+
+
+def test_the_executable_comes_from_the_kernel():
+    import os
+
+    assert (
+        os.path.basename(h.exe_of(os.getpid())).lower().startswith("python")
+        and h.exe_of(2**22) == ""
+    )
+
+
+def test_a_bad_byte_from_a_command_is_replaced_not_fatal():
+    assert "\ufffd" in h._run(["/usr/bin/printf", "caf\\351 ok"])
 
 
 def test_top_sums_claude_sessions_and_uses_footprint():
     rows = [
         (1, 100, "claude --resume a"),
         (2, 200, "claude"),
-        (3, 500, "/x/whisper-server"),
-        (4, 50, "/bin/zsh"),
-        (5, 400, "/Applications/Foo.app/Contents/MacOS/Foo"),
+        (3, 500, "whisper-server"),
+        (4, 50, "-zsh"),
+        (5, 400, "Foo"),
     ]
-    top = h.top_processes(rows, lambda pid: {3: 900}.get(pid))
+    paths = {
+        1: "/x/claude",
+        2: "/x/claude",
+        3: "/x/whisper-server",
+        4: "/bin/zsh",
+        5: "/Applications/Foo.app/Contents/MacOS/Foo",
+    }
+    top = h.top_processes(rows, lambda pid: {3: 900}.get(pid), lambda pid: paths[pid])
     assert top == [
         {"name": "whisper-server", "bytes": 900},
         {"name": "Foo", "bytes": 400},
@@ -93,7 +126,9 @@ def test_top_sums_claude_sessions_and_uses_footprint():
     ]
 
 
-def test_collect_survives_every_command_failing_and_is_complete_with_captured_text():
+def test_collect_survives_every_command_failing_and_is_complete_with_captured_text(monkeypatch):
+    monkeypatch.setattr(h, "exe_of", lambda pid: {10: "/x/claude", 11: "/x/whisper-server"}[pid])
+    monkeypatch.setattr(h, "footprint_of", lambda _pid: None)
     out = h.Collector(run=lambda _args: "", clock=lambda: 5000.0).collect()
     assert "memory" not in out and "chip" not in out and "top" not in out
     answers = {"machdep.cpu.brand_string": "Apple M6", "hw.ncpu": "12", "hw.memsize": "17179869184", "kern.boottime": "{ sec = 1000, usec = 0 }",
@@ -139,3 +174,24 @@ def test_reporting_never_raises_into_the_supervisor():
             raise OSError("boom")
 
     assert sup.report_machine(Broken()) is False and logged  # type: ignore[arg-type]
+
+
+# (command line as `ps` shows it, the executable the kernel runs, the only name that may leave the machine)
+LEAKS = [
+    ("/Users/ay/Documents/Client Acme Merger/bin/tool --x", "/Users/ay/Documents/Client Acme Merger/bin/tool", "tool"),
+    ("/Users/ay/My Secret Project/run", "/Users/ay/My Secret Project/run", "run"),
+    ("python3 /Users/ay/x.py /Users/ay/Layoffs Plan.app/Contents/Resources/a", "/usr/bin/python3", "python3"),
+    ("/usr/bin/open -a /Users/ay/Private Diary.app/Contents/MacOS/d", "/usr/bin/open", "open"),
+    ("node server.js --db /Users/ay/Tax2026.app/Contents/x", "/opt/homebrew/bin/node", "node"),
+    ("postgres: ayman payroll_db [local] idle", "/opt/homebrew/bin/postgres", "postgres"),
+    ("/Library/Application Support/Vendor/agent", "/Library/Application Support/Vendor/agent", "agent"),
+    ("Quarterly-Numbers-for-Board --go", "", "other"),  # a rewritten title and no readable executable: show nothing of it
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("args", "exe", "shown"), LEAKS)
+def test_no_path_or_argument_text_ever_names_a_process(monkeypatch, args, exe, shown):
+    monkeypatch.setattr(h, "exe_of", lambda _pid: exe, raising=False)
+    monkeypatch.setattr(h, "footprint_of", lambda _pid: None)
+    run = lambda argv: f"  7  4000 {args}\n" if argv[0].endswith("/ps") else ""  # noqa: E731
+    assert [t["name"] for t in h.Collector(run=run).collect()["top"]] == [shown]

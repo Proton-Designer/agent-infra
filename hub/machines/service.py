@@ -19,6 +19,7 @@ from hub.teams import identities
 
 OFFLINE_S = 120
 MAX_METRICS = 4096  # bytes of stored JSON
+MAX_BODY = 16 * 1024  # bytes of a report on the wire
 MAX_TOP = 3
 # every machine the teams know about: a never-reported one shows "not connected"
 KNOWN = (("mini", "Mac mini"), ("macbook", "MacBook"))
@@ -43,7 +44,8 @@ def _int(v: Any, lo: int = 0, hi: int = _MAX_BYTES) -> int | None:
 def _str(v: Any, n: int) -> str | None:
     if not isinstance(v, str):
         return None
-    s = " ".join(v.split())[:n]
+    # a lone surrogate is valid JSON but cannot be encoded: it would break every page that shows it
+    s = " ".join(v.encode("utf-8", "replace").decode().split())[:n]
     return s or None
 
 

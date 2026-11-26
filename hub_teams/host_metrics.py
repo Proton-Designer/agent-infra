@@ -1,9 +1,11 @@
 """TASK-203: this machine's health, collected by the team supervisor every 30 s and sent to the hub (PUT /v1/machines/{host}/metrics).
 
 Cheap on purpose: a few sysctl reads, one vm_stat, one `ps`, and CPU from the kernel's tick counters between two samples (no
-`top -l 2`, which sleeps a second). Only NUMBERS and short process NAMES leave the machine: command arguments are read here to
-recognise a process (e.g. which python is the Jarvis listener) and are never sent. Every part is optional: a command that fails
-leaves its fields out rather than failing the report. Parsers are pure so they can be tested on captured text."""
+`top -l 2`, which sleeps a second). Only NUMBERS and short process NAMES leave the machine. A shown name comes ONLY from the
+executable the kernel is running (libproc), never from the command line, which holds arguments, paths and rewritten titles; the
+command line is only matched to pick a fixed label (which python is the Jarvis listener) and none of its text is ever used. Every
+part is optional: a command that fails leaves its fields out rather than failing the report. Parsers are pure so they can be
+tested on captured text."""
 
 from __future__ import annotations
 
@@ -22,7 +24,10 @@ GIB = 1024**3
 
 def _run(args: list[str]) -> str:
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=5, check=False).stdout
+        # errors="replace": `ps` passes other processes' argument bytes through, and one bad byte must not stop the reports
+        return subprocess.run(
+            args, capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=False
+        ).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -90,34 +95,33 @@ def parse_power(text: str) -> str:
     )
 
 
-def process_name(args: str) -> tuple[str, bool]:
-    """(name safe to send, is a Claude Code session). The name never contains arguments or a path."""
-    exe = args.split(" -", 1)[0].strip()
+def process_name(path: str, args: str = "") -> tuple[str, bool]:
+    """(name safe to send, is a Claude Code session). `path` is the executable's own path (exe_of); `args` only ever selects one
+    of the fixed labels. An unknown process is its executable's file name (an app bundle: the app's name), or "other"."""
+    base = os.path.basename(path)
     low = args.lower()
-    base = os.path.basename(exe.split()[0]) if exe else "?"
-    if "l1_wakeword" in low and "daemon.py" in low:
+    if base == "claude" or "/claude/versions/" in path or "@anthropic-ai/claude-code" in low:
+        return "Claude Code", True
+    if base.lower().startswith("python") and "l1_wakeword" in low and "daemon.py" in low:
         return "Jarvis listener", False
     if base.startswith("whisper-server"):
         return "whisper-server", False
     if base == "java" and "neo4j" in low:
         return "Neo4j", False
-    first = args.split()[0] if args.split() else ""
-    if (
-        os.path.basename(first) == "claude"
-        or "/claude/versions/" in first
-        or "@anthropic-ai/claude-code" in low
-    ):
-        return "Claude Code", True
-    if "com.apple.virtualization" in low or base.startswith("qemu") or "docker" in base.lower():
-        return "Docker VM" if "virtual" in low or "qemu" in low else "Docker", False
-    # an app bundle: the app's own name; otherwise the executable's file name
-    m = re.search(r"/([^/]+)\.app/Contents/", args)
+    if "com.apple.virtualization" in path.lower() or base.startswith("qemu"):
+        return "Docker VM", False
+    if "docker" in base.lower():
+        return "Docker", False
+    m = re.search(r"/([^/]+)\.app/Contents/", path)
     name = m[1] if m else base
-    return re.sub(r"[^\w .+()-]", "", name)[:40] or "?", False
+    return re.sub(r"[^\w .+()-]", "", name).strip()[:40] or "other", False
 
 
 def top_processes(
-    rows: list[tuple[int, int, str]], footprint: Callable[[int], int | None], n: int = TOP_N
+    rows: list[tuple[int, int, str]],
+    footprint: Callable[[int], int | None],
+    exe: Callable[[int], str],
+    n: int = TOP_N,
 ) -> list[dict[str, Any]]:
     """The n biggest by physical footprint (RSS when the footprint cannot be read: another user's process). All Claude Code
     processes are summed into one line. `rows` = (pid, rss_bytes, args)."""
@@ -126,9 +130,10 @@ def top_processes(
     cc_bytes = 0
     # only the processes that could make the top: asking the kernel for every footprint is not worth it
     big = sorted(rows, key=lambda r: -r[1])[:40]
-    claude = [r for r in rows if process_name(r[2])[1]]
+    # a small-looking Claude session still counts: its command line marks it as worth asking about (exe then decides)
+    claude = [r for r in rows if "claude" in r[2].lower()]
     for pid, rss, args in {r[0]: r for r in [*big, *claude]}.values():
-        name, is_cc = process_name(args)
+        name, is_cc = process_name(exe(pid), args)
         size = footprint(pid) or rss
         if is_cc:
             sessions += 1
@@ -166,6 +171,17 @@ class _RUsage(ctypes.Structure):  # struct rusage_info_v0: the fields up to ri_p
             "proc_exit_abstime",
         )
     ]
+
+
+def exe_of(pid: int) -> str:
+    """The path of the executable the kernel is running for `pid` ("" when it will not say). Never taken from the command line."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        buf = ctypes.create_string_buffer(4096)
+        n = lib.proc_pidpath(pid, buf, len(buf))
+        return buf.raw[:n].decode("utf-8", "replace") if n > 0 else ""
+    except (OSError, AttributeError):
+        return ""
 
 
 def footprint_of(pid: int) -> int | None:
@@ -261,5 +277,5 @@ class Collector:
         if power := parse_power(self.run(["/usr/bin/pmset", "-g", "batt"])):
             out["power"] = power
         if rows := parse_ps(self.run(["/bin/ps", "-axo", "pid=,rss=,args="])):
-            out["top"] = top_processes(rows, footprint_of)
+            out["top"] = top_processes(rows, footprint_of, exe_of)
         return out

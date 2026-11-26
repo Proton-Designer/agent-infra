@@ -87,7 +87,7 @@ async def test_a_report_is_rebuilt_from_known_keys_only(hub):
         and got["load"] == [1.23]
     )
     assert (await put(hub, h, metrics="not an object")).status_code == 422
-    assert (await put(hub, h, metrics={"pad": "z" * 100_000})).status_code in (200, 413, 422)
+    assert (await put(hub, h, metrics={"pad": "z" * 100_000})).status_code == 413
     assert (
         len((await hub.db.fetchone("SELECT metrics FROM machines WHERE host='mini'"))["metrics"])
         <= service.MAX_METRICS
@@ -133,3 +133,27 @@ async def test_agents_count_is_live_claude_sessions_on_that_machine(hub):
             )
     by = {m["host"]: m for m in await service.list_machines(hub.db)}
     assert by["mini"]["sessions"] == 2 and by["macbook"]["sessions"] == 0
+
+
+async def test_the_body_is_capped_and_bad_text_cannot_break_the_page(hub):
+    raw = {**hub.h(hub.admin), "content-type": "application/json"}
+    url = "/v1/machines/mini/metrics"
+
+    async def chunks():  # no Content-Length: counted as it arrives
+        yield b'{"metrics":{"pad":"'
+        for _ in range(40):
+            yield b"z" * 1024
+        yield b'"}}'
+
+    assert (await hub.client.put(url, headers=raw, content=chunks())).status_code == 413
+    for bad in (b"not json", b"[" * 9000, b"\xff\xfe{"):
+        assert (await hub.client.put(url, headers=raw, content=bad)).status_code == 422
+    assert (
+        await hub.client.put(url, content=b"z" * 100_000)
+    ).status_code == 401  # auth comes first
+    body = b'{"metrics":{"chip":"a\\ud800b","os":"x\\udfff","top":[{"name":"p\\ud800","bytes":1}]}}'
+    assert (await hub.client.put(url, headers=raw, content=body)).status_code == 200
+    got = (await hub.client.get("/v1/machines", headers=hub.h(hub.admin))).json()["machines"][0][
+        "metrics"
+    ]
+    assert got["chip"] == "a?b" and got["os"] == "x?" and got["top"] == [{"name": "p?", "bytes": 1}]
