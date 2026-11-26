@@ -770,9 +770,10 @@ async def group_loops(c: Ctx) -> None:
 async def case_cards(c: Ctx) -> None:
     """W2-15: cards only from a listed room, only for its members, accepted only by Ayman."""
     names = ("cards: built from a listed room only", "cards: a non-member gets nothing",
-             "cards: an admin's accept is 403, Ayman's goes through")  # fmt: skip
+             "cards: an admin's accept is 403, Ayman's goes through", "cards: rejected: out of the listing at once",
+             "cards: made owner-only: out of the listing at once", "cards: left the room: out of the listing at once")  # fmt: skip
     # asking the hub would build its card list (kept 60 s) before the tasks below exist: look at the build instead
-    if not Path(c.a.repo, "hub", "teams", "cards.py").is_file():
+    if not Path(c.a.repo, "hub", "teams", "cards.py").is_file():  # noqa: ASYNC240
         for name in names:
             record(name, None, "case cards are not on this build (W2-15 not merged)")
         return
@@ -803,21 +804,24 @@ async def case_cards(c: Ctx) -> None:
             )
             rows(c.a.scratch, "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,'Engineer','sonnet',?)",
                  (team, member, "2026-11-26T00:00:00.000Z"))  # fmt: skip
-        task = await c.tool(
-            lead, "add_pipeline_task", {"team": team, "title": words, "details": words}
-        )
-        tid = (
-            str(task.get("id") or (task.get("task") or {}).get("id") or "")
-            if isinstance(task, dict)
-            else ""
-        )
-        await c.tool(lead, "move_task", {"task_id": tid, "stage": "in_progress"})
-        moved = await c.tool(lead, "move_task", {"task_id": tid, "stage": "complete"})
-        state = rows(c.a.scratch, "SELECT state FROM tasks WHERE message_id=?", (tid,))
-        if not state or state[0][0] != "completed":
-            record(names[0], False, f"task not completed: {str(task)[:60]} / {str(moved)[:60]}")
-            return
-        made[team] = tid
+        # one card to keep, one Ayman will reject, one that will turn owner-only
+        for key in ("main", "reject", "private") if team == "smoke-cards" else ("other",):
+            title = f"{words} {key}"
+            task = await c.tool(
+                lead, "add_pipeline_task", {"team": team, "title": title, "details": title}
+            )
+            tid = (
+                str(task.get("id") or (task.get("task") or {}).get("id") or "")
+                if isinstance(task, dict)
+                else ""
+            )
+            await c.tool(lead, "move_task", {"task_id": tid, "stage": "in_progress"})
+            moved = await c.tool(lead, "move_task", {"task_id": tid, "stage": "complete"})
+            state = rows(c.a.scratch, "SELECT state FROM tasks WHERE message_id=?", (tid,))
+            if not state or state[0][0] != "completed":
+                record(names[0], False, f"task not completed: {str(task)[:60]} / {str(moved)[:60]}")
+                return
+            made[key] = tid
 
     async def seen(who: str) -> list[str]:
         r = await c.call(who, "GET", "/v1/agents/me/cards", params={"q": words, "k": 10})
@@ -827,14 +831,15 @@ async def case_cards(c: Ctx) -> None:
             else [f"HTTP {r.status_code}"]
         )
 
+    built_at = time.monotonic()  # the first listing builds the card list, kept for 60 s
     owner, mine, theirs = await seen("ayman"), await seen(member), await seen(outsider)
-    record(names[0], made["smoke-cards"] in owner and made["smoke-nocards"] not in owner,
+    record(names[0], made["main"] in owner and made["other"] not in owner,
            f"listed room: {made['smoke-cards'] in owner}; unlisted: {made['smoke-nocards'] in owner}; member sees it: {made['smoke-cards'] in mine}")  # fmt: skip
     card = f"/v1/agents/me/cards/{made['smoke-cards']}"
     direct = (await c.call(outsider, "GET", card)).status_code
     record(
         names[1],
-        made["smoke-cards"] in mine and theirs == [] and direct == 404,
+        made["main"] in mine and theirs == [] and direct == 404,
         f"member {len(mine)}; outsider list {theirs}, card {direct}",
     )
     got = await c.call("ayman", "GET", card)
@@ -844,6 +849,31 @@ async def case_cards(c: Ctx) -> None:
     yes = await c.call("ayman", "POST", accept, params={"content_hash": digest})
     record(names[2], no == 403 and yes.status_code == 200 and yes.json().get("state") == "validated",
            f"admin {no}; Ayman {yes.status_code}")  # fmt: skip
+
+    # a cache may delay a NEW card, never a removal: all inside the 60 s the built list is kept
+    async def gone(name: str, key: str, change: Any) -> None:
+        before = made[key] in await seen(member)
+        done = await change()
+        after = await seen(member)
+        direct = (await c.call(member, "GET", f"/v1/agents/me/cards/{made[key]}")).status_code
+        age = time.monotonic() - built_at
+        record(name, before and made[key] not in after and direct == 404 and age < 60,
+               f"listed before: {before}; after: {made[key] in after}; by id {direct}; list built {age:.0f} s earlier; {str(done)[:40]}")  # fmt: skip
+
+    async def reject() -> Any:
+        return (await c.call("ayman", "POST", f"/v1/cards/{made['reject']}/reject")).status_code
+
+    async def owner_only() -> Any:
+        got = await c.tool("smoke-cards-lead-1", "ledger_add",
+                           {"task_id": made["private"], "type": "DECISION", "text": "this is owner-only"})  # fmt: skip
+        return "ledger line added" if isinstance(got, dict) else got
+
+    async def leave() -> Any:
+        return (await c.call(member, "POST", "/v1/rooms/team-smoke-cards/leave")).status_code
+
+    await gone(names[3], "reject", reject)
+    await gone(names[4], "private", owner_only)
+    await gone(names[5], "main", leave)
 
 
 async def decision_ledger(c: Ctx) -> None:
