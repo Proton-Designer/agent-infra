@@ -68,10 +68,21 @@
     if (o && o.focus) o.focus();
   }
   function closeTask() { var d = $("#t-taskdlg"); if (d && d.open) d.close(); finishTask(); }
+  var tpLoading = false, tpErr = null;
+  function onTaskError(e) { if (tpLoading) tpErr = (e.detail && e.detail.xhr && e.detail.xhr.status) || 0; }   // htmx never swaps a 4xx/5xx or a network failure
+  doc.addEventListener("htmx:responseError", onTaskError); doc.addEventListener("htmx:sendError", onTaskError);
+  function showTaskError(d, status) {   // TASK-195b: a clear message instead of an empty dialog (the task was deleted, or is not visible to you)
+    var h = el("header", "dr-head"), t = el("h3", null, status === 404 ? "Task not found" : "Could not load the task"), x = el("button", "t-x", "\u00d7");
+    t.id = "tp-title"; x.type = "button"; x.setAttribute("aria-label", "Close"); x.setAttribute("data-tp-close", ""); h.appendChild(t); h.appendChild(x);
+    var b = el("div", "dr-body tp-body"); b.appendChild(el("p", "muted", status === 404 ? "It may have been removed, or it is not in this team any more." : "The hub did not answer. Close this and try again."));
+    d.replaceChildren(h, b); if (!d.open) d.showModal();
+  }
   function openTask(url, from) {
     if (!window.htmx) return; var d = taskDlg();
     tpPending = true; tpOpener = from || doc.activeElement; tpTask = from && from.getAttribute ? (from.getAttribute("data-task") || "") : "";
-    htmx.ajax("GET", url, { target: "#t-taskdlg", swap: "innerHTML" }).then(function () { if (!d.open) d.showModal(); });
+    tpLoading = true; tpErr = null;
+    function done() { tpLoading = false; if (tpErr !== null) showTaskError(d, tpErr); else if (!d.open) d.showModal(); }
+    htmx.ajax("GET", url, { target: "#t-taskdlg", swap: "innerHTML" }).then(done, function () { tpErr = tpErr === null ? 0 : tpErr; done(); });
   }
   doc.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : null; if (!t) return;

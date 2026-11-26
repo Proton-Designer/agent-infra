@@ -144,9 +144,16 @@ async def update_goal(
     if "title" in sets:
         sets["title"] = sets["title"].strip()
     async with db.write() as c:
-        async with c.execute("SELECT 1 FROM goals WHERE id=?", (goal_id,)) as cur:
-            if await cur.fetchone() is None:
+        async with c.execute("SELECT team_id FROM goals WHERE id=?", (goal_id,)) as cur:
+            row = await cur.fetchone()
+            if row is None:
                 raise HubError(404, "goal not found")
+        if row["team_id"] and "title" in sets:
+            from hub.teams import common as cm
+
+            cm.check_title(
+                sets["title"]
+            )  # TASK-195b: a team directive is a goals row too: the same 60-character rule as /v1/directives
         cols = ", ".join(f"{k}=?" for k in sets)  # column names come from the fixed set above
         await c.execute(
             f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), goal_id)

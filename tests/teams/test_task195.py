@@ -82,4 +82,4 @@ async def test_the_tool_descriptions_and_the_rule_say_short_title(env: Env):
     async with env.session("boss") as s:
         tools = {x.name: x.description for x in (await s.list_tools()).tools}
     for name in ("add_pipeline_task", "create_directive", "post_task"):
-        assert "60 chars" in tools[name], name
+        assert "60 chars" in (tools[name] or ""), name
