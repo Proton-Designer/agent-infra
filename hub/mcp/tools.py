@@ -35,6 +35,7 @@ from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments, reactions
 from hub.messages import service as messages
 from hub.messages import stats as comms_stats
+from hub.oauth import identity as oauth_identity
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
@@ -263,6 +264,9 @@ async def list_agents(
     need(who, "hub:read")
     rows = await agents.list_agents(state.db, kind, status, machine)
     full = who.tier in PRIVILEGED_TIERS
+    via = await oauth_identity.labels(
+        state.db
+    )  # TASK-222: which connector a cloud identity speaks through
     out = []
     for r in rows[:100]:
         item: dict[str, Any] = {
@@ -274,6 +278,8 @@ async def list_agents(
             item["reachability"] = r["presence"]["reachability"]
         if r.get("aliases"):  # short names that also reach this agent (dm, mentions, whois)
             item["aliases"] = r["aliases"]
+        if r["id"] in via:
+            item["via"] = via[r["id"]]
         if full:
             card = r.get("agent_card") or {}
             item.update(

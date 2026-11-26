@@ -4,7 +4,7 @@
 <div class="seg wide" role="group" aria-label="Assign to"><label><input type="radio" name="scope" value="people"{% if not preset %} checked{% endif %}><span>Agents</span></label><label><input type="radio" name="scope" value="team"{% if preset %} checked{% endif %}><span>Agent teams</span></label></div>
 <label>Title <input name="title" maxlength="200" required autofocus autocomplete="off"></label>
 <label>Definition of done <textarea name="done" rows="3" maxlength="4000" placeholder="How will we know this is finished?" required></textarea></label>
-<div class="two"><label>Deadline (optional) <input type="date" name="due"></label></div>
+<div class="two"><label>Deadline (optional) <input type="date" name="due"></label><label><input type="checkbox" name="past_ok" value="yes"> Keep it even if the date is already past</label></div>
 <label>Details <textarea name="details" rows="4" maxlength="8000" placeholder="Background, links, how to start. Shown to the assignee when they open the directive."></textarea></label>
 <div class="t-drop" data-drop tabindex="0"><b>Drop files here</b> or <u>choose files</u><span class="muted small">png, pdf, md, txt, csv, docx, xlsx, zip · up to 10 MB each</span></div>
 <fieldset data-assign="people" class="pk"{% if preset %} hidden{% endif %}><legend>Assign to</legend>

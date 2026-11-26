@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -202,11 +203,24 @@ TITLE_MAX = 60
 TITLE_MSG = "title max 60 chars; put the rest in details"
 
 
+def clean_text(value: str | None) -> str | None:
+    """The one normal form of directive text, applied by the service to every writer (REST, MCP, console) before it is stored or
+    compared: LF line ends, no trailing blanks on a line or around the whole. Nothing left = None. A browser sends a textarea back with
+    CRLF; without this an untouched field looked edited, and an agent's text became its editor's (TASK-210B)."""
+    if value is None:
+        return None
+    lines = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(line.rstrip() for line in lines).strip() or None
+
+
 def check_title(title: Any) -> str:
     """The one title rule for tasks and directives (TASK-195): 1-60 characters after trimming, long text goes in details."""
     t = title.strip() if isinstance(title, str) else ""
     if not t:
         raise HubError(422, "title is required (max 60 chars; put the rest in details)")
+    # one line, for every writer: a browser silently drops line breaks from a title field, which made an untouched title look edited
+    if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in t):
+        raise HubError(422, "a title is one line: no line breaks, tabs or control characters")
     if len(t) > TITLE_MAX:
         raise HubError(422, TITLE_MSG)
     return t

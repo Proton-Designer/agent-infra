@@ -47,6 +47,19 @@
       }).catch(function () { p.classList.remove("busy"); toast("request failed"); });
     }
   });
+  // TASK-210: answer / accept / send back / pause / cancel / edit inside the directive drawer; the drawer reloads with the new state
+  doc.addEventListener("submit", function (e) {
+    var form = e.target.closest ? e.target.closest("form[data-dact]") : null;
+    if (!form) return;
+    e.preventDefault();
+    var data = new FormData(form), by = e.submitter, url = form.getAttribute("action");
+    if (by && by.name) data.set(by.name, by.value);
+    post(url, data).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+      if (!x[0]) { toast(errText(x[1])); return; }
+      openDrawer(url.slice(0, url.lastIndexOf("/")));
+      refresh("#drows");
+    }).catch(function () { toast("request failed"); });
+  });
   doc.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { closeDrawer(); var m = $("#blockdlg"); if (m) m.hidden = true; }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".t-node[data-drawer]")) { e.preventDefault(); openDrawer(e.target.getAttribute("data-drawer")); }
@@ -478,8 +491,19 @@
     var drop = $("[data-drop]", f);
     if (drop) {
       var pick = el("input"); pick.type = "file"; pick.multiple = true; pick.hidden = true; drop.appendChild(pick);
-      function names(files) { var l = $(".fl", drop) || drop.appendChild(el("span", "muted small fl")); l.textContent = Array.prototype.map.call(files, function (x) { return x.name; }).join(", ") + " (files belong to the team: upload them on its team page)"; }
-      drop.addEventListener("click", function () { pick.click(); }); pick.addEventListener("change", function () { names(pick.files); });
+      // F6: each file is uploaded at once; its id travels with the form, which claims it when the directive is created
+      function names(files) {
+        Array.prototype.forEach.call(files, function (file) {
+          var row = drop.parentNode.insertBefore(el("div", "muted small", file.name + " \u2026"), drop.nextSibling), data = new FormData();
+          data.append("file", file);
+          fetch("/dashboard/work/directive-files", { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" }, body: data })
+            .then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+              if (!x[0]) { row.textContent = file.name + ": " + errText(x[1]); return; }
+              var id = el("input"); id.type = "hidden"; id.name = "file_ids"; id.value = JSON.parse(x[1]).id; row.textContent = file.name + " \u2713"; row.appendChild(id);
+            }).catch(function () { row.textContent = file.name + ": upload failed"; });
+        });
+      }
+      drop.addEventListener("click", function () { pick.click(); }); pick.addEventListener("change", function () { names(pick.files); pick.value = ""; });
       drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("over"); }); drop.addEventListener("dragleave", function () { drop.classList.remove("over"); });
       drop.addEventListener("drop", function (e) { e.preventDefault(); drop.classList.remove("over"); names(e.dataTransfer.files); });
     }

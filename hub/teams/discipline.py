@@ -117,7 +117,15 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
     if any(t["lead_agent_id"] == agent_id for t in teams):
         lines.append(LEAD_RULE)
     text = ("\n".join(lines) + "\n" + RULE + "\n" + NEVER_BLOCK + " " + USE_LANES) if lines else ""
-    return {"text": text, "teams": out}
+    from hub.teams import delivery
+
+    held = await delivery.pending(
+        db, agent_id
+    )  # TASK-210: directives survive restarts, compaction and /clear
+    if held["text"]:
+        text = f"{text}\n{held['text']}" if text else held["text"]
+    extra = {"directives": held["directives"]} if held["directives"] else {}
+    return {"text": text, "teams": out, **extra}
 
 
 # ------------------------------------------------------------------------------------------------ enforcement

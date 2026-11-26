@@ -76,8 +76,11 @@ async def test_update_assign_archive_filters_and_counts(hub):
         )
     ).json()
     assert b["rank"] == a["rank"] + 1 and b["overdue_days"] == 0
+    # TASK-210 (lead decision): the lead reports, the creator or Ayman accepts; it cannot declare its own team's directive done
+    refused = await t.call("lead", "PATCH", f"/v1/directives/{a['id']}", json={"status": "done"})
+    assert refused.status_code == 403
     r = await t.call(
-        "lead",
+        "owner",
         "PATCH",
         f"/v1/directives/{a['id']}",
         json={"status": "done", "rank": 5, "due_at": "2030-05-06T07:08:09Z"},

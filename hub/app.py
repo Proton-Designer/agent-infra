@@ -50,6 +50,7 @@ from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
 from hub.messages.api import router as messages_router
+from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
 from hub.public.app import create_public_app, public_origin
 from hub.public.exposure import start_exposure_watch
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await passport.backfill(db)
         except Exception:
             log.exception("passport backfill failed: agents without a number show 'no number yet'")
+        await oauth_identity.enforce(db, settings.oauth_split_shared)  # TASK-222
         app.state.db = db
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence

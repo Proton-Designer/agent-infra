@@ -28,6 +28,7 @@ from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_va
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
+from hub.teams.api import read_upload
 from hub.teams.service import (
     MAX_MEMBERS,
 )  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
@@ -380,6 +381,8 @@ async def create_directive(
     due: str = Form("", max_length=10),
     details: str = Form("", max_length=8000),
     assignees: list[str] = Form(default=[]),
+    past_ok: str = Form("", max_length=3),
+    file_ids: list[str] = Form(default=[]),
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     auth.check_csrf(request)
@@ -388,6 +391,8 @@ async def create_directive(
         return _err("The teams service is not available on this hub yet.", 503)
     try:
         d = await src.create_directive(
+            past_ok=past_ok == "yes",
+            file_ids=[f for f in file_ids if ID.match(f)][:20],
             scope="team" if scope == "team" else "people",
             title=title,
             done=done,
@@ -426,6 +431,62 @@ async def task_popup(
     if t is None or (tid and t.get("team_id") not in (None, tid)):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
     return render(request, "console/teams/_task_popup.html", t=t, td=td)
+
+
+@router.post("/work/directive-files", response_class=HTMLResponse)
+async def upload_directive_file(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    """One file per request; csrf and size are checked before the body is read (F6)."""
+    auth.check_csrf(request)
+    src = source(request, ctx)
+    if not src.writable:
+        return _err("The teams service is not available on this hub yet.", 503)
+    try:
+        name, data = await read_upload(request)
+        out = await src.upload_directive_file(name, data)
+    except HubError as e:
+        return _err(
+            str(e.detail.get("message", "upload refused"))
+            if isinstance(e.detail, dict)
+            else str(e.detail),
+            e.status_code,
+        )
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse(
+        {"ok": True, "id": out["id"], "name": out["name"]}, headers=SECURITY_HEADERS
+    )
+
+
+@router.get("/work/directives/{did}/files/{file_id}")
+async def directive_file(
+    did: str, file_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    try:
+        meta, path = await source(request, ctx).directive_file(_ok(did), _ok(file_id))
+    except td.TeamsError:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such file"}) from None
+    return FileResponse(
+        path, media_type=meta["mime"], filename=meta["name"], content_disposition_type="attachment",
+        headers={**SECURITY_HEADERS, "X-Content-Type-Options": "nosniff"},
+    )  # fmt: skip
+
+
+@router.post("/work/directives/{did}/{action}", response_class=HTMLResponse)
+async def directive_action(
+    did: str, action: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    auth.check_csrf(request)
+    src = source(request, ctx)
+    if not src.writable:
+        return _err("The teams service is not available on this hub yet.", 503)
+    form = {k: v[:8000] for k, v in (await request.form()).items() if isinstance(v, str)}
+    try:
+        await src.directive_action(_ok(did), action, form)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True, "id": did}, headers=SECURITY_HEADERS)
 
 
 @router.get("/work/directives/{did}", response_class=HTMLResponse)
