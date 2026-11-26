@@ -32,6 +32,18 @@ async def test_only_ayman_may_post_in_two_agents_dm_and_both_hear_him(tmp_path):
             assert "go on" in [m["content"] for m in got]
 
 
+async def test_ayman_may_react_in_two_agents_dm_and_nobody_else_may(tmp_path):
+    async with hub(tmp_path) as (c, db):
+        mid = (await dm(c, "alice", "bob", "x")).json()["id"]
+        path = f"/v1/messages/{mid}/reactions"
+        assert (await c.post(path, json={"emoji": "👍"}, headers=as_("carol"))).status_code in (
+            403,
+            404,
+        )
+        r = await c.post(path, json={"emoji": "👍"}, headers=as_("ayman"))
+        assert r.status_code == 200 and r.json()["added"], r.text
+
+
 async def test_answering_under_an_older_message_does_not_start_the_count_again(tmp_path):
     async with hub(tmp_path) as (c, db):
         old = (await dm(c, "alice", "bob", "yesterday")).json()["id"]
