@@ -65,6 +65,7 @@ from hub.public.server import stop as public_stop
 from hub.rooms.api import router as rooms_router
 from hub.teams import ask_owner
 from hub.teams.api import router as teams_router
+from hub.teams.ledger import router as ledger_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 
 log = logging.getLogger("hub")
@@ -267,6 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(handoffs_router)
+    app.include_router(ledger_router)
     app.include_router(digest_router)
     app.include_router(brain_notices_router)
     app.include_router(hook_presence.router)

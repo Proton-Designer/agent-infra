@@ -21,7 +21,7 @@ from hub.db.conn import Database
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import directive_files, reports
+from hub.teams import directive_files, ledger, reports
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -437,7 +437,7 @@ class DbTeams(td.TeamsSource):
             if t.get("directive_id")
             else None
         )
-        return td.task_view(
+        view = td.task_view(
             {
                 **t,
                 "assignee": t.get("assignee_id"),
@@ -446,6 +446,8 @@ class DbTeams(td.TeamsSource):
             events,
             {"id": g["id"], "title": g["title"]} if g else None,
         )
+        view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
+        return view
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
         try:
@@ -453,6 +455,9 @@ class DbTeams(td.TeamsSource):
         except HubError:
             return []
         out = []
+        open_lines = await ledger.counts(
+            self.db, [t["id"] for st in cm.STAGES for t in r["stages"].get(st, [])]
+        )
         for st in cm.STAGES:
             for t in r["stages"].get(st, []):
                 out.append(
@@ -465,6 +470,7 @@ class DbTeams(td.TeamsSource):
                         "age": td.ago(float(t.get("age_s") or 0) / 3600),
                         "age_h": float(t.get("age_s") or 0) / 3600,
                         "directive_id": t.get("directive_id"),
+                        "open_lines": open_lines.get(t["id"], {}).get("open", 0),
                         "blocker": t.get("blocker"),
                         "priority": t.get("priority", "normal"),
                         "moves": list(td.MOVES[st]),

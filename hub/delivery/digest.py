@@ -16,6 +16,7 @@ from hub.db.util import now
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
+from hub.teams import ledger
 
 log = logging.getLogger("hub.digest")
 MAX_CHARS = 6000
@@ -82,6 +83,15 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
             "SELECT q.asked_by a, COUNT(*) n FROM goal_questions q JOIN goals g ON g.id=q.goal_id"
             " WHERE q.answered_at IS NULL AND g.status='active' GROUP BY 1",
         )
+    open_lines: dict[str, int] = {}
+    if ledger.ON:  # TASK-243: counts only, never a line's words
+        open_lines = await _counts(
+            db,
+            "SELECT t.assignee_id a, COUNT(*) n FROM task_ledger l JOIN tasks t ON t.message_id=l.task_id"
+            " WHERE l.line_type='OPEN' AND l.superseded_by IS NULL AND t.state NOT IN ('failed','canceled')"
+            " AND (t.state != 'completed' OR t.updated_at >= ?) GROUP BY 1",
+            since,
+        )
     for_owner = await _counts(
         db,
         "SELECT m.sender_id a, COUNT(*) n FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
@@ -117,6 +127,7 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
             "directives_to_ack": to_ack.get(a, 0),
             "questions_open": unanswered.get(a, 0),
             "unread_by_ayman": for_owner.get(a, 0),
+            "open_ledger_lines": open_lines.get(a, 0),
             "last_seen": seen.get(a),
             "context_pct": None if ctx.get(a) is None else round(ctx[a]),
         }
@@ -130,6 +141,7 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
                 "directives_to_ack",
                 "questions_open",
                 "unread_by_ayman",
+                "open_ledger_lines",
             )
         )
         if not is_test(a) and (busy or (row["last_seen"] or "") >= since):
@@ -147,6 +159,7 @@ def _line(row: dict[str, Any]) -> str:
         ("directives_to_ack", "directives to ack"),
         ("questions_open", "questions unanswered"),
         ("unread_by_ayman", "messages waiting for Ayman"),
+        ("open_ledger_lines", "OPEN ledger lines"),
     ):
         if row[key]:
             parts.append(f"{label} {row[key]}")

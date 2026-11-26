@@ -92,6 +92,10 @@ async def get_task(
 
     if handoffs.ON and not lite:
         out["handoff"] = await handoffs.stored(db, task_id)  # TASK-233
+    from hub.teams import ledger  # lazy, as above
+
+    if pointer := await ledger.for_task(db, task_id):
+        out["ledger"] = pointer  # TASK-243: read this, not the thread
     return out
 
 

@@ -28,7 +28,12 @@ FULL_SQL = (
     " OR EXISTS (SELECT 1 FROM messages mine WHERE mine.thread_root=m.thread_root AND mine.sender_id=:me)"  # I replied in it
     " OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.thread_root AND t.assignee_id=:me))"
 )
-ADMIT_SQL = f"({FULL_SQL} OR (mem.notify='all' AND m.kind!='system' AND m.sender_id!='system'))"
+# TASK-243: a ledger's decision message also reaches its task's assignee (header only, unless it is theirs for another reason)
+LEDGER_SQL = (
+    "EXISTS (SELECT 1 FROM task_ledger l JOIN tasks lt ON lt.message_id=l.task_id"
+    " WHERE l.message_id=m.id AND lt.assignee_id=:me)"
+)
+ADMIT_SQL = f"({FULL_SQL} OR {LEDGER_SQL} OR (mem.notify='all' AND m.kind!='system' AND m.sender_id!='system'))"
 
 
 def active(agent_id: str) -> bool:

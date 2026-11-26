@@ -372,6 +372,8 @@ async def move_task(
     who, state = hub_ctx(ctx)
     t = await pipeline.move_task(state.db, state, who, task_id, stage, note)
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    if t.get("ledger"):
+        out["ledger"] = t["ledger"]
     from hub.delivery import handoffs
 
     if t["assignee_id"] == who.agent_id and (

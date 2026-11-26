@@ -682,6 +682,47 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
     return 0
 
 
+LEDGER_OFF_S = (
+    600.0  # the hub says the ledger is off (or has no such route): do not ask at every stop
+)
+
+
+def ledger_line(token: str) -> str:
+    """TASK-243: a task of mine just went to review or done with OPEN ledger lines: one line, once per such move. Ids and counts
+    only; "" when there is nothing, the feature is off or the hub cannot say."""
+    mark = state_dir() / f"pid-{claude_pid()}.ledger"
+    try:
+        seen = json.loads(read_private(mark) or "{}")
+        if time.time() - float(seen.get("off") or 0) < LEDGER_OFF_S:
+            return ""
+        got: Any
+        try:
+            got = call("GET", "/v1/agents/me/ledger-check", token, None, 2.0) or {}
+        except HubError as e:
+            if e.status not in (404, 405):
+                raise
+            got = {"enabled": False}
+        if not got.get("enabled"):
+            write_private(mark, json.dumps({"off": time.time()}))
+            return ""
+        before: Any = seen.get("said")
+        said: list[Any] = before if isinstance(before, list) else []
+        new: list[tuple[str, int, str]] = []
+        for t in got.get("tasks") or []:
+            task, n = str(t.get("task_id") or ""), int(t.get("open") or 0)
+            key = f"{task} {t.get('at')}"
+            if n > 0 and TASK_ID_RE.match(task) and key not in said:
+                new.append((task, n, key))
+        if not new:
+            return ""
+        write_private(mark, json.dumps({"said": (said + [k for _, _, k in new])[-50:]}))
+    except (HubError, OSError, ValueError, TypeError, AttributeError) as e:
+        log(f"ledger: {type(e).__name__}")
+        return ""
+    where = ", ".join(f"{n} OPEN lines on {task}" for task, n, _ in new[:3])
+    return f"ledger has {where}; resolve or carry them (ledger_read)"
+
+
 def cmd_stop(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
@@ -690,6 +731,7 @@ def cmd_stop(data: dict[str, Any]) -> int:
         set_status(token, "idle", None, timeout=2.0)
     except HubError as e:
         log(f"stop: {e.status}")
+    reasons: list[str] = []
     if env("HUB_PEEK_HOOK") == "1":
         n, line = peek_line(token)
         # only when MORE is waiting than last time, and never while already continuing from a Stop hook: it cannot loop
@@ -698,8 +740,13 @@ def cmd_stop(data: dict[str, Any]) -> int:
             write_private(_peeked_path(), str(n))
         except OSError:
             return 0
-        if n > before and not data.get("stop_hook_active"):
-            print(json.dumps({"decision": "block", "reason": line}))
+        if n > before:
+            reasons.append(line)
+    if not data.get("stop_hook_active"):
+        if line := ledger_line(token):
+            reasons.append(line)
+        if reasons:
+            print(json.dumps({"decision": "block", "reason": "\n".join(reasons)}))
             data["hub_continues"] = True  # TASK-232: the turn goes on, so this is not "idle"
     return 0
 
@@ -977,6 +1024,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         state_dir() / f"pid-{claude_pid()}.beacon",
         state_dir() / f"pid-{claude_pid()}.beacon-latest",
         state_dir() / f"pid-{claude_pid()}.usage",
+        state_dir() / f"pid-{claude_pid()}.ledger",
     ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
