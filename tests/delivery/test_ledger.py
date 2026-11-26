@@ -92,7 +92,7 @@ async def test_only_who_is_on_the_task_writes_for_every_kind_of_sender(hub, on):
 async def test_lines_are_verbatim_and_superseding_folds_the_old_one(hub, on):
     await people(hub)
     tid = await task(hub)
-    for bad in ("", "x" * 281, "two\nlines", "bidi ‮ text"):
+    for bad in ("", "x" * 281, "two\nlines", "bidi \u202e text"):
         await refused(add(hub, "w1", tid, text=bad), 422)
     await refused(add(hub, "w1", tid, "MAYBE", "x"), 422)
     await add(hub, "w1", tid, text="y" * 280)
