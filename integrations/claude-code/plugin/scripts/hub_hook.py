@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
-    hub_hook.py session-start | prompt-submit | tool | permission | stop | doorbell | session-end | wait
+    hub_hook.py session-start | pre-compact | prompt-submit | tool | permission | stop | doorbell | session-end | wait
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -37,6 +37,7 @@ MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this 
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
 LOG_MAX_BYTES = 256 * 1024
+TASK_ID_RE = re.compile(r"^[0-9A-Za-z]{1,64}$")
 SENDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SECRET_RE = re.compile(
     r"(ahk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}"
@@ -464,6 +465,7 @@ def _resume_start(sid: str) -> int:
         emit_context(
             f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
             + pipeline_brief(token)
+            + handoff_brief(token, "resume")
         )
     return 0
 
@@ -575,6 +577,7 @@ def cmd_session_start(data: dict[str, Any]) -> int:
         )
     ctx += pipeline_brief(token)
     ctx += brain_index_brief(token, source)
+    ctx += handoff_brief(token, source)
     emit_context(ctx)
     return 0
 
@@ -625,6 +628,40 @@ def peek_line(token: str) -> tuple[int, str]:
 
 def _peeked_path() -> Path:
     return state_dir() / f"pid-{claude_pid()}.peek"
+
+
+def handoff_brief(token: str, source: str) -> str:
+    """TASK-233: after a compaction or a resume, pointers to my open tasks and their last handoffs (built and quoted by the hub).
+    "" when the feature is off, nothing is open or the hub cannot say."""
+    if source not in ("compact", "resume"):
+        return ""
+    try:
+        got = call("GET", "/v1/agents/me/handoff-brief", token, None, 2.0) or {}
+        text = str(got.get("text") or "")
+    except Exception as e:  # noqa: BLE001  (never lose the rest of the SessionStart context)
+        log(f"handoff brief: {type(e).__name__}")
+        return ""
+    return ("\n" + text[:3000]) if text else ""
+
+
+def cmd_pre_compact(data: dict[str, Any]) -> int:
+    """TASK-233: Claude Code takes a PreCompact hook's stdout as instructions for the compaction summary: ask it to keep the task
+    ids and the reminder to refresh the handoff. Nothing is printed when the feature is off or no task is open."""
+    token = session_token(safe_session_id(data.get("session_id")))
+    if not token:
+        return 0
+    try:
+        got = call("GET", "/v1/agents/me/handoff-brief?ids_only=true", token, None, 2.0) or {}
+        ids = [i for i in got.get("tasks") or [] if isinstance(i, str) and TASK_ID_RE.match(i)]
+    except Exception as e:  # noqa: BLE001  (never get in the way of a compaction)
+        log(f"pre-compact: {type(e).__name__}")
+        return 0
+    if ids:
+        print(
+            f"Keep in the summary: my open hub task id(s) {', '.join(ids[:5])}, and that the first step after compaction is to "
+            "refresh each one's handoff with the hub write_handoff tool (task_id, goal, decisions, files, next_steps)."
+        )
+    return 0
 
 
 def cmd_prompt_submit(data: dict[str, Any]) -> int:
@@ -1020,6 +1057,7 @@ COMMANDS = {
     "tool": cmd_beacon_only,
     "permission": cmd_beacon_only,
     "session-start": cmd_session_start,
+    "pre-compact": cmd_pre_compact,
     "prompt-submit": cmd_prompt_submit,
     "stop": cmd_stop,
     "doorbell": cmd_doorbell,

@@ -367,6 +367,7 @@ def test_plugin_files_match_the_documented_shapes():
     ]  # top-level "hooks" wrapper
     assert set(hooks) == {
         "SessionStart",
+        "PreCompact",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
@@ -1035,3 +1036,38 @@ async def test_an_unreachable_hub_never_mutes_the_permission_beacon(tmp_path, mo
 def test_the_permission_hook_has_time_for_its_retries():
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     assert hooks["Notification"][0]["hooks"][0]["timeout"] >= 25
+
+
+async def test_compaction_and_resume_get_task_pointers_only_with_handoffs_on(tmp_path, monkeypatch):
+    """TASK-233: PreCompact names task ids for the summary; SessionStart(compact) adds the hub's pointer lines; off = nothing."""
+    from hub.delivery import handoffs
+
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at)"
+                " VALUES ('01TASK', 'room-general', 'system', 'task', 'SECRET-BODY', '2026-01-01')"
+            )
+            await c.execute(
+                "INSERT INTO tasks(message_id, state, assignee_id, title, updated_at)"
+                " VALUES ('01TASK', 'working', ?, 'fix it', '2026-01-01')",
+                (agent_id,),
+            )
+            await c.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, joined_at) VALUES ('room-general', ?, '2026-01-01')",
+                (agent_id,),
+            )
+        data = {"session_id": "sess-aaa", "trigger": "auto"}
+        assert await e.run("pre-compact", data) == (0, "", "")
+        again = {"session_id": "sess-aaa", "source": "compact", "cwd": "/work/My Project"}
+        _, out, _ = await e.run("session-start", again)
+        assert "01TASK" not in out
+        monkeypatch.setattr(handoffs, "ON", True)
+        code, out, _ = await e.run("pre-compact", data)
+        assert code == 0 and "01TASK" in out and "write_handoff" in out
+        assert "fix it" not in out and "SECRET-BODY" not in out
+        _, out, _ = await e.run("session-start", again)
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert '01TASK [working] "fix it"; no handoff yet' in ctx and "SECRET-BODY" not in ctx
