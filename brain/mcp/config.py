@@ -42,6 +42,10 @@ class BrainMcpSettings(BaseSettings):
     # read_note reads Drive live. Credentials: the service account key (BRAIN_GOOGLE_SA_KEY_FILE, same
     # as the indexer's) or, failing that, the OAuth token from `brain auth`. Neither = read_note says so.
     google_sa_key_file: str = "~/.config/agent-infra/google-service-account.json"
+    # TASK-216 (default off = v1 behaviour): capped, paged tool output; and a local usage log for `brain doctor`
+    budgets: bool = False
+    usage_log: bool = False
+    usage_db: str = "data/brain-usage.db"
 
     @field_validator("mcp_allowed_hosts", mode="before")
     @classmethod
