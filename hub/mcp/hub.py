@@ -15,6 +15,7 @@ from mcp_types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from hub.delivery import admission
 from hub.mcp import compact, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
@@ -61,6 +62,8 @@ def _build(reduced: bool) -> MCPServer:
     for name, spec in tools.REGISTRY.items():
         if reduced and not spec.public:
             continue
+        if name in ("follow_room", "unfollow_room") and not admission.ON:
+            continue  # TASK-230: they mean nothing while everything is delivered
         server.add_tool(
             spec.fn,
             name=name,

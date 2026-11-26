@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import admission
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
@@ -37,6 +38,7 @@ async def fetch_inbox(
     mentions_only: bool,
     limit: int,
     addressed: bool = False,
+    show_all: bool = False,  # TASK-230: include what admission control would mute, bodies whole
 ) -> list[dict[str, Any]]:
     """Messages for `agent_id` with seq > since (or > each room's read cursor), oldest first.
 
@@ -65,9 +67,13 @@ async def fetch_inbox(
             " AND (r.kind = 'dm' OR mem.notify = 'all' OR EXISTS"
             " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value = :me))"
         )
+    filtered = admission.active(agent_id) and not show_all
+    if filtered:  # TASK-230: muted messages are not selected at all, so they can never fill a page
+        sql += f" AND {admission.ADMIT_SQL}"
     sql += " ORDER BY m.seq LIMIT :limit"
     params["limit"] = limit
-    return await reactions.attach(db, [to_envelope(r) for r in await db.fetchall(sql, params)])
+    found = await reactions.attach(db, [to_envelope(r) for r in await db.fetchall(sql, params)])
+    return await admission.project(db, agent_id, found) if filtered else found
 
 
 @router.get("/inbox/peek")
@@ -103,6 +109,7 @@ async def inbox(
     room: str | None = None,
     mentions_only: bool = False,
     limit: int = Query(default=20, ge=1, le=MAX_LIMIT),
+    show_all: bool = Query(default=False, alias="all"),
     ctx: AuthContext = Depends(require_scope("hub:read")),
     db: Database = Depends(get_db),
     notifier: Notifier = Depends(get_notifier),
@@ -123,7 +130,13 @@ async def inbox(
         # return immediately, so nothing committed between query and wait is missed.
         mark = notifier.latest(ctx.agent_id)
         msgs = await fetch_inbox(
-            db, ctx.agent_id, since=since, room=room, mentions_only=mentions_only, limit=limit
+            db,
+            ctx.agent_id,
+            since=since,
+            room=room,
+            mentions_only=mentions_only,
+            limit=limit,
+            show_all=show_all,
         )
         if msgs:
             from hub.delivery import receipts
