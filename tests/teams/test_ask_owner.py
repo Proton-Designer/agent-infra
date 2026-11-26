@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -151,7 +152,7 @@ async def test_a_tap_after_the_deadline_but_before_the_sweep_is_refused(on):
 async def test_caps_and_what_an_option_may_contain(on):
     await on.make("w1")
     await on.make("w2")
-    for bad in (
+    bads: list[dict[str, Any]] = [
         {"options": ["Only one"], "default": "Only one"},
         {"options": ["a", "b", "c", "d", "e", "f"], "default": "a"},
         {"options": ["Yes", "yes"], "default": "Yes"},
@@ -161,7 +162,8 @@ async def test_caps_and_what_an_option_may_contain(on):
         {"options": ["x" * 81, "No"], "default": "No"},
         {"question": "q" * 501},
         {"minutes": 7 * 24 * 60 + 1},
-    ):
+    ]
+    for bad in bads:
         with pytest.raises(HubError) as e:
             await ask(on, **bad)
         assert e.value.status_code == 422, bad

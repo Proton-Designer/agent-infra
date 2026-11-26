@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -68,7 +69,8 @@ async def test_off_by_default_no_reading_is_kept_and_nothing_is_held(hub):
 async def test_a_reading_is_numbers_only_and_speaks_for_its_token(on):
     boss, w1 = await pair(on)
     assert (await on.client.post("/v1/agents/me/usage", json={})).status_code == 401
-    for extra in ({"agent_id": "boss"}, {"note": "secret"}):
+    extras: list[dict[str, Any]] = [{"agent_id": "boss"}, {"note": "secret"}]
+    for extra in extras:
         assert (await usage(on, w1, 10, **extra)).status_code == 422
     assert (await usage(on, w1, 10)).json() == {"enabled": True}
     rows = await on.db.fetchall("SELECT agent_id FROM agent_usage")
