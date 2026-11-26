@@ -29,6 +29,7 @@ from hub_teams.tmuxio import SHELLS, Tmux
 
 ASSETS = Path(__file__).parent / "assets"
 HOOK_SRC = Path(__file__).parent / "hooks" / "session_start.py"
+JOBS_SRC = Path(__file__).parent / "jobs.py"  # installed as bin/agent-job (TASK-214)
 DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
 KEYCHAIN_ITEM = "agent-hub-team"
 
@@ -44,8 +45,13 @@ def _exe(p: Path) -> None:
 def install_bin(spec: TeamSpec) -> Path:
     b = spec.team_dir / "bin"
     b.mkdir(parents=True, exist_ok=True)
-    for src in (ASSETS / "forbidden-ops-gate.sh", ASSETS / "pause-gate.sh", HOOK_SRC):
-        dst = b / src.name
+    for src, name in (
+        (ASSETS / "forbidden-ops-gate.sh", "forbidden-ops-gate.sh"),
+        (ASSETS / "pause-gate.sh", "pause-gate.sh"),
+        (HOOK_SRC, HOOK_SRC.name),
+        (JOBS_SRC, "agent-job"),
+    ):
+        dst = b / name
         if not dst.exists() or dst.read_bytes() != src.read_bytes():
             shutil.copyfile(src, dst)
         _exe(dst)
@@ -199,6 +205,7 @@ HUB_TOKEN="$({get_token} || true)"
 unset {PARENT_VARS}
 {NO_RESUME_PROMPT}
 export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
+export PATH={q(str(spec.team_dir / "bin"))}:"$PATH"
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
 {run}

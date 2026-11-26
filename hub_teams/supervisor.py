@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, dialogs, host_metrics, identity, launcher, policies
+from hub_teams import blocked, charter, dialogs, host_metrics, identity, launcher, policies
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -968,6 +968,15 @@ class TeamSupervisor:
                     confirmed=done,
                 )
 
+    def _blocked_s(self, spec: TeamSpec, agent_id: str) -> int:
+        """TASK-214: seconds the member has been inside one foreground tool call (0 unless that is long)."""
+        m = next((x for x in spec.members if x.agent_id == agent_id), None)
+        if m is None:
+            return 0
+        sid = identity.read_record(launcher.member_dir(spec, m)).get("session_id") or m.session_id
+        tr = self._transcript(str(sid)) if sid else None
+        return blocked.blocked_seconds(tr, time.time()) if tr else 0
+
     # ------------------------------------------------------------------ state reports to the hub
     def _report(
         self, spec: TeamSpec, now: float, status: str, facts: list[dict[str, Any]] | None = None
@@ -994,6 +1003,8 @@ class TeamSupervisor:
                 f["identity"] = self._ident.get(spec.slug, {}).get(f["agent_id"])
             if f["agent_id"] in events:
                 f["identity_relaunched"] = True
+            if f["state"] != "down" and (n := self._blocked_s(spec, f["agent_id"])):
+                f["blocked_s"] = n
         try:
             out = self.api.member_state(spec.slug, self.host, facts, pause)
         except ApiError as e:

@@ -1,0 +1,223 @@
+"""TASK-214: lanes (one heavy job at a time, deploy never behind it), first come first served, stale holders and tickets, the memory
+hold, signals; the never-block rule reaches every delivery channel; the long-foreground-command detector."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from hub_teams import blocked, charter, jobs, launcher
+
+JOBS = Path(jobs.__file__)
+
+
+@pytest.fixture
+def env(tmp_path):
+    p = tmp_path / "pressure"
+    p.write_text("1")
+    e = {
+        **os.environ,
+        "AGENT_JOBS_DIR": str(tmp_path / "jobs"),
+        "AGENT_JOBS_PRESSURE_FILE": str(p),
+        "AGENT_TEAM_AGENT": "eng",
+    }
+    procs: list[subprocess.Popen] = []
+
+    def start(*args: str, who: str = "eng") -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [sys.executable, str(JOBS), *args],
+            env={**e, "AGENT_TEAM_AGENT": who},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        procs.append(proc)
+        return proc
+
+    def status() -> dict:
+        r = subprocess.run(
+            [sys.executable, str(JOBS), "status", "--json"],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        return json.loads(r.stdout)
+
+    yield type(
+        "E",
+        (),
+        {
+            "start": staticmethod(start),
+            "status": staticmethod(status),
+            "dir": tmp_path,
+            "pressure": p,
+            "env": e,
+        },
+    )
+    for proc in procs:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(10)
+
+
+def wait(cond, timeout=15.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def job(env, lane, name, who="eng", secs=30):
+    """A job that appends its start and end to a shared log."""
+    log = env.dir / "log"
+    code = f"echo start-{name} >> {log}; sleep {secs}; echo end-{name} >> {log}"
+    return env.start(lane, "--what", name, "--", "/bin/sh", "-c", code, who=who)
+
+
+def lines(env) -> list[str]:
+    p = env.dir / "log"
+    return p.read_text().split() if p.exists() else []
+
+
+def test_a_long_test_job_never_delays_a_deploy_and_heavy_jobs_run_one_at_a_time_in_order(env):
+    first = job(env, "test", "suite", who="eng1")
+    assert wait(lambda: lines(env) == ["start-suite"])
+    second = job(env, "build", "build", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    third = job(env, "test", "later", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
+    deploy = job(env, "deploy", "deploy", secs=0)
+    assert deploy.wait(15) == 0  # while the suite still holds the test lane
+    assert lines(env) == ["start-suite", "start-deploy", "end-deploy"]
+    s = env.status()
+    assert s["heavy"]["running"]["who"] == "eng1" and s["heavy"]["running"]["what"] == "suite"
+    assert [q["what"] for q in s["heavy"]["queued"]] == ["build", "later"] and s["deploy"][
+        "running"
+    ] is None
+    first.terminate()
+    assert second.wait(15) == 0 and third.wait(15) == 0
+    assert lines(env)[3:] == [
+        "start-build",
+        "end-build",
+        "start-later",
+        "end-later",
+    ]  # first come, first served
+    assert "waiting" in second.stderr.read()
+
+
+def test_a_second_deploy_waits_for_the_first(env):
+    a = job(env, "deploy", "a", secs=1)
+    assert wait(lambda: lines(env) == ["start-a"])
+    b = job(env, "deploy", "b", secs=0)
+    assert a.wait(15) == 0 and b.wait(15) == 0
+    assert lines(env) == ["start-a", "end-a", "start-b", "end-b"]
+
+
+def test_a_dead_holder_and_dead_tickets_free_the_lane_by_themselves(env):
+    first = job(env, "test", "crash")
+    assert wait(lambda: lines(env) == ["start-crash"])
+    waiting = job(env, "test", "gone", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    os.kill(waiting.pid, signal.SIGKILL)
+    waiting.wait(10)
+    os.kill(first.pid, signal.SIGKILL)  # no cleanup runs: the note stays, the lock does not
+    first.wait(10)
+    s = env.status()
+    assert s["heavy"] == {"running": None, "queued": []}
+    assert job(env, "test", "next", secs=0).wait(15) == 0
+
+
+def test_stopping_a_job_stops_what_it_started_and_the_exit_code_is_the_commands(env):
+    p = job(env, "test", "child")
+    assert wait(lambda: lines(env) == ["start-child"])
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(15) == 128 + signal.SIGTERM
+    time.sleep(0.3)
+    assert lines(env) == ["start-child"]  # the sleep and the echo after it were stopped with it
+    assert env.start("deploy", "--", "/bin/sh", "-c", "exit 7").wait(15) == 7
+    assert env.start("test", "--", "/no/such/command").wait(15) == 127
+    assert env.start("nonsense", "--", "true").wait(15) == 2 and env.start("test").wait(15) == 2
+
+
+def test_heavy_jobs_hold_while_memory_pressure_is_high_and_a_deploy_does_not(env):
+    env.pressure.write_text("2")
+    p = job(env, "test", "held", secs=0)
+    assert not wait(lambda: lines(env), timeout=1.5)
+    assert job(env, "deploy", "urgent", secs=0).wait(15) == 0
+    env.pressure.write_text("4")
+    time.sleep(0.7)
+    env.pressure.write_text("1")
+    assert p.wait(15) == 0
+    err = p.stderr.read()
+    assert "holding: memory pressure is warn" in err and "critical" in err
+    assert lines(env) == ["start-urgent", "end-urgent", "start-held", "end-held"]
+
+
+def test_the_rule_reaches_the_charter_the_brief_the_channel_and_the_launcher(tmp_path):
+    from hub_channel import server
+    from hub_teams.spec import parse_spec
+
+    d = {"slug": "kg2", "name": "KG", "kind": "claude_code", "host": "mini", "home_dir": str(tmp_path), "mode": "managed",
+         "tmux_session": "", "purpose": "p", "focus": "f", "directives": [], "policies": {}, "run_id": "R",
+         "members": [{"agent_id": "kg2-lead-1", "role_title": "Team lead", "role_key": "lead", "parent": None, "model": "opus", "position": 0}]}  # fmt: skip
+    spec = parse_spec(d, (tmp_path.parent,))
+    spec.team_dir.mkdir()
+    charter.write_charter(spec)
+    assert (
+        "NEVER BLOCK" in (spec.team_dir / "TEAM.md").read_text()
+        and "agent-job" in (tmp_path / "CLAUDE.md").read_text()
+    )
+    assert jobs.NEVER_BLOCK in server.BASE_INSTRUCTIONS
+    bin_dir = launcher.install_bin(spec)
+    tool = bin_dir / "agent-job"
+    assert tool.read_bytes() == JOBS.read_bytes() and os.access(tool, os.X_OK)
+    r = subprocess.run([str(tool), "status", "--json"], env={**os.environ, "AGENT_JOBS_DIR": str(tmp_path / "j")}, capture_output=True, text=True, timeout=20)  # fmt: skip
+    assert r.returncode == 0 and json.loads(r.stdout)["deploy"]["running"] is None
+    sh = launcher.render_launch_sh(spec, spec.members[0], "http://127.0.0.1:8700")
+    assert f'export PATH={bin_dir}:"$PATH"' in sh
+
+
+def _row(kind, content, at=1000.0, **kw):
+    stamp = datetime.fromtimestamp(at, UTC).isoformat().replace("+00:00", "Z")
+    return json.dumps({"type": kind, "timestamp": stamp, "message": {"content": content}, **kw})
+
+
+def use(i, name="Bash", **inp):
+    return {"type": "tool_use", "id": i, "name": name, "input": inp}
+
+
+def done(i):
+    return {"type": "tool_result", "tool_use_id": i, "content": "x"}
+
+
+def test_only_an_unanswered_foreground_call_counts_as_blocked(tmp_path):
+    now = 1000.0 + 400
+    assert blocked.foreground_call([_row("assistant", [use("a", command="make check")])], now) == (
+        "Bash",
+        400.0,
+    )
+    for lines_ in (
+        [_row("assistant", [use("a")]), _row("user", [done("a")])],
+        [_row("assistant", [use("a", run_in_background=True)])],
+        [_row("assistant", [use("a", "AskUserQuestion")])],
+        [_row("assistant", [use("a")], isSidechain=True)],
+        [_row("assistant", [use("a")]), _row("user", "never mind, stop")],  # interrupted
+        ["{cut", ""],
+    ):
+        assert blocked.foreground_call(lines_, now) is None, lines_
+    f = tmp_path / "t.jsonl"
+    f.write_text(_row("assistant", [use("a", command="secret --token X")]) + "\n")
+    assert blocked.blocked_seconds(f, now) == 400
+    assert blocked.blocked_seconds(f, 1000.0 + 200) == 0  # under five minutes
+    assert blocked.blocked_seconds(tmp_path / "none", now) == 0
