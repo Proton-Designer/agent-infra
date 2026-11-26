@@ -20,6 +20,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
+from hub.oauth import identity as oauth_identity
 
 SNIPPET = 160
 TASK_TEXT = 80
@@ -390,6 +391,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "card": card,
         "team": team,
         "device": device_of(a),
+        "via": (await oauth_identity.labels(db)).get(agent_id),  # TASK-222
         "pp": await passports.passport(db, agent_id),
         "name": trunc(a.get("display_name") or agent_id, 40),
         "kind": a["kind"],

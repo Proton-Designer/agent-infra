@@ -27,7 +27,7 @@ from starlette.routing import Route
 
 from hub.auth.limiter import client_ip
 from hub.limits.ratelimit import RateLimiter
-from hub.oauth import service, slots
+from hub.oauth import identity, service, slots
 from hub.oauth.cimd import ClientMetadataError, fetch_client_metadata, valid_redirect_uri
 from hub.public.app import SCOPES_SUPPORTED, PublicGate
 
@@ -142,6 +142,7 @@ def oauth_routes(
             return False
         try:
             res = await service.auto_approve(db, rid, kind)
+            await identity.enforce(db, gate.s.oauth_split_shared)  # TASK-222
         except Exception:  # an OAuthError or ANY other failure (a db hiccup): the owner's panel takes over, never a 500
             log.exception("oauth auto-approve failed; leaving the request pending for the owner")
             return False
@@ -381,6 +382,9 @@ def oauth_routes(
             secret = secret or basic[1]
         try:
             await service.authenticate_client(db, f.get("client_id", ""), secret)
+            await identity.enforce(
+                db, gate.s.oauth_split_shared
+            )  # TASK-222: before a token is minted for anyone
             if grant == "authorization_code":
                 out = await service.redeem_code(
                     db, code=f.get("code", ""), client_id=f.get("client_id", ""),

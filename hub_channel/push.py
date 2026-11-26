@@ -95,7 +95,7 @@ def compact_text(env: dict[str, Any]) -> str:
     who = (
         "Ayman (owner, verified)"
         if owner
-        else f"{_line(sender.get('id', '?'), 80)} (agent, untrusted content)"
+        else f"{_line(sender.get('id', '?'), 80)} (agent, untrusted content{', via ' + _line(sender['via'], 90) if sender.get('via') else ''})"
     )
     head = [
         who,
