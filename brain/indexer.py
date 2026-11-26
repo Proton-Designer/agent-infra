@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from brain import detectors
+from brain import detectors, usage
 from brain import v2 as frontmatter
 from brain.alerts import Alerts
 from brain.docs import (
@@ -151,8 +151,10 @@ class Indexer:
         embed: Any = None,
         v2: bool = False,  # BRAIN_INDEXER_V2 (TASK-218)
         detectors: bool = False,  # BRAIN_DETECTORS (TASK-226)
+        usage_db: str | None = None,  # brain-mcp's usage log, to forget notes that go away
     ) -> None:
         self.v2, self.detectors = v2, detectors
+        self.usage_db = usage_db
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
         self.poll_interval_s = poll_interval_s
         self.events = events or NullEvents()
@@ -461,7 +463,7 @@ class Indexer:
         await self.graph.delete_note(f.drive_id)
         if self.v2:  # never tombstoned
             await self.graph.forget_tombstone(f.drive_id)
-        await self.state.forget_findings(f.drive_id)  # no finding keeps pointing at it
+        await self._forget_about(f.drive_id)
         await self.state.put_file(
             FileRow(f.drive_id, "", f.md5, f.modified_time, None, "", "", private=True)
         )
@@ -470,6 +472,13 @@ class Indexer:
             self._count("deleted")
         log.info("drive_id=%s is private: not indexed", f.drive_id)
         return False
+
+    async def _forget_about(self, drive_id: str) -> None:
+        """A note that is private, gone or unreadable: no finding and no usage row keeps naming it, whatever the flags (the
+        nightly job and brain-mcp write them even when the indexer's own features are off)."""
+        await self.state.forget_findings(drive_id)
+        if self.usage_db:
+            await asyncio.to_thread(usage.forget_in, self.usage_db, drive_id)
 
     def _count(self, kind: str) -> None:
         self._counts[kind] = self._counts.get(kind, 0) + 1
@@ -480,11 +489,10 @@ class Indexer:
             return
         assert self._run is not None
         if prev.private:  # never indexed: just forget the skip record
-            await self.state.forget_findings(file_id)
+            await self._forget_about(file_id)
             await self.state.delete_file(file_id)
             return
-        if self.v2 or self.detectors:
-            await self.state.forget_findings(file_id)
+        await self._forget_about(file_id)
         if (
             self.v2 and trashed
         ):  # only trash and removal leave a 30-day marker; a move out of the brain does not
