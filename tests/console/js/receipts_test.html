@@ -49,7 +49,11 @@ if (!shot) document.addEventListener("DOMContentLoaded", function () {
     return show("sent");
   }).then(function () { eq(txt(feed), "Sent", "sent"); return show("delivered"); })
   .then(function () {
-    eq(txt(feed), "Delivered", "delivered"); eq(last(feed).getAttribute("data-rcpt"), "delivered", "delivered state attribute"); ok(last(feed).querySelectorAll(".tick path").length === 2, "delivered shows two ticks"); return show("read");
+    eq(txt(feed), "Delivered", "delivered"); eq(last(feed).getAttribute("data-rcpt"), "delivered", "delivered state attribute"); ok(last(feed).querySelectorAll(".tick path").length === 2, "delivered shows two ticks"); return show("queued", { eta_s: 130 });
+  }).then(function () {
+    eq(txt(feed), "Queued \u00b7 ~2 min", "TASK-213: queued behind a turn, with the estimate"); eq(last(feed).getAttribute("data-rcpt"), "queued", "queued state attribute"); return show("queued", { eta_s: null });
+  }).then(function () {
+    eq(txt(feed), "Queued", "no estimate: none is shown"); return show("read");
   }).then(function () {
     eq(txt(feed), "Read " + T(iso(300000)), "read shows the read time (12-hour local)"); ok(last(feed).classList.contains("r-read"), "read is accent coloured"); ok(!feed.querySelector("li.wk"), "read without activity: no working bubble"); return show("working");
   }).then(function () {

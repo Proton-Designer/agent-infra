@@ -98,6 +98,7 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .tick { flex:none; width:15px; heig
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt:not(.last) { opacity:.75; } ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt:not(.last) .rtext { display:none; } ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt:not(.last) button.rhead .rtext { display:inline; font-size:11px; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt.r-read, ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt.r-working { color:var(--accent); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt.r-replied { color:var(--muted); }
+ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt.r-queued { color:var(--busy); }   /* TASK-213: waiting behind the recipient's turn */
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .rlist { list-style:none; margin:2px 0 2px 20px; padding:6px 10px; display:flex; flex-direction:column; gap:3px; background:var(--s1); border:1px solid var(--line); border-radius:9px; color:var(--fg); font-size:12px; max-width:100%; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .rlist[hidden] { display:none; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .rlist li { display:flex; justify-content:space-between; gap:14px; margin:0; padding:0; background:none; border:0; max-width:none; white-space:nowrap; }

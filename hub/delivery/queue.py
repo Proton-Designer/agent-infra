@@ -1,0 +1,265 @@
+"""TASK-213: is a message waiting behind the recipient's current turn, and for roughly how long?
+
+A sender must be able to tell "queued, it will be read" from "the recipient is not there". Everything is worked out when asked,
+from hub facts (never message text):
+
+  busy      the team supervisor's reading of the member's screen (every 30 s, trusted while younger than SUPERVISOR_FRESH_S);
+            without one, the agent's own presence, which the plugin's hooks set busy at the start of a turn and idle at its end.
+  offline   no live connection or recent heartbeat (or the supervisor sees the member down, or without its hub identity).
+  paused    the hub is paused, or the recipient's team is.
+  eta_s     the median length of the recipient's recent finished turns minus how long the current one has run. With fewer than
+            MIN_TURNS finished turns, or once the turn has outlasted the median, it is unknown (None): never an invented number.
+"""
+
+from __future__ import annotations
+
+import logging
+import statistics
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.db.conn import Database
+from hub.limits.manager import Limits
+
+log = logging.getLogger("hub.queue")
+
+SUPERVISOR_FRESH_S = 90
+HEARTBEAT_FRESH_S = 120
+MIN_TURN_S, MAX_TURN_S = 5, 3600  # shorter is a flicker, longer is not a turn
+STALE_OPEN_S = 2 * 3600  # an open turn this old was never closed (a crash): not a turn
+MIN_TURNS, RECENT_TURNS, KEEP_TURNS = 3, 10, 40
+ROOM_RECIPIENTS = 20
+QUEUE_KINDS = ("text", "task", "handoff")
+BUSY_STATES = ("busy", "compacting")
+PRESENCE_TIERS = frozenset(
+    {"owner", "local"}
+)  # who may learn whether another agent is there (docs/50 §3)
+GUIDANCE = (
+    "queued = it is in the recipient's queue and WILL be read: wait about check_after_s, then call message_status; never resend and "
+    "never assume it is offline. offline = the recipient is not connected (see last_seen)."
+)
+
+
+def _iso(d: datetime) -> str:
+    return d.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _t(s: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+    except ValueError:
+        return None
+
+
+# ------------------------------------------------------------------------------------------------ turn history
+async def turn(db: Database, agent_id: str, status: str, now: datetime | None = None) -> None:
+    """Record a change of state: busy opens a turn, idle closes it, anything else (down, paused, away) forgets the open one."""
+    now = now or datetime.now(UTC)
+    async with db.write() as c:
+        if status in BUSY_STATES:
+            await c.execute(
+                "DELETE FROM agent_turns WHERE agent_id=? AND ended_at IS NULL AND started_at < ?",
+                (agent_id, _iso(now - timedelta(seconds=STALE_OPEN_S))),
+            )
+            await c.execute(
+                "INSERT INTO agent_turns(agent_id, started_at) SELECT ?, ? WHERE NOT EXISTS"
+                " (SELECT 1 FROM agent_turns WHERE agent_id=? AND ended_at IS NULL)",
+                (agent_id, _iso(now), agent_id),
+            )
+            return
+        if status != "idle":
+            await c.execute(
+                "DELETE FROM agent_turns WHERE agent_id=? AND ended_at IS NULL", (agent_id,)
+            )
+            return
+        cur = await c.execute(
+            "UPDATE agent_turns SET ended_at=? WHERE agent_id=? AND ended_at IS NULL",
+            (_iso(now), agent_id),
+        )
+        if cur.rowcount:
+            await c.execute(
+                "DELETE FROM agent_turns WHERE agent_id=? AND id NOT IN (SELECT id FROM agent_turns WHERE agent_id=? ORDER BY id DESC LIMIT ?)",
+                (agent_id, agent_id, KEEP_TURNS),
+            )
+
+
+async def eta_s(db: Database, agent_id: str, now: datetime | None = None) -> int | None:
+    now = now or datetime.now(UTC)
+    rows = await db.fetchall(
+        "SELECT started_at, ended_at FROM agent_turns WHERE agent_id=? ORDER BY id DESC LIMIT ?",
+        (agent_id, KEEP_TURNS),
+    )
+    opened = next((_t(r["started_at"]) for r in rows if r["ended_at"] is None), None)
+    lengths = []
+    for r in rows:
+        start, end = _t(r["started_at"]), _t(r["ended_at"])
+        if start and end and MIN_TURN_S <= (end - start).total_seconds() <= MAX_TURN_S:
+            lengths.append((end - start).total_seconds())
+    if opened is None or len(lengths) < MIN_TURNS:
+        return None
+    left = statistics.median(lengths[:RECENT_TURNS]) - (now - opened).total_seconds()
+    return None if left <= 0 else int(-(-left // 10) * 10)  # rounded up to 10 s: it is an estimate
+
+
+# ------------------------------------------------------------------------------------------------ where the recipient is
+async def availability(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any]:
+    """{state: busy|idle|offline|paused, last_seen, source}"""
+    now = now or datetime.now(UTC)
+    agent = await db.fetchone("SELECT revoked_at FROM agents WHERE id=?", (agent_id,))
+    pres = await db.fetchone(
+        "SELECT status, connected, heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
+    )
+    sup = await db.fetchone(
+        "SELECT state, identity, reported_at FROM team_member_state WHERE agent_id=? ORDER BY reported_at DESC LIMIT 1",
+        (agent_id,),
+    )
+    seen = max(
+        (
+            x
+            for x in (pres["heartbeat_at"] if pres else None, sup["reported_at"] if sup else None)
+            if x
+        ),
+        default=None,
+    )
+    if sup is not None and (sup["reported_at"] or "") <= _iso(
+        now - timedelta(seconds=SUPERVISOR_FRESH_S)
+    ):
+        sup = None  # stale: presence decides (its time still counts as last seen, above)
+    live = pres is not None and bool(
+        pres["connected"]
+        or (pres["heartbeat_at"] or "") > _iso(now - timedelta(seconds=HEARTBEAT_FRESH_S))
+    )
+    out = {"last_seen": seen, "source": "supervisor" if sup is not None else "presence"}
+    paused_team = await db.fetchone(
+        "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status='paused'",
+        (agent_id,),
+    )
+    if agent is None or agent["revoked_at"]:
+        return {**out, "state": "offline"}
+    if paused_team is not None or await Limits.is_paused(db):
+        return {**out, "state": "paused"}
+    gone = sup is not None and (sup["state"] == "down" or sup["identity"] == "lost")
+    if gone or not (live or (sup is not None and sup["identity"] == "ok")):
+        return {**out, "state": "offline"}
+    busy = (
+        sup["state"] in BUSY_STATES
+        if sup is not None
+        else pres is not None and pres["status"] == "busy"
+    )
+    return {**out, "state": "busy" if busy else "idle"}
+
+
+async def position(db: Database, agent_id: str, seq: int) -> int:
+    """How many unread DMs and mentions are ahead of message `seq` in that agent's queue."""
+    row = await db.fetchone(
+        f"SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=?"
+        f" JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.seq < ? AND m.sender_id != ?"
+        f" AND m.kind IN ({','.join('?' * len(QUEUE_KINDS))})"
+        " AND (r.kind='dm' OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions,'[]')) j WHERE j.value=?))",
+        (agent_id, seq, agent_id, *QUEUE_KINDS, agent_id),
+    )
+    return int(row["n"]) if row else 0
+
+
+def check_after(state: str, eta: int | None) -> int:
+    if state == "queued":
+        return 120 if eta is None else max(30, min(600, eta))
+    return 60 if state == "delivered" else 600
+
+
+async def delivery(
+    db: Database, agent_id: str, seq: int, now: datetime | None = None
+) -> dict[str, Any]:
+    """What to tell the sender about one recipient: delivered | queued (position, eta_s) | offline (last_seen) | paused."""
+    a = await availability(db, agent_id, now)
+    state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
+    out: dict[str, Any] = {"agent": agent_id, "state": state}
+    if state == "queued":
+        out["position"] = await position(db, agent_id, seq)
+        out["eta_s"] = await eta_s(db, agent_id, now)
+    if state == "offline":
+        out["last_seen"] = a["last_seen"]
+    out["check_after_s"] = check_after(state, out.get("eta_s"))
+    return out
+
+
+def summary(items: list[dict[str, Any]]) -> str:
+    states = {i["state"] for i in items}
+    return next(
+        (s for s in ("queued", "delivered", "paused", "offline") if s in states), "delivered"
+    )
+
+
+async def for_send(
+    db: Database, tier: str, sent: dict[str, Any], sender: str, mentions: list[str] | None
+) -> dict[str, Any] | None:
+    """The `delivery` block of a send result: the one recipient of a DM, else the mentioned (or all) members of the room. None for a
+    sender that may not see presence, and on any failure: a send that happened is never turned into an error."""
+    if tier not in PRESENCE_TIERS:
+        return None
+    try:
+        room = await db.fetchone("SELECT kind FROM rooms WHERE id=?", (sent["room_id"],))
+        members = [
+            r["agent_id"]
+            for r in await db.fetchall(
+                "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ? ORDER BY agent_id",
+                (sent["room_id"], sender),
+            )
+        ]
+        wanted = [m for m in members if m in set(mentions or [])] or members
+        items = [await delivery(db, a, sent["seq"]) for a in wanted[:ROOM_RECIPIENTS]]
+        if not items:
+            return None
+        if room is not None and room["kind"] == "dm":
+            return {k: v for k, v in items[0].items() if k != "agent"}
+        return {
+            "state": summary(items),
+            "check_after_s": min(i["check_after_s"] for i in items),
+            "recipients": items,
+            "recipients_total": len(wanted),
+        }
+    except Exception:  # noqa: BLE001
+        log.exception("delivery state failed", extra={"seq": sent.get("seq")})
+        return None
+
+
+async def message_status(db: Database, agent_id: str, tier: str, message_id: str) -> dict[str, Any]:
+    """The state of one of MY messages, per recipient. Anyone else gets "no such message"."""
+    from hub.delivery import receipts
+    from hub.rooms.errors import HubError
+
+    m = await db.fetchone(
+        "SELECT room_id, seq, created_at FROM messages WHERE id=? AND sender_id=?",
+        (message_id, agent_id),
+    )
+    if m is None:
+        raise HubError(404, "no such message")
+    got = await receipts.for_room(db, m["room_id"], owner=agent_id, message_id=message_id)
+    entry = got["messages"].get(message_id)
+    items: list[dict[str, Any]] = []
+    for r in (entry or {}).get("recipients", [])[:ROOM_RECIPIENTS]:
+        item: dict[str, Any] = {
+            k: r[k] for k in ("agent", "state", "delivered_at", "read_at", "replied_at")
+        }
+        if (
+            r["state"] in ("sent", "delivered") and tier in PRESENCE_TIERS
+        ):  # not read yet: where is the recipient now?
+            item.update(await delivery(db, r["agent"], m["seq"]))
+        else:
+            item["check_after_s"] = 0 if r["state"] == "replied" else 60
+        items.append(item)
+    order = ("replied", "working", "read", "queued", "delivered", "paused", "offline", "sent")
+    state = next((s for s in order if any(i["state"] == s for i in items)), "sent")
+    first = next((i for i in items if i["state"] == state), {})
+    out = {
+        "id": message_id,
+        "seq": m["seq"],
+        "sent_at": m["created_at"],
+        "state": state,
+        "check_after_s": first.get("check_after_s", 60),
+        "recipients": items,
+    }
+    for k in ("position", "eta_s", "last_seen"):
+        if k in first:
+            out[k] = first[k]
+    return out

@@ -338,7 +338,10 @@ async def receipts_json(
 ) -> JSONResponse:
     """TASK-183: receipts for the owner's own messages in one room (owner session only; ids, seqs and times, never content)."""
     db = get_db(request)
-    return JSONResponse(await receipts.for_room(db, room, ctx.agent_id), headers=SECURITY_HEADERS)
+    got = await receipts.for_room(
+        db, room, ctx.agent_id, queued=True
+    )  # TASK-213: say "queued" when they are mid-turn
+    return JSONResponse(got, headers=SECURITY_HEADERS)
 
 
 @router.get("/stream")
