@@ -92,7 +92,9 @@ async def peek(
 
 async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
     """`for_me` = unread that needs me: a DM, an @mention, Ayman's own words, a reply on a task of mine. `from_ayman` = those the
-    hub stamps owner_verified. `unread` = everything read_inbox would return."""
+    hub stamps owner_verified. `unread` = everything read_inbox would return: with admission control on, never what it mutes
+    (nothing would ever mark that read)."""
+    admitted = f" AND {admission.ADMIT_SQL}" if admission.active(agent_id) else ""
     r = await db.fetchone(
         "SELECT COUNT(*) AS unread,"
         " COALESCE(SUM(r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
@@ -101,7 +103,7 @@ async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
         " COALESCE(SUM(m.sender_id='ayman'), 0) AS from_ayman"
         " FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq JOIN rooms r ON r.id=m.room_id"
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
-        f" AND {quota.NOT_HELD_SQL}",
+        f" AND {quota.NOT_HELD_SQL}{admitted}",
         {"me": agent_id, "now": now()},
     )
     assert r is not None  # an aggregate always returns a row
