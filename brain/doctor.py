@@ -9,6 +9,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from hub_teams import librarian_gate_log
+
 NOISY = 10
 
 
@@ -24,6 +26,8 @@ def report(path: str, days: int = 7, clock=time.time) -> dict[str, Any]:
         "log": "present" if p.is_file() else "absent",
         "eval": "not present",
     }
+    if gate := librarian_gate_log.last(10):  # TASK-227: why the librarian did or did not run
+        out["librarian_gate"] = gate
     if not p.is_file():
         return {**out, "note": "no data yet (BRAIN_USAGE_LOG is off or nothing has been called)"}
     since = clock() - days * 86400
@@ -71,12 +75,26 @@ def report(path: str, days: int = 7, clock=time.time) -> dict[str, Any]:
     }
 
 
+def gate_lines(data: dict[str, Any]) -> list[str]:
+    rows = data.get("librarian_gate") or []
+    return (
+        ["librarian gate, last decisions:"]
+        + [
+            f"  {r.get('at')} {r.get('decision')}: {r.get('reason')}"
+            + (f" (x{r['times']}, last {r.get('last_at')})" if r.get("times", 1) > 1 else "")
+            for r in rows
+        ]
+        if rows
+        else []
+    )
+
+
 def table(data: dict[str, Any]) -> str:
     lines = [
         f"brain doctor: last {data['days']} days, usage log {data['log']}, eval {data['eval']}"
     ]
     if "calls" not in data:
-        return "\n".join([*lines, data.get("note", "no data yet")])
+        return "\n".join([*lines, data.get("note", "no data yet"), *gate_lines(data)])
     lines.append(f"{'tool':<18}{'calls':>7}{'p50 tok':>9}{'p95 tok':>9}{'total':>10}")
     lines += [
         f"{t:<18}{v['calls']:>7}{v['p50']:>9}{v['p95']:>9}{v['total']:>10}"
@@ -93,4 +111,4 @@ def table(data: dict[str, Any]) -> str:
         f"  retrieved {n['retrieved']}x, never read: {n['drive_id']}"
         for n in data["retrieved_never_read"]
     ]
-    return "\n".join(lines)
+    return "\n".join([*lines, *gate_lines(data)])
