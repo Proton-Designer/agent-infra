@@ -86,12 +86,18 @@ class ChannelServer:
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
         self._tools_changed_task: asyncio.Task[None] | None = None
-        self.rule_given = (
-            False  # was the compact trust rule part of the instructions of this session?
+        self.rule_given = False  # is the compact trust rule in this session's instructions?
+        self._push_compact = (
+            False  # decided once, at initialize, together with what the instructions say
         )
 
+    def hub_compact(self) -> bool:
+        """The HUB's mode (it decides what read results look like): its instructions carry the compact rule exactly then."""
+        return compact.active("", getattr(self.link, "instructions", None))
+
     def compact_on(self) -> bool:
-        return compact.active(self.settings.comms_format, getattr(self.link, "instructions", None))
+        """Push compact blocks? Only when this session was told the rule at initialize."""
+        return self._push_compact and self.rule_given
 
     # --- outbound --------------------------------------------------------------------------
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
@@ -157,16 +163,19 @@ class ChannelServer:
         self.protocol_version = wanted if wanted in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
         caps: dict[str, Any] = {"tools": {"listChanged": True}}
         wait = getattr(self.link, "wait_ready", None)
-        if wait is not None and self.settings.comms_format not in ("compact", "full"):
+        if wait is not None:
             with contextlib.suppress(TimeoutError):
                 await wait(min(self.settings.token_wait_s, INIT_WAIT_S))  # follow the hub's format
-        compact_on = self.compact_on()
+        # the session's own setting chooses only the push block's format; the rule follows the hub too
+        self._push_compact = self.settings.push and compact.active(
+            self.settings.comms_format, getattr(self.link, "instructions", None)
+        )
         instructions = BASE_INSTRUCTIONS
         if self.settings.push:
             caps["experimental"] = {"claude/channel": {}}
-            channel = compact.CHANNEL_INSTRUCTIONS if compact_on else CHANNEL_INSTRUCTIONS
+            channel = compact.CHANNEL_INSTRUCTIONS if self._push_compact else CHANNEL_INSTRUCTIONS
             instructions += channel.format(name=self.settings.channel_name)
-        renderer = compact.renderer() if compact_on else None
+        renderer = compact.renderer() if self.hub_compact() or self._push_compact else None
         if renderer is not None:  # added to our own instructions, once per session
             instructions += renderer.RULE
             self.rule_given = True
@@ -185,7 +194,7 @@ class ChannelServer:
             # (or the SessionStart hook's token) is there.
             self._schedule_tools_changed()
             return {"tools": []}
-        renderer = compact.renderer() if self.compact_on() and not self.rule_given else None
+        renderer = compact.renderer() if self.hub_compact() and not self.rule_given else None
         if (
             renderer is not None
         ):  # the hub came up after `initialize`: the rule rides on read_inbox instead

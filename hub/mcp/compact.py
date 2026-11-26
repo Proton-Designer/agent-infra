@@ -2,8 +2,8 @@
 
 The trust rule is stated ONCE, in the server instructions (`trust:v3`), with a one-line legend on each result; each message is then one
 header line built only from hub-stamped values, and its text quoted line by line with "| ". Nothing a sender wrote is on a header line
-or starts a line of its own: a body that fakes a header stays quoted. Of a long body only the start is shown (quoted); `get_message(id)`
-returns the message in full."""
+or starts a line of its own: a body that fakes a header stays quoted. What is FOR the reader arrives whole, however long: Ayman's own
+messages, a DM, an @mention (spec 4.5). Of other long messages only the start is shown (quoted); `get_message(id)` returns the rest."""
 
 from __future__ import annotations
 
@@ -42,7 +42,17 @@ def code(env: dict[str, Any]) -> str:
     return "s" if (env.get("from") or {}).get("id") == "system" else "p"
 
 
-def render(env: dict[str, Any]) -> str:
+def addressed(env: dict[str, Any], me: str | None) -> bool:
+    """Is this for the reader: from Ayman, a DM, or an @mention of `me`? Such a message is never cut."""
+    return (
+        env.get("trust") == "owner_verified"
+        or str(env.get("room") or "").startswith("dm:")
+        or (me is not None and me in (env.get("mentions") or []))
+    )
+
+
+def render(env: dict[str, Any], me: str | None = None, whole: bool = False) -> str:
+    """One message. `me` = the reader's agent id; `whole` forces the full body (when the reader cannot be told apart)."""
     sender = env.get("from") or {}
     body = str(env.get("content") or "")
     lines = [_line(x) for x in body.splitlines()]
@@ -60,7 +70,7 @@ def render(env: dict[str, Any]) -> str:
         parts.append("att:" + ",".join(_token(a["id"], 40) for a in atts[:5]))
     if env.get("thread_root"):
         parts.append(f"re:{_token(env['thread_root'], 40)}")
-    inline = len(body) <= INLINE_MAX
+    inline = whole or len(body) <= INLINE_MAX or addressed(env, me)
     if not inline:
         parts.append(f"body:{len(body)}")
     parts.append(f"id:{_token(env.get('id'), 40)}")
@@ -72,11 +82,11 @@ def render(env: dict[str, Any]) -> str:
     return out
 
 
-def result(msgs: list[dict[str, Any]], **rest: Any) -> dict[str, Any]:
+def result(msgs: list[dict[str, Any]], me: str | None = None, **rest: Any) -> dict[str, Any]:
     """Fixed key order (a stable prefix for prompt caching); what changes from call to call comes last."""
     return {
         "format": f"compact {VERSION}",
         "legend": LEGEND,
-        "messages": [render(m) for m in msgs],
+        "messages": [render(m, me) for m in msgs],
         **rest,
     }

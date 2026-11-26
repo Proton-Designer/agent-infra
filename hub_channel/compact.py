@@ -1,9 +1,9 @@
 """Compact mode for the channel push (TASK-225). One format and one trust rule: hub/mcp/compact.py, loaded here by file so that
 hub_channel does not import the hub package (and its web stack) at every session start.
 
-Which mode: HUB_COMMS_FORMAT=compact|full in this session's environment wins; without it hub_channel follows the hub, whose server
-instructions carry the compact trust rule exactly when the hub itself is compact. The hub's text is only tested for that marker, never
-copied: what the agent is told is the rule in this checkout."""
+Two things, decided at `initialize`. The trust rule follows the HUB: its server instructions carry the compact rule exactly when the
+hub (and so every read result) is compact; the hub's text is only tested for that marker, never copied. The format of PUSHED blocks is
+HUB_COMMS_FORMAT=compact|full of this session, else the hub's; it is compact only if the session was given the rule."""
 
 from __future__ import annotations
 
@@ -48,9 +48,9 @@ def active(setting: str, hub_instructions: object) -> bool:
     )
 
 
-def block(env: dict[str, Any]) -> str:
-    """The compact block for one pushed message. Only `<` is neutralised: that is all it takes to never open or close a tag, and the
-    header's `->` stays readable."""
+def block(env: dict[str, Any], me: str | None = None) -> str:
+    """The compact block for one pushed message; while who I am is unknown, every body is whole. Only `<` is neutralised: that is all
+    it takes to never open or close a tag, and the header's `->` stays readable."""
     r = renderer()
     assert r is not None  # active() was checked
-    return r.render(env).replace("<", "\\u003c")
+    return r.render(env, me, whole=me is None).replace("<", "\\u003c")

@@ -504,7 +504,7 @@ async def _read(
         "marked_read": bool(mark and shown),
     }
     if compact.FORMAT == "compact":
-        return compact.result(shown, **rest)
+        return compact.result(shown, me=who.agent_id, **rest)
     return {"note": MSG_NOTE, "messages": shown, **rest}
 
 
@@ -589,7 +589,7 @@ async def get_history(
     if truncated and shown:
         next_before = shown[0]["seq"]
     if compact.FORMAT == "compact":
-        return compact.result(shown, next_before=next_before, truncated=truncated)
+        return compact.result(shown, me=who.agent_id, next_before=next_before, truncated=truncated)
     return {"note": MSG_NOTE, "messages": shown, "next_before": next_before, "truncated": truncated}
 
 

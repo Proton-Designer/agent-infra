@@ -92,11 +92,11 @@ async def test_full_mode_is_unchanged_compact_mode_renders_and_get_message_gives
         finally:
             compact.FORMAT = "full"
         assert got["format"] == "compact trust:v3" and got["messages"][0].endswith("\n| hi bob")
-        assert (
-            "body:1000" in got["messages"][1]
-            and f"id:{long['id']}" in got["messages"][1]
-            and "z" * 61 not in got["messages"][1]
+        # a DM is for the reader: it arrives whole however long (spec 4.5)
+        assert f"id:{long['id']}" in got["messages"][1] and got["messages"][1].endswith(
+            "\n| " + "z" * 1000
         )
+        assert "body:" not in got["messages"][1]
         assert len(hist["messages"]) == 2
         one = parse(await b.call_tool("get_message", {"message_id": long["id"]}))
         assert (
@@ -121,3 +121,23 @@ async def test_full_mode_is_unchanged_compact_mode_renders_and_get_message_gives
     )  # the failed lookups by carol are not counted
     assert "claude_code" in report["wake_latency_by_kind"]
     assert "hi bob" not in json.dumps(report)
+
+
+def test_what_is_for_the_reader_is_never_cut():
+    body = "line one\n" + "w" * 2000
+    whole = "\n| line one\n| " + "w" * 2000
+    owner = env_for(sender="ayman", trust="owner_verified", body=body)
+    dm = env_for(body=body, room="dm:alice:bob")
+    mention = env_for(body=body, mentions=["bob"])
+    for e in (owner, dm, mention):
+        out = compact.render(e, "bob")
+        assert out.endswith(whole) and " body:" not in out, out[:80]
+    assert compact.render(owner).endswith(whole) and compact.render(dm).endswith(
+        whole
+    )  # whoever reads
+    # long peer chatter in a room, addressed to someone else or to nobody: only the start, and the pointer
+    for e in (env_for(body=body), env_for(body=body, mentions=["carol"])):
+        out = compact.render(e, "bob")
+        assert " body:2009 " in out and "wwww" not in out
+    assert compact.result([mention], me="bob")["messages"][0].endswith(whole)
+    assert " body:" in compact.result([mention], me="carol")["messages"][0]

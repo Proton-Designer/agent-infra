@@ -138,7 +138,9 @@ def compact_text(env: dict[str, Any]) -> str:
     return "\n".join([*map(escape_angle, out), *quoted])  # the quote marks themselves stay readable
 
 
-def build_event(env: dict[str, Any], compact_on: bool = False) -> tuple[str, dict[str, str]]:
+def build_event(
+    env: dict[str, Any], compact_on: bool = False, me: str | None = None
+) -> tuple[str, dict[str, str]]:
     """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop others) and carry the hub-stamped
     trust and sender id as tag attributes; the content is the compact block of `compact_text`."""
     sender = env.get("from") or {}
@@ -149,7 +151,7 @@ def build_event(env: dict[str, Any], compact_on: bool = False) -> tuple[str, dic
         else "untrusted_peer_content",
         "from_id": _meta_value(sender.get("id", "")),
     }  # the room, msg id and time are in the header line: not repeated as attributes
-    return (compact.block(env) if compact_on else compact_text(env)), meta
+    return (compact.block(env, me) if compact_on else compact_text(env)), meta
 
 
 class Pusher:
@@ -204,7 +206,7 @@ class Pusher:
                 self.suppressed += 1
                 continue
             self.pushed.append(self.clock())
-            content, meta = build_event(env, self.server.compact_on())
+            content, meta = build_event(env, self.server.compact_on(), self.me)
             await self.server.notify_channel(content, meta)
             log.info("pushed", extra={"seq": env.get("seq"), "message_id": mid})  # ids only
         if self.suppressed and self._allow():

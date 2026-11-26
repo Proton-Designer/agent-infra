@@ -39,7 +39,7 @@ def test_the_setting_is_read_from_the_environment_and_the_renderer_is_the_hubs()
 
 
 async def test_full_mode_is_byte_identical():
-    for s, _, out in (server(), server("full", hub_says="x" + RULE), server(hub_says="Agent Hub")):
+    for s, _, out in (server(), server("full"), server(hub_says="Agent Hub")):
         assert await init(s, out) == FULL_PUSH
         assert s.compact_on() is False
 
@@ -103,3 +103,40 @@ async def test_a_compact_hub_is_followed_through_the_real_proxy(tmp_path, monkey
             assert msg["params"]["content"].endswith("\n| pushed line")
         finally:
             await child.close()
+
+
+async def test_the_rule_follows_the_hub_and_the_session_setting_only_picks_the_push_format():
+    s, _, out = server("full", hub_says="Agent Hub." + RULE)  # compact hub, full pushes asked for
+    text = await init(s, out)
+    assert text == FULL_PUSH + RULE and s.compact_on() is False
+    s, _, out = server(
+        "compact", hub_says="Agent Hub"
+    )  # full hub, compact pushes asked for: told the rule
+    text = await init(s, out)
+    assert text.endswith(RULE) and s.compact_on() is True
+
+
+@pytest.mark.parametrize("setting", ["", "compact"])
+async def test_compact_blocks_are_pushed_only_to_a_session_that_was_given_the_rule(setting):
+    s, link, out = server(setting, ready=False)
+    assert s.compact_on() is False  # before initialize
+    text = await init(s, out)
+    link.instructions = "Agent Hub." + RULE  # type: ignore[attr-defined]
+    if setting:
+        assert text.endswith(RULE) and s.compact_on() is True
+    else:  # the hub appeared later: full pushes, as the instructions describe; the rule rides on read_inbox
+        assert text == FULL_PUSH and s.compact_on() is False
+
+
+def test_pushed_messages_for_me_arrive_whole_and_other_long_room_chatter_does_not():
+    body = "k" * 3000
+    mention = {**env(4, body, room="team-kg"), "mentions": ["bob"]}
+    assert build_event(mention, True, "bob")[0].endswith("\n| " + body)
+    assert build_event(env(5, body), True, "bob")[0].endswith("\n| " + body)  # a DM
+    owner = {**env(6, body, room="team-kg"), "trust": "owner_verified", "from": {"id": "ayman"}}
+    assert build_event(owner, True, "bob")[0].endswith("\n| " + body)
+    chatter = build_event(env(7, body, room="team-kg"), True, "bob")[0]
+    assert " body:3000 " in chatter and "kkkk" * 20 not in chatter
+    assert build_event(env(8, body, room="team-kg"), True)[0].endswith(
+        "\n| " + body
+    )  # who I am unknown
