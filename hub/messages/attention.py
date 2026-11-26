@@ -41,17 +41,18 @@ RELEASE_LABEL = "held overnight"
 
 ON = False
 BUDGET = 8
+PER_SOURCE = 2  # pushes a day that any one agent can cause; the rest are held for the digest
 QUIET = ("23:00", "07:00")
 TZ = "America/Chicago"
 
 
-def configure(on: bool, budget: int, quiet: str, tz: str) -> None:
-    global ON, BUDGET, QUIET, TZ
+def configure(on: bool, budget: int, quiet: str, tz: str, per_source: int = 2) -> None:
+    global ON, BUDGET, QUIET, TZ, PER_SOURCE
     start, _, end = quiet.partition("-")
     for t in (start, end):  # a typo stops the start, loudly
         datetime.strptime(t, "%H:%M")
     ZoneInfo(tz)
-    ON, BUDGET, QUIET, TZ = on, budget, (start, end), tz
+    ON, BUDGET, QUIET, TZ, PER_SOURCE = on, budget, (start, end), tz, per_source
 
 
 def _iso(d: datetime) -> str:
@@ -92,11 +93,13 @@ async def record(
     *,
     ring: bool = False,
     pushed_at: str | None = None,
+    source: str
+    | None = None,  # the agent whose action raised it (None = the hub itself): its share of the day is limited
 ) -> None:
     """Inside the transaction that stores the message the item is about. The first class given to a message stands."""
     await c.execute(
         "INSERT OR IGNORE INTO attention_items(seq, cls, subject_key, deadline, created_at, ring, state, judged_at,"
-        " pushed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        " pushed_at, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             seq,
             cls,
@@ -107,6 +110,7 @@ async def record(
             "pushed" if pushed_at else "new",
             pushed_at,
             pushed_at,
+            source,
         ),
     )
 
@@ -119,12 +123,13 @@ async def allow(
     now: datetime | None = None,
     *,
     ring: bool = False,
+    source: str | None = None,
 ) -> bool:
     """The wake dispatcher's one question before it rings Ayman for message `seq`. A message the hub did not class when it
     stored it gets `cls`, which the dispatcher chose from its own code path."""
     now = now or datetime.now(UTC)
     async with db.write() as c:
-        await record(c, seq, cls, subject_key, None, _iso(now), ring=ring)
+        await record(c, seq, cls, subject_key, None, _iso(now), ring=ring, source=source)
     return await judge(db, seq, now)
 
 
@@ -148,6 +153,7 @@ async def collect(
                 subject=f"permission:{agent}:{since}",
                 cls=QUESTION,
                 ring=True,  # it waits on him now
+                source=agent,
                 text=f"{await _name(db, agent)} waits on a permission prompt since {hook_presence.local_hhmm(since)}.",
                 data={"alert": "permission_wait", "agent": agent},
             )
@@ -157,6 +163,7 @@ async def collect(
             dict(
                 subject=f"stuck:{s['agent_id']}:{s['sender_id']}:{s['since']}",
                 cls=INTERRUPT,
+                source=s["sender_id"] if s["sender_id"] not in ("system", "ayman") else None,
                 text=f"{await _name(db, s['agent_id'])} has not read {s['n']} message(s) from "
                 f"{await _name(db, s['sender_id'])}.",
                 data={"alert": "ladder_stuck", "agent": s["agent_id"]},
@@ -266,6 +273,16 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         if until is not None and not (cls == QUESTION and deadline and _t(deadline) <= until):
             await decided("queued", due_at=_iso(until))
             return False
+        if item["source"]:  # one agent cannot spend the day: its share, then the digest
+            async with c.execute(
+                "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE source=? AND pushed_at >= ?",
+                (item["source"], _day_start(now)),
+            ) as cur:
+                mine = await cur.fetchone()
+            assert mine is not None  # an aggregate always returns a row
+            if mine["n"] >= PER_SOURCE:
+                await decided("held")
+                return False
         async with c.execute(
             "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ?",
             (_day_start(now),),

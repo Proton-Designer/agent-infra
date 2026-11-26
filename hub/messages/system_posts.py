@@ -41,6 +41,8 @@ SHARED_TEXT = {
     ),
     "slack_ring_expired": "Slack session expired: refresh the ring session",
 }
+# the fixed lines that do not interrupt; any new one does until it is listed here
+SHARED_QUIET = frozenset({"public_exposure_recovered"})
 
 
 async def _insert(
@@ -72,8 +74,10 @@ async def _insert(
 async def insert_shared(c: aiosqlite.Connection, alert: str, *, at: str | None = None) -> int:
     """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here."""
     seq = await _insert(c, OPS_ROOM, SHARED_TEXT[alert], {"alert": alert}, at)
-    if attention.ON:  # TASK-244: of the fixed lines, only a broken public exposure interrupts
-        cls = attention.INTERRUPT if alert == "public_exposure_failed" else attention.REPORT
+    if (
+        attention.ON
+    ):  # TASK-244: something broken (the public exposure, a bridge) interrupts; a recovery does not
+        cls = attention.REPORT if alert in SHARED_QUIET else attention.INTERRUPT
         await attention.record(c, seq, cls, f"ops:{alert}", None, at or now())
     return seq
 
@@ -88,6 +92,8 @@ async def dispatch_owner(
     deadline: str | None = None,
     ring: bool = False,
     pushed_at: str | None = None,  # something outside the hub already rang him (the hub-down alarm)
+    source: str
+    | None = None,  # the agent whose action raised it: it gets a limited share of the day's pushes
     at: str | None = None,
     expires: bool = True,
 ) -> int | None:
@@ -109,6 +115,7 @@ async def dispatch_owner(
             at or now(),
             ring=ring,
             pushed_at=pushed_at,
+            source=source,
         )
     return seq
 
@@ -145,6 +152,7 @@ async def notify_owner(
     deadline: str | None = None,
     ring: bool = False,
     pushed_at: str | None = None,
+    source: str | None = None,
     at: str | None = None,
 ) -> int | None:
     async with db.write() as c:
@@ -157,6 +165,7 @@ async def notify_owner(
             deadline=deadline,
             ring=ring,
             pushed_at=pushed_at,
+            source=source,
             at=at,
         )
     await published(notifier, OWNER_ROOM, seq)

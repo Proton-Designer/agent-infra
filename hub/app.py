@@ -178,6 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.attention_budget,
             settings.attention_quiet,
             settings.attention_tz,
+            settings.attention_per_agent,
         )
         attention_task: asyncio.Task[None] | None = None
         if settings.attention:  # TASK-244

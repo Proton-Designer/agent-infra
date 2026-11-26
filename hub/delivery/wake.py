@@ -580,17 +580,19 @@ class WakeDispatcher:
     async def _owner_may(self, seq: int, row: Any) -> bool:
         """TASK-244. The class of a message the hub did not class itself comes from where it was posted, never from what it
         says: nothing an agent sends interrupts him by itself."""
-        cls, ring = attention.REPORT, False
+        cls, ring, subject, source = attention.REPORT, False, f"msg:{seq}", None
         if row["kind"] == "task_update":  # a hub-written kind: the task's own state machine
             try:
-                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+                data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
-                state = None
-            if (
-                state == "input_required"
-            ):  # an agent waits on him now: it still rings, within the budget
-                cls, ring = attention.QUESTION, True
-        return await attention.allow(self.db, seq, cls, f"msg:{seq}", self._clock(), ring=ring)
+                data = {}
+            if data.get("state") == "input_required":
+                # an agent waits on him now: it rings, once an hour per task and within that agent's share of the day
+                cls, ring, source = attention.QUESTION, True, row["sender_id"]
+                subject = f"input:{source}:{data.get('task') or seq}"
+        return await attention.allow(
+            self.db, seq, cls, subject, self._clock(), ring=ring, source=source
+        )
 
     async def _release_held(self) -> None:
         """Quiet hours are over: one ring for everything that waited."""

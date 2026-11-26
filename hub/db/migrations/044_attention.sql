@@ -12,7 +12,9 @@ CREATE TABLE attention_items (
   pushed_at TEXT,
   due_at TEXT,
   repeats INTEGER NOT NULL DEFAULT 0,
-  ring INTEGER NOT NULL DEFAULT 0   -- a question that waits on him now: it may push without a deadline
+  ring INTEGER NOT NULL DEFAULT 0,  -- a question that waits on him now: it may push without a deadline
+  source TEXT  -- the agent whose action raised it (NULL = the hub): one agent's share of the day is limited
 );
 CREATE INDEX attention_subject ON attention_items(subject_key, created_at);
+CREATE INDEX attention_source ON attention_items(source, pushed_at) WHERE source IS NOT NULL;
 CREATE INDEX attention_queued ON attention_items(due_at) WHERE state='queued';

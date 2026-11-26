@@ -77,7 +77,7 @@ async def test_the_ninth_interrupt_of_the_day_is_held_for_the_digest(on):
         "held": 1,
     }
     text = (await digest.build(on.db, at=NOON + timedelta(minutes=10)))["text"]
-    assert text.endswith("1 more held (over today's push budget).")
+    assert text.endswith("1 more held (over today's push limits).")
     assert await item(on, attention.INTERRUPT, "tomorrow", NOON + timedelta(days=1))
 
 
@@ -175,11 +175,11 @@ async def test_the_wake_gate_classes_input_required_as_a_question_that_rings(on)
         on.db, on.app.state.notifier, clock=lambda: NOON, default_tz="UTC", policy=POLICY
     )
     assert (
-        await d._owner_may(1, {"kind": "task_update", "data": '{"state": "input_required"}'})
+        await d._owner_may(1, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "input_required"}'})
         is True
     )
-    assert await d._owner_may(2, {"kind": "task_update", "data": '{"state": "working"}'}) is False
-    assert await d._owner_may(3, {"kind": "text", "data": '{"state": "input_required"}'}) is False
+    assert await d._owner_may(2, {"kind": "task_update", "sender_id": "w1", "data": '{"state": "working"}'}) is False
+    assert await d._owner_may(3, {"kind": "text", "sender_id": "w1", "data": '{"state": "input_required"}'}) is False
 
 
 async def test_the_hub_down_alarm_is_recorded_once_and_counts_but_never_rings_again(on, tmp_path):

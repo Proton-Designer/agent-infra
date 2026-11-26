@@ -447,11 +447,16 @@ def _in_quiet_hours(policies: dict[str, Any], tz_name: str, at: datetime | None 
 
 
 async def _owner_line(
-    db: Database, state: Any, text: str, alert: str, cls: str = attention.REPORT
+    db: Database,
+    state: Any,
+    text: str,
+    alert: str,
+    cls: str = attention.REPORT,
+    source: str | None = None,
 ) -> None:
     """Task titles, reasons and directive ids go to Ayman only (TASK-235): never to a room agents read."""
     await system_posts.notify_owner(
-        db, getattr(state, "notifier", None), text, {"alert": alert}, cls=cls
+        db, getattr(state, "notifier", None), text, {"alert": alert}, cls=cls, source=source
     )
 
 
@@ -532,6 +537,7 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
             f"Needs you: {title} ({team['name']}): {b['reason']}",
             f"needs-you:{b['task_id']}",
             attention.INTERRUPT,  # TASK-244: an agent is blocked on him
+            ctx.agent_id,
         )
         sent.append("owner")
         if await _send_voice(db, state, ctx, b):

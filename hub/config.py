@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # TASK-244 (HUB_ATTENTION): one dispatcher for what may interrupt Ayman; C1 defaults, all reversible
     attention: bool = False
     attention_budget: int = 8  # pushes a day
+    attention_per_agent: int = 2  # of those, at most this many caused by any one agent
     attention_quiet: str = "23:00-07:00"
     attention_tz: str = "America/Chicago"
     # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back

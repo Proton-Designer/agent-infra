@@ -121,6 +121,7 @@ async def create(
             at=_iso(now),
             cls=attention.QUESTION,  # TASK-244: a question with a deadline may push
             subject=f"ask:{ask_id}",
+            source=ctx.agent_id,
             deadline=deadline,
         )
         await audit(c, ctx.agent_id, "owner.ask", ask_id, {"options": len(choices)})
