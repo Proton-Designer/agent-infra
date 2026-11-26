@@ -250,7 +250,9 @@ async def test_a_rejected_card_stays_rejected_through_a_reopen_and_a_changed_one
 async def test_only_ayman_himself_decides_and_an_accept_names_what_he_read(hub):
     alpha, room = await team(hub, "alpha", "w1")
     tid = await done(hub, alpha, room, "w1")
-    admin = ctx("owner-tier-admin", "owner")  # the tier is not the person (an owner-tier context under another id)
+    admin = ctx(
+        "owner-tier-admin", "owner"
+    )  # the tier is not the person (an owner-tier context under another id)
     seen = (await cards.get(hub.db, OWNER, tid))["content_hash"]
     for state, given in (("validated", seen), ("rejected", None)):
         await refused(cards.decide_card(hub.db, admin, tid, state, given), 403)
