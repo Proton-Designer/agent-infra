@@ -13,7 +13,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
-from hub.teams import assignable, delivery
+from hub.teams import assignable, delivery, directive_files, reports
 from hub.teams import common as cm
 
 STATUSES = ("active", "paused", "done", "dropped")
@@ -166,6 +166,8 @@ async def get_directive(db: Database, ctx: AuthContext, did: str) -> dict[str, A
     return {
         **await _json(db, r),
         "deliveries": await delivery.states(db, did),
+        "files": await directive_files.listing(db, did),
+        **await reports.of_goal(db, did),
         "written_by": delivery.written_by(r),
         "tasks": [{"id": t["message_id"], "title": t["title"], "stage": stage_of(t["state"], bool(t["blk"])), "assignee_id": t["assignee_id"]} for t in tasks],
         "history": [{"at": h["at"], "actor": h["actor"], "action": h["action"], "detail": cm.loads(h["detail"], {})} for h in hist],
@@ -225,6 +227,16 @@ async def _check_goal(db: Database, ctx: AuthContext, r: Any) -> None:
     raise HubError(404, "directive not found")
 
 
+async def open_file(
+    db: Database, state: Any, ctx: AuthContext, did: str, file_id: str
+) -> tuple[dict[str, Any], Any]:
+    """Whoever may see the directive may read its files; an unseen directive and a missing file answer the same."""
+    r = await db.fetchone("SELECT team_id FROM goals WHERE id=?", (did,))
+    if r is None or not await _can_see(db, ctx, did, r["team_id"]):
+        raise HubError(404, "file not found")
+    return await directive_files.locate(db, state, did, file_id)
+
+
 async def create_directive(
     db: Database,
     state: Any,
@@ -236,8 +248,12 @@ async def create_directive(
     details: str | None = None,
     rank: int | None = None,
     assign: Any = None,
+    file_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     _need_write(ctx)
+    files = directive_files.check_ids(file_ids)
+    definition_of_done = cm.clean_text(definition_of_done) or ""
+    details = cm.clean_text(details)
     cm.check_title(title)
     if not (1 <= len(definition_of_done.strip()) <= 2000):
         raise HubError(422, "definition_of_done must be 1-2000 characters")
@@ -266,6 +282,7 @@ async def create_directive(
         await audit(
             c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
         )
+        await directive_files.claim(db, c, ctx, gid, files)  # before the message that mentions them
         await delivery.queue(db, c, gid, ctx, "content")  # TASK-210: same transaction: never lost
     await delivery.send_pending(db, state)
     await cm.emit(
@@ -275,7 +292,13 @@ async def create_directive(
 
 
 async def update_directive(
-    db: Database, state: Any, ctx: AuthContext, did: str, **f: Any
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    did: str,
+    *,
+    expect_version: int | None = None,
+    **f: Any,
 ) -> dict[str, Any]:
     _need_write(ctx)
     allowed = {"title", "definition_of_done", "details", "due_at", "status", "rank"}
@@ -286,10 +309,12 @@ async def update_directive(
         if k == "title":
             sets[k] = cm.check_title(v)
         elif k == "definition_of_done":
-            if not isinstance(v, str) or not (1 <= len(v.strip()) <= 2000):
+            v = cm.clean_text(v) if isinstance(v, str) else None
+            if not v or len(v) > 2000:
                 raise HubError(422, "definition_of_done must be 1-2000 characters")
-            sets[k] = v.strip()
+            sets[k] = v
         elif k == "details":
+            v = cm.clean_text(v)
             if v is not None and len(v) > 8000:
                 raise HubError(422, "details are at most 8000 characters")
             sets[k] = v
@@ -311,8 +336,30 @@ async def update_directive(
         if r is None:
             raise HubError(404, "directive not found")
         await _check_goal(db, ctx, r)
+        # the editor says which version it was looking at; checked under the write lock, so nothing can slip in between
+        if expect_version is not None and expect_version != r["version"]:
+            raise HubError(
+                409,
+                "this directive changed since you opened it: reopen it and make your edit again",
+            )
+        # "changed" is judged on the normal form of both sides; a field sent back unchanged is not written at all, so it keeps its
+        # bytes and with them its recorded author
+        same = [
+            k
+            for k in ("title", "definition_of_done", "details")
+            if k in sets and cm.clean_text(sets[k]) == cm.clean_text(r[k])
+        ]
+        for k in same:
+            del sets[k]
         changed = [k for k in delivery.FIELDS if k in sets and sets[k] != r[k]]
         status = sets.get("status", r["status"])
+        if status == "done" and r["status"] != "done":  # F10: done is accepted, not declared
+            if not reports.may_decide(ctx, r):
+                raise HubError(
+                    403, "done is set by the creator or Ayman accepting a report (report_directive)"
+                )
+        if "due_at" in sets and sets["due_at"] != r["due_at"]:
+            sets["overdue_reminded_at"] = None  # a new date is a new promise
         kind = ""  # rank alone, or nothing really new, tells nobody
         if status != r["status"]:
             kind = "content" if status == "active" else "stop"
@@ -323,9 +370,9 @@ async def update_directive(
                 {k: sets[k] for k in changed}, ctx.agent_id
             )
             sets["authors"], sets["version"] = json.dumps(authors), r["version"] + 1
-        cols = ", ".join(f"{k}=?" for k in sets)  # keys validated above
+        cols = "".join(f"{k}=?, " for k in sets)  # keys validated above
         await c.execute(
-            f"UPDATE goals SET {cols}, updated_at=? WHERE id=?", (*sets.values(), now(), did)
+            f"UPDATE goals SET {cols}updated_at=? WHERE id=?", (*sets.values(), now(), did)
         )
         await audit(c, ctx.agent_id, "directive.update", did, {"fields": sorted(sets)})
         if kind:

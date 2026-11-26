@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
 from hub.console import picker
@@ -19,6 +20,7 @@ from hub.db.conn import Database
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
+from hub.teams import directive_files, reports
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -356,6 +358,7 @@ class DbTeams(td.TeamsSource):
         return {
             **d,
             "status": status,
+            "paused": d["status"] == "paused",
             "done": prog["done"],
             "total": prog["total"],
             "assignees": [
@@ -623,8 +626,9 @@ class DbTeams(td.TeamsSource):
             raise _wrap(e) from None
 
     async def create_directive(
-        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str]
-    ) -> dict[str, Any]:
+        self, *, scope: str, title: str, done: str, due: str, details: str, assignees: list[str],
+        past_ok: bool = False, file_ids: list[str] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
         missing = []
         if not " ".join((title or "").split()):
             missing.append("a title")
@@ -643,11 +647,101 @@ class DbTeams(td.TeamsSource):
                 self.state,
                 self.ctx,
                 title=" ".join(title.split())[:200],
-                definition_of_done=done.strip()[:2000],
-                due_at=f"{due}T23:59:00.000Z" if due else None,
-                details=(details or "").strip()[:8000] or None,
+                definition_of_done=done.strip(),  # too long is refused, never silently cut (F11)
+                due_at=self._due(due, past_ok),
+                details=(details or "").strip() or None,
                 assign=assign,
+                file_ids=file_ids,
             )
+        except HubError as e:
+            raise _wrap(e) from None
+
+    def _due(self, day: str, past_ok: bool = False) -> str | None:
+        """End of that day where Ayman is, in UTC. A day already over needs an explicit yes."""
+        if not day:
+            return None
+        zone = ZoneInfo(
+            getattr(getattr(self.state, "settings", None), "wake_timezone", None) or "UTC"
+        )
+        try:
+            end = datetime.combine(date.fromisoformat(day), time(23, 59, 59), zone)
+        except ValueError:
+            raise td.TeamsError("the due date must be a date") from None
+        if end < datetime.now(zone) and not past_ok:
+            raise td.TeamsError(
+                "That date is in the past. Pick a later one, or tick the box to keep it."
+            )
+        return end.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    async def upload_directive_file(self, name: str, data: bytes) -> dict[str, Any]:
+        try:
+            return await directive_files.upload(self.db, self.state, self.ctx, name, data)
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def directive_file(self, did: str, file_id: str) -> tuple[dict[str, Any], Path]:
+        try:
+            return await dirs.open_file(self.db, self.state, self.ctx, did, file_id)
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def directive_action(self, did: str, action: str, form: dict[str, str]) -> None:
+        """Answer, accept / send back, pause / resume / cancel, edit: Ayman's own actions (TASK-210 part B)."""
+        try:
+            if action == "answer":
+                await reports.answer(
+                    self.db,
+                    self.state,
+                    self.ctx,
+                    did,
+                    form.get("question_id", ""),
+                    form.get("answer", ""),
+                )
+            elif action == "decide":
+                await reports.decide(
+                    self.db,
+                    self.state,
+                    self.ctx,
+                    did,
+                    form.get("report_id", ""),
+                    form.get("verdict") == "accept",
+                    form.get("note", ""),
+                )
+            elif action == "status":
+                status = {"pause": "paused", "resume": "active", "cancel": "dropped"}.get(
+                    form.get("to", "")
+                )
+                if status is None or (status == "dropped" and form.get("confirm") != "yes"):
+                    raise td.TeamsError(
+                        "Confirm that you want to cancel it." if status else "unknown action"
+                    )
+                await dirs.update_directive(self.db, self.state, self.ctx, did, status=status)
+            elif action == "edit":
+                seen = form.get("version", "")
+                if not seen.isdigit():
+                    raise td.TeamsError("Reopen the directive and make your edit again.")
+                now = await dirs.get_directive(self.db, self.ctx, did)
+                sets: dict[str, Any] = {}
+                for key in ("title", "definition_of_done", "details"):
+                    # compared with what the drawer showed (same version): only what Ayman altered is written as his
+                    old = cm.clean_text(now[key])
+                    if (
+                        key == "title" and old
+                    ):  # a browser shows a title without its line breaks (rows from before they were refused)
+                        old = old.replace("\n", "")
+                    if key in form and cm.clean_text(form[key]) != old:
+                        sets[key] = form[
+                            key
+                        ]  # the service normalises it, like every other writer's
+                if form.get("due"):  # empty = leave the date as it is
+                    sets["due_at"] = self._due(form["due"], form.get("past_ok") == "yes")
+                if not sets:
+                    raise td.TeamsError("Nothing changed.")
+                await dirs.update_directive(
+                    self.db, self.state, self.ctx, did, expect_version=int(seen), **sets
+                )
+            else:
+                raise td.TeamsError("unknown action")
         except HubError as e:
             raise _wrap(e) from None
 

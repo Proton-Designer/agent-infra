@@ -166,7 +166,7 @@ async def test_proxy_and_channel_push_end_to_end(tmp_path):
                 "wait_for_message",
                 "whoami",
                 "set_status",
-            } <= names and len(names) == 46
+            } <= names and len(names) == 51
             assert all("inputSchema" in t for t in tools)
 
             who = (await child.request("tools/call", {"name": "whoami", "arguments": {}}))["result"]
@@ -261,7 +261,7 @@ async def test_token_written_late_by_the_session_start_hook_is_picked_up(tmp_pat
             os.write(fd, alice.encode())
             os.close(fd)
             tools = (await first)["result"]["tools"]
-            assert len(tools) == 46  # tools/list waited for the token instead of answering empty
+            assert len(tools) == 51  # tools/list waited for the token instead of answering empty
         finally:
             await child.close()
 

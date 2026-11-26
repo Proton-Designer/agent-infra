@@ -17,7 +17,18 @@ from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import delivery, directives, discipline, files, pipeline, provision, service, stats
+from hub.teams import (
+    delivery,
+    directive_files,
+    directives,
+    discipline,
+    files,
+    pipeline,
+    provision,
+    reports,
+    service,
+    stats,
+)
 
 router = APIRouter(tags=["teams"])
 Body_ = Body(default_factory=dict)
@@ -329,8 +340,53 @@ async def create_directive(
 ) -> dict[str, Any]:
     return await directives.create_directive(
         db, _st(request), ctx, title=str(body.get("title", "")), definition_of_done=str(body.get("definition_of_done", "")),
-        due_at=body.get("due_at"), details=body.get("details"), rank=body.get("rank"), assign=body.get("assign"),
+        due_at=body.get("due_at"), details=body.get("details"), rank=body.get("rank"), file_ids=body.get("file_ids"),
+        assign=body.get("assign"),
     )  # fmt: skip
+
+
+@router.post("/v1/directive-files", status_code=201)
+async def upload_directive_file(
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """multipart field `file`; the id goes into `file_ids` of the directive being created. Size and scope are checked before the body."""
+    if "hub:directives" not in ctx.scopes:
+        raise HubError(403, "missing scope hub:directives")
+    name, data = await read_upload(request)
+    return await directive_files.upload(db, _st(request), ctx, name, data)
+
+
+async def read_upload(request: Request) -> tuple[str, bytes]:
+    raw = request.headers.get("content-length", "")
+    if not raw.isdigit():
+        raise HubError(411, "Content-Length is required")
+    if int(raw) > files.MAX_FILE + 64 * 1024:
+        raise HubError(413, "file exceeds 10 MB")
+    form = await request.form(max_files=1, max_fields=4)
+    up = form.get("file")
+    if up is None or isinstance(up, str):
+        raise HubError(422, "multipart field `file` is required")
+    return up.filename or "file", await up.read(files.MAX_FILE + 1)
+
+
+@router.get("/v1/directives/{did}/files/{file_id}")
+async def download_directive_file(
+    did: str,
+    file_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> FileResponse:
+    meta, path = await directives.open_file(db, _st(request), ctx, did, file_id)
+    return FileResponse(
+        path,
+        media_type=meta["mime"],
+        filename=meta["name"],
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/v1/directives/{did}")
@@ -401,6 +457,13 @@ async def pending_directives(
     return await delivery.pending(db, ctx.agent_id)
 
 
+def _version(body: dict[str, Any]) -> int:
+    v = body.get("version")
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise HubError(422, "version must be an integer")
+    return v
+
+
 @router.post("/v1/directives/{did}/ack")
 async def ack_directive(
     did: str,
@@ -409,13 +472,77 @@ async def ack_directive(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    v = body.get("version")
-    if not isinstance(v, int) or isinstance(v, bool):
-        raise HubError(422, "version must be an integer")
+    v = _version(body)
     acc = body.get("acceptance")
     if acc is not None and not isinstance(acc, list):
         raise HubError(422, "acceptance must be a list")
     return await delivery.ack(db, _st(request), ctx, did, v, str(body.get("plan") or ""), acc)
+
+
+@router.post("/v1/directives/{did}/questions", status_code=201)
+async def ask_directive(
+    did: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await reports.ask(
+        db,
+        _st(request),
+        ctx,
+        did,
+        _version(body),
+        body.get("questions") or [],
+        body.get("assumptions") or "",
+    )
+
+
+@router.post("/v1/directives/{did}/questions/{qid}/answer")
+async def answer_directive(
+    did: str,
+    qid: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await reports.answer(db, _st(request), ctx, did, qid, body.get("answer") or "")
+
+
+@router.post("/v1/directives/{did}/reports", status_code=201)
+async def report_directive(
+    did: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return await reports.report(
+        db,
+        _st(request),
+        ctx,
+        did,
+        _version(body),
+        body.get("items") or [],
+        body.get("summary") or "",
+    )
+
+
+@router.post("/v1/directives/{did}/reports/{rid}/decision")
+async def decide_report(
+    did: str,
+    rid: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    if not isinstance(body.get("accept"), bool):
+        raise HubError(422, "accept must be true or false")
+    return await reports.decide(
+        db, _st(request), ctx, did, rid, body["accept"], body.get("note") or ""
+    )
 
 
 @router.get("/v1/agents/me/pipeline-brief")
