@@ -32,6 +32,12 @@ def edit(old: str, new: str) -> list[dict]:
     return [{"op": "edit_note", "old_text": old, "new_text": new}]
 
 
+def state_of(db: str, pid: str) -> str:
+    found = proposals.get(db, pid)
+    assert found is not None
+    return found["state"]
+
+
 def refused(status: int, fn, *a, **kw) -> None:
     with pytest.raises(proposals.ProposalError) as e:
         fn(*a, **kw)
@@ -59,7 +65,7 @@ def test_only_the_writer_or_ayman_applies_or_rejects(world):
     for actor in ("w1", "oauth-claude-ai-cb7f", "chatgpt", "agent-hub-eng3", ""):
         refused(403, proposals.apply, db, writer, made["id"], actor)
         refused(403, proposals.reject, db, made["id"], actor)
-    assert drive.calls == [] and proposals.get(db, made["id"])["state"] == "pending"
+    assert drive.calls == [] and state_of(db, made["id"]) == "pending"
     assert proposals.apply(db, writer, made["id"], "ayman")["state"] == "applied"
 
 
@@ -69,7 +75,7 @@ def test_a_lease_blocks_a_second_applier_until_it_runs_out(world):
     now = datetime.now(UTC)
     assert proposals.lease(db, MD, "other", now) and not proposals.lease(db, MD, "third", now)
     refused(409, proposals.apply, db, writer, made["id"], "librarian", now)
-    assert drive.calls == [] and proposals.get(db, made["id"])["state"] == "pending"
+    assert drive.calls == [] and state_of(db, made["id"]) == "pending"
     later = now + timedelta(
         seconds=proposals.LEASE_S + 1
     )  # a crashed holder does not block for ever
@@ -90,7 +96,7 @@ def test_a_refused_write_is_rejected_and_a_drive_failure_leaves_it_waiting(world
     monkeypatch.setattr(drive, "update_content", boom)
     with pytest.raises(OSError):
         proposals.apply(db, writer, again["id"], "librarian")
-    assert proposals.get(db, again["id"])["state"] == "pending"
+    assert state_of(db, again["id"]) == "pending"
     assert proposals.lease(db, MD, "next")
 
 
@@ -126,7 +132,7 @@ def test_old_proposals_expire(world):
     made = proposals.add(db, MD, mt(drive, MD), edit("line one", "x"), "w1")
     later = datetime.now(UTC) + timedelta(days=proposals.EXPIRE_DAYS + 1)
     assert proposals.rows(db, "pending", now=later) == []
-    assert proposals.get(db, made["id"])["state"] == "expired"
+    assert state_of(db, made["id"]) == "expired"
 
 
 def test_the_writer_server_offers_apply_only_with_the_store(world):
