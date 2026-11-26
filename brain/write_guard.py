@@ -7,6 +7,7 @@ unrelated edit: only what the write ADDS is refused."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 
@@ -77,8 +78,40 @@ def _added(pattern: re.Pattern[str], old: str, new: str) -> bool:
     return bool(Counter(m.group(0) for m in pattern.finditer(new)) - before)
 
 
-def scan(new: str, old: str = "") -> Refusal | None:
-    """Secrets and invisible characters that `new` has and `old` did not."""
+# In a note's TEXT these are ordinary typing, not hiding: single direction marks (they cannot reorder a span, unlike the
+# overrides and isolates) anywhere, and the joiners between two Arabic-script letters (Urdu and Persian spelling).
+_MARKS = frozenset("\u200e\u200f\u061c")
+_JOINERS = frozenset("\u200c\u200d")
+_ARABIC = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFC))
+
+
+def _arabic(ch: str) -> bool:
+    """An Arabic-script letter or the mark on one."""
+    return any(a <= ord(ch) <= b for a, b in _ARABIC) and unicodedata.category(ch)[0] in "LM"
+
+
+def _hidden(text: str, strict: bool) -> Counter[str]:
+    """The invisible characters of `text` that a write may not add. `strict` (names): every one of them."""
+    out: Counter[str] = Counter()
+    for i, ch in enumerate(text):
+        if not is_invisible(ch):
+            continue
+        if not strict and (
+            ch in _MARKS
+            or (
+                ch in _JOINERS
+                and 0 < i < len(text) - 1
+                and _arabic(text[i - 1])
+                and _arabic(text[i + 1])
+            )
+        ):
+            continue
+        out[ch] += 1
+    return out
+
+
+def scan(new: str, old: str = "", *, strict: bool = False) -> Refusal | None:
+    """Secrets and invisible characters that `new` has and `old` did not. `strict`: a file or folder name, not note text."""
     # a Google Doc export escapes punctuation (`ahk\_…`): look at the text as it reads
     plain_old, plain_new = (_ESCAPED.sub(r"\1", t.removeprefix("\ufeff")) for t in (old, new))
     for what, pattern in _SECRETS:
@@ -89,7 +122,7 @@ def scan(new: str, old: str = "") -> Refusal | None:
                 "or 1Password and write where they are kept, not what they are)",
             )
     # per character: swapping one hidden character for another is an addition too
-    added = Counter(filter(is_invisible, plain_new)) - Counter(filter(is_invisible, plain_old))
+    added = _hidden(plain_new, strict) - _hidden(plain_old, strict)
     if added:
         what = (
             "a text-direction (bidi) control"
@@ -198,4 +231,4 @@ def check_name(old_name: str, new_name: str) -> Refusal | None:
         stem = new_name[:-3] if new_name.casefold().endswith(".md") else ""
         if not stem.strip(" ."):
             return ("name", "a .md note keeps the .md ending and a name before it")
-    return scan(new_name, old_name)
+    return scan(new_name, old_name, strict=True)

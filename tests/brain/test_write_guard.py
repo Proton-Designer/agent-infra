@@ -112,7 +112,7 @@ def test_a_secret_is_refused_without_repeating_it_but_an_old_one_does_not_block_
         assert write_guard.scan(prose) is None, prose
 
 
-@pytest.mark.parametrize("ch", ["\u200b", "\u200f", "\u202e", "\u2066", "\u3164", "\ufeff"])
+@pytest.mark.parametrize("ch", ["\u200b", "\u200d", "\u202e", "\u2066", "\u3164", "\ufeff"])
 def test_zero_width_and_bidi_characters_are_refused(tmp_path, ch):
     d, w = writer(tmp_path, True)
     with pytest.raises(WriteRefused, match="zero-width|bidi"):
@@ -164,7 +164,11 @@ def test_jarvis_create_and_update_go_through_the_same_guard(rig):  # noqa: F811
     drive, _, jm, _ = rig
     jm.guards = True
     parent = jm.root
-    for name, text in (("n.md", f"key {KEY}"), ("n\u202e.md", "fine"), ("n.md", "---\na: b: c\n---\n")):
+    for name, text in (
+        ("n.md", f"key {KEY}"),
+        ("n\u202e.md", "fine"),
+        ("n.md", "---\na: b: c\n---\n"),
+    ):
         with pytest.raises(JarvisRefused):
             jm.create_note(parent, name, text)
     note = jm.create_note(parent, "n.md", NOTE)
@@ -203,7 +207,6 @@ def test_refusals_are_counted_by_reason_for_doctor_without_any_note_text(monkeyp
         "\u00ad",
         "\u2060",
         "\u2063",
-        "\u061c",
         "\u2028",
         "\u115f",
         "\uffa0",
@@ -253,3 +256,29 @@ def test_a_body_fix_passes_on_an_already_broken_header_only_when_the_header_is_l
     good = "---\ntype: note\n---\n\nsome body\n"
     now_bad = write_guard.check(good, good.replace("type: note", "type: a: b"))
     assert now_bad and now_bad[0] == "frontmatter"
+
+
+# real words: Persian "mi-ravam" and "khub-surat", Urdu mixed with a number
+ZWNJ_TEXT = "\u0645\u06cc\u200c\u0631\u0648\u0645 \u062e\u0648\u0628\u200c\u0635\u0648\u0631\u062a"
+RLM_TEXT = "Order \u200f\u0642\u06cc\u0645\u062a 250\u200f rupees, \u200eABC\u200e, \u061c12"
+
+
+def test_urdu_and_persian_typing_is_not_hidden_text_but_names_stay_strict():
+    from hub.agents.label import plain
+
+    assert write_guard.scan(ZWNJ_TEXT) is None and write_guard.scan(RLM_TEXT) is None
+    assert write_guard.scan("\u0645\u06cc\u200d\u0631") is None
+    for bad in (
+        "pay\u200cment",  # a joiner between Latin letters
+        "\u0645\u200c abc",  # Arabic on one side only
+        "\u200c\u0645",
+        "\u0645\u200c\u200c\u0631",
+        "\u0645\u202e\u0631",  # an override is never ordinary
+        "\u2067\u0645\u2069",
+    ):
+        found = write_guard.scan(bad)
+        assert found and found[0] == "invisible_chars", ascii(bad)
+    for name in (ZWNJ_TEXT + ".md", "a\u200f.md"):
+        found = write_guard.check_name("a.md", name)
+        assert found and found[0] == "invisible_chars", ascii(name)
+    assert "\u200c" not in plain(ZWNJ_TEXT) and "\u200f" not in plain(RLM_TEXT)

@@ -343,7 +343,7 @@ class JarvisMemory:
     def create_folder(self, parent_id: str, name: str) -> dict[str, Any]:
         self._guard(parent_id, folder_ok=True)
         if self.guards:
-            self._refuse("create_folder", write_guard.scan(name))
+            self._refuse("create_folder", write_guard.scan(name, strict=True))
         meta = self._creator().create_folder(parent_id, _valid_name(name))
         self._log("create_folder", meta, parent=parent_id)
         return meta
@@ -355,7 +355,9 @@ class JarvisMemory:
         if len(text) > WRITE_CAP:
             raise JarvisRefused("that note is too large")
         if self.guards:
-            self._refuse("create_note", write_guard.scan(name) or write_guard.check(None, text))
+            self._refuse(
+                "create_note", write_guard.scan(name, strict=True) or write_guard.check(None, text)
+            )
         meta = self._creator().create_note(parent_id, _valid_name(name), text)
         self._log("create_note", meta, parent=parent_id, chars=len(text))
         return meta
