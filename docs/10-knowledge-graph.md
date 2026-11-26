@@ -152,7 +152,7 @@ Optionally also run the official `neo4j/mcp` server with `NEO4J_MCP_READ_ONLY=tr
 ## 7. Deployment on the Mac Mini
 
 - Neo4j container: `neo4j:2026.10` (pin the exact patch), ports bound to `127.0.0.1` only (7474 browser, 7687 Bolt). Reach the browser from the MacBook through Tailscale Serve or an SSH tunnel, never a public port.
-- Memory: `NEO4J_server_memory_heap_initial__size=512m`, `NEO4J_server_memory_heap_max__size=512m`, `NEO4J_server_memory_pagecache_size=512m`, `NEO4J_server_jvm_additional=-XX:+ExitOnOutOfMemoryError`, container `mem_limit: 1536m` [KG-12][KG-13]. `NEO4J_PLUGINS=["apoc"]` (needed by the official MCP server).
+- Memory: `NEO4J_server_memory_heap_initial__size=512m`, `NEO4J_server_memory_heap_max__size=512m`, `NEO4J_server_memory_pagecache_size=512m`, `NEO4J_server_jvm_additional=-XX:+ExitOnOutOfMemoryError`, container `mem_limit: 1536m` [KG-12][KG-13]. Host install on the Mini (Homebrew, LaunchAgent com.agent-infra.neo4j, 2026-11-26): heap 256m/256m, pagecache 64m in `$(brew --prefix neo4j)/libexec/conf/neo4j.conf` (the graph is ~7 MB; 512m/512m cost ~0.94 GB resident on a 16 GB machine). `NEO4J_PLUGINS=["apoc"]` (needed by the official MCP server).
 - Volumes: `neo4j-data`, `neo4j-logs`, `indexer-state`.
 - Health: indexer exposes `GET /healthz` (last successful poll < 5 min); brain-mcp `GET /healthz` (Neo4j reachable).
 - Shared compose file and networking: `docs/30-shared-platform.md`.
