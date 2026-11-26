@@ -20,6 +20,7 @@ from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.delivery import hook_presence
 from hub.rooms.errors import HubError
 
 TEST_AGENT = re.compile(
@@ -217,6 +218,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         c["href"] = f"/dashboard/channels/{r['room']}"
     # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
     acked = await _acked(db, owner, "ops_alert")
+    waiting_cards = await hook_presence.open_cards(db)
     since = _iso(now - timedelta(hours=OPS_HOURS))
     standalone: list[dict[str, Any]] = []
     known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
@@ -226,6 +228,8 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         (since,),
     ):
         body = r["body"] or ""
+        if r["alert"] == "permission_wait" and r["id"] not in waiting_cards:
+            continue  # TASK-232: the prompt was answered
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
             continue
         if SYSTEM_LINE.match(body.strip()):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
-    hub_hook.py session-start | prompt-submit | stop | doorbell | session-end | wait
+    hub_hook.py session-start | prompt-submit | tool | permission | stop | doorbell | session-end | wait
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -936,12 +936,66 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         _rewakes_path(),
         since_path(),
         state_dir() / f"pid-{claude_pid()}.doorbell",
+        state_dir() / f"pid-{claude_pid()}.beacon",
     ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
 
 
+# --------------------------------------------------------------------------------------------
+# TASK-232: presence beacons. A state word and nothing else, sent when it changes (or once a minute); never prints, never blocks a tool.
+# --------------------------------------------------------------------------------------------
+BEACONS = {
+    "session-start": "idle",
+    "prompt-submit": "working",
+    "tool": "working",
+    "permission": "blocked_permission",
+    "stop": "idle",
+    "session-end": "stopped",
+}
+BEACON_EVERY_S = 60.0
+BEACON_OFF_S = (
+    600.0  # the hub has the feature off (or cannot be reached): do not ask on every tool call
+)
+
+
+def beacon(event: str, data: dict[str, Any]) -> None:
+    state = BEACONS.get(event)
+    if state is None or (event == "session-end" and data.get("reason") in ("clear", "resume")):
+        return
+    try:
+        mark = state_dir() / f"pid-{claude_pid()}.beacon"
+        last, _, at = (read_private(mark) or "").partition(" ")
+        age = time.time() - float(at or 0)
+        if (last == "off" and age < BEACON_OFF_S) or (last == state and age < BEACON_EVERY_S):
+            return
+        token = session_token(safe_session_id(data.get("session_id")))
+        if not token:
+            return
+        try:
+            got = call(
+                "POST",
+                "/v1/agents/me/beacon",
+                token,
+                {"state": state},
+                0.4 if state == "stopped" else 1.0,
+            )
+            sent = state if (got or {}).get("enabled") else "off"
+        except HubError as e:
+            sent = "off" if e.status in (0, 404, 405) else ""
+        if sent:
+            write_private(mark, f"{sent} {time.time()}")
+    except (OSError, ValueError, AttributeError) as e:
+        log(f"beacon: {type(e).__name__}")
+
+
+def cmd_beacon_only(data: dict[str, Any]) -> int:
+    return 0  # PreToolUse/PostToolUse and the permission notification: main() sends the beacon
+
+
 COMMANDS = {
+    "tool": cmd_beacon_only,
+    "permission": cmd_beacon_only,
     "session-start": cmd_session_start,
     "prompt-submit": cmd_prompt_submit,
     "stop": cmd_stop,
@@ -962,7 +1016,13 @@ def main(argv: list[str]) -> int:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 64
     try:
-        return fn(read_input())
+        data = read_input()
+        if cmd == "session-end":
+            beacon(cmd, data)  # before the identity is given up
+            return fn(data)
+        code = fn(data)
+        beacon(cmd, data)
+        return code
     except Exception as e:  # a hook must never break the session
         log(f"{cmd}: unexpected {type(e).__name__}")
         return 0

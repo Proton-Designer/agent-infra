@@ -365,7 +365,15 @@ def test_plugin_files_match_the_documented_shapes():
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())[
         "hooks"
     ]  # top-level "hooks" wrapper
-    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
+    assert set(hooks) == {
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+    }
     stop = hooks["Stop"][0]["hooks"]
     assert [h.get("asyncRewake", False) for h in stop] == [False, True]
     assert stop[1]["timeout"] > 1800  # Claude Code enforces `timeout` on asyncRewake hooks
@@ -949,3 +957,31 @@ async def test_the_peek_hook_says_one_line_only_when_something_waits(tmp_path):
         assert (await e.run("stop", {"session_id": sid, "stop_hook_active": True}, env=on))[
             1
         ] == ""  # never loops
+
+
+async def test_the_presence_beacon_sends_a_state_word_when_it_changes(tmp_path, monkeypatch):
+    """TASK-232: tool and permission hooks report states; repeats inside a minute are not sent; nothing is printed."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, sid = await started(e)
+
+        async def state() -> tuple[str, str] | None:
+            r = await hub.db.fetchone(
+                "SELECT state, at FROM agent_beacons WHERE agent_id=?", (agent_id,)
+            )
+            return (r["state"], r["at"]) if r else None
+
+        assert (await state() or ("",))[0] == "idle"
+        data = {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "SECRET-COMMAND"}}
+        code, out, _ = await e.run("tool", data)
+        first = await state()
+        assert code == 0 and out == "" and first and first[0] == "working"
+        await e.run("tool", data)
+        assert await state() == first  # the same state again within a minute: not sent
+        code, out, _ = await e.run("permission", {"session_id": sid, "message": "SECRET-COMMAND"})
+        assert code == 0 and out == "" and (await state() or ("",))[0] == "blocked_permission"
+        await e.run("tool", data)
+        assert (await state() or ("",))[0] == "working"
+        await e.run("stop", {"session_id": sid})
+        assert (await state() or ("",))[0] == "idle"

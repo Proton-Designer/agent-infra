@@ -37,6 +37,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import digest
 from hub.delivery.digest_api import router as digest_router
+from hub.delivery import hook_presence
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
 from hub.delivery.librarian_gate import Gate
@@ -150,6 +151,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         morning: asyncio.Task[None] | None = None
         if settings.digest_at:
             morning = asyncio.create_task(digest.daily_loop(db, app.state, settings.digest_at))
+        permission_cards: asyncio.Task[None] | None = None
+        if settings.hook_presence:
+            permission_cards = asyncio.create_task(hook_presence.loop(db))
+        else:
+            await hook_presence.forget(db)  # nothing from an earlier run may colour presence
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -181,6 +187,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 morning.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await morning
+            if permission_cards is not None:
+                permission_cards.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await permission_cards
             if librarian is not None:
                 librarian.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -215,6 +225,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(digest_router)
+    app.include_router(hook_presence.router)
     app.include_router(tasks_router)
     app.include_router(goals_router)
     app.include_router(teams_router)
