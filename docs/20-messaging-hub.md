@@ -126,7 +126,9 @@ one given something longest ago. The choice and its reason are recorded; the mes
 broadcast; if it can never be sent the sender gets a system notice. Only Ayman grants roles (console agent popup, or
 `PUT|DELETE /v1/roles/{role}/holders/{agent}`). `list_roles` (owner and local agents) shows holders and presence only. A role address
 only ever opens a DM; reply_to and attachments are not accepted with it. Flag off: `x@` is an unknown agent, as before.
-A role nobody was ever granted is refused at send (422), never queued. A directive to `role@` with no eligible holder is refused (409) instead of queued (follow-up).
+A role nobody was ever granted is refused at send (422), never queued. A directive to `role@` with no eligible holder is created with that role listed in `waiting_for` and assigned once to the holder
+chosen when one becomes available (what its giver may still do then); it counts in the same per-sender queue cap, keeps its place
+while the directive is paused, and stops waiting when the directive is reassigned, archived, done or dropped.
 
 
 ## 7. API
