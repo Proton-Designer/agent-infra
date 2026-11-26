@@ -811,6 +811,7 @@ async def case_cards(c: Ctx) -> None:
             if isinstance(task, dict)
             else ""
         )
+        await c.tool(lead, "move_task", {"task_id": tid, "stage": "in_progress"})
         moved = await c.tool(lead, "move_task", {"task_id": tid, "stage": "complete"})
         state = rows(c.a.scratch, "SELECT state FROM tasks WHERE message_id=?", (tid,))
         if not state or state[0][0] != "completed":
