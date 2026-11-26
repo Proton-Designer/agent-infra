@@ -514,6 +514,7 @@ async def _read(
     mentions_only: bool,
     mark: bool,
     scoped: bool = False,
+    show_all: bool = False,
 ) -> dict[str, Any]:
     msgs = await fetch_inbox(
         state.db,
@@ -523,6 +524,7 @@ async def _read(
         mentions_only=mentions_only,
         limit=limit,
         addressed=scoped,
+        show_all=show_all,
     )
     shown, truncated = cap_envelopes(msgs)
     if mark:
@@ -558,10 +560,52 @@ async def read_inbox(
     room: Annotated[str | None, Field(description="only this room (id or name)")] = None,
     mentions_only: bool = False,
     mark_read: bool = True,
+    all: Annotated[  # noqa: A002
+        bool,
+        Field(
+            description="also what the hub holds back from the normal read (rooms you do not follow, events), bodies whole"
+        ),
+    ] = False,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    return await _read(state, who, limit, room, mentions_only, mark_read)
+    return await _read(state, who, limit, room, mentions_only, mark_read, show_all=all)
+
+
+async def _follow(ctx: Context, room: str, notify: str) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    found = await rooms.get_room(state.db, room)
+    if found["kind"] == "dm":
+        raise HubError(422, "a direct message is always delivered in full")
+    if await rooms.get_member(state.db, found["id"], who.agent_id) is None:
+        raise HubError(404, "you are not a member of that room")
+    async with state.db.write() as c:
+        await c.execute(
+            "UPDATE members SET notify=? WHERE room_id=? AND agent_id=?",
+            (notify, found["id"], who.agent_id),
+        )
+    return {"room": found["name"] or found["id"], "following": notify == "all"}
+
+
+@tool(
+    "Follow a room you are in: its messages reach your inbox (as a header; get_message for the body) and can wake you. @mentions, "
+    "Ayman and anything addressed to you arrive whether you follow it or not."
+)
+async def follow_room(
+    ctx: Context, room: Annotated[str, Field(max_length=80, description="room id or name")]
+) -> dict[str, Any]:
+    return await _follow(ctx, room, "all")
+
+
+@tool(
+    "Stop following a room you are in: only @mentions, Ayman and what is addressed to you still arrive; the rest stays readable with "
+    "read_inbox(all=true) or get_history."
+)
+async def unfollow_room(
+    ctx: Context, room: Annotated[str, Field(max_length=80, description="room id or name")]
+) -> dict[str, Any]:
+    return await _follow(ctx, room, "mentions")
 
 
 @tool(
