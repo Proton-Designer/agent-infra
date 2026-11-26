@@ -20,6 +20,8 @@ import httpx2
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the librarian check imports hub
+
 TAG = "smk" + uuid.uuid4().hex[:5]
 WORK = "hub:read,hub:send,hub:tasks"
 LEAD_SCOPES = WORK + ",hub:rooms,hub:directives"
