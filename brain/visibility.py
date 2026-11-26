@@ -29,6 +29,23 @@ BROKEN_PREFIX = (
     "broken frontmatter: "  # the finding's reason (W2-12): fixed words and an error class
 )
 _MAY_HIDE = re.compile(r"visib|private", re.IGNORECASE)
+# Words that say something may be restricted (the Deen domain), private, or for Ayman alone. For text that is NOT a note with a
+# header to ask (a task, a ledger line): whatever is about to leave the place it was written is checked against these.
+_SENSITIVE = re.compile(
+    "|".join(
+        [
+            *(r.rsplit("/", 1)[-1] for r in RESTRICTED),
+            r"qur.?an", r"hadith", r"sala[ht]", r"namaz", r"pray(?:er|ing)", r"tahajjud", r"fajr", r"zakat", r"ramadan",
+            r"fiqh", r"islam", r"sadaqa", r"umrah", r"\bhajj\b", r"\bdua\b",
+            r"private", r"confidential", r"personal", r"secret", r"password", r"credential", r"owner[-_ ]?only",
+            r"ayman.?s? (?:eyes )?only", r"only (?:for )?ayman", r"eyes only", r"salary", r"payslip", r"medical",
+            r"health records?", r"tax(?:es)? return", r"bank statement", r"passport", r"visa application",
+        ]
+    ),
+    re.IGNORECASE,
+)  # fmt: skip
+# Arabic-script letters: the hub cannot tell what they say, so they count
+_ARABIC = re.compile("[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufefc]")
 
 
 @dataclass(frozen=True)
@@ -49,6 +66,11 @@ def may_be_hidden(text: str) -> bool:
     whole text) is searched for the words, however they were written. A false positive only leaves a note out."""
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
     return bool(_MAY_HIDE.search(frontmatter.block(text) or text))
+
+
+def sensitive(text: str) -> bool:
+    """True when `text` may be about something restricted or private. A false positive only keeps something back."""
+    return bool(_SENSITIVE.search(text) or _ARABIC.search(text))
 
 
 def restricted(domain: str) -> bool:
