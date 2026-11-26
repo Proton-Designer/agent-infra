@@ -16,6 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from hub_teams.dialogs import MODE_FOOTERS
+
 SID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SID_ARG_RE = re.compile(r"--(?:resume|session-id)[ =]([0-9a-f-]{36})(?![\w-])")
 # the flags that make up a member's launch profile besides identity and session: kept so a restore starts it the way it was running
@@ -230,11 +232,18 @@ def input_is_empty(pane_text: str) -> bool:
     """The input box holds nothing typed (Ayman or another sender half way through a line must not lose it). Pass the STYLED capture:
     faint placeholder text of any wording then counts as empty. No prompt visible = not known to be empty. A dialog's `❯ 1. Yes`
     counts as not empty."""
-    for line in reversed(without_dim(pane_text).splitlines()):
-        s = line.strip().strip("│").strip()
-        if s.startswith("❯"):
-            rest = s[1:].strip()
-            return not rest or rest.startswith('Try "')
+    lines = [ln.strip().strip("│").strip() for ln in without_dim(pane_text).splitlines()]
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("❯"):
+            rest = lines[i][1:].strip()
+            if rest and not rest.startswith('Try "'):
+                return False
+            for below in lines[i + 1 :]:  # typed text may start on a later line of the box
+                if below.startswith("──") or any(f in below for f in MODE_FOOTERS):
+                    break
+                if below:
+                    return False
+            return True
     return False
 
 

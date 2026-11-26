@@ -3,9 +3,11 @@ identity check (anonymous or absent -> relaunch at idle only), the permission ru
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -639,3 +641,130 @@ def test_a_member_at_a_dialog_is_said_out_loud_once_after_two_minutes(idrig):
     idrig.host.panes["eng1"] = menu  # a new episode is said again
     idrig.tick(200)
     assert [to for to, _, d in idrig.hub.dms if d.get("agent_id") == E1] == [LEAD, LEAD]
+
+
+# ------------------------------------------------------------------ deploy blockers: the config file and multi-line input
+def _config(tmp_path, **extra):
+    cfg = tmp_path / "claude.json"
+    cfg.write_text(json.dumps({"mine": 1, "projects": {}, **extra}))
+    cfg.chmod(0o600)
+    return cfg
+
+
+def test_a_write_by_someone_else_between_read_and_rename_is_never_lost(
+    idrig, tmp_path, monkeypatch
+):
+    cfg, real = _config(tmp_path), os.path.realpath(idrig.home)
+    hits = {"n": 0}
+
+    def other_writer():
+        hits["n"] += 1
+        if hits["n"] <= 2:
+            d = json.loads(cfg.read_text())
+            d[f"theirs{hits['n']}"] = "x" * hits["n"]
+            cfg.write_text(json.dumps(d))
+
+    monkeypatch.setattr(trust, "_before_commit", other_writer)
+    assert trust.ensure_trusted(idrig.home, cfg) and hits["n"] == 3
+    d = json.loads(cfg.read_text())
+    assert (d["mine"], d["theirs1"], d["theirs2"]) == (1, "x", "xx")
+    assert d["projects"][real]["hasTrustDialogAccepted"] is True
+    assert not list(tmp_path.glob("claude.json.tmp-*"))
+
+
+def test_a_file_that_keeps_changing_is_given_up_on_and_left_as_theirs(idrig, tmp_path, monkeypatch):
+    cfg, n = _config(tmp_path), {"n": 0}
+
+    def busy_writer():
+        n["n"] += 1
+        cfg.write_text(json.dumps({"theirs": "y" * n["n"]}))
+
+    monkeypatch.setattr(trust, "_before_commit", busy_writer)
+    assert not trust.ensure_trusted(idrig.home, cfg)
+    assert n["n"] == 5 and json.loads(cfg.read_text()) == {"theirs": "y" * 5}
+    assert not list(tmp_path.glob("claude.json.tmp-*"))
+
+
+def test_no_write_when_already_trusted_backups_are_kept_to_five_and_a_symlink_stays(
+    idrig, tmp_path
+):
+    real = os.path.realpath(idrig.home)
+    cfg = _config(tmp_path)
+    link = tmp_path / "link.json"
+    link.symlink_to(cfg)
+    assert trust.ensure_trusted(idrig.home, link) and link.is_symlink()
+    before = (cfg.stat().st_mtime_ns, cfg.stat().st_ino)
+    assert (
+        not trust.ensure_trusted(idrig.home, cfg)
+        and (cfg.stat().st_mtime_ns, cfg.stat().st_ino) == before
+    )
+    for i in range(8):
+        cfg.write_text(json.dumps({"round": i, "projects": {}}))
+        assert trust.ensure_trusted(idrig.home, cfg)
+    backups = sorted(tmp_path.glob("claude.json.agent-teams-bak-*"))
+    assert [json.loads(b.read_text())["round"] for b in backups] == [3, 4, 5, 6, 7]
+    assert (
+        all(b.stat().st_mode & 0o777 == 0o600 for b in backups)
+        and json.loads(cfg.read_text())["projects"][real]
+    )
+
+
+def test_with_a_writer_running_alongside_the_file_stays_whole(idrig, tmp_path):
+    cfg, stop = _config(tmp_path, keep="k" * 20000), threading.Event()
+
+    def writer():
+        i = 0
+        while not stop.is_set():
+            i += 1
+            d = json.loads(cfg.read_text())
+            d["theirs"] = i
+            t = cfg.with_name("writer.tmp")
+            t.write_text(json.dumps(d))
+            os.replace(t, cfg)
+            time.sleep(0.01)
+
+    th = threading.Thread(target=writer)
+    th.start()
+    try:
+        for i in range(10):
+            home = tmp_path / f"team{i}"
+            home.mkdir()
+            trust.ensure_trusted(home, cfg)
+            d = json.loads(cfg.read_text())
+            assert d["mine"] == 1 and d["keep"] == "k" * 20000
+    finally:
+        stop.set()
+        th.join(10)
+
+
+def test_text_typed_on_a_later_line_of_the_input_box_is_not_empty():
+    box = "─" * 40 + "\n❯ {}\n{}" + "─" * 40 + "\n  me ~/x | ctx 3%\n  ⏵⏵ bypass permissions on\n"
+    assert identity.input_is_empty(box.format("", "")) and identity.input_is_empty(
+        box.format("", "\n  \n")
+    )
+    assert identity.input_is_empty(box.format("\x1b[2ma long suggestion that\n  wraps\x1b[0m", ""))
+    assert not identity.input_is_empty(box.format("", "  rm the old branch\n"))
+    assert not identity.input_is_empty(box.format("", "\n  third line\n"))
+    assert not identity.input_is_empty("❯ \n  half a thought\n  ⏵⏵ bypass permissions on\n")
+
+
+def test_the_shared_lock_is_the_one_jarvis_takes_and_holds_our_write_back(
+    idrig, tmp_path, monkeypatch
+):
+    cfg = _config(tmp_path)
+    fd = os.open(f"{cfg}.jarvis-lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # the other writer is at work
+        monkeypatch.setattr(trust, "LOCK_WAIT_S", 0.2)
+        assert not trust.ensure_trusted(idrig.home, cfg) and "hasTrust" not in cfg.read_text()
+        monkeypatch.setattr(trust, "LOCK_WAIT_S", 5.0)
+        done: list[bool] = []
+        th = threading.Thread(target=lambda: done.append(trust.ensure_trusted(idrig.home, cfg)))
+        th.start()
+        time.sleep(0.2)
+        assert not done
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        th.join(10)
+        assert done == [True]
+    finally:
+        os.close(fd)
