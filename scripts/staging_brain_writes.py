@@ -37,6 +37,7 @@ NAMES = (
     "bw: refusals counted; control without guards writes",
     "bw: playbook bullets are added, never rewritten",
     "bw: a link suggestion never names a closed note",
+    "bw: BRAIN_PPR off: search_notes is exactly v2",
 )
 
 
@@ -188,9 +189,12 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
     import uvicorn
 
     import brain.service as service
-    from brain import findings, link_suggest, nightly, proposals, rebuild_diff, write_mcp
+    from brain import findings, link_suggest, nightly, proposals, rebuild_diff, search, write_mcp
     from brain.config import BrainSettings
     from brain.mcp import __main__ as mcp_main
+    from brain.mcp.access import from_introspection
+    from brain.mcp.config import BrainMcpSettings
+    from brain.mcp.reader import Neo4jReader
 
     fake = fake_drive()
     ids = vault(fake)
@@ -504,6 +508,36 @@ async def scenarios(c: Any, url: str, work: Path, uri: str, password: str, check
             and not named and "Closing Target" not in str(bad),
             f"{good.get('state')}; target closed since: {bad.get('state')}, its title written: {named}",
         )  # fmt: skip
+
+        # W2-17: PageRank is kept off. What brain-mcp serves must be the v2 ranking, note for note
+        reader = Neo4jReader(graph._driver)  # noqa: SLF001
+        access = from_introspection({"agent_id": p1, "tier": "local", "scopes": ["brain:read"]})
+        assert access is not None
+        differ, compared = [], 0
+        for query in (
+            "alpha",
+            "beta",
+            "source",
+            "target",
+            "playbook rule",
+            "line one",
+            "gamma note",
+        ):
+            served = await c.tool(p1, "search_notes", {"query": query, "k": 10}, base=url)
+            got = (
+                [h["drive_id"] for h in served.get("results", [])]
+                if isinstance(served, dict)
+                else ["error"]
+            )
+            v2 = [h["drive_id"] for h in search.rank(await reader.corpus(access), query, 50)]
+            compared += len(got)
+            if got != v2[: len(got)] or (v2 and not got):
+                differ.append(query)
+        check(
+            15,
+            not BrainMcpSettings().ppr and compared > 0 and not differ,
+            f"{compared} hits compared; differ: {differ or 'none'}",
+        )
 
         await guards(drive, writes, ids, work, check)
     finally:
