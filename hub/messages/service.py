@@ -92,34 +92,29 @@ async def _person_spoke_at(conn: Any, room_id: str) -> int:
     return row["s"] if row else 0
 
 
-async def _mention_prev(
-    conn: Any, room_id: str, sender_id: str, mentions: list[str], now_ts: str
-) -> list[Any]:
-    """W2-1: what a post @mentioning agents in a group room continues. For each mentioned agent who has @mentioned the sender
-    since a person last spoke there: the NEWEST message of that exchange (either direction, so posting twice cannot slip past
-    the limit), if it is still inside the idle window. Without this, two agents posting top-level @mentions at each other stayed
-    at hop 0 for ever."""
+async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) -> list[Any]:
+    """W2-1: what an agent's post that @mentions someone in a group room continues. Every chain in which somebody @mentioned the
+    sender since a person last spoke there (that is what handed them the turn): the chain's NEWEST message, if it is still
+    inside the idle window. So two agents at each other, and a ring of any size (A to B to C to A), are one chain, and posting
+    twice cannot slip past the limit. Without this, top-level @mentions stayed at hop 0 for ever."""
     spoke = await _person_spoke_at(conn, room_id)
-
-    async def newest(by: str, of: str) -> Any:
+    async with conn.execute(
+        "SELECT COALESCE(m.chain_id, m.id) AS chain, MAX(m.seq) AS s FROM messages m WHERE m.room_id=? AND m.seq > ?"
+        " AND m.mentions IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?)"
+        " GROUP BY chain ORDER BY s DESC LIMIT 20",
+        (room_id, spoke, sender_id),
+    ) as cur:
+        chains = await cur.fetchall()
+    found = []
+    for r in chains:
         async with conn.execute(
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.sender_id=? AND m.seq > ? AND m.mentions IS NOT NULL "
-            "AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?) ORDER BY m.seq DESC LIMIT 1",
-            (room_id, by, spoke, of),
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.seq > ? AND (m.chain_id=? OR m.id=?)"
+            " ORDER BY m.seq DESC LIMIT 1",
+            (room_id, spoke, r["chain"], r["chain"]),
         ) as cur:
-            return await cur.fetchone()
-
-    found = []
-    for other in mentions:
-        if other == sender_id:
-            continue
-        theirs = await newest(other, sender_id)
-        if theirs is None:  # they never addressed the sender: this is not an exchange (yet)
-            continue
-        mine = await newest(sender_id, other)
-        last = mine if mine is not None and mine["seq"] > theirs["seq"] else theirs
-        if not _idle(last, now_ts):
+            last = await cur.fetchone()
+        if last is not None and not _idle(last, now_ts):
             found.append(last)
     return found
 
@@ -136,7 +131,8 @@ async def _compute_hop(
 ) -> tuple[int, str | None, str | None]:
     """(hop, chain id of the message this one continues, the id of an @mention it answers or None). Reply depth in agent-only chains (lead decision): a thread is a chain; a DM
     room is one too, threaded or not (TASK-223: answering under an OLDER message used to start the count again, so two agents could
-    loop for ever); a group post that is not a reply has hop 0 unless it @mentions an agent who @mentioned the sender (W2-1). A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
+    loop for ever); a group post that is not a reply has hop 0, except with HUB_COMMS_V2_PAIR_LIMIT set (W2-1): then an
+    @mentioning post continues the chain that @mentioned its sender. A human/owner sender or predecessor resets. With HUB_COMMS_V2_CHAINS
     a new top-level DM message after a long silence starts a new chain."""
     if not _is_agent(sender_kind, tier):
         return 0, None, None
@@ -153,8 +149,10 @@ async def _compute_hop(
             conn, room["id"]
         )  # a person anywhere in the DM reopens every thread of it
         before = [m for m in before if m is not None and m["seq"] >= spoke]
-    elif mentions:  # a group room, threaded or not
-        answered = await _mention_prev(conn, room["id"], sender_id, mentions, now_ts)
+    elif (
+        mentions and limits_cfg.PAIR_LIMIT
+    ):  # W2-1, a group room, threaded or not; with the loop caps on
+        answered = await _mention_prev(conn, room["id"], sender_id, now_ts)
         before += answered
     best: tuple[int, str | None] = (0, None)
     cause: str | None = None

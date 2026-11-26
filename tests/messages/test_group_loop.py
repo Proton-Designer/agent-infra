@@ -1,5 +1,6 @@
-"""W2-1: top-level @mention ping-pong in a group room is a chain like any other: the hop breaker and the pair breaker hold it,
-for every kind of agent (local, SDK worker, lead, cloud, external), and a person's post reopens it."""
+"""W2-1: top-level @mention loops in a group room (a pair, or a ring of any size) are one chain: the hop breaker and the pair
+breaker hold them, for every kind of agent (local, SDK worker, cloud, external), and a person's post reopens it. Part of the
+loop caps: only with HUB_COMMS_V2_PAIR_LIMIT set."""
 
 from __future__ import annotations
 
@@ -7,6 +8,13 @@ import pytest
 
 from hub.limits import manager
 from tests.hubtest import as_, hub
+
+
+@pytest.fixture(autouse=True)
+def caps_on(monkeypatch):
+    monkeypatch.setattr(
+        manager, "PAIR_LIMIT", 20
+    )  # above the hop limit: the hop breaker is what stops these
 
 
 async def room(c, *members) -> str:
@@ -109,3 +117,40 @@ async def test_unrelated_posts_stay_at_hop_zero_and_silence_ends_the_chain(tmp_p
         async with db.write() as conn:
             await conn.execute("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z'")
         assert (await post(c, rid, "alice", "bob")).json()["hop"] == 0  # outside the idle window
+
+
+@pytest.mark.parametrize(
+    "ring", [("alice", "bob", "carol"), ("alice", "bob", "carol", "dave")], ids=["3", "4"]
+)
+async def test_a_ring_of_mentions_is_one_chain_and_is_stopped_at_the_limit(tmp_path, ring):
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, *ring)
+        got = []
+        for i in range(12):
+            who, nxt = ring[i % len(ring)], ring[(i + 1) % len(ring)]
+            r = await post(c, rid, who, nxt)
+            got.append(r.json()["hop"] if r.status_code == 201 else "no")
+            if r.status_code != 201:
+                assert r.status_code == 409, r.text
+                break
+        assert got == [0, 1, 2, 3, 4, 5, "no"], got
+        for who in ring:  # whoever holds a turn in it, towards whoever: nobody carries it on
+            for other in ring:
+                if other != who:
+                    assert (await post(c, rid, who, other)).status_code == 409, (who, other)
+        assert (await post(c, rid, "ayman", ring[0])).status_code == 201
+        assert (await post(c, rid, ring[0], ring[1])).json()["hop"] == 0
+
+
+async def test_without_the_loop_caps_a_group_room_behaves_as_before(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "PAIR_LIMIT", 0)  # the default
+    async with hub(tmp_path) as (c, db):
+        rid = await room(c, "alice", "bob")
+        hops, refused = await volley(c, rid, "alice", "bob")
+        assert hops == [0] * 12 and refused == 0
+        assert (
+            await db.fetchone(
+                "SELECT 1 FROM messages WHERE room_id=? AND caused_by IS NOT NULL", (rid,)
+            )
+            is None
+        )
