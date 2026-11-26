@@ -713,8 +713,8 @@ async def group_loops(c: Ctx) -> None:
             continue
         await c.tool(eng, "claim_task", {"message_id": task["id"]})
         ack = await c.tool(eng, "send", {"room": room, "text": "on it", "mentions": [lead]})
-        done = await c.tool(eng, "update_task", {"message_id": task["id"], "state": "review"})
-        if sent(ack) and "refus" not in str(done).lower() and "Error" not in str(done):
+        done = await c.tool(eng, "update_task", {"message_id": task["id"], "task_state": "review"})
+        if sent(ack) and isinstance(done, dict):
             passed += 1
         else:
             first = first or f"round {i}: {str(ack)[-60:]} / {str(done)[-60:]}"
@@ -739,18 +739,22 @@ async def group_loops(c: Ctx) -> None:
     task = await c.tool(a, "post_task", {"title": "flip", "spec": "x", "to_agent": b})
     await c.tool(b, "claim_task", {"message_id": task["id"]})
 
+    flipped: list[bool] = []
+
     async def flip_then_send(i: int) -> Any:
         if i % 2 == 0:
             state = "input_required" if i % 4 == 0 else "working"
-            await c.tool(b, "update_task", {"message_id": task["id"], "state": state})
+            got = await c.tool(b, "update_task", {"message_id": task["id"], "task_state": state})
+            flipped.append(isinstance(got, dict))
         who, other = (a, b) if i % 2 == 0 else (b, a)
         return await c.tool(who, "send", {"to_agent": other, "text": "again"})
 
     went, why_not = await until_refused(16, flip_then_send)
     record(
         "loops: flipping a task's state does not reset the count",
-        went < 16 and "hop" in why_not,
-        f"{went} went; {why_not}",
+        # either breaker ends it (the staging pair limit of 4 comes first); a reset by a flip would defeat both
+        went < 16 and "409" in why_not and bool(flipped) and all(flipped),
+        f"{went} went, {sum(flipped)} flips; {why_not}",
     )
 
     pp = [n("gp1"), n("gp2")]
