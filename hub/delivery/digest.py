@@ -12,9 +12,8 @@ from typing import Any
 from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
-from hub.db.util import new_id, now
-from hub.delivery.reaper import _ensure_dm as ensure_system_dm
-from hub.messages import attention
+from hub.db.util import now
+from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
 
@@ -230,14 +229,11 @@ async def post_daily(db: Database, state: Any, at: str, moment: datetime) -> boo
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
             (STATE_KEY, day, now()),
         )
-        # a DM from `system` to the owner and nowhere else: the digest spans every agent, and every agent reads #ops
-        room = await ensure_system_dm(c, "system", "ayman")
-        await c.execute(
-            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-            " VALUES (?, ?, 'system', 'system', ?, '{\"alert\": \"daily_digest\"}', ?)",
-            (new_id(), room, text, now()),
+        # to Ayman only, through the one owner path (the digest spans every agent, and every agent reads #ops)
+        await system_posts.dispatch_owner(
+            c, text, {"alert": "daily_digest"}, cls=attention.ACTIVITY, expires=False
         )
-        await audit(c, None, "digest.posted", room, None)
+        await audit(c, None, "digest.posted", system_posts.OWNER_ROOM, None)
     return True
 
 

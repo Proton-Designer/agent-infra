@@ -239,7 +239,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
-        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck')"
+        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):

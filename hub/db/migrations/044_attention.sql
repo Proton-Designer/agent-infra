@@ -11,7 +11,8 @@ CREATE TABLE attention_items (
   judged_at TEXT,
   pushed_at TEXT,
   due_at TEXT,
-  repeats INTEGER NOT NULL DEFAULT 0
+  repeats INTEGER NOT NULL DEFAULT 0,
+  ring INTEGER NOT NULL DEFAULT 0   -- a question that waits on him now: it may push without a deadline
 );
 CREATE INDEX attention_subject ON attention_items(subject_key, created_at);
 CREATE INDEX attention_queued ON attention_items(due_at) WHERE state='queued';

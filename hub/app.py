@@ -181,7 +181,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         attention_task: asyncio.Task[None] | None = None
         if settings.attention:  # TASK-244
-            attention_task = asyncio.create_task(attention.loop(db, app.state.notifier))
+            attention_task = asyncio.create_task(
+                attention.loop(db, app.state.notifier, Path(settings.heartbeat_alerts))
+            )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:

@@ -580,10 +580,17 @@ class WakeDispatcher:
     async def _owner_may(self, seq: int, row: Any) -> bool:
         """TASK-244. The class of a message the hub did not class itself comes from where it was posted, never from what it
         says: nothing an agent sends interrupts him by itself."""
-        cls = attention.REPORT
-        if row["kind"] == "task_update":
-            cls = attention.QUESTION  # waiting on him, but with no deadline: digest
-        return await attention.allow(self.db, seq, cls, f"msg:{seq}", self._clock())
+        cls, ring = attention.REPORT, False
+        if row["kind"] == "task_update":  # a hub-written kind: the task's own state machine
+            try:
+                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+            except ValueError:
+                state = None
+            if (
+                state == "input_required"
+            ):  # an agent waits on him now: it still rings, within the budget
+                cls, ring = attention.QUESTION, True
+        return await attention.allow(self.db, seq, cls, f"msg:{seq}", self._clock(), ring=ring)
 
     async def _release_held(self) -> None:
         """Quiet hours are over: one ring for everything that waited."""
@@ -852,7 +859,12 @@ class WakeDispatcher:
         ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         try:
             await system_posts.notify_owner(
-                self.db, self.notifier, text, {"alert": alert, "agent": key[0]}, at=ts
+                self.db,
+                self.notifier,
+                text,
+                {"alert": alert, "agent": key[0]},
+                at=ts,
+                cls=attention.REPORT,
             )
         except Exception:  # never fail the wake loop over an alert
             log.exception("owner alert failed")

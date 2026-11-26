@@ -84,6 +84,8 @@ if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STAT
   if request "$NTFY_URL" "header = \"Title: agent-infra is down\"" \
     "data = \"The $what on the Mac Mini failed $fails checks in a row.\""; then
     : >"$STATE/alerted"
+    # the hub reads this once it is back, to record the alarm and count it against the day's push budget
+    echo "$(date +%s) $what" >>"$STATE/alerts"
   else
     echo "heartbeat: the alert could not be sent; trying again next run" >&2
   fi

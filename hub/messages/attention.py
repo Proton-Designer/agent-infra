@@ -3,11 +3,13 @@ behaves as before.
 
 Every item has a CLASS given by the code path that raises it (a constant in the hub, never read from a message):
   interrupt                          a push
-  decision, question WITH a deadline a push
+  decision, question                 a push with a deadline, or when it waits on him right now (a task in input_required, a
+                                     permission prompt)
   anything else                      no push: it is in its room and in the digest
 A push is further held back by, in this order: the same subject within 60 minutes (one push, the line counts repeats); quiet
 hours (queued, then ONE push when they end; a question whose deadline falls inside them still pushes); and the daily budget
-(then it is listed as held in the digest). The hub-down alarm (TASK-238) never passes through here: it runs outside the hub.
+(then it is listed as held in the digest). The hub-down alarm (TASK-238) rings from outside the hub, in quiet hours too (a dead hub cannot dispatch); the hub records
+it afterwards, and it counts against that day's budget.
 
 The push itself is still the hub's one channel to him, his wake setting (the wake dispatcher). With none configured, items are
 only recorded. No model, no content in any push."""
@@ -16,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -79,80 +83,128 @@ def _day_start(now: datetime) -> str:
 
 
 async def record(
-    c: Any, seq: int, cls: str, subject_key: str, deadline: str | None, at: str
+    c: Any,
+    seq: int,
+    cls: str,
+    subject_key: str,
+    deadline: str | None,
+    at: str,
+    *,
+    ring: bool = False,
+    pushed_at: str | None = None,
 ) -> None:
     """Inside the transaction that stores the message the item is about. The first class given to a message stands."""
     await c.execute(
-        "INSERT OR IGNORE INTO attention_items(seq, cls, subject_key, deadline, created_at) VALUES (?,?,?,?,?)",
-        (seq, cls, subject_key[:200], deadline, at),
+        "INSERT OR IGNORE INTO attention_items(seq, cls, subject_key, deadline, created_at, ring, state, judged_at,"
+        " pushed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            seq,
+            cls,
+            subject_key[:200],
+            deadline,
+            at,
+            int(ring),
+            "pushed" if pushed_at else "new",
+            pushed_at,
+            pushed_at,
+        ),
     )
 
 
 async def allow(
-    db: Database, seq: int, cls: str, subject_key: str, now: datetime | None = None
+    db: Database,
+    seq: int,
+    cls: str,
+    subject_key: str,
+    now: datetime | None = None,
+    *,
+    ring: bool = False,
 ) -> bool:
     """The wake dispatcher's one question before it rings Ayman for message `seq`. A message the hub did not class when it
     stored it gets `cls`, which the dispatcher chose from its own code path."""
     now = now or datetime.now(UTC)
     async with db.write() as c:
-        await record(c, seq, cls, subject_key, None, _iso(now))
+        await record(c, seq, cls, subject_key, None, _iso(now), ring=ring)
     return await judge(db, seq, now)
 
 
-async def dispatch_owner(
-    db: Database,
-    notifier: Any,
-    cls: str,
-    subject_key: str,
-    text: str,
-    data: dict[str, Any],
-    *,
-    deadline: str | None = None,
-) -> int | None:
-    """Raise one thing for Ayman: the owner-only line, with the class of the code that raises it. The push is decided when
-    the line wakes him."""
+_HEARTBEAT = re.compile(r"^(\d{9,11}) (hub and brain|hub|brain)$")
+
+
+async def collect(
+    db: Database, notifier: Any, now: datetime | None = None, alerts: Path | None = None
+) -> int:
+    """Raise, once each, what no code path posts by itself: a permission prompt left waiting (232), a message unread at the
+    end of the wake ladder (234), requests held for a usage window (237), and the hub-down alarm that rang him while the hub
+    could not (238: `alerts` is the file heartbeat.sh writes; it already rang, so it is only recorded and counted)."""
+    from hub.delivery import hook_presence, ladder, quota
     from hub.messages import system_posts
 
-    async with db.write() as c:
-        seq = await system_posts.insert_owner(
-            c, text, data, cls=cls, subject=subject_key, deadline=deadline
-        )
-    await system_posts.published(notifier, system_posts.OWNER_ROOM, seq)
-    return seq
-
-
-async def collect(db: Database, notifier: Any, now: datetime | None = None) -> int:
-    """The two things that only showed on Home before: a permission prompt left waiting (TASK-232) and a message nobody has
-    read at the end of the wake ladder (TASK-234). Each is raised once."""
-    from hub.delivery import hook_presence, ladder
-
-    found: list[tuple[str, str, dict[str, Any]]] = []
+    now = now or datetime.now(UTC)
+    found: list[dict[str, Any]] = []
     for agent, since in await hook_presence.long_waits(db):
         found.append(
-            (
-                f"permission:{agent}:{since}",
-                f"{await _name(db, agent)} waits on a permission prompt since {hook_presence.local_hhmm(since)}.",
-                {"alert": "permission_wait", "agent": agent},
+            dict(
+                subject=f"permission:{agent}:{since}",
+                cls=QUESTION,
+                ring=True,  # it waits on him now
+                text=f"{await _name(db, agent)} waits on a permission prompt since {hook_presence.local_hhmm(since)}.",
+                data={"alert": "permission_wait", "agent": agent},
             )
         )
     for s in await ladder.stuck(db):
         found.append(
-            (
-                f"stuck:{s['agent_id']}:{s['sender_id']}:{s['since']}",
-                f"{await _name(db, s['agent_id'])} has not read {s['n']} message(s) from "
+            dict(
+                subject=f"stuck:{s['agent_id']}:{s['sender_id']}:{s['since']}",
+                cls=INTERRUPT,
+                text=f"{await _name(db, s['agent_id'])} has not read {s['n']} message(s) from "
                 f"{await _name(db, s['sender_id'])}.",
-                {"alert": "ladder_stuck", "agent": s["agent_id"]},
+                data={"alert": "ladder_stuck", "agent": s["agent_id"]},
             )
         )
+    for h in await db.fetchall(
+        "SELECT agent_id, release_at, COUNT(*) AS n FROM quota_holds WHERE released_at IS NULL"
+        " GROUP BY agent_id, release_at"
+    ):
+        found.append(
+            dict(
+                subject=f"quota:{h['agent_id']}:{h['release_at']}",
+                cls=REPORT,
+                text=f"{await _name(db, h['agent_id'])} is near its usage limit: {h['n']} request(s) held until "
+                f"{quota.hhmm(h['release_at'])}.",
+                data={"alert": "quota_hold", "agent": h["agent_id"]},
+            )
+        )
+    for line in (await asyncio.to_thread(_read, alerts))[-20:] if alerts else []:
+        m = _HEARTBEAT.match(line)
+        if m and now.timestamp() - int(m.group(1)) < 2 * 86400:
+            rang = datetime.fromtimestamp(int(m.group(1)), UTC)
+            found.append(
+                dict(
+                    subject=f"hubdown:{m.group(1)}",
+                    cls=INTERRUPT,
+                    pushed_at=_iso(rang),
+                    text=f"The {m.group(2)} on the Mac Mini was down at {rang.astimezone(ZoneInfo(TZ)):%H:%M} "
+                    "(the heartbeat alarm rang you directly).",
+                    data={"alert": "hub_down"},
+                )
+            )
     raised = 0
-    for subject, text, data in found:
-        if (
-            await db.fetchone("SELECT 1 FROM attention_items WHERE subject_key=?", (subject[:200],))
-            is None
+    for item in found:
+        if await db.fetchone(
+            "SELECT 1 FROM attention_items WHERE subject_key=?", (item["subject"][:200],)
         ):
-            await dispatch_owner(db, notifier, INTERRUPT, subject, text, data)
-            raised += 1
+            continue
+        await system_posts.notify_owner(db, notifier, item.pop("text"), item.pop("data"), **item)
+        raised += 1
     return raised
+
+
+def _read(path: Path) -> list[str]:
+    try:
+        return path.expanduser().read_text().splitlines()
+    except OSError:
+        return []
 
 
 async def _name(db: Database, agent_id: str) -> str:
@@ -160,10 +212,10 @@ async def _name(db: Database, agent_id: str) -> str:
     return owner_label(agent_id, r["display_name"] if r else None)
 
 
-async def loop(db: Database, notifier: Any, every_s: float = 30.0) -> None:
+async def loop(db: Database, notifier: Any, alerts: Path | None, every_s: float = 30.0) -> None:
     while True:
         try:
-            await collect(db, notifier)
+            await collect(db, notifier, alerts=alerts)
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("attention sweep failed")
         await asyncio.sleep(every_s)
@@ -197,7 +249,7 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
             )
 
         cls, deadline = item["cls"], item["deadline"]
-        if not (cls == INTERRUPT or (cls in (DECISION, QUESTION) and deadline)):
+        if not (cls == INTERRUPT or (cls in (DECISION, QUESTION) and (deadline or item["ring"]))):
             await decided("digest")
             return False
         async with c.execute(

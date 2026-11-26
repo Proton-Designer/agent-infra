@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     attention_budget: int = 8  # pushes a day
     attention_quiet: str = "23:00-07:00"
     attention_tz: str = "America/Chicago"
+    # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back
+    heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
     wake_ladder: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit

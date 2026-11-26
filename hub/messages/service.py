@@ -19,7 +19,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import reactions, reserved, system_posts
+from hub.messages import attention, reactions, reserved, system_posts
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -243,10 +243,11 @@ async def _pair_alert(db: Database, ctx: AuthContext, room: Any, chain: str) -> 
         ) as cur:
             told = await cur.fetchone()
         if told is None:
-            await system_posts.insert_owner(
+            await system_posts.dispatch_owner(
                 c,
                 f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages in {room['name'] or room['id']}.",
                 {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
+                cls=attention.REPORT,
             )
         await audit(c, ctx.agent_id, "limit.pair", room["id"], {"chain": chain}, ok=False)
 
@@ -292,11 +293,12 @@ async def _hop_alert(db: Database, ctx: AuthContext, room: Any, root: str | None
             )
             # TODO(TASK-007): publish this alert via publish_committed once it is on main, so
             # Ayman gets a push instead of waiting for the next poll.
-            await system_posts.insert_owner(
+            await system_posts.dispatch_owner(
                 c,
                 f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
                 "are blocked until a human replies.",
                 json.loads(data),
+                cls=attention.REPORT,
             )
         await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
 

@@ -114,7 +114,7 @@ async def create(
             (ask_id, ctx.agent_id, asked, json.dumps(choices), fallback, deadline, _iso(now)),
         )
         # ids and time only: the question itself is shown on his Needs-you card, from the row above
-        seq = await system_posts.insert_owner(
+        seq = await system_posts.dispatch_owner(
             c,
             f"{ctx.agent_id} asks you a question (ask {ask_id}); its default applies {hhmm(deadline)}. Answer on Home.",
             {"alert": "owner_ask", "ask_id": ask_id, "agent": ctx.agent_id},

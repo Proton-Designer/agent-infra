@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def on(hub, monkeypatch):
 
 async def item(hub, cls, subject, now=NOON, deadline=None, text="a line") -> bool:
     async with hub.db.write() as c:
-        seq = await system_posts.insert_owner(
+        seq = await system_posts.dispatch_owner(
             c,
             text,
             {"alert": "x"},
@@ -146,12 +147,68 @@ async def test_the_wake_dispatcher_rings_him_only_when_the_dispatcher_says_so(on
     await d.on_message(seq)
     assert posts == [] and await states(on) == ["digest"]
     async with on.db.write() as c:
-        seq = await system_posts.insert_owner(
+        seq = await system_posts.dispatch_owner(
             c, "needs you", {"alert": "x"}, cls=attention.INTERRUPT, subject="s"
         )
     assert seq is not None
     await d.on_message(seq)
     assert len(posts) == 1 and "needs you" not in posts[0].content.decode()
+
+
+async def test_a_task_waiting_on_him_still_rings_and_so_does_a_permission_prompt_but_not_in_quiet_hours(
+    on,
+):
+    async with on.db.write() as c:
+        await attention.record(
+            c, 901, attention.QUESTION, "msg:901", None, attention._iso(NOON), ring=True
+        )
+        await attention.record(
+            c, 902, attention.QUESTION, "msg:902", None, attention._iso(NIGHT), ring=True
+        )
+    assert await attention.judge(on.db, 901, NOON) is True
+    assert await attention.judge(on.db, 902, NIGHT) is False
+    assert await states(on) == ["pushed", "queued"]
+
+
+async def test_the_wake_gate_classes_input_required_as_a_question_that_rings(on):
+    d = WakeDispatcher(
+        on.db, on.app.state.notifier, clock=lambda: NOON, default_tz="UTC", policy=POLICY
+    )
+    assert (
+        await d._owner_may(1, {"kind": "task_update", "data": '{"state": "input_required"}'})
+        is True
+    )
+    assert await d._owner_may(2, {"kind": "task_update", "data": '{"state": "working"}'}) is False
+    assert await d._owner_may(3, {"kind": "text", "data": '{"state": "input_required"}'}) is False
+
+
+async def test_the_hub_down_alarm_is_recorded_once_and_counts_but_never_rings_again(on, tmp_path):
+    alerts = tmp_path / "alerts"
+    alerts.write_text(
+        f"{int(NIGHT.timestamp())} hub and brain\nrubbish\n{int(NIGHT.timestamp()) - 10**6} hub\n"
+    )
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 1
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 0
+    row = await on.db.fetchone(
+        "SELECT m.body, i.cls, i.state, i.seq FROM attention_items i JOIN messages m ON m.seq=i.seq"
+    )
+    assert (row["cls"], row["state"]) == ("interrupt", "pushed") and "hub and brain" in row["body"]
+    assert (
+        await attention.judge(on.db, row["seq"], NOON) is False
+    )  # it already rang, in quiet hours
+    assert await attention.pushes_today(on.db, NOON) == 1
+
+
+async def test_held_requests_are_told_to_him_without_a_ring(on):
+    await on.make("w1")
+    async with on.db.write() as c:
+        await c.execute(
+            "INSERT INTO quota_holds(agent_id, seq, message_id, sender_id, release_at, created_at)"
+            " VALUES ('w1', 1, 'm', 'x', '2999-01-01T00:00:00.000Z', 'x')"
+        )
+    assert await attention.collect(on.db, None, NOON) == 1
+    row = await on.db.fetchone("SELECT cls, seq FROM attention_items")
+    assert row["cls"] == "report" and await attention.judge(on.db, row["seq"], NOON) is False
 
 
 async def test_a_waiting_permission_prompt_is_raised_once_naming_the_verified_id(on):
@@ -168,14 +225,14 @@ async def test_a_waiting_permission_prompt_is_raised_once_naming_the_verified_id
     )
     assert (
         row["body"].startswith("Jarvis (w1) waits on a permission prompt since ")
-        and row["cls"] == "interrupt"
+        and row["cls"] == "question"
     )
 
 
 async def test_with_the_flag_off_nothing_is_recorded(hub):
     assert attention.ON is False
     async with hub.db.write() as c:
-        await system_posts.insert_owner(c, "x", {"alert": "x"}, cls=attention.INTERRUPT)
+        await system_posts.dispatch_owner(c, "x", {"alert": "x"}, cls=attention.INTERRUPT)
         await system_posts.insert_shared(c, "public_exposure_failed")
     assert await hub.db.fetchone("SELECT 1 FROM attention_items") is None
 
@@ -198,3 +255,40 @@ def test_every_ring_of_the_owner_goes_through_the_dispatcher():
         and "self._note(OWNER" in p.read_text()
     ]
     assert others == []
+
+
+def test_nothing_reaches_the_owner_except_through_dispatch_owner():
+    """Every owner line states its class (who may write his system DM at all is test_system_posts' KNOWN_INSERTS, which no
+    longer lists the digest); nothing but the gated wake dispatcher
+    (and the heartbeat's hub-down alarm, which the hub records) can ring his phone."""
+    import ast
+
+    calls, unclassed = 0, []
+    for p in HUB.rglob("*.py"):
+        text = p.read_text()
+        assert "insert_owner" not in text, p
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if name in ("dispatch_owner", "notify_owner"):
+                    calls += 1
+                    if not any(k.arg in ("cls", None) for k in node.keywords):
+                        unclassed.append(f"{p.name}:{node.lineno}")
+    assert calls >= 10 and unclassed == []
+    pushers = sorted(
+        p.relative_to(HUB).as_posix()
+        for p in HUB.rglob("*.py")
+        if "ntfy" in p.read_text()
+        and re.search(r"\bimport httpx\b|\bfrom httpx\b|urllib\.request", p.read_text())
+    )
+    assert pushers == ["delivery/wake.py"], (
+        "a new way to push: it must be gated by the attention dispatcher"
+    )
+    scripts = sorted(
+        p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
+    )
+    assert scripts == ["heartbeat.sh"]
+    assert (
+        'echo "$(date +%s) $what" >>"$STATE/alerts"'
+        in (HUB.parent / "scripts" / "heartbeat.sh").read_text()
+    )

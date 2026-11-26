@@ -97,6 +97,8 @@ def test_a_failing_hub_or_brain_never_pings_and_three_in_a_row_alert_once(tmp_pa
     assert r.calls() == ["hub", "brain", "ntfy"]
     said = (tmp_path / "cfg_ntfy").read_text()
     assert "The hub on the Mac Mini failed 3 checks" in said and TOKEN not in said
+    [line] = (r.data / "heartbeat" / "alerts").read_text().splitlines()  # TASK-244: the hub counts it later
+    assert line.split(" ", 1)[1] == "hub" and line.split(" ", 1)[0].isdigit()
     for _ in range(3):
         r.run()
         assert r.calls() == ["hub", "brain"]  # once per outage

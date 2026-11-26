@@ -1,6 +1,6 @@
 """The only two ways the hub itself tells anyone something (TASK-235). #ops is read by EVERY agent, cloud connectors included.
 
-- `notify_owner` / `insert_owner`: for Ayman. A DM from `system` to him and nowhere else; the console's Needs-you reads it. Use
+- `dispatch_owner` / `notify_owner`: for Ayman, each with the attention class of the code that raises it (TASK-244). A DM from `system` to him and nowhere else; the console's Needs-you reads it. Use
   this for anything with a name, title, reason, client, scope, repo or token age in it, and whenever in doubt.
 - `insert_agent`: a DM from `system` to ONE agent about that agent's own queue (TASK-237: ids of what was held for it).
 - `insert_shared`: for the few lines every agent may read. It takes a KEY, never text: the words are the fixed ones below.
@@ -44,12 +44,26 @@ SHARED_TEXT = {
 
 
 async def _insert(
-    c: aiosqlite.Connection, room: str, text: str, data: dict[str, Any], at: str | None
+    c: aiosqlite.Connection,
+    room: str,
+    text: str,
+    data: dict[str, Any],
+    at: str | None,
+    expires: bool = True,
 ) -> int:
     cur = await c.execute(
         "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, expires_at)"
         " VALUES (?, ?, 'system', 'system', ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', ?, ?))",
-        (new_id(), room, text, json.dumps(data), at or now(), at or now(), f"+{KEEP_DAYS} days"),
+        # a NULL modifier gives NULL: the line never expires (the daily digest)
+        (
+            new_id(),
+            room,
+            text,
+            json.dumps(data),
+            at or now(),
+            at or now(),
+            f"+{KEEP_DAYS} days" if expires else None,
+        ),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
@@ -64,27 +78,37 @@ async def insert_shared(c: aiosqlite.Connection, alert: str, *, at: str | None =
     return seq
 
 
-async def insert_owner(
+async def dispatch_owner(
     c: aiosqlite.Connection,
     text: str,
     data: dict[str, Any],
     *,
-    at: str | None = None,
-    cls: str = attention.REPORT,  # TASK-244: how much this may interrupt him, chosen by the CALLER'S CODE, never from data
+    cls: str,  # TASK-244: how much this may interrupt him, a constant of the CALLER'S CODE, never read from data
     subject: str | None = None,
     deadline: str | None = None,
+    ring: bool = False,
+    pushed_at: str | None = None,  # something outside the hub already rang him (the hub-down alarm)
+    at: str | None = None,
+    expires: bool = True,
 ) -> int | None:
-    """A line for Ayman only, inside the caller's transaction. None (and a log line) on a hub with no owner agent: it is
-    never sent anywhere else instead."""
+    """THE way anything is put before Ayman, inside the caller's transaction: his own system DM, and with the attention
+    dispatcher on, its class. None (and a log line) on a hub with no owner agent: never sent anywhere else instead."""
     async with c.execute("SELECT 1 FROM agents WHERE id=?", (OWNER,)) as cur:
         if await cur.fetchone() is None:
             log.warning("no owner agent: system notice %s not posted", data.get("alert"))
             return None
     await _ensure_dm(c, "system", OWNER)
-    seq = await _insert(c, OWNER_ROOM, text, data, at)
+    seq = await _insert(c, OWNER_ROOM, text, data, at, expires)
     if attention.ON:
         await attention.record(
-            c, seq, cls, subject or str(data.get("alert") or f"line:{seq}"), deadline, at or now()
+            c,
+            seq,
+            cls,
+            subject or str(data.get("alert") or f"line:{seq}"),
+            deadline,
+            at or now(),
+            ring=ring,
+            pushed_at=pushed_at,
         )
     return seq
 
@@ -116,10 +140,24 @@ async def notify_owner(
     text: str,
     data: dict[str, Any],
     *,
+    cls: str,
+    subject: str | None = None,
+    deadline: str | None = None,
+    ring: bool = False,
+    pushed_at: str | None = None,
     at: str | None = None,
-    cls: str = attention.REPORT,
 ) -> int | None:
     async with db.write() as c:
-        seq = await insert_owner(c, text, data, at=at, cls=cls)
+        seq = await dispatch_owner(
+            c,
+            text,
+            data,
+            cls=cls,
+            subject=subject,
+            deadline=deadline,
+            ring=ring,
+            pushed_at=pushed_at,
+            at=at,
+        )
     await published(notifier, OWNER_ROOM, seq)
     return seq
