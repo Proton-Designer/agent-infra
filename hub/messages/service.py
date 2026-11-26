@@ -96,9 +96,16 @@ async def _person_spoke_at(conn: Any, room_id: str) -> int:
 # chain of its own; a report CLOSES its chain; the hub's decisions and events never count. `data.kind` of these is refused from
 # anyone but the hub (reserved.check_data), so a sender cannot claim it.
 _ANCHOR_SQL = (
-    "(x.kind='task' OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=x.id)"
-    " OR lower(COALESCE(json_extract(x.data,'$.kind'),'')) LIKE 'directive%'"
-    " OR lower(COALESCE(json_extract(x.data,'$.kind'),'')) IN ('ask','report','decision','event'))"
+    "(m.kind='task' OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.id)"
+    " OR lower(COALESCE(json_extract(m.data,'$.kind'),'')) LIKE 'directive%'"
+    " OR lower(COALESCE(json_extract(m.data,'$.kind'),'')) IN ('ask','report','decision','event'))"
+)
+# a chain is over once its task is up for review or finished, or a report is in it
+_CLOSED_SQL = (
+    "(EXISTS (SELECT 1 FROM tasks t WHERE (t.message_id=COALESCE(m.chain_id, m.id) OR t.message_id=m.thread_root)"
+    " AND t.state IN ('review','completed','failed','canceled'))"
+    " OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id AND x.chain_id=COALESCE(m.chain_id, m.id)"
+    " AND lower(COALESCE(json_extract(x.data,'$.kind'),''))='report'))"
 )
 
 
@@ -113,17 +120,17 @@ def _is_anchor(kind: str, task: bool, data: dict[str, Any] | None) -> bool:
 
 
 async def _mention_prev(conn: Any, room_id: str, sender_id: str, now_ts: str) -> list[Any]:
-    """W2-1: what an agent's post that @mentions someone in a group room continues. Every chain in which somebody @mentioned the
-    sender since a person last spoke there (that is what handed them the turn): the chain's NEWEST message, if it is still
-    inside the idle window. Only free chatter: a chain that a task, directive or ask started, or that holds a report, is not
-    continued (a lead handing out work and hearing back is not a loop). So two agents at each other, and a ring of any size (A to B to C to A), are one chain, and posting
-    twice cannot slip past the limit. Without this, top-level @mentions stayed at hop 0 for ever."""
+    """W2-1: what an agent's post that @mentions someone in a group room continues. Every chain in which somebody's CHATTER
+    @mentioned the sender since a person last spoke there (that is what handed them the turn): the chain's newest message, if it
+    is still inside the idle window. Handing out a task (or a directive, ask, report) is work, not chatter: being mentioned by
+    one continues nothing, so a lead dispatching and hearing back is not a loop; and a chain whose task is done or in review is
+    over. Everything else said, in a task's thread too, counts: two agents at each other, and a ring of any size, are one
+    chain, and posting twice cannot slip past the limit."""
     spoke = await _person_spoke_at(conn, room_id)
     async with conn.execute(
         "SELECT COALESCE(m.chain_id, m.id) AS chain, MAX(m.seq) AS s FROM messages m WHERE m.room_id=? AND m.seq > ?"
         " AND m.mentions IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value=?)"
-        f" AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id AND (x.id=COALESCE(m.chain_id, m.id)"
-        f" OR x.chain_id=COALESCE(m.chain_id, m.id)) AND {_ANCHOR_SQL})"
+        f" AND NOT {_ANCHOR_SQL} AND NOT {_CLOSED_SQL}"
         " GROUP BY chain ORDER BY s DESC LIMIT 20",
         (room_id, spoke, sender_id),
     ) as cur:

@@ -8,11 +8,14 @@ from typing import Any, cast
 
 import pytest
 
+from hub.agents.service import create_permanent
+from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.limits import manager
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from tests.hubtest import as_, hub
+from tests.mcp.conftest import parse, with_env
 
 
 @pytest.fixture(autouse=True)
@@ -240,3 +243,127 @@ async def test_nobody_but_the_hub_can_claim_the_anchoring_kinds(tmp_path):
         for kind in ("ask", "report", "decision", "event", "directive"):
             r = await post(c, rid, "alice", "bob", data={"kind": kind})
             assert r.status_code == 422, kind
+
+
+async def _team(env):
+    from hub.limits import Limits
+
+    env.app.state.limits = Limits(
+        agent_per_min=10**6, room_per_min=10**6, tool_calls_per_min=10**6, room_ops_per_min=10**6
+    )
+    await create_permanent(
+        env.app.state.db,
+        None,
+        id="ayman",
+        kind="human",
+        tier="owner",
+        scopes=sorted(sc.ALL_SCOPES),
+        allow_owner=True,
+    )
+    for who in ("lead", "e1", "e2", "e3"):
+        await env.agent(who)
+    async with env.session("lead") as s:
+        made = parse(
+            await s.call_tool(
+                "create_room", {"name": "work", "members": ["e1", "e2", "e3", "ayman"]}
+            )
+        )
+    assert isinstance(made, dict), made
+    return made["id"]
+
+
+@with_env
+async def test_over_the_mcp_tools_fifty_dispatch_and_report_rounds_pass_and_plain_rings_are_stopped(
+    env,
+):
+    rid = await _team(env)
+    async with (
+        env.session("lead") as lead,
+        env.session("e1") as e1,
+        env.session("e2") as e2,
+        env.session("e3") as e3,
+    ):
+        eng = {"e1": e1, "e2": e2, "e3": e3}
+        for n in range(50):
+            who = ("e1", "e2", "e3")[n % 3]
+            work = parse(
+                await lead.call_tool(
+                    "post_task", {"room": rid, "title": f"t{n}", "spec": "do it", "mentions": [who]}
+                )
+            )
+            assert "id" in work, (n, work)
+            claimed = await eng[who].call_tool("claim_task", {"message_id": work["id"]})
+            assert not claimed.is_error, (n, parse(claimed))
+            done = await eng[who].call_tool(
+                "update_task", {"message_id": work["id"], "task_state": "completed"}
+            )
+            assert not done.is_error, (n, parse(done))
+            said = parse(
+                await eng[who].call_tool(
+                    "send", {"room": rid, "text": "done", "mentions": ["lead"]}
+                )
+            )
+            assert said.get("hop") == 0, (n, said)  # even a plain "done" after it does not pile up
+        # got the mention: the engineers are woken by a task meant for them
+        got = parse(await e1.call_tool("read_inbox", {"mentions_only": True, "limit": 50}))
+        assert any(m["kind"] == "task" for m in got["messages"])
+        for ring in (("e1", "e2", "e3"), ("lead", "e1", "e2", "e3")):
+            sessions = {"lead": lead, **eng}
+            hops, stopped = [], False
+            for i in range(14):
+                a, b = ring[i % len(ring)], ring[(i + 1) % len(ring)]
+                r = await sessions[a].call_tool("send", {"room": rid, "text": "x", "mentions": [b]})
+                if r.is_error:
+                    stopped = True
+                    break
+                hops.append(parse(r)["hop"])
+            assert stopped and max(hops) == 5, (ring, hops)
+            await _person_speaks(env, rid)  # reopened before the next ring
+
+
+async def _person_speaks(env, rid):
+    owner = AuthContext("ayman", "human", "owner", "permanent", None, frozenset(sc.ALL_SCOPES), "t")
+    await messages.send_message(env.app.state.db, owner, rid, "go on", limits=cast(Any, Free()))
+
+
+@with_env
+async def test_a_task_thread_cannot_be_used_to_dodge_the_limit_and_a_finished_task_closes_its_chain(
+    env,
+):
+    rid = await _team(env)
+    async with env.session("lead") as lead, env.session("e1") as e1:
+        work = parse(
+            await lead.call_tool(
+                "post_task", {"room": rid, "title": "t", "spec": "s", "mentions": ["e1"]}
+            )
+        )
+        got, stopped = [], False
+        for i in range(30):
+            # one side always answers inside the task's thread, the other at the top level (eng2's probe)
+            who, to, kw = (e1, "lead", {"reply_to": work["id"]}) if i % 2 == 0 else (lead, "e1", {})
+            r = await who.call_tool("send", {"room": rid, "text": "x", "mentions": [to], **kw})
+            if r.is_error:
+                stopped = True
+                break
+            got.append(parse(r)["hop"])
+        assert stopped and len(got) < 12, got
+
+        await _person_speaks(env, rid)  # the stopped exchange stays shut until then
+        other = parse(
+            await lead.call_tool(
+                "post_task", {"room": rid, "title": "u", "spec": "s", "mentions": ["e1"]}
+            )
+        )
+        await e1.call_tool("claim_task", {"message_id": other["id"]})
+        first = parse(
+            await e1.call_tool(
+                "send", {"room": rid, "text": "q", "mentions": ["lead"], "reply_to": other["id"]}
+            )
+        )
+        assert isinstance(first, dict), first
+        await e1.call_tool("update_task", {"message_id": other["id"], "task_state": "review"})
+        # being mentioned in a finished task's thread continues nothing: the next plain message starts from zero
+        later = parse(
+            await lead.call_tool("send", {"room": rid, "text": "thanks", "mentions": ["e1"]})
+        )
+        assert isinstance(later, dict) and later["hop"] == 0, later
