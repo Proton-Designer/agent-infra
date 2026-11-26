@@ -590,7 +590,8 @@ async def _follow(ctx: Context, room: str, notify: str) -> dict[str, Any]:
 
 @tool(
     "Follow a room you are in: its messages reach your inbox (as a header; get_message for the body) and can wake you. @mentions, "
-    "Ayman and anything addressed to you arrive whether you follow it or not."
+    "Ayman and anything addressed to you arrive whether you follow it or not.",
+    public=False,
 )
 async def follow_room(
     ctx: Context, room: Annotated[str, Field(max_length=80, description="room id or name")]
@@ -600,7 +601,8 @@ async def follow_room(
 
 @tool(
     "Stop following a room you are in: only @mentions, Ayman and what is addressed to you still arrive; the rest stays readable with "
-    "read_inbox(all=true) or get_history."
+    "read_inbox(all=true) or get_history.",
+    public=False,
 )
 async def unfollow_room(
     ctx: Context, room: Annotated[str, Field(max_length=80, description="room id or name")]

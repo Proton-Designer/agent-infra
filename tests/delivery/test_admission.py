@@ -131,3 +131,10 @@ async def test_replying_in_a_thread_makes_it_mine(tmp_path, monkeypatch):
         await post(c, quiet, "carol", "elsewhere " + LONG, thread_root=other["id"])
         got = await read(db)
         assert [m["content"].split()[0] for m in got] == ["follow-up"] and "lite" not in got[0]
+
+
+def test_public_connectors_never_get_follow_or_unfollow():
+    """They are listed only with HUB_ADMISSION, so they must not be in the public set (the public listing equals that set)."""
+    from hub.mcp import tools
+
+    assert not tools.REGISTRY["follow_room"].public and not tools.REGISTRY["unfollow_room"].public
