@@ -196,7 +196,7 @@ async def test_similar_tasks_never_validate_each_other_only_ayman_does(hub):
     q = "flaky inbox pagination test"
     assert {c["state"] for c in await cards.find(hub.db, ctx("w1"), q, k=10)} == {"draft"}
     assert await cards.find(hub.db, ctx("w1"), q, validated_only=True) == []
-    await cards.decide_card(hub.db, OWNER, second, "validated")
+    await accept(hub, second)
     got = await cards.find(hub.db, ctx("w1"), q, k=10)
     assert got[0]["id"] == second and got[0]["state"] == "validated"
     assert {c["id"]: c["state"] for c in got} == {
@@ -204,6 +204,11 @@ async def test_similar_tasks_never_validate_each_other_only_ayman_does(hub):
         first: "draft",
         review: "draft",
     }
+
+
+async def accept(hub, tid: str) -> None:
+    seen = (await cards.get(hub.db, OWNER, tid))["content_hash"]
+    await cards.decide_card(hub.db, OWNER, tid, "validated", seen)
 
 
 async def add_decision(hub, tid: str, text: str) -> None:
@@ -242,6 +247,37 @@ async def test_a_rejected_card_stays_rejected_through_a_reopen_and_a_changed_one
     assert (await cards.get(hub.db, ctx("w1"), tid))["state"] == "draft"
 
 
+async def test_only_ayman_himself_decides_and_an_accept_names_what_he_read(hub):
+    alpha, room = await team(hub, "alpha", "w1")
+    tid = await done(hub, alpha, room, "w1")
+    admin = ctx(
+        "owner-tier-admin", "owner"
+    )  # the tier is not the person (an owner-tier context under another id)
+    seen = (await cards.get(hub.db, OWNER, tid))["content_hash"]
+    for state, given in (("validated", seen), ("rejected", None)):
+        await refused(cards.decide_card(hub.db, admin, tid, state, given), 403)
+    await refused(cards.get(hub.db, admin, tid), 404)  # nor does the tier open other teams' cards
+    await refused(cards.decide_card(hub.db, OWNER, tid, "validated"), 422)
+    await refused(cards.decide_card(hub.db, OWNER, tid, "validated", "0" * 64), 409)
+    token = await hub.make("w7")
+    r = await hub.client.post(f"/v1/cards/{tid}/accept", headers=hub.h(token))
+    assert r.status_code == 422  # no content_hash
+    assert (await cards.get(hub.db, ctx("w1"), tid))["state"] == "draft"
+
+
+async def test_a_rejection_outlives_a_change_of_references_only(hub):
+    alpha, room = await team(hub, "alpha", "w1")
+    tid = await done(hub, alpha, room, "w1")
+    await cards.decide_card(hub.db, OWNER, tid, "rejected")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET result_ref=NULL WHERE message_id=?", (tid,))
+    await refused(cards.get(hub.db, ctx("w1"), tid), 404)
+    await add_decision(hub, tid, "something new to say")
+    assert (await cards.get(hub.db, ctx("w1"), tid))["state"] == "draft"
+    await accept(hub, tid)
+    assert (await cards.get(hub.db, ctx("w1"), tid))["state"] == "validated"
+
+
 async def test_off_by_default(hub, monkeypatch):
     monkeypatch.delenv("BRAIN_CASE_CARDS")
     token = await hub.make("w9")
@@ -251,4 +287,6 @@ async def test_off_by_default(hub, monkeypatch):
     assert (await hub.client.get("/v1/agents/me/cards?q=anything", headers=hub.h(token))).json()[
         "cards"
     ] == []
-    assert (await hub.client.post("/v1/cards/x/accept", headers=hub.h(token))).status_code == 403
+    assert (
+        await hub.client.post("/v1/cards/x/accept?content_hash=a", headers=hub.h(token))
+    ).status_code == 403
