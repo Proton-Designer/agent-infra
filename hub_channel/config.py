@@ -38,6 +38,7 @@ class Settings:
     session_id: str = ""  # CLAUDE_CODE_SESSION_ID
     session_dir: Path = field(default_factory=_default_session_dir)
     push: bool = False  # HUB_CHANNEL_PUSH=1: declare claude/channel and push DMs/mentions
+    comms_format: str = ""  # HUB_COMMS_FORMAT=compact|full; empty = follow the hub (TASK-225)
     wait_s: float = 45.0  # long-poll window (hub caps it at 50)
     token_wait_s: float = 20.0  # how long tools/list waits for the SessionStart hook's token file
     max_pushes_per_min: int = 20
@@ -73,6 +74,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
     return Settings(
         hub_url=check_hub_url(e.get("HUB_URL", "http://127.0.0.1:8700")),
         token=e.get("HUB_TOKEN", ""),
+        comms_format=e.get("HUB_COMMS_FORMAT", "").strip().lower(),
         token_file=e.get("HUB_TOKEN_FILE", ""),
         session_id=e.get("CLAUDE_CODE_SESSION_ID", ""),
         session_dir=Path(

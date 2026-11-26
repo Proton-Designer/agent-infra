@@ -80,6 +80,9 @@ class HubLink:
         self._task: asyncio.Task[None] | None = None
         self.token_error: str | None = None
         self.connects = 0
+        self.instructions: str | None = (
+            None  # the hub's server instructions, kept from the last connect (TASK-225)
+        )
 
     # --- lifecycle -------------------------------------------------------------------------
     async def start(self) -> None:
@@ -122,7 +125,8 @@ class HubLink:
                     streamable_http_client(self.url, http_client=http) as (r, w),
                     ClientSession(r, w) as session,
                 ):
-                    await session.initialize()
+                    hello = await session.initialize()
+                    self.instructions = getattr(hello, "instructions", None)
                     self._session = session
                     self.connects += 1
                     self._worked = False

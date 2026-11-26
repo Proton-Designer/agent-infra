@@ -193,6 +193,7 @@ async def reap_once(
         await presence.sweep_stale()
     async with db.write() as c:  # TASK-183: receipts older than 30 days are not shown any more
         await c.execute("DELETE FROM receipt_events WHERE at < ?", (in_seconds(-30 * 86400),))
+        await c.execute("DELETE FROM comms_stats WHERE at < ?", (in_seconds(-30 * 86400),))
     return reaped
 
 

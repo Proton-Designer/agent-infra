@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import time
@@ -28,10 +29,12 @@ from hub.delivery.inbox import fetch_inbox
 from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.limits import manager as limits_manager
+from hub.mcp import compact
 from hub.mcp.auth import agent_of, app_of
 from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments, reactions
 from hub.messages import service as messages
+from hub.messages import stats as comms_stats
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
@@ -63,6 +66,9 @@ def _detail(e: HTTPException) -> str:
     return f"{e.status_code}: {d}"
 
 
+MEASURED = frozenset({"read_inbox", "wait_for_message", "get_history", "get_message"})
+
+
 def tool(description: str, *, read_only: bool = False, public: bool = True):
     """Register a tool: audits the call, converts HubError/HTTPException to a tool error."""
 
@@ -85,6 +91,13 @@ def tool(description: str, *, read_only: bool = False, public: bool = True):
                 await _audit(state, who, name, kw, False, "internal error")
                 raise ToolError("500: internal error") from None
             await _audit(state, who, name, kw, True, None, result)
+            if (
+                name in MEASURED
+                and isinstance(result, dict)
+                and (result.get("messages") or result.get("message"))
+            ):
+                with contextlib.suppress(Exception):  # measuring never fails a call
+                    await comms_stats.record(state.db, who.agent_id, name, result)
             return result
 
         REGISTRY[name] = Spec(wrapper, description, read_only, public)
@@ -485,13 +498,14 @@ async def _read(
     )
     if mark and notices:
         await reactions.advance(state.db, who.agent_id, notices[-1]["id"])
-    return {
-        "note": MSG_NOTE,
-        "messages": shown,
+    rest = {
         "reactions": notices,
         "more": truncated or len(msgs) >= limit,
         "marked_read": bool(mark and shown),
     }
+    if compact.FORMAT == "compact":
+        return compact.result(shown, me=who.agent_id, **rest)
+    return {"note": MSG_NOTE, "messages": shown, **rest}
 
 
 @tool(
@@ -574,7 +588,23 @@ async def get_history(
     next_before = res["next_before"]
     if truncated and shown:
         next_before = shown[0]["seq"]
+    if compact.FORMAT == "compact":
+        return compact.result(shown, me=who.agent_id, next_before=next_before, truncated=truncated)
     return {"note": MSG_NOTE, "messages": shown, "next_before": next_before, "truncated": truncated}
+
+
+@tool(
+    "One message in full by its id (the whole body and data), when a compact listing showed only body:N. You must be a member of its "
+    "room. " + MSG_NOTE,
+    read_only=True,
+)
+async def get_message(
+    ctx: Context, message_id: Annotated[str, Field(max_length=64)]
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    env = await messages.get_one(state.db, who, message_id)
+    return {"note": MSG_NOTE, "message": env}
 
 
 @tool(

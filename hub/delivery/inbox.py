@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
+from hub.messages import stats as comms_stats
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["inbox"])
@@ -105,7 +107,10 @@ async def inbox(
                 msgs
             ):  # TASK-185: handed to this caller (hub_channel long-polls here, not /v1/stream)
                 await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
-            return {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+            out = {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+            with contextlib.suppress(Exception):  # TASK-224: measuring never fails a read
+                await comms_stats.record(db, ctx.agent_id, "rest.inbox", out)
+            return out
         remaining = deadline - time.monotonic()
         if remaining <= 0 or notifier.take_poke(
             ctx.agent_id
