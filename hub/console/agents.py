@@ -106,6 +106,7 @@ def flags_of(
     team_status: str,
     wake: Any,
     wake_age_s: float | None,
+    blocked: bool = False,
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
@@ -115,6 +116,10 @@ def flags_of(
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
     if identity_lost:
         out.append(("needs attention", "bad", "Running without its hub identity"))
+    if blocked:
+        out.append(
+            ("blocked in a long command", "warn", "Messages are waiting while one command runs")
+        )
     if team_status in TEAM_FLAGS:
         out.append(
             (TEAM_FLAGS[team_status], "bad" if team_status == "failed" else "warn", "Its team")
@@ -210,6 +215,12 @@ async def agent_cards(
             "SELECT agent_id FROM team_member_state WHERE identity = 'lost' AND state <> 'down'"
         )
     }
+    blocked = {  # TASK-214: the supervisor's report, kept only while the state is not down
+        r["agent_id"]
+        for r in await db.fetchall(
+            "SELECT agent_id FROM team_member_state WHERE blocked_since IS NOT NULL AND state <> 'down'"
+        )
+    }
     renewable = {  # a cloud connector's access token lasts an hour: a live refresh token means it can still connect
         r["agent_id"]
         for r in await db.fetchall(
@@ -294,6 +305,7 @@ async def agent_cards(
             team_status=teams[aid]["team_status"] if aid in teams else "",
             wake=bool(w["ok"]) if w else None,
             wake_age_s=_age_s(w["at"], now) if w else None,
+            blocked=aid in blocked and aid in teams,
         )
         dev = devices[device_of(a)]
         if card["plumbing"]:

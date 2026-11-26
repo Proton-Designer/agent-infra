@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 
+from hub_teams.jobs import NEVER_BLOCK, USE_LANES
 from hub_teams.spec import Member, Policies, TeamSpec
 
 # TASK-188: the team pipeline is mandatory, for leads and members, in every team, however old. The hub enforces it (reminder, team-page
@@ -115,6 +116,8 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 ## Pipeline rule (hard)
 {PIPELINE_RULE}
 
+{NEVER_BLOCK} {USE_LANES}
+
 ## Work rules
 - One task in flight. Move it through the pipeline stages honestly: backlog, in progress, blocked, review, complete.
 - Review by risk: low risk = one review by someone else; high risk (migrations, permissions, process launching, money, deletion) = code
@@ -208,6 +211,8 @@ def managed_block(spec: TeamSpec) -> str:
 ## Agent team: {spec.name} (`{spec.slug}`)
 @.agent-team/TEAM.md
 {PIPELINE_RULE}
+
+{NEVER_BLOCK} {USE_LANES}
 Your own role file is `.agent-team/ROLE-<your agent id>.md` (your agent id is in `$AGENT_TEAM_AGENT` and in the SessionStart text); it is
 injected at every session start, and you re-read it after any compaction.
 {END}"""
@@ -335,4 +340,6 @@ The supervisor does the same by itself; these steps are for doing it by hand.
 
 ## Pipeline rule (hard)
 {PIPELINE_RULE}
+
+{NEVER_BLOCK} {USE_LANES}
 """
