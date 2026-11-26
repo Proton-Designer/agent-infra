@@ -14,6 +14,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery.reaper import _ensure_dm as ensure_system_dm
+from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.digest")
@@ -155,7 +156,7 @@ def _line(row: dict[str, Any]) -> str:
     return f"- {row['agent']}: " + "; ".join(parts)
 
 
-def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS) -> str:
+def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency: str = "") -> str:
     total = {k: sum(r[k] for r in rows) for k in ("done", "in_progress", "unread_by_ayman")}
     lines = [
         "Hub digest",
@@ -169,13 +170,19 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS) -> str:
         if row["team"] != team:
             add.insert(0, f"\n{row['team'] or 'No team'}")
         grown = size + sum(len(x) + 1 for x in add)
-        if grown > cap - 100:  # room for the last line
+        if grown > cap - 100 - len(latency):  # room for the last line
             lines.append(
                 f"... {len(rows) - i} more agents not shown (narrow with a team or an agent)"
             )
             break
         lines, size, team = lines + add, grown, row["team"]
-    return "\n".join([*lines, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
+    tail = [f"\n{latency}"] if latency else []
+    return "\n".join([*lines, *tail, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
+
+
+def latency_line(by_kind: dict[str, dict[str, Any]]) -> str:
+    parts = [f"{k} {v['p50_s']:g}/{v['p95_s']:g}" for k, v in by_kind.items() if v["read"]]
+    return "read after, seconds p50/p95: " + ", ".join(parts) if parts else ""
 
 
 async def build(
@@ -198,7 +205,8 @@ async def build(
         if t is None:
             raise HubError(404, "no such team")
         rows = [r for r in rows if r["team"] == t["name"]]
-    return {"since": start, "agents": rows, "text": render(rows, start)}
+    latency = latency_line(await comms_stats.read_latency(db, start))
+    return {"since": start, "agents": rows, "text": render(rows, start, latency=latency)}
 
 
 # ------------------------------------------------------------------------------------------- the morning push (off by default)

@@ -99,6 +99,21 @@ def at_prompt(pane: str) -> bool:
     )
 
 
+def empty_prompt(pane: str) -> bool:
+    """The input box is showing with NOTHING in it: a bare prompt glyph, closed by the box's lower border or the mode footer on
+    the very next line, and no dialog. Anything typed there (by a person, or a second line of it) makes this False."""
+    if not at_prompt(pane):
+        return False
+    lines = _lines(pane)
+    for i in range(len(lines) - 1, max(len(lines) - 8, 0) - 1, -1):
+        if lines[i].startswith("❯"):
+            below = lines[i + 1].strip() if i + 1 < len(lines) else ""
+            return lines[i].strip() == "❯" and (
+                below.startswith("─") or any(f in below for f in MODE_FOOTERS)
+            )
+    return False
+
+
 def settle(
     get_pane: Callable[[], str],
     key: Callable[[str], None],

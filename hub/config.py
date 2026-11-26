@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
     # TASK-232: presence from the Claude Code plugin's hook beacons, and a card for a long permission wait
     hook_presence: bool = False
+    # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
+    wake_ladder: bool = False
     reaper_interval_s: float = 60  # 0 disables the reaper loop
     token_rotate_days: int = (
         90  # #ops reminder for permanent-agent tokens older than this (0 = off)

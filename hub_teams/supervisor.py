@@ -37,6 +37,9 @@ REPORT_EVERY_S = 30.0
 CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
 BACKOFF_CAP_S = 300.0
+# TASK-234: a fixed line, no content (ADR 0008)
+DOORBELL_TEXT = "Check your hub inbox: read_inbox with mentions_only=true first"
+DOORBELL_SETTLE_S = 1.0
 CRASHLOOP_N = 4  # more than this many restarts inside 10 minutes = a crash loop
 # TASK-204: restore and identity
 DEAD_FOR_S = 20.0  # an adopted window must look dead this long (someone may be restarting claude in it by hand)
@@ -97,6 +100,7 @@ class TeamSupervisor:
             log=lambda s: self.log("teardown", msg=s),
         )
         self._last_report: dict[str, float] = {}
+        self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
         self.procs = procs
         self._live: dict[
             str, dict[str, bool]
@@ -441,6 +445,29 @@ class TeamSupervisor:
                 time.sleep(gap)
         return True
 
+    def ring_doorbells(self, spec: TeamSpec, status: str, mem: dict[str, Any]) -> None:
+        """TASK-234 rung 3: type the fixed doorbell line into a member's pane. Only into an EMPTY input box that is plainly
+        waiting: never the lead (Ayman types there), never while a dialog or permission prompt shows, never mid-turn or during a
+        compaction. A request that does not fit is dropped; the ladder goes on to its next rung."""
+        wanted = self._doorbells.pop(spec.slug, set())
+        if status != "running":
+            return
+        for m in spec.members:
+            if m.agent_id not in wanted or m.agent_id == spec.lead.agent_id:
+                continue
+            if mem.get("ops", {}).get(m.agent_id) or not self.launcher.member_alive(spec, m):
+                continue
+            first = self._pane(spec, m)
+            if not (dialogs.empty_prompt(first) and not policies.pane_busy(first)):
+                self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
+                continue
+            time.sleep(DOORBELL_SETTLE_S)
+            if self._pane(spec, m) != first:  # something is happening in there
+                self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
+                continue
+            self.t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
+            self.log("doorbell", team=spec.slug, member=m.agent_id)
+
     def _tell(self, spec: TeamSpec, m: Member, text: str) -> None:
         self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
 
@@ -773,6 +800,7 @@ class TeamSupervisor:
             self.check_identity(spec, status, now)
             self.check_dialogs(spec, now)
             self.observe(spec, status, now)
+            self.ring_doorbells(spec, status, self.reg.memory(spec.slug))
             return
         self.check_identity(spec, status, now)
         self.check_dialogs(spec, now)
@@ -849,6 +877,7 @@ class TeamSupervisor:
             facts.append({"agent_id": m.agent_id, "state": state, "ctx_pct": pct, "at": _iso(now)})
         self.reg.save_memory(spec.slug, mem)
         self._report(spec, now, status, facts)
+        self.ring_doorbells(spec, status, mem)
 
     # ------------------------------------------------------------------ crash restart with backoff
     def _restart(
@@ -1014,6 +1043,11 @@ class TeamSupervisor:
             self.log("report_failed", team=spec.slug, error=str(e))
             return
         self._events.get(spec.slug, set()).difference_update(events)
+        ring = out.get("doorbells") if isinstance(out, dict) else None
+        if isinstance(
+            ring, list
+        ):  # TASK-234: rung by the main loop, never from the heartbeat thread
+            self._doorbells.setdefault(spec.slug, set()).update(str(a) for a in ring)
         live = out.get("live") if isinstance(out, dict) else None
         self._live[spec.slug] = live if isinstance(live, dict) else {}
 
