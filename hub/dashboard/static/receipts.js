@@ -4,7 +4,7 @@
    page with textContent / SVG nodes: no innerHTML. */
 (function () {
   "use strict";
-  var doc = document, es = null, timers = new WeakMap(), SVGNS = "http://www.w3.org/2000/svg", RANK = { sent: 0, delivered: 1, read: 2, working: 3, replied: 4 };
+  var doc = document, es = null, timers = new WeakMap(), SVGNS = "http://www.w3.org/2000/svg", RANK = { sent: 0, delivered: 1, queued: 1, read: 2, working: 3, replied: 4 };
   function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function tick(double) {
     var s = doc.createElementNS(SVGNS, "svg"); s.setAttribute("viewBox", "0 0 18 12"); s.setAttribute("class", "tick"); s.setAttribute("aria-hidden", "true");
@@ -13,6 +13,8 @@
     return s;
   }
   function clock(iso) { return window.Fmt && iso ? window.Fmt.time(iso) : ""; }
+  // TASK-213: "~2 min" only when the hub has an estimate; never a made-up one
+  function wait(s) { return s == null ? "" : s < 60 ? " \u00b7 under a minute" : " \u00b7 ~" + Math.round(s / 60) + " min"; }
   function feeds() { return Array.prototype.slice.call(doc.querySelectorAll("ul.bubbles[data-chat][data-room]:not(.lib-feed)")); }
   function initials(id) { var p = String(id || "?").replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean); return ((p[0] || "?").charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : (p[0] || "").charAt(1))).toUpperCase().slice(0, 2); }
   function hue(id) { var h = 0, s = String(id || ""); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
@@ -21,17 +23,18 @@
   function summary(e) {
     var st, text, title = [];
     (e.recipients || []).forEach(function (r) {
-      var w = r.state === "replied" ? "replied " + clock(r.replied_at) : r.state === "working" ? "working on it" : r.read_at ? "read " + clock(r.read_at) : r.delivered_at ? "delivered " + clock(r.delivered_at) : "sent";
+      var w = r.state === "replied" ? "replied " + clock(r.replied_at) : r.state === "working" ? "working on it" : r.read_at ? "read " + clock(r.read_at) : r.state === "queued" ? "queued" + wait(r.eta_s) : r.delivered_at ? "delivered " + clock(r.delivered_at) : "sent";
       title.push(r.agent + ": " + w);
     });
     if (e.total <= 1) {
       var r = (e.recipients || [])[0] || { state: "sent" }; st = r.state;
-      text = st === "replied" ? "Replied " + clock(r.replied_at) : st === "working" ? "Read " + clock(r.read_at) + " · working on it" : st === "read" ? "Read " + clock(r.read_at) : st === "delivered" ? "Delivered" : "Sent";
+      text = st === "replied" ? "Replied " + clock(r.replied_at) : st === "working" ? "Read " + clock(r.read_at) + " · working on it" : st === "read" ? "Read " + clock(r.read_at) : st === "queued" ? "Queued" + wait(r.eta_s) : st === "delivered" ? "Delivered" : "Sent";
     } else {
       st = e.read >= e.total ? "read" : e.read > 0 ? "read" : e.delivered > 0 ? "delivered" : "sent";
       if (e.working) st = "working";
       text = e.read > 0 ? "Read by " + e.read + " of " + e.total : e.delivered > 0 ? "Delivered to " + e.delivered + " of " + e.total : "Sent";
       if (e.working) text += " · " + e.working + " working on it"; else if (e.replied) text += " · " + e.replied + " replied";
+      if (e.queued) { text += " · queued for " + e.queued + wait(e.eta_s); if (!e.read) st = "queued"; }
     }
     return { state: st, text: text, title: title.join("\n"), full: e.total > 1 && e.read >= e.total };
   }
@@ -46,7 +49,7 @@
       var list = el("ul", "rlist"); list.hidden = true;
       (e.recipients || []).forEach(function (r) {
         var li = el("li", "r-" + r.state); li.appendChild(el("b", null, r.agent));
-        li.appendChild(el("span", null, r.state === "replied" ? "replied " + clock(r.replied_at) : r.state === "working" ? "working on it" : r.read_at ? "read " + clock(r.read_at) : r.delivered_at ? "delivered" : "not delivered yet"));
+        li.appendChild(el("span", null, r.state === "replied" ? "replied " + clock(r.replied_at) : r.state === "working" ? "working on it" : r.read_at ? "read " + clock(r.read_at) : r.state === "queued" ? "queued" + wait(r.eta_s) : r.delivered_at ? "delivered" : "not delivered yet"));
         list.appendChild(li);
       });
       box.appendChild(list);

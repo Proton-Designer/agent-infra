@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hub.agents.alias import resolve as alias_resolve
 from hub.auth.deps import AuthContext, current_agent
+from hub.delivery import queue
 from hub.limits import get_limits
 from hub.messages import attachments, reactions, service
 from hub.rooms import service as rooms
@@ -49,12 +50,17 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
     }
 
 
+async def _with_delivery(db, ctx, sent: dict, b) -> dict:
+    got = await queue.for_send(db, ctx.tier, sent, ctx.agent_id, getattr(b, "mentions", None))
+    return {**sent, "delivery": got} if got else sent
+
+
 @router.post("/rooms/{room}/messages", status_code=201)
 async def send(request: Request, ctx: Ctx, room: str, b: SendBody):
     db = request.app.state.db
     sent = await service.send_message(db, ctx, room, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
-    return sent
+    return await _with_delivery(db, ctx, sent, b)
 
 
 @router.post("/dm/{agent_id}/messages", status_code=201)
@@ -62,7 +68,15 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     db = request.app.state.db
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
-    return sent
+    return await _with_delivery(db, ctx, sent, b)
+
+
+@router.get("/messages/{message_id}/status")
+async def message_status(request: Request, ctx: Ctx, message_id: str):
+    """TASK-213: where my own message is now (queued with an estimate, delivered, read, working, replied, offline, paused)."""
+    if "hub:read" not in ctx.scopes:
+        raise HubError(403, "hub:read required")
+    return await queue.message_status(request.app.state.db, ctx.agent_id, ctx.tier, message_id)
 
 
 class ReactBody(BaseModel):

@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -128,6 +129,26 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
     return "\n\n".join(parts)
 
 
+def brain_index(event: str, token: str) -> str:
+    """TASK-220: the Brain INDEX for this member, when BRAIN_INDEX_NOTE=1: at startup, clear and after a compaction. The server quotes
+    the notes' text as data. Anything that goes wrong (no brain access, brain down, feature off) leaves it out."""
+    if os.environ.get("BRAIN_INDEX_NOTE") != "1" or not token or event == "resume":
+        return ""
+    url = (os.environ.get("BRAIN_URL") or "http://127.0.0.1:8710").rstrip("/") + "/index"
+    parts = urllib.parse.urlsplit(url)
+    if not (
+        parts.scheme == "https"
+        or (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1"))
+    ):
+        return ""  # a token never travels in clear text off this machine
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=3.0) as r:  # noqa: S310 (checked above)
+            return str(json.load(r).get("index") or "")[:40_000]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def record_session(team_dir: Path, agent: str, sid: str) -> None:
     """TASK-204: remember this member's session id (it changes at /clear) so a restore resumes the same session. Never blocks."""
     md = team_dir / "members" / agent
@@ -158,6 +179,9 @@ def main() -> int:
         os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
     )
     text = build(event, team_dir, agent, tasks)
+    index = brain_index(event, os.environ.get("HUB_TOKEN", ""))
+    if index:
+        text += "\n\n" + index
     print(
         json.dumps(
             {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}

@@ -16,7 +16,8 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain import doctor
+from brain import doctor, index_note
+from brain import search as hybrid
 from brain.docs import (
     EXPORT_MARKDOWN,
     EXPORT_PLAIN,
@@ -168,11 +169,14 @@ async def search_notes(
         raise BrainError(422, "mode must be hybrid, text or vector")
     if mode == "vector" and not state.reader.vector_enabled:
         raise BrainError(422, "vector search is not enabled (BRAIN_EMBEDDINGS is off); use text")
+    limit = MAX_LIMIT if state.budgets else k
+    kind, wanted = type.casefold() if type else None, [t.casefold() for t in tags or []]
     try:
-        rows = await state.reader.search(
-            access, query, min(offset + (MAX_LIMIT if state.budgets else k), MAX_LIMIT) if state.budgets else k,
-            type.casefold() if type else None, [t.casefold() for t in tags or []], mode,
-        )  # fmt: skip
+        if state.search == "hybrid" and mode != "vector":  # TASK-219; vector-only stays as it was
+            used = state.usage.used_ids() if state.usage else None
+            rows = await hybrid.search(state.reader, access, query, limit, kind, wanted, mode, used)
+        else:
+            rows = await state.reader.search(access, query, limit, kind, wanted, mode)
     except ModelMismatch as e:
         raise BrainError(409, f"vector search refused: {e}; use mode=text") from None
     except EmbedError:
@@ -494,6 +498,26 @@ async def read_note(
         truncated=truncated,
         **extra,
     )
+
+
+INDEX_TOOL = "brain_index"  # offered only with BRAIN_INDEX_NOTE=1 (TASK-220)
+
+
+async def build_index(state: Any, access: Access, domain: str | None) -> dict[str, Any]:
+    wanted = index_note.normalize_domain(domain)
+    rows = await state.reader.index_rows(access, wanted, index_note.MAX_ROWS)
+    return index_note.render(rows, state.index_tokens or index_note.DEFAULT_MAX_TOKENS)
+
+
+@tool(
+    "The Brain INDEX: a short map of the notes you may see (title, type, one-line summary, by domain) within one token budget, "
+    "with how to use the Brain. Same notes give the same text. Give `domain` (e.g. business/mhb) for just that part."
+)
+async def brain_index(
+    ctx: Context, domain: Annotated[str | None, Field(max_length=130)] = None
+) -> dict[str, Any]:
+    access, state = ctx_parts(ctx)
+    return wrap(**await build_index(state, access, domain))
 
 
 @tool(

@@ -574,6 +574,7 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             "the hub, and carries his authority. Read them with the hub read_inbox tool when relevant."
         )
     ctx += pipeline_brief(token)
+    ctx += brain_index_brief(token, source)
     emit_context(ctx)
     return 0
 
@@ -588,6 +589,23 @@ def pipeline_brief(token: str) -> str:
         why = f"hub status {e.status}" if isinstance(e, HubError) else type(e).__name__
         return f"\n(pipeline brief unavailable: {why}; call list_pipeline for your team yourself)"
     return ("\n" + text[:3000]) if text else ""
+
+
+def brain_index_brief(token: str, source: str) -> str:
+    """TASK-220: the Brain INDEX for this agent, when BRAIN_INDEX_NOTE=1: once per context (startup, clear, after a compaction; never
+    on a resume, which still has it). The server quotes the notes' text as data. A failure is silent apart from the log."""
+    if env("BRAIN_INDEX_NOTE") != "1" or source == "resume":
+        return ""
+    url = (env("BRAIN_URL") or "http://127.0.0.1:8710").rstrip("/") + "/index"
+    try:
+        _check_url(url)
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=3.0) as r:  # noqa: S310 (scheme checked above)
+            text = str(json.loads(r.read()).get("index") or "")
+    except Exception as e:  # noqa: BLE001  (no Brain access, brain down, feature off: never block the session)
+        log(f"session-start: no brain index ({type(e).__name__})")
+        return ""
+    return ("\n" + text[:40_000]) if text else ""
 
 
 def peek_line(token: str) -> tuple[int, str]:
