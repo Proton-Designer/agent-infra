@@ -157,6 +157,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rungs: asyncio.Task[None] | None = None
         if settings.wake_ladder:
             rungs = asyncio.create_task(ladder.loop(db))
+        else:
+            await ladder.forget(db)  # nothing from an earlier run rings or shows later
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:

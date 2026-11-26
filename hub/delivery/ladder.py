@@ -103,11 +103,15 @@ _OVER = (
 
 async def may_ring(db: Any, agent_id: str) -> bool:
     """Evidence that typing into this member's pane is harmless, as far as the hub can know (the host looks at the pane too):
-    a running team it belongs to and does not lead (Ayman types in the lead's pane), and idle, never waiting on a prompt."""
+    it leads no team at all (Ayman types in a lead's pane), is in a running one, and is idle, never waiting on a prompt."""
+    if await db.fetchone(
+        "SELECT 1 FROM teams WHERE lead_agent_id=? AND status != 'archived'", (agent_id,)
+    ):
+        return False
     member = await db.fetchone(
         "SELECT t.id, s.state, s.reported_at FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status='running'"
         " LEFT JOIN team_member_state s ON s.team_id=t.id AND s.agent_id=m.agent_id"
-        " WHERE m.agent_id=? AND m.removed_at IS NULL AND COALESCE(t.lead_agent_id, '') != m.agent_id",
+        " WHERE m.agent_id=? AND m.removed_at IS NULL",
         (agent_id,),
     )
     if member is None:
@@ -201,6 +205,15 @@ async def stuck(db: Database) -> list[dict[str, Any]]:
         f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) GROUP BY agent_id, sender_id ORDER BY since"
     )
     return [dict(r) for r in rows]
+
+
+async def forget(db: Database) -> None:
+    """At start with the ladder off: open items and the cursor go, so switching it on again starts from the newest message and
+    nothing stays on Home meanwhile."""
+    async with db.write() as c:
+        await c.execute("DELETE FROM ladder_items WHERE done_at IS NULL")
+        await c.execute("DELETE FROM ladder_doorbells")
+        await c.execute("DELETE FROM hub_state WHERE key=?", (CURSOR_KEY,))
 
 
 async def loop(db: Database, every_s: float = 5.0) -> None:

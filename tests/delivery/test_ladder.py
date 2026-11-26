@@ -219,3 +219,35 @@ async def test_what_admission_would_cut_to_a_header_never_climbs(hub):
         await c.execute("UPDATE messages SET thread_root=? WHERE seq=?", (mine, reply))
     await ladder.sweep(hub.db, base)
     assert list(await items(hub)) == [(E1, reply)]
+
+
+async def test_never_a_doorbell_for_anyone_who_leads_any_team(hub):
+    await ready(hub)
+    assert await ladder.may_ring(hub.db, E1)
+    async with hub.db.write() as c:  # E1 leads another team, which is not even running right now
+        await c.execute(
+            "INSERT INTO teams(id, name, host, lead_agent_id, status, created_at, updated_at)"
+            " VALUES ('other','Other','mini',?,'paused','x','x')",
+            (E1,),
+        )
+    assert not await ladder.may_ring(hub.db, E1)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status='archived' WHERE id='other'")
+    assert await ladder.may_ring(hub.db, E1)
+
+
+async def test_switched_off_and_on_again_nothing_from_before_climbs_or_stays_on_home(hub):
+    base = await ready(hub)
+    await add_message(hub, LEAD, room=await dm(hub, LEAD, E1))
+    await ladder.sweep(hub.db, base)
+    await climb(hub, base)
+    assert await ladder.stuck(hub.db)
+    await ladder.forget(hub.db)  # what a start with the flag off does
+    assert await ladder.stuck(hub.db) == []
+    assert await hub.db.fetchall("SELECT * FROM ladder_doorbells") == []
+    await add_message(hub, LEAD, room=await dm(hub, LEAD, E2))  # sent while it was off
+    assert await ladder.sweep(hub.db, base) == []  # on again: the cursor starts at the newest
+    assert await climb(hub, base) == [[]] * 8
+    _, seq = await add_message(hub, LEAD, room=await dm(hub, LEAD, E2))
+    await ladder.sweep(hub.db, base)
+    assert ("kg2-engineer-2", seq) in await items(hub)
