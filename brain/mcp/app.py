@@ -49,6 +49,7 @@ class BrainState:
     usage: UsageLog | None = None
     usage_db: str = "data/brain-usage.db"
     search: str = "v1"
+    ppr: bool = False  # W2-17: personalized PageRank in the v2 search (only with search = hybrid)
     index_tokens: int | None = None  # TASK-220: None = the INDEX is off
     state_path: str = "data/indexer.db"  # the indexer's state db, read only (findings)
     eval_report: str = "data/brain-eval/report.json"
@@ -232,6 +233,7 @@ def create_app(
     usage_log: bool = False,
     usage_db: str = "data/brain-usage.db",
     search: str = "v1",
+    ppr: bool = False,
     index_tokens: int | None = None,
     state_path: str = "data/indexer.db",
     admin_views: bool = False,
@@ -249,6 +251,7 @@ def create_app(
         usage=UsageLog(usage_db) if usage_log else None,
         usage_db=usage_db,
         search=search,
+        ppr=ppr,
         index_tokens=index_tokens,
         state_path=state_path,
         eval_report=eval_report,

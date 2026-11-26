@@ -182,6 +182,7 @@ async def bench(url: str, password: str, args: argparse.Namespace) -> dict[str, 
             ("v1 default + vectors", vectors, "hybrid"),
             ("hybrid v2, no vectors", plain, "v2-novec"),
             ("hybrid v2 + vectors", vectors, "v2"),
+            ("hybrid v2 + vectors + PPR", vectors, "v2-ppr"),
         ):
             rows = await runner.run_config(reader, access, questions, config, args.repeat)
             configs[name] = latency.summary([t for r in rows for t in r["ms"]]) | {

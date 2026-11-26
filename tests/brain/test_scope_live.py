@@ -64,7 +64,7 @@ async def world(g: Neo4jGraph):  # noqa: F811
 
 def ctx(reader: Neo4jReader, source: FakeSource, who: Access, **over: Any) -> Any:
     state = SimpleNamespace(reader=reader, source=source, limiter=None, usage=None, budgets=False, search="v1",
-                            reindexer=None, proposals_db=None, state_path="", usage_db="", index_tokens=1500)  # fmt: skip
+                            reindexer=None, proposals_db=None, state_path="", usage_db="", index_tokens=1500, ppr=False)  # fmt: skip
     for key, value in over.items():
         setattr(state, key, value)
     request = SimpleNamespace(scope={"brain_access": who, "brain_state": state})
@@ -122,11 +122,13 @@ def test_every_tool_a_caller_can_have_is_covered():
     assert every - covered - optional == set()
 
 
-@pytest.mark.parametrize("search", ["v1", "hybrid"])
-async def test_no_tool_gives_a_caller_without_the_grant_anything_of_a_deen_note(world, search):
+@pytest.mark.parametrize(
+    "search,ppr", [("v1", False), ("hybrid", False), ("hybrid", True)], ids=["v1", "hybrid", "ppr"]
+)
+async def test_no_tool_gives_a_caller_without_the_grant_anything_of_a_deen_note(world, search, ppr):
     _, reader, source = world
     for who in (agent("personal", "business"), agent("business")):
-        c = ctx(reader, source, who, search=search)
+        c = ctx(reader, source, who, search=search, ppr=ppr)
         for name, kw in CALLS:
             answer = await call(c, name, **kw)
             asked = json.dumps(kw).casefold()
@@ -135,7 +137,7 @@ async def test_no_tool_gives_a_caller_without_the_grant_anything_of_a_deen_note(
                     assert secret not in answer, (name, kw, secret, answer[:300])
             assert "internal error" not in answer, (name, kw, answer)
     # counts: exactly the visible notes, tags and types
-    both = ctx(reader, source, agent("personal", "business"), search=search)
+    both = ctx(reader, source, agent("personal", "business"), search=search, ppr=ppr)
     stats = json.loads(await call(both, "graph_stats"))["stats"]
     assert (stats["notes"], stats["domains"]) == (2, 2)
     assert json.loads(await call(both, "list_types"))["types"] == [{"name": "note", "count": 2}]
