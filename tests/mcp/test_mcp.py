@@ -11,12 +11,13 @@ ALL_TOOLS = {
     "whoami", "list_agents", "set_status", "list_rooms", "create_room", "invite", "remove",
     "leave", "send", "read_inbox", "wait_for_message", "get_history", "ack", "post_task",
     "claim_task", "update_task", "spawn_child", "list_goals", "get_goal", "link_task_to_goal",
-    "whois", "verify_agent", "list_agent_types", "register_self", "react", "get_attachment", "working_on",
+    "whois", "verify_agent", "list_agent_types", "register_self", "react", "get_attachment", "working_on", "get_message", "message_status",
     *TEAM_TOOLS,
 }  # fmt: skip
 REDUCED_OUT = {
     "create_room", "invite", "remove", "spawn_child", "post_task",
     "list_goals", "get_goal", "link_task_to_goal",
+    "message_status",  # TASK-213: owner and local agents only (it shows when others read)
     *TEAM_TOOLS,
 }  # fmt: skip
 

@@ -54,6 +54,11 @@ def build() -> object:
         note_source(s),
         auth,
         allowed_hosts=s.mcp_allowed_hosts,
+        budgets=s.budgets,
+        usage_log=s.usage_log,
+        usage_db=s.usage_db,
+        search=s.search,
+        index_tokens=s.index_max_tokens if s.index_note else None,
     )
 
 

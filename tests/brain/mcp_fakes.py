@@ -61,6 +61,17 @@ class FakeReader:
         ]
         return sorted(hits, key=lambda h: h["superseded"])[:k]  # superseded ranked last
 
+    async def corpus(self, a):
+        visible = {n.drive_id for n in self._vis(a)}
+        return [
+            {**self._ptr(n), "aliases": [], "maturity": None, "verification": None,
+             "successors": [t for r, t in n.rels if r == "SUPERSEDED_BY" and t in visible]}
+            for n in self._vis(a)
+        ]  # fmt: skip
+
+    async def vector_candidates(self, a, query, type_, tags, limit):
+        return []
+
     async def pointer(self, a, drive_id):
         n = self.notes.get(drive_id)
         if n is None or not domain_visible(a, n.domain):
@@ -121,6 +132,14 @@ class FakeReader:
 
     async def list_notes(self, a, type_, tag, folder, since, limit):
         return [self._ptr(n) for n in self._vis(a) if (type_ is None or n.type == type_)][:limit]
+
+    async def index_rows(self, a, domain, limit):
+        return [
+            self._ptr(n)
+            for n in self._vis(a)
+            if not n.superseded
+            and (domain is None or n.domain == domain or (n.domain or "").startswith(domain + "/"))
+        ][:limit]
 
     async def tags(self, a, limit):
         counts: dict[str, int] = {}

@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
+
+    agent-job test|build|deploy [--what TEXT] -- <command...>
+    agent-job status [--json]
+
+Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
+($AGENT_JOBS_TEST_SLOTS, default 2 in all) are given out only while at least $AGENT_JOBS_MIN_FREE_PCT (default 50) percent of memory is
+free. Nothing starts while the OS reports memory pressure. `deploy` has its own slot, so a short deploy never queues behind a test suite,
+and two deploys never overlap. One queue per lane, first come, first served. A slot is an flock, so a holder that dies frees it by
+itself; waiting tickets of dead processes are dropped.
+
+Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
+AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
+trees taking the two slots in opposite orders could wait for each other for ever.
+
+State: $AGENT_JOBS_DIR (default ~/.local/state/agent-jobs), shared by every team on the host. Standard library only and valid for any
+python3: the team launcher copies this file to `<home>/.agent-team/bin/agent-job`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# the one wording of the rule, delivered by the team charter, the session-start brief and hub_channel
+NEVER_BLOCK = (
+    "NEVER BLOCK (hard): anything that can take more than 20 s (tests, builds, deploys, agent-job, waiting for something) runs in the "
+    "background (Claude Code: run_in_background). Keep reading and answering messages; never sleep-poll; act on the completion notice."
+)
+USE_LANES = (
+    "Run tests, builds and deploys through `agent-job test|build|deploy -- <command>` (on PATH, or `.agent-team/bin/agent-job`); "
+    "`agent-job status` shows who is running what, your place in the queue and a rough wait."
+)
+LANES = {"test": "heavy", "build": "heavy", "deploy": "deploy"}  # lane -> slot
+HEAVY = "heavy"
+HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
+POLL_S = 0.5
+SAY_EVERY_S = 30.0
+USAGE = (
+    "usage: agent-job test|build|deploy [--what TEXT] -- <command...>  |  agent-job status [--json]"
+)
+
+
+def state_dir() -> Path:
+    d = Path(os.environ.get("AGENT_JOBS_DIR") or "~/.local/state/agent-jobs").expanduser()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def memory_pressure() -> int:
+    """macOS memory pressure level: 1 normal, 2 warn, 4 critical. 1 when it cannot be read (never hold on a guess)."""
+    fake = os.environ.get("AGENT_JOBS_PRESSURE_FILE")  # tests: a file holding the level
+    try:
+        if fake:
+            return int(Path(fake).read_text().strip() or 1)
+        r = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return int(r.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
+
+
+def free_memory_pct() -> int:
+    """Percent of memory free; 0 when it cannot be read (never open an extra slot on a guess)."""
+    fake = os.environ.get("AGENT_JOBS_FREE_FILE")  # tests: a file holding the percentage
+    try:
+        if fake:
+            return int(Path(fake).read_text().strip() or 0)
+        meminfo = Path("/proc/meminfo")
+        if meminfo.exists():
+            kb = {
+                k: int(v.split()[0])
+                for k, _, v in (x.partition(":") for x in meminfo.read_text().splitlines())
+                if v.split()
+            }
+            return kb["MemAvailable"] * 100 // kb["MemTotal"]
+        r = subprocess.run(
+            ["/usr/bin/memory_pressure", "-Q"], capture_output=True, text=True, timeout=10
+        )
+        return int(r.stdout.rsplit("free percentage:", 1)[1].strip().rstrip("%"))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        ZeroDivisionError,
+        subprocess.SubprocessError,
+    ):
+        return 0
+
+
+def _setting(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.environ.get(name) or default)))
+    except ValueError:
+        return default
+
+
+def slot_names(pool: str) -> list[str]:
+    """The lock names of a lane. The first test slot keeps the old name, so an older copy of this tool shares it."""
+    if pool != HEAVY:
+        return [pool]
+    return [
+        HEAVY,
+        *(f"{HEAVY}-{i}" for i in range(2, _setting("AGENT_JOBS_TEST_SLOTS", 2, 1, 8) + 1)),
+    ]
+
+
+def _all_names(pool: str) -> list[str]:
+    """Every slot that is configured or has been used (another job may run with more slots than this shell's setting)."""
+    used = [p.stem for p in state_dir().glob(f"{pool}-*.lock")]
+    return list(dict.fromkeys([*slot_names(pool), *sorted(used)]))
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _read(path: Path) -> dict:
+    try:
+        d = json.loads(path.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _queue(slot: str) -> list[Path]:
+    """Live tickets, oldest first; those of dead processes are removed."""
+    q = state_dir() / f"{slot}.queue"
+    q.mkdir(exist_ok=True)
+    out = []
+    for p in sorted(q.iterdir()):
+        pid = p.name.rpartition(".")[2]
+        if pid.isdigit() and _alive(int(pid)):
+            out.append(p)
+        else:
+            p.unlink(missing_ok=True)
+    return out
+
+
+def _try_lock(slot: str) -> int | None:
+    fd = os.open(state_dir() / f"{slot}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def holder(slot: str) -> dict:
+    """Who has the slot right now ({} when free: a note left by a killed holder does not count, the lock does)."""
+    fd = _try_lock(slot)
+    if fd is not None:
+        os.close(fd)
+        return {}
+    return _read(state_dir() / f"{slot}.holder") or {"who": "?", "what": "?"}
+
+
+def _held() -> dict[str, int]:
+    """The lanes a surrounding job of ours holds NOW. A value left in the environment of something that outlived its job names a
+    pid that no longer holds the lane, so it counts for nothing."""
+    out = {}
+    for part in os.environ.get(HELD, "").split(","):
+        slot, _, pid = part.partition("=")
+        if (
+            slot.split("-")[0] in LANES.values()
+            and pid.isdigit()
+            and holder(slot).get("pid") == int(pid)
+        ):
+            out[slot] = int(pid)
+    return out
+
+
+def _label(entry: dict) -> str:
+    since = int(time.time() - float(entry.get("since") or time.time()))
+    return f"{entry.get('who', '?')}: {entry.get('what', '?')} ({since}s)"
+
+
+def _say(text: str) -> None:
+    print(f"agent-job: {text}", file=sys.stderr, flush=True)
+
+
+def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
+    """Block until this ticket is the oldest, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name)."""
+    said, last = "", 0.0
+    names = slot_names(pool)
+    while True:
+        queue = _queue(pool)
+        why = ""
+        if not queue or queue[0] != ticket:
+            why = f"waiting: {len([p for p in queue if p < ticket])} ahead" + _running_text(pool)
+        elif pool == HEAVY and (level := memory_pressure()) >= 2:
+            why = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
+        else:
+            for i, name in enumerate(names):
+                if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
+                    break
+                fd = _try_lock(name)
+                if fd is not None:
+                    return fd, name
+            why = "waiting: no free slot" + _running_text(pool)
+        key = why.split(";")[0].split("(")[0]
+        if key != said or time.monotonic() - last >= SAY_EVERY_S:
+            said, last = key, time.monotonic()
+            _say(why)
+        time.sleep(POLL_S)
+
+
+def _running(pool: str) -> list[dict]:
+    return [{**h, "slot": n} for n in _all_names(pool) if (h := holder(n))]
+
+
+def _running_text(pool: str) -> str:
+    running = _running(pool)
+    return f"; running now {', '.join(_label(e) for e in running)}" if running else ""
+
+
+def _durations(pool: str) -> list[float]:
+    try:
+        return [float(x) for x in json.loads((state_dir() / f"{pool}.durations").read_text())][-20:]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _remember(pool: str, seconds: float) -> None:
+    with contextlib.suppress(OSError):  # only for the estimate: never fails a job
+        (state_dir() / f"{pool}.durations").write_text(
+            json.dumps([*_durations(pool), round(seconds, 1)][-20:])
+        )
+
+
+def run(lane: str, command: list[str], what: str = "") -> int:
+    slot = LANES[lane]
+    held = _held()
+    lanes = {name.split("-")[0] for name in held}
+    if slot in lanes:  # nested in a job that has this lane: run in its process group, no queueing
+        try:
+            os.execvp(command[0], command)
+        except OSError as e:
+            _say(f"cannot start {command[0]}: {e.strerror}")
+            return 127
+    if slot == HEAVY and "deploy" in lanes:
+        _say(
+            f"refused: a {lane} job inside a deploy job can deadlock the lanes; run it before the deploy"
+        )
+        return 2
+    entry = {
+        "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
+        "lane": lane,
+        "what": " ".join((what or " ".join(command)).split())[:160],
+        "where": os.path.basename(os.getcwd()),
+        "since": time.time(),
+        "pid": os.getpid(),
+    }
+    state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
+    ticket = state_dir() / f"{slot}.queue" / f"{time.time_ns():020d}.{os.getpid()}"
+    ticket.write_text(json.dumps(entry))
+    note = state_dir() / f"{slot}.holder"
+    fd, child, started = None, None, 0.0
+
+    def forward(sig: int, _frame: object) -> None:
+        if child is None:
+            raise KeyboardInterrupt
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(
+                child.pid, sig
+            )  # the job's whole process group: nothing is left running behind a stopped job
+
+    old = {s: signal.signal(s, forward) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        fd, name = _wait_turn(slot, ticket)
+        note = state_dir() / f"{name}.holder"
+        started = time.time()
+        ticket.unlink(missing_ok=True)
+        entry["since"] = time.time()
+        note.write_text(json.dumps(entry))
+        argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
+        try:
+            held[name] = os.getpid()
+            env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
+            child = subprocess.Popen(argv, start_new_session=True, env=env)
+        except OSError as e:
+            _say(f"cannot start {command[0]}: {e.strerror}")
+            return 127
+        rc = child.wait()
+        return 128 - rc if rc < 0 else rc
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        ticket.unlink(missing_ok=True)
+        if fd is not None:
+            note.unlink(missing_ok=True)
+            os.close(fd)
+            _remember(slot, time.time() - started)
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def status() -> dict:
+    out = {}
+    for pool in sorted(set(LANES.values())):
+        running = _running(pool)
+        slots = len(slot_names(pool))
+        seen = sorted(_durations(pool))
+        typical = seen[len(seen) // 2] if seen else None
+        queued = []
+        for i, ticket in enumerate(
+            _queue(pool), 1
+        ):  # rough: whole rounds of a typical job over the usable slots
+            eta = None if typical is None else round(typical * (1 + (i - 1) // max(1, slots)))
+            queued.append({**_read(ticket), "position": i, "eta_s": eta})
+        out[pool] = {
+            "running": running[0] if running else None,
+            "slots": running,
+            "of": slots,
+            "queued": queued,
+        }
+    out["memory_pressure"] = memory_pressure()
+    out["memory_free_pct"] = free_memory_pct()
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["status"]:
+        s = status()
+        if "--json" in argv:
+            print(json.dumps(s))
+            return 0
+        for pool, name in ((HEAVY, "test/build"), ("deploy", "deploy")):
+            lane = s[pool]
+            print(
+                f"{name}: {len(lane['slots'])}/{lane['of']} slots in use"
+                if lane["slots"]
+                else f"{name}: free"
+            )
+            for e in lane["slots"]:
+                print(f"  running {_label(e)}")
+            for e in lane["queued"]:
+                eta = f", starts in about {e['eta_s']}s" if e["eta_s"] is not None else ""
+                print(f"  {e['position']}. waiting {_label(e)}{eta}")
+        level = s["memory_pressure"]
+        word = "critical" if level >= 4 else "warn" if level >= 2 else "normal"
+        print(f"memory: {word}, {s['memory_free_pct']}% free")
+        return 0
+    if len(argv) >= 1 and argv[0] in LANES:
+        lane, rest, what = argv[0], argv[1:], ""
+        if rest[:1] == ["--what"] and len(rest) >= 2:
+            what, rest = rest[1], rest[2:]
+        if rest[:1] == ["--"]:
+            rest = rest[1:]
+        if rest:
+            return run(lane, rest, what)
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

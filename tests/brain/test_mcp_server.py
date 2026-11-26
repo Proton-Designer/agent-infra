@@ -103,7 +103,15 @@ class Stack:
 
 @contextlib.asynccontextmanager
 async def open_stack(
-    tmp_path, *, calls_per_min: int = 120, hub_down: bool = False
+    tmp_path,
+    *,
+    calls_per_min: int = 120,
+    hub_down: bool = False,
+    notes=None,
+    budgets=False,
+    usage_log=False,
+    usage_db="data/brain-usage.db",
+    search="v1",
 ) -> AsyncIterator[Stack]:  # reindexer recorded on the stack
     hub = create_hub_app(Settings(db_path=str(tmp_path / "hub.db")))
     async with hub.router.lifespan_context(hub):
@@ -117,10 +125,21 @@ async def open_stack(
         )
         counting = Counting(Down() if hub_down else httpx.ASGITransport(app=hub))
         client = httpx.AsyncClient(transport=counting, base_url="http://hub")
-        reader, source = FakeReader(list(NOTES)), FakeSource(dict(TEXTS))
+        reader, source = (
+            FakeReader(list(NOTES if notes is None else notes)),
+            FakeSource(dict(TEXTS)),
+        )
         reindexer = RecordingReindexer()
         brain = create_brain_app(
-            reader, source, HubAuth(client, svc.token), reindexer, calls_per_min=calls_per_min
+            reader,
+            source,
+            HubAuth(client, svc.token),
+            reindexer,
+            calls_per_min=calls_per_min,
+            budgets=budgets,
+            usage_log=usage_log,
+            usage_db=usage_db,
+            search=search,
         )
         async with brain.router.lifespan_context(brain):
             yield Stack(hub, brain, reader, source, counting, svc.token, reindexer)
@@ -552,3 +571,58 @@ async def test_audience_bound_tokens_work_only_through_the_hubs_public_proxy(st:
         # ...but a token for another resource stays refused even through the proxy
         other = {**key, "x-hub-resource": "https://hub.example.com/mcp"}
         assert (await http.post("/mcp", json={}, headers={**bearer, **other})).status_code == 401
+
+
+async def test_budgets_off_is_v1_and_on_pages_without_ever_counting_hidden_notes(tmp_path):
+    """TASK-216: the same stack with BRAIN_BUDGETS off then on; a scoped caller's "N more" never includes a note it cannot see."""
+    many = [
+        N(
+            f"b{i:03d}",
+            f"Acme {i}",
+            "business/mhb",
+            summary="acme " + "word " * 40,
+            path=f"B/{i}.md",
+        )
+        for i in range(40)
+    ]
+    hidden = [
+        N(f"h{i:03d}", f"Acme deen {i}", "personal/deen", summary="acme hidden", path=f"D/{i}.md")
+        for i in range(30)
+    ]
+    for on in (False, True):
+        (tmp_path / str(on)).mkdir()
+        async with open_stack(
+            tmp_path / str(on),
+            notes=many + hidden,
+            budgets=on,
+            usage_log=on,
+            usage_db=str(tmp_path / "u.db"),
+        ) as st:
+            tok = await st.agent("scoped", "public", ["brain:read"], extra=["brain:read:business"])
+            async with st.session(tok) as s:
+                got = parse(await s.call_tool("search_notes", {"query": "acme", "k": 100}))
+            assert not any(r["drive_id"].startswith("h") for r in got["results"])
+            if on:
+                shown = len(got["results"])
+                assert shown < 40 and got["more"] == f"{40 - shown} more; call with offset={shown}"
+                assert "web_url" not in got["results"][0]
+            else:
+                assert (
+                    len(got["results"]) == 40
+                    and "more" not in got
+                    and "web_url" in got["results"][0]
+                )
+
+
+async def test_the_search_flag_swaps_the_ranking_and_off_is_unchanged(tmp_path):
+    answers = []
+    configs: tuple[dict[str, Any], ...] = ({}, {"search": "v1"}, {"search": "hybrid"})
+    for n, kw in enumerate(configs):
+        (tmp_path / str(n)).mkdir()
+        async with open_stack(tmp_path / str(n), **kw) as st:
+            tok = await st.agent("alice", "local", LOCAL)
+            async with st.session(tok) as s:
+                got = parse(await s.call_tool("search_notes", {"query": "acme"}))
+                answers.append(got["results"])
+    assert answers[0] == answers[1] and "matched_by" not in answers[0][0]
+    assert answers[2][0]["matched_by"]

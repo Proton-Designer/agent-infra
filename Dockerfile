@@ -16,6 +16,10 @@ RUN uv sync --frozen --no-dev
 
 COPY hub ./hub
 COPY brain ./brain
+# hub imports the shared wording and job rules from hub_teams (standard library only).
+COPY hub_teams ./hub_teams
+# the console's service rows import ops (standard-library host helpers).
+COPY ops ./ops
 
 # Run as an unprivileged user; /data is the volume holding hub.db.
 RUN useradd --system --uid 10001 --home /app hub && mkdir /data /state && chown hub /data /state

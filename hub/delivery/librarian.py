@@ -7,6 +7,8 @@ the indexer has reported >= 10 created/updated notes since then. The indexer (ag
 reads no note title, path or id and needs no new channel to the indexer. The nudge is a normal DM from `system` to
 `librarian` ("review pass due (N notes changed since <ts>)"); the WAKE for it stays content-free like every wake (ADR 0008).
 
+With HUB_LIBRARIAN_GATE=1 the timer and the early trigger are replaced by the quota gate (librarian_gate.py).
+
 State is one row in `librarian_state` (migration 009): last pass time and the #brain-updates seq already counted, so a
 restart neither loses nor repeats a pass. When the `librarian` agent does not exist (or is revoked) nothing is sent and the
 counters are NOT consumed: the pass is owed until the librarian exists (one log line per transition, not per check).
@@ -25,6 +27,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import new_id
+from hub.delivery import librarian_gate
 
 log = logging.getLogger("hub.librarian")
 LIBRARIAN = "librarian"
@@ -59,6 +62,7 @@ async def check_librarian(
     pass_when_idle: bool = False,
     updates_sender: str = "brain-indexer",
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    gate: librarian_gate.Gate | None = None,
 ) -> str | None:
     """One check. Returns the DM text when a pass-due DM was sent, else None."""
     now = clock()
@@ -80,6 +84,14 @@ async def check_librarian(
     since = _parse(state["last_pass_at"])
     timer_due = now - since >= interval and (changed > 0 or pass_when_idle)
     early_due = changed >= early_changes
+    if (
+        gate is not None
+    ):  # TASK-227: all of work, quota, Ayman idle, lock free; every decision is logged
+        blocked = await librarian_gate.decide(db, gate, changed, LIBRARIAN, DM_ROOM, now)
+        if blocked is not None:
+            librarian_gate.record(gate, blocked, changed, now)
+            return None
+        timer_due, early_due = True, False
     if not (timer_due or early_due):
         return None
     lib = await db.fetchone(
@@ -91,6 +103,8 @@ async def check_librarian(
         ):  # one line per transition, per database (not per process)
             log.info("review pass due but there is no librarian agent: nothing sent, still owed")
             db._librarian_absent_logged = True  # type: ignore[attr-defined]
+        if gate is not None:
+            librarian_gate.record(gate, "there is no librarian agent", changed, now)
         return None
     db._librarian_absent_logged = False  # type: ignore[attr-defined]
     text = f"review pass due ({changed} notes changed since {_ts(since)})"
@@ -134,6 +148,8 @@ async def check_librarian(
                 json.dumps({"changes": changed, "early": early_due and not timer_due, "ok": True}),
             ),
         )
+    if gate is not None:
+        librarian_gate.record(gate, None, changed, now)
     if notifier is not None and seq is not None:
         with contextlib.suppress(Exception):
             await notifier.publish(DM_ROOM, seq, [LIBRARIAN])
@@ -148,6 +164,7 @@ async def librarian_loop(
     pass_when_idle: bool,
     check_every_s: float,
     updates_sender: str = "brain-indexer",
+    gate: librarian_gate.Gate | None = None,
 ) -> None:
     while True:
         try:
@@ -158,6 +175,7 @@ async def librarian_loop(
                 early_changes=early_changes,
                 pass_when_idle=pass_when_idle,
                 updates_sender=updates_sender,
+                gate=gate,
             )
         except Exception:
             log.exception("librarian trigger check failed")

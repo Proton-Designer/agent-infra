@@ -6,6 +6,7 @@ Plaintext tokens are printed once, to stdout, and never stored.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ os_pin_app = typer.Typer(
     help="The PIN for the Agent OS console (/os on the public host)", no_args_is_help=True
 )
 app.add_typer(token_app, name="token")
+stats_app = typer.Typer(help="Measurements", no_args_is_help=True)
+app.add_typer(stats_app, name="stats")
 app.add_typer(os_pin_app, name="os-pin")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
@@ -54,6 +57,17 @@ def _run[T](
     except AgentError as e:
         typer.echo(f"error: {e.message}", err=True)
         raise typer.Exit(1) from e
+
+
+@stats_app.command("comms")
+def stats_comms(days: int = 7, db: str | None = DbOption) -> None:
+    """Bytes per message read by agent and tool, and how long a message waits to be read, by agent kind (JSON)."""
+    from hub.messages import stats
+
+    async def go(d: Database) -> dict[str, Any]:
+        return await stats.report(d, days)
+
+    typer.echo(json.dumps(_run(db, go), indent=1))
 
 
 def _show_token(agent_id: str, token: str, expires_at: str | None) -> None:

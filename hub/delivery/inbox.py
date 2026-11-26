@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
+from hub.messages import stats as comms_stats
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["inbox"])
@@ -34,6 +36,7 @@ async def fetch_inbox(
     room: str | None,
     mentions_only: bool,
     limit: int,
+    addressed: bool = False,
 ) -> list[dict[str, Any]]:
     """Messages for `agent_id` with seq > since (or > each room's read cursor), oldest first.
 
@@ -45,6 +48,13 @@ async def fetch_inbox(
         " AND (m.expires_at IS NULL OR m.expires_at > :now)"
     )
     params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
+    if addressed:  # TASK-223 scoped wait: only what is for ME: a DM, an @mention, Ayman's own words, a reply on a task of mine
+        sql += (
+            " AND m.seq > mem.wait_seq AND (r.kind='dm' OR m.sender_id='ayman'"
+            " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
+            " OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
+            " AND (t.assignee_id=:me OR root.sender_id=:me)))"
+        )
     if room:
         sql += " AND (m.room_id = :room OR r.name = :room)"
         params["room"] = room
@@ -97,7 +107,10 @@ async def inbox(
                 msgs
             ):  # TASK-185: handed to this caller (hub_channel long-polls here, not /v1/stream)
                 await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
-            return {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+            out = {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+            with contextlib.suppress(Exception):  # TASK-224: measuring never fails a read
+                await comms_stats.record(db, ctx.agent_id, "rest.inbox", out)
+            return out
         remaining = deadline - time.monotonic()
         if remaining <= 0 or notifier.take_poke(
             ctx.agent_id

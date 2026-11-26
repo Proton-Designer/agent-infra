@@ -88,13 +88,17 @@ async def toggle(
     if canon is None:
         raise HubError(422, "emoji must be one of " + " ".join(ALLOWED))
     msg = await db.fetchone(
-        "SELECT m.id, m.seq, m.room_id, m.sender_id, m.body, r.name AS room_name, r.archived_at"
+        "SELECT m.id, m.seq, m.room_id, m.sender_id, m.body, r.name AS room_name, r.kind AS room_kind, r.archived_at"
         " FROM messages m JOIN rooms r ON r.id = m.room_id"
         " WHERE m.id=? AND (m.expires_at IS NULL OR m.expires_at > ?)",
         (message_id, now()),
     )
     member = await rooms.get_member(db, msg["room_id"], ctx.agent_id) if msg is not None else None
-    if msg is None or member is None:  # unknown id and not-a-member look the same
+    # TASK-223: Ayman speaks in two agents' DM without being a member, and may react there the same way
+    owner_in_dm = msg is not None and msg["room_kind"] == "dm" and ctx.tier == "owner"
+    if msg is None or (
+        member is None and not owner_in_dm
+    ):  # unknown id and not-a-member look the same
         if msg is not None:
             await rooms.deny(db, ctx, "message.react", message_id, (403, "not a member"))
         raise HubError(404, "no such message")

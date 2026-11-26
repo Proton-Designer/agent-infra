@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     librarian_pass_interval_h: float = 4
     librarian_early_changes: int = 10
     librarian_pass_when_idle: bool = False
+    # TASK-227: HUB_LIBRARIAN_GATE=1 replaces the timer: a pass only with work, quota headroom, Ayman idle 1 h and no pass running
+    librarian_gate: bool = False
+    librarian_usage_file: str = "~/.claude/usage-state.json"  # written by the statusline
+    librarian_usage_stale_s: float = 3600  # older usage data = skip
+    librarian_gate_log: str = (
+        "~/.local/state/agent-hub/librarian-gate.json"  # `brain doctor` shows the last 10
+    )
     librarian_updates_sender: str = "brain-indexer"  # only #brain-updates lines from this agent count (a forged line must not wake the Opus librarian)
     # Extra Host names accepted on /mcp besides loopback (DNS-rebinding protection), e.g. the
     # Tailscale Serve host. Comma-separated in HUB_MCP_ALLOWED_HOSTS; host names only, no scheme.

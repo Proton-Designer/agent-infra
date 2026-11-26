@@ -178,10 +178,10 @@ async def test_console_post_is_audited_without_the_body_and_mentions_are_stored(
 async def test_no_post_box_for_a_room_ayman_is_not_in(hub):
     await hub.make("w1")
     await hub.make("w2")
-    room = dm_room_id("w1", "w2")
+    room = "room-others"
     async with hub.db.write() as c:
         await c.execute(
-            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, NULL, 'dm', 'w1', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, 'others', 'group', 'w1', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
             (room,),
         )
         for a in ("w1", "w2"):
@@ -196,6 +196,25 @@ async def test_no_post_box_for_a_room_ayman_is_not_in(hub):
         and "<form" not in html.split('id="feed"')[1]  # no composer, no invite form after the feed
     )
     assert "<textarea" not in html
+
+
+async def test_ayman_gets_a_post_box_in_two_agents_dm(hub):
+    """TASK-223: only a person reopens a blocked chain, so he can speak there without being a member."""
+    await hub.make("w1")
+    await hub.make("w2")
+    room = dm_room_id("w1", "w2")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?, NULL, 'dm', 'w1', '2026-01-01T00:00:00.000Z', 'all', 'admins')",
+            (room,),
+        )
+        for a in ("w1", "w2"):
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,'member','2026-01-01T00:00:00.000Z','all')",
+                (room, a),
+            )
+    html = (await (await login(hub)).get(f"/dashboard/channels/{room}")).text
+    assert "<textarea" in html and "not a member of this room" not in html
 
 
 async def test_hidden_characters_are_shown_visibly_everywhere_messages_appear(hub):

@@ -16,6 +16,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.delivery import receipts
+from hub_teams.jobs import NEVER_BLOCK, USE_LANES
 
 ACTIVE_S = 20 * 60  # "active": a sign of work in the last 20 minutes
 NUDGE_EVERY_S = 2 * 3600  # one reminder DM per member per 2 hours
@@ -115,7 +116,7 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
             )
     if any(t["lead_agent_id"] == agent_id for t in teams):
         lines.append(LEAD_RULE)
-    text = ("\n".join(lines) + "\n" + RULE) if lines else ""
+    text = ("\n".join(lines) + "\n" + RULE + "\n" + NEVER_BLOCK + " " + USE_LANES) if lines else ""
     return {"text": text, "teams": out}
 
 

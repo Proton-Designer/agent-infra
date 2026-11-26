@@ -155,7 +155,7 @@ async def _members(
 ) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT m.*, (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.revoked_at IS NULL) AS ready,"
-        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at, s.identity,"
+        " s.state AS s_state, s.ctx_pct, s.working_on, s.last_active, s.reported_at, s.identity, s.blocked_since, s.blocked_waiting,"
         # TASK-188: what the member is on = the title of its newest in-progress pipeline task; `since` of the untracked-work warning
         " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
@@ -191,6 +191,7 @@ async def _members(
             "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
             "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
             "identity_lost": bool(status and status != "down" and r["identity"] == "lost"),
+            "blocked_waiting": r["blocked_waiting"] if status and status != "down" and r["blocked_since"] else None,
         })  # fmt: skip
     return out
 
@@ -988,6 +989,9 @@ async def report_member_state(
             who = m.get("identity")
             if who not in (None, "ok", "lost"):
                 raise HubError(422, "identity must be ok|lost")
+            bs = m.get("blocked_s") or 0
+            if not isinstance(bs, int) or isinstance(bs, bool) or not 0 <= bs <= 86400:
+                raise HubError(422, "blocked_s 0-86400")
             await c.execute(
                 "INSERT INTO team_member_state(team_id, agent_id, state, ctx_pct, working_on, host, last_active, reported_at, identity,"
                 " identity_since) VALUES (?,?,?,?,?,?,?,?,?,?)"
@@ -1005,14 +1009,38 @@ async def report_member_state(
             await team_status.store_pause(
                 c, team["id"], pause, ctx.agent_id
             )  # TASK-196: why/until when it paused (None clears)
+    from hub.teams import blocked as team_blocked
     from hub.teams import identity as team_identity
 
+    for m in (
+        members
+    ):  # TASK-214: in one long command while messages arrive: marked, and said once per episode
+        if m.get("agent_id") not in ok:
+            continue
+        got = await team_blocked.judge(db, m["agent_id"], int(m.get("blocked_s") or 0))
+        before = await db.fetchone(
+            "SELECT blocked_since FROM team_member_state WHERE team_id=? AND agent_id=?",
+            (team["id"], m["agent_id"]),
+        )
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE team_member_state SET blocked_since=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(blocked_since, ?) END,"
+                " blocked_waiting=? WHERE team_id=? AND agent_id=?",
+                (got and got[0], got and got[0], got and got[1], team["id"], m["agent_id"]),
+            )
+        if got and before is not None and before["blocked_since"] is None:
+            await team_blocked.announce(db, state, team, m["agent_id"], got[1])
     for m in members:  # TASK-204: the host relaunched a member to give it its identity back
         if m.get("identity_relaunched") is True and m.get("agent_id") in ok:
             await team_identity.note_relaunch(db, state, team, m["agent_id"])
     await cm.emit(
         state, db, "team.member_state", {"team_id": team["id"], "agent_ids": ok}, team["id"]
     )
+    from hub.delivery import queue
+
+    for m in members:  # TASK-213: how long turns take (after the write above: its own transaction)
+        if m.get("agent_id") in ok:
+            await queue.turn(db, m["agent_id"], str(m.get("state")))
     return {
         "ok": True,
         "accepted": len(ok),
