@@ -164,7 +164,7 @@ async def test_pipeline_tools_end_to_end_with_block_and_post(env: Env):
     b2, err = await call(
         env, "kg2-engineer-2", "block_task", task_id=t2["id"], on="ayman", reason="pick one"
     )
-    assert not err and "ops" in b2["notified"]
+    assert not err and "owner" in b2["notified"]
     # team_post: verbatim to the room, addressed to the lead; strangers (hub:directives holders) are joined first
     posted, err = await call(env, "kg2-engineer-1", "team_post", team="kg2", text="status: green")
     assert not err and posted["seq"]

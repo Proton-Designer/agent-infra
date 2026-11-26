@@ -48,7 +48,7 @@ class AutoRig(Rig):
 
     async def ops_lines(self) -> list[str]:
         rows = await self.hub.db.fetchall(
-            "SELECT body FROM messages WHERE room_id='room-ops' AND kind='system' ORDER BY seq"
+            "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND kind='system' ORDER BY seq"
         )
         return [r["body"] for r in rows if str(r["body"]).startswith("connected:")]
 
@@ -332,7 +332,7 @@ async def test_a_failing_ops_line_does_not_break_the_connection(rig, monkeypatch
     async def boom(*a, **k):
         raise RuntimeError("no #ops")
 
-    monkeypatch.setattr(service, "post_ops_line", boom)
+    monkeypatch.setattr(service, "post_owner_line", boom)
     rid, secret, _ = await rig.authorize(CLAUDE, CLAUDE_CB)
     assert (await rig.poll(rid, secret))["status"] == "approved"
     assert (

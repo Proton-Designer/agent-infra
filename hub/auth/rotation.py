@@ -7,7 +7,6 @@ Constant text only (agent id and whole days; no token material). Expired tokens 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 from collections.abc import Callable
@@ -16,6 +15,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import new_id
+from hub.messages import system_posts
 
 log = logging.getLogger("hub.rotation")
 ACTION = "token.rotation_reminder"
@@ -58,12 +58,9 @@ async def check_rotation(
         )
         seq = None
         async with db.write() as c:
-            cur = await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-                " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-                (new_id(), text, json.dumps({"alert": f"token-rotation:{r['id']}"}), _ts(now)),
+            seq = await system_posts.insert_owner(
+                c, text, {"alert": f"token-rotation:{r['id']}"}, at=_ts(now)
             )
-            seq = cur.lastrowid
             # same row shape as hub.db.audit.audit, but `at` comes from the injected clock
             await c.execute(
                 "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,?,?,?,?)",
@@ -76,9 +73,7 @@ async def check_rotation(
                     json.dumps({"age_days": age, "limit_days": days, "ok": True}),
                 ),
             )
-        if notifier is not None and seq is not None:
-            with contextlib.suppress(Exception):
-                await notifier.publish("room-ops", seq, [])
+        await system_posts.published(notifier, system_posts.OWNER_ROOM, seq)
         reminded.append(r["id"])
     return reminded
 

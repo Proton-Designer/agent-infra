@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from hub.db.conn import Database
-from hub.db.util import new_id, now
+from hub.db.util import now
+from hub.messages import system_posts
 
 log = logging.getLogger("hub.public.exposure")
 
@@ -28,11 +27,8 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "tailscale-expose.sh"
 FIRST_DELAY_S = 60.0
 REPEAT_S = 86400.0
 CHECK_TIMEOUT_S = 30.0
-FAILED_TEXT = (
-    "Public exposure check FAILED: something other than the public app may be published on the "
-    "internet. Run `scripts/tailscale-expose.sh check` on the Mini and fix it."
-)
-RECOVERED_TEXT = "Public exposure check recovered: only the public app is published again."
+FAILED_TEXT = system_posts.SHARED_TEXT["public_exposure_failed"]
+RECOVERED_TEXT = system_posts.SHARED_TEXT["public_exposure_recovered"]
 
 Runner = Callable[[], Awaitable[bool]]
 
@@ -95,36 +91,23 @@ class ExposureWatch:
             t = self.clock()
             if self._last_alert is None or t - self._last_alert >= self.repeat_s:
                 self._last_alert = t
-                await self._post(FAILED_TEXT, "public_exposure_failed")
+                await self._post("public_exposure_failed")
             self._failing = True
         elif self._failing:
             self._failing, self._last_alert = False, None
-            await self._post(RECOVERED_TEXT, "public_exposure_recovered")
+            await self._post("public_exposure_recovered")
         return ok
 
-    async def _post(self, text: str, alert: str) -> None:
+    async def _post(self, alert: str) -> None:
         seq = None
         try:
             async with self.db.write() as c:
-                async with c.execute("SELECT retention_days FROM rooms WHERE id='room-ops'") as cur:
-                    ops = await cur.fetchone()
-                expires = (
-                    (datetime.now(UTC) + timedelta(days=ops["retention_days"] if ops else 90))
-                    .isoformat(timespec="milliseconds")
-                    .replace("+00:00", "Z")
-                )
-                cur = await c.execute(
-                    "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at, "
-                    "expires_at) VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?, ?)",
-                    (new_id(), text, json.dumps({"alert": alert}), now(), expires),
-                )
-                seq = cur.lastrowid
+                seq = await system_posts.insert_shared(c, alert)
         except Exception:  # an alert must never take the hub down
             log.warning("exposure alert not posted", exc_info=False)
             return
-        if self.notifier is not None and seq is not None:
-            with contextlib.suppress(Exception):  # after the commit: the row is already there
-                await self.notifier.publish("room-ops", seq, [])
+        # after the commit: the row is already there
+        await system_posts.published(self.notifier, system_posts.OPS_ROOM, seq)
 
     async def run(self, interval_s: float, first_delay_s: float = FIRST_DELAY_S) -> None:
         await asyncio.sleep(first_delay_s)

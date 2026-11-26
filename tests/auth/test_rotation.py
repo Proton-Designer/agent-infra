@@ -22,7 +22,7 @@ async def age_tokens(hub: Hub, agent: str, days: float) -> None:
 
 async def ops_texts(hub: Hub) -> list[str]:
     rows = await hub.db.fetchall(
-        "SELECT body FROM messages WHERE room_id='room-ops' AND kind='system'"
+        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND kind='system'"
         " AND json_extract(data,'$.alert') LIKE 'token-rotation:%'"
     )
     return [r["body"] for r in rows]

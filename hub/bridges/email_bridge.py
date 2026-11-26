@@ -32,6 +32,7 @@ from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.limits import Limits
 from hub.messages import service as messages
+from hub.messages import system_posts
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.bridge.email")
@@ -308,8 +309,8 @@ class EmailBridge(DoorbellCore):
             await messages.notify_committed(self.app_state, self.db, sent, self.s.agent_id)
         return 1 if sent is not None else 0
 
-    async def _alert_ops(self, key: str, text: str) -> None:
-        """A system message in #ops (once per 6 h per key); `text` is a constant, never mail content."""
+    async def _alert_ops(self, key: str) -> None:
+        """A fixed system line in #ops (once per 6 h per key): never mail content, there is no text to pass."""
         since = self._ts(self._clock() - timedelta(hours=6))
         if await self.db.fetchone(
             "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system'"
@@ -319,12 +320,7 @@ class EmailBridge(DoorbellCore):
             return
         seq = None
         async with self.db.write() as c:
-            cur = await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-                " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-                (new_id(), text, json.dumps({"alert": key}), self._ts()),
-            )
-            seq = cur.lastrowid
+            seq = await system_posts.insert_shared(c, key, at=self._ts())
         if self.notifier is not None and seq is not None:
             with contextlib.suppress(Exception):
                 await self.notifier.publish("room-ops", seq, [])
@@ -353,9 +349,5 @@ class EmailBridge(DoorbellCore):
                 log.warning("email poll failed", extra={"error": type(e).__name__})
                 if "invalid_grant" in str(e) or type(e).__name__ == "RefreshError":
                     # the Gmail refresh token is dead (7-day expiry of a Testing-mode OAuth app, or revoked)
-                    await self._alert_ops(
-                        "email_bridge_auth",
-                        "Email bridge: Gmail credentials were rejected (invalid_grant). Re-run "
-                        "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md.",
-                    )
+                    await self._alert_ops("email_bridge_auth")
             await asyncio.sleep(self.s.poll_s)

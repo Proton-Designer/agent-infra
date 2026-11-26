@@ -37,7 +37,7 @@ async def _duet(rig):  # noqa: F811
 
 async def _ops(rig, alert=None):  # noqa: F811
     rows = await rig.hub.db.fetchall(
-        "SELECT body, data FROM messages WHERE room_id='room-ops' AND kind='system' ORDER BY seq"
+        "SELECT body, data FROM messages WHERE room_id='dm:ayman:system' AND kind='system' ORDER BY seq"
     )
     return [
         r["body"]

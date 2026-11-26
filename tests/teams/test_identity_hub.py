@@ -37,10 +37,11 @@ async def test_identity_report_live_map_card_and_one_line_per_relaunch(hub):  # 
     members = {m["agent_id"]: m for m in team.get("team", team)["members"]}
     assert members[E1]["identity_lost"] is True and members[E2]["identity_lost"] is False
     room = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))["room_id"]
-    assert await lines(hub, room) == [] == await lines(hub, "room-ops")
+    assert await lines(hub, room) == [] == await lines(hub, "dm:ayman:system")
     for _ in range(2):  # a repeat within 10 minutes says nothing again
         assert (await report(t, identity="ok", identity_relaunched=True)).status_code == 200
-    for rid in (room, "room-ops"):
+    assert await lines(hub, "room-ops") == []  # a team name is not for every agent
+    for rid in (room, "dm:ayman:system"):
         got = await lines(hub, rid)
         assert len(got) == 1 and got[0][:2] == ("system", "system") and E1 in got[0][2]
     assert (await report(t, identity="mine")).status_code == 422

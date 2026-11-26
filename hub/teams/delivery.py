@@ -631,8 +631,8 @@ async def _remind(db: Database, state: Any, row: Any) -> bool:
 
 
 async def _ping(db: Database, state: Any, at: datetime) -> None:
-    """One #ops line per escalation, outside quiet hours only (until then it is Needs-you and the console)."""
-    from hub.teams.pipeline import _in_quiet_hours, _ops_line
+    """One line to Ayman per escalation, outside quiet hours only (until then it is Needs-you and the console)."""
+    from hub.teams.pipeline import _in_quiet_hours, _owner_line
 
     rows = await db.fetchall(
         "SELECT d.*, t.policies FROM goal_deliveries d LEFT JOIN teams t ON t.id=d.team_id"
@@ -647,7 +647,7 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
                 "UPDATE goal_deliveries SET pinged_at=? WHERE goal_id=? AND version=? AND agent_id=?",
                 (now_iso(), r["goal_id"], r["version"], r["agent_id"]),
             )
-        await _ops_line(
+        await _owner_line(
             db,
             state,
             f"Needs you: {r['agent_id']} has not acknowledged directive {r['goal_id']}.",

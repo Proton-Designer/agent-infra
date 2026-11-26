@@ -353,7 +353,8 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
     expired: list[str] = []
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages"
-        " WHERE room_id='room-ops' AND kind='system' AND created_at > ? ORDER BY seq DESC LIMIT 60",
+        " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system' AND created_at > ?"
+        " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY seq DESC LIMIT 60",
         (since,),
     ):
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
@@ -531,7 +532,8 @@ async def active_goals(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
 
 async def ops_alerts(db: Database, limit: int = 10) -> list[dict[str, Any]]:
     rows = await db.fetchall(
-        "SELECT body, created_at FROM messages WHERE room_id='room-ops' AND kind='system' ORDER BY seq DESC LIMIT ?",
+        "SELECT body, created_at FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
+        " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY seq DESC LIMIT ?",
         (limit,),
     )
     return [
@@ -558,7 +560,9 @@ async def ack(db: Database, ctx: AuthContext, kind: str, ref: str) -> None:
 
     if kind not in ACK_KINDS:
         raise HubError(422, f"kind must be one of {', '.join(ACK_KINDS)}")
-    if not await db.fetchone("SELECT 1 FROM messages WHERE id=? AND room_id='room-ops'", (ref,)):
+    if not await db.fetchone(
+        "SELECT 1 FROM messages WHERE id=? AND room_id IN ('room-ops','dm:ayman:system')", (ref,)
+    ):
         raise HubError(404, "no such #ops message")
     await goals.ack(db, ctx, kind, ref)
 

@@ -15,9 +15,10 @@ from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
 from hub.config import get_settings
 from hub.db.conn import Database
-from hub.db.util import new_id, now
+from hub.db.util import now
 from hub.delivery import hook_presence
 from hub.delivery.wake import WakePolicy, validate_wake
+from hub.messages import system_posts
 
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
@@ -421,16 +422,12 @@ async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
             )
         await audit(c, actor, "agent.revoke", agent_id, {"cascade": ids})
         if actor not in EXPECTED_REVOKERS and await _was_permanent(c, agent_id):
-            # TASK-186: a permanent agent revoked by something other than the owner is an alert: one line in #ops, nothing else
-            await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-                " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-                (
-                    new_id(),
-                    f"permanent agent {agent_id} was revoked by {actor}",
-                    json.dumps({"alert": f"revoked:{agent_id}"}),
-                    ts,
-                ),
+            # TASK-186: a permanent agent revoked by something other than the owner is an alert: one line to Ayman, nothing else
+            await system_posts.insert_owner(
+                c,
+                f"permanent agent {agent_id} was revoked by {actor}",
+                {"alert": f"revoked:{agent_id}"},
+                at=ts,
             )
     return ids
 

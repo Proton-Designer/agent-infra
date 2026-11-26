@@ -51,14 +51,15 @@ async def test_revoking_a_permanent_agent_by_the_owner_is_silent_but_by_anything
 ):
     await hub.make("p1")
     await hub.make("p2")
+    mine = "SELECT sender_id, body FROM messages WHERE room_id='dm:ayman:system'"
     await service.revoke(hub.db, "ayman", "p1")
-    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id='room-ops'") == []
+    assert await hub.db.fetchall(mine) == []
     await service.revoke(hub.db, "oauth-client", "p2")
-    rows = await hub.db.fetchall("SELECT sender_id, body FROM messages WHERE room_id='room-ops'")
+    rows = await hub.db.fetchall(mine)
     assert [(r["sender_id"], r["body"]) for r in rows] == [
         ("system", "permanent agent p2 was revoked by oauth-client")
     ]
-    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id <> 'room-ops'") == []
+    assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id <> 'dm:ayman:system'") == []
 
 
 async def test_revoking_a_temporary_session_posts_nothing(hub):

@@ -24,6 +24,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import hash_token, in_seconds, issue_token
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.messages import system_posts
 from hub.oauth import slots
 
 ACCESS_TTL_S = 3600
@@ -421,15 +422,9 @@ async def _approve_row(
     return agent_id
 
 
-async def post_ops_line(db: Database, text: str, alert: str) -> int | None:
-    """One system line in #ops (no secrets: the caller passes fixed fields only). Returns its seq for the notifier."""
-    async with db.write() as c:
-        cur = await c.execute(
-            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, created_at)"
-            " VALUES (?, 'room-ops', 'system', 'system', ?, ?, ?)",
-            (new_id(), text, json.dumps({"alert": alert}), now()),
-        )
-        return cur.lastrowid
+async def post_owner_line(db: Database, text: str, alert: str) -> int | None:
+    """The auto-approval line, to Ayman only (it names a client and its scopes; the client chooses its own name)."""
+    return await system_posts.notify_owner(db, None, text, {"alert": alert})
 
 
 def ops_text(
