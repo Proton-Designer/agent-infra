@@ -67,6 +67,7 @@ class ParsedNote:
     parse_error: str | None = None  # broken frontmatter etc.: note is still indexed (untyped)
     metadata_only: bool = False  # > 1 MB, or a Google-native Doc/Sheet: no body-derived fields
     private: bool = False  # `visibility: private`: the indexer must not index this note at all
+    domain_unsure: bool = False  # a declared domain may not have been honoured (TASK-231)
     warnings: list[str] = field(default_factory=list)
     # TASK-218 (indexer v2 only):
     broken: bool = False  # the frontmatter did not parse: none of it was used

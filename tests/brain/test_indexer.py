@@ -278,9 +278,10 @@ async def test_nonretryable_download_failure_is_recorded_not_fatal(env):
     d.add_file("Fine.md", "y", env.root)
     d.fail_next("download", 403, "insufficientPermissions")
     run = await env.idx.bootstrap()
-    assert g.titles() == {"Locked", "Fine"} and run.errors == 1
-    locked = g.by_title("Locked") if g.by_title("Locked").parse_error else g.by_title("Fine")
-    assert locked.parse_error and "403" in locked.parse_error
+    # TASK-231: the one that could not be read is not indexed; the run goes on and records it by id
+    assert len(g.titles()) == 1 and run.errors == 1
+    (finding,) = await env.state.findings()
+    assert finding["note"] not in g.notes and "403" in finding["reason"]
 
 
 async def test_oversize_note_is_metadata_only_without_download(env):

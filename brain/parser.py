@@ -17,6 +17,7 @@ import yaml
 from frontmatter.default_handlers import YAMLHandler
 
 from brain import v2
+from brain.mcp.access import RESTRICTED
 from brain.model import (
     DEFAULT_DOMAIN,
     DEFAULT_TYPE,
@@ -192,6 +193,12 @@ def resolve_domain(path: str | None, declared: str | None = None) -> tuple[str, 
     if d == folder or d.startswith(folder + "/"):
         return d, None
     return folder, f"domain: {d!r} is outside {folder!r}; using the folder domain"
+
+
+def may_hold_restricted(path: str | None) -> bool:
+    """True if a note at `path` could have narrowed itself into a restricted domain (personal/deen)."""
+    below = folder_domain(path) + "/"
+    return any(r.startswith(below) for r in RESTRICTED)
 
 
 def domain_for(path: str | None, declared: str | None = None) -> str:
@@ -489,6 +496,12 @@ def parse_note(
     note.domain, domain_warning = resolve_domain(path, _scalar(meta.get("domain")))
     if domain_warning:
         note.warnings.append(domain_warning)
+    # TASK-231: `domain:` only narrows, so losing it widens. Say when it may have been lost.
+    keys = [k for k in meta if str(k).strip().casefold() == "domain"]
+    declared = [meta[k] for k in keys if meta[k] not in (None, "")]
+    note.domain_unsure = bool(note.parse_error or domain_warning) or bool(
+        declared and (keys != ["domain"] or len(_strings(declared[0])) != 1)
+    )
     _split_relations(meta, note)
     if strict:
         fields, warnings = v2.lint(meta, note.type)
