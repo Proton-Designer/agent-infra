@@ -17,13 +17,12 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from brain import doctor, findings, index_note, proposals
+from brain import doctor, findings, index_note, proposals, visibility
 from brain import search as hybrid
 from brain.docs import (
     EXPORT_MARKDOWN,
     EXPORT_PLAIN,
     GOOGLE_DOC_MIME,
-    doc_is_private,
     is_too_large,
     normalize_export,
 )
@@ -457,10 +456,13 @@ async def _live_note(
         text = normalize_export(text)
     # Re-check visibility on what Drive actually returned: a note whose folder/frontmatter moved
     # it out of the caller's domains since the last index run must not be served.
-    live = parse_note(text, filename=meta.name, path=ptr.get("path"), size=len(data))
-    if live.private or (
-        is_doc and doc_is_private(text)
-    ):  # edited to `visibility: private` since the last index run: nobody gets it
+    # the same decision the indexer makes (brain/visibility.py), on what Drive holds now
+    folders = str(ptr.get("path") or "").split("/")[:-1]
+    one, two = visibility.both_ways(text, name=meta.name, folders=folders, doc=is_doc)
+    live = one.note
+    if live is None or not (
+        one.shown and two.shown
+    ):  # edited out of sight since the last index run: nobody gets it
         if state.usage is not None:
             with contextlib.suppress(Exception):
                 state.usage.forget(drive_id)

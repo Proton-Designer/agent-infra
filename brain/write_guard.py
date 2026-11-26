@@ -13,9 +13,9 @@ from difflib import SequenceMatcher
 
 import yaml
 
-from brain import v2
-from brain.docs import doc_is_private, normalize_export
-from brain.parser import RESTRICTED, domain_for, may_hold_restricted, parse_note
+from brain import v2, visibility
+from brain.docs import normalize_export
+from brain.parser import RESTRICTED, domain_for
 from hub.invisible import BIDI, JOINERS, is_invisible, joins
 
 REWRITE_FRACTION = 0.60  # of the old body's words that a write may drop or replace
@@ -237,20 +237,19 @@ def audience(text: str, name: str, folders: list[str], *, doc: bool = False) -> 
     the top-level private folder and `visibility: private` hide it; its domain decides who may read it; a `domain:` that cannot
     be read where the note could be restricted hides it too (TASK-231)."""
     text = _norm(text, doc)
-    path = "/".join([*folders, name])
-    note = parse_note(text, filename=name, path=path, size=0)  # size=0: read the header however big
-    hidden = (
-        note.private
-        or bool(folders and folders[0].casefold() == "_private")
-        or (doc and doc_is_private(text))
-        or (note.domain_unsure and may_hold_restricted(path))
-    )
+    one, two = visibility.both_ways(text, name=name, folders=folders, doc=doc)
+    hidden = not (one.shown and two.shown)
+    note = one.note
     lines: list[str] = []
     if doc:
         for raw in [ln for ln in text.split("\n") if ln.strip()][:_DOC_HEAD_LINES]:
             if m := _HEADER_KEY.match(raw.strip()):
                 lines.append(f"{m.group(1)}:{m.group(2)}".casefold().replace(" ", ""))
-    return hidden, domain_for(path) if note.private else note.domain, tuple(lines)
+    return (
+        hidden,
+        note.domain if note is not None else domain_for("/".join([*folders, name])),
+        tuple(lines),
+    )
 
 
 def check_audience(before: Audience, after: Audience) -> Refusal | None:

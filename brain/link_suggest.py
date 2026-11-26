@@ -18,8 +18,9 @@ from itertools import combinations
 from typing import Any
 
 from brain import proposals, v2
-from brain.mcp.access import RESTRICTED
+from brain.mcp.access import domain_visible, from_introspection
 from brain.parser import MAX_RELATION_TARGETS
+from brain.visibility import restricted
 
 AUTHOR = "brain-links"
 FIELD = "related_to"
@@ -47,20 +48,24 @@ class Suggestion:
     why: tuple[str, ...]  # fixed words and counts, no note text
 
 
-def _restricted(domain: str) -> bool:
-    return any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
-
-
 def may_name(source_domain: str, target_domain: str) -> bool:
-    """Everyone who may read a note in `source_domain` may also see one in `target_domain`."""
+    """Everyone who may read a note in `source_domain` may also see one in `target_domain`: asked of the rule readers are held
+    to (access.domain_visible), for the NARROWEST grant that opens the source. Restricted domains take no part."""
     if (
         not source_domain
         or not target_domain
-        or _restricted(source_domain)
-        or _restricted(target_domain)
+        or restricted(source_domain)
+        or restricted(target_domain)
     ):
         return False
-    return target_domain == source_domain or target_domain.startswith(source_domain + "/")
+    narrowest = from_introspection(
+        {"agent_id": "link", "tier": "external", "scopes": [f"brain:read:{source_domain}"]}
+    )
+    if (
+        narrowest is None
+    ):  # no grant can name it (`system:`): its readers see everything, keep to itself
+        return target_domain == source_domain
+    return domain_visible(narrowest, target_domain)
 
 
 def suggest(
@@ -73,7 +78,7 @@ def suggest(
     live = {
         n["drive_id"]: n
         for n in notes
-        if not n.get("superseded") and not _restricted(str(n.get("domain") or ""))
+        if not n.get("superseded") and not restricted(str(n.get("domain") or ""))
     }
     names = {
         i: {v2.alias_key(x) for x in [n.get("title") or "", *(n.get("aliases") or [])] if x}

@@ -26,6 +26,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from brain import visibility
+
 OWNER = "ayman"
 DEFAULT_WRITER = "librarian"
 STATES = ("pending", "applied", "stale", "rejected", "expired")
@@ -323,47 +325,40 @@ def folder_names(writer: Any, parents: list[str]) -> list[str]:
     raise ProposalError(409, "cannot tell where in the Brain this is")
 
 
-def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
-    """Would a reader be refused this note if it lay under `folders`? The indexer's rules: the top-level private folder,
-    `visibility: private`, and the restricted domains. Anything that cannot be read counts as closed."""
-    from brain.docs import doc_is_private, normalize_export
-    from brain.mcp.access import RESTRICTED
-    from brain.parser import parse_note
+def _now_in_drive(writer: Any, meta: dict[str, Any], folders: list[str]) -> tuple[str, Any]:
+    """(text, what a reader would see) of the note as it is in Drive, were it under `folders`: brain/visibility.py decides,
+    as for the indexer. The second is None when it would not be shown."""
+    from brain.docs import normalize_export
     from brain.write_mcp import DOC_MIME
 
-    if folders and folders[0].casefold() == "_private":
-        return True
     name, mime = str(meta.get("name") or ""), str(meta.get("mimeType") or "")
+    doc = mime == DOC_MIME
     text = writer.drive.read_full(meta["id"], mime)
-    if mime == DOC_MIME:
+    if doc:
         text = normalize_export(text)
-        if doc_is_private(text):
-            return True
-    note = parse_note(text, filename=name, path="/".join([*folders, name]))
-    domain = (note.domain or "").casefold()
-    return note.private or any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
+    one, two = visibility.both_ways(text, name=name, folders=folders, doc=doc)
+    return text, (two.note if one.shown and two.shown else None)
+
+
+def _closed(writer: Any, meta: dict[str, Any], folders: list[str]) -> bool:
+    """Would a proposal be refused this note if it lay under `folders`? Not shown to readers, or restricted. Anything that
+    cannot be read counts as closed (the caller sees the error)."""
+    one = _now_in_drive(writer, meta, folders)[1]
+    return one is None or visibility.restricted(one.domain)
 
 
 def _seen_now(writer: Any, note_id: str) -> tuple[dict[str, Any], str, Any] | None:
-    """(meta, text, parsed) of a note as it is in Drive at this moment, or None when a reader would not be shown it: gone, in
-    the trash, outside the Brain, under the private folder, marked private, restricted, or with a header that does not parse."""
-    from brain.docs import normalize_export
-    from brain.parser import parse_note
-    from brain.write_mcp import DOC_MIME
-
+    """(meta, text, parsed) of a note as it is in Drive at this moment, or None when a proposal may not name or touch it: gone,
+    in the trash, outside the Brain, not shown to readers, restricted, or with a header that does not parse."""
     try:
         meta = writer._guarded(note_id)  # noqa: SLF001
         folders = folder_names(writer, list(meta.get("parents") or []))
-        if _closed(writer, meta, folders):
-            return None
-        mime, name = str(meta.get("mimeType") or ""), str(meta.get("name") or "")
-        text = writer.drive.read_full(note_id, mime)
-        if mime == DOC_MIME:
-            text = normalize_export(text)
+        text, note = _now_in_drive(writer, meta, folders)
     except Exception:  # noqa: BLE001  whatever cannot be looked at is not shown
         return None
-    note = parse_note(text, filename=name, path="/".join([*folders, name]), strict=True)
-    return None if note.private or note.broken else (meta, text, note)
+    if note is None or note.broken or visibility.restricted(note.domain):
+        return None
+    return meta, text, note
 
 
 class _Unnameable(Exception):
