@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -81,6 +82,7 @@ async def _json(db: Database, r: Any) -> dict[str, Any]:
         "id": r["id"], "title": r["title"], "definition_of_done": r["definition_of_done"], "details": r["details"],
         "due_at": due, "status": r["status"], "archived": r["archived_at"] is not None, "archived_at": r["archived_at"],
         "rank": r["rank"], "team_id": r["team_id"], "assignees": await _assignees(db, r["id"]),
+        "waiting_for": await roles.waiting_for(db, r["id"]),  # W2-2: roles with no holder yet
         "created_by": r["created_by"] or r["owner_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "overdue_days": overdue, "progress": await _progress(db, r["id"]), "version": r["version"],
     }  # fmt: skip
@@ -188,7 +190,7 @@ async def _may_target(db: Database, ctx: AuthContext, agent_id: str) -> bool:
 
 
 async def _resolve_assign(
-    db: Database, ctx: AuthContext, assign: Any, routed: list[tuple[str, str, str]]
+    db: Database, ctx: AuthContext, assign: Any, routed: list[tuple[str, str | None, str]]
 ) -> tuple[str | None, list[tuple[str | None, str | None]]]:
     if not isinstance(assign, dict) or (("team_id" in assign) == ("agent_ids" in assign)):
         raise HubError(422, "assign must be {team_id} or {agent_ids:[…]}")
@@ -203,10 +205,12 @@ async def _resolve_assign(
     if not isinstance(ids, list) or not ids or len(ids) > 20:
         raise HubError(422, "agent_ids: 1-20 agents")
     named = []
-    for a in ids:  # TASK-242: `reviewer@` becomes one holder that can be given THIS caller's work (409 when none can)
+    for a in ids:  # TASK-242: `reviewer@` becomes one holder that can be given THIS caller's work; none now = it waits (W2-2)
         if isinstance(a, str) and roles.is_address(a):
             routed.append(await roles.pick(db, ctx, a, lambda x: _may_target(db, ctx, x)))
             a = routed[-1][1]
+            if a is None:
+                continue
         named.append(a)
     ids = named
     for a in ids:
@@ -280,7 +284,7 @@ async def create_directive(
     if details is not None and len(details) > 8000:
         raise HubError(422, "details are at most 8000 characters")
     due = _parse_due(due_at)
-    routed: list[tuple[str, str, str]] = []
+    routed: list[tuple[str, str | None, str]] = []
     team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
     for picked in routed:  # only now is it really theirs
@@ -302,6 +306,8 @@ async def create_directive(
             await c.execute(
                 "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (gid, a, t)
             )
+        for role in dict.fromkeys(r for r, holder, _ in routed if holder is None):
+            await roles.queue_directive(c, ctx, role, gid)
         await audit(
             c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
         )
@@ -397,6 +403,8 @@ async def update_directive(
         await c.execute(
             f"UPDATE goals SET {cols}updated_at=? WHERE id=?", (*sets.values(), now(), did)
         )
+        if status in ("done", "dropped"):
+            await roles.drop_directive_waits(c, did, f"the directive is {status}")
         await audit(c, ctx.agent_id, "directive.update", did, {"fields": sorted(sets)})
         if kind:
             await delivery.queue(db, c, did, ctx, kind)
@@ -407,6 +415,63 @@ async def update_directive(
     return await get_directive(db, ctx, did)
 
 
+async def assign_waiting(
+    db: Database, state: Any, ctx: AuthContext, row: Any, did: str
+) -> dict[str, Any] | None:
+    """W2-2: the role sweep's turn for a queued directive (the caller holds the role lock). None = it stays queued. A HubError
+    is final: the giver may no longer give it, or it is over."""
+    if ctx.agent_id != delivery.OWNER:  # what its giver may do NOW, never more than it could then
+        a = await db.fetchone("SELECT trust_tier, scopes FROM agents WHERE id=?", (ctx.agent_id,))
+        have = frozenset(json.loads(a["scopes"])) if a else frozenset()
+        ctx = replace(ctx, tier=a["trust_tier"] if a else ctx.tier, scopes=ctx.scopes & have)
+    _need_write(ctx)
+    goal = await db.fetchone("SELECT * FROM goals WHERE id=?", (did,))
+    if goal is None or goal["archived_at"] or goal["status"] in ("done", "dropped"):
+        raise HubError(409, "the directive is over")
+    if goal["status"] != "active":
+        return None  # paused: it keeps its place
+    got = await roles.choose(db, ctx, row["role"], lambda x: _may_target(db, ctx, x))
+    if got is None:
+        return None
+    agent, why = got
+    async with db.write() as c:
+        # the row and the assignment move together: whoever gets here second finds it already sent
+        cur = await c.execute(
+            "UPDATE role_messages SET state='sent', decided_at=?, agent_id=?, reason=?, request=NULL"
+            " WHERE id=? AND state='queued' AND EXISTS (SELECT 1 FROM goals WHERE id=? AND status='active'"
+            " AND archived_at IS NULL)",
+            (now(), agent, why, row["id"], did),
+        )
+        if not cur.rowcount:
+            return None
+        await c.execute(
+            "INSERT INTO goal_assignees(goal_id, agent_id, team_id) SELECT ?,?,NULL WHERE NOT EXISTS"
+            " (SELECT 1 FROM goal_assignees WHERE goal_id=? AND agent_id=?)",
+            (did, agent, did, agent),
+        )
+        await c.execute(
+            "UPDATE role_holders SET last_assigned_at=? WHERE role=? AND agent_id=?",
+            (now(), row["role"], agent),
+        )
+        await audit(
+            c,
+            ctx.agent_id,
+            "role.assign",
+            agent,
+            {"role": row["role"], "reason": why, "directive": did},
+        )
+        await delivery.queue(db, c, did, ctx, "catch_up")  # only the new holder has no current row
+    await delivery.send_pending(db, state)
+    await cm.emit(
+        state,
+        db,
+        "directive.updated",
+        {"directive_id": did, "team_id": goal["team_id"]},
+        goal["team_id"],
+    )
+    return {"agent": agent, "directive": did}
+
+
 async def assign_directive(
     db: Database, state: Any, ctx: AuthContext, did: str, assign: Any
 ) -> dict[str, Any]:
@@ -415,12 +480,15 @@ async def assign_directive(
     if r is None:
         raise HubError(404, "directive not found")
     await _check_goal(db, ctx, r)
-    routed: list[tuple[str, str, str]] = []
+    routed: list[tuple[str, str | None, str]] = []
     team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
     for picked in routed:  # only now is it really theirs
         await roles.took(db, ctx, picked)
     async with db.write() as c:
+        await roles.drop_directive_waits(c, did, "reassigned")
+        for role in dict.fromkeys(x for x, holder, _ in routed if holder is None):
+            await roles.queue_directive(c, ctx, role, did)
         await c.execute("DELETE FROM goal_assignees WHERE goal_id=?", (did,))
         for a, t in targets:
             await c.execute(
@@ -459,6 +527,7 @@ async def archive_directive(db: Database, state: Any, ctx: AuthContext, did: str
             "UPDATE goals SET archived_at=COALESCE(archived_at, ?), updated_at=?, version=version+(archived_at IS NULL) WHERE id=?",
             (now(), now(), did),
         )
+        await roles.drop_directive_waits(c, did, "the directive is archived")
         await audit(c, ctx.agent_id, "directive.archive", did)
         await delivery.queue(db, c, did, ctx, "stop")
     await delivery.send_pending(db, state)

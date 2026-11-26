@@ -8,7 +8,10 @@
 
 Nobody eligible: the message waits for the role, the sender is told so, and the sweep tries again. It is never dropped and never
 sent to every holder. Who took it, and why, is a row. Only Ayman grants a role. A role address only ever opens a DM, so it cannot
-reach a room. Off unless HUB_ROLES=1: then `x@` is refused exactly as any unknown agent is."""
+reach a room. Off unless HUB_ROLES=1: then `x@` is refused exactly as any unknown agent is.
+
+W2-2: a directive given to a role waits in the same queue (request = {"directive": id}); the sweep assigns it, once, to the
+holder chosen then, with what its giver may do then."""
 
 from __future__ import annotations
 
@@ -213,21 +216,66 @@ async def choose(
 
 async def pick(
     db: Database, ctx: AuthContext, address: str, only: Callable[[str], Awaitable[bool]]
-) -> tuple[str, str, str]:
-    """(role, holder, why) for an assignment (a directive), which cannot wait in a queue: 409 when nobody can take it.
-    Records nothing: call `took` once the assignment has passed its own checks."""
+) -> tuple[str, str | None, str]:
+    """(role, holder, why) for an assignment (a directive). holder None = nobody can take it now: the caller queues it with
+    `queue_directive`. Records nothing: call `took` once the assignment has passed its own checks."""
     role = role_of(address)
     await _exists(db, role)
     got = await choose(db, ctx, role, only)
-    if got is None:
+    return (role, None, "waiting") if got is None else (role, got[0], got[1])
+
+
+async def _room_in_queue(c: Any, sender_id: str) -> None:
+    async with c.execute(
+        "SELECT COUNT(*) AS n FROM role_messages WHERE sender_id=? AND state='queued'", (sender_id,)
+    ) as cur:
+        waiting = await cur.fetchone()
+    assert waiting is not None
+    if waiting["n"] >= MAX_QUEUED_PER_SENDER:
         raise HubError(
-            409, f"no {role}@ available: nothing was assigned; try later or name an agent"
+            429, f"{MAX_QUEUED_PER_SENDER} of your role messages are already waiting for a holder"
         )
-    return role, got[0], got[1]
 
 
-async def took(db: Database, ctx: AuthContext, picked: tuple[str, str, str]) -> None:
+async def queue_directive(c: Any, ctx: AuthContext, role: str, goal_id: str) -> None:
+    """Inside the transaction that writes the directive. Over the sender's cap, the whole write is refused."""
+    await _room_in_queue(c, ctx.agent_id)
+    sender = {**asdict(ctx), "scopes": sorted(ctx.scopes)}
+    await c.execute(
+        "INSERT INTO role_messages(id, role, sender_id, sender, request, state, created_at) VALUES (?,?,?,?,?,'queued',?)",
+        (
+            new_id(),
+            role,
+            ctx.agent_id,
+            json.dumps(sender),
+            json.dumps({"directive": goal_id}),
+            now(),
+        ),
+    )
+
+
+async def drop_directive_waits(c: Any, goal_id: str, why: str) -> None:
+    """A reassignment, or the end of the directive: what still waits for a role is no longer wanted."""
+    await c.execute(
+        "UPDATE role_messages SET state='dead', decided_at=?, reason=?, request=NULL"
+        " WHERE state='queued' AND json_extract(request, '$.directive')=?",
+        (now(), why, goal_id),
+    )
+
+
+async def waiting_for(db: Database, goal_id: str) -> list[str]:
+    rows = await db.fetchall(
+        "SELECT DISTINCT role FROM role_messages WHERE state='queued' AND json_extract(request, '$.directive')=?"
+        " ORDER BY role",
+        (goal_id,),
+    )
+    return [f"{r['role']}@" for r in rows]
+
+
+async def took(db: Database, ctx: AuthContext, picked: tuple[str, str | None, str]) -> None:
     role, agent, why = picked
+    if agent is None:  # it waits: nobody has been given anything yet
+        return
     async with db.write() as c:
         await c.execute(
             "UPDATE role_holders SET last_assigned_at=? WHERE role=? AND agent_id=?",
@@ -290,17 +338,7 @@ async def send(
                 first = await cur.fetchone()
             if first is not None:
                 return {**await status(db, ctx.agent_id, ctx.tier, first["id"]), "duplicate": True}
-        async with c.execute(
-            "SELECT COUNT(*) AS n FROM role_messages WHERE sender_id=? AND state='queued'",
-            (ctx.agent_id,),
-        ) as cur:
-            waiting = await cur.fetchone()
-        assert waiting is not None
-        if waiting["n"] >= MAX_QUEUED_PER_SENDER:
-            raise HubError(
-                429,
-                f"{MAX_QUEUED_PER_SENDER} of your role messages are already waiting for a holder",
-            )
+        await _room_in_queue(c, ctx.agent_id)
         sender = {**asdict(ctx), "scopes": sorted(ctx.scopes)}
         await c.execute(
             "INSERT INTO role_messages(id, role, sender_id, sender, request, client_msg_id, state, created_at)"
@@ -356,13 +394,17 @@ async def _deliver(db: Database, state: Any, rid: str) -> dict[str, Any] | None:
             return None
         who = json.loads(row["sender"])
         ctx = AuthContext(**{**who, "scopes": frozenset(who["scopes"])})
+        req = json.loads(row["request"])
+        if "directive" in req:
+            from hub.teams import directives  # it imports this module
+
+            return await directives.assign_waiting(db, state, ctx, row, req["directive"])
         if ctx.agent_id not in (OWNER, "system"):
             ctx = await _as_of_now(db, ctx)
         got = await choose(db, ctx, row["role"])
         if got is None:
             return None
         agent, why = got
-        req = json.loads(row["request"])
         mentions = [*req["mentions"], agent] if req["mention_chosen"] else req["mentions"]
         sent = await messages.send_dm(
             db, ctx, agent, req["body"], data=req["data"], kind=req["kind"], task=req["task"],
@@ -446,7 +488,11 @@ async def _dead(db: Database, state: Any, row: Any, why: str, *, tell: bool) -> 
             "UPDATE role_messages SET state='dead', decided_at=?, reason=?, request=NULL WHERE id=? AND state='queued'",
             (now(), why[:200], row["id"]),
         )
-        if tell and row["sender_id"] != "system":
+        async with c.execute(
+            "SELECT 1 FROM agents WHERE id=? AND kind='human'", (row["sender_id"],)
+        ) as cur:
+            person = await cur.fetchone()
+        if tell and person is None and row["sender_id"] != "system":
             room, seq = await system_posts.insert_agent(
                 c,
                 row["sender_id"],
