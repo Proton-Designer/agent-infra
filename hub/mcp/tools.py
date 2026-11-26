@@ -418,6 +418,13 @@ async def send(
             max_length=5, description="ids of files uploaded with POST /v1/rooms/{room}/attachments"
         ),
     ] = None,
+    client_msg_id: Annotated[
+        str | None,
+        Field(
+            max_length=64,
+            description="your own id for this send: repeating it returns the first message (24 h)",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     if (room is None) == (to_agent is None):
@@ -432,6 +439,7 @@ async def send(
         requires_ack=requires_ack,
         attachments=attachments,
         limits=get_limits(state),
+        client_msg_id=client_msg_id,
     )
     if room is not None:
         sent = await messages.send_message(state.db, who, room, text, **kw)
@@ -439,7 +447,12 @@ async def send(
         assert to_agent is not None
         sent = await messages.send_dm(state.db, who, to_agent, text, **kw)
     await messages.notify_committed(state, state.db, sent, who.agent_id)
-    return {"id": sent["id"], "seq": sent["seq"], "hop": sent["hop"]}
+    return {
+        "id": sent["id"],
+        "seq": sent["seq"],
+        "hop": sent["hop"],
+        **({"duplicate": True} if sent.get("duplicate") else {}),
+    }
 
 
 async def _mark_read(state: Any, who: AuthContext, shown: list[dict[str, Any]]) -> None:

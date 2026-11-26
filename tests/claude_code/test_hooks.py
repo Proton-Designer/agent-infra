@@ -920,3 +920,30 @@ async def test_a_non_json_brief_never_drops_the_rest_of_the_session_start_contex
     monkeypatch.setattr(mod, "call", bad)
     out = mod.pipeline_brief("tok")
     assert "pipeline brief unavailable: ValueError" in out and "list_pipeline" in out
+
+
+async def test_the_peek_hook_says_one_line_only_when_something_waits(tmp_path):
+    """TASK-228: HUB_PEEK_HOOK=1. An empty inbox injects nothing at all; the flag off changes nothing."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        sid, agent_id = await started(e)
+        on = {**e.env(), "HUB_PEEK_HOOK": "1"}
+        data = {"session_id": sid, "prompt": "hello"}
+        idle = [
+            await e.run("prompt-submit", data, env=on),
+            await e.run("stop", {"session_id": sid}, env=on),
+        ]
+        assert [out for _, out, _ in idle] == ["", ""]
+        await hub.dm("bob", agent_id, "secretword")
+        assert (await e.run("prompt-submit", data))[1] == ""  # off by default
+        out = (await e.run("prompt-submit", data, env=on))[1]
+        assert out == "hub: 1 for you - call read_inbox\n"
+        first = json.loads((await e.run("stop", {"session_id": sid}, env=on))[1])
+        assert first == {"decision": "block", "reason": "hub: 1 for you - call read_inbox"}
+        assert (await e.run("stop", {"session_id": sid}, env=on))[
+            1
+        ] == ""  # the same one is not repeated
+        await hub.dm("bob", agent_id, "again")
+        assert (await e.run("stop", {"session_id": sid, "stop_hook_active": True}, env=on))[
+            1
+        ] == ""  # never loops

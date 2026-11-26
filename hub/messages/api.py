@@ -31,6 +31,9 @@ class SendBody(BaseModel):
     attachments: list[str] = Field(
         default_factory=list, max_length=5
     )  # ids from an upload (TASK-165)
+    client_msg_id: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )  # TASK-228: makes a retry safe
 
 
 def _kw(b: SendBody, request: Request) -> dict[str, Any]:
@@ -41,6 +44,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
         "mentions": b.mentions,
         "requires_ack": b.requires_ack,
         "attachments": b.attachments,
+        "client_msg_id": b.client_msg_id,
         "limits": get_limits(request.app.state),
     }
 
