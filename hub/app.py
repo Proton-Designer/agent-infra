@@ -63,6 +63,9 @@ from hub.public.exposure import start_exposure_watch
 from hub.public.server import start as public_start
 from hub.public.server import stop as public_stop
 from hub.rooms.api import router as rooms_router
+from hub.rules import service as rules
+from hub.rules import tick as rules_tick
+from hub.rules.api import router as rules_router
 from hub.teams import ask_owner
 from hub.teams.api import router as teams_router
 from hub.teams.cards import router as cards_router
@@ -93,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db = await Database.open(settings.db_path)
         await migrate(db)
         await seed(db)
+        await rules.sync_catalog(db)
         try:  # verification numbers for agents that predate the passport (TASK-105); a failure must never stop the hub
             await passport.backfill(db)
         except Exception:
@@ -125,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         teams_sweep = asyncio.create_task(teams_sweep_loop(app.state))
+        rules_task = asyncio.create_task(rules_tick.loop(app.state))
         # TASK-241: always on, so a question asked while the tool was offered still reaches its default
         asks = asyncio.create_task(ask_owner.loop(db, app.state))
         retention_task: asyncio.Task[None] | None = None
@@ -243,6 +248,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 attention_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await attention_task
+            rules_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await rules_task
             teams_sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await teams_sweep
@@ -270,6 +278,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(inbox_router)
     app.include_router(handoffs_router)
     app.include_router(ledger_router)
+    app.include_router(rules_router)
     app.include_router(cards_router)  # W2-15: 404 unless BRAIN_CASE_CARDS=1
     app.include_router(digest_router)
     app.include_router(brain_notices_router)

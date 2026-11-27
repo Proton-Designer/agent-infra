@@ -40,6 +40,7 @@ from hub.messages import stats as comms_stats
 from hub.oauth import identity as oauth_identity
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
+from hub.rules import service as rules
 from hub.teams import ask_owner as ask_owners
 from hub.teams import cards, ledger
 from hub.teams import common as cm
@@ -163,6 +164,7 @@ async def whoami(
     who, state = hub_ctx(ctx)
     rs = await rooms.list_rooms(state.db, who)
     return {
+        **await rules.for_agent(state.db, who.agent_id),
         "id": who.agent_id,
         "kind": who.kind,
         "tier": who.tier,
@@ -775,7 +777,10 @@ async def get_attachment(
 async def briefing(ctx: Context) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    return await briefings.build(state.db, who.agent_id)
+    return {
+        **await briefings.build(state.db, who.agent_id),
+        **await rules.for_agent(state.db, who.agent_id),
+    }
 
 
 @tool(
