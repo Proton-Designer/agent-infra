@@ -132,6 +132,25 @@ def test_conditions_must_all_match_and_unknown_never_matches():
     assert got(rules, agent=nowhere) == {}
 
 
+def test_a_locked_rule_is_not_dodged_by_leaving_a_fact_out():
+    rules = [
+        rule("no_push_main", True, locked=True, repo="agent-infra"),
+        rule("no_destructive_git", True, locked=True, machine="mini"),
+        rule("compact_at_pct", 40, locked=True, repo="agent-infra", machine="mini"),
+    ]
+    nowhere = Agent("bob", "claude_code")  # no repo reported, no machine on record
+    assert set(got(rules, agent=nowhere)) == {
+        "no_push_main",
+        "no_destructive_git",
+        "compact_at_pct",
+    }
+    # a fact the hub does have and that differs still excludes
+    elsewhere = Agent("bob", "claude_code", machine="laptop", repo="jarvis")
+    assert got(rules, agent=elsewhere) == {}
+    half = Agent("bob", "claude_code", repo="jarvis")  # machine unknown, repo known and different
+    assert set(got(rules, agent=half)) == {"no_destructive_git"}
+
+
 def test_custom_rules_are_reminders_and_keep_their_text():
     out = got(
         [

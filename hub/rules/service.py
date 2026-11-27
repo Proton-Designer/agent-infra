@@ -928,7 +928,7 @@ async def preview(db: Database, agent_id: str, repo: str | None = None) -> dict[
 
 
 async def affects(
-    db: Database, scope_kind: Any, scope_id: Any, conditions: Any = None
+    db: Database, scope_kind: Any, scope_id: Any, conditions: Any = None, locked: bool = False
 ) -> dict[str, Any]:
     """Which live agents a rule at this layer would apply to."""
     kind, sid = await _scope(db, scope_kind, scope_id)
@@ -943,7 +943,7 @@ async def affects(
         agent, _ = await _agent(
             db, r["id"], cond.get("repo")
         )  # a repo condition: whoever could work there
-        if matches(kind, sid, cond, agent):
+        if matches(kind, sid, cond, agent, locked):
             hit.append(r["id"])
     return {"count": len(hit), "agents": hit}
 
