@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import subprocess
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -81,6 +83,45 @@ def digest_cmd(
         )
         typer.echo(f"error: {detail}", err=True)
         raise typer.Exit(1) from e
+
+
+@app.command("pipeline-refs")
+def pipeline_refs(
+    event: str = typer.Argument(..., help="merged | deployed"),
+    repo: str = typer.Option(..., help="the git checkout the commits are in"),
+    rev_range: str = typer.Option(
+        ..., "--range", help="<old>..<new>: the commits that reached main or were deployed"
+    ),
+    db: str | None = DbOption,
+) -> None:
+    """RULES.md pipeline_hygiene: move the cards that commits name (post-merge git hook; `prod.sh deploy`). Prints ids only."""
+    from hub.rules import hygiene
+
+    if event not in hygiene.EVENTS or not re.fullmatch(
+        r"[0-9a-fA-F]{7,40}\.\.[0-9a-fA-F]{7,40}", rev_range
+    ):
+        typer.echo("error: event is merged or deployed, --range is <sha>..<sha>", err=True)
+        raise typer.Exit(1)
+    log = subprocess.run(
+        ["git", "-C", repo, "log", "--format=%s", "--max-count=500", rev_range],
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    if log.returncode != 0:
+        typer.echo("error: git could not list that range", err=True)
+        raise typer.Exit(1)
+    sha = rev_range.rpartition("..")[2]
+    subjects = log.stdout.splitlines()
+    here = str(Path(repo).resolve())
+
+    async def go(d: Database) -> hygiene.Applied:
+        return await hygiene.apply_refs(d, None, event, sha, subjects, here)
+
+    done = _run(db, go)
+    typer.echo(
+        f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
+    )
+    for line in done.skipped:
+        typer.echo(f"pipeline: left alone {line}")
 
 
 @stats_app.command("comms")

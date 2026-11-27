@@ -2,6 +2,7 @@
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
     hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | stop | doorbell | session-end | wait
+    hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -20,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -442,7 +444,7 @@ def node_resume() -> bool:
     return env("HUB_NODE_RESUME") == "1"
 
 
-def _resume_start(sid: str) -> int:
+def _resume_start(sid: str, cwd: str = "") -> int:
     token = (
         read_private(token_path(sid)) or None
     )  # the identity this session already has; no spawn, ever
@@ -465,6 +467,7 @@ def _resume_start(sid: str) -> int:
         emit_context(
             f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
             + pipeline_brief(token)
+            + rules_brief(sid, token, cwd=cwd)
             + handoff_brief(token, "resume")
         )
     return 0
@@ -488,6 +491,460 @@ def hub_repo_problem() -> str:
     return ""
 
 
+# --------------------------------------------------------------------------------------------
+# rules (RULES.md "Enforcement"): the text an agent reads, and the few tools a rule really blocks
+# --------------------------------------------------------------------------------------------
+RULES_TEXT_MAX = 6000
+RULES_TTL_S = (
+    120.0  # the gate asks the hub again after this long; until then it decides from the cache alone
+)
+CARD_TOOLS = (
+    "move_task",
+    "add_pipeline_task",
+    "update_task",
+    "block_task",
+    "claim_task",
+    "unblock_task",
+)
+
+
+def rules_on() -> bool:
+    return env("HUB_RULES_HOOK", "1") != "0"
+
+
+def rules_path(sid: str) -> Path:
+    return state_dir() / f"{sid}.rules.json"
+
+
+def rules_cache(sid: str) -> dict[str, Any]:
+    try:
+        got = json.loads(read_private(rules_path(sid)) or "{}")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def rules_save(sid: str, cache: dict[str, Any]) -> None:
+    try:
+        write_private(rules_path(sid), json.dumps(cache, ensure_ascii=False))
+    except OSError as e:
+        log(f"rules: {type(e).__name__}")
+
+
+def repo_name(cwd: str) -> str:
+    """The checkout's name (the main one, also from a worktree), "" outside git."""
+    common = _git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.basename(os.path.dirname(common))[:80] if common.endswith("/.git") else ""
+
+
+def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") -> dict[str, Any]:
+    """The cache after one conditional GET /v1/rules/me. A hub that is down, old or slow leaves the cache as it was (so the rules still
+    hold); `at` moves either way, so a dead hub is not asked again before the next TTL."""
+    cache = rules_cache(sid)
+    if not token:
+        return cache
+    url = hub_url() + "/v1/rules/me"
+    cache["at"] = time.time()
+    if cwd and "repo" not in cache:  # once per session: rules may be limited to a repo
+        cache["repo"] = repo_name(cwd)
+    if cache.get("repo"):
+        url += "?repo=" + urllib.parse.quote(str(cache["repo"]), safe="")
+    try:
+        _check_url(url)
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        if cache.get("etag"):
+            req.add_header("If-None-Match", str(cache["etag"]))
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (scheme checked above)
+            body = json.loads(r.read(200_000))
+            etag = r.headers.get("ETag") or ""
+        rules = [
+            {
+                "key": str(x["key"])[:80],
+                "value": x.get("value"),
+                "enforcement": str(x.get("enforcement") or ""),
+            }
+            for x in body["rules"][:100]
+        ]
+        cache.update(
+            hash=str(body["hash"])[:80],
+            etag=etag,
+            rules=rules,
+            text=str(body.get("text") or "")[:RULES_TEXT_MAX],
+        )
+    except urllib.error.HTTPError as e:
+        if e.code != 304:
+            log(f"rules: {e.code}")
+    except Exception as e:  # noqa: BLE001  (never lose a session over this)
+        log(f"rules: {type(e).__name__}")
+    rules_save(sid, cache)
+    return cache
+
+
+def rules_prune(days: float = 14.0) -> None:
+    """A session's rules cache outlives it (a resume with the hub down still enforces); old ones are dropped."""
+    try:
+        for p in state_dir().glob("*.rules.json"):
+            if time.time() - p.stat().st_mtime > days * 86400:
+                p.unlink(missing_ok=True)
+    except OSError as e:
+        log(f"rules: {type(e).__name__}")
+
+
+def rules_brief(sid: str, token: str | None, previous: str | None = None, cwd: str = "") -> str:
+    """The whole rule block, for a new context (startup, clear, resume, compaction). `previous` is the session id this process had
+    before: its cache stands in when the hub cannot be reached."""
+    if not rules_on():
+        return ""
+    if previous and previous != sid and not rules_cache(sid) and (old := rules_cache(previous)):
+        rules_save(sid, old)
+    cache = rules_refresh(sid, token, 3.0, cwd)
+    text = str(cache.get("text") or "")
+    if not text:
+        return ""
+    cache.update(shown=cache.get("hash"), shown_rules=cache.get("rules"))
+    rules_save(sid, cache)
+    return "\n" + text
+
+
+def _one_line(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return " ".join(text.split())[:300]
+
+
+def rules_changed(sid: str, token: str | None) -> str:
+    """ "" unless the effective rules differ from what this context was last shown; then only the difference."""
+    if not rules_on():
+        return ""
+    cache = rules_refresh(sid, token, 1.5)
+    if not cache.get("hash") or cache.get("hash") == cache.get("shown"):
+        return ""
+    before = {r["key"]: r.get("value") for r in cache.get("shown_rules") or []}
+    now_ = {r["key"]: r.get("value") for r in cache.get("rules") or []}
+    if "shown" not in cache:
+        out = str(cache.get("text") or "")
+    else:
+        lines = [
+            f"- {k}: "
+            + (
+                f"{_one_line(before[k])} -> {_one_line(v)}"
+                if k in before
+                else f"now {_one_line(v)}"
+            )
+            for k, v in now_.items()
+            if k not in before or before[k] != v
+        ]
+        lines += [f"- {k}: no longer applies" for k in before if k not in now_]
+        out = "Your rules changed:\n" + "\n".join(lines) if lines else ""
+    cache.update(shown=cache.get("hash"), shown_rules=cache.get("rules"))
+    rules_save(sid, cache)
+    return out[:RULES_TEXT_MAX]
+
+
+def rule_on(cache: dict[str, Any], key: str, tools_tier: bool = True) -> bool:
+    for r in cache.get("rules") or []:
+        if r.get("key") == key and r.get("value") in (True, "on", "true"):
+            return not tools_tier or r.get("enforcement") in ("tools", "")
+    return False
+
+
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+_WRAPPERS = {
+    "sudo",
+    "env",
+    "command",
+    "nohup",
+    "time",
+    "nice",
+    "timeout",
+    "exec",
+    "xargs",
+    "rtk",
+    "then",
+    "do",
+    "else",
+    "if",
+    "while",
+    "!",
+    "{",
+}
+_SHELL_NAMES = {"bash", "sh", "zsh"}
+
+
+def _segments(command: str) -> list[list[str]]:
+    """The simple commands of a shell line (heredoc bodies and comments dropped). [] when it cannot be read."""
+    kept: list[str] = []
+    ends: list[str] = []
+    for line in command.replace("\\\n", " ").split("\n"):
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        ends += [m[2] for m in _HEREDOC.finditer(line)]
+        kept.append(line)
+    lex = shlex.shlex("\n".join(kept), posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace, lex.commenters, lex.whitespace_split = " \t\r", "", True
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return []
+    out: list[list[str]] = [[]]
+    comment = False
+    for t in tokens:
+        if t and all(c in "();<>|&\n" for c in t):
+            comment = comment and "\n" not in t
+            out.append([])
+        elif not comment:
+            if t.startswith("#"):
+                comment = True
+            else:
+                out[-1].append(t)
+    return [s for s in out if s]
+
+
+def git_calls(command: str, cwd: str, depth: int = 0) -> list[tuple[str, list[str], str]]:
+    """(subcommand, its arguments, folder) of every git call a shell line makes, as far as plain reading can tell. This is a guard
+    rail against the ordinary way of doing a forbidden thing, not a sandbox."""
+    found: list[tuple[str, list[str], str]] = []
+    for seg in _segments(command):
+        i = 0
+        while i < len(seg) and (
+            re.match(r"[A-Za-z_]\w*=", seg[i])
+            or seg[i] in _WRAPPERS
+            or (i and seg[i - 1] != "git" and (seg[i].startswith("-") or seg[i].isdigit()))
+        ):
+            i += 1
+        if i >= len(seg):
+            continue
+        name, args = os.path.basename(seg[i]), seg[i + 1 :]
+        if name == "cd" and args:
+            cwd = os.path.join(cwd, os.path.expanduser(args[-1]))
+        elif name in _SHELL_NAMES and depth < 2:
+            flag = next((n for n, a in enumerate(args) if re.fullmatch(r"-[a-z]*c", a)), None)
+            if flag is not None and flag + 1 < len(args):
+                found += git_calls(args[flag + 1], cwd, depth + 1)
+        elif name == "git":
+            folder, j = cwd, 0
+            while j < len(args) and args[j].startswith("-"):
+                if args[j] in (
+                    "-C",
+                    "-c",
+                    "--git-dir",
+                    "--work-tree",
+                    "--namespace",
+                ) and j + 1 < len(args):
+                    if args[j] == "-C":
+                        folder = os.path.join(folder, os.path.expanduser(args[j + 1]))
+                    j += 1
+                j += 1
+            if j < len(args):
+                found.append((args[j], args[j + 1 :], folder))
+    return found
+
+
+def _git_out(folder: str, *args: str) -> str:
+    try:
+        r = subprocess.run(
+            ["git", "-C", folder, *args], capture_output=True, text=True, timeout=1.0, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def pushes_main(sub: str, args: list[str], folder: str) -> bool:
+    if sub != "push" or "--dry-run" in args or "-n" in args:
+        return False
+    if "--all" in args or "--mirror" in args:
+        return True
+    words = [a for a in args if not a.startswith("-")]
+    specs = words[1:] or ["HEAD"]  # the first word is the remote
+    for spec in specs:
+        dst = spec.lstrip("+").rpartition(":")[2].removeprefix("refs/heads/")
+        if dst in ("HEAD", "@"):
+            dst = _git_out(folder, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if dst in ("main", "master"):
+            return True
+    return False
+
+
+def destroys(sub: str, args: list[str]) -> bool:
+    short = "".join(a[1:] for a in args if re.fullmatch(r"-[A-Za-z]+", a))
+    if sub == "push":
+        if "--dry-run" in args or "n" in short:
+            return False
+        return (
+            "f" in short
+            or "d" in short
+            or any(
+                a.startswith("--force")
+                or a in ("--delete", "--mirror", "--prune")
+                or a.startswith(("+", ":"))
+                for a in args
+            )
+        )
+    if sub == "reset":
+        return "--hard" in args
+    if sub == "clean":
+        return ("f" in short or "--force" in args) and "n" not in short and "--dry-run" not in args
+    if sub == "branch":
+        return (
+            "D" in short
+            or ("d" in short and "f" in short)
+            or ("--delete" in args and "--force" in args)
+        )
+    if sub in ("checkout", "switch"):
+        return "f" in short or "--force" in args or "--discard-changes" in args or "." in args
+    if sub == "restore":
+        return "." in args and ("--staged" not in args or "--worktree" in args)
+    if sub == "stash":
+        return args[:1] in (["drop"], ["clear"])
+    if sub == "update-ref":
+        return "-d" in args
+    if sub == "reflog":
+        return args[:1] in (["expire"], ["delete"])
+    return sub == "filter-branch"
+
+
+def gate_verdict(cache: dict[str, Any], tool: str, given: Any, cwd: str) -> tuple[str, str] | None:
+    """(rule key, what was blocked) when a rule enforced by tools forbids this call."""
+    if tool in ("Agent", "Task"):
+        return ("no_subagents", "starting a subagent") if rule_on(cache, "no_subagents") else None
+    push, destroy = rule_on(cache, "no_push_main"), rule_on(cache, "no_destructive_git")
+    command = str(given.get("command") or "") if isinstance(given, dict) else ""
+    if tool != "Bash" or not (push or destroy) or "git" not in command:
+        return None
+    for sub, args, folder in git_calls(command, cwd):
+        if push and pushes_main(sub, args, folder):
+            return "no_push_main", "git push to main"
+        if destroy and destroys(sub, args):
+            return "no_destructive_git", f"destructive git {sub}"
+    return None
+
+
+def _rules_token(sid: str) -> str | None:
+    """A team member run by the provisioner carries its own token in HUB_TOKEN; everyone else uses the session's."""
+    return (env("HUB_TOKEN") if env("AGENT_TEAM_AGENT") else "") or session_token(sid)
+
+
+def cmd_rules_gate(data: dict[str, Any]) -> int:
+    sid = safe_session_id(data.get("session_id"))
+    if not sid or not rules_on():
+        return 0
+    cache = rules_cache(sid)
+    token = None
+    if time.time() - float(cache.get("at") or 0) > RULES_TTL_S:
+        token = _rules_token(sid)
+        cache = rules_refresh(sid, token, 0.5)
+    verdict = gate_verdict(
+        cache, str(data.get("tool_name") or ""), data.get("tool_input"), str(data.get("cwd") or ".")
+    )
+    if not verdict:
+        return 0
+    key, what = verdict
+    reason = (
+        f"Blocked by your rule `{key}`: {what} is not allowed. Do not retry or rephrase it; do the work another way, "
+        "or tell your lead or Ayman."
+    )
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
+    )
+    sys.stdout.flush()
+    token = token or _rules_token(sid)
+    if token:
+        try:  # what was blocked, never the command itself
+            call(
+                "POST",
+                "/v1/rules/violations",
+                token,
+                {"rule_key": key, "detail": f"blocked: {what}"},
+                1.0,
+            )
+        except HubError as e:
+            log(f"rules: violation not recorded ({e.status})")
+    return 0
+
+
+def cmd_rules_start(data: dict[str, Any]) -> int:
+    """SessionStart of a provisioned team member (its settings.json, not the plugin)."""
+    sid = safe_session_id(data.get("session_id"))
+    text = rules_brief(sid, _rules_token(sid), cwd=str(data.get("cwd") or "")) if sid else ""
+    if text:
+        emit_context(text.strip())
+    return 0
+
+
+def cmd_rules_prompt(data: dict[str, Any]) -> int:
+    sid = safe_session_id(data.get("session_id"))
+    text = rules_changed(sid, _rules_token(sid)) if sid else ""
+    if text:
+        print(text)
+    return 0
+
+
+# pipeline hygiene at the edge: commits made in a turn that touched no card are named at the next prompt (local checks only)
+def _turn_path(sid: str) -> Path:
+    return state_dir() / f"{sid}.turn.json"
+
+
+def _turn(sid: str) -> dict[str, Any]:
+    try:
+        got = json.loads(read_private(_turn_path(sid)) or "{}")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _turn_save(sid: str, turn: dict[str, Any]) -> None:
+    try:
+        write_private(_turn_path(sid), json.dumps(turn))
+    except OSError as e:
+        log(f"turn: {type(e).__name__}")
+
+
+def turn_begins(sid: str, cwd: str) -> str:
+    if not rules_on() or not rule_on(rules_cache(sid), "pipeline_hygiene", tools_tier=False):
+        return ""
+    owed = _turn(sid).get("owed")
+    _turn_save(sid, {"head": _git_out(cwd, "rev-parse", "HEAD") if cwd else ""})
+    return (
+        "Pipeline reminder (rule pipeline_hygiene): your last turn made commits and updated no card. Update your pipeline task now "
+        "(move_task, or add_pipeline_task if there is none)."
+        if owed
+        else ""
+    )
+
+
+def turn_card_touched(data: dict[str, Any]) -> None:
+    sid = safe_session_id(data.get("session_id"))
+    name = str(data.get("tool_name") or "")
+    if (
+        sid
+        and name.startswith("mcp__")
+        and name.rpartition("__")[2] in CARD_TOOLS
+        and (turn := _turn(sid))
+    ):
+        _turn_save(sid, {**turn, "card": True})
+
+
+def turn_ends(data: dict[str, Any]) -> None:
+    sid = safe_session_id(data.get("session_id"))
+    turn = _turn(sid) if sid else {}
+    cwd = str(data.get("cwd") or "")
+    if not sid or not turn.get("head") or turn.get("card") or not cwd:
+        return
+    head = _git_out(cwd, "rev-parse", "HEAD")
+    if head and head != turn["head"]:
+        _turn_save(sid, {**turn, "owed": True})
+
+
 def cmd_session_start(data: dict[str, Any]) -> int:
     sid = safe_session_id(data.get("session_id"))
     if not sid:
@@ -497,8 +954,9 @@ def cmd_session_start(data: dict[str, Any]) -> int:
     if problem:
         log(f"session-start: {problem}")
     cards_session_start(data)
+    rules_prune()
     if node_resume():
-        return _resume_start(sid)
+        return _resume_start(sid, str(data.get("cwd") or ""))
     source = str(data.get("source") or "startup")
     token, agent_id = None, None
     rec = record()
@@ -555,6 +1013,10 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             )
         except HubError as e:
             log(f"session-start: spawn failed ({e.status})")
+            # the hub is away: a compacted or cleared context still gets the rules it was last told
+            known = str((rec or {}).get("session_id") or "") if source != "startup" else ""
+            if text := rules_brief(sid, None, known or None):
+                emit_context(text.strip())
             return 0
         token, agent_id = made["token"], made["id"]
         save_session(agent_id, token, sid)
@@ -577,6 +1039,8 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             "the hub, and carries his authority. Read them with the hub read_inbox tool when relevant."
         )
     ctx += pipeline_brief(token)
+    before = str(rec.get("session_id") or "") if rec and pid_is_ours() else None
+    ctx += rules_brief(sid, token, before, str(data.get("cwd") or ""))
     ctx += brain_index_brief(token, source)
     ctx += handoff_brief(token, source)
     emit_context(ctx)
@@ -890,6 +1354,10 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
             print(line)  # UserPromptSubmit: stdout becomes context; nothing printed = nothing spent
     if hint := cards_prompt(token, data):
         print(hint)
+    if sid := safe_session_id(data.get("session_id")):
+        for line in (rules_changed(sid, token), turn_begins(sid, str(data.get("cwd") or ""))):
+            if line:
+                print(line)
     return 0
 
 
@@ -954,6 +1422,7 @@ def cmd_stop(data: dict[str, Any]) -> int:
         if n > before:
             reasons.append(line)
     if not data.get("stop_hook_active"):
+        turn_ends(data)
         if line := ledger_line(token):
             reasons.append(line)
         if reasons:
@@ -1236,7 +1705,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         state_dir() / f"pid-{claude_pid()}.beacon-latest",
         state_dir() / f"pid-{claude_pid()}.usage",
         state_dir() / f"pid-{claude_pid()}.ledger",
-    ] + ([token_path(sid), session_record_path(sid)] if sid else []):
+    ] + ([token_path(sid), session_record_path(sid), _turn_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
 
@@ -1360,11 +1829,19 @@ def beacon(event: str, data: dict[str, Any]) -> None:
 
 
 def cmd_beacon_only(data: dict[str, Any]) -> int:
-    return 0  # PreToolUse/PostToolUse and the permission notification: main() sends the beacon
+    return 0  # the permission notification: main() sends the beacon
+
+
+def cmd_tool(data: dict[str, Any]) -> int:
+    turn_card_touched(data)  # PreToolUse/PostToolUse: main() sends the beacon
+    return 0
 
 
 COMMANDS = {
-    "tool": cmd_beacon_only,
+    "tool": cmd_tool,
+    "rules-gate": cmd_rules_gate,
+    "rules-start": cmd_rules_start,
+    "rules-prompt": cmd_rules_prompt,
     "tool-failed": cmd_tool_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
@@ -1390,6 +1867,8 @@ def main(argv: list[str]) -> int:
         return 64
     try:
         data = read_input()
+        if cmd.startswith("rules-"):
+            return fn(data)  # no beacon, no usage report: the gate stays fast
         if cmd == "session-end":
             beacon(cmd, data)  # before the identity is given up
             return fn(data)

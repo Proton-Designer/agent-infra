@@ -16,6 +16,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.rules import service as rules
 from hub.teams import common as cm
 from hub.teams import provision
 from hub.teams import status as team_status
@@ -581,6 +582,12 @@ async def update_team(
             await audit(c, ctx.agent_id, "team.update", team["id"], {"fields": sorted(sets)})
     except sqlite3.IntegrityError as e:
         raise HubError(409, "a team with this name exists") from e
+    if "no_subagents" in (fields.get("policies") or {}):
+        # RULES.md: the Teams page switch is the Default ruleset's team rule; turning it off removes that rule
+        on = json.loads(sets["policies"])["no_subagents"] is True
+        await rules.sync_team_policy(
+            db, ctx.agent_id, team["id"], on, getattr(state, "notifier", None)
+        )
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     if run:
         await provision.announce_run(state, db, run, sets.get("host", team["host"]))

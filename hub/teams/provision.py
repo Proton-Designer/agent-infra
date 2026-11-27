@@ -17,6 +17,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.rules import service as rules
 from hub.teams import common as cm
 
 ACTIONS = ("create", "start", "stop", "pause", "resume", "edit", "archive", "delete")
@@ -407,4 +408,24 @@ async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, An
     run = await get_run_internal(db, run_id)
     team = await service.get_team(db, ctx, run["team_id"])
     ready = [m["agent_id"] for m in team["members"] if m["agent_ready"]]
-    return {"run": run, "team": team, "members": team["members"], "policies": team["policies"], "host": team["host"], "home_dir": team["home_dir"], "hierarchy": team["hierarchy"], "agents_ready": ready, "room_id": team["room_id"]}  # fmt: skip
+    members = [
+        m | {"no_subagents": await _launch_without_subagents(db, m["agent_id"])}
+        for m in team["members"]
+    ]
+    return {"run": run, "team": team, "members": members, "policies": team["policies"], "host": team["host"], "home_dir": team["home_dir"], "hierarchy": team["hierarchy"], "agents_ready": ready, "room_id": team["room_id"]}  # fmt: skip
+
+
+async def _launch_without_subagents(db: Database, agent_id: str) -> bool | None:
+    """RULES.md: what the member's launch settings deny. Only what stands without a mode: a mode ends while the member keeps
+    running, and its own rules gate enforces it for exactly as long as it lasts. None (an agent the hub does not know yet) leaves
+    the team policy in charge."""
+    try:
+        got = await rules.resolve_agent(db, agent_id)
+    except HubError:
+        return None
+    modes = {m["ruleset"] for m in got["active_modes"]}
+    for r in got["rules"]:
+        if r["key"] == "no_subagents" and r["value"] is True:
+            said = [r, *r.get("overridden", [])]
+            return any(s["value"] is True and s["source"]["ruleset"] not in modes for s in said)
+    return False

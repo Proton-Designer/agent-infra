@@ -120,6 +120,9 @@ class Member:
     session_id: str = ""  # fixed uuid; derived from team+agent when the hub did not set one
     window: str = ""  # tmux window name (the role key + position); derived (adopted teams: the existing window's name)
     existing: bool = False  # adopted teams: the hub identity already exists (never created, rotated or revoked by the host)
+    no_subagents: bool | None = (
+        None  # what the hub's rules say for this member; None (an older hub) = the team policy
+    )
 
     @property
     def is_lead(self) -> bool:
@@ -310,6 +313,7 @@ def parse_spec(
                 sid or session_uuid(slug, aid),
                 window,
                 bool(m.get("existing")),
+                m.get("no_subagents") if isinstance(m.get("no_subagents"), bool) else None,
             )
         )
     roots_ = [m for m in members if m.parent is None]
@@ -432,6 +436,7 @@ def spec_dict_from_hub(
                 "session_id": m.get("session_id") or "",
                 "window": str(m.get("tmux_target") or "").partition(":")[2],
                 "existing": bool(m.get("agent_ready")),
+                "no_subagents": m.get("no_subagents"),
             }
         )
     pol = payload.get("policies") or team.get("policies")
@@ -478,6 +483,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
                 "session_id": m.session_id,
                 "window": m.window,
                 "existing": m.existing,
+                "no_subagents": m.no_subagents,
             }
             for m in spec.members
         ],
