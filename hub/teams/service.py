@@ -16,6 +16,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.rules import guard as rule_locks
 from hub.teams import common as cm
 from hub.teams import provision
 from hub.teams import status as team_status
@@ -561,7 +562,7 @@ async def update_team(
     needs_run = any(k in sets for k in ("policies", "home_dir", "host"))
     run = None
     try:
-        async with db.write() as c:
+        async with rule_locks.guarded_write(db, ctx, team["id"], "a team update") as c:
             cols = ", ".join(f"{k}=?" for k in sets)  # column names come from _EDITABLE
             await c.execute(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",
@@ -606,9 +607,10 @@ async def delete_team(
         raise HubError(409, "team is already archived")
     if delete_files and not confirm:
         raise HubError(422, "delete_files needs confirm=1 (it removes the team's home directory)")
+    await rule_locks.check_leaving(db, ctx, team["id"])  # a host run archives later: refuse it now
     ts = now()
     run = None
-    async with db.write() as c:
+    async with rule_locks.guarded_write(db, ctx, team["id"], "archiving the team") as c:
         if team["mode"] != "adopted" and await _ever_provisioned(
             c, team["id"]
         ):  # adopted: nothing on the host to stop, revoke or wipe
@@ -811,7 +813,7 @@ async def add_member(
     if taken:
         raise HubError(409, "already a member")
     ts = now()
-    async with db.write() as c:
+    async with rule_locks.guarded_write(db, ctx, team["id"], "adding a member") as c:
         await c.execute(
             "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at)"
             " VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
@@ -871,7 +873,7 @@ async def update_member(
         if _would_cycle(rows, agent_id, np):
             raise HubError(409, "that would create a cycle in the hierarchy")
     cols = ", ".join(f"{k}=?" for k in f)  # keys validated against `allowed`
-    async with db.write() as c:
+    async with rule_locks.guarded_write(db, ctx, team["id"], "a member change") as c:
         await c.execute(
             f"UPDATE team_members SET {cols} WHERE team_id=? AND agent_id=?",
             (*f.values(), team["id"], agent_id),
@@ -903,7 +905,7 @@ async def remove_member(
     if agent_id == team["lead_agent_id"]:
         raise HubError(409, "the lead cannot be removed; change lead_agent_id first")
     ts = now()
-    async with db.write() as c:
+    async with rule_locks.guarded_write(db, ctx, team["id"], f"removing {agent_id}") as c:
         await c.execute(
             "UPDATE team_members SET parent_agent_id=? WHERE team_id=? AND parent_agent_id=? AND removed_at IS NULL",
             (me["parent_agent_id"], team["id"], agent_id),
