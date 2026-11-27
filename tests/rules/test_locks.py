@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from hub.agents import service as agents
 from hub.auth.deps import AuthContext
 from hub.db.util import now
 from hub.delivery.notify import Notifier
@@ -254,12 +255,12 @@ UNGUARDED = {
 }
 RAW = re.compile(
     r"UPDATE\s+teams\s+SET\s+(status|\{)|UPDATE\s+team_members\s+SET|DELETE\s+FROM\s+(teams|team_members)\b"
-    r"|INTO\s+team_members\b",
+    r"|INTO\s+team_members\b|UPDATE\s+agents\s+SET\s+[^\"']*\b(wake|kind|machine)\s*=",
     re.I,
 )
 
 
-def test_no_write_to_teams_or_members_escapes_the_guard():
+def test_no_write_to_teams_members_or_platforms_escapes_the_guard():
     hub = Path(__file__).resolve().parents[2] / "hub"
     escaped = []
     for path in sorted(hub.rglob("*.py")):
@@ -270,9 +271,41 @@ def test_no_write_to_teams_or_members_escapes_the_guard():
                 continue
             body = ast.get_source_segment(source, node) or ""
             writes = RAW.search(body) or (node.name != "archive_now" and "archive_now(" in body)
-            if writes and "guarded_write(" not in body and (name, node.name) not in UNGUARDED:
+            guarded = "guarded_write(" in body or "guarded_agent_write(" in body
+            if writes and not guarded and (name, node.name) not in UNGUARDED:
                 escaped.append(f"{name}:{node.name}")
     assert escaped == [], "route these through hub.rules.guard.guarded_write: " + ", ".join(escaped)
     assert RAW.search("UPDATE teams SET status='archived'") and RAW.search(
         'f"UPDATE teams SET {cols}"'
     )
+
+
+async def test_a_wake_change_that_moves_an_agent_off_a_locked_platform_is_refused(tmp_path):
+    async with rig(tmp_path) as (db, call, *_):
+        async with db.write() as c:
+            await c.execute("UPDATE agents SET wake='{\"type\": \"codex\"}' WHERE id='solo'")
+        body = {
+            "scope_kind": "platform",
+            "scope_id": "codex",
+            "rule_key": "no_push_main",
+            "value": True,
+            "locked": True,
+        }
+        assert (
+            await call("ayman", "POST", "/rulesets/default/rules", json=body)
+        ).status_code == 201
+        # the agent dropping its own wake, and an admin who is not Ayman doing it for it
+        await refused(agents.set_wake(db, "solo", None, tier="local"))
+        await refused(agents.set_wake_for(db, "boss2", "solo", None))
+        assert (await service.resolve_agent(db, "solo"))["platform"] == "codex"
+        assert [v["agent_id"] for v in await service.violations(db)] == ["boss2", "solo"]
+        await agents.set_wake_for(db, "ayman", "solo", None)
+        assert (await service.resolve_agent(db, "solo"))["platform"] == "claude_code"
+        await agents.set_wake(db, "solo", None, tier="local")  # nothing to lose: allowed
+
+
+async def test_moving_onto_a_locked_platform_is_not_refused(tmp_path):
+    async with rig(tmp_path) as (db, *_):
+        async with guard.guarded_agent_write(db, "solo", "solo", "a wake change") as c:
+            await c.execute("UPDATE agents SET wake='{\"type\": \"codex\"}' WHERE id='solo'")
+        assert (await service.resolve_agent(db, "solo"))["platform"] == "codex"
