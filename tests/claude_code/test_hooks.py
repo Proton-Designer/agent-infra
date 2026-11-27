@@ -560,7 +560,7 @@ async def test_a_node_driven_resume_reuses_the_identity_and_never_tears_it_down(
         assert me is not None and not me.get("revoked_at")  # not revoked
         row = await hub.db.fetchone("SELECT wake, revoked_at FROM agents WHERE id=?", (agent_id,))
         assert row["revoked_at"] is None and json.loads(row["wake"])["type"] in ("resume", "tmux")
-        # a resumed run for a session that has no stored token does nothing (no spawn)
+        # a resumed run for a session that has no stored token gets no identity (no spawn); only the rules, if any are known
         code, out, _ = await e.run(
             "session-start",
             {
@@ -570,7 +570,8 @@ async def test_a_node_driven_resume_reuses_the_identity_and_never_tears_it_down(
             },
             env=renv,
         )
-        assert code == 0 and out.strip() == "" and set(await e.agents()) == before
+        assert code == 0 and "You are hub agent" not in out and set(await e.agents()) == before
+        assert not out or "(rules: last known, hub unreachable)" in out
 
 
 async def test_without_the_node_marker_a_resumed_process_would_spawn_and_revoke(tmp_path):

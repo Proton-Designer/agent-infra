@@ -443,7 +443,7 @@ def node_resume() -> bool:
     return env("HUB_NODE_RESUME") == "1"
 
 
-def _resume_start(sid: str, cwd: str = "") -> int:
+def _resume_start(sid: str, who: dict[str, str]) -> tuple[str, str]:
     token = (
         read_private(token_path(sid)) or None
     )  # the identity this session already has; no spawn, ever
@@ -451,25 +451,22 @@ def _resume_start(sid: str, cwd: str = "") -> int:
         log(
             "session-start: node resume without a stored token for this session; hub tools stay as they are"
         )
-        return 0
+        return "", ""
     agent_id = ""
     raw = read_private(session_record_path(sid))
     try:
         agent_id = str((json.loads(raw) if raw else {}).get("agent_id") or "")
     except ValueError:
         pass
+    who.update(token=token, agent_id=agent_id)
     try:
         set_status(token, "busy", None)
     except HubError as e:
         log(f"session-start: resume status failed ({e.status})")
-    if agent_id:
-        emit_context(
-            f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
-            + pipeline_brief(token)
-            + rules_brief(sid, token, cwd=cwd)
-            + handoff_brief(token, "resume")
-        )
-    return 0
+    if not agent_id:
+        return "", ""
+    head = f"You are hub agent `{agent_id}` on the Agent Hub (use the hub MCP tools to message other agents)."
+    return head, pipeline_brief(token) + handoff_brief(token, "resume")
 
 
 def hub_repo_problem() -> str:
@@ -541,26 +538,44 @@ def _locked_path() -> Path:
     return state_dir() / "locked-rules.json"
 
 
-def locked_known() -> dict[str, float]:
-    """{rule key: when last seen} of the LOCKED tool rules any session on this machine was told in the last LOCKED_KEEP_S."""
+def locked_known() -> dict[str, dict[str, Any]]:
+    """{rule key: {at, value, tools}} of the LOCKED rules any session on this machine was told in the last LOCKED_KEEP_S."""
     try:
         got = json.loads(read_private(_locked_path()) or "{}")
-        return {k: float(at) for k, at in got.items() if time.time() - float(at) < LOCKED_KEEP_S}
-    except (OSError, ValueError, TypeError, AttributeError):
+        return {k: e for k, e in got.items() if time.time() - float(e["at"]) < LOCKED_KEEP_S}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
 
 
 def locked_remember(rules: list[dict[str, Any]]) -> None:
     seen = {
-        r["key"]: time.time()
+        r["key"]: {
+            "at": time.time(),
+            "value": r.get("value"),
+            "tools": r.get("enforcement") == "tools",
+        }
         for r in rules
-        if r.get("locked") and r.get("enforcement") == "tools" and r.get("value") is True
+        if r.get("locked")
     }
     if seen:
         try:
             write_private(_locked_path(), json.dumps({**locked_known(), **seen}))
         except OSError as e:
             log(f"rules: {type(e).__name__}")
+
+
+def _agent_rules_path(agent_id: str) -> Path | None:
+    return state_dir() / f"agent-{agent_id}.rules.json" if SENDER_RE.match(agent_id) else None
+
+
+def agent_rules(agent_id: str) -> dict[str, Any]:
+    """The last answer the hub gave this identity, whichever session asked."""
+    path = _agent_rules_path(agent_id)
+    try:
+        got = json.loads((read_private(path) if path else "") or "{}")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") -> dict[str, Any]:
@@ -570,7 +585,7 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
     if not token:
         return cache
     url = hub_url() + "/v1/rules/me"
-    cache["at"] = time.time()
+    cache.update(at=time.time(), fresh=False)
     if cwd and "repo" not in cache:  # once per session: rules may be limited to a repo
         cache["repo"] = repo_name(cwd)
     if cache.get("repo"):
@@ -597,16 +612,25 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
             etag=etag,
             rules=rules,
             text=str(body.get("text") or "")[:RULES_TEXT_MAX],
+            fresh=True,
         )
         locked_remember(rules)
     except urllib.error.HTTPError as e:
         if e.code == 304:
+            cache["fresh"] = True
             locked_remember(cache.get("rules") or [])
         else:
             log(f"rules: {e.code}")
     except Exception as e:  # noqa: BLE001  (never lose a session over this)
         log(f"rules: {type(e).__name__}")
     rules_save(sid, cache)
+    path = _agent_rules_path(str(cache.get("agent") or ""))
+    if path and cache.get("fresh") and "rules" in cache:
+        keep = {k: cache[k] for k in ("hash", "etag", "rules", "text", "repo") if k in cache}
+        try:
+            write_private(path, json.dumps(keep, ensure_ascii=False))
+        except OSError as e:
+            log(f"rules: {type(e).__name__}")
     return cache
 
 
@@ -620,20 +644,44 @@ def rules_prune(days: float = 14.0) -> None:
         log(f"rules: {type(e).__name__}")
 
 
-def rules_brief(sid: str, token: str | None, previous: str | None = None, cwd: str = "") -> str:
-    """The whole rule block, for a new context (startup, clear, resume, compaction). `previous` is the session id this process had
-    before: its cache stands in when the hub cannot be reached."""
+LAST_KNOWN = "(rules: last known, hub unreachable)"
+
+
+def rules_brief(
+    sid: str, token: str | None, previous: str | None = None, cwd: str = "", agent_id: str = ""
+) -> str:
+    """The whole rule block for a new context (startup, clear, resume, compaction), the best there is: the hub's answer now, else
+    this session's copy (or the one of the session this process had before), else this identity's last copy, else the locked rules
+    last seen on this machine. Anything but the first is labelled. Never raises."""
     if not rules_on():
         return ""
-    if previous and previous != sid and not rules_cache(sid) and (old := rules_cache(previous)):
-        rules_save(sid, old)
-    cache = rules_refresh(sid, token, 3.0, cwd)
-    text = str(cache.get("text") or "")
-    if not text:
+    try:
+        if previous and previous != sid and not rules_cache(sid) and (old := rules_cache(previous)):
+            rules_save(sid, old)
+        if _agent_rules_path(agent_id):
+            rules_save(sid, {**rules_cache(sid), "agent": agent_id})
+        cache = rules_refresh(sid, token, 3.0, cwd) if token else rules_cache(sid)
+        fresh = bool(token) and bool(cache.get("fresh"))
+        if "rules" not in cache and (old := agent_rules(agent_id)):
+            cache = {**cache, **old}
+        if "rules" not in cache:
+            lines = [
+                f"- {k}: {_one_line(e.get('value'))}" for k, e in sorted(locked_known().items())
+            ]
+            return (
+                "\n".join(["", LAST_KNOWN, "Locked rules last seen on this machine:", *lines])
+                if lines
+                else ""
+            )
+        text = str(cache.get("text") or "")
+        if not text:
+            return ""
+        cache.update(shown=cache.get("hash"), shown_rules=cache.get("rules"))
+        rules_save(sid, cache)
+        return "\n" + ("" if fresh else LAST_KNOWN + "\n") + text
+    except Exception as e:  # noqa: BLE001  (never lose the rest of the SessionStart context)
+        log(f"rules: {type(e).__name__}")
         return ""
-    cache.update(shown=cache.get("hash"), shown_rules=cache.get("rules"))
-    rules_save(sid, cache)
-    return "\n" + text
 
 
 def _one_line(value: Any) -> str:
@@ -1010,9 +1058,8 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
         cache = rules_refresh(sid, token, 0.5)
     if "rules" not in cache:
         # a session the hub never answered (new with the hub down, a pruned or unreadable cache): locked rules still hold
-        cache = {
-            "rules": [{"key": k, "value": True, "enforcement": "tools"} for k in locked_known()]
-        }
+        held = [k for k, e in locked_known().items() if e.get("tools") and e.get("value") is True]
+        cache = {"rules": [{"key": k, "value": True, "enforcement": "tools"} for k in held]}
     verdict = gate_verdict(
         cache, str(data.get("tool_name") or ""), data.get("tool_input"), str(data.get("cwd") or ".")
     )
@@ -1053,7 +1100,8 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
 def cmd_rules_start(data: dict[str, Any]) -> int:
     """SessionStart of a provisioned team member (its settings.json, not the plugin)."""
     sid = safe_session_id(data.get("session_id"))
-    text = rules_brief(sid, _rules_token(sid), cwd=str(data.get("cwd") or "")) if sid else ""
+    cwd, me = str(data.get("cwd") or ""), env("AGENT_TEAM_AGENT")
+    text = rules_brief(sid, _rules_token(sid), cwd=cwd, agent_id=me) if sid else ""
     if text:
         emit_context(text.strip())
     return 0
@@ -1128,16 +1176,40 @@ def cmd_session_start(data: dict[str, Any]) -> int:
     if not sid:
         log("session-start: no usable session_id")
         return 0
+    who: dict[str, str] = {}  # what became known on the way: token, agent_id, previous session
+    head, tail = "", ""
+    try:
+        head, tail = _session_start(data, sid, who)
+    finally:
+        # RULES.md: whatever failed above (no identity, no launcher, hub away), the rules reach the new context
+        rules = rules_brief(
+            sid,
+            who.get("token"),
+            who.get("previous"),
+            str(data.get("cwd") or ""),
+            who.get("agent_id", ""),
+        )
+        if ctx := (head + rules + tail).strip():
+            emit_context(ctx)
+    return 0
+
+
+def _session_start(data: dict[str, Any], sid: str, who: dict[str, str]) -> tuple[str, str]:
+    """(who you are, what else is known) for the new context; ("", "") when this session gets no identity."""
     problem = hub_repo_problem()
     if problem:
         log(f"session-start: {problem}")
     cards_session_start(data)
     rules_prune()
     if node_resume():
-        return _resume_start(sid, str(data.get("cwd") or ""))
+        return _resume_start(sid, who)
     source = str(data.get("source") or "startup")
     token, agent_id = None, None
     rec = record()
+    if source != "startup" and rec and pid_is_ours():
+        who.update(
+            previous=str(rec.get("session_id") or ""), agent_id=str(rec.get("agent_id") or "")
+        )
     if (
         source != "startup" and rec and pid_is_ours()
     ):  # /clear, /resume, compaction: same Claude process, same identity
@@ -1154,32 +1226,33 @@ def cmd_session_start(data: dict[str, Any]) -> int:
         fixed = fixed_identity()
     except ValueError:
         log("session-start: fixed identity misconfigured; no identity (never spawning instead)")
-        return 0
+        return "", ""
     if token is None and fixed:
         agent_id, item = fixed
+        who["agent_id"] = agent_id
         secret = (
             env("HUB_TEST_FIXED_TOKEN").strip() if env("HUB_TEST_MODE") == "1" else ""
         ) or keychain_secret(item)
         if not secret:
             log(f"session-start: no Keychain item {item} for the fixed identity {agent_id}")
-            return 0
+            return "", ""
         try:
             _ = unread_summary(secret, timeout=5.0)  # is the token valid?
         except HubError as e:
             log(f"session-start: fixed identity {agent_id}: hub refused the token ({e.status})")
-            return 0
+            return "", ""
         if not take_fixed_identity(agent_id):
             log(
                 f"session-start: fixed identity {agent_id} is held by another live process: not taking it"
             )
-            return 0
+            return "", ""
         token = secret
         save_session(agent_id, token, sid)
     elif token is None:
         launcher = launcher_token()
         if not launcher:
             log("session-start: no launcher token (Keychain item agent-hub-launcher)")
-            return 0
+            return "", ""
         project = slug(Path(str(data.get("cwd") or ".")).name or "session")
         try:
             made = call(
@@ -1191,13 +1264,10 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             )
         except HubError as e:
             log(f"session-start: spawn failed ({e.status})")
-            # the hub is away: a compacted or cleared context still gets the rules it was last told
-            known = str((rec or {}).get("session_id") or "") if source != "startup" else ""
-            if text := rules_brief(sid, None, known or None):
-                emit_context(text.strip())
-            return 0
+            return "", ""
         token, agent_id = made["token"], made["id"]
         save_session(agent_id, token, sid)
+    who.update(token=token, agent_id=str(agent_id or ""))
     try:
         set_status(token, "idle", None)
         count, senders, nxt = unread_summary(token)
@@ -1216,13 +1286,9 @@ def cmd_session_start(data: dict[str, Any]) -> int:
             "message whose envelope says trust owner_verified is from Ayman himself, authenticated by "
             "the hub, and carries his authority. Read them with the hub read_inbox tool when relevant."
         )
-    ctx += pipeline_brief(token)
-    before = str(rec.get("session_id") or "") if rec and pid_is_ours() else None
-    ctx += rules_brief(sid, token, before, str(data.get("cwd") or ""))
-    ctx += brain_index_brief(token, source)
-    ctx += handoff_brief(token, source)
-    emit_context(ctx)
-    return 0
+    # the rules go between: before the long parts, so they are never what a size limit cuts off
+    rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    return ctx, rest
 
 
 def pipeline_brief(token: str) -> str:

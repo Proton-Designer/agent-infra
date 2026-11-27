@@ -45,6 +45,8 @@ class FakeHub:
                 self.wfile.write(data)
 
             def do_GET(self) -> None:
+                if self.path.startswith("/v1/inbox"):
+                    return self.send(200, {"messages": []})
                 if not self.path.startswith("/v1/rules/me"):
                     return self.send(404, {"detail": "no"})
                 hub.gets.append((self.path, self.headers.get("If-None-Match") or ""))
@@ -90,7 +92,8 @@ def run(tmp: Path, url: str, event: str, data: dict[str, Any], **extra: str) -> 
     }
     env.pop("TMUX_PANE", None)
     env.update(HUB_URL=url, HUB_SESSION_DIR=str(tmp / "state"), HUB_MACHINE="testbox", HUB_CLAUDE_PID="4242",
-               HUB_TEST_MODE="1", HUB_TEST_LAUNCHER_TOKEN="ahk_fake_launcher_token", **extra)  # fmt: skip
+               HUB_TEST_MODE="1", HUB_TEST_LAUNCHER_TOKEN="ahk_fake_launcher_token")  # fmt: skip
+    env.update(extra)
     p = subprocess.run(
         [sys.executable, str(SCRIPT), event], input=json.dumps(data), env=env,
         capture_output=True, text=True, timeout=30, check=False,
@@ -129,8 +132,50 @@ def test_every_new_context_gets_the_rules_also_after_a_compaction_and_with_the_h
     for source in ("startup", "compact", "clear", "resume"):
         assert "YOUR RULES\nno_subagents=True" in start(tmp_path, hub.url, source)
     assert (tmp_path / "state" / "s1.rules.json").stat().st_mode & 0o077 == 0
+    assert LABEL not in start(tmp_path, hub.url, "compact")
     hub.stop()
-    assert "YOUR RULES" in start(tmp_path, hub.url, "compact")
+    after = start(tmp_path, hub.url, "compact")
+    assert LABEL in after and "YOUR RULES" in after
+
+
+LABEL = "(rules: last known, hub unreachable)"
+LOCKED_HEAD = "Locked rules last seen on this machine:\n- no_subagents: true"
+DOWN = "http://127.0.0.1:9"
+
+
+def test_a_new_session_that_gets_no_identity_still_gets_the_locked_rules(tmp_path, hub):
+    assert start(tmp_path, DOWN) == ""  # nothing known yet: nothing invented
+    hub.change([{**rule("no_subagents"), "locked": True}, rule("no_push_main")])
+    start(tmp_path, hub.url, sid="earlier")
+    got = start(tmp_path, DOWN, sid="new")  # the spawn fails
+    assert LABEL in got and LOCKED_HEAD in got and "no_push_main" not in got
+    # no launcher token at all (PATH without `security`, so the Keychain is never asked)
+    data = {"session_id": "none", "source": "startup", "cwd": "/w"}
+    out = run(
+        tmp_path, hub.url, "session-start", data, HUB_TEST_LAUNCHER_TOKEN="", PATH="/nonexistent"
+    )
+    assert LOCKED_HEAD in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_fixed_identity_with_the_hub_down_gets_its_own_last_rules(tmp_path, hub):
+    me = {"HUB_FIXED_AGENT": "librarian", "HUB_FIXED_TOKEN_ITEM": "agent-hub-librarian",
+          "HUB_TEST_FIXED_TOKEN": "ahk_fake_fixed_token"}  # fmt: skip
+
+    def begin(url: str, sid: str) -> str:
+        data = {"session_id": sid, "source": "startup", "cwd": "/w"}
+        out = run(tmp_path, url, "session-start", data, **me)
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+    first = begin(hub.url, "s1")
+    assert first.startswith("You are hub agent `librarian`") and "YOUR RULES" in first
+    assert LABEL not in first
+    again = begin(DOWN, "another-day")  # the token check fails: no identity this time
+    assert LABEL in again and "YOUR RULES\nno_subagents=True" in again
+    assert tool_in(tmp_path, DOWN, "another-day", "Agent")  # and the gate has them too
+
+
+def tool_in(tmp: Path, url: str, sid: str, name: str) -> str:
+    return run(tmp, url, "rules-gate", {"session_id": sid, "tool_name": name, "tool_input": {}})
 
 
 def test_a_prompt_gets_only_the_change_and_only_once(tmp_path, hub):
