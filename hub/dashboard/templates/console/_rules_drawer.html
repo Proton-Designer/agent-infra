@@ -1,0 +1,14 @@
+{# R3: the Rules tab of one agent's drawer. #}
+<div class="drawer-body" id="drawer-body">
+<link rel="stylesheet" href="/dashboard/static/rules.css">
+<header class="drawer-head dr-head"><h3 id="tp-title">{{ e.name if e else agent_id }} <span class="muted">{{ agent_id }}</span></h3><span class="drawer-tools"><button type="button" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
+<div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="false" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Overview</button><button type="button" role="tab" aria-selected="true" class="on">Rules</button></div>
+<div class="dr-body tp-body rules">
+{% if why %}<p class="muted" role="alert">{{ why }}</p>{% elif e %}
+<p class="r-drift{{ ' bad' if e.drift }}">{% if e.drift %}Out of date: it last loaded rules {{ e.loaded }}{% if e.loaded_when %} at {{ e.loaded_when }}{% endif %}; the current rules are {{ e.hash }}.{% elif e.loaded %}Up to date on rules {{ e.hash }}{% if e.loaded_when %}, loaded {{ e.loaded_when }}{% endif %}.{% else %}Current rules {{ e.hash }}. This agent has not loaded them yet.{% endif %}</p>
+{% include "console/_rules_effective_list.html" %}
+<div class="row">{% if e.default_id %}<a class="btn primary" href="/dashboard/rules/{{ e.default_id|urlencode }}?layer={{ ('agent:' ~ agent_id)|urlencode }}">Override for {{ e.name }}</a>
+<a class="btn" href="/dashboard/rules/{{ e.default_id|urlencode }}?agent={{ agent_id|urlencode }}&amp;layer={{ ('agent:' ~ agent_id)|urlencode }}">Open in Rules</a>{% endif %}</div>
+{% endif %}
+</div>
+</div>

@@ -1,0 +1,6 @@
+{% extends "console/base_console.html" %}
+{% block title %}{{ rs.name if rs else "Rules" }} · Rules · Agent Hub{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/dashboard/static/rules.css">
+{% include "console/_rules_editor.html" %}
+{% endblock %}

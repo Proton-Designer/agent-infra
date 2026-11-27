@@ -1,0 +1,5 @@
+{% if why %}<p class="muted" role="alert">{{ why }}</p>{% elif e %}
+<p class="muted">{{ e.name }} · {{ e.platform }}{% if e.modes %} · mode: {{ e.modes|join(", ") }}{% endif %} · rules {{ e.hash }}</p>
+{% include "console/_rules_effective_list.html" %}
+{% if e.text %}<details><summary>The text the agent reads</summary><pre class="r-text">{{ e.text }}</pre></details>{% endif %}
+{% endif %}
