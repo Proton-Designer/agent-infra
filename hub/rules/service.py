@@ -917,10 +917,9 @@ async def deactivate(
 
 # ------------------------------------------------------------------------------------------------ looking
 async def preview(db: Database, agent_id: str, repo: str | None = None) -> dict[str, Any]:
-    out = await resolve_agent(db, agent_id, repo)
-    row = await db.fetchone(
-        "SELECT loaded_hash, loaded_at FROM rule_agent_state WHERE agent_id=?", (agent_id,)
-    )
+    row = await db.fetchone("SELECT * FROM rule_agent_state WHERE agent_id=?", (agent_id,))
+    # no repo given: the one the agent last read with, so the two hashes compare like with like
+    out = await resolve_agent(db, agent_id, repo or (row["repo"] if row else None))
     out["agent"] = agent_id
     out["loaded_hash"] = row["loaded_hash"] if row else None
     out["loaded_at"] = row["loaded_at"] if row else None
