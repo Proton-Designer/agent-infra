@@ -208,3 +208,37 @@ def test_the_text_says_each_rule_once_and_custom_text_is_one_line():
 
 def test_no_rules_is_empty_text():
     assert resolve(BOB, [], [], CATALOG)["text"] == ""
+
+
+def test_only_default_all_or_platform_locks_without_conditions_are_marked_for_everyone():
+    team = got([rule("no_subagents", True, "team", "agent-hub", locked=True)])
+    assert "everyone" not in team["no_subagents"]
+    both = got([
+        rule("no_subagents", True, "all", locked=True),
+        rule("no_subagents", True, "team", "agent-hub", locked=True),
+    ])  # fmt: skip
+    assert both["no_subagents"]["everyone"] == {"value": True, "scope_kind": "all"}
+    platform = got([rule("no_push_main", True, "platform", "claude_code", locked=True)])
+    assert platform["no_push_main"]["everyone"]["scope_kind"] == "platform"
+    assert (
+        "everyone"
+        not in got([rule("no_push_main", True, locked=True, repo="agent-infra")])["no_push_main"]
+    )
+    assert "everyone" not in got([rule("no_push_main", True)])["no_push_main"]
+    night = mode(
+        "night",
+        [rule("no_subagents", True, "all", locked=True, ruleset="night")],
+        target="team:agent-hub",
+    )
+    assert "everyone" not in got([], [night])["no_subagents"]
+
+
+def test_the_hash_changes_when_only_the_machine_wide_lock_does():
+    """A hook asks with If-None-Match: if a lock stops covering everyone while the agent's own value and lock stay, a 304 would
+    leave the old machine-wide copy in place."""
+    team = rule("no_subagents", True, "team", "agent-hub", locked=True)
+
+    def digest(*rules):
+        return resolve(BOB, rules, [], CATALOG)["hash"]
+
+    assert digest(team, rule("no_subagents", True, "all", locked=True)) != digest(team)

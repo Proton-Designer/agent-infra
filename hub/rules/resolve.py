@@ -154,6 +154,14 @@ def resolve(
         ):
             winner = floor
         assert winner is not None
+        # locks that provably hold for ANY session of this platform: the Default ruleset (a mode comes and goes, and has a
+        # target), set for all or for the platform, with no condition. Hooks may apply these to a session they cannot identify.
+        anyone = [
+            r
+            for r in floors
+            if r.ruleset == "default" and r.scope_kind in ("all", "platform") and not r.conditions
+        ]
+        held = max(anyone, key=lambda r: strictness(entry, r.value), default=None)
         out.append(
             {
                 "key": key,
@@ -167,11 +175,16 @@ def resolve(
                     for r in ranked
                     if r is not winner
                 ],
+                **(
+                    {"everyone": {"value": held.value, "scope_kind": held.scope_kind}}
+                    if held
+                    else {}
+                ),
             }
         )
 
     canonical = json.dumps(
-        [[r["key"], r["value"], r["locked"], r["enforcement"]] for r in out],
+        [[r["key"], r["value"], r["locked"], r["enforcement"], r.get("everyone")] for r in out],
         sort_keys=True,
         separators=(",", ":"),
     )

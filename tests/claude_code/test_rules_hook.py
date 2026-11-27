@@ -23,6 +23,14 @@ def rule(key: str, value: Any = True, enforcement: str = "tools") -> dict[str, A
     return {"key": key, "value": value, "enforcement": enforcement, "locked": False}
 
 
+def lock(key: str, scope: str = "all") -> dict[str, Any]:
+    """A locked rule as the hub sends it; only an all/platform lock carries `everyone`."""
+    out = {**rule(key), "locked": True}
+    if scope in ("all", "platform"):
+        out["everyone"] = {"value": True, "scope_kind": scope}
+    return out
+
+
 class FakeHub:
     def __init__(self) -> None:
         self.rules = [rule("no_subagents"), rule("no_push_main"), rule("no_destructive_git")]
@@ -142,13 +150,13 @@ def test_every_new_context_gets_the_rules_also_after_a_compaction_and_with_the_h
 
 
 LABEL = "(rules: last known, hub unreachable)"
-LOCKED_HEAD = "Locked rules last seen on this machine:\n- "
+LOCKED_HEAD = "Locked rules for every session on this machine:\n- "
 DOWN = "http://127.0.0.1:9"
 
 
 def test_a_new_session_that_gets_no_identity_still_gets_the_locked_rules(tmp_path, hub):
     assert start(tmp_path, DOWN) == ""  # nothing known yet: nothing invented
-    hub.change([{**rule("no_subagents"), "locked": True}, rule("no_push_main")])
+    hub.change([lock("no_subagents"), rule("no_push_main")])
     start(tmp_path, hub.url, sid="earlier")
     got = start(tmp_path, DOWN, sid="new")  # the spawn fails
     assert LABEL in got and LOCKED_HEAD + "no_subagents=True" in got and "no_push_main" not in got
@@ -169,17 +177,21 @@ def test_the_machine_copy_lists_every_locked_rule_in_the_hub_s_words_and_denies_
 
     locked = [
         Rule("a", "default", "all", "", "commit_identity", True, True),
+        Rule("t", "default", "team", "agent-hub", "no_destructive_git", True, True),
         Rule("b", "default", "all", "", "no_subagents", True, True),
         Rule("c", "default", "all", "", "custom:tone", "Plain words only.", True),
         Rule("d", "default", "all", "", "no_push_main", True, False),
     ]
-    out = resolve(Agent("a1", "claude_code"), locked, [], CATALOG)
+    out = resolve(Agent("a1", "claude_code", ("agent-hub",)), locked, [], CATALOG)
     hub.rules, hub.words = out["rules"], out["text"]
     start(tmp_path, hub.url, sid="earlier")
     got = start(tmp_path, DOWN, sid="new")
     for key in ("commit_identity", "no_subagents"):
         assert f"- {CATALOG[key].say[True]}" in got
     assert "- Plain words only." in got and CATALOG["no_push_main"].say[True] not in got
+    assert (
+        CATALOG["no_destructive_git"].say[True] not in got
+    )  # the team's lock does not cover an unknown session
     data = {"session_id": "new", "tool_name": "Agent", "tool_input": {}}
     assert "no_subagents" in run(tmp_path, DOWN, "rules-gate", data)
     data = {
@@ -205,6 +217,38 @@ def test_a_fixed_identity_with_the_hub_down_gets_its_own_last_rules(tmp_path, hu
     again = begin(DOWN, "another-day")  # the token check fails: no identity this time
     assert LABEL in again and "YOUR RULES\nno_subagents=True" in again
     assert tool_in(tmp_path, DOWN, "another-day", "Agent")  # and the gate has them too
+
+
+def test_a_team_s_lock_never_reaches_a_plain_session_but_still_holds_for_its_member(tmp_path, hub):
+    """A member's answer carries its team's locked no_subagents. Ayman's own session on the same machine, hub down, may still use
+    subagents; the member, with a new session and the hub down, may not."""
+    member = {"AGENT_TEAM_AGENT": "agent-hub-eng1", "HUB_TOKEN": "ahk_fake_member_token"}
+    hub.change([lock("no_subagents", "team"), lock("no_push_main")])
+    data = {"session_id": "m1", "source": "startup", "cwd": "/w"}
+    run(tmp_path, hub.url, "rules-start", data, **member)
+
+    plain = start(tmp_path, DOWN, sid="mine")
+    assert "no_push_main=True" in plain and "no_subagents" not in plain
+    assert tool_in(tmp_path, DOWN, "mine", "Agent") == ""
+    assert tool_in(tmp_path, DOWN, "never-started", "Agent") == ""
+
+    again = run(tmp_path, DOWN, "rules-start", {**data, "session_id": "m2"}, **member)
+    assert "no_subagents=True" in json.loads(again)["hookSpecificOutput"]["additionalContext"]
+    gate = {"session_id": "m3", "tool_name": "Agent", "tool_input": {}}
+    assert "no_subagents" in run(
+        tmp_path, DOWN, "rules-gate", gate, **member
+    )  # no session cache at all
+    held = run(tmp_path, DOWN, "rules-gate", {**gate, "session_id": "m2"}, **member)
+    assert "no_subagents" in held
+
+
+def test_a_lock_the_owner_removed_leaves_the_machine_copy_with_the_next_answer(tmp_path, hub):
+    hub.change([lock("no_subagents")])
+    start(tmp_path, hub.url, sid="a")
+    assert tool_in(tmp_path, DOWN, "new", "Agent")
+    hub.change([rule("no_subagents", False)])
+    start(tmp_path, hub.url, sid="b")
+    assert tool_in(tmp_path, DOWN, "newer", "Agent") == ""
 
 
 def tool_in(tmp: Path, url: str, sid: str, name: str) -> str:
@@ -278,7 +322,7 @@ def test_workflow_starts_subagents_too(tmp_path, hub):
 def test_a_session_the_hub_never_answered_still_holds_the_machine_s_locked_rules(tmp_path, hub):
     down = "http://127.0.0.1:9"
     assert tool(tmp_path, down, "Agent") == ""  # nothing known yet
-    hub.change([{**rule("no_subagents"), "locked": True}, rule("no_push_main")])
+    hub.change([lock("no_subagents"), rule("no_push_main")])
     start(tmp_path, hub.url, sid="earlier")
     assert "no_subagents" in tool(tmp_path, down, "Agent")  # a new session, the hub gone
     assert (

@@ -12,9 +12,13 @@ either team. This is intended.
   (`no_subagents`) and of pushes to main or destructive git (`no_push_main`, `no_destructive_git`) when the catalog says `tools`.
   The git check reads the ordinary ways of running git. It is a guard rail, not a sandbox.
 - **Hub down:** a session keeps its last answer. A new context gets the best block there is, labelled when it is not the hub's
-  answer now. A session that never got one is told EVERY locked rule this machine was told in the last 14 days
-  (`locked-rules.json` in the hook state folder), and the gate denies on the `tools` ones. A lock Ayman removed can therefore
-  still hold, for at most 14 days, in a session that cannot reach the hub.
+  answer now. A session that never got one gets only what provably covers it:
+  - **any session** (also one with no hub identity): the locked rules of the Default ruleset set for everyone or for the platform,
+    with no condition (`locked-rules.json` in the hook state folder; replaced at every answer, kept at most 14 days);
+  - **a session known to be an agent** (a provisioned team member, a fixed identity): that agent's own last copy, with its team,
+    role and agent rules.
+  A team's lock therefore never reaches an unrelated session. A plain session with no identity is not held to a team rule while the
+  hub is down.
 - **Team launch settings** deny `Agent` and `Workflow` for a member the rules forbid subagents outside any mode. A mode is enforced by
   the hook only, for as long as it lasts.
 - `HUB_RULES_HOOK=0` turns the session hook off.
