@@ -17,6 +17,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.rules import guard as rule_locks
 from hub.teams import common as cm
 
 ACTIONS = ("create", "start", "stop", "pause", "resume", "edit", "archive", "delete")
@@ -282,7 +283,10 @@ async def finish_run(
     if team_status is None:
         team_status = "failed" if result == "failed" else DEFAULT_STATUS.get(run["action"])
     ts = now()
-    async with db.write() as c:
+    archives = run["action"] in ("archive", "delete") and result == "succeeded"
+    # an archive Ayman asked for is his, whoever's host carries it out
+    by = run["requested_by"] if archives else None
+    async with rule_locks.guarded_write(db, ctx, run["team_id"], "finishing a run", by=by) as c:
         await c.execute(
             "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
             (new_id(), run["team_id"], run_id, run["action"], "_run", result, detail, ts),
@@ -292,7 +296,7 @@ async def finish_run(
                 "UPDATE teams SET status=?, updated_at=? WHERE id=?",
                 (team_status, ts, run["team_id"]),
             )
-        if run["action"] in ("archive", "delete") and result == "succeeded":
+        if archives:
             await archive_now(
                 c, run["team_id"], ts
             )  # the host tore the team down: now the hub forgets its members

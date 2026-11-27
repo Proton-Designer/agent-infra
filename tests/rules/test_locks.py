@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import re
+from pathlib import Path
+
 import pytest
 
 from hub.auth.deps import AuthContext
@@ -9,6 +13,7 @@ from hub.db.util import now
 from hub.delivery.notify import Notifier
 from hub.rooms.errors import HubError
 from hub.rules import guard, service, tick
+from hub.teams import provision
 from hub.teams import service as teams
 from tests.rules.test_api import notices, rig, values
 
@@ -80,22 +85,28 @@ async def test_a_locked_rule_of_a_mode_that_is_off_counts_too_and_harmless_chang
         await team_with_lead(db)
         await lock_role(call, ruleset="at-work")
         await call("ayman", "DELETE", "/rules/seed-subagents")
-        await refused(guard.check_role_changes(db, LEAD, "agent-hub", {ENG: "reviewer"}))
-        await guard.check_role_changes(db, LEAD, "agent-hub", {ENG: "engineer"})  # same role
+        app_state = type("S", (), {"notifier": Notifier()})()
+        await refused(
+            teams.update_member(db, app_state, LEAD, "agent-hub", ENG, role_key="reviewer")
+        )
+        await teams.update_member(
+            db, app_state, LEAD, "agent-hub", ENG, role_key="engineer"
+        )  # same role
         async with db.write() as c:
             await c.execute(
                 "DELETE FROM rules WHERE ruleset_id='at-work' AND rule_key='no_push_main'"
             )
         await guard.check_leaving(
-            db, LEAD, "agent-hub", [ENG]
+            db, LEAD, "agent-hub"
         )  # only the locked commit identity (everyone) is left
 
 
 async def test_leaving_the_team_that_locks_subagents_is_refused(tmp_path):
     async with rig(tmp_path) as (db, *_):
-        await refused(guard.check_leaving(db, LEAD, "agent-hub", [ENG]))
-        await guard.check_leaving(db, AYMAN, "agent-hub", [ENG])
-        await guard.check_leaving(db, LEAD, "agent-hub", ["not-created-yet"])
+        await refused(guard.check_leaving(db, LEAD, "agent-hub"))
+        await guard.check_leaving(db, AYMAN, "agent-hub")
+        row = await db.fetchone("SELECT removed_at FROM team_members WHERE agent_id=?", (ENG,))
+        assert row is not None and row["removed_at"] is None  # asking changed nothing
 
 
 async def test_an_unlocked_team_row_is_not_turned_into_a_floor_by_the_team_setting(tmp_path):
@@ -185,3 +196,83 @@ async def test_changing_the_lead_or_archiving_the_team_is_guarded_too(tmp_path):
         team = await db.fetchone("SELECT lead_agent_id, status FROM teams WHERE id='agent-hub'")
         assert team is not None and (team["lead_agent_id"], team["status"]) == ("lead", "running")
         await teams.delete_team(db, app.state, AYMAN, "agent-hub")
+
+
+DIRECTOR = AuthContext(
+    "boss2", "claude_code", "owner", "permanent", None, frozenset({"admin"}), "t"
+)
+
+
+async def claimed_run(db, action, requested_by):
+    async with db.write() as c:
+        run = await provision.create_run(c, "agent-hub", action, requested_by)
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                run["id"] + "-r",
+                "agent-hub",
+                run["id"],
+                action,
+                "_run",
+                "running",
+                '{"claimed_by": "boss2"}',
+                now(),
+            ),
+        )
+    return run["id"]
+
+
+async def status_of(db):
+    row = await db.fetchone("SELECT status FROM teams WHERE id='agent-hub'")
+    assert row is not None
+    return row["status"]
+
+
+async def test_neither_a_status_edit_nor_a_finished_run_archives_past_a_lock(tmp_path):
+    async with rig(tmp_path) as (db, _call, _http, _t, app):
+        await team_with_lead(db)
+        await refused(teams.update_team(db, app.state, DIRECTOR, "agent-hub", status="archived"))
+        run = await claimed_run(db, "start", "boss2")
+        await refused(provision.finish_run(db, app.state, DIRECTOR, run, "succeeded", "archived"))
+        theirs = await claimed_run(db, "archive", "boss2")
+        await refused(provision.finish_run(db, app.state, DIRECTOR, theirs, "succeeded"))
+        assert await status_of(db) == "running"
+        assert (await service.resolve_agent(db, ENG))["teams"] == ["agent-hub"]
+        # the archive Ayman asked for goes through, whoever's host finishes it
+        his = await claimed_run(db, "archive", "ayman")
+        await provision.finish_run(db, app.state, DIRECTOR, his, "succeeded")
+        assert await status_of(db) == "archived"
+
+
+# where a raw write of a team's status or members may live: guarded, or unable to archive or end a membership
+UNGUARDED = {
+    ("teams/provision.py", "archive_now"): "its callers must be guarded (checked below)",
+    ("teams/provision.py", "sweep_silent"): "sets status 'failed' only",
+    ("teams/service.py", "lead_lifecycle"): "paused or running only",
+    ("teams/service.py", "lifecycle"): "sets status 'stopped' only",
+    ("teams/service.py", "create_team"): "a new team: nobody leaves anything",
+}
+RAW = re.compile(
+    r"UPDATE\s+teams\s+SET\s+(status|\{)|UPDATE\s+team_members\s+SET|DELETE\s+FROM\s+(teams|team_members)\b"
+    r"|INTO\s+team_members\b",
+    re.I,
+)
+
+
+def test_no_write_to_teams_or_members_escapes_the_guard():
+    hub = Path(__file__).resolve().parents[2] / "hub"
+    escaped = []
+    for path in sorted(hub.rglob("*.py")):
+        source = path.read_text()
+        name = path.relative_to(hub).as_posix()
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            body = ast.get_source_segment(source, node) or ""
+            writes = RAW.search(body) or (node.name != "archive_now" and "archive_now(" in body)
+            if writes and "guarded_write(" not in body and (name, node.name) not in UNGUARDED:
+                escaped.append(f"{name}:{node.name}")
+    assert escaped == [], "route these through hub.rules.guard.guarded_write: " + ", ".join(escaped)
+    assert RAW.search("UPDATE teams SET status='archived'") and RAW.search(
+        'f"UPDATE teams SET {cols}"'
+    )
