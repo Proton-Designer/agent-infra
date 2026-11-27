@@ -1,0 +1,286 @@
+# ruff: noqa: F811, ASYNC221  (the re-exported `hub` fixture; one CLI run from an async test)
+"""RULES.md "Enforcement": the board follows git and the clock (hub/rules/hygiene.py), and the provisioner asks the rules."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from hub.rules import hygiene
+from hub.rules import service as rules
+from tests.teams.conftest import hub, make_team  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[2]
+E1, E2, LEAD = "kg2-engineer-1", "kg2-engineer-2", "kg2-lead-1"
+REPO = "/Users/x/dev/kg2"  # make_team's home_dir
+
+
+async def card(t: Any, title: str, who: str = E1, to: str = "in_progress") -> str:
+    r = await t.call("lead", "POST", "/v1/teams/kg2/tasks", json={"title": title, "assignee": who})
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    path = {"backlog": [], "in_progress": ["in_progress"], "review": ["in_progress", "review"]}[to]
+    for stage in path:
+        r = await t.call("lead", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": stage})
+        assert r.status_code == 200, r.text
+    return tid
+
+
+async def state_of(hub: Any, tid: str) -> str:
+    return (await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (tid,)))["state"]
+
+
+def test_refs_are_read_from_subjects():
+    ids, tasks = hygiene.refs_in(
+        [
+            "Merge branch 'eng1-task-249'",
+            "TASK-245b: fix",
+            "R1 01M8DTMNG0K4W45V976S3RGDTG done",
+            "MYTASK-3x",
+        ]
+    )
+    assert ids == ["01M8DTMNG0K4W45V976S3RGDTG"] and tasks == ["TASK-249", "TASK-245B"]
+
+
+async def test_merged_goes_to_review_and_deployed_completes_once(hub):
+    t = await make_team(hub)
+    named = await card(t, "TASK-24 joiners")
+    other = await card(t, "TASK-245 another one", E2)  # a longer number is not the same task
+    later = await card(t, "TASK-24 follow-up", E2, "backlog")  # never started: by id only
+    about = await card(t, "Follow-up to TASK-24: tidy", E2)  # mentions it, is not it
+    by_id = await card(t, "no number here", E2, "backlog")
+    subjects = [f"TASK-24: done, also {by_id}"]
+    away = await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, ["TASK-24"], "/Users/x/o")
+    assert away.moved == []  # only one team has such a card, but the commit is in another repo
+    done = await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, subjects, REPO)
+    assert sorted(done.moved) == sorted([named, by_id])
+    assert [await state_of(hub, i) for i in (named, other, later, about, by_id)] == [
+        "review", "working", "submitted", "working", "review",
+    ]  # fmt: skip
+    note = await hub.db.fetchone(
+        "SELECT body, sender_id FROM messages WHERE thread_root=? AND kind='task_update' ORDER BY rowid DESC",
+        (named,),
+    )
+    assert note["body"] == f"task review: merged {'a' * 12}" and note["sender_id"] == "system"
+    assert (await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, subjects, REPO)).moved == []
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, ["TASK-24: done"], REPO)
+    assert done.moved == [named] and await state_of(hub, named) == "completed"
+    assert await state_of(hub, later) == "submitted"
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, [f"{later} out"], REPO)
+    assert done.moved == [later]
+
+
+async def test_blocked_cards_and_agents_with_the_rule_off_are_left_alone(hub):
+    t = await make_team(hub)
+    blocked = await card(t, "TASK-7 waits")
+    r = await t.call(
+        "lead", "POST", f"/v1/tasks/{blocked}/block",
+        json={"on_kind": "owner", "on_id": "ayman", "reason": "needs a sign-in"},
+    )  # fmt: skip
+    assert r.status_code == 200, r.text
+    off = await card(t, "TASK-8 other", E2)
+    await rules.add_rule(
+        hub.db, "ayman", "default",
+        {"scope_kind": "agent", "scope_id": E2, "rule_key": "pipeline_hygiene", "value": False},
+    )  # fmt: skip
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, ["TASK-7 TASK-8"], REPO)
+    assert done.moved == [] and done.skipped == [f"{blocked}: blocked"]
+    assert await state_of(hub, off) == "working"
+
+
+async def test_a_task_number_two_teams_use_goes_to_the_repo_s_team(hub):
+    a = await make_team(hub)
+    b = await make_team(hub, "other", "Other", home_dir="/Users/x/dev/other")
+    mine = await card(a, "TASK-3 here")
+    r = await b.call("owner", "POST", "/v1/teams/other/tasks", json={"title": "TASK-3 there"})
+    theirs = r.json()["id"]
+    found = await hygiene.apply_refs(hub.db, None, "merged", "d" * 40, ["TASK-3: done"], REPO)
+    assert found.moved == [mine] and await state_of(hub, theirs) == "submitted"
+
+
+async def test_a_nudge_that_was_stored_is_never_sent_twice(hub, monkeypatch):
+    from hub.messages import service as messages
+
+    t = await make_team(hub)
+    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
+    tid = await card(t, "long job")
+
+    async def broken(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("push failed")
+
+    monkeypatch.setattr(messages, "notify_committed", broken)
+    async with hub.db.write() as c:
+        old = (datetime.now(UTC) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+        await c.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (old, tid))
+        await c.execute(
+            "INSERT INTO audit_log(id, at, agent_id, action) VALUES ('act2', ?, ?, 'message.send')",
+            (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
+        )
+    await hygiene.sweep(hub.db, hub.app.state)
+    await hygiene.sweep(hub.db, hub.app.state)
+    assert await nudges(hub) == 1
+
+
+async def violations(hub: Any) -> list[tuple[str, str]]:
+    rows = await hub.db.fetchall("SELECT agent_id, rule_key FROM rule_violations ORDER BY rowid")
+    return [(r["agent_id"], r["rule_key"]) for r in rows]
+
+
+async def nudges(hub: Any) -> int:
+    row = await hub.db.fetchone(
+        "SELECT COUNT(*) AS n FROM messages WHERE data LIKE '%pipeline_stale%'"
+    )
+    return row["n"]
+
+
+async def test_a_stale_card_nudges_its_active_assignee_once(hub):
+    t = await make_team(hub)
+    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
+    tid = await card(t, "long job")
+    state = hub.app.state
+    assert await hygiene.sweep(hub.db, state) == []  # updated just now
+    later = datetime.now(UTC) + timedelta(seconds=hygiene.STALE_S + 60)
+    assert await hygiene.sweep(hub.db, state, later) == []  # idle by then: nobody to nudge
+    async with (
+        hub.db.write() as c
+    ):  # active at the time of the sweep, the card untouched for 3 hours
+        old = (datetime.now(UTC) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+        await c.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (old, tid))
+        await c.execute(
+            "INSERT INTO audit_log(id, at, agent_id, action) VALUES ('act1', ?, ?, 'message.send')",
+            (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
+        )
+    assert await hygiene.sweep(hub.db, state) == [E1]
+    assert await hygiene.sweep(hub.db, state) == [] and await nudges(hub) == 1
+    assert await violations(hub) == [(E1, "pipeline_hygiene")]
+
+
+async def test_more_cards_in_flight_than_allowed_is_a_violation_once(hub):
+    t = await make_team(hub)
+    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
+    await rules.add_rule(
+        hub.db,
+        "ayman",
+        "default",
+        {"scope_kind": "all", "rule_key": "max_tasks_in_flight", "value": 1},
+    )
+    await card(t, "first")
+    await hygiene.sweep(hub.db, hub.app.state)
+    assert await violations(hub) == []
+    await card(t, "second")
+    await hygiene.sweep(hub.db, hub.app.state)
+    await hygiene.sweep(hub.db, hub.app.state)
+    assert await violations(hub) == [(E1, "max_tasks_in_flight")]
+
+
+async def test_the_cli_moves_cards_named_by_a_git_range(hub, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    t = await make_team(hub, home_dir=str(repo))
+    tid = await card(t, "TASK-55 cli")
+
+    def git(*args: str) -> str:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@b", *args],
+            check=True, capture_output=True, text=True,
+        )  # fmt: skip
+        return out.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "start")
+    old = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "TASK-55: done")
+    new = git("rev-parse", "HEAD")
+    path = (await hub.db.fetchone("PRAGMA database_list"))["file"]
+    # what a deploy or a worktree passes is not the team's folder itself: the repository behind it counts
+    other = tmp_path / "deploy checkout"
+    git("worktree", "add", "-q", "--detach", str(other))
+    p = subprocess.run(
+        [sys.executable, "-m", "hub", "pipeline-refs", "deployed", "--repo", str(other), "--range",
+         f"{old}..{new}", "--db", path],
+        cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+    assert p.returncode == 0, p.stderr
+    assert f"1 card(s) moved {tid}" in p.stdout and await state_of(hub, tid) == "completed"
+
+
+def test_the_installed_hooks_report_only_what_reaches_main_and_spare_foreign_hooks(tmp_path):
+    repo, deploy, seen = tmp_path / "repo", tmp_path / "deploy", tmp_path / "seen"
+    (deploy / "scripts").mkdir(parents=True)
+    fake = deploy / "scripts" / "prod.sh"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{seen}"\nexit 7\n')  # a failing hub never fails git
+    fake.chmod(0o755)
+    repo.mkdir()
+    env = {**os.environ, "AGENT_INFRA_DEPLOY": str(deploy), "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+    def git(*args: str) -> str:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@b", *args],
+            check=True, capture_output=True, text=True, env=env,
+        )  # fmt: skip
+        return out.stdout.strip()
+
+    def install(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(ROOT / "scripts" / "install-git-hooks.sh"), *args, str(repo)],
+            capture_output=True, text=True, check=False, env=env,
+        )  # fmt: skip
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "start")
+    assert install().returncode == 0 and install().returncode == 0
+    git("checkout", "-q", "-b", "topic")
+    git("commit", "-q", "--allow-empty", "-m", "TASK-1 on a branch")
+    assert not seen.exists()  # nothing reached main yet
+    git("checkout", "-q", "main")
+    before = git("rev-parse", "HEAD")
+    git("merge", "-q", "--no-ff", "-m", "Merge TASK-1", "topic")
+    head = git("rev-parse", "HEAD")
+    assert seen.read_text().splitlines() == [
+        f"hub pipeline-refs merged --repo {repo.resolve()} --range {before}..{head}"
+    ]
+    git("commit", "-q", "--allow-empty", "-m", "TASK-2 straight on main")
+    assert seen.read_text().splitlines()[-1].endswith(f"{head}..{git('rev-parse', 'HEAD')}")
+    assert install("--uninstall").returncode == 0 and not (repo / ".git/hooks/post-merge").exists()
+    (repo / ".git/hooks/post-merge").write_text("#!/bin/sh\necho mine\n")
+    got = install()
+    assert got.returncode == 1 and "not ours" in got.stderr
+    assert (repo / ".git/hooks/post-merge").read_text() == "#!/bin/sh\necho mine\n"
+
+
+async def test_the_run_spec_says_per_member_who_may_not_start_subagents(hub):
+    t = await make_team(hub)
+    await make_team(hub, "agent-hub", "Agent hub", home_dir="/Users/x/dev/ah")
+    await rules.add_rule(
+        hub.db,
+        "ayman",
+        "default",
+        {"scope_kind": "agent", "scope_id": E2, "rule_key": "no_subagents", "value": True},
+    )
+
+    async def spec(team: str) -> dict[str, bool | None]:
+        run = await hub.db.fetchone(
+            "SELECT run_id FROM provision_runs WHERE team_id=? AND step='_run' ORDER BY rowid DESC",
+            (team,),
+        )
+        r = await t.call("owner", "GET", f"/v1/provision-runs/{run['run_id']}/spec")
+        assert r.status_code == 200, r.text
+        return {m["agent_id"]: m["no_subagents"] for m in r.json()["members"]}
+
+    assert await spec("kg2") == {LEAD: False, E1: False, E2: True}
+    # a mode forbids them for a while: not written into launch settings (the member's rules gate enforces it)
+    await rules.activate(hub.db, "ayman", "overnight-build", "all")
+    assert (await spec("kg2"))[E1] is False
+    assert (await rules.value(hub.db, E1, "no_subagents")) is True
+
+
+async def test_the_teams_page_switch_is_the_rule(hub):
+    t = await make_team(hub)
+    for on in (True, False):
+        r = await t.call("owner", "PATCH", "/v1/teams/kg2", json={"policies": {"no_subagents": on}})
+        assert r.status_code == 200, r.text
+        assert bool(await rules.value(hub.db, E1, "no_subagents")) is on

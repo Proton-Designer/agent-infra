@@ -29,12 +29,16 @@ from hub_teams.tmuxio import SHELLS, Tmux
 
 ASSETS = Path(__file__).parent / "assets"
 HOOK_SRC = Path(__file__).parent / "hooks" / "session_start.py"
+# RULES.md: members run without the user plugin, so the plugin's rules commands are installed beside their other hooks
+RULES_HOOK_SRC = (
+    Path(__file__).resolve().parents[1] / "integrations/claude-code/plugin/scripts/hub_hook.py"
+)
 JOBS_SRC = Path(__file__).parent / "jobs.py"  # installed as bin/agent-job (TASK-214)
 DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
-# TASK-248, for a team with policies.no_subagents: a bare tool name in permissions.deny (managed members) or --disallowedTools
+# TASK-248 / RULES.md no_subagents, for a member the rules (or an older hub's team policy) forbid subagents: a bare tool name in permissions.deny (managed members) or --disallowedTools
 # (adopted members, who run on their own profile) removes the tool, in every permission mode
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
-SUBAGENT_DENY = ["Agent"]
+SUBAGENT_DENY = ["Agent", "Workflow"]  # the two tools that start subagents
 KEYCHAIN_ITEM = "agent-hub-team"
 
 
@@ -53,6 +57,7 @@ def install_bin(spec: TeamSpec) -> Path:
         (ASSETS / "forbidden-ops-gate.sh", "forbidden-ops-gate.sh"),
         (ASSETS / "pause-gate.sh", "pause-gate.sh"),
         (HOOK_SRC, HOOK_SRC.name),
+        (RULES_HOOK_SRC, RULES_HOOK_SRC.name),
         (JOBS_SRC, "agent-job"),
     ):
         dst = b / name
@@ -70,11 +75,16 @@ def desktop_allowed(spec: TeamSpec, m: Member) -> bool:
     return m.agent_id in spec.policies.desktop_roles or m.role_key in spec.policies.desktop_roles
 
 
+def subagents_denied(spec: TeamSpec, m: Member) -> bool:
+    return spec.policies.no_subagents if m.no_subagents is None else m.no_subagents
+
+
 def render_settings(spec: TeamSpec, m: Member) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
-    if spec.policies.no_subagents:
+    if subagents_denied(spec, m):
         deny += SUBAGENT_DENY
+    rules = f"python3 {shlex.quote(str(b / 'hub_hook.py'))}"
     # the team's bypass mode was chosen when it was created: recorded as the documented setting (read from --settings), so the
     # one-time acceptance dialog does not appear and nothing answers it off the screen
     bypass = spec.policies.permission_mode == "bypassPermissions"
@@ -89,9 +99,13 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                             "type": "command",
                             "command": f"python3 {shlex.quote(str(b / 'session_start.py'))}",
                             "timeout": 10,
-                        }
+                        },
+                        {"type": "command", "command": f"{rules} rules-start", "timeout": 10},
                     ]
                 }
+            ],
+            "UserPromptSubmit": [
+                {"hooks": [{"type": "command", "command": f"{rules} rules-prompt", "timeout": 5}]}
             ],
             "PreToolUse": [
                 {
@@ -103,6 +117,10 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                             "timeout": 10,
                         }
                     ],
+                },
+                {
+                    "matcher": "Agent|Task|Workflow|Bash",
+                    "hooks": [{"type": "command", "command": f"{rules} rules-gate", "timeout": 5}],
                 },
                 {
                     "hooks": [
@@ -194,8 +212,8 @@ def render_launch_sh(
     if spec.adopted:
         # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
         flags = " ".join(q(f) for f in adopted_flags(spec, m))
-        if (
-            spec.policies.no_subagents
+        if subagents_denied(
+            spec, m
         ):  # the one restriction an adopted member takes (its profile is otherwise its own)
             flags += " --disallowedTools " + " ".join(q(t) for t in SUBAGENT_DENY)
         run = f'exec {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'

@@ -385,6 +385,10 @@ def test_plugin_files_match_the_documented_shapes():
         for h in (x for entry in entries for x in entry["hooks"]):
             assert h["type"] == "command" and h["command"] == "python3"  # exec form: no shell
             assert h["args"][0].startswith("${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py")
+    gate = [e for e in hooks["PreToolUse"] if "rules-gate" in e["hooks"][0]["args"]]
+    assert [e["matcher"] for e in gate] == ["Agent|Task|Workflow|Bash"] and gate[0]["hooks"][0][
+        "timeout"
+    ] <= 5
     assert hooks["SessionEnd"][0]["hooks"][0]["timeout"] <= 2  # SessionEnd budget is ~1.5 s
     assert hooks["UserPromptSubmit"][0]["hooks"][0]["timeout"] <= 30
     assert os.access(PLUGIN / "scripts" / "hub-wait", os.X_OK)
@@ -556,7 +560,7 @@ async def test_a_node_driven_resume_reuses_the_identity_and_never_tears_it_down(
         assert me is not None and not me.get("revoked_at")  # not revoked
         row = await hub.db.fetchone("SELECT wake, revoked_at FROM agents WHERE id=?", (agent_id,))
         assert row["revoked_at"] is None and json.loads(row["wake"])["type"] in ("resume", "tmux")
-        # a resumed run for a session that has no stored token does nothing (no spawn)
+        # a resumed run for a session that has no stored token gets no identity (no spawn); only the rules, if any are known
         code, out, _ = await e.run(
             "session-start",
             {
@@ -566,7 +570,8 @@ async def test_a_node_driven_resume_reuses_the_identity_and_never_tears_it_down(
             },
             env=renv,
         )
-        assert code == 0 and out.strip() == "" and set(await e.agents()) == before
+        assert code == 0 and "You are hub agent" not in out and set(await e.agents()) == before
+        assert not out or "(rules: last known, hub unreachable)" in out
 
 
 async def test_without_the_node_marker_a_resumed_process_would_spawn_and_revoke(tmp_path):

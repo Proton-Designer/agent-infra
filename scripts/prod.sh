@@ -272,6 +272,11 @@ case "$cmd" in
       repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
     say "deployed ${want:0:7}"
+    # RULES.md pipeline_hygiene: the cards named by what just went live are complete. Never fails a deploy that is already live.
+    if [ -n "$prev" ] && [ "$prev" != "$want" ] && git -C "$REPO" merge-base --is-ancestor "$prev" "$want"; then
+      "$DEPLOY/scripts/prod.sh" hub pipeline-refs deployed --repo "$MAIN" --range "$prev..$want" 2>&1 | tee -a "$dlog" \
+        || say "pipeline cards NOT updated (see $dlog)"
+    fi
     exit "${rc:-0}"
     ;;
   logs)
