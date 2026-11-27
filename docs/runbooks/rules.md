@@ -86,9 +86,10 @@ wake others.
 
 ## The task board follows git (`pipeline_hygiene`)
 - A commit or merge on `main` moves cards to review; `scripts/prod.sh deploy` completes the cards of the deployed range.
-- **A card names its work**: write the commit in a task update, e.g. `eng3-x @2047c70` (a bare sha works too). The newest update
-  that names a sha counts; a sha introduced as the base (`off main <sha>`) does not. The card moves when every named commit is in
-  the new head and one of them has just arrived.
+- **A card names its work**: the assignee moves it to review with a note that says `branch @sha` (or sets that as the result
+  reference). Only that hand-in counts: a sha in any other note moves nothing, and neither does a bare sha. While the card is in
+  review (team home folder = the repository) it is marked "merged" when every named commit is on `main`, and completed when they
+  are deployed.
 - **A commit names a card**: its hub id in the subject, a `card: <id>` line in the message (use it in merge messages), or a
   `TASK-NNN` that the card's title **starts** with (only a started card of the team whose home folder is the repository).
 - A backlog card moves only when a commit names its id. A blocked card never moves.

@@ -144,6 +144,8 @@ def pipeline_refs(
     typer.echo(
         f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
     )
+    if done.marked:
+        typer.echo(f"pipeline: marked merged: {' '.join(done.marked)}")
     for line in done.skipped:
         typer.echo(f"pipeline: left alone {line}")
 
