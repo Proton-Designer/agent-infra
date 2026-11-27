@@ -250,6 +250,70 @@ async def hook_session_start(c: Ctx) -> None:
                f"{block.count(chr(10) + '- ')} rules, {block[len(BLOCK) : len(BLOCK) + 24].strip()}" if block else "no block")  # fmt: skip
 
 
+# ------------------------------------------------------------------------------------------------ when session-start cannot get in
+DEAD_HUB = "http://127.0.0.1:9"  # nothing listens: the hub is down for this call
+
+
+def has_block(c: Ctx, sid: str, source: str, env: dict[str, str]) -> bool:
+    return BLOCK in context(
+        hook(c, "session-start", {"session_id": sid, "source": source, "cwd": c.a.scratch}, env)
+    )
+
+
+async def hook_when_it_cannot_get_in(c: Ctx) -> None:
+    """Runs after `hook_session_start` and the deny checks: this machine has a session cache and a locked rule on record.
+    Every call passes test tokens, so no Keychain is read."""
+    good = {
+        "HUB_TEST_MODE": "1",
+        "HUB_TEST_LAUNCHER_TOKEN": c.tok[n("launcher")],
+        "HUB_CLAUDE_PID": "424242",
+    }
+    got = has_block(c, n("session"), "compact", {**good, "HUB_URL": DEAD_HUB})
+    record(
+        "2b hub down at a compaction: the session's cached rules block is injected",
+        got,
+        "block" if got else "no block",
+    )
+
+    weak = n("weak-launcher")
+    c.make(weak, "agents:spawn", kind="sdk_worker")  # a spawn with it is refused (403)
+    sid = n("refused")
+    env = {"HUB_TEST_MODE": "1", "HUB_TEST_LAUNCHER_TOKEN": c.tok[weak], "HUB_CLAUDE_PID": "454545"}
+    got = has_block(c, sid, "startup", env)
+    record("2b a NEW session whose spawn is refused (403) is given a rules block", got,
+           "block" if got else "no block, although this machine has cached and locked rules")  # fmt: skip
+    data = {
+        "session_id": sid,
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "x"},
+        "cwd": c.a.scratch,
+    }
+    out = hook(c, "rules-gate", data, env)
+    denied = (
+        bool(out.strip()) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    )
+    record(
+        "2b that session is still refused Agent by the machine's locked copy",
+        denied,
+        "deny" if denied else "allowed",
+    )
+
+    fixed = n("fixed")
+    c.make(fixed)
+    env = {"HUB_TEST_MODE": "1", "HUB_TEST_FIXED_TOKEN": c.tok[fixed], "HUB_FIXED_AGENT": fixed,
+           "HUB_FIXED_TOKEN_ITEM": f"agent-hub-{fixed}", "HUB_CLAUDE_PID": "464646"}  # fmt: skip
+    sid = n("fixed-session")
+    first = has_block(c, sid, "startup", env)
+    record(
+        "2b a fixed identity (lead, librarian) gets the block when the hub is up",
+        first,
+        "block" if first else "no block",
+    )
+    got = has_block(c, sid, "compact", {**env, "HUB_URL": DEAD_HUB})
+    record("2b a fixed identity compacting while the hub is down keeps its rules block", got,
+           "block" if got else "no block, although this session has them cached")  # fmt: skip
+
+
 # ------------------------------------------------------------------------------------------------ deny
 def gate(c: Ctx, agent: str, sid: str) -> str:
     env = {"AGENT_TEAM_AGENT": agent, "HUB_TOKEN": c.tok[agent], "HUB_CLAUDE_PID": "434343"}
@@ -458,6 +522,7 @@ async def run(a: argparse.Namespace) -> None:
         for name, step in (
             ("hook_session_start", lambda: hook_session_start(c)),
             ("deny_and_teams", lambda: deny_and_teams(c, strict, other)),
+            ("hook_when_it_cannot_get_in", lambda: hook_when_it_cannot_get_in(c)),
             ("pipeline", lambda: pipeline(c, other, repo.resolve())),
             ("stale_card", lambda: stale_verify(c, other, stale)),
             ("schedule", lambda: schedule_verify(c, other, sched)),
