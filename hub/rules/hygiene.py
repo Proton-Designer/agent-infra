@@ -7,11 +7,12 @@
   sweep()                 a card in progress with no update for STALE_S while its assignee is active: one nudge and a violation;
                           more cards in progress than `max_tasks_in_flight` allows: a violation
 
-A card is named by its hub id, or by TASK-NNN that its title carries. Blocked cards are never moved. Everything is idempotent, works
-for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. No message text is read."""
+A card is named by its hub id, or by the TASK-NNN its title STARTS with (then only in the team whose folder is the repo, and never a
+card still in the backlog). Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. No message text is read."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -50,26 +51,23 @@ def refs_in(subjects: list[str]) -> tuple[list[str], list[str]]:
     return list(ids), list(tasks)
 
 
-def _in_repo(home: str | None, repo: str) -> bool:
-    h = (home or "").rstrip("/")
-    return bool(h and repo) and (h == repo or h.startswith(repo + "/") or repo.startswith(h + "/"))
+def _is_repo(home: str | None, repo: str) -> bool:
+    return bool(home and repo) and os.path.realpath(str(home)) == os.path.realpath(repo)
 
 
-def _match(cards: list[Any], subjects: list[str], repo: str, out: Applied) -> list[Any]:
+def _match(cards: list[Any], subjects: list[str], repo: str) -> list[Any]:
     ids, task_refs = refs_in(subjects)
     chosen: dict[str, Any] = {c["id"]: c for c in cards if c["id"] in ids}
     for ref in task_refs:
-        word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(ref)}(?![A-Za-z0-9])", re.I)
-        hits = [c for c in cards if word.search(c["title"])]
-        if len({c["team_id"] for c in hits}) > 1:  # task numbers are per team: the repo decides
-            hits = [c for c in hits if _in_repo(c["home_dir"], repo)]
-            if len({c["team_id"] for c in hits}) != 1:
-                out.skipped.append(f"{ref}: cards in several teams")
-                continue
-        started = [c for c in hits if c["state"] != "submitted"]
-        # a backlog card beside a started one with the same number is a follow-up, not the work that was merged
-        for c in started or (hits if len(hits) == 1 else []):
-            chosen[c["id"]] = c
+        # the card is ABOUT that task (its title starts with the number), in the team whose folder is this repo, and was started
+        starts = re.compile(rf"\s*{re.escape(ref)}(?![A-Za-z0-9-])", re.I)
+        for c in cards:
+            if (
+                starts.match(c["title"])
+                and c["state"] != "submitted"
+                and _is_repo(c["home_dir"], repo)
+            ):
+                chosen[c["id"]] = c
     return list(chosen.values())
 
 
@@ -90,7 +88,7 @@ async def apply_refs(
     note = f"{event} {sha[:12]}"
     out = Applied()
     cards = await db.fetchall(OPEN)
-    for card in _match(cards, subjects, repo.rstrip("/"), out):
+    for card in _match(cards, subjects, repo):
         if card["blocked"]:
             out.skipped.append(f"{card['id']}: blocked")
             continue
@@ -168,11 +166,14 @@ async def _nudge(db: Database, state: Any, agent_id: str, ids: list[str]) -> boo
             data={"kind": "pipeline_stale", "tasks": ids[:5]},
             limits=get_limits(state),
         )
-        await messages.notify_committed(state, db, sent, "system")
-        return True
-    except Exception:  # noqa: BLE001  (tried again at the next pass)
+    except Exception:  # noqa: BLE001  (not sent: tried again at the next pass)
         cm.log.warning("stale card nudge failed", extra={"to": agent_id})
         return False
+    try:
+        await messages.notify_committed(state, db, sent, "system")
+    except Exception:  # noqa: BLE001  (the message is stored: never send it twice)
+        cm.log.warning("stale card nudge stored, notify failed", extra={"to": agent_id})
+    return True
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[str]:

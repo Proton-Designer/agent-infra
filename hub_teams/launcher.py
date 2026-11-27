@@ -38,7 +38,7 @@ DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
 # TASK-248 / RULES.md no_subagents, for a member the rules (or an older hub's team policy) forbid subagents: a bare tool name in permissions.deny (managed members) or --disallowedTools
 # (adopted members, who run on their own profile) removes the tool, in every permission mode
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
-SUBAGENT_DENY = ["Agent"]
+SUBAGENT_DENY = ["Agent", "Workflow"]  # the two tools that start subagents
 KEYCHAIN_ITEM = "agent-hub-team"
 
 
@@ -119,7 +119,7 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                     ],
                 },
                 {
-                    "matcher": "Agent|Task|Bash",
+                    "matcher": "Agent|Task|Workflow|Bash",
                     "hooks": [{"type": "command", "command": f"{rules} rules-gate", "timeout": 5}],
                 },
                 {

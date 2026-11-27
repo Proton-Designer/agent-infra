@@ -58,7 +58,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Agent|Task|Bash",
+        "matcher": "Agent|Task|Workflow|Bash",
         "hooks": [
           {
             "type": "command",

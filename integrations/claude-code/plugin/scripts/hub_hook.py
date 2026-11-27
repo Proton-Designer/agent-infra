@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import socket
 import stat
 import subprocess
@@ -495,6 +494,7 @@ def hub_repo_problem() -> str:
 # rules (RULES.md "Enforcement"): the text an agent reads, and the few tools a rule really blocks
 # --------------------------------------------------------------------------------------------
 RULES_TEXT_MAX = 6000
+LOCKED_KEEP_S = 14 * 86400.0
 RULES_TTL_S = (
     120.0  # the gate asks the hub again after this long; until then it decides from the cache alone
 )
@@ -537,6 +537,32 @@ def repo_name(cwd: str) -> str:
     return os.path.basename(os.path.dirname(common))[:80] if common.endswith("/.git") else ""
 
 
+def _locked_path() -> Path:
+    return state_dir() / "locked-rules.json"
+
+
+def locked_known() -> dict[str, float]:
+    """{rule key: when last seen} of the LOCKED tool rules any session on this machine was told in the last LOCKED_KEEP_S."""
+    try:
+        got = json.loads(read_private(_locked_path()) or "{}")
+        return {k: float(at) for k, at in got.items() if time.time() - float(at) < LOCKED_KEEP_S}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def locked_remember(rules: list[dict[str, Any]]) -> None:
+    seen = {
+        r["key"]: time.time()
+        for r in rules
+        if r.get("locked") and r.get("enforcement") == "tools" and r.get("value") is True
+    }
+    if seen:
+        try:
+            write_private(_locked_path(), json.dumps({**locked_known(), **seen}))
+        except OSError as e:
+            log(f"rules: {type(e).__name__}")
+
+
 def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") -> dict[str, Any]:
     """The cache after one conditional GET /v1/rules/me. A hub that is down, old or slow leaves the cache as it was (so the rules still
     hold); `at` moves either way, so a dead hub is not asked again before the next TTL."""
@@ -562,6 +588,7 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
                 "key": str(x["key"])[:80],
                 "value": x.get("value"),
                 "enforcement": str(x.get("enforcement") or ""),
+                "locked": x.get("locked") is True,
             }
             for x in body["rules"][:100]
         ]
@@ -571,8 +598,11 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
             rules=rules,
             text=str(body.get("text") or "")[:RULES_TEXT_MAX],
         )
+        locked_remember(rules)
     except urllib.error.HTTPError as e:
-        if e.code != 304:
+        if e.code == 304:
+            locked_remember(cache.get("rules") or [])
+        else:
             log(f"rules: {e.code}")
     except Exception as e:  # noqa: BLE001  (never lose a session over this)
         log(f"rules: {type(e).__name__}")
@@ -647,7 +677,6 @@ def rule_on(cache: dict[str, Any], key: str, tools_tier: bool = True) -> bool:
     return False
 
 
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 _WRAPPERS = {
     "sudo",
     "env",
@@ -662,65 +691,207 @@ _WRAPPERS = {
     "then",
     "do",
     "else",
+    "elif",
     "if",
     "while",
+    "until",
     "!",
     "{",
 }
 _SHELL_NAMES = {"bash", "sh", "zsh"}
+_SUBAGENT_TOOLS = ("Agent", "Task", "Workflow")
 
 
-def _segments(command: str) -> list[list[str]]:
-    """The simple commands of a shell line (heredoc bodies and comments dropped). [] when it cannot be read."""
-    kept: list[str] = []
-    ends: list[str] = []
-    for line in command.replace("\\\n", " ").split("\n"):
-        if ends:
-            if line.strip() == ends[0]:
-                ends.pop(0)
+class _Unreadable(Exception):
+    pass
+
+
+def _closing(text: str, i: int) -> int:
+    """The index of the ")" that closes the "(" just before `i`, quotes skipped."""
+    depth, quote = 1, ""
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if not depth:
+                return i
+        i += 1
+    raise _Unreadable
+
+
+def _double_quoted(text: str, i: int, nested: list[str]) -> tuple[str, int]:
+    """(content, index after the closing quote) of a double-quoted part; command substitutions inside it still run."""
+    out: list[str] = []
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            return "".join(out), i + 1
+        if c == "\\" and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 2
             continue
-        ends += [m[2] for m in _HEREDOC.finditer(line)]
-        kept.append(line)
-    lex = shlex.shlex("\n".join(kept), posix=True, punctuation_chars="();<>|&\n")
-    lex.whitespace, lex.commenters, lex.whitespace_split = " \t\r", "", True
-    try:
-        tokens = list(lex)
-    except ValueError:
-        return []
-    out: list[list[str]] = [[]]
-    comment = False
-    for t in tokens:
-        if t and all(c in "();<>|&\n" for c in t):
-            comment = comment and "\n" not in t
-            out.append([])
-        elif not comment:
-            if t.startswith("#"):
-                comment = True
-            else:
-                out[-1].append(t)
-    return [s for s in out if s]
+        if text.startswith("$(", i) and not text.startswith("$((", i):
+            end = _closing(text, i + 2)
+            nested.append(text[i + 2 : end])
+            i = end + 1
+            continue
+        if c == "`":
+            end = text.find("`", i + 1)
+            if end < 0:
+                raise _Unreadable
+            nested.append(text[i + 1 : end])
+            i = end + 1
+            continue
+        out.append(c)
+        i += 1
+    raise _Unreadable
+
+
+def _is_shell(words: list[str]) -> bool:
+    return any(os.path.basename(w) in _SHELL_NAMES for w in words[:3])
+
+
+def _read_shell(text: str) -> tuple[list[list[str]], list[str]]:
+    """(the simple commands of a shell text as word lists, command texts nested in it). Quoting is followed, so a "#" or "<<" inside
+    quotes is just text. Raises _Unreadable when it cannot be sure (an open quote, a heredoc that never ends)."""
+    segs: list[list[str]] = [[]]
+    nested: list[str] = []
+    heredocs: list[tuple[str, int]] = []  # (end word, the command it feeds)
+    word: list[str] | None = None
+    take = ""  # what the next word is: "drop" (a redirect target), "heredoc" (its end word), "herestring"
+    i, n = 0, len(text)
+
+    def end_word() -> None:
+        nonlocal word, take
+        if word is None:
+            return
+        got, word = "".join(word), None
+        if take == "heredoc":
+            heredocs.append((got, len(segs) - 1))
+        elif take == "herestring":
+            if _is_shell(segs[-1]):
+                nested.append(got)
+        elif not take:
+            segs[-1].append(got)
+        take = ""
+
+    def add(part: str) -> None:
+        nonlocal word
+        word = [*(word or []), part]
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if i + 1 < n and text[i + 1] != "\n":
+                add(text[i + 1])
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                raise _Unreadable
+            add(text[i + 1 : end])
+            i = end + 1
+        elif c == '"':
+            got, i = _double_quoted(text, i + 1, nested)
+            add(got)
+        elif text.startswith("$((", i) or (word is None and text.startswith("((", i)):
+            end = _closing(text, text.index("(", i) + 1)  # arithmetic: "<<" in it shifts bits
+            add("0")
+            i = end + 1
+        elif c == "#" and word is None:
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("<<<", i):
+            end_word()
+            take, i = "herestring", i + 3
+        elif text.startswith("<<", i):
+            end_word()
+            take, i = "heredoc", i + (3 if text.startswith("<<-", i) else 2)
+        elif c in "<>":
+            if word is not None and "".join(word).isdigit():
+                word = None  # 2> : a file descriptor, not an argument
+            end_word()
+            i += 1
+            while i < n and text[i] in ">&|":
+                i += 1
+            take = "drop"
+        elif c in " \t\r":
+            end_word()
+            i += 1
+        elif c in "\n;&|()`":
+            end_word()
+            segs.append([])
+            i += 1
+            if c == "\n":
+                while heredocs:
+                    delimiter, owner = heredocs.pop(0)
+                    body: list[str] = []
+                    while True:
+                        if i >= n:
+                            raise _Unreadable
+                        cut = text.find("\n", i)
+                        cut = n if cut < 0 else cut
+                        line, i = text[i:cut], cut + 1
+                        if line.strip() == delimiter:
+                            break
+                        body.append(line)
+                    if _is_shell(segs[owner]):
+                        nested.append("\n".join(body))  # fed to a shell: it runs
+        else:
+            add(c)
+            i += 1
+    end_word()
+    if heredocs or take in ("heredoc", "herestring"):
+        raise _Unreadable
+    return [s for s in segs if s], nested
+
+
+def _whole_text(text: str) -> list[list[str]]:
+    """When a line cannot be read: every stretch between separators, quotes and all dropped, is taken as a command."""
+    parts = re.split(r"[\n;&|()`]+", text.replace("\\\n", " "))
+    return [words for p in parts if (words := re.sub(r"[\"'\\<>]", " ", p).split())]
 
 
 def git_calls(command: str, cwd: str, depth: int = 0) -> list[tuple[str, list[str], str]]:
-    """(subcommand, its arguments, folder) of every git call a shell line makes, as far as plain reading can tell. This is a guard
-    rail against the ordinary way of doing a forbidden thing, not a sandbox."""
+    """(subcommand, its arguments, folder) of every git call a shell text makes, as far as reading can tell. A text that cannot be
+    read is judged as a whole, never waved through. A guard rail against the ordinary ways of doing a forbidden thing, not a sandbox."""
+    readable = depth < 3
+    segs: list[list[str]] = []
+    nested: list[str] = []
+    if readable:
+        try:
+            segs, nested = _read_shell(command)
+        except _Unreadable:
+            readable = False
+    if not readable:
+        segs = _whole_text(command)
     found: list[tuple[str, list[str], str]] = []
-    for seg in _segments(command):
+    for seg in segs:
         i = 0
-        while i < len(seg) and (
-            re.match(r"[A-Za-z_]\w*=", seg[i])
-            or seg[i] in _WRAPPERS
-            or (i and seg[i - 1] != "git" and (seg[i].startswith("-") or seg[i].isdigit()))
-        ):
+        while i < len(seg) and re.match(r"[A-Za-z_]\w*=", seg[i]):
             i += 1
+        # a text that could not be read, or a wrapper with options of its own: look for the command further on
+        if i < len(seg) and (not readable or seg[i] in _WRAPPERS):
+            names = _SHELL_NAMES | {"git", "eval"}
+            i = next((k for k in range(i, len(seg)) if os.path.basename(seg[k]) in names), len(seg))
         if i >= len(seg):
             continue
         name, args = os.path.basename(seg[i]), seg[i + 1 :]
         if name == "cd" and args:
             cwd = os.path.join(cwd, os.path.expanduser(args[-1]))
-        elif name in _SHELL_NAMES and depth < 2:
-            flag = next((n for n, a in enumerate(args) if re.fullmatch(r"-[a-z]*c", a)), None)
-            if flag is not None and flag + 1 < len(args):
+        elif name == "eval":
+            found += git_calls(" ".join(args), cwd, depth + 1) if depth < 3 else []
+        elif name in _SHELL_NAMES:
+            flag = next((k for k, a in enumerate(args) if re.fullmatch(r"-[a-z]*c", a)), None)
+            if flag is not None and flag + 1 < len(args) and depth < 3:
                 found += git_calls(args[flag + 1], cwd, depth + 1)
         elif name == "git":
             folder, j = cwd, 0
@@ -738,6 +909,8 @@ def git_calls(command: str, cwd: str, depth: int = 0) -> list[tuple[str, list[st
                 j += 1
             if j < len(args):
                 found.append((args[j], args[j + 1 :], folder))
+    for inner in nested:
+        found += git_calls(inner, cwd, depth + 1) if depth < 3 else []
     return found
 
 
@@ -807,7 +980,7 @@ def destroys(sub: str, args: list[str]) -> bool:
 
 def gate_verdict(cache: dict[str, Any], tool: str, given: Any, cwd: str) -> tuple[str, str] | None:
     """(rule key, what was blocked) when a rule enforced by tools forbids this call."""
-    if tool in ("Agent", "Task"):
+    if tool in _SUBAGENT_TOOLS:
         return ("no_subagents", "starting a subagent") if rule_on(cache, "no_subagents") else None
     push, destroy = rule_on(cache, "no_push_main"), rule_on(cache, "no_destructive_git")
     command = str(given.get("command") or "") if isinstance(given, dict) else ""
@@ -835,6 +1008,11 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
     if time.time() - float(cache.get("at") or 0) > RULES_TTL_S:
         token = _rules_token(sid)
         cache = rules_refresh(sid, token, 0.5)
+    if "rules" not in cache:
+        # a session the hub never answered (new with the hub down, a pruned or unreadable cache): locked rules still hold
+        cache = {
+            "rules": [{"key": k, "value": True, "enforcement": "tools"} for k in locked_known()]
+        }
     verdict = gate_verdict(
         cache, str(data.get("tool_name") or ""), data.get("tool_input"), str(data.get("cwd") or ".")
     )

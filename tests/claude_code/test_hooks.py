@@ -386,7 +386,7 @@ def test_plugin_files_match_the_documented_shapes():
             assert h["type"] == "command" and h["command"] == "python3"  # exec form: no shell
             assert h["args"][0].startswith("${CLAUDE_PLUGIN_ROOT}/scripts/hub_hook.py")
     gate = [e for e in hooks["PreToolUse"] if "rules-gate" in e["hooks"][0]["args"]]
-    assert [e["matcher"] for e in gate] == ["Agent|Task|Bash"] and gate[0]["hooks"][0][
+    assert [e["matcher"] for e in gate] == ["Agent|Task|Workflow|Bash"] and gate[0]["hooks"][0][
         "timeout"
     ] <= 5
     assert hooks["SessionEnd"][0]["hooks"][0]["timeout"] <= 2  # SessionEnd budget is ~1.5 s

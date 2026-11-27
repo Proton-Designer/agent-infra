@@ -192,6 +192,27 @@ def test_a_provisioned_member_uses_its_own_token(tmp_path, hub):
     assert "no_subagents: true -> false" in run(tmp_path, hub.url, "rules-prompt", data, **team)
 
 
+def test_workflow_starts_subagents_too(tmp_path, hub):
+    start(tmp_path, hub.url)
+    assert "no_subagents" in tool(tmp_path, hub.url, "Workflow")
+
+
+def test_a_session_the_hub_never_answered_still_holds_the_machine_s_locked_rules(tmp_path, hub):
+    down = "http://127.0.0.1:9"
+    assert tool(tmp_path, down, "Agent") == ""  # nothing known yet
+    hub.change([{**rule("no_subagents"), "locked": True}, rule("no_push_main")])
+    start(tmp_path, hub.url, sid="earlier")
+    assert "no_subagents" in tool(tmp_path, down, "Agent")  # a new session, the hub gone
+    assert (
+        tool(tmp_path, down, "Bash", "git push origin main") == ""
+    )  # not locked: not carried over
+    (tmp_path / "state" / "s1.rules.json").write_text("{broken")
+    assert "no_subagents" in tool(tmp_path, down, "Agent")
+    hub.change([rule("no_subagents", False)])
+    start(tmp_path, hub.url, "compact")
+    assert tool(tmp_path, hub.url, "Agent") == ""  # a session with its own answer follows that
+
+
 def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
 
@@ -219,8 +240,28 @@ PUSHES = [
     "bash -lc 'git push origin main'",
     "echo ok\ngit push origin main",
     "timeout 30 git push origin main 2>&1 | tail -2",
+    'git commit -m "#12 fix" && git push origin main',
+    'echo "# note" ; git push origin main',
+    'git commit -m "see <<EOF below"\ngit push origin main',
+    "cat <<<x\ngit push origin main",
+    "echo $((1<<n))\ngit push origin main",
+    "cat <<EOF\nnever closed\ngit push origin main",
+    'git commit -m "open quote\ngit push origin main',
+    "bash <<EOF\ngit push origin main\nEOF",
+    "bash <<< 'git push origin main'",
+    'echo "$(git push origin main)"',
+    "echo `git push origin main`",
+    "eval 'git push origin main'",
+    "sudo -u deploy git push origin main",
+    "ls | xargs -n 1 git push origin main",
+    "(git push origin main)",
+    "git push >log.txt origin main",
 ]
 FINE = [
+    'git commit -m "#12: git push origin main is forbidden"',
+    "echo $((1<<4)) && git status",
+    "cat <<<'git push origin main'",
+    "ls # git push origin main",
     "git push origin my-branch",
     "git push origin main:my-branch",
     "git push --dry-run origin main",

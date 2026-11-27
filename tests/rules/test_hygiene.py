@@ -16,6 +16,7 @@ from tests.teams.conftest import hub, make_team  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 E1, E2, LEAD = "kg2-engineer-1", "kg2-engineer-2", "kg2-lead-1"
+REPO = "/Users/x/dev/kg2"  # make_team's home_dir
 
 
 async def card(t: Any, title: str, who: str = E1, to: str = "in_progress") -> str:
@@ -49,26 +50,28 @@ async def test_merged_goes_to_review_and_deployed_completes_once(hub):
     t = await make_team(hub)
     named = await card(t, "TASK-24 joiners")
     other = await card(t, "TASK-245 another one", E2)  # a longer number is not the same task
-    later = await card(t, "TASK-24 follow-up", E2, "backlog")
+    later = await card(t, "TASK-24 follow-up", E2, "backlog")  # never started: by id only
+    about = await card(t, "Follow-up to TASK-24: tidy", E2)  # mentions it, is not it
     by_id = await card(t, "no number here", E2, "backlog")
-    done = await hygiene.apply_refs(
-        hub.db, None, "merged", "a" * 40, [f"TASK-24: done, also {by_id}"]
-    )
+    subjects = [f"TASK-24: done, also {by_id}"]
+    away = await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, ["TASK-24"], "/Users/x/o")
+    assert away.moved == []  # only one team has such a card, but the commit is in another repo
+    done = await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, subjects, REPO)
     assert sorted(done.moved) == sorted([named, by_id])
-    assert [await state_of(hub, i) for i in (named, other, later, by_id)] == [
-        "review", "working", "submitted", "review",
+    assert [await state_of(hub, i) for i in (named, other, later, about, by_id)] == [
+        "review", "working", "submitted", "working", "review",
     ]  # fmt: skip
     note = await hub.db.fetchone(
         "SELECT body, sender_id FROM messages WHERE thread_root=? AND kind='task_update' ORDER BY rowid DESC",
         (named,),
     )
     assert note["body"] == f"task review: merged {'a' * 12}" and note["sender_id"] == "system"
-    assert (await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, ["TASK-24"])).moved == []
-    done = await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, ["TASK-24: done"])
+    assert (await hygiene.apply_refs(hub.db, None, "merged", "a" * 40, subjects, REPO)).moved == []
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, ["TASK-24: done"], REPO)
     assert done.moved == [named] and await state_of(hub, named) == "completed"
-    assert (await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, ["TASK-24"])).moved == [
-        later
-    ]
+    assert await state_of(hub, later) == "submitted"
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "b" * 40, [f"{later} out"], REPO)
+    assert done.moved == [later]
 
 
 async def test_blocked_cards_and_agents_with_the_rule_off_are_left_alone(hub):
@@ -84,7 +87,7 @@ async def test_blocked_cards_and_agents_with_the_rule_off_are_left_alone(hub):
         hub.db, "ayman", "default",
         {"scope_kind": "agent", "scope_id": E2, "rule_key": "pipeline_hygiene", "value": False},
     )  # fmt: skip
-    done = await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, ["TASK-7 TASK-8"])
+    done = await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, ["TASK-7 TASK-8"], REPO)
     assert done.moved == [] and done.skipped == [f"{blocked}: blocked"]
     assert await state_of(hub, off) == "working"
 
@@ -95,13 +98,31 @@ async def test_a_task_number_two_teams_use_goes_to_the_repo_s_team(hub):
     mine = await card(a, "TASK-3 here")
     r = await b.call("owner", "POST", "/v1/teams/other/tasks", json={"title": "TASK-3 there"})
     theirs = r.json()["id"]
-    subjects = ["TASK-3: done"]
-    lost = await hygiene.apply_refs(
-        hub.db, None, "merged", "d" * 40, subjects, "/Users/x/dev/elsewhere"
-    )
-    assert lost.moved == [] and lost.skipped == ["TASK-3: cards in several teams"]
-    found = await hygiene.apply_refs(hub.db, None, "merged", "d" * 40, subjects, "/Users/x/dev/kg2")
+    found = await hygiene.apply_refs(hub.db, None, "merged", "d" * 40, ["TASK-3: done"], REPO)
     assert found.moved == [mine] and await state_of(hub, theirs) == "submitted"
+
+
+async def test_a_nudge_that_was_stored_is_never_sent_twice(hub, monkeypatch):
+    from hub.messages import service as messages
+
+    t = await make_team(hub)
+    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
+    tid = await card(t, "long job")
+
+    async def broken(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("push failed")
+
+    monkeypatch.setattr(messages, "notify_committed", broken)
+    async with hub.db.write() as c:
+        old = (datetime.now(UTC) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+        await c.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (old, tid))
+        await c.execute(
+            "INSERT INTO audit_log(id, at, agent_id, action) VALUES ('act2', ?, ?, 'message.send')",
+            (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
+        )
+    await hygiene.sweep(hub.db, hub.app.state)
+    await hygiene.sweep(hub.db, hub.app.state)
+    assert await nudges(hub) == 1
 
 
 async def violations(hub: Any) -> list[tuple[str, str]]:
@@ -157,10 +178,10 @@ async def test_more_cards_in_flight_than_allowed_is_a_violation_once(hub):
 
 
 async def test_the_cli_moves_cards_named_by_a_git_range(hub, tmp_path):
-    t = await make_team(hub)
-    tid = await card(t, "TASK-55 cli")
     repo = tmp_path / "repo"
     repo.mkdir()
+    t = await make_team(hub, home_dir=str(repo))
+    tid = await card(t, "TASK-55 cli")
 
     def git(*args: str) -> str:
         out = subprocess.run(

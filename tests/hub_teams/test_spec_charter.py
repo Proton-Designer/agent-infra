@@ -397,5 +397,6 @@ def test_no_subagents_is_off_by_default_and_adds_the_agent_deny_beside_the_other
         policies={"no_subagents": True, "desktop_control": {"allowed_roles": ["engineer"]}},
     )
     deny = {m.role_key: launcher.render_settings(on, m)["permissions"]["deny"] for m in on.members}
-    assert deny["engineer"] == ["Agent"] and deny["lead"] == [*launcher.DESKTOP_DENY, "Agent"]
+    assert deny["engineer"] == ["Agent", "Workflow"]
+    assert deny["lead"] == [*launcher.DESKTOP_DENY, "Agent", "Workflow"]
     assert parse_spec(spec_to_dict(on), (tmp_path,)) == on  # the host's registry keeps it
