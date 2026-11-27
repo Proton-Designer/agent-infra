@@ -56,7 +56,15 @@ def covers(target: str, agent: Agent) -> bool:
     return target == "all" or target.removeprefix("team:") in agent.teams
 
 
-def matches(scope_kind: str, scope_id: str, conditions: Mapping[str, str], agent: Agent) -> bool:
+def matches(
+    scope_kind: str,
+    scope_id: str,
+    conditions: Mapping[str, str],
+    agent: Agent,
+    locked: bool = False,
+) -> bool:
+    """Conditions are trusted hints: the repo is what the agent's own hook reports (it could claim another one); the
+    machine comes from the agent's row, never from a request. A locked rule fails closed on a fact nobody gave."""
     inside = {
         "all": True,
         "platform": scope_id == agent.platform,
@@ -64,9 +72,10 @@ def matches(scope_kind: str, scope_id: str, conditions: Mapping[str, str], agent
         "role": scope_id in agent.roles,
         "agent": scope_id == agent.id,
     }.get(scope_kind, False)
-    # a condition about something the hub does not know about this agent never matches
     facts = {"repo": agent.repo, "machine": agent.machine}
-    return inside and all(facts.get(k) == v for k, v in conditions.items() if v)
+    return inside and all(
+        facts.get(k) == v or (locked and not facts.get(k)) for k, v in conditions.items() if v
+    )
 
 
 def _strictness(entry: Entry | None, value: Any) -> int:
@@ -123,7 +132,7 @@ def resolve(
         for r in rules:
             if r.key not in catalog and not is_custom(r.key):
                 continue
-            if not matches(r.scope_kind, r.scope_id, r.conditions, agent):
+            if not matches(r.scope_kind, r.scope_id, r.conditions, agent, r.locked):
                 continue
             entry = catalog.get(r.key)
             order = (RANK[r.scope_kind], is_mode, started, _strictness(entry, r.value), r.id)

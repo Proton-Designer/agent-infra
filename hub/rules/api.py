@@ -249,7 +249,11 @@ async def post_affects(
     db: Database = Depends(get_db),
 ):
     return await service.affects(
-        db, body.get("scope_kind"), body.get("scope_id"), body.get("conditions")
+        db,
+        body.get("scope_kind"),
+        body.get("scope_id"),
+        body.get("conditions"),
+        body.get("locked") is True,
     )
 
 
