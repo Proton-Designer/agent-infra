@@ -48,6 +48,26 @@ class DoorbellCore:
         self._pending = _Pending()
         self._last_sent: float | None = None
         self._last_seq = 0
+        db.__dict__.setdefault("bells", []).append(
+            self
+        )  # told when a rule's quiet time ends (hub/rules/tick.py)
+
+    async def quiet_ended(self, agent_id: str) -> None:
+        """Ring once for what is unread, if this bell is the agent's: whatever it was holding may be gone with a restart."""
+        if agent_id != getattr(self, "agent_id", None):
+            return
+        if self._pending.count:  # still here: due now
+            self._pending.due = self._clock().timestamp()
+            return
+        rows = await self.db.fetchall(
+            "SELECT m.seq FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=? AND m.sender_id != mem.agent_id ORDER BY m.seq DESC LIMIT 20",
+            (agent_id,),
+        )
+        for r in rows:
+            if row := await self._triage(r["seq"]):
+                await self._accumulate(row)
+                return
 
     async def _audit_status(self, prefix: str, out_action: str, in_action: str) -> dict[str, Any]:
         """Shared, secret-free part of status(): last ok in/out and failures in the last 24 h, from the audit log."""

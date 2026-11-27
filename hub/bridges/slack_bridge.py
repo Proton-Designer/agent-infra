@@ -315,6 +315,9 @@ class SlackBridge(DoorbellCore):
             return None
 
     # ------------------------------------------------------------------ outbound
+    async def quiet_ended(self, agent_id: str) -> None:
+        """Nothing to rebuild: what this bridge carries and its ringer's pending ring are both in the database."""
+
     async def on_message(self, seq: int) -> None:
         row = await self._triage(seq, self.s.rooms)
         await self._set_state("out_seq", str(seq))

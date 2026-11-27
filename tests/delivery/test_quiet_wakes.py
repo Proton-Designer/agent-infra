@@ -8,16 +8,20 @@ import ast
 import re
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from hub.bridges.doorbell import DoorbellCore
+from hub.db.util import now
 from hub.delivery import ladder
-from hub.delivery.wake import LAPSE_AFTER_S, _Ring
+from hub.delivery.notify import Notifier
+from hub.delivery.wake import LAPSE_AFTER_S, WakeDispatcher, _Ring
 from hub.limits import Limits
 from hub.rules import service as rules
+from hub.rules import tick
 from hub.rules.catalog import CATALOG
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.delivery.test_ladder import E1, LEAD, RUNGS, dm, ready
-from tests.delivery.test_wake import rig  # noqa: F401
+from tests.delivery.test_wake import POLICY, public_dns, rig  # noqa: F401
 
 KEY = "quiet_hours_no_wakes"
 
@@ -27,23 +31,82 @@ async def quiet(db, agent_id: str, **extra) -> str:
     return (await rules.add_rule(db, "ayman", "default", body))["id"]
 
 
-async def test_the_dispatcher_holds_the_wake_and_sends_it_once_the_rule_lifts(rig):
+def state_of(rig, dispatcher=None):
+    return SimpleNamespace(
+        db=rig.hub.db, notifier=rig.hub.app.state.notifier, wake=dispatcher or rig.d
+    )
+
+
+async def listed(db) -> list[str]:
+    return [
+        r["agent_id"]
+        for r in await db.fetchall("SELECT agent_id FROM rule_quiet_agents ORDER BY 1")
+    ]
+
+
+async def test_nothing_is_woken_while_quiet_and_once_when_it_ends(rig):
     db = rig.hub.db
     for a in ("bob", "carl"):
         await rig.agent(a)
     rule = await quiet(db, "bob")
     room = await rig.dm("sender", "bob")
-    await rig.say("sender", room)
+    for _ in range(3):
+        await rig.say("sender", room)
     await rig.say("sender", await rig.dm("sender", "carl"))
     assert len(rig.posts) == 1  # carl only
-    for _ in range(3):
-        rig.clock.advance(61)
-        await rig.d.tick()
-    assert len(rig.posts) == 1 and await rig.log("bob") == []
-    await rules.delete_rule(db, "ayman", rule)
-    rig.clock.advance(61)
+    rig.clock.advance(3600)
     await rig.d.tick()
-    assert len(rig.posts) == 2 and (await rig.log("bob"))[0]["reason"] == "1 new direct message"
+    await tick.once(state_of(rig))
+    assert len(rig.posts) == 1 and await rig.log("bob") == [] and await listed(db) == ["bob"]
+    await rules.delete_rule(db, "ayman", rule)
+    await tick.once(state_of(rig))
+    await tick.once(state_of(rig))  # once
+    assert len(rig.posts) == 2 and await listed(db) == []
+    assert (await rig.log("bob"))[0]["reason"] == "3 new direct messages"
+
+
+async def test_a_hub_restart_during_quiet_loses_nothing(rig):
+    db = rig.hub.db
+    await rig.agent("bob")
+    rule = await quiet(db, "bob")
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    # the hub restarts: a new dispatcher with nothing in memory, and the quiet time ended while it was down
+    await rules.delete_rule(db, "ayman", rule)
+    db.__dict__.pop("quiet_cache", None)
+    fresh = WakeDispatcher(
+        db,
+        Notifier(),
+        http=rig.d._http,
+        clock=rig.clock,
+        default_tz="UTC",
+        policy=POLICY,
+        resolver=public_dns,
+    )
+    await tick.once(state_of(rig, fresh))
+    assert len(rig.posts) == 1 and await listed(db) == []
+
+
+async def test_no_wake_at_the_end_for_what_was_read_or_for_a_session_that_is_listening(rig):
+    db = rig.hub.db
+    await rig.agent("bob")
+    await rig.agent("carl")
+    ids = [await quiet(db, a) for a in ("bob", "carl")]
+    rooms = {a: await rig.dm("sender", a) for a in ("bob", "carl")}
+    seq = await rig.say("sender", rooms["bob"])
+    await rig.say("sender", rooms["carl"])
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE members SET last_read_seq=? WHERE room_id=? AND agent_id='bob'",
+            (seq, rooms["bob"]),
+        )
+        await c.execute(
+            "INSERT OR REPLACE INTO presence(agent_id, status, connected, heartbeat_at) VALUES ('carl','idle',1,?)",
+            (now(),),
+        )
+    for rule in ids:
+        await rules.delete_rule(db, "ayman", rule)
+    await tick.once(state_of(rig))
+    assert rig.posts == [] and await listed(db) == []
 
 
 async def test_ayman_s_own_message_still_wakes_at_once(rig):
@@ -147,6 +210,20 @@ async def test_a_bridge_doorbell_is_held_but_a_bridge_that_carries_messages_is_n
     bell.agent_id = "spec"
     assert await bell._gate() == "quiet" and bell._pending.due > 0
     assert await bell._gate(wakes=False) is None
+
+
+async def test_a_bridge_bell_rings_after_a_restart_from_what_is_unread(hub):
+    await hub.make("spec")
+    rule = await quiet(hub.db, "spec")
+    await add_message(hub, "ayman", room=await dm(hub, "ayman", "spec"))
+    bell = DoorbellCore(hub.db, Limits())  # as after a restart: nothing pending
+    bell.agent_id = "spec"
+    bell.min_interval_s = 0
+    await rules.delete_rule(hub.db, "ayman", rule)
+    await bell.quiet_ended("someone-else")
+    assert bell._pending.count == 0
+    await bell.quiet_ended("spec")
+    assert bell._pending.count == 1
 
 
 def test_the_catalog_says_the_hub_enforces_it():
@@ -263,3 +340,15 @@ def test_every_path_that_wakes_pushes_or_rings_asks_whether_the_agent_is_quiet()
         elif how.startswith("caller: "):
             caller = how.split()[-1]
             assert any(a in functions[(name, caller)] for a in ASKS), f"{caller} does not ask"
+
+
+async def test_a_hub_with_wakes_off_sends_none_at_the_end_either(rig):
+    db = rig.hub.db
+    await rig.agent("bob")
+    rule = await quiet(db, "bob")
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    await rules.delete_rule(db, "ayman", rule)
+    state = state_of(rig)
+    state.settings = SimpleNamespace(wake_enabled=False)
+    await tick.once(state)
+    assert rig.posts == [] and await listed(db) == []

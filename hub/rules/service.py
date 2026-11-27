@@ -349,10 +349,30 @@ async def hold_wake(db: Database, agent_id: str) -> bool:
             " OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=mem.agent_id)) LIMIT 1",
             (agent_id, since),
         )
-        return owner is None
+        if owner is not None:
+            return False
+        # nothing is kept to be sent later: only that this agent is owed a look when the rule lifts (quiet_over)
+        if not await db.fetchone("SELECT 1 FROM rule_quiet_agents WHERE agent_id=?", (agent_id,)):
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT OR IGNORE INTO rule_quiet_agents(agent_id, since) VALUES (?,?)",
+                    (agent_id, now()),
+                )
+        return True
     except Exception:
         log.exception("rules: could not tell whether %s may be woken", agent_id)
         return False
+
+
+async def quiet_over(db: Database) -> list[str]:
+    """Agents a wake was withheld from whose rule no longer holds. They stay listed until quiet_done()."""
+    rows = await db.fetchall("SELECT agent_id FROM rule_quiet_agents ORDER BY since, agent_id")
+    return [r["agent_id"] for r in rows if not await is_quiet(db, r["agent_id"])]
+
+
+async def quiet_done(db: Database, agent_id: str) -> None:
+    async with db.write() as c:
+        await c.execute("DELETE FROM rule_quiet_agents WHERE agent_id=?", (agent_id,))
 
 
 async def loaded(db: Database, agent_id: str, digest: str, repo: str | None = None) -> None:

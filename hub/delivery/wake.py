@@ -94,7 +94,6 @@ _NAME = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
 _AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 DEFAULT_INTERVAL_S = 60
-RULES_HOLD_S = 60  # how often a wake held by a rule is looked at again
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86_400
 MAX_PER_HOUR = 30
@@ -458,7 +457,6 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
-    held: bool = False  # by the agent's rules
 
 
 @dataclass
@@ -541,12 +539,15 @@ class WakeDispatcher:
         for m in members:
             if m["agent_id"] in held:
                 continue
-            if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso) or not m["wake"]:
+            if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso):
                 continue
             if m["notify"] == "none":
                 continue
             matters = row["rkind"] == "dm" or m["agent_id"] in mentions or m["notify"] == "all"
             if not matters:
+                continue
+            # rule quiet_hours_no_wakes, asked before anything else: also an agent that is listening now may not be later
+            if await rules.hold_wake(self.db, m["agent_id"]) or not m["wake"]:
                 continue
             try:
                 wake = json.loads(m["wake"])
@@ -670,14 +671,7 @@ class WakeDispatcher:
     ) -> None:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
-        st.count += 1
-        st.rooms[label] += 1
-        if sender:
-            st.senders[sender] += 1
-        if room_id and seq:
-            st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
-        if st.held and sender == OWNER_ID:
-            st.due = self._now()  # Ayman's own words do not wait behind a rules hold
+        self._count(st, label, sender, room_id, seq)
         if first:
             interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
             if wake.get("type") in GITHUB_TYPES:
@@ -686,6 +680,68 @@ class WakeDispatcher:
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
         await self._fire_due(agent_id)
+
+    @staticmethod
+    def _count(
+        st: _Pending, label: str, sender: str | None, room_id: str | None, seq: int | None
+    ) -> None:
+        st.count += 1
+        st.rooms[label] += 1
+        if sender:
+            st.senders[sender] += 1
+        if room_id and seq:
+            st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
+
+    async def wake_unread(self, agent_id: str) -> bool:
+        """One wake for everything unread that is for the agent (rule quiet_hours_no_wakes just lifted): the same filters,
+        quiet hours, caps and delivery as a new message. False when there is nothing to wake it for, or no way to."""
+        grace = (self._clock() - timedelta(seconds=LIVE_GRACE_S)).strftime("%Y-%m-%dT%H:%M:%S.%f")[
+            :-3
+        ] + "Z"
+        a = await self.db.fetchone(
+            "SELECT a.wake, a.revoked_at, a.expires_at, p.connected, p.heartbeat_at FROM agents a"
+            " LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
+            (agent_id,),
+        )
+        if (
+            a is None
+            or a["revoked_at"]
+            or (a["expires_at"] and a["expires_at"] <= utc_now())
+            or not a["wake"]
+        ):
+            return False
+        try:
+            wake = json.loads(a["wake"])
+        except ValueError:
+            return False
+        if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
+            return False
+        if (
+            self.notifier.is_listening(agent_id)
+            or a["connected"]
+            or (a["heartbeat_at"] or "") > grace
+        ):
+            return False  # it is listening: its own channel or doorbell sees the quiet end
+        rows = await self.db.fetchall(
+            "SELECT m.seq, m.sender_id, r.id AS rid, r.name AS rname, r.kind AS rkind FROM members mem"
+            " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
+            " AND (m.expires_at IS NULL OR m.expires_at > :now) AND (r.kind='dm' OR mem.notify='all' OR EXISTS"
+            " (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=:me))"
+            f" AND {quota.NOT_HELD_SQL} ORDER BY m.seq DESC LIMIT 100",
+            {"me": agent_id, "now": utc_now()},
+        )
+        if not rows:
+            return False
+        st = self._pending.setdefault(agent_id, _Pending())
+        if st.count == 0:
+            st.due = self._now()
+            for r in rows:
+                self._count(
+                    st, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
+                )
+        await self._fire_due(agent_id)
+        return True
 
     # ---- timing ----------------------------------------------------------------------------
     async def tick(self) -> None:
@@ -723,9 +779,10 @@ class WakeDispatcher:
         if quiet and ends is not None:
             st.due = ends.timestamp()  # hold: one coalesced wake when quiet hours end
             return
-        st.held = await rules.hold_wake(self.db, agent_id)
-        if st.held:  # rule quiet_hours_no_wakes: keep it, one coalesced wake once the rule lifts
-            st.due = self._now() + RULES_HOLD_S
+        if await rules.hold_wake(self.db, agent_id):
+            self._pending.pop(
+                agent_id, None
+            )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
             return
         recent = await self._recent_wakes(agent_id)
         if len(recent) >= self.max_per_hour:
