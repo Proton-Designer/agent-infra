@@ -115,24 +115,37 @@ def pipeline_refs(
     ):
         typer.echo("error: event is merged or deployed, --range is <sha>..<sha>", err=True)
         raise typer.Exit(1)
-    log = subprocess.run(
-        ["git", "-C", repo, "log", "--format=%s", "--max-count=500", rev_range],
-        capture_output=True, text=True, timeout=30, check=False,
-    )  # fmt: skip
-    if log.returncode != 0:
-        typer.echo("error: git could not list that range", err=True)
-        raise typer.Exit(1)
     sha = rev_range.rpartition("..")[2]
-    subjects = log.stdout.splitlines()
+
+    def git(*args: str) -> str:
+        out = subprocess.run(
+            ["git", "-C", repo, *args], capture_output=True, text=True, timeout=30, check=False
+        )
+        if out.returncode != 0:
+            typer.echo("error: git could not list that range", err=True)
+            raise typer.Exit(1)
+        return out.stdout
+
+    messages = [
+        m.strip() for m in git("log", "--format=%B%x00", "--max-count=500", rev_range).split("\0")
+    ]
+    messages = [m for m in messages if m]
+    subjects = [m.splitlines()[0] for m in messages]
+    fresh = set(git("rev-list", rev_range).split())
+    reached = set(git("rev-list", sha).split())
     here = _main_checkout(repo)
 
     async def go(d: Database) -> hygiene.Applied:
-        return await hygiene.apply_refs(d, None, event, sha, subjects, here)
+        return await hygiene.apply_refs(
+            d, None, event, sha, subjects, here, messages=messages, fresh=fresh, reached=reached
+        )
 
     done = _run(db, go)
     typer.echo(
         f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
     )
+    if done.marked:
+        typer.echo(f"pipeline: marked merged: {' '.join(done.marked)}")
     for line in done.skipped:
         typer.echo(f"pipeline: left alone {line}")
 

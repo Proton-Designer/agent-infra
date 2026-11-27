@@ -7,11 +7,15 @@
   sweep()                 a card in progress with no update for STALE_S while its assignee is active: one nudge and a violation;
                           more cards in progress than `max_tasks_in_flight` allows: a violation
 
-A card is named by its hub id, or by the TASK-NNN its title STARTS with (then only in the team whose folder is the repo, and never a
-card still in the backlog). Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. No message text is read."""
+A card is named by a commit (its hub id in a subject or a `card: <id>` trailer; or the TASK-NNN its title STARTS with, then only
+in the team whose folder is the repo). Or its assignee handed it in with its work: the update that moved it to review says
+`branch @sha`. Only such a card, while in review and in the repo's own team, follows that commit; a sha mentioned anywhere else
+moves nothing. A card that reached main stays in review and is marked "merged"; a deploy completes it. A backlog card moves only
+when a commit names its id. Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. Of messages, only the notes of task updates are read, and only for commit ids."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -31,6 +35,11 @@ ACTIVE_S = 20 * 60
 EVENTS = {"merged": "review", "deployed": "completed"}
 TASK_REF = re.compile(r"(?<![A-Za-z0-9])TASK-\d+[a-z]?(?![A-Za-z0-9])", re.I)
 CARD_ID = re.compile(r"(?<![A-Za-z0-9])0[0-9A-HJKMNP-TV-Z]{25}(?![A-Za-z0-9])")
+TRAILER = re.compile(r"^[ \t]*card[ \t]*:[ \t]*(.+)$", re.I | re.M)
+# work handed in: "eng3-x @2047c70", "eng3-x@2047c70", "@2047c70". Bare hex is never read.
+SHA = re.compile(r"(?P<ref>[\w./-]*)@(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])")
+# "off main @395a1a2": where the work started from, not the work
+BASE = re.compile(r"(?:\b(?:off|base|from|main|onto)\s*)$", re.I)
 OPEN = (
     "SELECT t.message_id AS id, t.state, COALESCE(t.title, '') AS title, t.team_id, t.assignee_id, m.home_dir,"
     " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
@@ -41,6 +50,7 @@ OPEN = (
 @dataclass
 class Applied:
     moved: list[str] = field(default_factory=list)
+    marked: list[str] = field(default_factory=list)  # already in review: noted as merged
     skipped: list[str] = field(default_factory=list)  # "<ref>: why"
 
 
@@ -49,6 +59,68 @@ def refs_in(subjects: list[str]) -> tuple[list[str], list[str]]:
     ids = dict.fromkeys(i for s in subjects for i in CARD_ID.findall(s))
     tasks = dict.fromkeys(r.upper() for s in subjects for r in TASK_REF.findall(s))
     return list(ids), list(tasks)
+
+
+def trailer_ids(messages: list[str]) -> list[str]:
+    """Card ids on `card: <id>` lines of commit messages (a merge message written by the lead)."""
+    return list(
+        dict.fromkeys(
+            i for m in messages for line in TRAILER.findall(m) for i in CARD_ID.findall(line)
+        )
+    )
+
+
+def shas_in(note: str, result_ref: str = "") -> list[str]:
+    """The commits a hand-in names as its work: the ones written with "@" (never a base such as "off main @..."), and a result_ref
+    that is a commit id itself. A commit id may be all letters ("febfbaf"): only git can say whether it is one."""
+    found = [
+        m["sha"]
+        for text in (note, result_ref)
+        for m in SHA.finditer(text)
+        if m["ref"] != "main" and not BASE.search(text[: m.start()])
+    ]
+    if re.fullmatch(r"[0-9a-f]{7,40}", result_ref.strip()):
+        found.append(result_ref.strip())
+    return list(dict.fromkeys(found))
+
+
+async def _handed_in(db: Database, cards: list[Any]) -> dict[str, list[str]]:
+    """Per card, the commits named by its assignee's NEWEST move to review (a later hand-in supersedes, also when it names none)."""
+    if not cards:
+        return {}
+    assignee = {c["id"]: c["assignee_id"] for c in cards}
+    marks = ",".join("?" * len(assignee))
+    rows = await db.fetchall(
+        "SELECT sender_id, data FROM messages WHERE kind='task_update'"
+        f" AND json_extract(data, '$.task') IN ({marks}) ORDER BY rowid",  # noqa: S608 (fixed text)
+        tuple(assignee),
+    )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        d = json.loads(r["data"] or "{}")
+        if d.get("state") == "review" and r["sender_id"] == assignee.get(d.get("task")):
+            out[d["task"]] = shas_in(str(d.get("note") or ""), str(d.get("result_ref") or ""))
+    return out
+
+
+def _landed(shas: list[str], fresh: set[str], reached: set[str]) -> bool:
+    """Every named commit is (unambiguously) in the new head, and at least one of them only just got there."""
+    full = [[c for c in reached if c.startswith(s)] for s in shas]
+    return bool(shas) and all(len(f) == 1 for f in full) and any(f[0] in fresh for f in full)
+
+
+async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
+    """A card already in review whose work reached main: say so on it, once."""
+    said = await db.fetchone(
+        "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data, '$.task')=?"
+        " AND json_extract(data, '$.note')=?",
+        (card_id, note),
+    )
+    if said:
+        return False
+    async with db.write() as c:
+        await dtasks._record_update(c, card_id, "system", "review", note, None)
+    return True
 
 
 def _is_repo(home: str | None, repo: str) -> bool:
@@ -82,17 +154,36 @@ async def apply_refs(
     sha: str,
     subjects: list[str],
     repo: str = "",
+    *,
+    messages: list[str] | None = None,
+    fresh: set[str] | None = None,
+    reached: set[str] | None = None,
 ) -> Applied:
-    """Move the open cards named by `subjects`. `state` (the running app) may be None: the admin CLI has no live listeners."""
+    """Move the open cards that the commits name (`subjects`, full `messages` for trailers) or that name one of the commits
+    themselves: `fresh` is what just reached main or went live, `reached` everything the new head contains. `state` (the running
+    app) may be None: the admin CLI has no live listeners."""
     new = EVENTS[event]
     note = f"{event} {sha[:12]}"
     out = Applied()
     cards = await db.fetchall(OPEN)
-    for card in _match(cards, subjects, repo):
+    chosen = {c["id"]: c for c in _match(cards, subjects, repo)}
+    trailed = trailer_ids(messages or [])
+    chosen |= {c["id"]: c for c in cards if c["id"] in trailed}
+    waiting = {
+        c["id"]: c for c in cards if c["state"] == "review" and _is_repo(c["home_dir"], repo)
+    }
+    for card_id, shas in (await _handed_in(db, list(waiting.values()))).items():
+        if fresh and _landed(shas, fresh, reached or fresh):
+            chosen[card_id] = waiting[card_id]
+    for card in chosen.values():
         if card["blocked"]:
             out.skipped.append(f"{card['id']}: blocked")
             continue
-        if card["state"] == new or not await _follows_rule(db, card["assignee_id"]):
+        if not await _follows_rule(db, card["assignee_id"]):
+            continue
+        if card["state"] == new:
+            if event == "merged" and await _mark_merged(db, card["id"], note):
+                out.marked.append(card["id"])
             continue
         async with db.write() as c:
             cur = await c.execute(
