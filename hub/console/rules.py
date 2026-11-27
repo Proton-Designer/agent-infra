@@ -21,6 +21,7 @@ from hub.agents.label import owner_label
 from hub.console import timefmt
 from hub.dashboard import auth
 from hub.db.conn import Database
+from hub.rules.schedule import Window
 from hub.rules.service import platform_of
 
 TZ = "America/Chicago"
@@ -661,6 +662,127 @@ async def schedule_preview(
         "off": ""
         if on
         else "The window is saved switched off: nothing changes until it is enabled.",
+    }
+
+
+async def rule_removal(
+    request: Request, db: Database, ruleset: Mapping[str, Any], rule: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The confirm before one rule goes: who is at its layer (as when it was added) and what stops."""
+    who = await directory(db)
+    cat = titles(await catalog(request))
+    shown = describe_rules([dict(rule)], cat, who)[0]
+    reach = await affects(
+        request,
+        db,
+        rule["scope_kind"],
+        rule.get("scope_id"),
+        rule.get("conditions") or {},
+        bool(rule.get("locked")),
+    )
+    off = not ruleset.get("is_default") and not ruleset.get("active_targets")
+    lock = " · locked floor" if rule.get("locked") else ""
+    return {
+        "what": f"Remove “{shown['chip']}” from {ruleset['name']}",
+        "reach": reach,
+        "changes": [("Stops", [f"{shown['chip']} ({shown['scope']}){lock}"])],
+        "off": f"{ruleset['name']} is not on now: this matters the next time it is switched on."
+        if off
+        else "",
+    }
+
+
+async def find_rule(request: Request, rule_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(ruleset, rule) for one rule id, wherever it is."""
+    for ruleset in (await _rulesets(request)).values():
+        for rule in ruleset.get("rules") or []:
+            if rule["id"] == rule_id:
+                return ruleset, rule
+    raise ApiError(404, "That rule is no longer there.")
+
+
+async def _rulesets(request: Request) -> dict[str, dict[str, Any]]:
+    got = (await api(request, "GET", "/rulesets")).get("rulesets") or []
+    return {r["id"]: r for r in got}
+
+
+async def schedule_removal(
+    request: Request, db: Database, ruleset_id: str, schedule_id: str
+) -> dict[str, Any]:
+    """The confirm before a window goes. An open window ends at once; a later one just no longer happens."""
+    who = await directory(db)
+    mode = (await _rulesets(request)).get(ruleset_id)
+    window = next((s for s in (mode or {}).get("schedules") or [] if s["id"] == schedule_id), None)
+    if mode is None or window is None:
+        raise ApiError(400, STALE)
+    target = window["target"]
+    active = (await api(request, "GET", "/activations")).get("activations") or []
+    here = [a for a in active if a["target"] == target]
+    open_now = any(
+        a["ruleset"] == ruleset_id and a.get("source") == "schedule" for a in here
+    ) and _contains(window)
+    line = schedule_line(window, who)
+    out: dict[str, Any] = {"what": f"Remove the window “{line}” from {mode['name']}", "off": ""}
+    if open_now:
+        out.update(await _would_change(request, db, target, None))
+        out["when"] = (
+            f"This window is open now: removing it ends {mode['name']} for {target_label(target, who)} at once."
+        )
+    elif window.get("enabled"):
+        out.update(await _would_change(request, db, target, ruleset_id))
+        out["when"] = "What stops happening: at these times the window would no longer do this."
+    else:
+        out.update(
+            reach=_reach({}, who), changes=[], empty="The window is switched off: nothing changes."
+        )
+    if any(a.get("source") == "manual" for a in here):
+        out["off"] = (
+            "A switch made by hand for this target may now last longer: this window no longer ends it."
+        )
+    return out
+
+
+def _contains(window: Mapping[str, Any]) -> bool:
+    days = frozenset(DAYS.index(d) for d in window.get("days") or [] if d in DAYS)
+    try:
+        got = Window(days, window["start"], window["end"], window.get("tz") or TZ)
+    except ValueError:
+        return False
+    return got.contains(datetime.now(UTC))
+
+
+async def preset_removal(request: Request, db: Database, ruleset_id: str) -> dict[str, Any]:
+    """The confirm before a preset goes: what stops now wherever it is on, and what is deleted with it."""
+    who = await directory(db)
+    cat = titles(await catalog(request))
+    mode = (await _rulesets(request)).get(ruleset_id)
+    if mode is None:
+        raise ApiError(404, "No such preset.")
+    reached: set[str] = set()
+    changes: list[tuple[str, list[str]]] = []
+    for target in mode.get("active_targets") or []:
+        got = await api(
+            request, "POST", "/preview-switch", json={"target": target, "ruleset": None}
+        )
+        reached |= set(got.get("agents") or [])
+        lines = [f"{title}: {line}" for title, group in _changes(got) for line in group]
+        changes.append(
+            (f"Stops now for {target_label(target, who)}", lines or ["No agent's rules differ."])
+        )
+    gone = [
+        r["chip"] + f" ({r['scope']})"
+        for r in describe_rules(list(mode.get("rules") or []), cat, who)
+    ]
+    gone += [f"Window: {schedule_line(s, who)}" for s in mode.get("schedules") or []]
+    if gone:
+        changes.append(("Deleted with it", gone))
+    return {
+        "what": f"Delete the preset {mode['name']}",
+        "reach": _reach({"count": len(reached), "agents": sorted(reached)}, who),
+        "changes": changes,
+        "off": ""
+        if mode.get("active_targets")
+        else "It is not on now: no agent's rules change today.",
     }
 
 

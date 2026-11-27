@@ -11,7 +11,7 @@
 <label>Name<input type="text" name="name" required maxlength="60" value="{{ rs.name }}"></label>
 <label>What it is for<input type="text" name="description" maxlength="300" value="{{ rs.description }}"></label>
 <button type="submit">Save</button></form>
-<form hx-post="{{ post }}/preset-delete" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Delete this preset, its rules and its schedules?"><button type="submit" class="danger">Delete preset</button></form>
+<form hx-post="{{ post }}/preset-delete" hx-target="#rules-root" hx-swap="outerHTML show:top"><button type="submit" class="danger">Delete preset…</button></form>
 </details>{% endif %}
 </header>
 
@@ -70,7 +70,7 @@
 {% if rs.is_default %}<p class="muted">{{ rs.name }} is always in force, so it has no schedule.</p>{% else %}
 {% for s in schedules %}<div class="r-rule" data-schedule="{{ s.id }}">
 <div class="r-row"><div>{{ s.line }}</div>
-<form hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Remove this window?"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="danger">Remove</button></form></div>
+<form hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="danger">Remove</button></form></div>
 <details><summary>Edit</summary>
 <form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
 <fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"{% if d in s.days %} checked{% endif %}><span>{{ name }}</span></label>{% endfor %}</fieldset>

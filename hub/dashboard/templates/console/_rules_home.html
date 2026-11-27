@@ -61,7 +61,7 @@
 <h2>Exceptions <span class="muted">rules for one role or one agent</span></h2>
 {% for r in exceptions %}<div class="r-row">
 <div><strong>{{ r.scope }}</strong> · {{ r.chip }} <span class="muted">{{ r.ruleset_name }}{% if r.where %} · {{ r.where }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></div>
-<form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Remove this exception?"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove</button></form>
+<form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form>
 </div>{% else %}<p class="muted">No exceptions.</p>{% endfor %}
 </section>
 </div>
