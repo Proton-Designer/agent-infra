@@ -193,8 +193,10 @@ async def set_wake(
     policy: WakePolicy | None = None,
 ) -> dict[str, Any] | None:
     """Replace an agent's own wake configuration (None clears it)."""
+    from hub.rules import guard as rule_locks  # (at module level this is an import cycle)
+
     clean = checked_wake(wake, tier=tier, admin=admin, self_set=True, policy=policy)
-    async with db.write() as c:
+    async with rule_locks.guarded_agent_write(db, agent_id, agent_id, "a wake change") as c:
         await c.execute(
             "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",
             (json.dumps(clean) if clean else None, agent_id),
@@ -229,7 +231,9 @@ async def set_wake_for(
                 {"type": wtype[:32] if isinstance(wtype, str) else None, "code": e.code, "ok": False},
             )  # fmt: skip
         raise
-    async with db.write() as c:
+    from hub.rules import guard as rule_locks
+
+    async with rule_locks.guarded_agent_write(db, actor, target_id, "a wake change") as c:
         await c.execute(
             "UPDATE agents SET wake=? WHERE id=? AND revoked_at IS NULL",
             (json.dumps(clean) if clean else None, target_id),
