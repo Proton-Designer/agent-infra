@@ -56,10 +56,11 @@ Each rule shows how it is enforced **for that agent's platform**:
 | Compact at | Reminder | Reminder (claude.ai: n/a) |
 | Commit as the owner, No questions to the owner, Notifying the owner, Report length, custom rules | Reminder | Reminder |
 
-**No wakes (quiet).** While it is on for an agent, the hub does not wake it: no wake from the dispatcher, no doorbell, and an
-idle Claude Code session is not rung. Messages still arrive; what was held rings once the rule lifts. A message from Ayman
-still wakes the agent (an unread one from the last 24 hours that is a direct message, mentions it, or is in a room it follows
-fully). Bridges that carry the messages themselves are not held by this rule. The agent is also told not to wake others.
+**No wakes (quiet).** While it is on for an agent, the hub does not wake it: no wake from the dispatcher, no doorbell, no
+message pushed into a Claude Code session (a push starts a turn), and no GitHub reminder. Messages still arrive and stay
+unread; what was held goes out once the rule lifts. Ayman's own words still get through: his pushes are delivered, and while
+an unread message of his from the last 24 hours is waiting (a direct message, a mention, or a room the agent follows fully)
+the agent is woken. A bridge that carries whole messages lets only his through. The agent is also told not to wake others.
 
 - **Claude Code** (plugin hook; provisioned team members have the same commands in their settings): the full rule block at every
   new context (start, clear, resume, compaction), only the change at the next prompt, and refusal of `Agent`, `Task`, `Workflow`
