@@ -220,7 +220,7 @@ async def build(
         rows = [r for r in rows if r["team"] == t["name"]]
     latency = latency_line(await comms_stats.read_latency(db, start))
     text = render(rows, start, latency=latency)
-    if attention.ON and not agent and not team and (held := await attention.held_today(db)):
+    if attention.ON and not agent and not team and (held := await attention.held_today(db, at)):
         text += f"\n{held} more held (over today's push limits)."  # TASK-244
     return {"since": start, "agents": rows, "text": text}
 
