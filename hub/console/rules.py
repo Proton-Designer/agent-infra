@@ -21,6 +21,7 @@ from hub.agents.label import owner_label
 from hub.console import timefmt
 from hub.dashboard import auth
 from hub.db.conn import Database
+from hub.rules.service import platform_of
 
 TZ = "America/Chicago"
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -125,16 +126,6 @@ def seg(value: str) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- who rules can apply to
-def platform_of(kind: str, agent_id: str, wake: str | None) -> str:
-    if kind in ("claude_code", "subagent"):
-        return "codex" if agent_id.startswith("codex") or "codex" in (wake or "") else "claude_code"
-    if kind in ("claude_app", "claude_routine"):
-        return "claude_ai"
-    if kind == "gemini":
-        return "gemini"
-    return "codex" if agent_id.startswith("codex") or "codex" in (wake or "") else "other"
-
-
 async def directory(db: Database) -> dict[str, Any]:
     """Teams, roles and agents, with display names, for the layer tree and the pickers."""
     teams = {
@@ -150,7 +141,7 @@ async def directory(db: Database) -> dict[str, Any]:
     ):
         agents[r["id"]] = {
             "name": owner_label(r["id"], r["display_name"]),
-            "platform": platform_of(r["kind"], r["id"], r["wake"]),
+            "platform": platform_of(r["id"], r["kind"], r["wake"]),
         }
     roles = [
         r["role"]

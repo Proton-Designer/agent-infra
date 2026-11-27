@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from hub.agents import service
@@ -280,11 +281,18 @@ async def test_owner_only_and_csrf_on_every_change(hub, fake):
         assert not [r for r in public.routes if "/rules" in getattr(r, "path", "")]
 
 
+class Missing:
+    """What HubApi gets from a hub that has no /v1/rules."""
+
+    async def call(self, request, method, path, **kw):  # noqa: ANN001
+        return view.read(404, httpx.Response(404, json={"detail": "Not Found"}))
+
+
 async def test_a_hub_without_the_rules_service_says_so(hub):
-    hub.app.state.rules_api = None
+    hub.app.state.rules_api = Missing()
     c = await login(hub)
     page = await c.get("/dashboard/rules")
-    assert page.status_code == 200
+    assert page.status_code == 200 and "not available on this hub" in page.text
     assert (await c.get("/dashboard/fragments/rules-pill")).status_code == 200
 
 
