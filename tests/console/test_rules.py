@@ -104,8 +104,8 @@ async def test_a_switch_and_back_to_default_say_whom_they_reach_and_what_changes
     c = await login(hub)
     form = {"ruleset": "night", "target": "all", "until": "2027-01-02T08:00"}
     r = await c.post("/dashboard/rules-do/activate", data=form, headers=HX)
-    for part in ("Switch everyone to Overnight build?", "Affects 2 agents", "Starts (Overnight build)",
-                 "Notifying the owner: urgent only (Everyone)", "Until 2027-01-02 08:00 Central time.",
+    for part in ("Switch everyone to Overnight build?", "Affects 2 agents", "<h4>Starts</h4>",
+                 "Notifying the owner: urgent only (2 agents)", "Until 2027-01-02 08:00 Central time.",
                  'name="until" value="2027-01-02T08:00"', 'name="confirm" value="yes"'):  # fmt: skip
         assert part in r.text, part
     assert fake.writes() == [] and "HX-Trigger" not in r.headers
@@ -119,8 +119,8 @@ async def test_a_switch_and_back_to_default_say_whom_they_reach_and_what_changes
     r = await c.post("/dashboard/rules-do/deactivate", data={"target": "all"}, headers=HX)
     assert (
         "Switch everyone to Default?" in r.text
-        and "Stops (Overnight build)" in r.text
-        and "Starts (" not in r.text
+        and "<h4>Stops</h4>" in r.text
+        and "<h4>Starts</h4>" not in r.text
     )
     assert len(fake.writes()) == before
     r = await c.post("/dashboard/rules-do/activate", data={**form, "ruleset": "ghost"}, headers=HX)
@@ -164,7 +164,7 @@ async def test_adding_a_rule_says_how_many_agents_first_and_writes_only_after_co
     assert (
         "POST",
         "/affects",
-        {"scope_kind": "team", "scope_id": "alpha", "conditions": {"repo": "x"}},
+        {"scope_kind": "team", "scope_id": "alpha", "conditions": {"repo": "x"}, "locked": True},
     ) in fake.calls
     r = await c.post("/dashboard/rules-do/base/rule", data={**form, "confirm": "yes"}, headers=HX)
     assert "Saved." in r.text
@@ -178,7 +178,7 @@ async def test_edit_remove_custom_and_bad_values(hub, fake):
     await team(hub)
     c = await login(hub)
     post = "/dashboard/rules-do/base/rule"
-    r = await c.post(post, data={"layer": "all", "rule_id": "r1", "rule_key": "no_subagents", "value": "off",
+    r = await c.post(post, data={"layer": "platform:claude_code", "rule_id": "r1", "rule_key": "no_subagents", "value": "off",
                                  "confirm": "yes"}, headers=HX)  # fmt: skip
     assert "Saved." in r.text
     assert fake.writes()[-1] == (
@@ -255,6 +255,7 @@ async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub
     c = await login(hub)
     post = "/dashboard/rules-do/night/schedule"
     window = {
+        "layer": "all",
         "days": ["fri", "mon"],
         "start": "09:00",
         "end": "17:00",
@@ -263,7 +264,7 @@ async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub
     }
     r = await c.post(post, data=window, headers=HX)
     for part in ("Save the window “Mon, Fri 9:00 AM – 5:00 PM · everyone” for Overnight build?", "Affects 2 agents",
-                 "While the window is open", "urgent only", 'name="days" value="mon"', 'name="days" value="fri"'):  # fmt: skip
+                 "While the window is open", "urgent only (2 agents)", 'name="days" value="mon"', 'name="days" value="fri"'):  # fmt: skip
         assert part in r.text, part
     off = await c.post(post, data={**window, "enabled": ""}, headers=HX)
     assert "saved switched off" in off.text and fake.writes() == []
@@ -274,11 +275,13 @@ async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub
     r = await c.post(
         post,
         data={
+            "layer": "all",
             "schedule_id": "s1",
             "days": ["mon"],
             "start": "09:00",
             "end": "17:00",
             "confirm": "yes",
+            "target": "all",
         },
         headers=HX,
     )
@@ -287,11 +290,22 @@ async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub
         and fake.writes()[-1][2]["enabled"] is False
     )
     before = len(fake.writes())
-    r = await c.post(post, data={"start": "09:00", "end": "17:00"}, headers=HX)
+    r = await c.post(
+        post, data={"layer": "all", "target": "all", "start": "09:00", "end": "17:00"}, headers=HX
+    )
     assert "Pick at least one day." in r.text and len(fake.writes()) == before
     fake.fail[("POST", "/schedules")] = view.ApiError(409, "overlaps another window for everyone")
     r = await c.post(
-        post, data={"days": ["mon"], "start": "09:00", "end": "17:00", "confirm": "yes"}, headers=HX
+        post,
+        data={
+            "layer": "all",
+            "target": "all",
+            "days": ["mon"],
+            "start": "09:00",
+            "end": "17:00",
+            "confirm": "yes",
+        },
+        headers=HX,
     )
     assert r.status_code == 200 and "Not saved. overlaps another window" in r.text
 
@@ -308,6 +322,97 @@ async def test_agent_drawer_has_a_rules_tab_with_drift_and_override(hub, fake):
     fake.preview["loaded_hash"] = fake.preview["hash"]
     assert "Up to date" in (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
     assert (await c.get("/dashboard/agents/nobody/rules", headers=HX)).status_code == 404
+
+
+async def test_a_bad_or_stale_layer_or_target_is_refused_never_widened(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    rule_form = {"rule_key": "no_subagents", "value": "on", "confirm": "yes"}
+    window = {"days": ["mon"], "start": "09:00", "end": "17:00", "target": "all", "confirm": "yes"}
+    writes = [
+        ("base/rule", rule_form),
+        ("base/rule-remove", {"rule_id": "r2", "confirm": "yes"}),
+        ("night/schedule", window),
+        ("night/schedule-remove", {"schedule_id": "s1"}),
+        ("night/preset", {"name": "Renamed"}),
+    ]
+    bad = (
+        None,
+        "",
+        "agent",
+        "agent:",
+        "nonsense:x",
+        "all:x",
+        "agent:gone",
+        "team:gone",
+        "platform:vax",
+        "role:none",
+    )
+    for path, data in writes:
+        for layer in bad:
+            form = data if layer is None else {**data, "layer": layer}
+            r = await c.post(f"/dashboard/rules-do/{path}", data=form, headers=HX)
+            assert r.status_code == 400 and r.headers["HX-Refresh"] == "true", (
+                path,
+                layer,
+                r.status_code,
+            )
+    # a rule that is not in the layer the page says (it moved, or the page is old)
+    for extra in ({"layer": "all", "rule_id": "r2"}, {"layer": "team:alpha", "rule_id": "nothere"}):
+        r = await c.post("/dashboard/rules-do/base/rule", data={**rule_form, **extra}, headers=HX)
+        assert r.status_code == 400, extra
+        r = await c.post(
+            "/dashboard/rules-do/base/rule-remove", data={"confirm": "yes", **extra}, headers=HX
+        )
+        assert r.status_code == 400, extra
+    # a missing or malformed target is not "everyone" either
+    for target in (None, "", "alpha", "team:"):
+        extra = {} if target is None else {"target": target}
+        for path, data in (
+            ("activate", {"ruleset": "night", "confirm": "yes"}),
+            ("deactivate", {"confirm": "yes"}),
+            (
+                "night/schedule",
+                {k: v for k, v in window.items() if k != "target"} | {"layer": "all"},
+            ),
+        ):
+            r = await c.post(f"/dashboard/rules-do/{path}", data={**data, **extra}, headers=HX)
+            assert r.status_code == 400, (path, target)
+    assert fake.writes() == []
+    page = (await c.get("/dashboard/rules/base?layer=agent:gone")).text
+    assert "That layer does not exist any more" in page
+    assert (
+        "That layer does not exist"
+        not in (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    )
+
+
+async def test_floors_lock_reach_and_an_archived_target(hub, fake):
+    await team(hub)
+    fake.rulesets[1]["rules"][0]["locked"] = True  # a lock that exists only inside a mode
+    fake.rulesets[1]["schedules"][0]["target"] = "team:old"
+    async with hub.app.state.db.write() as w:
+        await w.execute(
+            "INSERT INTO teams(id,name,host,status,created_at,updated_at) VALUES ('old','Old team','mini','archived','t','t')"
+        )
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules")).text
+    floors = page[page.index('aria-label="Locked floors"') : page.index('aria-label="Exceptions"')]
+    always, only = floors.split("Only while a mode is active")
+    assert "No subagents" in always and "Notifying the owner" not in always
+    assert "Notifying the owner" in only and "only while Overnight build is active" in only
+    night = (await c.get("/dashboard/rules/night")).text
+    assert '<option value="team:old" selected>Old team (archived)</option>' in night
+    await c.post(
+        "/dashboard/rules-do/base/rule-remove",
+        data={"layer": "team:alpha", "rule_id": "r2"},
+        headers=HX,
+    )
+    assert (
+        "POST",
+        "/affects",
+        {"scope_kind": "team", "scope_id": "alpha", "locked": True},
+    ) in fake.calls
 
 
 async def test_owner_only_and_csrf_on_every_change(hub, fake):
@@ -356,8 +461,11 @@ async def test_a_hub_without_the_rules_service_says_so(hub):
 def test_text_helpers():
     assert view.days_text(["mon", "tue", "wed", "thu", "fri"]) == "Mon–Fri"
     assert view.slug("  Ünïcode  & Co. ") == "unicode-co"
-    assert view.parse_layer("agent:w1") == ("agent", "w1") and view.parse_layer("agent:") == (
+    assert view.exact_layer("agent:w1") == ("agent", "w1") and view.exact_layer("all") == (
         "all",
         None,
     )
-    assert view.parse_layer("nonsense:x") == ("all", None)
+    for bad in ("", "agent", "agent:", "nonsense:x", "all:x", "agent:a b", "team:../x"):
+        assert view.exact_layer(bad) is None, bad
+    assert view.exact_target("all") and view.exact_target("team:alpha")
+    assert not any(view.exact_target(t) for t in ("", "team:", "alpha", "agent:w1"))

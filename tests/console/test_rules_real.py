@@ -37,7 +37,7 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     # first it only says what would happen: the seeded night mode starts for the one agent
     assert (
         "Affects 1 agent</strong>: w1" in r.text
-        and "No questions to the owner (Everyone)" in r.text
+        and "No questions to the owner: on (1 agent)" in r.text
     ), r.text[:600]
     assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
     r = await c.post("/dashboard/rules-do/activate", data={"ruleset": "overnight-build", "target": "all",
@@ -48,7 +48,7 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
         in (await c.get("/dashboard/fragments/rules-pill")).text
     )
     r = await c.post("/dashboard/rules-do/deactivate", data={"target": "all"}, headers=HX)
-    assert "Stops (Overnight build)" in r.text and "Back to default." not in r.text
+    assert "<h4>Stops</h4>" in r.text and "Back to default." not in r.text
     r = await c.post(
         "/dashboard/rules-do/deactivate", data={"target": "all", "confirm": "yes"}, headers=HX
     )
@@ -79,7 +79,14 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     )
     assert "Exception removed." in r.text and "Report length: 3" not in r.text
 
-    window = {"days": ["sat"], "start": "10:00", "end": "11:00", "target": "all", "enabled": "1"}
+    window = {
+        "layer": "all",
+        "days": ["sat"],
+        "start": "10:00",
+        "end": "11:00",
+        "target": "all",
+        "enabled": "1",
+    }
     r = await c.post("/dashboard/rules-do/at-work/schedule", data=window, headers=HX)
     assert "Notifying the owner: urgent only" in r.text and "Schedule saved." not in r.text, r.text[
         :600
@@ -91,7 +98,9 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     assert "Not saved." in r.text and "overlap" in r.text.lower(), r.text[:600]
     new = await hub.app.state.db.fetchone("SELECT id FROM rule_schedules WHERE start_hhmm='10:00'")
     r = await c.post(
-        "/dashboard/rules-do/at-work/schedule-remove", data={"schedule_id": new["id"]}, headers=HX
+        "/dashboard/rules-do/at-work/schedule-remove",
+        data={"layer": "all", "schedule_id": new["id"]},
+        headers=HX,
     )
     assert "Schedule removed." in r.text and "Sat 10:00 AM" not in r.text
 
@@ -100,9 +109,23 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     )
     assert "Preset created." in r.text and 'data-preset="locked-down"' in r.text
     r = await c.post(
-        "/dashboard/rules-do/locked-down/preset", data={"name": "Lockdown"}, headers=HX
+        "/dashboard/rules-do/locked-down/preset",
+        data={"layer": "all", "name": "Lockdown"},
+        headers=HX,
     )
     assert "Saved." in r.text and "Lockdown" in r.text
     r = await c.post("/dashboard/rules-do/locked-down/preset-delete", headers=HX)
     assert r.headers["HX-Redirect"] == "/dashboard/rules"
     assert 'data-preset="locked-down"' not in (await c.get("/dashboard/rules")).text
+
+
+async def test_a_layer_that_is_gone_writes_nothing(hub):
+    await worker(hub)
+    c = await login(hub)
+    rows = "SELECT id FROM rules ORDER BY id"
+    before = [r["id"] for r in await hub.app.state.db.fetchall(rows)]
+    for layer in ("agent:gone", "", "agent:"):
+        r = await c.post("/dashboard/rules-do/default/rule", data={"layer": layer, "rule_key": "no_subagents",
+                         "value": "on", "confirm": "yes"}, headers=HX)  # fmt: skip
+        assert r.status_code == 400, layer
+    assert [r["id"] for r in await hub.app.state.db.fetchall(rows)] == before

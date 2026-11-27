@@ -55,7 +55,9 @@ class Fake:
         ]  # fmt: skip
 
     def writes(self) -> list[tuple[str, str, Any]]:
-        return [c for c in self.calls if c[0] != "GET" and c[1] != "/affects"]
+        return [
+            c for c in self.calls if c[0] != "GET" and c[1] not in ("/affects", "/preview-switch")
+        ]
 
     async def call(self, request, method, path, *, json=None, params=None):  # noqa: ANN001
         self.calls.append((method, path, json))
@@ -81,6 +83,16 @@ class Fake:
         if path == "/affects":
             reach = ["w1"] if body["scope_kind"] in ("team", "agent") else ["w1", "w2"]
             return {"count": len(reach), "agents": reach}
+        if path == "/preview-switch":
+            under = ["w1"] if body["target"] != "all" else ["w1", "w2"]
+            kind, before, after = (
+                ("starts", None, "urgent_only")
+                if body["ruleset"]
+                else ("stops", "urgent_only", None)
+            )
+            change = {"kind": kind, "key": "owner_notify", "title": "Notifying the owner", "before": before,
+                      "after": after, "agents": len(under)}  # fmt: skip
+            return {"count": len(under), "agents": under, "changes": [change]}
         if path == "/activate":
             name = next(r["name"] for r in self.rulesets if r["id"] == body["ruleset"])
             self.activations = [{"ruleset": body["ruleset"], "name": name, "target": body["target"],

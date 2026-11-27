@@ -57,6 +57,15 @@ async def _editor_body(
     return render(request, "console/_rules_editor.html", **ctx)
 
 
+def _refused(message: str) -> HTMLResponse:
+    """400 for a write whose layer or target is bad or stale. htmx does not swap a 400: HX-Refresh reloads the page."""
+    return HTMLResponse(message, status_code=400, headers={"HX-Refresh": "true"})
+
+
+def _failed(e: view.ApiError) -> bool:
+    return e.status == 400
+
+
 async def _viewed(request: Request, ctx: AuthContext, what: str) -> None:
     async with get_db(request).write() as c:
         await audit(c, ctx.agent_id, "dashboard.view", what, {"ip": client_ip(request)})
@@ -133,12 +142,14 @@ async def _switch(request: Request, path: str, body: dict[str, Any], done: str) 
 async def activate(
     request: Request,
     ruleset: str = Form(default="", max_length=64),
-    target: str = Form(default="all", max_length=80),
+    target: str = Form(default="", max_length=80),
     until: str = Form(default="", max_length=32),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    if not view.exact_target(target):
+        return _refused(view.STALE)
     body: dict[str, Any] = {"ruleset": ruleset, "target": target}
     try:
         ends = view.until_of(until)
@@ -155,11 +166,13 @@ async def activate(
 @router.post("/rules-do/deactivate", response_class=HTMLResponse)
 async def deactivate(
     request: Request,
-    target: str = Form(default="all", max_length=80),
+    target: str = Form(default="", max_length=80),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    if not view.exact_target(target):
+        return _refused(view.STALE)
     if confirm != "yes":
         try:
             return await _ask_switch(request, target, None, "deactivate", [("target", target)])
@@ -171,7 +184,7 @@ async def deactivate(
 @router.post("/rules-do/rulesets", response_class=HTMLResponse)
 async def new_ruleset(
     request: Request,
-    name: str = Form(default="", max_length=80),
+    name: str = Form(default="", max_length=60),
     description: str = Form(default="", max_length=300),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
@@ -224,23 +237,25 @@ async def value_field(
 async def save_rule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="all", max_length=80),
+    layer: str = Form(default="", max_length=80),
     rule_id: str = Form(default="", max_length=64),
     rule_key: str = Form(default="", max_length=80),
     custom_name: str = Form(default="", max_length=60),
-    value: str = Form(default="", max_length=600),
+    value: str = Form(default="", max_length=500),
     locked: str = Form(default="", max_length=4),
-    repo: str = Form(default="", max_length=120),
-    machine: str = Form(default="", max_length=80),
-    note: str = Form(default="", max_length=300),
+    repo: str = Form(default="", max_length=100),
+    machine: str = Form(default="", max_length=100),
+    note: str = Form(default="", max_length=500),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Add (no rule_id) or change (rule_id) one rule of the selected layer."""
     auth.check_csrf(request)
-    kind, scope_id = view.parse_layer(layer)
     conditions = _conditions(repo, machine)
     try:
+        kind, scope_id, _ = await view.write_layer(
+            request, get_db(request), ruleset_id, layer, rule_id
+        )
         cat = view.titles(await view.catalog(request))
         key = rule_key.strip()
         if custom_name.strip():
@@ -250,7 +265,9 @@ async def save_rule(
             key = f"custom:{slug}"
         parsed = view.parse_value(key, value, cat)
         if confirm != "yes":
-            reach = await view.affects(request, get_db(request), kind, scope_id, conditions)
+            reach = await view.affects(
+                request, get_db(request), kind, scope_id, conditions, bool(locked)
+            )
             fields = [
                 ("layer", layer), ("rule_id", rule_id), ("rule_key", key), ("value", value), ("locked", locked),
                 ("repo", repo), ("machine", machine), ("note", note), ("confirm", "yes"),
@@ -279,6 +296,8 @@ async def save_rule(
                 body["scope_id"] = scope_id
             await view.api(request, "POST", f"/rulesets/{view.seg(ruleset_id)}/rules", json=body)
     except view.ApiError as e:
+        if _failed(e):
+            return _refused(e.message)
         return await _editor_body(
             request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
         )
@@ -289,16 +308,27 @@ async def save_rule(
 async def remove_rule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="all", max_length=80),
+    layer: str = Form(default="", max_length=80),
     rule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    kind, scope_id = view.parse_layer(layer)
     try:
+        view.seg(rule_id)
+        kind, scope_id, rule = await view.write_layer(
+            request, get_db(request), ruleset_id, layer, rule_id
+        )
+        assert rule is not None
         if confirm != "yes":
-            reach = await view.affects(request, get_db(request), kind, scope_id, {})
+            reach = await view.affects(
+                request,
+                get_db(request),
+                kind,
+                scope_id,
+                rule.get("conditions") or {},
+                bool(rule.get("locked")),
+            )
             ask = {
                 "what": "Remove this rule",
                 "reach": reach,
@@ -310,6 +340,8 @@ async def remove_rule(
             return await _editor_body(request, ruleset_id, layer, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
+        if _failed(e):
+            return _refused(e.message)
         return await _editor_body(
             request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
         )
@@ -320,12 +352,12 @@ async def remove_rule(
 async def save_schedule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="all", max_length=80),
+    layer: str = Form(default="", max_length=80),
     schedule_id: str = Form(default="", max_length=64),
     days: list[str] = Form(default=[]),
     start: str = Form(default="", max_length=5),
     end: str = Form(default="", max_length=5),
-    target: str = Form(default="all", max_length=80),
+    target: str = Form(default="", max_length=80),
     enabled: str = Form(default="", max_length=4),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
@@ -339,6 +371,9 @@ async def save_schedule(
         "enabled": bool(enabled),
     }
     try:
+        await view.write_layer(request, get_db(request), ruleset_id, layer)
+        if not view.exact_target(target):
+            raise view.ApiError(400, view.STALE)
         if not body["days"]:
             raise view.ApiError(422, "Pick at least one day.")
         if not start or not end:
@@ -366,6 +401,8 @@ async def save_schedule(
             body["ruleset"] = ruleset_id
             await view.api(request, "POST", "/schedules", json=body)
     except view.ApiError as e:
+        if _failed(e):
+            return _refused(e.message)
         return await _editor_body(request, ruleset_id, layer, f"Not saved. {e.message}", bad=True)
     return await _editor_body(request, ruleset_id, layer, "Schedule saved.")
 
@@ -374,14 +411,17 @@ async def save_schedule(
 async def remove_schedule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="all", max_length=80),
+    layer: str = Form(default="", max_length=80),
     schedule_id: str = Form(max_length=64),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
+        await view.write_layer(request, get_db(request), ruleset_id, layer)
         await view.api(request, "DELETE", f"/schedules/{view.seg(schedule_id)}")
     except view.ApiError as e:
+        if _failed(e):
+            return _refused(e.message)
         return await _editor_body(
             request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
         )
@@ -392,13 +432,14 @@ async def remove_schedule(
 async def save_preset(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="all", max_length=80),
-    name: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=80),
+    name: str = Form(default="", max_length=60),
     description: str = Form(default="", max_length=300),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
+        await view.write_layer(request, get_db(request), ruleset_id, layer)
         await view.api(
             request,
             "PATCH",
@@ -406,6 +447,8 @@ async def save_preset(
             json={"name": name.strip(), "description": description.strip()},
         )
     except view.ApiError as e:
+        if _failed(e):
+            return _refused(e.message)
         return await _editor_body(request, ruleset_id, layer, f"Not saved. {e.message}", bad=True)
     return await _editor_body(request, ruleset_id, layer, "Saved.")
 

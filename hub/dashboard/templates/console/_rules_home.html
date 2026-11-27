@@ -45,7 +45,7 @@
 </div>
 <details class="r-card r-new"><summary>New preset</summary>
 <form class="r-form" hx-post="/dashboard/rules-do/rulesets" hx-target="#rules-root" hx-swap="outerHTML">
-<label>Name<input type="text" name="name" required maxlength="80" placeholder="Locked down"></label>
+<label>Name<input type="text" name="name" required maxlength="60" placeholder="Locked down"></label>
 <label>What it is for<input type="text" name="description" maxlength="300"></label>
 <button type="submit" class="primary">Create</button>
 </form></details>
@@ -53,7 +53,8 @@
 
 <section class="r-card" aria-label="Locked floors">
 <h2>Always on <span class="muted">locked floors: a mode can make these stricter, never looser</span></h2>
-<ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if not r.is_default %} · {{ r.ruleset_name }}{% endif %}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
+<ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
+{% if mode_floors %}<h4>Only while a mode is active</h4><ul class="r-chips">{% for r in mode_floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }} · only while {{ r.ruleset_name }} is active{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% endfor %}</ul>{% endif %}
 </section>
 
 <section class="r-card" aria-label="Exceptions">

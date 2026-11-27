@@ -47,6 +47,7 @@ OWNER_NOTE = (
     "A change made by hand wins until its end time, or until the next scheduled start or end for that target, "
     "whichever comes first."
 )
+ROLE_KEYS = ("lead", "manager", "engineer", "reviewer", "researcher", "custom")  # the backend's
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 
 
@@ -150,7 +151,11 @@ async def directory(db: Database) -> dict[str, Any]:
             "UNION SELECT name FROM roles ORDER BY 1"
         )
     ]
-    return {"teams": teams, "agents": agents, "roles": roles}
+    archived = {
+        r["id"]: f"{r['name']} (archived)"
+        for r in await db.fetchall("SELECT id, name FROM teams WHERE status='archived'")
+    }
+    return {"teams": teams, "agents": agents, "roles": roles, "archived": archived}
 
 
 def scope_label(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
@@ -170,18 +175,67 @@ def target_label(target: str, who: Mapping[str, Any]) -> str:
     if target == "all":
         return "everyone"
     team = target.removeprefix("team:")
-    return who["teams"].get(team, team)
+    return who["teams"].get(team) or who["archived"].get(team, team)
 
 
 def targets(who: Mapping[str, Any]) -> list[tuple[str, str]]:
     return [("all", "Everyone"), *((f"team:{i}", n) for i, n in who["teams"].items())]
 
 
-def parse_layer(layer: str) -> tuple[str, str | None]:
-    kind, _, scope_id = (layer or "all").partition(":")
-    if kind == "all" or kind not in SCOPE_NAMES or not scope_id or not ID_RE.match(scope_id):
+STALE = "That layer or target is not valid or no longer exists. Nothing changed; reload the page."
+
+
+def exact_layer(layer: str) -> tuple[str, str | None] | None:
+    """`all` or `<kind>:<id>`, exactly; None for anything else. A write must never turn a bad layer into everyone."""
+    if layer == "all":
         return "all", None
+    kind, _, scope_id = layer.partition(":")
+    if kind == "all" or kind not in SCOPE_NAMES or not ID_RE.match(scope_id):
+        return None
     return kind, scope_id
+
+
+def exact_target(target: str) -> bool:
+    return target == "all" or (target.startswith("team:") and bool(ID_RE.match(target[5:])))
+
+
+def _at(rule: Mapping[str, Any], kind: str, scope_id: str | None) -> bool:
+    return rule["scope_kind"] == kind and (kind == "all" or rule.get("scope_id") == scope_id)
+
+
+def _exists(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> bool:
+    if kind == "all":
+        return True
+    known = {
+        "platform": PLATFORMS,
+        "team": who["teams"],
+        "role": {*who["roles"], *ROLE_KEYS},
+        "agent": who["agents"],
+    }
+    return scope_id in known[kind]
+
+
+async def write_layer(
+    request: Request, db: Database, ruleset_id: str, layer: str, rule_id: str = ""
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    """(scope_kind, scope_id, the rule being changed) for a write from the editor. Raises 400 for a layer that is
+    malformed or gone, or a rule that is not in that layer (any more)."""
+    got = exact_layer(layer)
+    if got is None:
+        raise ApiError(400, STALE)
+    kind, scope_id = got
+    rules = list((await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")).get("rules") or [])
+    if rule_id:
+        mine = next((r for r in rules if r["id"] == rule_id and _at(r, kind, scope_id)), None)
+        if mine is None:
+            raise ApiError(400, STALE)
+        return kind, scope_id, mine
+    # a layer whose team or agent is gone stays usable only while this preset still has rules there to clean up
+    if not _exists(kind, scope_id, await directory(db)) and not any(
+        _at(r, kind, scope_id) for r in rules
+    ):
+        raise ApiError(400, STALE)
+    return kind, scope_id, None
 
 
 # ---------------------------------------------------------------------------------------------- words
@@ -355,12 +409,12 @@ async def landing(request: Request, db: Database) -> dict[str, Any]:
     seen = list(
         (await api(request, "GET", "/violations", params={"limit": 15})).get("violations") or []
     )
-    floors, exceptions = [], []
+    floors, mode_floors, exceptions = [], [], []
     for rs in rulesets:
         for r in describe_rules(list(rs.get("rules") or []), cat, who):
             r = {**r, "ruleset_name": rs["name"], "is_default": bool(rs.get("is_default"))}
             if r.get("locked"):
-                floors.append(r)
+                (floors if r["is_default"] else mode_floors).append(r)
             elif r["scope_kind"] in ("agent", "role"):
                 exceptions.append(r)
     return {
@@ -370,6 +424,7 @@ async def landing(request: Request, db: Database) -> dict[str, Any]:
         "live_now": active_rows(activations, who),
         "targets": targets(who),
         "floors": floors,
+        "mode_floors": mode_floors,
         "exceptions": exceptions,
         "violations": [
             {
@@ -465,7 +520,8 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
     cat_list = await catalog(request)
     cat = titles(cat_list)
     rs = await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")
-    kind, scope_id = parse_layer(layer)
+    got = exact_layer(layer)
+    kind, scope_id = got or ("all", None)
     selected = "all" if kind == "all" else f"{kind}:{scope_id}"
     rules = list(rs.get("rules") or [])
     here = [
@@ -473,7 +529,11 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
         for r in rules
         if r["scope_kind"] == kind and (kind == "all" or r.get("scope_id") == scope_id)
     ]
+    gone = got is None or not (
+        _exists(kind, scope_id, who) or any(_at(r, kind, scope_id) for r in rules)
+    )
     return {
+        "bad_layer": gone,
         "rs": {
             "id": rs["id"],
             "name": rs["name"],
@@ -490,7 +550,10 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
             {
                 **s,
                 "line": schedule_line(s, who),
-                "target_name": target_label(s.get("target", "all"), who),
+                # its own target is always among the choices, so saving never quietly moves it to Everyone
+                "targets": targets(who)
+                if s.get("target", "all") in dict(targets(who))
+                else [*targets(who), (s["target"], target_label(s["target"], who))],
             }
             for s in rs.get("schedules") or []
         ],
@@ -508,14 +571,21 @@ async def affects(
     scope_kind: str,
     scope_id: str | None,
     conditions: Mapping[str, str],
+    locked: bool = False,
 ) -> dict[str, Any]:
+    """Whom one rule at this layer reaches (a lock also reaches agents whose repo or machine the hub does not know)."""
     body: dict[str, Any] = {"scope_kind": scope_kind}
     if scope_id:
         body["scope_id"] = scope_id
     if conditions:
         body["conditions"] = dict(conditions)
+    if locked:
+        body["locked"] = True
     got = await api(request, "POST", "/affects", json=body)
-    who = await directory(db)
+    return _reach(got, await directory(db))
+
+
+def _reach(got: Mapping[str, Any], who: Mapping[str, Any]) -> dict[str, Any]:
     names = [who["agents"].get(a, {}).get("name", a) for a in got.get("agents") or []]
     return {
         "count": int(got.get("count") or 0),
@@ -524,89 +594,55 @@ async def affects(
     }
 
 
-async def reach_of(
-    request: Request, db: Database, rules: list[dict[str, Any]], target: str
+def _changes(got: Mapping[str, Any]) -> list[tuple[str, list[str]]]:
+    """The switch preview's resolved differences as sentences, grouped by what happens."""
+    lines: dict[str, list[str]] = {"starts": [], "changes": [], "stops": []}
+    for c in got.get("changes") or []:
+        n = int(c.get("agents") or 0)
+        count = f"({n} agent{'' if n == 1 else 's'})"
+        if c["kind"] == "starts":
+            said = f"{c['title']}: {value_text(c['after'])} {count}"
+        elif c["kind"] == "stops":
+            said = f"{c['title']}: {value_text(c['before'])} {count}"
+        else:
+            before, after = value_text(c["before"]), value_text(c["after"])
+            what = f"{before} → {after}" if before != after else f"{after}, lock changes"
+            said = f"{c['title']}: {what} {count}"
+        lines.setdefault(c["kind"], []).append(said)
+    names = {"starts": "Starts", "changes": "Changes", "stops": "Stops"}
+    return [(names[k], v) for k, v in lines.items() if v]
+
+
+async def _would_change(
+    request: Request, db: Database, target: str, ruleset_id: str | None
 ) -> dict[str, Any]:
-    """Which agents the layers of these rules reach, within the target (all | team:<id>). One /affects call per layer."""
-
-    async def layer(kind: str, scope_id: str | None, conditions: Mapping[str, str]) -> set[str]:
-        body: dict[str, Any] = {"scope_kind": kind}
-        if scope_id:
-            body["scope_id"] = scope_id
-        if conditions:
-            body["conditions"] = dict(conditions)
-        return set((await api(request, "POST", "/affects", json=body)).get("agents") or [])
-
-    asked: set[tuple[Any, ...]] = set()
-    reached: set[str] = set()
-    for r in rules:
-        conditions = r.get("conditions") or {}
-        key = (r["scope_kind"], r.get("scope_id"), tuple(sorted(conditions.items())))
-        if key not in asked:
-            asked.add(key)
-            reached |= await layer(r["scope_kind"], r.get("scope_id"), conditions)
-    if reached and target != "all":
-        reached &= await layer("team", target.removeprefix("team:"), {})
-    who = await directory(db)
-    names = [who["agents"].get(a, {}).get("name", a) for a in sorted(reached)]
-    return {"count": len(names), "names": names[:12], "more": max(0, len(names) - 12)}
-
-
-def _lines(
-    rules: list[dict[str, Any]], cat: Mapping[str, Any], who: Mapping[str, Any]
-) -> list[str]:
-    return [
-        f"{r['chip']} ({r['scope']}{'; ' + r['where'] if r['where'] else ''}){' · locked floor' if r.get('locked') else ''}"
-        for r in describe_rules(rules, cat, who)
-    ]
-
-
-async def _rulesets(request: Request) -> dict[str, dict[str, Any]]:
-    got = (await api(request, "GET", "/rulesets")).get("rulesets") or []
-    return {rs["id"]: rs for rs in got}
+    got = await api(
+        request, "POST", "/preview-switch", json={"target": target, "ruleset": ruleset_id}
+    )
+    changes = _changes(got)
+    return {
+        "reach": _reach(got, await directory(db)),
+        "changes": changes,
+        "empty": "" if changes else "No agent's rules would differ from what is in force now.",
+    }
 
 
 async def switch_preview(
     request: Request, db: Database, target: str, ruleset_id: str | None
 ) -> dict[str, Any]:
-    """What a switch of `target` to `ruleset_id` (None = back to default) starts and stops, and whom it reaches."""
+    """What a switch of `target` to `ruleset_id` (None = back to default) would change, as the backend resolves it."""
     who = await directory(db)
-    cat = titles(await catalog(request))
-    rulesets = await _rulesets(request)
-    mode = None
+    rulesets = list((await api(request, "GET", "/rulesets")).get("rulesets") or [])
+    default = next((r["name"] for r in rulesets if r.get("is_default")), "Default")
+    name = default
     if ruleset_id is not None:
-        mode = rulesets.get(ruleset_id)
-        if mode is None:
+        found = [r for r in rulesets if r["id"] == ruleset_id]
+        if not found:
             raise ApiError(404, "No such preset.")
-        if mode.get("is_default"):
-            mode = None
-    activations = (await api(request, "GET", "/activations")).get("activations") or []
-    ending = [
-        rulesets[a["ruleset"]]
-        for a in activations
-        if a["target"] == target
-        and a["ruleset"] in rulesets
-        and (mode is None or a["ruleset"] != mode["id"])
-    ]
-    starts = list(mode.get("rules") or []) if mode else []
-    stops = [r for rs in ending for r in rs.get("rules") or []]
-    name = (
-        mode["name"]
-        if mode
-        else next((r["name"] for r in rulesets.values() if r.get("is_default")), "Default")
-    )
+        name = found[0]["name"]
     return {
         "what": f"Switch {target_label(target, who)} to {name}",
-        "reach": await reach_of(request, db, starts + stops, target),
-        "changes": [
-            (title, lines)
-            for title, lines in (
-                (f"Starts ({name})", _lines(starts, cat, who)),
-                (f"Stops ({', '.join(rs['name'] for rs in ending)})", _lines(stops, cat, who)),
-            )
-            if lines
-        ],
-        "empty": "No rule starts or stops for this target.",
+        **await _would_change(request, db, target, ruleset_id),
     }
 
 
@@ -614,18 +650,14 @@ async def schedule_preview(
     request: Request, db: Database, ruleset_id: str, window: Mapping[str, Any]
 ) -> dict[str, Any]:
     who = await directory(db)
-    cat = titles(await catalog(request))
     mode = await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")
-    rules = list(mode.get("rules") or [])
     line = schedule_line({**window, "enabled": True}, who)
     on = bool(window.get("enabled"))
+    got = await _would_change(request, db, window["target"], ruleset_id)
     return {
         "what": f"Save the window “{line}” for {mode['name']}",
-        "reach": await reach_of(request, db, rules, window["target"]),
-        "changes": [(f"While the window is open ({mode['name']})", _lines(rules, cat, who))]
-        if rules
-        else [],
-        "empty": f"{mode['name']} has no rules yet.",
+        **got,
+        "when": f"While the window is open, compared with what is in force now ({mode['name']}):",
         "off": ""
         if on
         else "The window is saved switched off: nothing changes until it is enabled.",
