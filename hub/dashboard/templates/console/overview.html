@@ -2,10 +2,10 @@
 {% from "console/teams/_macros.html" import skel %}
 {% block title %}Home · Agent Hub{% endblock %}
 {% block content %}
-<div class="hm" id="home">
+<div class="hm" id="home" data-qa="home">
 <div class="hm-top">
 <div id="hm-brief-region" class="hx-region hm-hello" hx-get="/dashboard/fragments/home" hx-trigger="load, refresh, every 30s" hx-select="#hm-brief" hx-swap="innerHTML"><header class="hm-brief hm-skel" aria-busy="true"><i class="sk l1"></i><i class="sk h1"></i></header></div>
-<form id="hm-cmd" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
+<form id="hm-cmd" data-qa="home-command" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
 <input type="hidden" name="mentions" value="">
 <textarea name="body" rows="1" maxlength="16000" placeholder="Ask Jarvis, or @ an agent…" aria-label="Ask Jarvis or message an agent" required></textarea>
 <button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>

@@ -1,7 +1,7 @@
-<div class="confirm" role="alertdialog">
+<div class="confirm" role="alertdialog" data-qa="agent-confirm">
 {% if action == "revoke" %}<p><b>Revoke {{ agent_id }}?</b> Its tokens stop working immediately, and so do its sessions and children. This cannot be undone.</p>
 {% else %}<p><b>Rotate the token of {{ agent_id }}?</b> The old token stops working now; the new one is shown once.</p>{% endif %}
 {% if effect %}<p class="err"><b>Plumbing:</b> {{ effect }}</p>{% endif %}
-<form class="inline" hx-disabled-elt="find button" hx-post="/dashboard/agents/{{ agent_id|urlencode }}/{{ action }}" hx-target="#drawer-actions" hx-swap="innerHTML"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}"><button class="danger">Yes, {{ action }}</button></form>
+<form class="inline" hx-disabled-elt="find button" hx-post="/dashboard/agents/{{ agent_id|urlencode }}/{{ action }}" hx-target="#drawer-actions" hx-swap="innerHTML"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}"><button class="danger" data-qa="agent-confirm-yes">Yes, {{ action }}</button></form>
 <button hx-get="/dashboard/agents/{{ agent_id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Cancel</button>
 </div>

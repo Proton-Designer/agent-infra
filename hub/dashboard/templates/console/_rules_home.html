@@ -1,5 +1,5 @@
 {# R3: the Rules landing page (presets and modes first). Every name, note and detail is untrusted text: never mark it safe. #}
-<div id="rules-root" class="wide rules">
+<div id="rules-root" data-qa="rules-home" class="wide rules">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
 {% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p></section>{% else %}
 {% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
@@ -9,7 +9,7 @@
 {% for a in live_now %}<div class="r-live">
 <div><div class="r-live-name">{{ a.name }} on {{ a.target_name }}</div>
 <div class="muted">Started {{ a.started }}, {{ a.how }}{% if a.ends %} · ends {{ a.ends }}, then back to {{ default_name }}{% else %} · stays until you change it{% endif %}</div></div>
-<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit">Back to default…</button></form>
+<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit" data-qa="rules-back-to-default">Back to default…</button></form>
 </div>{% else %}<p class="r-live-name">Only {{ default_name }} is in force.</p>{% endfor %}
 {% if modes %}<form class="r-form r-switch" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <label>Switch to<select name="ruleset" aria-label="Mode">{% for id, name in modes %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
@@ -25,7 +25,7 @@
 <section aria-label="Presets">
 <h2>Presets</h2>
 <div class="r-presets">
-{% for p in presets %}<article class="r-card r-preset{{ ' live' if p.live }}" data-preset="{{ p.id }}">
+{% for p in presets %}<article class="r-card r-preset{{ ' live' if p.live }}" data-preset="{{ p.id }}" data-qa="preset" data-qa-id="{{ p.id }}">
 <div class="r-head"><h3>{{ p.name }}</h3>
 {% if p.live %}<span class="badge r-on">Active: {{ p.live|join(", ") }}</span>{% elif p.is_default %}<span class="badge">Always on</span>{% else %}<span class="badge">Off</span>{% endif %}</div>
 {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
@@ -51,7 +51,7 @@
 </form></details>
 </section>
 
-<section class="r-card" aria-label="Locked floors">
+<section class="r-card" aria-label="Locked floors" data-qa="rules-floors">
 <h2>Always on <span class="muted">locked floors: a mode can make these stricter, never looser</span></h2>
 <ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
 {% if mode_floors %}<h4>Only while a mode is active</h4><ul class="r-chips">{% for r in mode_floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }} · only while {{ r.ruleset_name }} is active{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% endfor %}</ul>{% endif %}

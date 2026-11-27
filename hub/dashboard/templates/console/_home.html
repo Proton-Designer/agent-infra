@@ -3,7 +3,7 @@
 <div class="hm-date">{{ h.date_label }} · {{ h.time_label }}</div>
 <h1>{{ h.greeting }}, Ayman</h1>
 </header>
-<div id="hm-cards" class="hm-cards">
+<div id="hm-cards" class="hm-cards" data-qa="home-cards">
 {% set t = h.tiles %}
 <div class="hm-tiles">
 <a class="hm-tile t-needs{% if t.needs.n %} hot{% endif %}" href="{{ t.needs.href }}"><span class="hm-tl">NEEDS YOU</span><b class="hm-tn">{{ t.needs.n }}</b><span class="hm-ts">{{ t.needs.sub }}</span></a>

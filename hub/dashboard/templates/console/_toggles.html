@@ -1,8 +1,8 @@
-<div id="toggles" class="sec-switches">{% if note %}<p class="warn" role="status">{{ note }}</p>{% endif %}{% for t in toggles %}
+<div id="toggles" data-qa="toggles" class="sec-switches">{% if note %}<p class="warn" role="status">{{ note }}</p>{% endif %}{% for t in toggles %}
 <div class="sec-toggle{% if t.off %} is-off{% endif %}">
 <div class="sec-toggle-t"><b>{{ t.label }}</b> <span class="sec-chip {{ 'bad' if t.off else ('ok' if t.configured else 'off') }}">{% if not t.configured %}not enabled in this hub{% elif t.off %}switched OFF{% else %}on{% endif %}</span>
 <span class="muted">Off stops: {{ t.stops }}.</span></div>
-{% if t.configured %}{% if t.off %}<button type="button" role="switch" aria-checked="false" class="sec-switch" aria-label="Switch {{ t.label }} on" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-vals='{"state":"on"}' hx-target="#toggles" hx-swap="outerHTML"><i></i><span>Switch on</span></button>
-{% else %}<button type="button" role="switch" aria-checked="true" class="sec-switch on" aria-label="Switch {{ t.label }} off" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-vals='{"state":"off"}' hx-target="#toggles" hx-swap="outerHTML"><i></i><span>Switch off…</span></button>{% endif %}
+{% if t.configured %}{% if t.off %}<button type="button" role="switch" aria-checked="false" class="sec-switch" aria-label="Switch {{ t.label }} on" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-vals='{"state":"on"}' data-qa="toggle-on" hx-target="#toggles" hx-swap="outerHTML"><i></i><span>Switch on</span></button>
+{% else %}<button type="button" role="switch" aria-checked="true" class="sec-switch on" aria-label="Switch {{ t.label }} off" hx-post="/dashboard/security/toggle/{{ t.name }}" hx-vals='{"state":"off"}' data-qa="toggle-off" hx-target="#toggles" hx-swap="outerHTML"><i></i><span>Switch off…</span></button>{% endif %}
 {% else %}<button type="button" role="switch" aria-checked="false" class="sec-switch" disabled aria-label="{{ t.label }} is not enabled"><i></i><span>Not enabled</span></button>{% endif %}</div>
 {% endfor %}</div>

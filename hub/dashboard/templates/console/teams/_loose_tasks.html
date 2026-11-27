@@ -3,7 +3,7 @@
 {% macro pillfor(t) -%}{% set lbl = (t.chip|capitalize) if t.chip else v.labels[t.stage] %}<span class="t-pill p-{{ 'blocked' if t.chip == 'failed' else t.stage }}">{{ lbl }}</span>{%- endmacro %}
 {% macro table(items) -%}
 <table class="t-ltab"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Assignee</th><th scope="col">From</th><th scope="col">Room</th><th scope="col" class="r">Updated</th></tr></thead><tbody>
-{% for t in items %}<tr class="lrow" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}"><td class="ti"><div class="tiw"><button type="button" class="plain ltitle" data-drawer="/dashboard/work/loose/{{ t.id }}">{{ t.title }}</button>{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></td>
+{% for t in items %}<tr class="lrow" data-qa="loose-task" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}"><td class="ti"><div class="tiw"><button type="button" class="plain ltitle" data-drawer="/dashboard/work/loose/{{ t.id }}">{{ t.title }}</button>{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></td>
 <td class="st" data-label="Status">{{ pillfor(t) }}</td>
 <td class="as" data-label="To">{% if t.assignee %}<span class="who">{{ avatar(t.assignee) }}<span>{{ t.assignee }}</span></span>{% else %}<span class="muted">unassigned</span>{% endif %}</td>
 <td class="fr" data-label="From"><span class="who">{{ avatar(t.poster) }}<span>{{ t.poster }}</span></span></td>
@@ -19,7 +19,7 @@
 <div class="t-lview t-lview-list">
 {% if v.open %}<div class="t-ltabw">{{ table(v.open) }}</div>
 {% elif v.stage != 'complete' %}{% if v.hidden_tests and not v.show_tests and not v.stage %}<p class="t-lempty"><b>No open loose tasks.</b> <span class="muted">{{ v.hidden_tests }} test task{{ "s" if v.hidden_tests != 1 }} hidden.</span> <a href="/dashboard/agents">Open Teams</a></p>{% else %}<p class="t-lempty"><b>No loose tasks{% if v.stage %} {{ v.labels[v.stage]|lower }}{% endif %}.</b> <span class="muted">Every task belongs to a team.</span> <a href="/dashboard/agents">Open Teams</a></p>{% endif %}{% endif %}
-{% if v.counts.complete %}<details class="t-done"{% if v.stage == 'complete' %} open{% endif %}><summary><span class="car" aria-hidden="true"></span>Done · {{ v.counts.complete }}</summary><div class="t-ltabw">{{ table(v.done) }}</div>{% if v.done_more %}<p class="muted small">Newest {{ v.done|length }} shown; {{ v.done_more }} older not listed.</p>{% endif %}</details>{% endif %}
+{% if v.counts.complete %}<details class="t-done"{% if v.stage == 'complete' %} open{% endif %}><summary data-qa="loose-done-toggle"><span class="car" aria-hidden="true"></span>Done · {{ v.counts.complete }}</summary><div class="t-ltabw">{{ table(v.done) }}</div>{% if v.done_more %}<p class="muted small">Newest {{ v.done|length }} shown; {{ v.done_more }} older not listed.</p>{% endif %}</details>{% endif %}
 </div>
 <div class="t-lview t-lview-board">
 <div class="t-lboard{% if v.stage %} filtered{% endif %}">{% for st in td.STAGES %}{% set col = (v.done if st == 'complete' else v.cards|selectattr("stage", "equalto", st)|list) %}

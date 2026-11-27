@@ -1,4 +1,4 @@
-{% for r in e.rows %}<div class="r-row r-eff" data-key="{{ r.key }}">
+{% for r in e.rows %}<div class="r-row r-eff" data-key="{{ r.key }}" data-qa="rules-effective-row">
 <div><strong>{{ r.title }}</strong>{% if r.locked %} <span class="badge r-lock">Locked</span>{% endif %}
 <div class="muted">from {{ r["from"] }} · {{ r.ruleset }}{% if r.beats %} · overrides {{ r.beats }} other{{ "" if r.beats == 1 else "s" }}{% endif %}</div></div>
 <div class="row"><span class="badge">{{ r.shown }}</span><span class="badge r-enf {{ r.enforcement }}" title="{{ r.tip }}">{{ r.enforced }}</span></div>

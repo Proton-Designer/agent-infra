@@ -3,7 +3,7 @@
 {% block content %}
 <link rel="stylesheet" href="/dashboard/static/brain-viz.css">
 <link rel="stylesheet" href="/dashboard/static/brain-health.css">
-<section class="bv" id="bv" data-graph="/dashboard/brain/graph.json" data-stream="/dashboard/brain/graph/stream">
+<section class="bv" id="bv" data-qa="brain" data-graph="/dashboard/brain/graph.json" data-stream="/dashboard/brain/graph/stream">
 <div class="bv-search">
 <form class="inline" hx-get="/dashboard/brain/search" hx-target="#brain-results" hx-swap="outerHTML" hx-trigger="submit, keyup changed delay:400ms from:find input">
 <input type="search" name="q" placeholder="Search the Brain…  (titles and Drive links only, never note text)" maxlength="200" autocomplete="off" aria-label="Search the Brain"><button class="primary">Search</button></form>

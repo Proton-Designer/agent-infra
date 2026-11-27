@@ -1,7 +1,7 @@
 {# one recent chat (TASK-191): avatar, name, time, one-line preview (bold when unread); the ⋯ menu holds Pin, Archive, Delete, Select #}
 <li class="rl-row crow{% if r.unread %} has-unread{% endif %}{% if r.id == open %} active{% endif %}" data-q="{{ r.q }}" data-id="{{ r.id }}" data-ts="{{ r.last_ts }}">
 {% if not (r.section == "system") %}<label class="rl-pick"><input type="checkbox" class="rl-check" name="ids" value="{{ r.id }}" data-archived="{{ 1 if r.state == "archived" or r.reason else 0 }}" data-pinned="{{ 1 if r.pinned else 0 }}" aria-label="Select {{ r.title }}"></label>{% endif %}
-<a class="rl-link crl" href="/dashboard/channels/{{ r.id }}" hx-get="/dashboard/chat/pane/{{ r.id }}" hx-target="#cpane" hx-swap="innerHTML" hx-push-url="/dashboard/channels/{{ r.id }}">
+<a class="rl-link crl" data-qa="room-link" data-qa-id="{{ r.id }}" href="/dashboard/channels/{{ r.id }}" hx-get="/dashboard/chat/pane/{{ r.id }}" hx-target="#cpane" hx-swap="innerHTML" hx-push-url="/dashboard/channels/{{ r.id }}">
 <span class="cav t{{ (r.title|length) % 5 }}{% if not r.dm %} ch{% endif %}" aria-hidden="true">{{ r.avatar }}{% if r.online %}<i class="od"></i>{% endif %}</span>
 <span class="cbody"><span class="ctop"><b class="ctitle">{{ r.title }}</b>{% for c in r.chips[:1] %}<span class="rl-chip">{{ c }}</span>{% endfor %}{% if r.last_ts %}<span class="ctime" data-dt="{{ r.last_ts }}">{{ r.last_ts|ctime }}</span>{% endif %}</span>
 <span class="cprev">{% if r.reason %}<span class="rl-why">{{ r.reason }}</span> {% endif %}{{ r.preview or r.topic or "No messages yet" }}</span></span>{% if r.unread %}<span class="unread" title="unread">{{ r.unread }}</span>{% endif %}</a>
