@@ -755,8 +755,11 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         p.goto(base + "/dashboard/rules", 0.6)
         until(p, "!!document.querySelector('.mode-pill')", "the mode pill")
         p.click(".r-live button", "Back to default")
+        until(p, "!!document.querySelector('.r-ask')", "the affects-N confirm")
+        reach = str(p.js("document.querySelector('.r-ask strong').textContent"))
+        p.click(".r-ask button.primary", "Switch")
         until(p, "!document.querySelector('.mode-pill')", "the pill to go")
-        return "pill gone"
+        return f"{reach}; pill gone"
 
     return [
         step(p, "rules-add-rule", add_rule, out),

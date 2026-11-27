@@ -2,15 +2,16 @@
 <div id="rules-root" class="wide rules">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
 {% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p></section>{% else %}
+{% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
 
 <section class="r-card r-active" aria-label="Active now">
 <h4>Active now</h4>
 {% for a in live_now %}<div class="r-live">
 <div><div class="r-live-name">{{ a.name }} on {{ a.target_name }}</div>
 <div class="muted">Started {{ a.started }}, {{ a.how }}{% if a.ends %} · ends {{ a.ends }}, then back to {{ default_name }}{% else %} · stays until you change it{% endif %}</div></div>
-<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit">Back to default</button></form>
+<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit">Back to default…</button></form>
 </div>{% else %}<p class="r-live-name">Only {{ default_name }} is in force.</p>{% endfor %}
-{% if modes %}<form class="r-form r-switch" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
+{% if modes %}<form class="r-form r-switch" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <label>Switch to<select name="ruleset" aria-label="Mode">{% for id, name in modes %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
 <label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
 <label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
@@ -32,11 +33,11 @@
 {% if not p.is_default %}<div class="muted r-sched">{% for s in p.schedules %}<div>{{ s }}</div>{% else %}<div>No schedule</div>{% endfor %}</div>{% endif %}
 <div class="row">
 {% if not p.is_default %}<details class="r-apply"><summary class="btn">Activate…</summary>
-<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
+<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <input type="hidden" name="ruleset" value="{{ p.id }}">
 <label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
 <label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
-<button type="submit" class="primary">Activate</button>
+<button type="submit" class="primary">Activate…</button>
 </form></details>{% endif %}
 <a class="btn" href="/dashboard/rules/{{ p.id|urlencode }}">Edit</a>
 </div>

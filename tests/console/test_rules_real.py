@@ -34,12 +34,24 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     c = await login(hub)
     r = await c.post("/dashboard/rules-do/activate", data={"ruleset": "overnight-build", "target": "all",
                      "until": "2027-06-01T08:00"}, headers=HX)  # fmt: skip
+    # first it only says what would happen: the seeded night mode starts for the one agent
+    assert (
+        "Affects 1 agent</strong>: w1" in r.text
+        and "No questions to the owner (Everyone)" in r.text
+    ), r.text[:600]
+    assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
+    r = await c.post("/dashboard/rules-do/activate", data={"ruleset": "overnight-build", "target": "all",
+                     "until": "2027-06-01T08:00", "confirm": "yes"}, headers=HX)  # fmt: skip
     assert "Switched." in r.text and "Overnight build on everyone" in r.text, r.text[:400]
     assert (
         "Overnight build · everyone · until"
         in (await c.get("/dashboard/fragments/rules-pill")).text
     )
     r = await c.post("/dashboard/rules-do/deactivate", data={"target": "all"}, headers=HX)
+    assert "Stops (Overnight build)" in r.text and "Back to default." not in r.text
+    r = await c.post(
+        "/dashboard/rules-do/deactivate", data={"target": "all", "confirm": "yes"}, headers=HX
+    )
     assert "Only Default is in force" in r.text
     assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
 
@@ -68,6 +80,11 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     assert "Exception removed." in r.text and "Report length: 3" not in r.text
 
     window = {"days": ["sat"], "start": "10:00", "end": "11:00", "target": "all", "enabled": "1"}
+    r = await c.post("/dashboard/rules-do/at-work/schedule", data=window, headers=HX)
+    assert "Notifying the owner: urgent only" in r.text and "Schedule saved." not in r.text, r.text[
+        :600
+    ]
+    window = {**window, "confirm": "yes"}
     r = await c.post("/dashboard/rules-do/at-work/schedule", data=window, headers=HX)
     assert "Schedule saved." in r.text and "Sat 10:00 AM – 11:00 AM" in r.text, r.text[:600]
     r = await c.post("/dashboard/rules-do/overnight-build/schedule", data=window, headers=HX)

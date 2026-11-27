@@ -42,6 +42,7 @@
 .r-rule { padding-bottom:8px; }
 .r-viol { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; padding:8px 0; font-size:13px; overflow-wrap:anywhere; }
 .r-ask { border-color:var(--accent); }
+.r-changes { margin:0 0 8px; padding-left:18px; overflow-wrap:anywhere; }
 .r-tree { display:flex; flex-direction:column; gap:2px; }
 .r-tree a { display:flex; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:var(--r-sm); color:var(--fg); overflow-wrap:anywhere; }
 .r-tree a:hover { background:var(--s2); text-decoration:none; }

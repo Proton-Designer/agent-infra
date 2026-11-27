@@ -7,6 +7,7 @@ overlapping schedule is shown where it was made. Adding, changing or removing a 
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
@@ -97,6 +98,27 @@ async def pill(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTML
 
 
 # ---------------------------------------------------------------------------------------------- switching
+async def _ask_switch(
+    request: Request,
+    target: str,
+    ruleset: str | None,
+    verb: str,
+    fields: list[tuple[str, str]],
+    until: str = "",
+) -> HTMLResponse:
+    ask = await view.switch_preview(request, get_db(request), target, ruleset)
+    if ruleset is not None:
+        ask["until"] = f"Until {until.replace('T', ' ')} Central time." if until else ""
+    ask.update(
+        fields=[*fields, ("confirm", "yes")],
+        action=f"/dashboard/rules-do/{verb}",
+        button="Switch",
+        cancel="/dashboard/rules",
+    )
+    page = await _landing(request)
+    return render(request, "console/_rules_home.html", **page, ask=ask)
+
+
 async def _switch(request: Request, path: str, body: dict[str, Any], done: str) -> HTMLResponse:
     try:
         await view.api(request, "POST", path, json=body)
@@ -113,12 +135,16 @@ async def activate(
     ruleset: str = Form(default="", max_length=64),
     target: str = Form(default="all", max_length=80),
     until: str = Form(default="", max_length=32),
+    confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    body: dict[str, Any] = {"ruleset": ruleset, "target": target}
     try:
-        body: dict[str, Any] = {"ruleset": ruleset, "target": target}
         ends = view.until_of(until)
+        if confirm != "yes":
+            fields = [("ruleset", ruleset), ("target", target), ("until", until)]
+            return await _ask_switch(request, target, ruleset, "activate", fields, until)
     except view.ApiError as e:
         return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
     if ends:
@@ -130,9 +156,15 @@ async def activate(
 async def deactivate(
     request: Request,
     target: str = Form(default="all", max_length=80),
+    confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    if confirm != "yes":
+        try:
+            return await _ask_switch(request, target, None, "deactivate", [("target", target)])
+        except view.ApiError as e:
+            return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
     return await _switch(request, "/deactivate", {"target": target}, "Back to default.")
 
 
@@ -167,6 +199,10 @@ async def remove_exception(
 
 
 # ---------------------------------------------------------------------------------------------- the editor
+def _layer_url(ruleset_id: str, layer: str) -> str:
+    return f"/dashboard/rules/{view.seg(ruleset_id)}?layer={quote(layer, safe='')}"
+
+
 def _conditions(repo: str, machine: str) -> dict[str, str]:
     return {k: v.strip() for k, v in (("repo", repo), ("machine", machine)) if v.strip()}
 
@@ -215,10 +251,10 @@ async def save_rule(
         parsed = view.parse_value(key, value, cat)
         if confirm != "yes":
             reach = await view.affects(request, get_db(request), kind, scope_id, conditions)
-            fields = {
-                "layer": layer, "rule_id": rule_id, "rule_key": key, "value": value, "locked": locked,
-                "repo": repo, "machine": machine, "note": note, "confirm": "yes",
-            }  # fmt: skip
+            fields = [
+                ("layer", layer), ("rule_id", rule_id), ("rule_key", key), ("value", value), ("locked", locked),
+                ("repo", repo), ("machine", machine), ("note", note), ("confirm", "yes"),
+            ]  # fmt: skip
             ask = {
                 "what": f"{'Change' if rule_id else 'Add'} “{view.chip(key, parsed, cat)}”"
                 + (" as a locked floor" if locked else ""),
@@ -226,6 +262,7 @@ async def save_rule(
                 "fields": fields,
                 "action": f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule",
                 "button": "Apply",
+                "cancel": _layer_url(ruleset_id, layer),
             }
             return await _editor_body(request, ruleset_id, layer, ask=ask)
         body: dict[str, Any] = {
@@ -265,9 +302,10 @@ async def remove_rule(
             ask = {
                 "what": "Remove this rule",
                 "reach": reach,
-                "fields": {"layer": layer, "rule_id": rule_id, "confirm": "yes"},
+                "fields": [("layer", layer), ("rule_id", rule_id), ("confirm", "yes")],
                 "action": f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule-remove",
                 "button": "Remove",
+                "cancel": _layer_url(ruleset_id, layer),
             }
             return await _editor_body(request, ruleset_id, layer, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
@@ -289,6 +327,7 @@ async def save_schedule(
     end: str = Form(default="", max_length=5),
     target: str = Form(default="all", max_length=80),
     enabled: str = Form(default="", max_length=4),
+    confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
@@ -304,6 +343,23 @@ async def save_schedule(
             raise view.ApiError(422, "Pick at least one day.")
         if not start or not end:
             raise view.ApiError(422, "Give a start and an end time.")
+        if confirm != "yes":
+            ask = await view.schedule_preview(request, get_db(request), ruleset_id, body)
+            fields = [
+                ("layer", layer),
+                ("schedule_id", schedule_id),
+                ("start", start),
+                ("end", end),
+            ]
+            fields += [("target", target), ("enabled", enabled), ("confirm", "yes")]
+            fields += [("days", d) for d in body["days"]]
+            ask.update(
+                fields=fields,
+                action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule",
+                button="Save window",
+                cancel=_layer_url(ruleset_id, layer),
+            )
+            return await _editor_body(request, ruleset_id, layer, ask=ask)
         if schedule_id:
             await view.api(request, "PATCH", f"/schedules/{view.seg(schedule_id)}", json=body)
         else:

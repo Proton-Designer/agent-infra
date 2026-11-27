@@ -14,12 +14,7 @@
 </details>{% endif %}
 </header>
 
-{% if ask %}<section class="r-card r-ask" aria-label="Confirm the change">
-<h2>{{ ask.what }}?</h2>
-<p><strong>Affects {{ ask.reach.count }} agent{{ "" if ask.reach.count == 1 else "s" }}</strong>{% if ask.reach.names %}: {{ ask.reach.names|join(", ") }}{% if ask.reach.more %} and {{ ask.reach.more }} more{% endif %}{% endif %}.</p>
-<div class="row"><form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML">{% for k, v in ask.fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="primary">{{ ask.button }}</button></form>
-<a class="btn" href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ layer|urlencode }}">Cancel</a></div>
-</section>{% endif %}
+{% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
 
 <div class="r-cols r-editor">
 <nav class="r-card r-tree" aria-label="Layers">
@@ -33,9 +28,9 @@
 {% for r in rules %}<div class="r-rule" data-rule="{{ r.rule_key }}">
 <div class="r-row"><div><strong>{{ r.title }}</strong> <span class="badge">{{ r.shown }}</span>{% if r.locked %} <span class="badge r-lock">Locked floor</span>{% endif %}
 {% if r.where or r.note %}<div class="muted">{{ r.where }}{% if r.where and r.note %} · {% endif %}{{ r.note }}</div>{% endif %}</div>
-<form hx-post="{{ post }}/rule-remove" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form></div>
+<form hx-post="{{ post }}/rule-remove" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form></div>
 <details><summary>Edit</summary>
-<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><input type="hidden" name="rule_key" value="{{ r.rule_key }}">
 {% with entry = r.entry, value = r.value %}{% include "console/_rules_value.html" %}{% endwith %}
 <label class="r-check"><input type="checkbox" name="locked" value="1"{% if r.locked %} checked{% endif %}> Locked floor</label>
@@ -49,7 +44,7 @@
 
 <section class="r-card" aria-label="Add a rule">
 <h2>Add a rule <span class="muted">to {{ layer_name }}</span></h2>
-<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <input type="hidden" name="layer" value="{{ layer }}">
 <label>Rule (type to search)<input type="search" name="rule_key" list="r-catalog" required autocomplete="off" hx-get="/dashboard/rules-do/value-field" hx-trigger="change" hx-target="#r-value" hx-swap="innerHTML" hx-sync="this:replace"></label>
 <datalist id="r-catalog">{% for c in catalog %}<option value="{{ c.key }}">{{ c.title }}</option>{% endfor %}</datalist>
@@ -61,7 +56,7 @@
 <button type="submit" class="primary">Add…</button>
 </form>
 <details><summary>Custom rule (free text, reminder only)</summary>
-<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <input type="hidden" name="layer" value="{{ layer }}">
 <label>Short name<input type="text" name="custom_name" required maxlength="60" placeholder="whole tree lint"></label>
 <label class="r-wide">What the agent is told<textarea name="value" required maxlength="500" rows="3"></textarea></label>
@@ -76,7 +71,7 @@
 <div class="r-row"><div>{{ s.line }}</div>
 <form hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Remove this window?"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="danger">Remove</button></form></div>
 <details><summary>Edit</summary>
-<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
+<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
 <fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"{% if d in s.days %} checked{% endif %}><span>{{ name }}</span></label>{% endfor %}</fieldset>
 <label>Start<input type="time" name="start" required value="{{ s.start }}"></label>
 <label>End<input type="time" name="end" required value="{{ s.end }}"></label>
@@ -85,7 +80,7 @@
 <button type="submit">Save</button></form></details>
 </div>{% else %}<p class="muted">No windows yet.</p>{% endfor %}
 <h3>Add a window</h3>
-<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}">
+<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="{{ layer }}">
 <fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"><span>{{ name }}</span></label>{% endfor %}</fieldset>
 <label>Start<input type="time" name="start" required></label>
 <label>End<input type="time" name="end" required></label>

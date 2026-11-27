@@ -79,7 +79,8 @@ class Fake:
         if path == "/preview":
             return {**copy.deepcopy(self.preview), "agent": query["agent"]}
         if path == "/affects":
-            return {"count": 2, "agents": ["w1", "w2"]}
+            reach = ["w1"] if body["scope_kind"] in ("team", "agent") else ["w1", "w2"]
+            return {"count": len(reach), "agents": reach}
         if path == "/activate":
             name = next(r["name"] for r in self.rulesets if r["id"] == body["ruleset"])
             self.activations = [{"ruleset": body["ruleset"], "name": name, "target": body["target"],

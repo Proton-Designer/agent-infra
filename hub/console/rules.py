@@ -524,6 +524,114 @@ async def affects(
     }
 
 
+async def reach_of(
+    request: Request, db: Database, rules: list[dict[str, Any]], target: str
+) -> dict[str, Any]:
+    """Which agents the layers of these rules reach, within the target (all | team:<id>). One /affects call per layer."""
+
+    async def layer(kind: str, scope_id: str | None, conditions: Mapping[str, str]) -> set[str]:
+        body: dict[str, Any] = {"scope_kind": kind}
+        if scope_id:
+            body["scope_id"] = scope_id
+        if conditions:
+            body["conditions"] = dict(conditions)
+        return set((await api(request, "POST", "/affects", json=body)).get("agents") or [])
+
+    asked: set[tuple[Any, ...]] = set()
+    reached: set[str] = set()
+    for r in rules:
+        conditions = r.get("conditions") or {}
+        key = (r["scope_kind"], r.get("scope_id"), tuple(sorted(conditions.items())))
+        if key not in asked:
+            asked.add(key)
+            reached |= await layer(r["scope_kind"], r.get("scope_id"), conditions)
+    if reached and target != "all":
+        reached &= await layer("team", target.removeprefix("team:"), {})
+    who = await directory(db)
+    names = [who["agents"].get(a, {}).get("name", a) for a in sorted(reached)]
+    return {"count": len(names), "names": names[:12], "more": max(0, len(names) - 12)}
+
+
+def _lines(
+    rules: list[dict[str, Any]], cat: Mapping[str, Any], who: Mapping[str, Any]
+) -> list[str]:
+    return [
+        f"{r['chip']} ({r['scope']}{'; ' + r['where'] if r['where'] else ''}){' · locked floor' if r.get('locked') else ''}"
+        for r in describe_rules(rules, cat, who)
+    ]
+
+
+async def _rulesets(request: Request) -> dict[str, dict[str, Any]]:
+    got = (await api(request, "GET", "/rulesets")).get("rulesets") or []
+    return {rs["id"]: rs for rs in got}
+
+
+async def switch_preview(
+    request: Request, db: Database, target: str, ruleset_id: str | None
+) -> dict[str, Any]:
+    """What a switch of `target` to `ruleset_id` (None = back to default) starts and stops, and whom it reaches."""
+    who = await directory(db)
+    cat = titles(await catalog(request))
+    rulesets = await _rulesets(request)
+    mode = None
+    if ruleset_id is not None:
+        mode = rulesets.get(ruleset_id)
+        if mode is None:
+            raise ApiError(404, "No such preset.")
+        if mode.get("is_default"):
+            mode = None
+    activations = (await api(request, "GET", "/activations")).get("activations") or []
+    ending = [
+        rulesets[a["ruleset"]]
+        for a in activations
+        if a["target"] == target
+        and a["ruleset"] in rulesets
+        and (mode is None or a["ruleset"] != mode["id"])
+    ]
+    starts = list(mode.get("rules") or []) if mode else []
+    stops = [r for rs in ending for r in rs.get("rules") or []]
+    name = (
+        mode["name"]
+        if mode
+        else next((r["name"] for r in rulesets.values() if r.get("is_default")), "Default")
+    )
+    return {
+        "what": f"Switch {target_label(target, who)} to {name}",
+        "reach": await reach_of(request, db, starts + stops, target),
+        "changes": [
+            (title, lines)
+            for title, lines in (
+                (f"Starts ({name})", _lines(starts, cat, who)),
+                (f"Stops ({', '.join(rs['name'] for rs in ending)})", _lines(stops, cat, who)),
+            )
+            if lines
+        ],
+        "empty": "No rule starts or stops for this target.",
+    }
+
+
+async def schedule_preview(
+    request: Request, db: Database, ruleset_id: str, window: Mapping[str, Any]
+) -> dict[str, Any]:
+    who = await directory(db)
+    cat = titles(await catalog(request))
+    mode = await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")
+    rules = list(mode.get("rules") or [])
+    line = schedule_line({**window, "enabled": True}, who)
+    on = bool(window.get("enabled"))
+    return {
+        "what": f"Save the window “{line}” for {mode['name']}",
+        "reach": await reach_of(request, db, rules, window["target"]),
+        "changes": [(f"While the window is open ({mode['name']})", _lines(rules, cat, who))]
+        if rules
+        else [],
+        "empty": f"{mode['name']} has no rules yet.",
+        "off": ""
+        if on
+        else "The window is saved switched off: nothing changes until it is enabled.",
+    }
+
+
 async def pill(request: Request, db: Database) -> list[dict[str, Any]]:
     activations = list((await api(request, "GET", "/activations")).get("activations") or [])
     if not activations:

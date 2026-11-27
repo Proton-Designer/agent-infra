@@ -71,7 +71,12 @@ async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_a
     assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
     r = await c.post(
         "/dashboard/rules-do/activate",
-        data={"ruleset": "night", "target": "team:alpha", "until": "2027-01-02T08:00"},
+        data={
+            "ruleset": "night",
+            "target": "team:alpha",
+            "until": "2027-01-02T08:00",
+            "confirm": "yes",
+        },
         headers=HX,
     )
     assert r.status_code == 200 and r.headers["HX-Trigger"] == "rules-changed"
@@ -81,13 +86,45 @@ async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_a
     ]  # fmt: skip
     pill = (await c.get("/dashboard/fragments/rules-pill")).text
     assert "mode-pill" in pill and "Overnight build · Alpha team · until" in pill
-    r = await c.post("/dashboard/rules-do/deactivate", data={"target": "team:alpha"}, headers=HX)
+    r = await c.post(
+        "/dashboard/rules-do/deactivate",
+        data={"target": "team:alpha", "confirm": "yes"},
+        headers=HX,
+    )
     assert "Back to default." in r.text and fake.writes()[-1] == (
         "POST",
         "/deactivate",
         {"target": "team:alpha"},
     )
     assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
+
+
+async def test_a_switch_and_back_to_default_say_whom_they_reach_and_what_changes_first(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    form = {"ruleset": "night", "target": "all", "until": "2027-01-02T08:00"}
+    r = await c.post("/dashboard/rules-do/activate", data=form, headers=HX)
+    for part in ("Switch everyone to Overnight build?", "Affects 2 agents", "Starts (Overnight build)",
+                 "Notifying the owner: urgent only (Everyone)", "Until 2027-01-02 08:00 Central time.",
+                 'name="until" value="2027-01-02T08:00"', 'name="confirm" value="yes"'):  # fmt: skip
+        assert part in r.text, part
+    assert fake.writes() == [] and "HX-Trigger" not in r.headers
+    # a team target narrows who is reached to that team
+    r = await c.post(
+        "/dashboard/rules-do/activate", data={**form, "target": "team:alpha"}, headers=HX
+    )
+    assert "Affects 1 agent</strong>: w1" in r.text and fake.writes() == []
+    await c.post("/dashboard/rules-do/activate", data={**form, "confirm": "yes"}, headers=HX)
+    before = len(fake.writes())
+    r = await c.post("/dashboard/rules-do/deactivate", data={"target": "all"}, headers=HX)
+    assert (
+        "Switch everyone to Default?" in r.text
+        and "Stops (Overnight build)" in r.text
+        and "Starts (" not in r.text
+    )
+    assert len(fake.writes()) == before
+    r = await c.post("/dashboard/rules-do/activate", data={**form, "ruleset": "ghost"}, headers=HX)
+    assert "Nothing changed. No such preset." in r.text and len(fake.writes()) == before
 
 
 async def test_a_bad_or_past_end_time_changes_nothing(hub, fake):
@@ -119,7 +156,7 @@ async def test_adding_a_rule_says_how_many_agents_first_and_writes_only_after_co
     }
     r = await c.post("/dashboard/rules-do/base/rule", data=form, headers=HX)
     assert (
-        "Affects 2 agents" in r.text
+        "Affects 1 agent</strong>: w1" in r.text
         and "as a locked floor" in r.text
         and 'name="confirm" value="yes"' in r.text
     )
@@ -164,7 +201,7 @@ async def test_edit_remove_custom_and_bad_values(hub, fake):
         assert "Nothing changed." in r.text, bad
     assert len(fake.writes()) == before
     r = await c.post(post + "-remove", data={"layer": "team:alpha", "rule_id": "r2"}, headers=HX)
-    assert "Affects 2 agents" in r.text and len(fake.writes()) == before
+    assert "Affects 1 agent</strong>: w1" in r.text and len(fake.writes()) == before
     await c.post(
         post + "-remove",
         data={"layer": "team:alpha", "rule_id": "r2", "confirm": "yes"},
@@ -217,14 +254,32 @@ async def test_editor_layers_value_fields_schedules_and_preview(hub, fake):
 async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub, fake):
     c = await login(hub)
     post = "/dashboard/rules-do/night/schedule"
-    r = await c.post(post, data={"days": ["fri", "mon"], "start": "09:00", "end": "17:00", "target": "all",
-                                 "enabled": "1"}, headers=HX)  # fmt: skip
+    window = {
+        "days": ["fri", "mon"],
+        "start": "09:00",
+        "end": "17:00",
+        "target": "all",
+        "enabled": "1",
+    }
+    r = await c.post(post, data=window, headers=HX)
+    for part in ("Save the window “Mon, Fri 9:00 AM – 5:00 PM · everyone” for Overnight build?", "Affects 2 agents",
+                 "While the window is open", "urgent only", 'name="days" value="mon"', 'name="days" value="fri"'):  # fmt: skip
+        assert part in r.text, part
+    off = await c.post(post, data={**window, "enabled": ""}, headers=HX)
+    assert "saved switched off" in off.text and fake.writes() == []
+    r = await c.post(post, data={**window, "confirm": "yes"}, headers=HX)
     assert "Schedule saved." in r.text
     assert fake.writes()[-1] == ("POST", "/schedules", {"target": "all", "days": ["mon", "fri"], "start": "09:00",
                                                          "end": "17:00", "enabled": True, "ruleset": "night"})  # fmt: skip
     r = await c.post(
         post,
-        data={"schedule_id": "s1", "days": ["mon"], "start": "09:00", "end": "17:00"},
+        data={
+            "schedule_id": "s1",
+            "days": ["mon"],
+            "start": "09:00",
+            "end": "17:00",
+            "confirm": "yes",
+        },
         headers=HX,
     )
     assert (
@@ -235,7 +290,9 @@ async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub
     r = await c.post(post, data={"start": "09:00", "end": "17:00"}, headers=HX)
     assert "Pick at least one day." in r.text and len(fake.writes()) == before
     fake.fail[("POST", "/schedules")] = view.ApiError(409, "overlaps another window for everyone")
-    r = await c.post(post, data={"days": ["mon"], "start": "09:00", "end": "17:00"}, headers=HX)
+    r = await c.post(
+        post, data={"days": ["mon"], "start": "09:00", "end": "17:00", "confirm": "yes"}, headers=HX
+    )
     assert r.status_code == 200 and "Not saved. overlaps another window" in r.text
 
 
