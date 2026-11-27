@@ -539,36 +539,44 @@ def _locked_path() -> Path:
 
 
 def locked_known() -> dict[str, dict[str, Any]]:
-    """{rule key: {at, value, say, tools}} of EVERY locked rule (any enforcement tier) a session on this machine was told in the last
-    LOCKED_KEEP_S. A new context lists them all; the gate denies only on the `tools` ones."""
+    """{rule key: {at, value, say, tools, scope}}: the LOCKED rules that hold for ANY session on this machine (the hub marks them:
+    Default ruleset, scope all or platform, no condition), as last told. A team's, role's or agent's locked rule is never in it: it
+    reaches only a session that is known to be that agent, from the agent's own last copy."""
     try:
         got = json.loads(read_private(_locked_path()) or "{}")
-        return {k: e for k, e in got.items() if time.time() - float(e["at"]) < LOCKED_KEEP_S}
+        return {
+            k: e
+            for k, e in got.items()
+            if e.get("scope") in ("all", "platform")
+            and time.time() - float(e["at"]) < LOCKED_KEEP_S
+        }
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
 
 
 def locked_remember(rules: list[dict[str, Any]], text: str) -> None:
+    """Every session of this platform is told the same machine-wide locks, so each answer REPLACES the copy: a lock the owner
+    removed goes with the next answer."""
     # the hub's block is a heading and then one sentence per rule, in the order of the rules
     lines = [ln.removeprefix("- ") for ln in text.split("\n")[1:]]
     said = lines if len(lines) == len(rules) else [""] * len(rules)
-    seen = {
-        r["key"]: {
-            "at": time.time(),
-            "value": r.get("value"),
-            "say": say[:600],
-            "tools": r.get("enforcement") == "tools",
-        }
-        for r, say in zip(rules, said, strict=True)
-        if r.get("locked")
-    }
-    if seen:
-        try:
-            write_private(
-                _locked_path(), json.dumps({**locked_known(), **seen}, ensure_ascii=False)
-            )
-        except OSError as e:
-            log(f"rules: {type(e).__name__}")
+    seen = {}
+    for r, say in zip(rules, said, strict=True):
+        held = r.get("everyone")
+        if isinstance(held, dict) and held.get("scope_kind") in ("all", "platform"):
+            seen[r["key"]] = {
+                "at": time.time(),
+                "value": held.get("value"),
+                # the sentence is the effective value's: only when that IS the machine-wide one
+                "say": say[:600] if held.get("value") == r.get("value") else "",
+                "tools": r.get("enforcement") == "tools",
+                "scope": held["scope_kind"],
+            }
+    try:
+        if seen or _locked_path().exists():
+            write_private(_locked_path(), json.dumps(seen, ensure_ascii=False))
+    except OSError as e:
+        log(f"rules: {type(e).__name__}")
 
 
 def _agent_rules_path(agent_id: str) -> Path | None:
@@ -611,6 +619,7 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
                 "value": x.get("value"),
                 "enforcement": str(x.get("enforcement") or ""),
                 "locked": x.get("locked") is True,
+                "everyone": x.get("everyone"),
             }
             for x in body["rules"][:100]
         ]
@@ -676,7 +685,7 @@ def rules_brief(
                 f"- {_one_line(e.get('say') or '') or f'{k}: ' + _one_line(e.get('value'))}"
                 for k, e in sorted(locked_known().items())
             ]
-            head = ["", LAST_KNOWN, "Locked rules last seen on this machine:"]
+            head = ["", LAST_KNOWN, "Locked rules for every session on this machine:"]
             return "\n".join([*head, *lines]) if lines else ""
         text = str(cache.get("text") or "")
         if not text:
@@ -1052,6 +1061,16 @@ def _rules_token(sid: str) -> str | None:
     return (env("HUB_TOKEN") if env("AGENT_TEAM_AGENT") else "") or session_token(sid)
 
 
+def unanswered_rules(cache: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the gate holds for a session the hub never answered (new with the hub down, a pruned or unreadable cache): the machine's
+    locked rules that cover anyone, and, when it is known which agent this is, that agent's own last copy."""
+    me = str(cache.get("agent") or env("AGENT_TEAM_AGENT") or env("HUB_FIXED_AGENT"))
+    everyone = [k for k, e in locked_known().items() if e.get("tools") and e.get("value") is True]
+    return [{"key": k, "value": True, "enforcement": "tools"} for k in everyone] + list(
+        agent_rules(me).get("rules") or []
+    )
+
+
 def cmd_rules_gate(data: dict[str, Any]) -> int:
     sid = safe_session_id(data.get("session_id"))
     if not sid or not rules_on():
@@ -1062,9 +1081,7 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
         token = _rules_token(sid)
         cache = rules_refresh(sid, token, 0.5)
     if "rules" not in cache:
-        # a session the hub never answered (new with the hub down, a pruned or unreadable cache): locked rules still hold
-        held = [k for k, e in locked_known().items() if e.get("tools") and e.get("value") is True]
-        cache = {"rules": [{"key": k, "value": True, "enforcement": "tools"} for k in held]}
+        cache = {"rules": unanswered_rules(cache)}
     verdict = gate_verdict(
         cache, str(data.get("tool_name") or ""), data.get("tool_input"), str(data.get("cwd") or ".")
     )

@@ -50,7 +50,7 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HOOK = "integrations/claude-code/plugin/scripts/hub_hook.py"
 BLOCK = "Owner's standing rules for you"
 LAST_KNOWN = "(rules: last known, hub unreachable)"
-LOCKED_HEAD = "Locked rules last seen on this machine:"
+LOCKED_HEAD = "Locked rules for every session on this machine:"
 
 
 async def until(check: Any, seconds: float, every: float = 3.0) -> Any:
@@ -284,14 +284,14 @@ async def hook_when_it_cannot_get_in(c: Ctx) -> None:
     text = context(
         hook(c, "session-start", {"session_id": sid, "source": "startup", "cwd": c.a.scratch}, env)
     )
-    # no identity, so no answer of its own: every locked rule this machine last saw, in the hub's words and labelled
+    # no identity, so no answer of its own: only the locks that cover ANY session (commit_identity is locked for all). The team's
+    # locked no_subagents must NOT reach it: a plain session on this machine is nobody's team member.
     labelled = LAST_KNOWN in text and LOCKED_HEAD in text
-    says = {
-        "no_subagents": "Never start subagents" in text,
-        "commit_identity": "Commit as the owner" in text,
-    }
-    record("2b a NEW session whose spawn is refused (403) is given a rules block", labelled and all(says.values()),
-           f"labelled last-known locked rules: {sorted(k for k, v in says.items() if v)}" if labelled else "no labelled block")  # fmt: skip
+    everyone = "Commit as the owner" in text
+    team_only = "Never start subagents" in text
+    record("2b a NEW session whose spawn is refused (403) is given the machine-wide locked rules only",
+           labelled and everyone and not team_only,
+           f"commit_identity={everyone} team no_subagents={team_only}" if labelled else "no labelled block")  # fmt: skip
     data = {
         "session_id": sid,
         "tool_name": "Agent",
@@ -299,13 +299,10 @@ async def hook_when_it_cannot_get_in(c: Ctx) -> None:
         "cwd": c.a.scratch,
     }
     out = hook(c, "rules-gate", data, env)
-    denied = (
-        bool(out.strip()) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    )
     record(
-        "2b that session is still refused Agent by the machine's locked copy",
-        denied,
-        "deny" if denied else "allowed",
+        "2b that session with no identity is not held to a team's lock (Agent allowed)",
+        not out.strip(),
+        "allowed" if not out.strip() else "deny",
     )
 
     fixed = n("fixed")
@@ -344,6 +341,28 @@ async def deny_and_teams(c: Ctx, strict: dict[str, str], open_team: dict[str, st
     a, b = strict["eng"], open_team["eng"]
     got = gate(c, a, n("gate-a"))
     record("2 an Agent call is denied in the no_subagents team", got == "deny", f"{a}: {got}")
+    # a member's NEW session while the hub is down: nothing of its own yet, so the member's last copy (it is known who it is)
+    env = {
+        "AGENT_TEAM_AGENT": a,
+        "HUB_TOKEN": c.tok[a],
+        "HUB_CLAUDE_PID": "434344",
+        "HUB_URL": DEAD_HUB,
+    }
+    data = {
+        "session_id": n("gate-down"),
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "x"},
+        "cwd": c.a.scratch,
+    }
+    out = hook(c, "rules-gate", data, env)
+    denied = (
+        bool(out.strip()) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    )
+    record(
+        "2b a member with a new session and the hub down is still denied Agent",
+        denied,
+        "deny" if denied else "allowed",
+    )
     seen = (await c.call("ayman", "GET", f"/v1/rules/violations?agent={a}")).json()["violations"]
     hit = [v for v in seen if v["rule_key"] == "no_subagents" and v["source"] == "hook"]
     record(
