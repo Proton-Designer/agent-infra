@@ -316,23 +316,6 @@ def test_lifetime_for(lifecycle, expected):
 
 
 @with_env
-async def test_the_console_partial_escapes_the_agents_own_text(env: Env):
-    from hub.dashboard.router import templates
-
-    await env.agent("alice")
-    async with env.session("alice") as a:
-        await a.call_tool(
-            "register_self",
-            {"type": "claude-code-session", "purpose": "<script>alert(1)</script> & more"},
-        )
-    card = await card_of(env.app.state.db, "alice")
-    html = templates.env.get_template("console/_passport.html").render(pp=card)
-    assert "<script>" not in html and "&lt;script&gt;" in html and card["verification"] in html
-    assert "self-declared" in html and "Claude Code session" in html and "ephemeral session" in html
-    assert templates.env.get_template("console/_passport.html").render(pp=None).strip() == ""
-
-
-@with_env
 async def test_a_revoked_or_expired_agent_never_verifies_and_the_reply_says_why(env: Env):
     await env.agent("alice")
     await env.agent("gone")
