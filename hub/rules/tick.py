@@ -8,6 +8,7 @@ import logging
 import time
 from typing import Any
 
+from hub.limits.manager import Limits
 from hub.rules import service
 
 log = logging.getLogger("hub.rules")
@@ -21,7 +22,10 @@ async def once(state: Any) -> None:
 
 async def end_quiet(state: Any) -> None:
     """Whoever is no longer quiet and was owed a wake gets one, decided from what is unread now: by the dispatcher's normal
-    path, and by the bridge that rings for it. Nothing was held in memory, so a restart in between changes nothing."""
+    path, and by the bridge that rings for it. Nothing was held in memory, so a restart in between changes nothing.
+    A paused hub wakes nobody: who is owed a wake stays listed for the first tick after the owner resumes."""
+    if await Limits.is_paused(state.db):
+        return
     for agent_id in await service.quiet_over(state.db):
         try:
             dispatcher = getattr(state, "wake", None)

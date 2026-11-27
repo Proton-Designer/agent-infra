@@ -352,3 +352,18 @@ async def test_a_hub_with_wakes_off_sends_none_at_the_end_either(rig):
     state.settings = SimpleNamespace(wake_enabled=False)
     await tick.once(state)
     assert rig.posts == [] and await listed(db) == []
+
+
+async def test_a_paused_hub_wakes_nobody_at_the_end_and_the_wake_follows_the_resume(rig):
+    db = rig.hub.db
+    await rig.agent("bob")
+    rule = await quiet(db, "bob")
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    await Limits.set_paused(db, "ayman", True)
+    await rules.delete_rule(db, "ayman", rule)
+    for _ in range(3):
+        await tick.once(state_of(rig))
+    assert rig.posts == [] and await listed(db) == ["bob"]  # not woken, not forgotten
+    await Limits.set_paused(db, "ayman", False)
+    await tick.once(state_of(rig))
+    assert len(rig.posts) == 1 and await listed(db) == []
