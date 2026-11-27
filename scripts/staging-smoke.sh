@@ -7,19 +7,21 @@
 #               password FILE; its path is passed to those two processes only and it is never read or printed here)
 #     --brain-writes  the Brain write paths (W2-8): indexer, brain-mcp, brain_write, nightly and the console, against a FAKE
 #               Drive and a scratch Neo4j container (needs Docker). No Google call, nothing of the live Brain.
+#     --rules   run the rules proof (scripts/rules_proof.py, see scripts/rules-proof.sh) instead of the smoke scenarios
 #     --keep    keep the scratch directory (it holds a copy of real data: delete it yourself)
 #
 # Safety: the copy is opened only after every wake is removed and every token revoked, the hub runs with an empty environment
 # (no Keychain, no site settings, no bridges, no public endpoint, wakes off) and binds 127.0.0.1 on a free port.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-OUT=""; BRAIN=0; WRITES=0; KEEP=0
+OUT=""; BRAIN=0; WRITES=0; KEEP=0; SCENARIOS=staging_smoke.py
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --brain) BRAIN=1; shift ;;
     --brain-writes) WRITES=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --rules) SCENARIOS=rules_proof.py; shift ;;
     -h|--help) echo "usage: $0 [--out report.md] [--brain] [--brain-writes] [--keep]  (throwaway hub on a copy of the database)"; exit 0 ;;
     *) echo "usage: $0 [--out report.md] [--brain] [--brain-writes] [--keep]" >&2; exit 2 ;;
   esac
@@ -104,7 +106,7 @@ if [ "$WRITES" = 1 ]; then
     TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock)
 fi
 
-env -i "PATH=$PATH" "HOME=$S" "PYTHONPATH=$REPO" PYTHONDONTWRITEBYTECODE=1 ${dockerenv[@]+"${dockerenv[@]}"} "$PY" "$REPO/scripts/staging_smoke.py" \
+env -i "PATH=$PATH" "HOME=$S" "PYTHONPATH=$REPO" PYTHONDONTWRITEBYTECODE=1 ${dockerenv[@]+"${dockerenv[@]}"} "$PY" "$REPO/scripts/$SCENARIOS" \
   --repo "$REPO" --scratch "$S" --hub "http://127.0.0.1:$HUB_PORT" --brain "$([ -n "$BRAIN_PID" ] && echo "http://127.0.0.1:$BRAIN_PORT")" \
   --brain-writes "$([ "$WRITES" = 1 ] && echo "http://127.0.0.1:$WRITES_PORT")" \
   --source "$SOURCE" --out "$S/report.md" -- "${hubenv[@]}" && rc=0 || rc=$?

@@ -27,6 +27,7 @@ WRAPPERS = {
     "dod-check.sh": ["--help"],
     "staging-smoke.sh": ["--help"],
     "final-proof.sh": ["--help"],
+    "rules-proof.sh": ["--help"],
 }
 ENV = {"HUB_TOKEN_ADMIN": "x", "HUB_TOKEN_OUTSIDE": "x"}
 
