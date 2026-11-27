@@ -60,7 +60,8 @@ Each rule shows how it is enforced **for that agent's platform**:
 message pushed into a Claude Code session (a push starts a turn), and no GitHub reminder. Messages still arrive and stay
 unread; what was held goes out once the rule lifts. Ayman's own words still get through: his pushes are delivered, and while
 an unread message of his from the last 24 hours is waiting (a direct message, a mention, or a room the agent follows fully)
-the agent is woken. A bridge that carries whole messages lets only his through. The agent is also told not to wake others.
+the agent is woken. The Slack bridge, which copies whole messages out, is not held by this rule. The agent is also told not to
+wake others.
 
 - **Claude Code** (plugin hook; provisioned team members have the same commands in their settings): the full rule block at every
   new context (start, clear, resume, compaction), only the change at the next prompt, and refusal of `Agent`, `Task`, `Workflow`
