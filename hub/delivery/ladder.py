@@ -22,6 +22,7 @@ from hub.db.conn import Database
 from hub.delivery import admission
 from hub.limits.manager import Limits
 from hub.messages import reserved
+from hub.rules import service as rules
 
 log = logging.getLogger("hub.ladder")
 # seconds between the rung just taken and the next one
@@ -30,6 +31,7 @@ CLOUD_TTL_S = 4 * 3600
 LAST_RUNG = 5
 DOORBELL_STALE_S = 120  # a request the host did not collect in time is dropped
 DOORBELL_GAP_S = 300  # at most one doorbell per agent in this window
+QUIET_RETRY_S = 60  # a doorbell held by the agent's rules is tried again
 CURSOR_KEY = "ladder_cursor"
 
 
@@ -163,7 +165,12 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
     for r in due:
         rung = r["rung"] + 1
         ring = rung == 3 and await may_ring(db, r["agent_id"])
-        if ring and (free_at := await _doorbell_free_at(db, r["agent_id"], at)):
+        free_at = await _doorbell_free_at(db, r["agent_id"], at) if ring else None
+        if ring and not free_at and await rules.hold_wake(db, r["agent_id"]):
+            free_at = _iso(
+                at + timedelta(seconds=QUIET_RETRY_S)
+            )  # rule quiet_hours_no_wakes: later, not never
+        if free_at:
             # W2-9: one doorbell per agent per gap DELAYS the next, it must not lose it. This rung fires once per message, so
             # the message stays where it is and takes rung 3 when the gap is over.
             async with db.write() as c:
@@ -216,7 +223,12 @@ async def collect_doorbells(
             f"SELECT 1 FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND NOT ({_OVER}) LIMIT 1",
             (agent_id,),
         )
-        ring = fresh and unread is not None and await may_ring(db, agent_id)
+        ring = (
+            fresh
+            and unread is not None
+            and await may_ring(db, agent_id)
+            and not await rules.hold_wake(db, agent_id)
+        )
         async with db.write() as c:
             cur = await c.execute(
                 "UPDATE ladder_doorbells SET sent_at=? WHERE agent_id=? AND sent_at IS NULL",

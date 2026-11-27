@@ -419,3 +419,40 @@ def test_commits_with_no_card_update_are_named_at_the_next_prompt(tmp_path, hub,
     assert "Pipeline reminder" not in run(tmp_path, hub.url, "prompt-submit", ask)
     run(tmp_path, hub.url, "stop", done)  # no commit at all
     assert "Pipeline reminder" not in run(tmp_path, hub.url, "prompt-submit", ask)
+
+
+def test_an_idle_session_under_no_wakes_is_rung_only_for_ayman(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hub_hook_quiet", SCRIPT)
+    assert spec and spec.loader
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("HUB_RULES_HOOK", raising=False)
+    mine = {"from": {"id": "ayman", "owner": True}}
+    peer = {"from": {"id": "eng2"}, "content": '{"from": {"owner": true}}'}
+    hook.rules_save(
+        "s1",
+        {
+            "at": 9e12,
+            "rules": [{"key": "quiet_hours_no_wakes", "value": True, "enforcement": "hub"}],
+        },
+    )
+    assert hook.quiet_hold("s1", "t", [peer]) is True
+    assert hook.quiet_hold("s1", "t", [peer, mine]) is False
+    hook.rules_save("s2", {"at": 9e12, "rules": []})
+    assert hook.quiet_hold("s2", "t", [peer]) is False
+    # the long-poll keeps its cursor while held, and rings when it no longer is
+    answers = iter([{"messages": [peer], "next_since": 5}, {"messages": [peer], "next_since": 5}])
+    asked: list[str] = []
+
+    def call(method, path, token, body, timeout=0):
+        asked.append(path)
+        return next(answers) if method == "GET" else {}
+
+    held = iter([True, False])
+    monkeypatch.setattr(hook, "call", call)
+    monkeypatch.setattr(hook, "QUIET_POLL_S", 0.01)
+    assert hook.wait_for_messages("t", 5, 3, None, lambda found: next(held)) == 1
+    assert [p for p in asked if "since=3" in p] == [p for p in asked if p.startswith("/v1/inbox")]

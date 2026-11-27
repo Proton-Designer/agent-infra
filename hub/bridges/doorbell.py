@@ -20,6 +20,7 @@ from typing import Any
 from hub.db.conn import Database
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
+from hub.rules import service as rules
 
 
 @dataclass
@@ -125,8 +126,8 @@ class DoorbellCore:
             interval = float((await self._wake_cfg()).get("min_interval_s", self.min_interval_s))
             p.due = now if self._last_sent is None else max(now, self._last_sent + interval)
 
-    async def _gate(self) -> str | None:
-        """'paused' (global pause) or 'quiet' (quiet hours) while the ring must be held, else None.
+    async def _gate(self, *, wakes: bool = True) -> str | None:
+        """'paused' (global pause) or 'quiet' (quiet hours; for a ring, also the agent's rules) while it must be held, else None.
         The pending ring is kept and rescheduled: one coalesced ring when the hold ends."""
         p = self._pending
         if await Limits.is_paused(self.db):
@@ -135,6 +136,9 @@ class DoorbellCore:
         quiet, ends = quiet_state((await self._wake_cfg()).get("quiet_hours"), self._clock(), "UTC")
         if quiet and ends is not None:
             p.due = ends.timestamp()
+            return "quiet"
+        if wakes and await rules.hold_wake(self.db, self.agent_id):
+            p.due = self._clock().timestamp() + 60
             return "quiet"
         return None
 

@@ -652,6 +652,7 @@ def rules_prune(days: float = 14.0) -> None:
 
 
 LAST_KNOWN = "(rules: last known, hub unreachable)"
+QUIET_POLL_S = 30.0
 
 
 def rules_brief(
@@ -1724,6 +1725,7 @@ def wait_for_messages(
     max_s: float,
     since: int | None = None,
     since_cb: Callable[[int], None] | None = None,
+    hold: Callable[[list[Any]], bool] | None = None,
 ) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
@@ -1746,7 +1748,12 @@ def wait_for_messages(
                 timeout=min(50, max(1, remaining)) + 10.0,
             )
             errors = 0
-            n = len((res or {}).get("messages", []))
+            found = (res or {}).get("messages", [])
+            n = len(found)
+            if n and hold is not None and hold(found):
+                # not to be woken for these now: the cursor stays, so they ring once that is over
+                time.sleep(min(QUIET_POLL_S, max(0.0, deadline - time.monotonic())))
+                continue
             nxt = (res or {}).get("next_since")
             if isinstance(nxt, int):
                 cursor = nxt
@@ -1759,6 +1766,17 @@ def wait_for_messages(
                 raise
             errors += 1
             time.sleep(min(30.0, 2.0 * errors))
+
+
+def quiet_hold(sid: str, token: str, messages: list[Any]) -> bool:
+    """RULES.md quiet_hours_no_wakes: an idle session is not rung for anything but a message of Ayman's own (the hub marks
+    the sender; nothing in a body counts). Unknown rules: ring."""
+    if not rules_on() or any((m.get("from") or {}).get("owner") is True for m in messages):
+        return False
+    cache = rules_cache(sid)
+    if time.time() - float(cache.get("at") or 0) > QUIET_POLL_S:
+        cache = rules_refresh(sid, token, 1.5)
+    return rule_on(cache, "quiet_hours_no_wakes", tools_tier=False)
 
 
 def non_interactive() -> bool:
@@ -1840,7 +1858,8 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
     Skipped in non-interactive runs (`claude -p`, SDK): see non_interactive()."""
     if non_interactive():
         return 0
-    token = session_token(safe_session_id(data.get("session_id")))
+    sid = safe_session_id(data.get("session_id"))
+    token = session_token(sid)
     if not token:
         return 0
     count_file = _rewakes_path()
@@ -1862,6 +1881,7 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
             float(env("HUB_DOORBELL_MAX_S", str(DOORBELL_MAX_S))),
             cursor,
             lambda c: write_private(since_path(), str(c)),
+            lambda found: quiet_hold(sid, token, found),
         )
     except HubError:
         return 0  # token revoked or session gone

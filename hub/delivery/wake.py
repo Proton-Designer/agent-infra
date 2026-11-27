@@ -56,6 +56,7 @@ from hub.db.util import now as utc_now
 from hub.delivery import quota
 from hub.delivery.notify import Notifier
 from hub.messages import attention, system_posts
+from hub.rules import service as rules
 
 log = logging.getLogger("hub.wake")
 
@@ -93,6 +94,7 @@ _NAME = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
 _AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 DEFAULT_INTERVAL_S = 60
+RULES_HOLD_S = 60  # how often a wake held by a rule is looked at again
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86_400
 MAX_PER_HOUR = 30
@@ -456,6 +458,7 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
+    held: bool = False  # by the agent's rules
 
 
 @dataclass
@@ -673,6 +676,8 @@ class WakeDispatcher:
             st.senders[sender] += 1
         if room_id and seq:
             st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
+        if st.held and sender == OWNER_ID:
+            st.due = self._now()  # Ayman's own words do not wait behind a rules hold
         if first:
             interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
             if wake.get("type") in GITHUB_TYPES:
@@ -717,6 +722,10 @@ class WakeDispatcher:
         quiet, ends = quiet_state(qh, self._clock(), self.default_tz)
         if quiet and ends is not None:
             st.due = ends.timestamp()  # hold: one coalesced wake when quiet hours end
+            return
+        st.held = await rules.hold_wake(self.db, agent_id)
+        if st.held:  # rule quiet_hours_no_wakes: keep it, one coalesced wake once the rule lifts
+            st.due = self._now() + RULES_HOLD_S
             return
         recent = await self._recent_wakes(agent_id)
         if len(recent) >= self.max_per_hour:

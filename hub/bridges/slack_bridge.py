@@ -373,7 +373,9 @@ class SlackBridge(DoorbellCore):
         ):  # the console kill switch (Security page): held, nothing is dropped
             await self._suppress("switched_off")
             return False
-        if (why := await self._gate()) is not None:
+        if (
+            why := await self._gate(wakes=False)
+        ) is not None:  # this carries messages: not a doorbell
             await self._suppress(why)
             return False
         since = self._ts(self._clock() - timedelta(hours=1))
