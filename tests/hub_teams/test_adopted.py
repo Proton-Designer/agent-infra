@@ -332,5 +332,5 @@ def test_an_adopted_member_gets_the_agent_tool_disallowed_only_when_the_team_say
     s = parse_spec(d, (tmp_path.parent,))
     for m in s.members:
         sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
-        assert ("--disallowedTools Agent \\\n  --mcp-config" in sh) is forbidden, sh
+        assert ("--disallowedTools Agent Workflow \\\n  --mcp-config" in sh) is forbidden, sh
         assert ("--disallowedTools" in sh) is forbidden and "--settings" not in sh

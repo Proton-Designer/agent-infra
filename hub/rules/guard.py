@@ -1,12 +1,13 @@
 """A locked rule is Ayman's floor, so nobody else may change a team so that one stops applying to somebody (his decision on
-the R1 review). The change is tried in a transaction that is always rolled back; if an agent ends up with a lower floor, the
-change is refused (403, with the rules named) and recorded as a violation by whoever asked. Ayman is never stopped.
+the R1 review). Every write that archives a team or changes its members goes through guarded_write(): the floors are read
+before and after inside the same transaction, and a lower one rolls it back (403) and records a violation by whoever asked.
 
 Floors are compared per ruleset, so a locked rule of a mode that is not active now counts too."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import aiosqlite
@@ -55,69 +56,57 @@ def lowered(before: Floors, after: Floors) -> list[str]:
 
 
 class _Undo(Exception):
-    def __init__(self, lost: dict[str, list[str]]) -> None:
-        super().__init__()
-        self.lost = lost
+    """Rolls the transaction back (a refused change, or one that was only tried)."""
 
 
-async def check(
+@asynccontextmanager
+async def guarded_write(
     db: Database,
     ctx: AuthContext,
+    team_id: str,
     what: str,
-    agent_ids: Iterable[str],
-    change: Callable[[aiosqlite.Connection], Awaitable[None]],
-) -> None:
-    """Raise 403 if applying `change` would lower a locked floor of any of `agent_ids`. Writes nothing of the change."""
-    if ctx.agent_id == "ayman" and ctx.tier == "owner":
-        return
+    *,
+    by: str | None = None,
+    dry: bool = False,
+) -> AsyncIterator[aiosqlite.Connection]:
+    """THE write transaction for anything that archives a team or changes who is in it and as what. If a member of the team
+    comes out of it with a lower locked floor, nothing is written and the caller gets 403. Ayman is never stopped, nor is
+    work he asked for (`by`). `dry` writes nothing either way: it asks whether a later change would be allowed."""
+    trusted = (ctx.agent_id == "ayman" and ctx.tier == "owner") or by == "ayman"
     lost: dict[str, list[str]] = {}
     try:
         async with db.write() as c:
             before: dict[str, Floors] = {}
-            for a in set(agent_ids):
+            if not trusted:
                 # an identity the provision run has not created yet has nothing that could stop applying
-                if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (a,)):
-                    before[a] = await floors(db, a)
-            await change(c)
-            for a, had in before.items():
-                if gone := lowered(had, await floors(db, a)):
-                    lost[a] = gone
-            raise _Undo(lost)
-    except _Undo as undone:
-        lost = undone.lost
+                for row in await db.fetchall(
+                    "SELECT m.agent_id FROM team_members m JOIN agents a ON a.id=m.agent_id"
+                    " WHERE m.team_id=? AND m.removed_at IS NULL",
+                    (team_id,),
+                ):
+                    before[row["agent_id"]] = await floors(db, row["agent_id"])
+            yield c
+            for agent_id, had in before.items():
+                if gone := lowered(had, await floors(db, agent_id)):
+                    lost[agent_id] = gone
+            if lost or dry:
+                raise _Undo
+    except _Undo:
+        pass
     if not lost:
         return
     keys = sorted({k for gone in lost.values() for k in gone})
-    detail = f"refused {what}: it would drop locked rule(s) {', '.join(keys)} for {', '.join(sorted(lost))}"
+    detail = f"refused {what} (team {team_id}): it would drop locked rule(s) {', '.join(keys)} for {', '.join(sorted(lost))}"
     await service.record_violation(db, ctx.agent_id, keys[0], detail, "hub")
     raise HubError(
         403, f"only Ayman can do this: it would drop the locked rule(s) {', '.join(keys)}"
     )
 
 
-async def check_role_changes(
-    db: Database, ctx: AuthContext, team_id: str, roles: Mapping[str, str]
-) -> None:
-    async def change(c: aiosqlite.Connection) -> None:
-        for agent_id, role in roles.items():
-            await c.execute(
-                "UPDATE team_members SET role_key=? WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
-                (role, team_id, agent_id),
-            )
-
-    await check(db, ctx, f"a role change in team {team_id}", roles, change)
-
-
-async def check_leaving(
-    db: Database, ctx: AuthContext, team_id: str, agent_ids: Iterable[str]
-) -> None:
-    ids = list(agent_ids)
-
-    async def change(c: aiosqlite.Connection) -> None:
-        for agent_id in ids:
-            await c.execute(
-                "UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?",
-                ("now", team_id, agent_id),
-            )
-
-    await check(db, ctx, f"removing members from team {team_id}", ids, change)
+async def check_leaving(db: Database, ctx: AuthContext, team_id: str) -> None:
+    """Would everyone leaving (the team being archived later by a host run) be allowed? Writes nothing."""
+    async with guarded_write(db, ctx, team_id, "archiving the team", dry=True) as c:
+        await c.execute(
+            "UPDATE team_members SET removed_at='now' WHERE team_id=? AND removed_at IS NULL",
+            (team_id,),
+        )
