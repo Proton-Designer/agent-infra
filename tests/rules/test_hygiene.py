@@ -196,13 +196,16 @@ async def test_the_cli_moves_cards_named_by_a_git_range(hub, tmp_path):
     git("commit", "-q", "--allow-empty", "-m", "TASK-55: done")
     new = git("rev-parse", "HEAD")
     path = (await hub.db.fetchone("PRAGMA database_list"))["file"]
+    # what a deploy or a worktree passes is not the team's folder itself: the repository behind it counts
+    other = tmp_path / "deploy checkout"
+    git("worktree", "add", "-q", "--detach", str(other))
     p = subprocess.run(
-        [sys.executable, "-m", "hub", "pipeline-refs", "merged", "--repo", str(repo), "--range",
+        [sys.executable, "-m", "hub", "pipeline-refs", "deployed", "--repo", str(other), "--range",
          f"{old}..{new}", "--db", path],
         cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
     )  # fmt: skip
     assert p.returncode == 0, p.stderr
-    assert f"1 card(s) moved {tid}" in p.stdout and await state_of(hub, tid) == "review"
+    assert f"1 card(s) moved {tid}" in p.stdout and await state_of(hub, tid) == "completed"
 
 
 def test_the_installed_hooks_report_only_what_reaches_main_and_spare_foreign_hooks(tmp_path):

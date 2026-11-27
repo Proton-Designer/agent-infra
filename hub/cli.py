@@ -85,6 +85,19 @@ def digest_cmd(
         raise typer.Exit(1) from e
 
 
+def _main_checkout(repo: str) -> str:
+    """The repository's own folder, also when `repo` is one of its worktrees (the deploy checkout, an engineer's): the parent of the
+    shared .git directory. That is what a team's home folder is compared with."""
+    got = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )  # fmt: skip
+    common = Path(got.stdout.strip())
+    return str(
+        (common.parent if got.returncode == 0 and common.name == ".git" else Path(repo)).resolve()
+    )
+
+
 @app.command("pipeline-refs")
 def pipeline_refs(
     event: str = typer.Argument(..., help="merged | deployed"),
@@ -111,7 +124,7 @@ def pipeline_refs(
         raise typer.Exit(1)
     sha = rev_range.rpartition("..")[2]
     subjects = log.stdout.splitlines()
-    here = str(Path(repo).resolve())
+    here = _main_checkout(repo)
 
     async def go(d: Database) -> hygiene.Applied:
         return await hygiene.apply_refs(d, None, event, sha, subjects, here)

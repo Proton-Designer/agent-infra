@@ -155,6 +155,24 @@ def test_second_deploy_moves_the_same_dir_and_status_prints_the_deployed_sha(rig
     assert f"deployed {rig.b[:7]}" in out and "0 commit(s) ahead" in out
 
 
+def test_a_deploy_tells_the_hub_which_commits_went_live_naming_the_source_repo(rig):
+    (rig.data / "hub").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    (rig.data / "hub").chmod(0o700)
+    (rig.data / "hub" / "hub.db").write_text("")  # the fake uv never opens it
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert "pipeline-refs" not in (rig.tmp / "uvlog").read_text()  # nothing was live before
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr
+    told = [
+        x for x in (rig.tmp / "uvlog").read_text().splitlines() if "-m hub pipeline-refs" in x
+    ]  # what ops runs
+    assert len(told) == 1 and "pipeline cards NOT updated" not in r.stdout
+    assert told[0].endswith(
+        f"-m hub pipeline-refs deployed --repo {rig.src.resolve()} --range {rig.a}..{rig.b}"
+    )
+
+
 def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(rig):
     assert rig.run("deploy", rig.a).returncode == 0
     (rig.tmp / "bad_sha").write_text(rig.b)  # brain-mcp... every service is unhealthy on B
