@@ -78,7 +78,7 @@ def matches(
     )
 
 
-def _strictness(entry: Entry | None, value: Any) -> int:
+def strictness(entry: Entry | None, value: Any) -> int:
     """Larger = stricter. Text has no order."""
     if entry is None:
         return 0
@@ -135,7 +135,7 @@ def resolve(
             if not matches(r.scope_kind, r.scope_id, r.conditions, agent, r.locked):
                 continue
             entry = catalog.get(r.key)
-            order = (RANK[r.scope_kind], is_mode, started, _strictness(entry, r.value), r.id)
+            order = (RANK[r.scope_kind], is_mode, started, strictness(entry, r.value), r.id)
             found.setdefault(r.key, []).append((order, r))
 
     out: list[dict[str, Any]] = []
@@ -144,13 +144,13 @@ def resolve(
         ranked = [r for _, r in sorted(found[key], key=lambda c: c[0], reverse=True)]
         floors = [r for r in ranked if r.locked]
         floor = max(
-            floors, key=lambda r: _strictness(entry, r.value), default=None
+            floors, key=lambda r: strictness(entry, r.value), default=None
         )  # first = most specific
         winner = next((r for r in ranked if not r.locked), None)
         if floor is not None and (
             winner is None
             or entry is None  # text has no order: a locked text is simply the text
-            or _strictness(entry, floor.value) >= _strictness(entry, winner.value)
+            or strictness(entry, floor.value) >= strictness(entry, winner.value)
         ):
             winner = floor
         assert winner is not None
@@ -171,7 +171,9 @@ def resolve(
         )
 
     canonical = json.dumps(
-        [[r["key"], r["value"], r["locked"]] for r in out], sort_keys=True, separators=(",", ":")
+        [[r["key"], r["value"], r["locked"], r["enforcement"]] for r in out],
+        sort_keys=True,
+        separators=(",", ":"),
     )
     digest = hashlib.sha256(canonical.encode()).hexdigest()
     return {"hash": digest, "rules": out, "text": render(out, digest, catalog)}

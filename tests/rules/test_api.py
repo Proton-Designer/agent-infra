@@ -375,3 +375,19 @@ async def test_a_member_not_created_yet_already_resolves(tmp_path):
             )
         out = await service.resolve_agent(db, "agent-hub-eng9")
         assert values(out)["no_subagents"] is True and out["platform"] == "claude_code"
+
+
+async def test_no_false_drift_for_an_agent_that_reads_with_its_repo(tmp_path):
+    async with rig(tmp_path) as (_, call, *_):
+        body = {
+            "scope_kind": "all",
+            "rule_key": "no_push_main",
+            "value": True,
+            "conditions": {"repo": "web"},
+        }
+        assert (
+            await call("ayman", "POST", "/rulesets/default/rules", json=body)
+        ).status_code == 201
+        await call("solo", "GET", "/me?repo=web")
+        seen = (await call("ayman", "GET", "/preview?agent=solo")).json()
+        assert seen["hash"] == seen["loaded_hash"] and "no_push_main" in values(seen)

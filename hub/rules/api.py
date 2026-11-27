@@ -241,6 +241,15 @@ async def get_preview(
     return await service.preview(db, agent, repo)
 
 
+@router.post("/preview-switch")
+async def post_preview_switch(
+    body: dict[str, Any] = Body(...),
+    _: AuthContext = Depends(owner),
+    db: Database = Depends(get_db),
+):
+    return await service.preview_switch(db, body.get("target"), body.get("ruleset"))
+
+
 @router.post("/affects")
 async def post_affects(
     request: Request,

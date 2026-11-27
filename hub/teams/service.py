@@ -16,6 +16,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.rooms.errors import HubError
+from hub.rules import guard as rule_locks
 from hub.rules import service as rules
 from hub.teams import common as cm
 from hub.teams import provision
@@ -558,6 +559,10 @@ async def update_team(
         ):
             raise HubError(422, f"{k} too long")
         sets[k] = v
+    if "lead_agent_id" in sets:  # the old and the new lead change role
+        await rule_locks.check_role_changes(
+            db, ctx, team["id"], {sets["lead_agent_id"]: "lead", team["lead_agent_id"]: "manager"}
+        )
     ts = now()
     needs_run = any(k in sets for k in ("policies", "home_dir", "host"))
     run = None
@@ -613,6 +618,9 @@ async def delete_team(
         raise HubError(409, "team is already archived")
     if delete_files and not confirm:
         raise HubError(422, "delete_files needs confirm=1 (it removes the team's home directory)")
+    await rule_locks.check_leaving(
+        db, ctx, team["id"], [r["agent_id"] for r in await _active(db, team["id"])]
+    )
     ts = now()
     run = None
     async with db.write() as c:
@@ -877,6 +885,8 @@ async def update_member(
             raise HubError(422, "parent must be an active member")
         if _would_cycle(rows, agent_id, np):
             raise HubError(409, "that would create a cycle in the hierarchy")
+    if "role_key" in f and f["role_key"] != me["role_key"]:
+        await rule_locks.check_role_changes(db, ctx, team["id"], {agent_id: f["role_key"]})
     cols = ", ".join(f"{k}=?" for k in f)  # keys validated against `allowed`
     async with db.write() as c:
         await c.execute(
@@ -909,6 +919,7 @@ async def remove_member(
         raise HubError(404, "member not found")
     if agent_id == team["lead_agent_id"]:
         raise HubError(409, "the lead cannot be removed; change lead_agent_id first")
+    await rule_locks.check_leaving(db, ctx, team["id"], [agent_id])
     ts = now()
     async with db.write() as c:
         await c.execute(
