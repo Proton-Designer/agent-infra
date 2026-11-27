@@ -60,3 +60,6 @@
   .r-cols, .r-cols.r-editor { grid-template-columns:minmax(0,1fr); }
   .r-tree { max-height:240px; overflow:auto; }
 }
+.rules input[type=number], .rules input[type=time], .rules input[type=datetime-local] { width:100%; min-height:38px; padding:6px 11px; border:1px solid var(--line2); border-radius:var(--r-sm); background:var(--s2); color:var(--fg); font:inherit; }
+.rules button, .rules .btn, .rules summary.btn { white-space:nowrap; flex:none; }
+.rules .r-row > div:first-child { min-width:0; }

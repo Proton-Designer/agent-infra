@@ -29,7 +29,7 @@
 
 <div class="r-main">
 <section class="r-card" aria-label="Rules of this layer">
-<h2>{{ layer_name }} <span class="muted">{{ layer_kind }} · rules set here</span></h2>
+<h2>{{ layer_name }} <span class="muted">{% if layer != "all" %}{{ layer_kind }} · {% endif %}rules set here</span></h2>
 {% for r in rules %}<div class="r-rule" data-rule="{{ r.rule_key }}">
 <div class="r-row"><div><strong>{{ r.title }}</strong> <span class="badge">{{ r.shown }}</span>{% if r.locked %} <span class="badge r-lock">Locked floor</span>{% endif %}
 {% if r.where or r.note %}<div class="muted">{{ r.where }}{% if r.where and r.note %} · {% endif %}{{ r.note }}</div>{% endif %}</div>
