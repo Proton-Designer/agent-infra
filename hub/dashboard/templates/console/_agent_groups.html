@@ -1,4 +1,4 @@
-<div id="agent-groups" hx-get="/dashboard/fragments/agent-cards" hx-trigger="every 5s" hx-swap="outerHTML">
+<div id="agent-groups" data-qa="agent-groups" hx-get="/dashboard/fragments/agent-cards" hx-trigger="every 5s" hx-swap="outerHTML">
 <p class="muted">{{ cards.online }} of {{ cards.total }} AI agents online · background services (programs, not AI) are on the <a href="/dashboard/security#services">Security</a> page</p>
 {% for d in cards.devices %}
 <section class="device">

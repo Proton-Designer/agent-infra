@@ -49,19 +49,28 @@ BROWSERS = (
 )  # fmt: skip
 PROD_PORT = 8700
 SIZES = (("desktop", 1440, 900, False), ("phone", 390, 844, True))
-# (name, path, CSS selectors that must exist, text that must appear [lower-cased])
+
+
+# The script finds things ONLY by their data-qa hook (never by wording, tags or layout, which change with every redesign);
+# tests/console/test_qa_hooks.py fails `make check` when a hook named here is gone from the console.
+def q(name: str, key: str | None = None) -> str:
+    """The CSS selector of one hook; `key` picks one of several by its data-qa-id."""
+    return f'[data-qa="{name}"]' + ("" if key is None else f'[data-qa-id="{key}"]')
+
+
+# (name, path, selectors that must exist, seeded data that must appear [lower-cased]: never the console's own wording)
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("overview", "/dashboard", ("#statusbar", "#needs-list", "#online-list", "#feed"), ("needs you",)),
-    ("agents", "/dashboard/agents", (), ("cc-mini-dev",)),
-    ("work", "/dashboard/work", ("#loose", "#health"), ("directives",)),
-    ("channels", "/dashboard/channels", (), ("#general",)),
-    ("room", "/dashboard/channels/room-general", ("#feed", "#post-form"), ("console qa started",)),
-    ("brain", "/dashboard/brain", (), ()),
-    ("rules", "/dashboard/rules", ("#rules-root", ".mode-pill"), ("overnight build", "locked floors")),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", ("#rules-root .r-tree", "#r-effective .r-eff"), ("add a rule",)),
-    ("rules-schedule", "/dashboard/rules/overnight-build", ("#rules-root .r-days",), ("add a window",)),
-    ("security", "/dashboard/security", ("#toggles",), ()),
-    ("setup", "/dashboard/setup", ("#setup",), ("connect your apps",)),
+    ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards")), ()),
+    ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
+    ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
+    ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
+    ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
+    ("brain", "/dashboard/brain", (q("brain"),), ()),
+    ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-tree"), q("rules-effective-row"), q("rules-add")), ()),
+    ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
+    ("security", "/dashboard/security", (q("toggles"),), ()),
+    ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
     ("classic", "/dashboard/classic", (), ()),
 )  # fmt: skip
 AGENTS = (  # id, kind, tier, machine
@@ -604,22 +613,33 @@ def step(
     return res
 
 
+def there(p: Any, selector: str) -> bool:
+    return bool(p.js(f"!!document.querySelector({json.dumps(selector)})"))
+
+
+def text_of(p: Any, selector: str) -> str:
+    return str(p.js(f"(document.querySelector({json.dumps(selector)})||{{}}).innerText || ''"))
+
+
+def appear(p: Any, selector: str, what: str) -> None:
+    until(p, f"!!document.querySelector({json.dumps(selector)})", what)
+
+
 def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
-    """Directives (the Work page, TASK-162): the loose-tasks section loads, shows open tasks only, and the toggle adds finished ones.
-    The old goals board with its create/move/confirm flows is retired; those flows no longer exist."""
+    """The Work page's loose tasks (TASK-189): open tasks by default, the finished ones behind their own toggle."""
 
     def loose_open_then_done() -> str:
         p.goto(base + "/dashboard/work", 0.6)
-        until(p, "!!document.querySelector('#loose .lcard')", "loose task cards")
-        if p.js("document.querySelector('#loose').innerText.includes('Write the runbook')"):
-            raise QaError("a completed task is shown before 'Show completed' is ticked")
-        p.click('#loose input[name="done"]')
+        appear(p, q("loose-task"), "loose tasks")
+        if "Write the runbook" in text_of(p, q("loose")):
+            raise QaError("a completed task is shown before the finished ones are opened")
+        p.click(q("loose-done-toggle"))
         until(
             p,
-            "document.querySelector('#loose').innerText.includes('Write the runbook')",
-            "completed tasks after 'Show completed'",
+            f"document.querySelector({json.dumps(q('loose'))}).innerText.includes('Write the runbook')",
+            "finished tasks",
         )
-        return "open tasks by default; 'Show completed' adds the finished ones"
+        return "open tasks by default; the Done toggle adds the finished ones"
 
     return [step(p, "work-loose-tasks", loose_open_then_done, out)]
 
@@ -629,27 +649,21 @@ def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
 
     def post() -> str:
         p.goto(base + "/dashboard/channels", 0.6)
-        p.click('a[href$="/room-general"]')
-        until(p, "location.pathname.endsWith('/room-general')", "the room page")
+        p.click(q("room-link", "room-general"))
+        appear(p, q("feed"), "the room's feed")
+        until(p, f"!!document.querySelector({json.dumps(q('feed-state'))}) && "
+              f"!document.querySelector({json.dumps(q('feed-state'))}).textContent.includes('connecting')", "the live feed")  # fmt: skip
+        state = text_of(p, q("feed-state")).strip()
+        p.type_text(q("post-body"), "@cc-mini-dev " + marker)
+        p.click(q("post-send"))
         until(
             p,
-            "!document.getElementById('feed-state').textContent.includes('connecting')",
-            "the live feed to connect",
+            f"document.querySelector({json.dumps(q('feed'))}).innerText.includes({json.dumps(marker)})",
+            "the post in the feed",
         )
-        state = p.js("document.getElementById('feed-state').textContent.trim()")
-        p.type_text("#post-form textarea[name=body]", "@cc-mini-dev " + marker)
-        p.click("#post-form button.primary")
-        until(
-            p,
-            f"document.getElementById('feed').innerText.includes({json.dumps(marker)})",
-            "the post in the live feed",
-        )
-        until(p, "!!document.querySelector('#post-form .ok, #post-form .err')", "the post result")
-        if p.js("!!document.querySelector('#post-form .err')"):
-            raise QaError(
-                "post failed: "
-                + str(p.js("document.querySelector('#post-form .err').textContent"))[:100]
-            )
+        appear(p, f"{q('post-ok')}, {q('post-err')}", "the post result")
+        if there(p, q("post-err")):
+            raise QaError("post failed: " + text_of(p, q("post-err"))[:100])
         return f"posted with a mention; appeared in the feed (feed state: {state})"
 
     return [step(p, "channels-post-mention", post, out)]
@@ -661,16 +675,17 @@ def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     def open_drawer() -> None:
         p.goto(base + "/dashboard/agents", 0.6)
-        p.click(f'button[hx-get*="{agent}"]', "Details")
-        until(p, "!!document.getElementById('drawer-actions')", "the agent drawer")
+        appear(p, q("agent-details", agent), "the agent card")
+        p.click(q("agent-details", agent))
+        appear(p, q("agent-actions"), "the agent drawer")
 
     def rotate() -> str:
         open_drawer()
-        p.click("#drawer-actions button", "Rotate token")
-        until(p, "!!document.querySelector('#drawer-actions .confirm')", "the rotate confirm")
-        p.click("#drawer-actions .confirm button.danger")
-        until(p, "!!document.getElementById('new-token')", "the new token")
-        t = str(p.js("document.getElementById('new-token').textContent")).strip()
+        p.click(q("agent-rotate"))
+        appear(p, q("agent-confirm"), "the rotate confirm")
+        p.click(q("agent-confirm-yes"))
+        appear(p, q("new-token"), "the new token")
+        t = text_of(p, q("new-token")).strip()
         if len(t) < 20:
             raise QaError("the shown token looks too short")
         tok["t"] = t
@@ -678,7 +693,7 @@ def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     def gone() -> None:
         open_drawer()
-        if p.js("!!document.getElementById('new-token')"):
+        if there(p, q("new-token")):
             raise QaError("a token element is on the page after reload")
         if tok.get("t") and tok["t"] in str(p.js("document.documentElement.outerHTML")):
             raise QaError("the token is still in the page after reload")
@@ -693,33 +708,26 @@ def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     def toggle() -> str:
         p.goto(base + "/dashboard/security", 0.6)
-        if not p.js("!!document.querySelector('#toggles button.danger')"):
-            chips = str(p.js("document.getElementById('toggles').innerText"))
-            if "not enabled" not in chips:
-                raise QaError("no toggle button and no 'not enabled' state: " + chips[:80])
+        if not there(p, q("toggle-off")):
+            if not there(p, q("toggles")):
+                raise QaError("no switches section at all")
             raise QaSkip(
                 "the dev hub has no Slack ring/bridge, so there is no switch to flip: the off/cancel/confirm/on path is NOT tested here"
             )
-        p.click("#toggles button.danger", "Switch off")
-        until(p, "!!document.querySelector('#toggles .confirm')", "the switch-off confirm")
-        p.click("#toggles .confirm button", "Cancel")
-        until(p, "!document.querySelector('#toggles .confirm')", "the confirm to close")
-        if "switched OFF" in str(p.js("document.getElementById('toggles').innerText")):
+        p.click(q("toggle-off"))
+        appear(p, q("toggle-confirm"), "the switch-off confirm")
+        p.click(q("toggle-cancel"))
+        until(
+            p, f"!document.querySelector({json.dumps(q('toggle-confirm'))})", "the confirm to close"
+        )
+        if there(p, q("toggle-on")):
             raise QaError("cancel switched it off")
-        p.click("#toggles button.danger", "Switch off")
-        until(p, "!!document.querySelector('#toggles .confirm')", "the switch-off confirm (2nd)")
-        p.click("#toggles .confirm button.danger")
-        until(
-            p,
-            "document.getElementById('toggles').innerText.includes('switched OFF')",
-            "it to switch off",
-        )
-        p.click("#toggles button", "Switch on")
-        until(
-            p,
-            "!document.getElementById('toggles').innerText.includes('switched OFF')",
-            "it to switch on again",
-        )
+        p.click(q("toggle-off"))
+        appear(p, q("toggle-confirm"), "the switch-off confirm (2nd)")
+        p.click(q("toggle-confirm-yes"))
+        appear(p, q("toggle-on"), "it to switch off")
+        p.click(q("toggle-on"))
+        until(p, f"!document.querySelector({json.dumps(q('toggle-on'))})", "it to switch on again")
         return "off -> cancel (still on) -> confirm (off) -> on"
 
     return [step(p, "security-toggle", toggle, out)]
@@ -727,38 +735,42 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
 def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """R3: real clicks on the Rules screens (htmx under the console's CSP)."""
+    agent = "cc-mini-dev"
 
     def add_rule() -> str:
-        p.goto(base + "/dashboard/rules/default?layer=agent:cc-mini-dev", 0.6)
-        p.type_text("input[list=r-catalog]", "report_max_lines")
-        p.click("#rules-root h2")  # leaving the box fires `change`: the value control loads
-        until(p, "!!document.querySelector('#r-value input[type=number]')", "the number control")
-        p.click("#rules-root button.primary", "Add")
-        until(p, "!!document.querySelector('.r-ask')", "the affects-N confirm")
-        reach = str(p.js("document.querySelector('.r-ask strong').textContent"))
-        p.click(".r-ask button.primary", "Apply")
-        until(p, "!!document.querySelector('[data-rule=report_max_lines]')", "the new rule")
+        p.goto(base + f"/dashboard/rules/default?layer=agent:{agent}", 0.6)
+        p.type_text(q("rule-key"), "report_max_lines")
+        p.click(q("rules-layer-title"))  # leaving the box fires `change`: the value control loads
+        until(
+            p,
+            f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
+            "the number control",
+        )
+        p.click(q("rule-add"))
+        appear(p, q("rules-confirm"), "the affects-N confirm")
+        reach = text_of(p, q("rules-reach"))
+        p.click(q("rules-confirm-yes"))
+        appear(p, q("rule", "report_max_lines"), "the new rule")
         return reach
 
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
-        until(p, "!!document.getElementById('ad-cc-mini-dev')", "the agent card")
-        p.click("#ad-cc-mini-dev")
-        until(p, "!!document.querySelector('.dr-tabs')", "the drawer tabs")
-        p.click(".dr-tabs button", "Rules")
-        until(p, "!!document.querySelector('#drawer-body .r-eff')", "the effective rules")
-        return (
-            str(p.js("document.querySelectorAll('#drawer-body .r-eff').length")) + " rules listed"
-        )
+        appear(p, q("agent-details", agent), "the agent card")
+        p.click(q("agent-details", agent))
+        appear(p, q("drawer-tab-rules"), "the drawer tabs")
+        p.click(q("drawer-tab-rules"))
+        appear(p, q("rules-effective-row"), "the effective rules")
+        count = p.js(f"document.querySelectorAll({json.dumps(q('rules-effective-row'))}).length")
+        return f"{count} rules listed"
 
     def back_to_default() -> str:
         p.goto(base + "/dashboard/rules", 0.6)
-        until(p, "!!document.querySelector('.mode-pill')", "the mode pill")
-        p.click(".r-live button", "Back to default")
-        until(p, "!!document.querySelector('.r-ask')", "the affects-N confirm")
-        reach = str(p.js("document.querySelector('.r-ask strong').textContent"))
-        p.click(".r-ask button.primary", "Switch")
-        until(p, "!document.querySelector('.mode-pill')", "the pill to go")
+        appear(p, q("mode-pill"), "the mode pill")
+        p.click(q("rules-back-to-default"))
+        appear(p, q("rules-confirm"), "the affects-N confirm")
+        reach = text_of(p, q("rules-reach"))
+        p.click(q("rules-confirm-yes"))
+        until(p, f"!document.querySelector({json.dumps(q('mode-pill'))})", "the pill to go")
         return f"{reach}; pill gone"
 
     return [

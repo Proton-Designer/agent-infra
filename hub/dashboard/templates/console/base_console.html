@@ -42,7 +42,7 @@
 <h1>{% for key, label, href, icon in nav %}{% if key == active %}{{ label }}{% endif %}{% endfor %}</h1>
 <button type="button" class="cmdk hide-m" data-act="palette" aria-label="Open the command palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search <span class="kbd">⌘K</span></button>
 <div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="load, every 30s, rules-changed from:body" hx-swap="innerHTML"></div>
-<div class="status" id="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
+<div class="status" id="statusbar" data-qa="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "console/_statusbar.html" %}
 </div>
 </header>
