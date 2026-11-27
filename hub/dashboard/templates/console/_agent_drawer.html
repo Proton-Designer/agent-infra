@@ -3,6 +3,7 @@
 {% set c = d.card %}{% set pp = d.pp %}{% set t = d.team %}
 <div class="drawer-body" id="drawer-body">
 <header class="drawer-head dr-head"><h3 id="tp-title">{{ d.name }} <span class="muted">{{ d.id }}</span></h3><span class="drawer-tools"><button type="button" hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
+<div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="true" class="on">Overview</button><button type="button" role="tab" aria-selected="false" hx-get="/dashboard/agents/{{ d.id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Rules</button></div>
 <div class="dr-body tp-body">
 <section><h4>Identity</h4><dl class="ap-dl">
 <dt>Id</dt><dd>{{ d.id }}</dd>

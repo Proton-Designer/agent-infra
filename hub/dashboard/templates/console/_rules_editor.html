@@ -1,0 +1,108 @@
+{# R3: one preset, browsed by layer. Names, notes and rule text are untrusted: never mark them safe. #}
+<div id="rules-root" class="wide rules">
+{% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
+{% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p><a class="btn" href="/dashboard/rules">Back to Rules</a></section>{% else %}
+{% set post = "/dashboard/rules-do/" ~ (rs.id|urlencode) %}
+<header class="r-head r-title"><div><a href="/dashboard/rules">Rules</a> <span class="muted">/</span> <h2>{{ rs.name }}</h2>
+<span class="badge">{{ "Always on" if rs.is_default else "Mode" }}</span>{% if rs.description %}<p class="muted">{{ rs.description }}</p>{% endif %}</div>
+{% if not rs.is_default %}<details class="r-apply"><summary class="btn">Rename or delete…</summary>
+<form class="r-form" hx-post="{{ post }}/preset" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}">
+<label>Name<input type="text" name="name" required maxlength="80" value="{{ rs.name }}"></label>
+<label>What it is for<input type="text" name="description" maxlength="300" value="{{ rs.description }}"></label>
+<button type="submit">Save</button></form>
+<form hx-post="{{ post }}/preset-delete" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Delete this preset, its rules and its schedules?"><button type="submit" class="danger">Delete preset</button></form>
+</details>{% endif %}
+</header>
+
+{% if ask %}<section class="r-card r-ask" aria-label="Confirm the change">
+<h2>{{ ask.what }}?</h2>
+<p><strong>Affects {{ ask.reach.count }} agent{{ "" if ask.reach.count == 1 else "s" }}</strong>{% if ask.reach.names %}: {{ ask.reach.names|join(", ") }}{% if ask.reach.more %} and {{ ask.reach.more }} more{% endif %}{% endif %}.</p>
+<div class="row"><form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML">{% for k, v in ask.fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="primary">{{ ask.button }}</button></form>
+<a class="btn" href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ layer|urlencode }}">Cancel</a></div>
+</section>{% endif %}
+
+<div class="r-cols r-editor">
+<nav class="r-card r-tree" aria-label="Layers">
+{% for group in tree %}{% if group.title and group.nodes %}<h4>{{ group.title }}</h4>{% endif %}
+{% for n in group.nodes %}<a href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ n.layer|urlencode }}"{% if n.on %} class="on" aria-current="true"{% endif %}><span>{{ n.label }}</span>{% if n.count %}<span class="badge">{{ n.count }}</span>{% endif %}</a>{% endfor %}{% endfor %}
+</nav>
+
+<div class="r-main">
+<section class="r-card" aria-label="Rules of this layer">
+<h2>{{ layer_name }} <span class="muted">{{ layer_kind }} · rules set here</span></h2>
+{% for r in rules %}<div class="r-rule" data-rule="{{ r.rule_key }}">
+<div class="r-row"><div><strong>{{ r.title }}</strong> <span class="badge">{{ r.shown }}</span>{% if r.locked %} <span class="badge r-lock">Locked floor</span>{% endif %}
+{% if r.where or r.note %}<div class="muted">{{ r.where }}{% if r.where and r.note %} · {% endif %}{{ r.note }}</div>{% endif %}</div>
+<form hx-post="{{ post }}/rule-remove" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form></div>
+<details><summary>Edit</summary>
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><input type="hidden" name="rule_key" value="{{ r.rule_key }}">
+{% with entry = r.entry, value = r.value %}{% include "console/_rules_value.html" %}{% endwith %}
+<label class="r-check"><input type="checkbox" name="locked" value="1"{% if r.locked %} checked{% endif %}> Locked floor</label>
+<label>Only in repo<input type="text" name="repo" maxlength="120" value="{{ (r.conditions or {}).get('repo', '') }}"></label>
+<label>Only on machine<input type="text" name="machine" maxlength="80" value="{{ (r.conditions or {}).get('machine', '') }}"></label>
+<label>Note<input type="text" name="note" maxlength="300" value="{{ r.note or '' }}"></label>
+<button type="submit">Save…</button>
+</form></details>
+</div>{% else %}<p class="muted">Nothing is set for this layer in {{ rs.name }}.</p>{% endfor %}
+</section>
+
+<section class="r-card" aria-label="Add a rule">
+<h2>Add a rule <span class="muted">to {{ layer_name }}</span></h2>
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<input type="hidden" name="layer" value="{{ layer }}">
+<label>Rule (type to search)<input type="search" name="rule_key" list="r-catalog" required autocomplete="off" hx-get="/dashboard/rules-do/value-field" hx-trigger="change" hx-target="#r-value" hx-swap="innerHTML" hx-sync="this:replace"></label>
+<datalist id="r-catalog">{% for c in catalog %}<option value="{{ c.key }}">{{ c.title }}</option>{% endfor %}</datalist>
+<div id="r-value" class="r-value"><label>Value<input type="text" name="value" maxlength="500" placeholder="pick a rule first"></label></div>
+<label class="r-check"><input type="checkbox" name="locked" value="1"> Locked floor</label>
+<label>Only in repo<input type="text" name="repo" maxlength="120"></label>
+<label>Only on machine<input type="text" name="machine" maxlength="80"></label>
+<label>Note<input type="text" name="note" maxlength="300"></label>
+<button type="submit" class="primary">Add…</button>
+</form>
+<details><summary>Custom rule (free text, reminder only)</summary>
+<form class="r-form" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
+<input type="hidden" name="layer" value="{{ layer }}">
+<label>Short name<input type="text" name="custom_name" required maxlength="60" placeholder="whole tree lint"></label>
+<label class="r-wide">What the agent is told<textarea name="value" required maxlength="500" rows="3"></textarea></label>
+<button type="submit" class="primary">Add…</button>
+</form></details>
+</section>
+
+<section class="r-card" aria-label="Schedule">
+<h2>Schedule</h2>
+{% if rs.is_default %}<p class="muted">{{ rs.name }} is always in force, so it has no schedule.</p>{% else %}
+{% for s in schedules %}<div class="r-rule" data-schedule="{{ s.id }}">
+<div class="r-row"><div>{{ s.line }}</div>
+<form hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Remove this window?"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="danger">Remove</button></form></div>
+<details><summary>Edit</summary>
+<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
+<fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"{% if d in s.days %} checked{% endif %}><span>{{ name }}</span></label>{% endfor %}</fieldset>
+<label>Start<input type="time" name="start" required value="{{ s.start }}"></label>
+<label>End<input type="time" name="end" required value="{{ s.end }}"></label>
+<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}"{% if v == s.target %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label class="r-check"><input type="checkbox" name="enabled" value="1"{% if s.enabled %} checked{% endif %}> Enabled</label>
+<button type="submit">Save</button></form></details>
+</div>{% else %}<p class="muted">No windows yet.</p>{% endfor %}
+<h3>Add a window</h3>
+<form class="r-form" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ layer }}">
+<fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"><span>{{ name }}</span></label>{% endfor %}</fieldset>
+<label>Start<input type="time" name="start" required></label>
+<label>End<input type="time" name="end" required></label>
+<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
+<label class="r-check"><input type="checkbox" name="enabled" value="1" checked> Enabled</label>
+<button type="submit" class="primary">Add window</button></form>
+<p class="muted r-hint">Times are {{ tz }}; an end earlier than the start runs past midnight. Two windows for the same target may not overlap. {{ owner_note }}</p>
+{% endif %}
+</section>
+
+<section class="r-card" aria-label="Effective rules">
+<h2>Effective for <span class="muted">what one agent is under right now, from every preset in force</span></h2>
+<label>Agent<select name="agent" aria-label="Agent" hx-get="/dashboard/rules-do/effective" hx-trigger="change{% if preview_agent %}, load{% endif %}" hx-target="#r-effective" hx-swap="innerHTML">
+<option value="">Pick an agent…</option>{% for id, name in agents %}<option value="{{ id }}"{% if id == preview_agent %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<div id="r-effective" aria-live="polite"></div>
+</section>
+</div>
+</div>
+{% endif %}
+</div>

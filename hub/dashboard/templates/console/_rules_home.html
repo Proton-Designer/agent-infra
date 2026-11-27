@@ -1,0 +1,76 @@
+{# R3: the Rules landing page (presets and modes first). Every name, note and detail is untrusted text: never mark it safe. #}
+<div id="rules-root" class="wide rules">
+{% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
+{% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p></section>{% else %}
+
+<section class="r-card r-active" aria-label="Active now">
+<h4>Active now</h4>
+{% for a in live_now %}<div class="r-live">
+<div><div class="r-live-name">{{ a.name }} on {{ a.target_name }}</div>
+<div class="muted">Started {{ a.started }}, {{ a.how }}{% if a.ends %} · ends {{ a.ends }}, then back to {{ default_name }}{% else %} · stays until you change it{% endif %}</div></div>
+<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit">Back to default</button></form>
+</div>{% else %}<p class="r-live-name">Only {{ default_name }} is in force.</p>{% endfor %}
+{% if modes %}<form class="r-form r-switch" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
+<label>Switch to<select name="ruleset" aria-label="Mode">{% for id, name in modes %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
+<label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
+<button type="submit" class="primary">Switch to…</button>
+</form>
+<p class="muted r-hint">{{ owner_note }}</p>{% endif %}
+</section>
+
+<div class="r-cols">
+<div class="r-main">
+<section aria-label="Presets">
+<h2>Presets</h2>
+<div class="r-presets">
+{% for p in presets %}<article class="r-card r-preset{{ ' live' if p.live }}" data-preset="{{ p.id }}">
+<div class="r-head"><h3>{{ p.name }}</h3>
+{% if p.live %}<span class="badge r-on">Active: {{ p.live|join(", ") }}</span>{% elif p.is_default %}<span class="badge">Always on</span>{% else %}<span class="badge">Off</span>{% endif %}</div>
+{% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
+<ul class="r-chips">{% for r in p.rules %}<li>{{ r }}</li>{% else %}<li class="muted">No rules yet</li>{% endfor %}</ul>
+{% if not p.is_default %}<div class="muted r-sched">{% for s in p.schedules %}<div>{{ s }}</div>{% else %}<div>No schedule</div>{% endfor %}</div>{% endif %}
+<div class="row">
+{% if not p.is_default %}<details class="r-apply"><summary class="btn">Activate…</summary>
+<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
+<input type="hidden" name="ruleset" value="{{ p.id }}">
+<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
+<label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
+<button type="submit" class="primary">Activate</button>
+</form></details>{% endif %}
+<a class="btn" href="/dashboard/rules/{{ p.id|urlencode }}">Edit</a>
+</div>
+</article>{% endfor %}
+</div>
+<details class="r-card r-new"><summary>New preset</summary>
+<form class="r-form" hx-post="/dashboard/rules-do/rulesets" hx-target="#rules-root" hx-swap="outerHTML">
+<label>Name<input type="text" name="name" required maxlength="80" placeholder="Locked down"></label>
+<label>What it is for<input type="text" name="description" maxlength="300"></label>
+<button type="submit" class="primary">Create</button>
+</form></details>
+</section>
+
+<section class="r-card" aria-label="Locked floors">
+<h2>Always on <span class="muted">locked floors: a mode can make these stricter, never looser</span></h2>
+<ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if not r.is_default %} · {{ r.ruleset_name }}{% endif %}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
+</section>
+
+<section class="r-card" aria-label="Exceptions">
+<h2>Exceptions <span class="muted">rules for one role or one agent</span></h2>
+{% for r in exceptions %}<div class="r-row">
+<div><strong>{{ r.scope }}</strong> · {{ r.chip }} <span class="muted">{{ r.ruleset_name }}{% if r.where %} · {{ r.where }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></div>
+<form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML" hx-confirm="Remove this exception?"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove</button></form>
+</div>{% else %}<p class="muted">No exceptions.</p>{% endfor %}
+</section>
+</div>
+
+<aside class="r-card" aria-label="Recent violations">
+<h2>Violations <span class="muted">newest first</span></h2>
+{% for v in violations %}<div class="r-viol">
+<time class="muted" datetime="{{ v.at }}" title="{{ v.at }}">{{ v.when }}</time>
+<div><strong>{{ v.who }}</strong> · {{ v.title }}<div class="muted">{{ v.detail }}{% if v.source %} ({{ v.source }}){% endif %}</div></div>
+</div>{% else %}<p class="muted">None recorded.</p>{% endfor %}
+</aside>
+</div>
+{% endif %}
+</div>

@@ -277,3 +277,10 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 .sheet button.pause-row { color:var(--bad); }
 @media (max-width:1100px) { .side-foot .pause .badge { display:none; } .side-foot .pause button.danger { font-size:10px; padding:2px; white-space:normal; line-height:1.1; min-height:36px; } }
 @media (max-width:760px) { .sys-cols { grid-template-columns:minmax(0,1fr); } .sys-panel { position:fixed; left:12px; right:12px; top:auto; width:auto; margin-top:8px; } .sys-pill { flex:1; } .sys-sum { width:100%; justify-content:center; } }
+/* R3: the active-mode pill in the top bar (empty while only the default rules are in force) and the agent drawer's tabs. */
+.mode-host { flex:0 1 auto; min-width:0; } .mode-host:empty { display:none; }
+.mode-pill { display:inline-flex; align-items:center; gap:6px; max-width:100%; border:1px solid var(--line2); border-radius:999px; padding:3px 11px; background:var(--accent-soft); color:var(--accent); font-size:12.5px; font-weight:550; white-space:nowrap; }
+.mode-pill:hover { text-decoration:none; border-color:var(--accent); } .mode-dot { width:6px; height:6px; border-radius:50%; background:var(--accent); flex:none; }
+.mode-text { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.dr-tabs { display:flex; gap:4px; padding:8px 20px 0; } .dr-tabs button.on { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
+@media (max-width:760px) { .mode-host { flex-basis:100%; order:4; } }

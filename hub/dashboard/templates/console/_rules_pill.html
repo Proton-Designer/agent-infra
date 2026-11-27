@@ -1,0 +1,2 @@
+{# The top-bar mode pill: nothing at all while only the default is in force. #}
+{% if rows %}{% set a = rows[0] %}<a class="mode-pill" href="/dashboard/rules" title="{% for r in rows %}{{ r.name }} on {{ r.target_name }}{% if r.ends %} until {{ r.ends }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}"><span class="mode-dot" aria-hidden="true"></span><span class="mode-text">{{ a.name }} · {{ a.target_name }}{% if a.ends %} · until {{ a.ends }}{% endif %}{% if rows|length > 1 %} · +{{ rows|length - 1 }}{% endif %}</span></a>{% endif %}
