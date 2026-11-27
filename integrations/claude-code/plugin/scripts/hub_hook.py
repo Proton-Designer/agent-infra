@@ -539,7 +539,8 @@ def _locked_path() -> Path:
 
 
 def locked_known() -> dict[str, dict[str, Any]]:
-    """{rule key: {at, value, tools}} of the LOCKED rules any session on this machine was told in the last LOCKED_KEEP_S."""
+    """{rule key: {at, value, say, tools}} of EVERY locked rule (any enforcement tier) a session on this machine was told in the last
+    LOCKED_KEEP_S. A new context lists them all; the gate denies only on the `tools` ones."""
     try:
         got = json.loads(read_private(_locked_path()) or "{}")
         return {k: e for k, e in got.items() if time.time() - float(e["at"]) < LOCKED_KEEP_S}
@@ -547,19 +548,25 @@ def locked_known() -> dict[str, dict[str, Any]]:
         return {}
 
 
-def locked_remember(rules: list[dict[str, Any]]) -> None:
+def locked_remember(rules: list[dict[str, Any]], text: str) -> None:
+    # the hub's block is a heading and then one sentence per rule, in the order of the rules
+    lines = [ln.removeprefix("- ") for ln in text.split("\n")[1:]]
+    said = lines if len(lines) == len(rules) else [""] * len(rules)
     seen = {
         r["key"]: {
             "at": time.time(),
             "value": r.get("value"),
+            "say": say[:600],
             "tools": r.get("enforcement") == "tools",
         }
-        for r in rules
+        for r, say in zip(rules, said, strict=True)
         if r.get("locked")
     }
     if seen:
         try:
-            write_private(_locked_path(), json.dumps({**locked_known(), **seen}))
+            write_private(
+                _locked_path(), json.dumps({**locked_known(), **seen}, ensure_ascii=False)
+            )
         except OSError as e:
             log(f"rules: {type(e).__name__}")
 
@@ -614,11 +621,11 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
             text=str(body.get("text") or "")[:RULES_TEXT_MAX],
             fresh=True,
         )
-        locked_remember(rules)
+        locked_remember(rules, str(cache["text"]))
     except urllib.error.HTTPError as e:
         if e.code == 304:
             cache["fresh"] = True
-            locked_remember(cache.get("rules") or [])
+            locked_remember(cache.get("rules") or [], str(cache.get("text") or ""))
         else:
             log(f"rules: {e.code}")
     except Exception as e:  # noqa: BLE001  (never lose a session over this)
@@ -666,13 +673,11 @@ def rules_brief(
             cache = {**cache, **old}
         if "rules" not in cache:
             lines = [
-                f"- {k}: {_one_line(e.get('value'))}" for k, e in sorted(locked_known().items())
+                f"- {_one_line(e.get('say') or '') or f'{k}: ' + _one_line(e.get('value'))}"
+                for k, e in sorted(locked_known().items())
             ]
-            return (
-                "\n".join(["", LAST_KNOWN, "Locked rules last seen on this machine:", *lines])
-                if lines
-                else ""
-            )
+            head = ["", LAST_KNOWN, "Locked rules last seen on this machine:"]
+            return "\n".join([*head, *lines]) if lines else ""
         text = str(cache.get("text") or "")
         if not text:
             return ""
