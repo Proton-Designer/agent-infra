@@ -27,6 +27,7 @@ class FakeHub:
     def __init__(self) -> None:
         self.rules = [rule("no_subagents"), rule("no_push_main"), rule("no_destructive_git")]
         self.version = 1
+        self.words = ""  # the block to serve instead of the plain listing
         self.violations: list[dict[str, Any]] = []
         self.gets: list[tuple[str, str]] = []
         hub = self
@@ -53,7 +54,9 @@ class FakeHub:
                 tag = f'"h{hub.version}"'
                 if self.headers.get("If-None-Match") == tag:
                     return self.send(304, etag=tag)
-                text = "YOUR RULES\n" + "\n".join(f"{r['key']}={r['value']}" for r in hub.rules)
+                text = hub.words or "YOUR RULES\n" + "\n".join(
+                    f"{r['key']}={r['value']}" for r in hub.rules
+                )
                 self.send(200, {"hash": f"h{hub.version}", "rules": hub.rules, "text": text}, tag)
 
             def do_POST(self) -> None:
@@ -139,7 +142,7 @@ def test_every_new_context_gets_the_rules_also_after_a_compaction_and_with_the_h
 
 
 LABEL = "(rules: last known, hub unreachable)"
-LOCKED_HEAD = "Locked rules last seen on this machine:\n- no_subagents: true"
+LOCKED_HEAD = "Locked rules last seen on this machine:\n- "
 DOWN = "http://127.0.0.1:9"
 
 
@@ -148,13 +151,43 @@ def test_a_new_session_that_gets_no_identity_still_gets_the_locked_rules(tmp_pat
     hub.change([{**rule("no_subagents"), "locked": True}, rule("no_push_main")])
     start(tmp_path, hub.url, sid="earlier")
     got = start(tmp_path, DOWN, sid="new")  # the spawn fails
-    assert LABEL in got and LOCKED_HEAD in got and "no_push_main" not in got
+    assert LABEL in got and LOCKED_HEAD + "no_subagents=True" in got and "no_push_main" not in got
     # no launcher token at all (PATH without `security`, so the Keychain is never asked)
     data = {"session_id": "none", "source": "startup", "cwd": "/w"}
     out = run(
         tmp_path, hub.url, "session-start", data, HUB_TEST_LAUNCHER_TOKEN="", PATH="/nonexistent"
     )
     assert LOCKED_HEAD in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_machine_copy_lists_every_locked_rule_in_the_hub_s_words_and_denies_on_tools_only(
+    tmp_path, hub
+):
+    """The text is the hub's real rendering: every locked rule of any tier is listed; the gate acts on tools-tier ones."""
+    from hub.rules.catalog import CATALOG
+    from hub.rules.resolve import Agent, Rule, resolve
+
+    locked = [
+        Rule("a", "default", "all", "", "commit_identity", True, True),
+        Rule("b", "default", "all", "", "no_subagents", True, True),
+        Rule("c", "default", "all", "", "custom:tone", "Plain words only.", True),
+        Rule("d", "default", "all", "", "no_push_main", True, False),
+    ]
+    out = resolve(Agent("a1", "claude_code"), locked, [], CATALOG)
+    hub.rules, hub.words = out["rules"], out["text"]
+    start(tmp_path, hub.url, sid="earlier")
+    got = start(tmp_path, DOWN, sid="new")
+    for key in ("commit_identity", "no_subagents"):
+        assert f"- {CATALOG[key].say[True]}" in got
+    assert "- Plain words only." in got and CATALOG["no_push_main"].say[True] not in got
+    data = {"session_id": "new", "tool_name": "Agent", "tool_input": {}}
+    assert "no_subagents" in run(tmp_path, DOWN, "rules-gate", data)
+    data = {
+        "session_id": "new",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push origin main"},
+    }
+    assert run(tmp_path, DOWN, "rules-gate", data) == ""
 
 
 def test_a_fixed_identity_with_the_hub_down_gets_its_own_last_rules(tmp_path, hub):

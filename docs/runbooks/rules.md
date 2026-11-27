@@ -11,9 +11,10 @@ either team. This is intended.
   new context (start, clear, resume, compaction), only the change at the next prompt, and refusal of `Agent`, `Task` and `Workflow`
   (`no_subagents`) and of pushes to main or destructive git (`no_push_main`, `no_destructive_git`) when the catalog says `tools`.
   The git check reads the ordinary ways of running git. It is a guard rail, not a sandbox.
-- **Hub down:** a session keeps its last answer. A session that never got one still applies the LOCKED tool rules this machine was
-  told in the last 14 days (`locked-rules.json` in the hook state folder). A lock Ayman removed can therefore still hold, for at
-  most 14 days, in a session that cannot reach the hub.
+- **Hub down:** a session keeps its last answer. A new context gets the best block there is, labelled when it is not the hub's
+  answer now. A session that never got one is told EVERY locked rule this machine was told in the last 14 days
+  (`locked-rules.json` in the hook state folder), and the gate denies on the `tools` ones. A lock Ayman removed can therefore
+  still hold, for at most 14 days, in a session that cannot reach the hub.
 - **Team launch settings** deny `Agent` and `Workflow` for a member the rules forbid subagents outside any mode. A mode is enforced by
   the hook only, for as long as it lasts.
 - `HUB_RULES_HOOK=0` turns the session hook off.
