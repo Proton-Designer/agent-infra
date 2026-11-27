@@ -20,6 +20,7 @@ from typing import Any
 from hub.db.conn import Database
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
+from hub.rules import service as rules
 
 
 @dataclass
@@ -47,6 +48,26 @@ class DoorbellCore:
         self._pending = _Pending()
         self._last_sent: float | None = None
         self._last_seq = 0
+        db.__dict__.setdefault("bells", []).append(
+            self
+        )  # told when a rule's quiet time ends (hub/rules/tick.py)
+
+    async def quiet_ended(self, agent_id: str) -> None:
+        """Ring once for what is unread, if this bell is the agent's: whatever it was holding may be gone with a restart."""
+        if agent_id != getattr(self, "agent_id", None):
+            return
+        if self._pending.count:  # still here: due now
+            self._pending.due = self._clock().timestamp()
+            return
+        rows = await self.db.fetchall(
+            "SELECT m.seq FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=? AND m.sender_id != mem.agent_id ORDER BY m.seq DESC LIMIT 20",
+            (agent_id,),
+        )
+        for r in rows:
+            if row := await self._triage(r["seq"]):
+                await self._accumulate(row)
+                return
 
     async def _audit_status(self, prefix: str, out_action: str, in_action: str) -> dict[str, Any]:
         """Shared, secret-free part of status(): last ok in/out and failures in the last 24 h, from the audit log."""
@@ -125,8 +146,8 @@ class DoorbellCore:
             interval = float((await self._wake_cfg()).get("min_interval_s", self.min_interval_s))
             p.due = now if self._last_sent is None else max(now, self._last_sent + interval)
 
-    async def _gate(self) -> str | None:
-        """'paused' (global pause) or 'quiet' (quiet hours) while the ring must be held, else None.
+    async def _gate(self, *, wakes: bool = True) -> str | None:
+        """'paused' (global pause) or 'quiet' (quiet hours; for a ring, also the agent's rules) while it must be held, else None.
         The pending ring is kept and rescheduled: one coalesced ring when the hold ends."""
         p = self._pending
         if await Limits.is_paused(self.db):
@@ -135,6 +156,9 @@ class DoorbellCore:
         quiet, ends = quiet_state((await self._wake_cfg()).get("quiet_hours"), self._clock(), "UTC")
         if quiet and ends is not None:
             p.due = ends.timestamp()
+            return "quiet"
+        if wakes and await rules.hold_wake(self.db, self.agent_id):
+            p.due = self._clock().timestamp() + 60
             return "quiet"
         return None
 

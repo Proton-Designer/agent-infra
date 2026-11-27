@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -297,6 +298,83 @@ async def value(db: Database, agent_id: str, key: str) -> Any:
     return next((r["value"] for r in out["rules"] if r["key"] == key), None)
 
 
+# ------------------------------------------------------------------------------------------------ the wake path
+QUIET = "quiet_hours_no_wakes"
+QUIET_TTL_S = 30  # how late a membership change may be noticed; rule edits, switches and schedules clear it at once
+OWNER_STILL_WAITS_H = 24
+
+
+def _forget(db: Database) -> None:
+    db.__dict__.pop("quiet_cache", None)
+
+
+async def _no_wakes(db: Database, agent_id: str) -> bool:
+    # the usual case costs one look at the small rules table: nobody has such a rule, so nobody is resolved
+    if not await db.fetchone(
+        "SELECT 1 FROM rules WHERE rule_key=? AND value='true' LIMIT 1", (QUIET,)
+    ):
+        return False
+    cache: dict[str, tuple[float, bool]] = db.__dict__.setdefault("quiet_cache", {})
+    hit = cache.get(agent_id)
+    if hit and hit[0] > time.monotonic():
+        return hit[1]
+    on = await value(db, agent_id, QUIET) is True
+    cache[agent_id] = (time.monotonic() + QUIET_TTL_S, on)
+    return on
+
+
+async def is_quiet(db: Database, agent_id: str) -> bool:
+    """THE question every wake, push and ring path asks: do the agent's rules say it is not to be woken now? (A caller that
+    carries whole messages lets Ayman's own through; one that only rings uses hold_wake.) Never raises: in doubt, no."""
+    if agent_id == "ayman":
+        return False
+    try:
+        return await _no_wakes(db, agent_id)
+    except Exception:
+        log.exception("rules: could not tell whether %s may be woken", agent_id)
+        return False
+
+
+async def hold_wake(db: Database, agent_id: str) -> bool:
+    """True when the hub must not wake this agent now: its rules say no wakes, and no recent unread message of Ayman's own
+    (owner_verified: the sender, stamped by the hub) is waiting for it. Never raises: in doubt the agent is woken."""
+    if not await is_quiet(db, agent_id):
+        return False
+    try:
+        since = _iso(datetime.now(UTC) - timedelta(hours=OWNER_STILL_WAITS_H))
+        owner = await db.fetchone(
+            "SELECT 1 FROM members mem JOIN rooms r ON r.id=mem.room_id"
+            " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (r.kind='dm' OR mem.notify='all'"
+            " OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=mem.agent_id)) LIMIT 1",
+            (agent_id, since),
+        )
+        if owner is not None:
+            return False
+        # nothing is kept to be sent later: only that this agent is owed a look when the rule lifts (quiet_over)
+        if not await db.fetchone("SELECT 1 FROM rule_quiet_agents WHERE agent_id=?", (agent_id,)):
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT OR IGNORE INTO rule_quiet_agents(agent_id, since) VALUES (?,?)",
+                    (agent_id, now()),
+                )
+        return True
+    except Exception:
+        log.exception("rules: could not tell whether %s may be woken", agent_id)
+        return False
+
+
+async def quiet_over(db: Database) -> list[str]:
+    """Agents a wake was withheld from whose rule no longer holds. They stay listed until quiet_done()."""
+    rows = await db.fetchall("SELECT agent_id FROM rule_quiet_agents ORDER BY since, agent_id")
+    return [r["agent_id"] for r in rows if not await is_quiet(db, r["agent_id"])]
+
+
+async def quiet_done(db: Database, agent_id: str) -> None:
+    async with db.write() as c:
+        await c.execute("DELETE FROM rule_quiet_agents WHERE agent_id=?", (agent_id,))
+
+
 async def loaded(db: Database, agent_id: str, digest: str, repo: str | None = None) -> None:
     """The agent has just read these rules (for drift, and so it is only told about later changes)."""
     if agent_id in ("ayman", "system"):
@@ -397,6 +475,7 @@ async def reconcile(db: Database, at: datetime | None = None) -> None:
     """Open and close activations as the schedules say. Safe to run at any time and as often as wanted."""
     async with db.write() as c:
         await _reconcile(c, db, _utc(at))
+    _forget(db)
 
 
 async def _changed(db: Database, notifier: Any, at: datetime | None = None) -> None:

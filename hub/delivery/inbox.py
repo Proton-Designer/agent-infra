@@ -17,6 +17,7 @@ from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
+from hub.rules import service as rules
 
 router = APIRouter(prefix="/v1", tags=["inbox"])
 
@@ -155,6 +156,8 @@ async def inbox(
             ):  # TASK-185: handed to this caller (hub_channel long-polls here, not /v1/stream)
                 await receipts.record(db, "delivered", env["seq"], ctx.agent_id)
             out = {"messages": msgs, "next_since": msgs[-1]["seq"], "retry": False}
+            if await rules.is_quiet(db, ctx.agent_id):
+                out["quiet"] = True  # a pushing client holds what is not Ayman's
             with contextlib.suppress(Exception):  # TASK-224: measuring never fails a read
                 await comms_stats.record(db, ctx.agent_id, "rest.inbox", out)
             return out
@@ -162,7 +165,10 @@ async def inbox(
         if remaining <= 0 or notifier.take_poke(
             ctx.agent_id
         ):  # a reaction poked me: answer now so the caller looks at /v1/reactions
-            return {"messages": [], "next_since": since, "retry": True}
+            empty: dict[str, Any] = {"messages": [], "next_since": since, "retry": True}
+            if await rules.is_quiet(db, ctx.agent_id):
+                empty["quiet"] = True
+            return empty
         await notifier.wait(ctx.agent_id, mark, remaining)
 
 

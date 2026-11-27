@@ -157,10 +157,10 @@ CATALOG: dict[str, Entry] = {
         _flag(
             "quiet_hours_no_wakes",
             "No wakes (quiet)",
-            "The hub should not wake the agent while this is in force.",
-            "Quiet time: do not wake or ping other agents unless it cannot wait.",
+            "The hub does not wake the agent while this is in force; while an unread message of the owner is waiting for it (a DM, a mention, a room it follows fully) it is woken.",
+            "Quiet time: the hub will not wake you; do not wake or ping other agents unless it cannot wait.",
             "Wakes are allowed.",
-            _REMIND,
+            _HUB,
         ),
     )
 }

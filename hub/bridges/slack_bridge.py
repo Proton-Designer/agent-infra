@@ -315,6 +315,9 @@ class SlackBridge(DoorbellCore):
             return None
 
     # ------------------------------------------------------------------ outbound
+    async def quiet_ended(self, agent_id: str) -> None:
+        """Nothing to rebuild: what this bridge carries and its ringer's pending ring are both in the database."""
+
     async def on_message(self, seq: int) -> None:
         row = await self._triage(seq, self.s.rooms)
         await self._set_state("out_seq", str(seq))
@@ -373,7 +376,9 @@ class SlackBridge(DoorbellCore):
         ):  # the console kill switch (Security page): held, nothing is dropped
             await self._suppress("switched_off")
             return False
-        if (why := await self._gate()) is not None:
+        if (
+            why := await self._gate(wakes=False)
+        ) is not None:  # this carries messages: not a doorbell
             await self._suppress(why)
             return False
         since = self._ts(self._clock() - timedelta(hours=1))
