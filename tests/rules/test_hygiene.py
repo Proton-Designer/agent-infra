@@ -284,3 +284,121 @@ async def test_the_teams_page_switch_is_the_rule(hub):
         r = await t.call("owner", "PATCH", "/v1/teams/kg2", json={"policies": {"no_subagents": on}})
         assert r.status_code == 200, r.text
         assert bool(await rules.value(hub.db, E1, "no_subagents")) is on
+
+
+# ---------------------------------------------------------------- cards that name their own work (live finding on 490d644)
+def test_the_commit_ids_a_note_gives_as_its_work():
+    for note, want in (
+        ("eng3-rules-enforce @2047c70", ["2047c70"]),
+        ("eng3-card-sha@1a2b3c4d in review", ["1a2b3c4d"]),
+        ("R2 @30eb5a2 (eng1 52ddb22 merged)", ["30eb5a2"]),
+        ("done in 664c06e", ["664c06e"]),
+        ("eng3-x off main 395a1a2", []),
+        ("base 1e2dd2e, off main@395a1a2; work @abc1234", ["abc1234"]),
+        ("main 5000b68 included", []),
+        ("see @eng1, 2026-11-27, defaced and acceded", []),
+        ("card 01M8DTMNG0K4W45V976S3RGDTG", []),
+    ):
+        assert hygiene.shas_in(note) == want, note
+    messages = ["Merge x\n\ncard: 01M8DTMNG0K4W45V976S3RGDTG\nCard:01M8E160J3DX7TY9BSSZM65Z7B"]
+    assert len(hygiene.trailer_ids(messages)) == 2
+    assert (
+        hygiene.trailer_ids(["fix: the card: 01M8DTMNG0K4W45V976S3RGDTG is not on its own line"])
+        == []
+    )
+
+
+class Repo:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir()
+        self("init", "-q", "-b", "main")
+        self.commit("start")
+
+    def __call__(self, *args: str) -> str:
+        out = subprocess.run(
+            ["git", "-C", str(self.path), "-c", "user.name=a", "-c", "user.email=a@b", *args],
+            check=True, capture_output=True, text=True,
+        )  # fmt: skip
+        return out.stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self("commit", "-q", "--allow-empty", "-m", message)
+        return self("rev-parse", "HEAD")
+
+    def branch_with_work(self, name: str) -> str:
+        self("checkout", "-q", "-b", name, "main")
+        sha = self.commit(f"work on {name}")  # names no card, as real commits do
+        self("checkout", "-q", "main")
+        return sha
+
+    def merge(self, name: str, message: str = "") -> tuple[str, str]:
+        old = self("rev-parse", "HEAD")
+        self("merge", "-q", "--no-ff", "-m", message or f"Merge {name}", name)
+        return old, self("rev-parse", "HEAD")
+
+
+async def run_cli(hub: Any, repo: Repo, event: str, old: str, new: str) -> str:
+    path = (await hub.db.fetchone("PRAGMA database_list"))["file"]
+    p = subprocess.run(
+        [sys.executable, "-m", "hub", "pipeline-refs", event, "--repo", str(repo.path), "--range",
+         f"{old}..{new}", "--db", path],
+        cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+    assert p.returncode == 0, p.stderr
+    return p.stdout
+
+
+async def say(t: Any, tid: str, stage: str, note: str) -> None:
+    r = await t.call("lead", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": stage, "note": note})
+    assert r.status_code == 200, r.text
+
+
+async def test_a_card_that_names_its_sha_follows_it_to_main_and_to_production(hub, tmp_path):
+    repo = Repo(tmp_path / "repo")
+    t = await make_team(hub)  # its home folder is NOT this repo: a sha needs no such help
+    base = repo("rev-parse", "HEAD")
+    work = repo.branch_with_work("eng-a")
+    other = repo.branch_with_work("eng-b")
+    done = await card(t, "joiners")
+    await say(t, done, "review", f"eng-a off main {base[:7]} @{work[:7]}, tests pass")
+    waiting = await card(t, "still on its branch", E2)
+    await say(t, waiting, "review", f"eng-b @{other[:7]}")
+    based = await card(t, "only says where it started", E2)
+    redo = await card(t, "second round", E2)
+    await say(t, redo, "review", f"first try @{work[:7]}")
+    await say(t, redo, "in_progress", f"fix round: @{other[:7]}")
+
+    old, new = repo.merge("eng-a")
+    await say(t, based, "review", f"branch off {new[:7]}")
+    out = await run_cli(hub, repo, "merged", old, new)
+    assert "1 card(s) moved" not in out  # `done` was in review already: nothing to move
+    assert [await state_of(hub, i) for i in (done, waiting, based, redo)] == [
+        "review", "review", "review", "working",
+    ]  # fmt: skip
+    out = await run_cli(hub, repo, "deployed", base, new)
+    assert f"1 card(s) moved {done}" in out and await state_of(hub, done) == "completed"
+    assert [await state_of(hub, i) for i in (waiting, based, redo)] == [
+        "review",
+        "review",
+        "working",
+    ]
+
+    old, new = repo.merge("eng-b")
+    await run_cli(hub, repo, "merged", old, new)
+    assert await state_of(hub, redo) == "review"  # its newest sha arrived
+    out = await run_cli(hub, repo, "deployed", old, new)
+    assert await state_of(hub, waiting) == "completed" and await state_of(hub, redo) == "completed"
+    assert await state_of(hub, based) == "review"  # a base is not the work
+
+
+async def test_a_merge_message_names_its_card_with_a_trailer(hub, tmp_path):
+    repo = Repo(tmp_path / "repo")
+    t = await make_team(hub)
+    named = await card(t, "never started", to="backlog")
+    quiet = await card(t, "not named", E2, "backlog")
+    repo.branch_with_work("eng-c")
+    old, new = repo.merge("eng-c", f"Merge eng-c\n\nreviewed\ncard: {named}")
+    out = await run_cli(hub, repo, "merged", old, new)
+    assert f"1 card(s) moved {named}" in out
+    assert [await state_of(hub, named), await state_of(hub, quiet)] == ["review", "submitted"]

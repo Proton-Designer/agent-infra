@@ -85,10 +85,13 @@ wake others.
   hub is down. A lock you removed can still hold, for at most 14 days, in a session that cannot reach the hub.
 
 ## The task board follows git (`pipeline_hygiene`)
-- A commit or merge on `main` moves the cards it names to review.
-- `scripts/prod.sh deploy` completes the cards named in the deployed range.
-- A card is named by its hub id, or by a `TASK-NNN` that its title **starts** with. By number, only a started card of the team
-  whose home folder is the repository moves. A backlog card moves only when named by id. A blocked card never moves.
+- A commit or merge on `main` moves cards to review; `scripts/prod.sh deploy` completes the cards of the deployed range.
+- **A card names its work**: write the commit in a task update, e.g. `eng3-x @2047c70` (a bare sha works too). The newest update
+  that names a sha counts; a sha introduced as the base (`off main <sha>`) does not. The card moves when every named commit is in
+  the new head and one of them has just arrived.
+- **A commit names a card**: its hub id in the subject, a `card: <id>` line in the message (use it in merge messages), or a
+  `TASK-NNN` that the card's title **starts** with (only a started card of the team whose home folder is the repository).
+- A backlog card moves only when a commit names its id. A blocked card never moves.
 - A card in progress with no update for 2 hours, in a running team, whose assignee was active in the last 20 minutes, gets one
   reminder and one violation. Nothing is sent while the hub is paused.
 - More cards in progress than "Tasks in flight" allows records a violation. The claim is not refused.

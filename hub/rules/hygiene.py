@@ -7,11 +7,14 @@
   sweep()                 a card in progress with no update for STALE_S while its assignee is active: one nudge and a violation;
                           more cards in progress than `max_tasks_in_flight` allows: a violation
 
-A card is named by its hub id, or by the TASK-NNN its title STARTS with (then only in the team whose folder is the repo, and never a
-card still in the backlog). Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. No message text is read."""
+A card is named by a commit (its hub id in a subject or a `card: <id>` trailer; or the TASK-NNN its title STARTS with, then only in
+the team whose folder is the repo), or it names its work itself: agents write `branch @sha` (or a sha) in their task updates, and the
+card moves when that commit reaches main or is deployed. A backlog card moves only when a commit names its id. Blocked cards are
+never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. Of messages, only the notes of task updates are read, and only for commit ids."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -31,6 +34,15 @@ ACTIVE_S = 20 * 60
 EVENTS = {"merged": "review", "deployed": "completed"}
 TASK_REF = re.compile(r"(?<![A-Za-z0-9])TASK-\d+[a-z]?(?![A-Za-z0-9])", re.I)
 CARD_ID = re.compile(r"(?<![A-Za-z0-9])0[0-9A-HJKMNP-TV-Z]{25}(?![A-Za-z0-9])")
+TRAILER = re.compile(r"^[ \t]*card[ \t]*:[ \t]*(.+)$", re.I | re.M)
+# a commit id in a note: "eng3-x @2047c70", "eng3-x@2047c70", or bare. Group "ref" is what is glued before an "@".
+SHA = re.compile(
+    r"(?<![0-9A-Za-z])(?P<ref>[\w./-]*@)?(?<![0-9A-Za-z_])(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])"
+)
+# "off main 395a1a2", "base 1e2dd2e", "main 5000b68 included": where the work started from, not the work
+BASE = re.compile(
+    r"(?:\b(?:off|base|from|main|onto|since|prod|deployed|on top of)(?:\s+main)?\s*[:(]?\s*)$", re.I
+)
 OPEN = (
     "SELECT t.message_id AS id, t.state, COALESCE(t.title, '') AS title, t.team_id, t.assignee_id, m.home_dir,"
     " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
@@ -49,6 +61,57 @@ def refs_in(subjects: list[str]) -> tuple[list[str], list[str]]:
     ids = dict.fromkeys(i for s in subjects for i in CARD_ID.findall(s))
     tasks = dict.fromkeys(r.upper() for s in subjects for r in TASK_REF.findall(s))
     return list(ids), list(tasks)
+
+
+def trailer_ids(messages: list[str]) -> list[str]:
+    """Card ids on `card: <id>` lines of commit messages (a merge message written by the lead)."""
+    return list(
+        dict.fromkeys(
+            i for m in messages for line in TRAILER.findall(m) for i in CARD_ID.findall(line)
+        )
+    )
+
+
+def shas_in(note: str) -> list[str]:
+    """The commit ids a task-update note gives as the work: the ones written with "@" if any, else bare ones; never one that is
+    introduced as the base ("off main <sha>")."""
+    found = []
+    for m in SHA.finditer(note):
+        sha, ref = m["sha"], m["ref"]
+        if not any(c.isdigit() for c in sha) or ref == "main@" or BASE.search(note[: m.start()]):
+            continue
+        found.append((ref is not None, sha))
+    with_at = [s for at, s in found if at]
+    return list(dict.fromkeys(with_at or [s for _, s in found]))
+
+
+async def _card_shas(db: Database, ids: list[str]) -> dict[str, list[str]]:
+    """Per card, the commits named by its NEWEST task update that names any (a fix round supersedes the earlier sha). The hub's
+    own "merged ..." lines do not count."""
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = await db.fetchall(
+        "SELECT data FROM messages WHERE kind='task_update' AND sender_id != 'system'"
+        f" AND json_extract(data, '$.task') IN ({marks}) ORDER BY rowid",  # noqa: S608 (fixed text)
+        tuple(ids),
+    )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        d = json.loads(r["data"] or "{}")
+        said = shas_in(f"{d.get('note') or ''}\n{d.get('result_ref') or ''}")
+        if said:
+            out[d["task"]] = said
+    return out
+
+
+def _landed(shas: list[str], fresh: set[str], reached: set[str]) -> bool:
+    """Every named commit is in the new head, and at least one of them only just got there."""
+
+    def among(sha: str, commits: set[str]) -> bool:
+        return any(c.startswith(sha) for c in commits)
+
+    return all(among(s, reached) for s in shas) and any(among(s, fresh) for s in shas)
 
 
 def _is_repo(home: str | None, repo: str) -> bool:
@@ -82,13 +145,26 @@ async def apply_refs(
     sha: str,
     subjects: list[str],
     repo: str = "",
+    *,
+    messages: list[str] | None = None,
+    fresh: set[str] | None = None,
+    reached: set[str] | None = None,
 ) -> Applied:
-    """Move the open cards named by `subjects`. `state` (the running app) may be None: the admin CLI has no live listeners."""
+    """Move the open cards that the commits name (`subjects`, full `messages` for trailers) or that name one of the commits
+    themselves: `fresh` is what just reached main or went live, `reached` everything the new head contains. `state` (the running
+    app) may be None: the admin CLI has no live listeners."""
     new = EVENTS[event]
     note = f"{event} {sha[:12]}"
     out = Applied()
     cards = await db.fetchall(OPEN)
-    for card in _match(cards, subjects, repo):
+    chosen = {c["id"]: c for c in _match(cards, subjects, repo)}
+    trailed = trailer_ids(messages or [])
+    chosen |= {c["id"]: c for c in cards if c["id"] in trailed}
+    started = {c["id"]: c for c in cards if c["state"] != "submitted"}
+    for card_id, shas in (await _card_shas(db, list(started))).items():
+        if fresh and _landed(shas, fresh, reached or fresh):
+            chosen[card_id] = started[card_id]
+    for card in chosen.values():
         if card["blocked"]:
             out.skipped.append(f"{card['id']}: blocked")
             continue
