@@ -29,6 +29,7 @@ from hub.console.home_router import router as console_home_router
 from hub.console.retention import retention_loop as chat_retention_loop
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
+from hub.console.rules_router import router as console_rules_router
 from hub.console.setup_router import router as console_setup_router
 from hub.console.teams_router import router as console_teams_router
 from hub.console.work_router import router as console_work_router
@@ -292,6 +293,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_rooms_router)
     app.include_router(console_brain_graph_router)
     app.include_router(console_brain_health_router)
+    app.include_router(console_rules_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

@@ -22,7 +22,7 @@
 </head>
 <body>
 {% include "console/_os_icons.html" %}
-{% set nav = [("overview","Home","/dashboard","os-home"),("work","Work","/dashboard/work","os-work"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
+{% set nav = [("overview","Home","/dashboard","os-home"),("work","Work","/dashboard/work","os-work"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("rules","Rules","/dashboard/rules","os-rules"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
 <div class="os">
 <aside class="side">
 <div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
@@ -41,6 +41,7 @@
 <header class="top">
 <h1>{% for key, label, href, icon in nav %}{% if key == active %}{{ label }}{% endif %}{% endfor %}</h1>
 <button type="button" class="cmdk hide-m" data-act="palette" aria-label="Open the command palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search <span class="kbd">⌘K</span></button>
+<div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="load, every 30s, rules-changed from:body" hx-swap="innerHTML"></div>
 <div class="status" id="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "console/_statusbar.html" %}
 </div>
@@ -50,7 +51,7 @@
 </div>
 <nav class="tabbar" aria-label="Main">
 {% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" and bar and bar.needs %}<b class="badge-n">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
-<button type="button" data-act="more"{% if active in ("brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
+<button type="button" data-act="more"{% if active in ("rules","brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
 </nav>
 <div class="sheet-backdrop" data-act="sheet-close"></div>
 <div class="sheet" role="dialog" aria-label="More">

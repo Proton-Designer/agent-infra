@@ -57,6 +57,9 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("channels", "/dashboard/channels", (), ("#general",)),
     ("room", "/dashboard/channels/room-general", ("#feed", "#post-form"), ("console qa started",)),
     ("brain", "/dashboard/brain", (), ()),
+    ("rules", "/dashboard/rules", ("#rules-root", ".mode-pill"), ("overnight build", "locked floors")),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", ("#rules-root .r-tree", "#r-effective .r-eff"), ("add a rule",)),
+    ("rules-schedule", "/dashboard/rules/overnight-build", ("#rules-root .r-days",), ("add a window",)),
     ("security", "/dashboard/security", ("#toggles",), ()),
     ("setup", "/dashboard/setup", ("#setup",), ("connect your apps",)),
     ("classic", "/dashboard/classic", (), ()),
@@ -292,6 +295,16 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
         if gid:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
     db.close()
+    # R3: a mode switched on by hand (the top-bar pill), one exception and one violation
+    c.post(
+        "/v1/rules/activate",
+        headers=hdr(owner),
+        json={"ruleset": "overnight-build", "target": "all"},
+    ).raise_for_status()
+    c.post("/v1/rules/rulesets/default/rules", headers=hdr(owner), json={"scope_kind": "agent", "scope_id": "mini-worker",
+           "rule_key": "compact_at_pct", "value": 40, "note": "small context"}).raise_for_status()  # fmt: skip
+    c.post("/v1/rules/violations", headers=hdr(tokens["cc-mini-dev"]),
+           json={"rule_key": "no_subagents", "detail": "Agent call refused <b>bold</b>"}).raise_for_status()  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------ the browser
@@ -712,6 +725,49 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return [step(p, "security-toggle", toggle, out)]
 
 
+def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """R3: real clicks on the Rules screens (htmx under the console's CSP)."""
+
+    def add_rule() -> str:
+        p.goto(base + "/dashboard/rules/default?layer=agent:cc-mini-dev", 0.6)
+        p.type_text("input[list=r-catalog]", "report_max_lines")
+        p.click("#rules-root h2")  # leaving the box fires `change`: the value control loads
+        until(p, "!!document.querySelector('#r-value input[type=number]')", "the number control")
+        p.click("#rules-root button.primary", "Add")
+        until(p, "!!document.querySelector('.r-ask')", "the affects-N confirm")
+        reach = str(p.js("document.querySelector('.r-ask strong').textContent"))
+        p.click(".r-ask button.primary", "Apply")
+        until(p, "!!document.querySelector('[data-rule=report_max_lines]')", "the new rule")
+        return reach
+
+    def drawer_tab() -> str:
+        p.goto(base + "/dashboard/agents", 0.6)
+        until(p, "!!document.getElementById('ad-cc-mini-dev')", "the agent card")
+        p.click("#ad-cc-mini-dev")
+        until(p, "!!document.querySelector('.dr-tabs')", "the drawer tabs")
+        p.click(".dr-tabs button", "Rules")
+        until(p, "!!document.querySelector('#drawer-body .r-eff')", "the effective rules")
+        return (
+            str(p.js("document.querySelectorAll('#drawer-body .r-eff').length")) + " rules listed"
+        )
+
+    def back_to_default() -> str:
+        p.goto(base + "/dashboard/rules", 0.6)
+        until(p, "!!document.querySelector('.mode-pill')", "the mode pill")
+        p.click(".r-live button", "Back to default")
+        until(p, "!!document.querySelector('.r-ask')", "the affects-N confirm")
+        reach = str(p.js("document.querySelector('.r-ask strong').textContent"))
+        p.click(".r-ask button.primary", "Switch")
+        until(p, "!document.querySelector('.mode-pill')", "the pill to go")
+        return f"{reach}; pill gone"
+
+    return [
+        step(p, "rules-add-rule", add_rule, out),
+        step(p, "rules-agent-drawer-tab", drawer_tab, out),
+        step(p, "rules-back-to-default", back_to_default, out),
+    ]
+
+
 def interact(
     p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
 ) -> list[Check]:
@@ -726,6 +782,7 @@ def interact(
             *channel_steps(p, base, out, n),
             *agent_steps(p, base, out),
             *security_steps(p, base, out),
+            *rules_steps(p, base, out),
         ]
     finally:
         _deadline[0] = None
@@ -738,7 +795,7 @@ def _terminate(signum: int, _frame: Any) -> None:
     )  # runs the finally below: the hub, the browser and the temp dir go away
 
 
-def run(out: Path, browser: str, click: bool = True) -> int:
+def run(out: Path, browser: str, click: bool = True, theme: str | None = None) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="console-qa-")).resolve()
     hub = br = None
     page = None
@@ -788,6 +845,11 @@ def run(out: Path, browser: str, click: bool = True) -> int:
         )  # noqa: S310
         page = Page(cdp)
         page.origin = base
+        if theme:
+            page.send(
+                "Emulation.setEmulatedMedia",
+                features=[{"name": "prefers-color-scheme", "value": theme}],
+            )
         out.mkdir(parents=True, exist_ok=True)
         results = tour(page, base, owner, out)
         if click:
@@ -833,6 +895,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--no-click", action="store_true", help="page tour only (skip the click-through)"
     )
+    ap.add_argument(
+        "--theme",
+        choices=("light", "dark"),
+        help="force the colour scheme (default: the browser's)",
+    )
     a = ap.parse_args(argv)
     try:
         import websockets.sync.client  # noqa: F401
@@ -845,7 +912,9 @@ def main(argv: list[str] | None = None) -> int:
             "SKIP: no Chromium-family browser found (Edge, Chrome or Chromium; or set CONSOLE_QA_BROWSER)"
         )
         return 0
-    return run(a.out or default_out(os.environ.get("SD"), datetime.now()), exe, not a.no_click)
+    return run(
+        a.out or default_out(os.environ.get("SD"), datetime.now()), exe, not a.no_click, a.theme
+    )
 
 
 if __name__ == "__main__":
