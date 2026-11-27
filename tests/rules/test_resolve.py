@@ -231,3 +231,14 @@ def test_only_default_all_or_platform_locks_without_conditions_are_marked_for_ev
         target="team:agent-hub",
     )
     assert "everyone" not in got([], [night])["no_subagents"]
+
+
+def test_the_hash_changes_when_only_the_machine_wide_lock_does():
+    """A hook asks with If-None-Match: if a lock stops covering everyone while the agent's own value and lock stay, a 304 would
+    leave the old machine-wide copy in place."""
+    team = rule("no_subagents", True, "team", "agent-hub", locked=True)
+
+    def digest(*rules):
+        return resolve(BOB, rules, [], CATALOG)["hash"]
+
+    assert digest(team, rule("no_subagents", True, "all", locked=True)) != digest(team)

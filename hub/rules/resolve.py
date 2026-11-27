@@ -184,7 +184,7 @@ def resolve(
         )
 
     canonical = json.dumps(
-        [[r["key"], r["value"], r["locked"], r["enforcement"]] for r in out],
+        [[r["key"], r["value"], r["locked"], r["enforcement"], r.get("everyone")] for r in out],
         sort_keys=True,
         separators=(",", ":"),
     )
