@@ -309,7 +309,7 @@ def _forget(db: Database) -> None:
 
 
 async def _no_wakes(db: Database, agent_id: str) -> bool:
-    # the usual case costs one indexed look: nobody has such a rule, so nobody is resolved
+    # the usual case costs one look at the small rules table: nobody has such a rule, so nobody is resolved
     if not await db.fetchone(
         "SELECT 1 FROM rules WHERE rule_key=? AND value='true' LIMIT 1", (QUIET,)
     ):
@@ -323,14 +323,24 @@ async def _no_wakes(db: Database, agent_id: str) -> bool:
     return on
 
 
-async def hold_wake(db: Database, agent_id: str) -> bool:
-    """True when the hub must not wake this agent now: its rules say no wakes, and no recent unread message of Ayman's own
-    (owner_verified: the sender, stamped by the hub) is waiting for it. Never raises: in doubt the agent is woken."""
+async def is_quiet(db: Database, agent_id: str) -> bool:
+    """THE question every wake, push and ring path asks: do the agent's rules say it is not to be woken now? (A caller that
+    carries whole messages lets Ayman's own through; one that only rings uses hold_wake.) Never raises: in doubt, no."""
     if agent_id == "ayman":
         return False
     try:
-        if not await _no_wakes(db, agent_id):
-            return False
+        return await _no_wakes(db, agent_id)
+    except Exception:
+        log.exception("rules: could not tell whether %s may be woken", agent_id)
+        return False
+
+
+async def hold_wake(db: Database, agent_id: str) -> bool:
+    """True when the hub must not wake this agent now: its rules say no wakes, and no recent unread message of Ayman's own
+    (owner_verified: the sender, stamped by the hub) is waiting for it. Never raises: in doubt the agent is woken."""
+    if not await is_quiet(db, agent_id):
+        return False
+    try:
         since = _iso(datetime.now(UTC) - timedelta(hours=OWNER_STILL_WAITS_H))
         owner = await db.fetchone(
             "SELECT 1 FROM members mem JOIN rooms r ON r.id=mem.room_id"

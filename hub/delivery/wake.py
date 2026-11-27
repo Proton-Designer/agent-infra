@@ -1019,6 +1019,8 @@ class WakeDispatcher:
         for agent_id, ring in list(self._rings.items()):
             if await self._has_read(agent_id, ring):
                 del self._rings[agent_id]
+            elif await rules.hold_wake(self.db, agent_id):
+                continue  # quiet: no reminder (it would wake it) and no alarm that it has not read; both wait
             elif ring.rerung is None and now - ring.at >= LAPSE_AFTER_S:
                 await self._rering(agent_id, ring)
             elif ring.rerung is not None and now - ring.rerung >= LAPSE_AFTER_S:

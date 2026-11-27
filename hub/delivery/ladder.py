@@ -218,17 +218,21 @@ async def collect_doorbells(
         )
         if row is None:
             continue
-        fresh = row["requested_at"] > _iso(at - timedelta(seconds=DOORBELL_STALE_S))
         unread = await db.fetchone(
             f"SELECT 1 FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND NOT ({_OVER}) LIMIT 1",
             (agent_id,),
         )
-        ring = (
-            fresh
-            and unread is not None
-            and await may_ring(db, agent_id)
-            and not await rules.hold_wake(db, agent_id)
-        )
+        if unread is not None and await rules.hold_wake(db, agent_id):
+            async with (
+                db.write() as c
+            ):  # held, not dropped: it stays asked for, and fresh, until the rule lifts
+                await c.execute(
+                    "UPDATE ladder_doorbells SET requested_at=? WHERE agent_id=? AND sent_at IS NULL",
+                    (_iso(at), agent_id),
+                )
+            continue
+        fresh = row["requested_at"] > _iso(at - timedelta(seconds=DOORBELL_STALE_S))
+        ring = fresh and unread is not None and await may_ring(db, agent_id)
         async with db.write() as c:
             cur = await c.execute(
                 "UPDATE ladder_doorbells SET sent_at=? WHERE agent_id=? AND sent_at IS NULL",

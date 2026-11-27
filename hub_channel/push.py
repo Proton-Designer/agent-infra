@@ -6,6 +6,9 @@ marked seen and summarised by one content-free overflow notice, so they are neve
 (read_inbox still has them). Peer text is escaped (`<`, `>`, `&`) so it can't close the
 <channel> element Claude sees, and meta values carry no quotes or angle brackets.
 
+While the hub says the agent is quiet (rule quiet_hours_no_wakes), only Ayman's own events are pushed; the rest wait here
+(and stay unread in the inbox) until it says otherwise: at most one long-poll later.
+
 Only runs when HUB_CHANNEL_PUSH=1 (the launcher that also passes
 `--dangerously-load-development-channels server:<name>`): if Claude Code isn't listening, pushing
 would be pointless, so nothing is pushed and nothing is lost. Messages are NOT marked read here
@@ -33,6 +36,7 @@ log = logging.getLogger("hub_channel.push")
 
 MAX_CONTENT_CHARS = 20_000
 SEEN_MAX = 2000
+HELD_MAX = 200  # events kept back while the hub says quiet; more are only counted (read_inbox has the messages)
 _BAD_META = re.compile(r"[\x00-\x1f\x7f\"'<>&`]")
 
 
@@ -175,6 +179,9 @@ class Pusher:
         self.pushed = deque[float]()
         self.suppressed = 0
         self.me: str | None = None
+        # rule quiet_hours_no_wakes: a push starts a turn, so it is a wake. The hub says when; Ayman's own still go.
+        self.quiet = False
+        self.held: deque[tuple[str, dict[str, str]]] = deque()
         self.react_cursor: int | None = (
             None  # TASK-142: the last reaction id seen (None = not baselined yet)
         )
@@ -190,6 +197,29 @@ class Pusher:
             self.pushed.popleft()
         return len(self.pushed) < self.settings.max_pushes_per_min
 
+    async def _emit(self, content: str, meta: dict[str, str]) -> bool:
+        """One event to Claude, held while quiet unless it is Ayman's (the hub-stamped trust), counted if over the cap."""
+        if self.quiet and meta.get("trust") != "owner_verified":
+            if len(self.held) < HELD_MAX:
+                self.held.append((content, meta))
+            else:
+                self.suppressed += 1
+            return False
+        if not self._allow():
+            self.suppressed += 1
+            return False
+        self.pushed.append(self.clock())
+        await self.server.notify_channel(content, meta)
+        return True
+
+    async def quiet_is(self, quiet: bool) -> None:
+        """What the hub says now; when quiet ends, what was held goes out, oldest first."""
+        self.quiet = quiet
+        while (
+            not self.quiet and self.held and self._allow()
+        ):  # over the per-minute cap: the next round takes the rest
+            await self._emit(*self.held.popleft())
+
     async def push_batch(self, envs: list[dict[str, Any]]) -> int:
         """Push new messages (not mine, not seen). Over the per-minute cap they are counted and
         summarised by one content-free overflow notice. Returns how many were new."""
@@ -202,14 +232,10 @@ class Pusher:
             new += 1
             if (env.get("from") or {}).get("id") == self.me:
                 continue
-            if not self._allow():
-                self.suppressed += 1
-                continue
-            self.pushed.append(self.clock())
             content, meta = build_event(env, self.server.compact_on(), self.me)
-            await self.server.notify_channel(content, meta)
-            log.info("pushed", extra={"seq": env.get("seq"), "message_id": mid})  # ids only
-        if self.suppressed and self._allow():
+            if await self._emit(content, meta):
+                log.info("pushed", extra={"seq": env.get("seq"), "message_id": mid})  # ids only
+        if self.suppressed and not self.quiet and self._allow():
             self.pushed.append(self.clock())
             n, self.suppressed = self.suppressed, 0
             await self.server.notify_channel(
@@ -234,10 +260,6 @@ class Pusher:
             return 0
         sent = 0
         for r in items:
-            if not self._allow():
-                self.suppressed += 1
-                continue
-            self.pushed.append(self.clock())
             body = escape_markup(json.dumps(r, ensure_ascii=False))
             meta = {
                 "kind": "reaction",
@@ -249,8 +271,7 @@ class Pusher:
                 "seq": _meta_value(r.get("seq", "")),
                 "id": _meta_value(r.get("message_id", "")),
             }
-            await self.server.notify_channel(body, meta)
-            sent += 1
+            sent += await self._emit(body, meta)
         return sent
 
     async def push_pending(self) -> bool:
@@ -266,7 +287,7 @@ class Pusher:
         items = res.get("directives") or []
         if not items or not res.get("text"):
             return False
-        await self.server.notify_channel(
+        await self._emit(
             escape_text(str(res["text"])[:MAX_BODY_CHARS]),
             {
                 "kind": "directives",
@@ -283,6 +304,7 @@ class Pusher:
         cursor: int | None = None
         while True:
             res = await self.link.inbox(cursor, 0, limit=100)
+            self.quiet = res.get("quiet") is True
             msgs = [m for m in res.get("messages", []) if isinstance(m, dict) and "id" in m]
             for m in msgs:
                 self._remember(str(m["id"]))
@@ -315,6 +337,7 @@ class Pusher:
                 res = await self.link.inbox(cursor, self.settings.wait_s)
                 delay = 1.0  # reset only after a successful answer
                 envs = [m for m in res.get("messages", []) if isinstance(m, dict) and "id" in m]
+                await self.quiet_is(res.get("quiet") is True)  # held ones first: they are older
                 await self.push_batch(envs)
                 await self.push_reactions()
                 if res.get("next_since") is not None:
