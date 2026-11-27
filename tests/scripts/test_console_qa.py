@@ -367,18 +367,16 @@ class ClickPage(FakePage):
         self.clicks.append((sel, text))
 
     def js(self, expr):
-        if "getElementById('new-token').textContent" in expr:
+        present = expr.startswith("!!document.querySelector(")
+        if "new-token" in expr and "innerText" in expr:
             return self.token
-        if expr == "!!document.getElementById('new-token')":
-            return (
-                self.gotos < 2
-            )  # the token is shown right after the rotate and gone after the reload
+        if present and "new-token" in expr:
+            # the token is shown right after the rotate and gone after the reload
+            return self.gotos < 2
         if "outerHTML" in expr:
             return "<html></html>"
-        if "#toggles button.danger')" in expr and expr.startswith("!!"):
+        if present and "toggle-off" in expr:
             return self.toggles
-        if "getElementById('toggles').innerText" in expr:
-            return "Spectre ring: not enabled in this hub"
         return True
 
 
