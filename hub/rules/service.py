@@ -216,23 +216,46 @@ async def _agent(db: Database, agent_id: str, repo: str | None) -> tuple[Agent, 
     return agent, forbidding
 
 
+def _policy_rules(default: list[Rule], forbidding: list[str]) -> list[Rule]:
+    """A team's own "no subagents" setting is a locked rule even if no row says so. A Default row for the team without
+    conditions (locked or not) says what the owner chose, so it stands instead."""
+    return [
+        Rule(f"policy:{t}", DEFAULT_ID, "team", t, "no_subagents", True, True)
+        for t in forbidding
+        if not any(
+            r.key == "no_subagents"
+            and r.scope_kind == "team"
+            and r.scope_id == t
+            and not r.conditions
+            for r in default
+        )
+    ]
+
+
 async def resolve_agent(
-    db: Database, agent_id: str, repo: str | None = None, at: datetime | None = None
+    db: Database,
+    agent_id: str,
+    repo: str | None = None,
+    at: datetime | None = None,
+    switch: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """{hash, rules, text, active_modes, platform, teams, roles}: what `agent_id` is under right now."""
     agent, forbidding = await _agent(db, agent_id, repo)
     stored = [_rule(r) for r in await db.fetchall("SELECT * FROM rules")]
     default = [r for r in stored if r.ruleset == DEFAULT_ID]
-    # a team's own "no subagents" setting is a locked rule even if no row says so
-    default += [
-        Rule(f"policy:{t}", DEFAULT_ID, "team", t, "no_subagents", True, True)
-        for t in forbidding
-        if not any(
-            r.key == "no_subagents" and r.scope_kind == "team" and r.scope_id == t and r.locked
-            for r in default
-        )
-    ]
+    default += _policy_rules(default, forbidding)
     active = await _activations(db, _utc(at))
+    if (
+        switch is not None
+    ):  # "what if": (target, ruleset id or None = back to default), nothing is written
+        target, ruleset_id = switch
+        active = [a for a in active if a["target"] != target]
+        if ruleset_id is not None:
+            named = await _ruleset_row(db, ruleset_id)
+            active.append(
+                {"ruleset": named["id"], "name": named["name"], "target": target,
+                 "started_at": _iso(_utc(at)), "until": None, "source": "manual"}
+            )  # fmt: skip
     modes = [
         Mode(
             a["ruleset"],
@@ -307,7 +330,11 @@ async def refresh_notices(
     )
     sent: list[tuple[str, str, int]] = []
     for row in rows:
-        digest = (await resolve_agent(db, row["agent_id"], row["repo"], when))["hash"]
+        try:
+            digest = (await resolve_agent(db, row["agent_id"], row["repo"], when))["hash"]
+        except Exception:
+            log.exception("rules: could not resolve for %s", row["agent_id"])
+            continue
         if digest == row["hash"]:
             continue
         async with db.write() as c:
@@ -924,6 +951,47 @@ async def preview(db: Database, agent_id: str, repo: str | None = None) -> dict[
     out["loaded_hash"] = row["loaded_hash"] if row else None
     out["loaded_at"] = row["loaded_at"] if row else None
     return out
+
+
+async def preview_switch(db: Database, target: Any, ref: Any) -> dict[str, Any]:
+    """What a switch of `target` to ruleset `ref` (None or Default = back to default) would change: every agent under the
+    target resolved as it is now and as it would be, so a rule a more specific one beats is not reported."""
+    target = await _target(db, target)
+    ruleset_id = None
+    if ref not in (None, ""):
+        row = await _ruleset_row(db, ref)
+        ruleset_id = None if row["is_default"] else row["id"]
+    kind, sid = ("all", None) if target == "all" else ("team", target.removeprefix("team:"))
+    under = (await affects(db, kind, sid))["agents"]
+    repos = {
+        r["agent_id"]: r["repo"]
+        for r in await db.fetchall("SELECT agent_id, repo FROM rule_agent_state")
+    }
+    changed: list[str] = []
+    tally: dict[str, int] = {}
+    for agent_id in under:
+        before = await resolve_agent(db, agent_id, repos.get(agent_id))
+        after = await resolve_agent(db, agent_id, repos.get(agent_id), switch=(target, ruleset_id))
+        was = {r["key"]: r for r in before["rules"]}
+        will = {r["key"]: r for r in after["rules"]}
+        differs = False
+        for key in sorted(set(was) | set(will)):
+            a, b = was.get(key), will.get(key)
+            if a and b and (a["value"], a["locked"]) == (b["value"], b["locked"]):
+                continue
+            differs = True
+            what = "starts" if a is None else "stops" if b is None else "changes"
+            entry = [what, key, (b or a or {})["title"], a and a["value"], b and b["value"]]
+            line = json.dumps(entry)
+            tally[line] = tally.get(line, 0) + 1
+        if differs:
+            changed.append(agent_id)
+    fields = ("kind", "key", "title", "before", "after")
+    changes = [
+        {**dict(zip(fields, json.loads(line), strict=True)), "agents": n}
+        for line, n in sorted(tally.items())
+    ]
+    return {"count": len(changed), "agents": changed, "changes": changes}
 
 
 async def affects(

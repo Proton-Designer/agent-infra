@@ -79,7 +79,7 @@ CATALOG: dict[str, Entry] = {
             55,
             "lower",
             "Compact your context when it reaches {value}%.",
-            ("tools", "na", "na", "reminder", "reminder"),
+            ("reminder", "na", "na", "reminder", "reminder"),
             min=20,
             max=95,
         ),
