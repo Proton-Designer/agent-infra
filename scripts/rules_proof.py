@@ -284,10 +284,14 @@ async def hook_when_it_cannot_get_in(c: Ctx) -> None:
     text = context(
         hook(c, "session-start", {"session_id": sid, "source": "startup", "cwd": c.a.scratch}, env)
     )
-    # no identity, so no answer of its own: the locked rules this machine last saw, and labelled as such
-    labelled = LAST_KNOWN in text and LOCKED_HEAD in text and "no_subagents" in text
-    record("2b a NEW session whose spawn is refused (403) is given a rules block", labelled or BLOCK in text,
-           "the machine's last-known LOCKED rules only, labelled" if labelled else ("full block" if BLOCK in text else "no block"))  # fmt: skip
+    # no identity, so no answer of its own: every locked rule this machine last saw, in the hub's words and labelled
+    labelled = LAST_KNOWN in text and LOCKED_HEAD in text
+    says = {
+        "no_subagents": "Never start subagents" in text,
+        "commit_identity": "Commit as the owner" in text,
+    }
+    record("2b a NEW session whose spawn is refused (403) is given a rules block", labelled and all(says.values()),
+           f"labelled last-known locked rules: {sorted(k for k, v in says.items() if v)}" if labelled else "no labelled block")  # fmt: skip
     data = {
         "session_id": sid,
         "tool_name": "Agent",
