@@ -201,10 +201,22 @@ async def new_ruleset(
 async def remove_exception(
     request: Request,
     rule_id: str = Form(max_length=64),
+    confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
+        if confirm != "yes":
+            ruleset, rule = await view.find_rule(request, view.seg(rule_id))
+            ask = await view.rule_removal(request, get_db(request), ruleset, rule)
+            ask.update(
+                fields=[("rule_id", rule_id), ("confirm", "yes")],
+                action="/dashboard/rules-do/remove-exception",
+                button="Remove",
+                cancel="/dashboard/rules",
+            )
+            page = await _landing(request)
+            return render(request, "console/_rules_home.html", **page, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
         return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
@@ -321,22 +333,14 @@ async def remove_rule(
         )
         assert rule is not None
         if confirm != "yes":
-            reach = await view.affects(
-                request,
-                get_db(request),
-                kind,
-                scope_id,
-                rule.get("conditions") or {},
-                bool(rule.get("locked")),
+            ruleset, _ = await view.find_rule(request, rule_id)
+            ask = await view.rule_removal(request, get_db(request), ruleset, rule)
+            ask.update(
+                fields=[("layer", layer), ("rule_id", rule_id), ("confirm", "yes")],
+                action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule-remove",
+                button="Remove",
+                cancel=_layer_url(ruleset_id, layer),
             )
-            ask = {
-                "what": "Remove this rule",
-                "reach": reach,
-                "fields": [("layer", layer), ("rule_id", rule_id), ("confirm", "yes")],
-                "action": f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule-remove",
-                "button": "Remove",
-                "cancel": _layer_url(ruleset_id, layer),
-            }
             return await _editor_body(request, ruleset_id, layer, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
@@ -413,11 +417,22 @@ async def remove_schedule(
     ruleset_id: str,
     layer: str = Form(default="", max_length=80),
     schedule_id: str = Form(max_length=64),
+    confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
         await view.write_layer(request, get_db(request), ruleset_id, layer)
+        view.seg(schedule_id)
+        ask = await view.schedule_removal(request, get_db(request), ruleset_id, schedule_id)
+        if confirm != "yes":
+            ask.update(
+                fields=[("layer", layer), ("schedule_id", schedule_id), ("confirm", "yes")],
+                action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule-remove",
+                button="Remove window",
+                cancel=_layer_url(ruleset_id, layer),
+            )
+            return await _editor_body(request, ruleset_id, layer, ask=ask)
         await view.api(request, "DELETE", f"/schedules/{view.seg(schedule_id)}")
     except view.ApiError as e:
         if _failed(e):
@@ -455,10 +470,22 @@ async def save_preset(
 
 @router.post("/rules-do/{ruleset_id}/preset-delete", response_class=HTMLResponse)
 async def delete_preset(
-    request: Request, ruleset_id: str, ctx: AuthContext = Depends(auth.owner)
+    request: Request,
+    ruleset_id: str,
+    confirm: str = Form(default="", max_length=4),
+    ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     auth.check_csrf(request)
     try:
+        if confirm != "yes":
+            ask = await view.preset_removal(request, get_db(request), ruleset_id)
+            ask.update(
+                fields=[("confirm", "yes")],
+                action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/preset-delete",
+                button="Delete preset",
+                cancel=_layer_url(ruleset_id, "all"),
+            )
+            return await _editor_body(request, ruleset_id, "all", ask=ask)
         await view.api(request, "DELETE", f"/rulesets/{view.seg(ruleset_id)}")
     except view.ApiError as e:
         return await _editor_body(request, ruleset_id, "all", f"Not deleted. {e.message}", bad=True)
