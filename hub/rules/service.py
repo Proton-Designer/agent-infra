@@ -26,7 +26,7 @@ from hub.rules.resolve import Agent, Mode, Rule, matches, one_line, resolve
 log = logging.getLogger("hub.rules")
 
 DEFAULT_ID = "default"
-SCOPES = ("all", "platform", "team", "role", "agent")
+SCOPES = ("all", "platform", "team", "role", "team_role", "agent")
 CONDITIONS = ("repo", "machine")
 SOURCES = ("hook", "hub", "git")
 CUSTOM_KEY = re.compile(r"^custom:[a-z0-9][a-z0-9-]{0,39}$")
@@ -213,6 +213,7 @@ async def _agent(db: Database, agent_id: str, repo: str | None) -> tuple[Agent, 
         tuple(roles),
         row["machine"],
         repo,
+        tuple(f"{m['team_id']}:{m['role_key']}" for m in members),
     )
     return agent, forbidding
 
@@ -530,7 +531,11 @@ async def _scope(db: Database, kind: Any, sid: Any) -> tuple[str, str]:
         return kind, ""
     if not isinstance(sid, str) or not sid:
         raise HubError(422, "scope_id is required")
-    if kind == "platform":
+    if kind == "team_role":
+        # only a membership role can match, so a granted role name that no member can carry is refused
+        team_id, _, role = sid.partition(":")
+        ok = role in ROLE_KEYS and await _team_exists(db, team_id)
+    elif kind == "platform":
         ok = sid in PLATFORMS
     elif kind == "team":
         ok = await _team_exists(db, sid)

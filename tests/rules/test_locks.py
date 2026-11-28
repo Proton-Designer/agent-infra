@@ -309,3 +309,16 @@ async def test_moving_onto_a_locked_platform_is_not_refused(tmp_path):
         async with guard.guarded_agent_write(db, "solo", "solo", "a wake change") as c:
             await c.execute("UPDATE agents SET wake='{\"type\": \"codex\"}' WHERE id='solo'")
         assert (await service.resolve_agent(db, "solo"))["platform"] == "codex"
+
+
+async def test_a_locked_rule_for_one_teams_role_is_guarded(tmp_path):
+    async with rig(tmp_path) as (db, call, _http, _t, app):
+        await team_with_lead(db)
+        await lock_role(call, scope_kind="team_role", scope_id="agent-hub:engineer")
+        mine = {r["key"]: r for r in (await service.resolve_agent(db, ENG))["rules"]}
+        assert mine["no_push_main"]["source"]["scope_id"] == "agent-hub:engineer"
+        assert "no_push_main" not in values(await service.resolve_agent(db, "lead"))
+        await refused(teams.update_member(db, app.state, LEAD, "agent-hub", ENG, role_key="custom"))
+        await refused(teams.remove_member(db, app.state, LEAD, "agent-hub", ENG))
+        await teams.update_member(db, app.state, AYMAN, "agent-hub", ENG, role_key="custom")
+        assert "no_push_main" not in values(await service.resolve_agent(db, ENG))
