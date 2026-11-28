@@ -346,7 +346,9 @@ async def main_async(a: argparse.Namespace, token: str) -> int:  # pragma: no co
     ):  # the hub is unreachable: no point opening an MCP session
         print(render(pre))
         return 1
-    http = httpx2.AsyncClient(headers={"authorization": f"Bearer {token}"}, timeout=70)
+    http = httpx2.AsyncClient(
+        headers={"authorization": f"Bearer {token}", "x-hub-comms-format": "full"}, timeout=70
+    )
     async with http, streamable_http_client(a.hub + "/mcp", http_client=http) as (rd, wr):
         async with ClientSession(rd, wr) as s:
             await s.initialize()

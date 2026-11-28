@@ -37,8 +37,10 @@ class Env:
         return made.token
 
     @contextlib.asynccontextmanager
-    async def session(self, who: str, token: str | None = None) -> AsyncIterator[ClientSession]:
-        headers = {"authorization": f"Bearer {token or self.tokens[who]}"}
+    async def session(
+        self, who: str, token: str | None = None, extra: dict[str, str] | None = None
+    ) -> AsyncIterator[ClientSession]:
+        headers = {"authorization": f"Bearer {token or self.tokens[who]}", **(extra or {})}
         http = httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=self.app), base_url="http://127.0.0.1:8700",
             headers=headers,
