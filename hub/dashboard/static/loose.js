@@ -17,6 +17,11 @@
     field.type = "hidden"; field.name = "team"; field.value = rememberedTeam();
     first.appendChild(field);
   }
+  // a card is a button: Enter and Space open it (a deck is a <summary>, which does that itself)
+  root.addEventListener("keydown", function (e) {
+    var card = e.target.matches && e.target.matches(".lcard[data-drawer]") ? e.target : null;
+    if (card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); card.click(); }
+  });
   root.addEventListener("toggle", function (e) {
     var key = e.target.getAttribute && e.target.getAttribute("data-key");
     if (key) open[key] = e.target.open;
