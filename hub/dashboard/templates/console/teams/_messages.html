@@ -3,7 +3,7 @@
 {% import "console/_chat_msg.html" as chat %}
 <div class="msgp" data-dropzone data-team="{{ team.id }}" data-room="{{ v.room_id }}" data-team-room="{{ team.room_id }}" data-with="{{ v.with }}">
 {% set cur = v.pills|selectattr("with","equalto",v.with)|first %}{% set others = v.pills|rejectattr("with", "equalto", v.with)|sum(attribute="unread") %}
-<div class="msgp-head">
+<div class="msgp-head" data-qa="msgp-head">
 <h3>Messages</h3>
 <details class="msgp-pick" data-picker>
 <summary aria-label="Change who you are talking to"><span class="msgp-av{% if v.kind == 'room' %} room{% else %} c{{ cur.tone if cur else 0 }}{% endif %}" aria-hidden="true">{% if v.kind == 'room' %}#{% else %}{{ cur.initials if cur else v.title[:1]|upper }}{% endif %}</span><span class="msgp-who"><b>{{ cur.label if cur else v.title }}</b><small>{% if v.kind == 'room' %}everyone on the team{% else %}{{ cur.sub if cur and cur.sub else "member" }} · direct message{% endif %}</small></span><i class="msgp-dot" data-unread-total{% if not others %} hidden{% endif %} title="unread in other chats">{{ others if others else "" }}</i><svg class="msgp-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
