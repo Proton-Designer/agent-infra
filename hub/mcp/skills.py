@@ -25,7 +25,7 @@ TTL_MS = 300_000
 # the hub tools each procedure tells its reader to call; a skill not listed here is offered nowhere
 NEEDS = {
     "hub-handoff": ("write_handoff", "handoff", "move_task", "block_task"),
-    "hub-standup": ("list_pipeline", "list_directives", "read_inbox"),
+    "hub-standup": ("list_pipeline", "list_directives", "read_inbox", "move_task", "block_task"),
     "hub-directive-brief": (
         "get_directive", "get_directive_file", "ack_directive", "ask_directive", "report_directive", "add_pipeline_task",
     ),
