@@ -13,6 +13,7 @@ from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.gates import service as gates
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
@@ -222,6 +223,9 @@ async def build(
     text = render(rows, start, latency=latency)
     if attention.ON and not agent and not team and (held := await attention.held_today(db, at)):
         text += f"\n{held} more held (over today's push limits)."  # TASK-244
+    if gates.ON and not agent and not team:  # EVIDENCE-GATES: what the checks caught
+        if line := gates.digest_line(await gates.counts(db, start)):
+            text += f"\n{line}"
     return {"since": start, "agents": rows, "text": text}
 
 

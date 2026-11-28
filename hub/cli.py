@@ -22,6 +22,7 @@ from hub.auth import scopes as sc
 from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
+from hub.gates import service as gates
 from hub.messages import roles
 from hub.oauth import slots
 from hub.rooms.errors import HubError
@@ -45,6 +46,9 @@ chat_key_app = typer.Typer(
     help="Per-chat identities behind one connector (HUB_CHAT_KEYS)", no_args_is_help=True
 )
 app.add_typer(chat_key_app, name="chat-key")
+
+gate_app = typer.Typer(help="Evidence gates (HUB_EVIDENCE_GATES)", no_args_is_help=True)
+app.add_typer(gate_app, name="gate")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
@@ -440,6 +444,38 @@ def chat_key_revoke(name: str, db: str | None = DbOption) -> None:
         typer.echo(f"error: {e.message}", err=True)
         raise typer.Exit(2) from e
     typer.echo(f"revoked: {name}")
+
+
+@gate_app.command("list")
+def gate_list(db: str | None = DbOption) -> None:
+    """Each gate, its mode and the agents set differently."""
+
+    async def fn(d: Database) -> list[dict[str, Any]]:
+        return await gates.overview(d, "")
+
+    for g in _run(db, fn):
+        others = ", ".join(f"{a['agent']}={a['mode']}" for a in g["agents"])
+        typer.echo(f"{g['gate']:18} {g['mode']:8} {others}")
+
+
+@gate_app.command("set")
+def gate_set(
+    gate: str,
+    mode: str = typer.Argument(..., help="off | observe | enforce | inherit"),
+    agent: str = typer.Option("", help="only this agent (default: everyone)"),
+    db: str | None = DbOption,
+) -> None:
+    """Switch one gate, for everyone or one agent."""
+
+    async def fn(d: Database) -> None:
+        await gates.set_mode(d, "system-cli", gate, mode, agent)
+
+    try:
+        _run(db, fn)
+    except gates.GateError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"{gate}: {mode} for {agent or 'everyone'}")
 
 
 def _connector_origin() -> str:

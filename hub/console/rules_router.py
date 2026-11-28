@@ -16,8 +16,8 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
+from hub.console import gates_router, service
 from hub.console import rules as view
-from hub.console import service
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
@@ -79,7 +79,11 @@ async def rules_page(request: Request) -> Response:
         return got
     await _viewed(request, got, "rules")
     return render(
-        request, "console/rules.html", **await _landing(request), **await _chrome(request, got)
+        request,
+        "console/rules.html",
+        gd=await gates_router.data(request),
+        **await _landing(request),
+        **await _chrome(request, got),
     )
 
 

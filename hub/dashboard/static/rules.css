@@ -135,3 +135,9 @@
 .rules input[type=number], .rules input[type=time], .rules input[type=datetime-local] { width:100%; min-height:38px; padding:6px 11px; border:1px solid var(--line2); border-radius:var(--r-sm); background:var(--s2); color:var(--fg); font:inherit; }
 .rules button, .rules .btn, .rules summary.btn { white-space:nowrap; flex:none; }
 .rules .r-row > div:first-child { min-width:0; }
+.gates .g-list { list-style:none; margin:0 0 10px; padding:0; }
+.gates .g-list li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.gates .g-what { flex:1 1 260px; display:flex; flex-direction:column; min-width:0; }
+.gates .g-what .muted { font-size:12.5px; }
+.gates form.inline { display:flex; align-items:center; gap:6px; width:auto; margin:0; }
+.gates form select { width:auto; }

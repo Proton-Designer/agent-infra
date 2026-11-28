@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     oauth_split_shared: bool = False
     # CHAT-KEYS: several identities behind one cloud connector; a chat passes `agent_key` on each call
     chat_keys: bool = False
+    # EVIDENCE-GATES: checks on agents' claims, each off | observe | enforce (console > Rules); everything here is off without it
+    evidence_gates: bool = False
     oauth_auto_approve: Annotated[list[str], NoDecode] = [
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",

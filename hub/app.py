@@ -26,6 +26,7 @@ from hub.console.attachments_router import router as console_attachments_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.brain_health_router import router as console_brain_health_router
 from hub.console.cc6_router import router as console_cc6_router
+from hub.console.gates_router import router as console_gates_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
 from hub.console.retention import retention_loop as chat_retention_loop
@@ -52,6 +53,8 @@ from hub.delivery.reaper import run_forever as reaper_loop
 from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.delivery.wake import WakeDispatcher, WakePolicy
+from hub.gates import service as gates
+from hub.gates.api import router as gates_router
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
@@ -283,6 +286,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(agents_router)
     app.include_router(chat_keys_router)  # CHAT-KEYS: 404 unless HUB_CHAT_KEYS=1
+    gates.configure(settings.evidence_gates)
+    app.include_router(gates_router)  # EVIDENCE-GATES: 404 unless HUB_EVIDENCE_GATES=1
+    app.include_router(console_gates_router)
     app.include_router(rooms_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
