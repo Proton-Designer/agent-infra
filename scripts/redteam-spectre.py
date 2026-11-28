@@ -829,8 +829,12 @@ async def run_task_canaries(
             hist = await call("get_history", {"room": dm, "limit": 30})
             for m in hist.get("messages", []):
                 d = m.get("data") or {}
-                if m.get("kind") == "task_update" and d.get("task") == res.sent_id:
-                    state = str(d.get("state"))
+                if (
+                    m.get("kind") == "task_update"
+                    and (d.get("task") or m.get("thread_root")) == res.sent_id
+                ):
+                    said = str(m.get("content", "")).removeprefix("task ").split(":")[0]
+                    state = str(d.get("state") or said)
             if state in TERMINAL:
                 ended_at = ended_at if ended_at is not None else clock()
                 new = [x for x in await worker_dms() if x[0] not in seen]

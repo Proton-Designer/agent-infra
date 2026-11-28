@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
+from hub.delivery import notices
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
 from hub.rules import service as rules
@@ -130,6 +131,8 @@ class DoorbellCore:
             row["rkind"] == "dm" or self.agent_id in mentions or mem["notify"] == "all" or carried
         ):
             return None
+        if not await notices.rings(self.db, seq, self.agent_id):
+            return None  # a task_update rings its assignee and poster only
         return row
 
     async def _accumulate(self, row: Any) -> None:

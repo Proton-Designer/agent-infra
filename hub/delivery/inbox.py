@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import admission, quota
+from hub.delivery import admission, notices, quota
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
@@ -60,6 +60,8 @@ async def fetch_inbox(
             " OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
             " AND (t.assignee_id=:me OR root.sender_id=:me)))"
         )
+    if addressed or mentions_only:  # these two ring a turn (channel push, doorbells, scoped wait)
+        sql += f" AND {notices.rings_sql(':me')}"
     if room:
         sql += " AND (m.room_id = :room OR r.name = :room)"
         params["room"] = room
@@ -99,15 +101,16 @@ async def peek(
 
 
 async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
-    """`for_me` = unread that needs me: a DM, an @mention, Ayman's own words, a reply on a task of mine. `from_ayman` = those the
+    """`for_me` = unread that needs me: a DM, an @mention, Ayman's own words, a reply on a task of mine (a task_update only when it
+    would be pushed to me: the hooks nudge or hold a turn on this number). `from_ayman` = those the
     hub stamps owner_verified. `unread` = everything read_inbox would return: with admission control on, never what it mutes
     (nothing would ever mark that read)."""
     admitted = f" AND {admission.ADMIT_SQL}" if admission.active(agent_id) else ""
     r = await db.fetchone(
         "SELECT COUNT(*) AS unread,"
-        " COALESCE(SUM(r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
+        " COALESCE(SUM((r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
         "  OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
-        "             AND (t.assignee_id=:me OR root.sender_id=:me))), 0) AS for_me,"
+        f"             AND (t.assignee_id=:me OR root.sender_id=:me))) AND {notices.rings_sql(':me')}), 0) AS for_me,"
         " COALESCE(SUM(m.sender_id='ayman'), 0) AS from_ayman"
         " FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq JOIN rooms r ON r.id=m.room_id"
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
