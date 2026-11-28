@@ -73,6 +73,58 @@
 .r-text { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--s2); border-radius:var(--r-sm); padding:10px; font:12.5px/1.5 var(--mono); }
 .r-drift { margin:0; padding:8px 12px; border-radius:var(--r-sm); background:var(--ok-soft); }
 .r-drift.bad { background:var(--warn-soft); }
+/* The quiet list (RULES-UI-A): a layer header, one row per rule, edit and remove in place, add behind a link. */
+.rules [hidden] { display:none !important; }
+.r-layer { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.r-eyebrow { margin:0; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
+.rules .r-layer-name { align-self:flex-start; margin:0; font-size:22px; font-weight:700; letter-spacing:-.01em; overflow-wrap:anywhere; }
+.r-layer .r-who { margin:0; font-size:13px; }
+.r-listcard { padding:0; }
+.r-list { display:flex; flex-direction:column; }
+.r-list > .r-rule, .r-inherited > .r-rule { position:relative; padding:0; border-top:1px solid var(--line); }
+.r-list > .r-rule:first-child { border-top:0; }
+.r-line, .r-confirm { display:flex; align-items:center; gap:12px; min-height:52px; padding:9px 14px; min-width:0; }
+.r-list .r-line { padding-right:92px; }
+.r-confirm { flex-wrap:wrap; background:var(--bad-soft); }
+.r-name { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.r-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.r-title-text { font-weight:500; }
+.r-sub { font-size:12.5px; color:var(--muted); }
+.r-val { font:500 12.5px/1.6 var(--mono); background:var(--accent-soft); color:var(--accent); padding:1px 8px; border-radius:6px; white-space:nowrap; max-width:40%; overflow:hidden; text-overflow:ellipsis; }
+.r-val.off { background:var(--s3); color:var(--muted); }
+.rules .r-editbox > summary, .rules .r-trash > button { position:absolute; top:11px; width:32px; min-height:30px; height:30px; padding:0; display:grid; place-items:center; border:0; border-radius:var(--r-sm); background:transparent; color:var(--muted); cursor:pointer; list-style:none; opacity:.45; }
+.rules .r-editbox > summary { right:46px; }
+.rules .r-trash > button { right:10px; }
+.r-editbox > summary::-webkit-details-marker, .r-addlink::-webkit-details-marker { display:none; }
+.r-rule:hover .r-icon, .r-rule:focus-within .r-icon { opacity:1; }
+.rules .r-icon:hover, .rules .r-editbox[open] > summary { background:var(--s3); color:var(--fg); opacity:1; }
+.rules .r-icon:focus-visible, .rules summary:focus-visible, .r-opt:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.r-panel { margin:0 10px 10px; padding:12px; background:var(--s2); border-radius:var(--r-sm); }
+.r-panel > .r-hint { order:-1; flex-basis:100%; margin:0; }
+.r-end { display:flex; justify-content:flex-end; gap:6px; margin-left:auto; }
+.r-panel > .r-end, .r-composer > .r-end { flex-basis:100%; }
+.r-add { border-top:1px solid var(--line); }
+.rules .r-add > summary.r-addlink { display:inline-flex; align-items:center; gap:6px; margin:6px 8px; padding:7px 10px; border-radius:var(--r-sm); color:var(--accent); font-weight:600; font-size:13px; list-style:none; cursor:pointer; }
+.rules .r-add > summary.r-addlink:hover { background:var(--accent-soft); }
+.rules .r-add[open] > summary.r-addlink { display:none; }
+.r-composer { margin:0; padding:14px; }
+.r-composer .r-value .r-hint { order:0; margin:0; }  /* what the rule means sits under its value */
+.r-combo { position:relative; flex-basis:100%; }
+.r-combo label { display:flex; flex-direction:column; }
+.r-combo-list { position:absolute; z-index:15; left:0; right:0; top:calc(100% + 4px); max-height:260px; overflow:auto; padding:4px; background:var(--s1); border:1px solid var(--line2); border-radius:var(--r); box-shadow:var(--shadow); }
+.rules .r-opt { display:flex; flex-direction:column; align-items:flex-start; gap:1px; width:100%; height:auto; padding:8px 10px; border:0; border-radius:var(--r-sm); background:transparent; color:var(--fg); text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.rules .r-opt:hover, .rules .r-opt:focus-visible { background:var(--accent-soft); }
+.r-opt small { color:var(--muted); font-weight:400; }
+.r-more { flex-basis:100%; }
+.r-more > summary { color:var(--muted); font-size:13px; }
+.r-foot { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; flex-basis:100%; }
+.r-inherited { border-top:1px solid var(--line); background:var(--s2); }
+.r-inherited > h4 { padding:10px 14px 4px; }
+.r-inherited .r-line { color:var(--muted); }
+.r-empty { margin:0; padding:14px; }
+.r-card:not(.r-listcard) > .r-list > .r-rule .r-line { padding-left:0; }
+.r-card:not(.r-listcard) > .r-empty { padding-left:0; }
+@media (hover: none) { .rules .r-editbox > summary, .rules .r-trash > button { opacity:1; } }
 @media (max-width: 860px) {
   .r-cols { grid-template-columns:minmax(0,1fr); }
   .r-pick { position:static; }

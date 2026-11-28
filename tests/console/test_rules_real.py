@@ -23,7 +23,7 @@ async def test_the_seeded_rules_show_and_the_pages_answer(hub):
         assert part in page, part
     assert "not available" not in page
     editor = (await c.get("/dashboard/rules/overnight-build")).text
-    assert "No questions to the owner" in editor and "Add a window" in editor
+    assert "No questions to the owner" in editor and "Add window" in editor
     got = (await c.get("/dashboard/rules-do/effective?agent=w1", headers=HX)).text
     assert "Compact at" in got and "Claude Code" in got
     tab = (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
