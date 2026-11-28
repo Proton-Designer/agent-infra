@@ -39,7 +39,7 @@ import re
 import socket
 import subprocess
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -667,7 +667,9 @@ class WakeDispatcher:
 
     async def _release_held(self) -> None:
         """Quiet hours are over: one ring for everything that waited."""
-        if not await attention.release(self.db, self._clock()):
+        now = self._clock()
+        covers = await attention.queued_due(self.db, now)
+        if not await attention.release(self.db, now):
             return
         a = await self.db.fetchone(
             "SELECT wake, machine, revoked_at FROM agents WHERE id=?", (OWNER_ID,)
@@ -676,7 +678,7 @@ class WakeDispatcher:
             return
         wake = json.loads(a["wake"])
         if wake.get("type") in WAKE_TYPES and wake.get("type") not in NOOP_TYPES:
-            await self._note(OWNER_ID, attention.RELEASE_LABEL, wake, a["machine"])
+            await self._note(OWNER_ID, attention.RELEASE_LABEL, wake, a["machine"], covers=covers)
 
     async def _ops_budget(self, agent_id: str) -> bool:
         """At most OPS_PINGS_PER_HOUR #ops-triggered rings per hour; the first refusal in a window
@@ -703,10 +705,12 @@ class WakeDispatcher:
         sender: str | None = None,
         room_id: str | None = None,
         seq: int | None = None,
+        covers: Sequence[int] = (),  # TASK-244: the queued messages a release ring is for
     ) -> None:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
         self._count(st, label, sender, room_id, seq)
+        st.seqs = [*st.seqs, *covers][-MAX_SEQS:]
         if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
@@ -989,7 +993,7 @@ class WakeDispatcher:
         if self._pending.get(OWNER_ID) is st:
             if st.seqs or until is None:
                 del self._pending[OWNER_ID]  # queued: the end of the quiet hours rings once for it
-            else:  # no message to queue (the release ring itself, held up): it waits here
+            else:  # no message to queue (a wake kept by an older hub): it waits here
                 st.due = until.timestamp()
                 await self._keep_waiting(OWNER_ID, st)
         return True

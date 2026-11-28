@@ -198,6 +198,63 @@ async def test_a_kept_wake_asks_his_quiet_hours_again_when_it_goes(on, source, r
     assert len(posts) == 1
 
 
+@pytest.mark.parametrize("then", ["restart", "a newer message", "nothing"])
+async def test_a_release_ring_still_waiting_at_the_next_quiet_start_carries_over(on, then):
+    """The morning ring waits out the min interval into the next night: its items queue again, whatever happens then."""
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 86400,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    clock = [NIGHT]
+
+    def dispatcher() -> WakeDispatcher:
+        return WakeDispatcher(
+            on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            clock=lambda: clock[0], default_tz="UTC", policy=POLICY, resolver=public_dns,
+        )  # fmt: skip
+
+    async def say(d: WakeDispatcher, subject: str, source: str, **more) -> None:
+        async with on.db.write() as c:
+            more.setdefault("cls", attention.INTERRUPT)
+            seq = await system_posts.dispatch_owner(
+                c, "a line", {"alert": "x"}, subject=subject, source=source, **more
+            )
+        assert seq is not None
+        await d.on_message(seq)
+
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+    d = dispatcher()
+    noon = attention._iso(
+        MORNING + timedelta(hours=5)
+    )  # gone by before the next night: no reason to ring in it
+    await say(d, "at night", "w1", cls=attention.QUESTION, deadline=noon)  # queued
+    clock[0] = NIGHT + timedelta(hours=4, minutes=59, seconds=30)  # 06:59:30
+    await say(d, "hub alarm", attention.HUB)  # rings: the next ring is a day away at the earliest
+    clock[0] = MORNING
+    await d.tick()  # released, and waiting out the interval
+    assert len(posts) == 1 and await states(on) == ["pushed", "pushed"]
+    if then == "a newer message":
+        clock[0] = MORNING + timedelta(hours=15)  # 22:01, before the next quiet hours
+        await say(d, "evening", "w2")
+    clock[0] = NIGHT + timedelta(days=1, hours=4, minutes=59, seconds=40)  # due, in the next night
+    await d.tick()
+    assert len(posts) == 1 and (await states(on))[0] == "queued", await states(on)
+    if then == "restart":
+        d = dispatcher()
+    clock[0] = MORNING + timedelta(days=1)
+    await d.tick()
+    await d.tick()
+    assert len(posts) == 2 and "queued" not in await states(on)
+
+
 async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
     """WAKE-LIBRARIAN keeps the wake of a recently seen member: for him only what the dispatcher let through."""
     posts: list[httpx.Request] = []
