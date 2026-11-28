@@ -378,6 +378,7 @@ def test_plugin_files_match_the_documented_shapes():
         "PostToolUseFailure",
         "PostModelSwitch",
         "Notification",
+        "PermissionRequest",
         "Stop",
         "SessionEnd",
     }
@@ -393,6 +394,7 @@ def test_plugin_files_match_the_documented_shapes():
         "timeout"
     ] <= 5
     assert hooks["SessionEnd"][0]["hooks"][0]["timeout"] <= 2  # SessionEnd budget is ~1.5 s
+    assert hooks["PermissionRequest"][0]["hooks"][0]["timeout"] > 300  # longer than he is waited for
     assert hooks["UserPromptSubmit"][0]["hooks"][0]["timeout"] <= 30
     assert os.access(PLUGIN / "scripts" / "hub-wait", os.X_OK)
 
