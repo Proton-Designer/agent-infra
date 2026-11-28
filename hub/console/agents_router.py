@@ -44,6 +44,9 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     if d is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
     held = await roles.roles_of(get_db(request), agent_id) if roles.ON else None
+    if held is not None:  # suggestions for "Give role": the roles that exist and it does not hold
+        known = await get_db(request).fetchall("SELECT name FROM roles ORDER BY name")
+        extra["role_options"] = [r["name"] for r in known if r["name"] not in held]
     return render(request, "console/_agent_drawer.html", d=d, held_roles=held, **extra)
 
 

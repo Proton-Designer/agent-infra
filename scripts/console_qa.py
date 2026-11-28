@@ -62,12 +62,13 @@ def q(name: str, key: str | None = None) -> str:
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards")), ()),
     ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
+    ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
     ("brain", "/dashboard/brain", (q("brain"),), ()),
     ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-tree"), q("rules-effective-row"), q("rules-add"), q("rules-team", "qa-team"), q("rules-agents-filter")), ()),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-bar"), q("rules-effective-row"), q("rules-add"), q("rules-trail"), q("rules-chip", "teams")), ()),
     ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
@@ -195,7 +196,7 @@ def start_hub(tmp: Path, db: Path, port: int) -> subprocess.Popen[bytes]:
     log = open(tmp / "hub.log", "wb")  # noqa: SIM115 - closed with the process
     return subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", HUB_SNIPPET, str(port), str(tmp)], cwd=REPO, stdout=log, stderr=log,
-        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db)}),
+        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db), "HUB_ROLES": "1"}),  # the drawer's Roles card
     )  # fmt: skip
 
 
@@ -305,13 +306,32 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
     # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
     db.execute(
-        f"INSERT INTO teams(id,name,host,created_at,updated_at) VALUES ('qa-team','QA team','mini',{now},{now})"
+        "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "
+        f"VALUES ('qa-team','QA team','mini','running','/tmp/qa-team',{now},{now})"
     )
+    # TEAM-CONTROLS: set up by a host as far as the hub knows, so it has Pause/Stop/Archive/Delete (no supervisor runs here)
+    for state in ("requested", "succeeded"):
+        db.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) "
+            f"VALUES ('qa-create-{state}','qa-team','qa-create','create','_run','{state}','{{}}',{now})"
+        )
     for agent, role in (("cc-mini-dev", "lead"), ("cc-macbook-dev", "engineer")):
         db.execute(
             "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
             f"VALUES ('qa-team',?,?,?,'m',{now})",
             (agent, role.title(), role),
+        )
+    # UI-POLISH: two of the goals are directives, so Work > Directives shows its cards (one with progress, one without tasks)
+    db.execute(
+        "UPDATE goals SET definition_of_done='merged', team_id='qa-team' WHERE id IN (?,?)",
+        (g1, g2),
+    )
+    # UI-POLISH: held roles (chips in the drawer) and one it could be given (a suggestion)
+    for role, agent in (("reviewer", "cc-mini-dev"), ("scribe", "mini-worker")):
+        db.execute(f"INSERT OR IGNORE INTO roles(name, created_at) VALUES (?,{now})", (role,))
+        db.execute(
+            f"INSERT INTO role_holders(role,agent_id,added_by,added_at) VALUES (?,?,'ayman',{now})",
+            (role, agent),
         )
     db.commit()
     needs_seed(db, post, owner, tokens, now)
@@ -670,6 +690,13 @@ def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
 
     def loose_open_then_done() -> str:
         p.goto(base + "/dashboard/work", 0.6)
+        appear(p, q("loose-view-list"), "the view switch")
+        if (
+            p.js(f"document.querySelector({json.dumps(q('loose'))}).getAttribute('data-view')")
+            != "board"
+        ):
+            raise QaError("Pipeline is not the default view")
+        p.click(q("loose-view-list"))
         appear(p, q("loose-task"), "loose tasks")
         if "Write the runbook" in text_of(p, q("loose")):
             raise QaError("a completed task is shown before the finished ones are opened")
@@ -679,7 +706,7 @@ def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
             f"document.querySelector({json.dumps(q('loose'))}).innerText.includes('Write the runbook')",
             "finished tasks",
         )
-        return "open tasks by default; the Done toggle adds the finished ones"
+        return "Pipeline by default; in List, open tasks and a Done toggle for the finished ones"
 
     return [step(p, "work-loose-tasks", loose_open_then_done, out)]
 
@@ -773,6 +800,38 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return [step(p, "security-toggle", toggle, out)]
 
 
+def team_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """TEAM-CONTROLS on a throwaway team: the delete sheet (never confirmed), then Stop's pending state."""
+    page = base + "/dashboard/agents/teams/qa-team"
+
+    def delete_sheet() -> str:
+        p.goto(page, 0.8)
+        p.click(q("team-delete"))
+        appear(p, q("team-remove-typed"), "the delete sheet")
+        shut = f"document.querySelector({json.dumps(q('team-remove-go'))}).disabled"
+        if not p.js(shut):
+            raise QaError("delete is enabled before the name is typed")
+        p.type_text(q("team-remove-typed"), "QA tea")
+        if not p.js(shut):
+            raise QaError("delete is enabled by a partial name")
+        p.type_text(q("team-remove-typed"), "m")
+        until(p, f"!({shut})", "the button to open once the name is typed")
+        return "closed until the exact name is typed; not confirmed"
+
+    def stop_pending() -> str:
+        p.goto(page, 0.8)
+        p.click(q("team-stop", "qa-team"))
+        appear(p, q("team-pending"), "the pending state")
+        p.goto(page, 0.8)
+        appear(p, q("team-pending"), "the pending state after a reload")
+        return text_of(p, q("team-pending"))
+
+    return [
+        step(p, "team-delete-sheet", delete_sheet, out),
+        step(p, "team-stop-pending", stop_pending, out),
+    ]
+
+
 def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """R3: real clicks on the Rules screens (htmx under the console's CSP)."""
     agent = "cc-mini-dev"
@@ -793,41 +852,66 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         appear(p, q("rule", "report_max_lines"), "the new rule")
         return reach
 
-    def agents_list() -> str:
-        is_open = f"!!(document.querySelector({json.dumps(q('rules-agents'))})||{{}}).open"
+    def is_shown(selector: str) -> str:
+        return f"[...document.querySelectorAll({json.dumps(selector)})].some(e => e.offsetParent !== null)"
+
+    def scope_menus() -> str:
+        agents = q("rules-menu", "agents")
         shown = (
-            f"[...document.querySelectorAll({json.dumps(q('rules-agents') + ' ' + q('rules-layer'))})]"
+            f"[...document.querySelectorAll({json.dumps(agents + ' ' + q('rules-layer'))})]"
             ".filter(a => !a.hidden).length"
         )
-        editor = base + "/dashboard/rules/default"
-        p.goto(editor, 0.6)
-        p.js("localStorage.removeItem('rules.agents.open')")
-        p.goto(editor, 0.6)
-        if p.js(is_open):
-            raise QaError("the agent list is open before anyone opened it")
-        p.click(q("rules-agents-toggle"))
-        until(p, is_open, "the agent list to open")
+        chip = q("rules-chip", "agents")
+        p.goto(base + "/dashboard/rules/default", 0.6)
+        if p.js(is_shown(agents)):
+            raise QaError("a menu is open before anyone opened it")
+        p.click(chip)
+        until(p, is_shown(agents), "the Agents menu to open")
         every = p.js(shown)
         p.type_text(q("rules-agents-filter"), "worker")
         until(p, f"{shown} === 1", "the filter to leave one agent")
-        p.goto(editor, 0.6)
-        until(p, is_open, "the list to stay open after a reload")
-        p.click(q("rules-agents-toggle"))
-        until(p, f"!({is_open})", "the list to close")
-        p.goto(editor, 0.6)
-        if p.js(is_open):
-            raise QaError("the list opened again after it was closed")
-        return f"{every} agents; filtered to 1; open state kept"
+        p.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        until(p, f"!({is_shown(agents)})", "Escape to close the menu")
+        p.click(chip)
+        until(p, is_shown(agents), "the menu to open again")
+        p.click(q("rules-layer-title"))
+        until(p, f"!({is_shown(agents)})", "a click outside to close the menu")
+        # a button: the keyboard opens it (Enter on a button is its click)
+        p.js(f"document.querySelector({json.dumps(chip)}).focus()")
+        if p.js("document.activeElement.tagName") != "BUTTON":
+            raise QaError("the chip is not a button")
+        # the two-column Teams menu, pictured on desktop and checked on a phone: it must stay inside the screen
+        menu = q("rules-menu", "teams")
+        inside = (
+            f"(r => r.width > 0 && r.left >= 0 && r.right <= window.innerWidth + 1)"
+            f"(document.querySelector({json.dumps(menu)}).getBoundingClientRect())"
+        )
+        for width, height, mobile, name in (
+            (390, 844, True, "phone"),
+            (1440, 900, False, "desktop"),
+        ):
+            p.size(width, height, mobile)
+            p.goto(base + "/dashboard/rules/default?layer=team_role:qa-team:lead", 0.6)
+            p.click(q("rules-chip", "teams"))
+            until(p, is_shown(menu), "the Teams menu to open")
+            if not p.js(inside):
+                raise QaError(f"the Teams menu leaves the {name} screen")
+            if out is not None:
+                p.shot(out / f"rules-menu-teams-{name}.png")
+        return f"{every} agents; filtered to 1; Escape and outside click close; Teams menu fits phone and desktop"
 
     def team_leads_rule() -> str:
         leads = q("rules-layer", "team_role:qa-team:lead")
         p.goto(base + "/dashboard/rules/default", 0.6)
-        p.click(q("rules-team-toggle", "qa-team"))
+        p.click(q("rules-chip", "teams"))
+        appear(p, q("rules-team-pick", "qa-team"), "the teams menu")
+        p.click(q("rules-team-pick", "qa-team"))
+        until(p, is_shown(leads), "the team's roles")
         p.click(leads)
         appear(p, q("rules-who"), "the line saying who it is about")
         until(
             p,
-            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('leads')",
+            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('Leads')",
             "the heading to name the leads",
         )
         p.type_text(q("rule-key"), "compact_at_pct")
@@ -843,6 +927,16 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         p.click(q("rules-confirm-yes"))
         appear(p, q("rule", "compact_at_pct"), "the leads' rule")
         return f"{text_of(p, q('rules-add-title'))}: {reach}; {text_of(p, q('rules-who'))}"
+
+    def drawer_overview() -> str:
+        p.goto(base + "/dashboard/agents", 0.6)
+        appear(p, q("agent-details", agent), "the agent card")
+        p.click(q("agent-details", agent))
+        appear(p, q("drawer-tab-rules"), "the drawer")
+        count = p.js("document.querySelectorAll('.agent-dr .dc').length")
+        appear(p, q("drawer-roles"), "the Roles card")
+        p.js(f"document.querySelector({json.dumps(q('drawer-roles'))}).scrollIntoView()")
+        return f"{count} section cards; roles card shown"
 
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
@@ -866,8 +960,9 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     return [
         step(p, "rules-add-rule", add_rule, out),
-        step(p, "rules-agents-list", agents_list, out),
+        step(p, "rules-scope-menus", scope_menus, out),
         step(p, "rules-team-leads-rule", team_leads_rule, out),
+        step(p, "agent-drawer", drawer_overview, out),
         step(p, "rules-agent-drawer-tab", drawer_tab, out),
         step(p, "rules-back-to-default", back_to_default, out),
     ]
@@ -927,6 +1022,7 @@ def interact(
             *channel_steps(p, base, out, n),
             *agent_steps(p, base, out),
             *security_steps(p, base, out),
+            *team_steps(p, base, out),
             *rules_steps(p, base, out),
         ]
     finally:

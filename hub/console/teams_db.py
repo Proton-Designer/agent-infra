@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from hub.agents.label import owner_label
+from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
 from hub.console import picker
 from hub.console import teams_data as td
@@ -77,6 +77,8 @@ def _wrap(e: HubError) -> td.TeamsError:
             msg = str(detail.get("message") or detail.get("code") or "refused")
     else:
         msg = str(detail)
+    if isinstance(e, svc.RunPending):
+        return td.Busy(msg)
     return (td.NotFound if e.status_code == 404 else td.TeamsError)(msg)
 
 
@@ -269,6 +271,21 @@ class DbTeams(td.TeamsSource):
         members = t.get("members") or []
         names = await self._names([m["agent_id"] for m in members])
         ms = [self._member(m, names) for m in members]
+        team = str(
+            t.get("name") or ""
+        )  # the chart shows the name alone: the team is the page, the id is in title=
+        short = short_labels(
+            {
+                m["agent_id"]: (  # as `name`: an agent whose only name is its id goes by its role
+                    n
+                    if (n := names.get(m["agent_id"])) and n != m["agent_id"]
+                    else m.get("role_title"),
+                    [team],
+                )
+                for m in members
+            }
+        )
+        ms = [{**m, "short": short[m["agent_id"]]} for m in ms]
         out = {
             **t,
             "members": ms,
@@ -326,6 +343,25 @@ class DbTeams(td.TeamsSource):
             return await self._team_view(t, await tstats.team_stats(self.db, self.ctx, tid))
         except HubError:
             return None
+
+    async def controls(self, tid: str) -> dict[str, Any] | None:
+        """The team plus what its buttons need: the run in progress, or why the last one failed."""
+        team = await self.team(tid)
+        if team is not None:
+            team |= await prov.button_state(self.db, tid)
+        return team
+
+    async def host_removal(self, tid: str) -> bool:
+        t = await self.team(tid)
+        return t is not None and await svc.host_removal(self.db, t["id"], str(t.get("mode") or ""))
+
+    async def remove_team(self, tid: str, delete: bool) -> None:
+        try:
+            await svc.delete_team(
+                self.db, self.state, self.ctx, tid, delete_files=delete, confirm=delete
+            )
+        except HubError as e:
+            raise _wrap(e) from None
 
     async def stats(self, tid: str) -> dict[str, Any]:
         try:

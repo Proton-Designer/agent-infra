@@ -38,14 +38,43 @@
     if (t) { e.preventDefault(); openDrawer(t.getAttribute("data-drawer")); return; }
     if (e.target.closest && (e.target.closest("[data-close]") || e.target === scrim)) { closeDrawer(); return; }
     var p = e.target.closest ? e.target.closest("[data-post]") : null;
-    if (p) {
-      p.classList.add("busy");
-      post(p.getAttribute("data-post")).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
-        if (!x[0]) { toast(errText(x[1])); p.classList.remove("busy"); return; }
-        var box = $("#team-controls"); if (box) { box.outerHTML = x[1]; }
-        refresh("#hier,#tagents,#stats");
-      }).catch(function () { p.classList.remove("busy"); toast("request failed"); });
+    if (p && !p.disabled) teamAction(p);
+  });
+  // Start / Stop / Pause / Resume: answered on screen at the click, then the controls follow the run (server-rendered, they poll)
+  function teamAction(p) {
+    var box = $("#team-controls"), label = p.textContent, buttons = box ? $$("[data-post]", box) : [p];
+    buttons.forEach(function (b) { b.disabled = true; });
+    p.textContent = p.getAttribute("data-busy") || label; p.setAttribute("aria-busy", "true");
+    function failed(message) {
+      function say() { var now = $("#team-controls"); if (!now) { toast(message); return; } var m = el("p", "err t-ctlerr", message); m.setAttribute("role", "alert"); now.appendChild(m); }
+      function restore() { buttons.forEach(function (b) { b.disabled = false; }); p.textContent = label; p.removeAttribute("aria-busy"); say(); }
+      if (!window.htmx || !box) { restore(); return; }
+      htmx.ajax("GET", box.getAttribute("hx-get"), { target: "#team-controls", swap: "outerHTML" }).then(function () { if (doc.contains(p)) restore(); else say(); }, restore);   // what is true now, then the reason
     }
+    post(p.getAttribute("data-post")).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+      if (!x[0]) { failed(errText(x[1])); return; }
+      var now = $("#team-controls"); if (now) { now.outerHTML = x[1]; if (window.htmx) htmx.process($("#team-controls")); }
+      refresh("#hier,#tagents,#stats");
+    }).catch(function () { failed("The request did not reach the hub. Try again."); });
+  }
+  // Archive / Delete: the button of a delete opens only once the team's name is typed (the server checks it again)
+  doc.addEventListener("input", function (e) {
+    var want = e.target.getAttribute && e.target.getAttribute("data-match");
+    if (want != null) $("[type=submit]", e.target.form).disabled = e.target.value.trim() !== want.trim();
+  });
+  doc.addEventListener("submit", function (e) {
+    var form = e.target.closest ? e.target.closest("form[data-remove]") : null;
+    if (!form) return;
+    e.preventDefault();
+    var go = $("[type=submit]", form), err = $(".err", form), data = new FormData(form);
+    go.disabled = true; err.hidden = true;
+    function failed(m) { err.textContent = m; err.hidden = false; go.disabled = false; refresh("#team-controls"); }
+    post(form.getAttribute("action"), data).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+      if (!x[0]) { failed(errText(x[1])); return; }
+      closeDrawer();
+      var now = $("#team-controls"); if (now) { now.outerHTML = x[1]; if (window.htmx) htmx.process($("#team-controls")); }
+      refresh("#hier,#tagents,#stats");
+    }).catch(function () { failed("The request did not reach the hub. Try again."); });
   });
   // TASK-210: answer / accept / send back / pause / cancel / edit inside the directive drawer; the drawer reloads with the new state
   doc.addEventListener("submit", function (e) {
@@ -168,6 +197,7 @@
         TT.draw(map, data, { size: size, scale: TT.fitScale(L, avail, 0, 0.6), node: function (d, m) {
           d.classList.add("t-node", "s-" + m.status); d.tabIndex = 0; d.setAttribute("role", "button"); d.setAttribute("data-agent", m.id); d.setAttribute("data-drawer", m.url);
           d.setAttribute("aria-label", m.title + " " + m.id);
+          d.setAttribute("title", m.id);
           var r = el("div", "row"); r.appendChild(el("i", "t-dot s-" + m.status)); r.appendChild(el("b", null, m.role_title)); r.appendChild(el("span", "t-chip m-" + m.model, m.model)); d.appendChild(r);
           d.appendChild(el("div", "mono-id", m.title + " · " + m.id));
         } });

@@ -225,8 +225,8 @@ async def test_a_team_leads_rule_saves_through_the_screens_and_reaches_only_that
         "/dashboard/rules-do/default/rule", data={**form, "confirm": "yes"}, headers=HX
     )
     assert "Saved." in r.text and 'data-rule="report_max_lines"' in r.text, r.text[:900]
-    assert "team agent-hub · leads" in r.text and "Role: agent-hub" not in r.text
-    assert "Only agents who are a lead in agent-hub: w1</p>" in r.text
+    assert "agent-hub · Leads" in r.text and "Role: agent-hub" not in r.text
+    assert "Applies to the leads of agent-hub only (1).</p>" in r.text
     for agent, has in (("w1", True), ("w2", False), ("w3", False)):
         got = (await c.get(f"/dashboard/rules-do/effective?agent={agent}", headers=HX)).text
-        assert ("from team agent-hub · leads" in got) is has, agent
+        assert ("from agent-hub · Leads" in got) is has, agent

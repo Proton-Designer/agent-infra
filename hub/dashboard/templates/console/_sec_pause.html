@@ -1,4 +1,4 @@
-{% if oob_pause %}{% set oob = true %}{% include "_pause.html" %}{% endif %}<div class="sec-tile s-{{ 'bad' if paused else 'ok' }} pause-tile" id="pause-tile" role="listitem">
+<div class="sec-tile s-{{ 'bad' if paused else 'ok' }} pause-tile" id="pause-tile" role="listitem">
 <span class="sec-tile-k">Global pause</span>
 <b class="sec-tile-v">{{ "Paused" if paused else "Running" }}</b>
 <span class="sec-tile-s">{{ "Every send except yours is held." if paused else "Sends flow normally." }}</span>

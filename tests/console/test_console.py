@@ -67,7 +67,7 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
         0,
     )  # nothing left to set up: the empty state returns
     assert "Nothing needs you" in (await c.get("/dashboard/activity")).text
-    assert "Pause all sends" in html  # pause control lives in the bar
+    assert "Pause all sends" not in html and 'id="pause"' not in html  # only Security pauses
     assert (await c.get("/dashboard/classic")).status_code == 200  # the old page keeps working
 
 
@@ -83,9 +83,8 @@ async def test_status_bar_colours_follow_the_probes_and_pause(hub):
     await c.post("/dashboard/pause", headers=HX)
     bar = (await c.get("/dashboard/fragments/statusbar")).text
     assert 'sys-v warn">paused' in bar
-    assert (
-        "Resume sends" in (await c.get("/dashboard")).text
-    )  # the pause control lives at the bottom of the sidebar
+    assert "Resume sends" not in (await c.get("/dashboard")).text
+    assert "Resume sends" in (await c.get("/dashboard/security")).text  # the only control
     # a paused hub is also a needs-you item
     assert "The hub is paused" in (await c.get("/dashboard/fragments/needs")).text
 

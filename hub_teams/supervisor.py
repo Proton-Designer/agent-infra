@@ -90,6 +90,7 @@ class TeamSupervisor:
             clock,
         )
         self._log = log
+        self._poll_error = ""
         self.teardown = Teardown(
             api,
             provisioner.store,
@@ -472,12 +473,35 @@ class TeamSupervisor:
         self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
 
     # ------------------------------------------------------------------ provision runs (intents from the hub)
+    def await_runs(
+        self,
+        seconds: float,
+        poll: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """The pause between two ticks, spent looking for the owner's Start/Stop/Pause/Resume every `poll` seconds, so a click
+        does not wait for the next tick."""
+        until = clock() + seconds
+        while True:
+            try:
+                self.handle_runs()
+            except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+                self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+            left = until - clock()
+            if left <= 0:
+                return
+            sleep(min(max(poll, 0.2), left))
+
     def handle_runs(self) -> None:
         try:
             runs = self.api.list_requested_runs(self.host)
         except ApiError as e:
-            self.log("runs_poll_failed", error=str(e))
+            if str(e) != self._poll_error:  # polled every second: a hub that is down is said once
+                self.log("runs_poll_failed", error=str(e))
+            self._poll_error = str(e)
             return
+        self._poll_error = ""
         for run in runs:
             rid = str(run.get("id", ""))
             try:
@@ -637,6 +661,7 @@ class TeamSupervisor:
     def apply_edit(self, rid: str, payload: dict[str, Any]) -> str:
         """Edits after creation (§4 end): re-validate, create identities for new members, regenerate the charter, notify affected members,
         launch new members, retire removed ones, and restart a member whose model changed at its next idle moment. Returns an error text."""
+        self.launcher.dev_channel = payload.get("team_dev_channel") is True
         try:
             d = spec_dict_from_hub(
                 payload, self.api.list_directives(str((payload.get("team") or {}).get("id", "")))
@@ -659,6 +684,7 @@ class TeamSupervisor:
                 self.launcher.hub_repo,
                 self.launcher.claude,
                 self.launcher.token_cmd,
+                dev_channel=self.launcher.dev_channel,
             )
         status = (self.reg.load(new.slug) or (new, "running"))[1]
         self.reg.save(new, status)
@@ -1059,6 +1085,8 @@ class TeamSupervisor:
             self.log("report_failed", team=spec.slug, error=str(e))
             return
         self._events.get(spec.slug, set()).difference_update(events)
+        if isinstance(out, dict):
+            self.launcher.dev_channel = out.get("team_dev_channel") is True
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list

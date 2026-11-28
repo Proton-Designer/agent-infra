@@ -98,21 +98,20 @@ async def test_page_has_tiles_sections_pause_switch_and_no_inline_style(hub):
     ):
         assert needle in html, needle
     assert (
-        'style="' not in html and html.count('id="pause"') == 1
-    )  # one sidebar pause, no duplicate id
+        'style="' not in html and 'id="pause"' not in html and html.count('id="pause-tile"') == 1
+    )  # the card is the one pause control
+    assert html.count('hx-post="/dashboard/pause"') == 1
 
 
-async def test_the_pause_switch_flips_and_refreshes_the_sidebar_button(hub):
+async def test_the_pause_switch_flips_the_card(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
     r = await c.post("/dashboard/pause", headers={**HX, "HX-Target": "pause-tile"})
     assert r.status_code == 200 and "Paused" in r.text and 'id="pause-tile"' in r.text
-    assert (
-        'hx-swap-oob="outerHTML"' in r.text and "PAUSED" in r.text
-    )  # the sidebar button is updated out of band
+    assert "hx-swap-oob" not in r.text  # there is no sidebar button left to refresh
     r = await c.post("/dashboard/resume", headers={**HX, "HX-Target": "pause-tile"})
     assert "Running" in r.text
     plain = await c.post(
         "/dashboard/pause", headers=HX
-    )  # the sidebar button's own request is unchanged
+    )  # the classic dashboard's button gets its own fragment
     assert 'id="pause-tile"' not in plain.text and "PAUSED" in plain.text

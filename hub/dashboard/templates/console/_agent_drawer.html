@@ -1,11 +1,12 @@
 {# One agent, everything about it (TASK-212): the Agents page shows it in the popup, the Security page in its side panel.
    Each field appears only when there is something to say, and only once. #}
 {% set c = d.card %}{% set pp = d.pp %}{% set t = d.team %}
-<div class="drawer-body" id="drawer-body">
-<header class="drawer-head dr-head"><h3 id="tp-title">{{ d.name }} <span class="muted">{{ d.id }}</span></h3><span class="drawer-tools"><button type="button" hx-get="/dashboard/agents/{{ d.id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
+<div class="drawer-body agent-dr" id="drawer-body">
+{% set h = d.head %}{% set refresh = "/dashboard/agents/" ~ (d.id|urlencode) ~ "/drawer" %}
+{% include "console/_drawer_head.html" %}
 <div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="true" class="on">Overview</button><button type="button" role="tab" aria-selected="false" data-qa="drawer-tab-rules" hx-get="/dashboard/agents/{{ d.id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Rules</button></div>
 <div class="dr-body tp-body">
-<section><h4>Identity</h4><dl class="ap-dl">
+<section class="dc"><h4>Identity</h4><dl class="ap-dl">
 <dt>Id</dt><dd>{{ d.id }}</dd>
 <dt>Kind</dt><dd>{{ d.kind }}{% if pp and pp.type %} · {{ pp.type.title }}{% if pp.type.inferred %} <span class="muted">(inferred)</span>{% endif %}{% endif %}</dd>
 <dt>Runs on</dt><dd>{{ d.device }}{% if c and c.machine %} · {{ c.machine }}{% endif %}</dd>
@@ -15,7 +16,7 @@
 {% if pp and pp.owner %}<dt>Owner</dt><dd>{{ pp.owner }}</dd>{% endif %}
 {% if pp and pp.parent_id %}<dt>Spawned by</dt><dd>{{ pp.parent_id }}</dd>{% endif %}
 </dl></section>
-{% if c %}<section><h4>Status</h4><dl class="ap-dl">
+{% if c %}<section class="dc"><h4>Status</h4><dl class="ap-dl">
 <dt>State</dt><dd>{% if c.reach and c.status == "offline" %}offline, {{ c.reach }}{% else %}{{ c.reach or c.status }}{% endif %}</dd>
 {% if c.flags %}<dt>Attention</dt><dd>{% for f in c.flags %}<div><span class="badge ac-flag {{ f.level }}">{{ f.label }}</span> <span class="muted">{{ f.tip }}</span></div>{% endfor %}</dd>{% endif %}
 <dt>Seen</dt><dd>{{ c.seen }}{{ "" if c.seen == "never" else " ago" }}</dd>
@@ -23,38 +24,44 @@
 {% if c.task_full %}<dt>Doing</dt><dd>{{ c.task_full }}</dd>{% endif %}
 {% if c.linked_task %}<dt>Hub task</dt><dd>{{ c.linked_task.title }} <span class="muted">({{ c.linked_task.state }})</span></dd>{% endif %}
 </dl></section>{% endif %}
-{% if held_roles is not none and not d.protected %}<section><h4>Roles</h4>
-{% if role_error %}<p class="muted" role="alert">{{ role_error }}</p>{% endif %}
-{% for r in held_roles %}<form class="inline" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input type="hidden" name="role" value="{{ r }}"><input type="hidden" name="remove" value="1"><span class="badge">{{ r }}@</span> <button type="submit" aria-label="Remove the role {{ r }}">Remove</button></form> {% else %}<p class="muted">No roles. A message to “role@” goes to one available agent holding that role.</p>{% endfor %}
-<form class="row" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="role" required maxlength="33" pattern="[a-z0-9-]{2,32}@?" placeholder="reviewer" aria-label="Role to give"><button type="submit">Give role</button></form></section>{% endif %}
-{% if t %}<section><h4>Team</h4><dl class="ap-dl">
+{% if held_roles is not none and not d.protected %}<section class="dc" data-qa="drawer-roles"><h4>Roles</h4>
+{% if role_error %}<p class="err" role="alert">{{ role_error }}</p>{% endif %}
+<div class="ad-chips">{% for r in held_roles %}<form class="ad-chip" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input type="hidden" name="role" value="{{ r }}"><input type="hidden" name="remove" value="1"><span>{{ r }}@</span><button type="submit" aria-label="Remove the role {{ r }}" title="Remove the role {{ r }}">&times;</button></form>{% else %}<span class="muted">No roles.</span>{% endfor %}</div>
+<form class="ad-give" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="role" required maxlength="33" pattern="[a-z0-9-]{2,32}@?" placeholder="reviewer" aria-label="Role to give" list="ad-role-options" autocomplete="off"><datalist id="ad-role-options">{% for r in role_options or [] %}<option value="{{ r }}">{% endfor %}</datalist><button type="submit">Give role</button></form>
+<p class="muted ad-note">A message to “role@” goes to one available agent holding that role.</p></section>{% endif %}
+{% if t %}<section class="dc"><h4>Team</h4><dl class="ap-dl">
 <dt>Team</dt><dd>{{ t.name }}</dd>
 {% if t.role %}<dt>Role</dt><dd>{{ t.role }}</dd>{% endif %}
 {% if t.reports_to %}<dt>Reports to</dt><dd>{{ t.reports_to }}</dd>{% endif %}
 </dl></section>{% endif %}
-{% if c and c.rooms %}<section><h4>Rooms</h4><p>{{ c.rooms|join(", ") }}</p></section>{% endif %}
-<section><h4>Token</h4><dl class="ap-dl">
+{% if c and c.rooms %}<section class="dc"><h4>Rooms</h4><p>{{ c.rooms|join(", ") }}</p></section>{% endif %}
+<section class="dc"><h4>Token</h4><dl class="ap-dl">
 {% if c and c.token %}<dt>Age</dt><dd>{{ c.token.age }}{% if c.token.n > 1 %} <span class="muted">({{ c.token.n }} live tokens)</span>{% endif %}</dd><dt>Last used</dt><dd>{{ c.token.used }}{{ "" if c.token.used == "never" else " ago" }}</dd><dt>Expires</dt><dd>{{ c.token.expires }}</dd>{% else %}<dt>Token</dt><dd>no live token</dd>{% endif %}
 {% if pp %}<dt>Verification</dt><dd><code class="badge" title="verification number: ask the hub with verify_agent / whois">{{ pp.verification or "no number yet" }}</code>{% if pp.verification %} <button type="button" class="copy" data-copy="{{ pp.verification }}" aria-label="Copy the verification number">Copy</button>{% endif %}</dd>
 <dt>Lifetime</dt><dd>{{ pp.lifetime|replace("_", " ") }}{% if pp.state != "active" %} · <span class="badge danger">{{ pp.state }}</span>{% endif %}</dd>{% endif %}
 </dl></section>
-{% if pp and pp.purpose %}<section><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% else %}(template default){% endif %}</span></p></section>{% endif %}
-<section class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</section>
-<h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
+{% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% else %}(template default){% endif %}</span></p></section>{% endif %}
+<div class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</div>
+<section class="dc"><h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
 {% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}
-<h4>Received (DMs and mentions)</h4>
+</section>
+<section class="dc"><h4>Received (DMs and mentions)</h4>
 {% for m in d.received %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }} · {{ m.who }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing received.</p>{% endfor %}
-<h4>Wake</h4>
+</section>
+<section class="dc"><h4>Wake</h4>
 {% if c %}<p>Mode: {{ c.wake }}</p>{% endif %}
 {% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
-<h4>Audit</h4>
+</section>
+<section class="dc"><h4>Audit</h4>
 {% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}
-<h4>Owner actions</h4>
+</section>
+<section class="dc"><h4>Owner actions</h4>
 {% if d.protected %}<p class="muted">This identity cannot be revoked here; rotate its token with <code>hub token rotate</code> on the Mini.</p>
 {% else %}
 <div id="drawer-actions" class="actions" data-qa="agent-actions">
 <button class="danger" data-qa="agent-rotate" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>
 <button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/revoke" hx-target="#drawer-actions" hx-swap="innerHTML">Revoke agent…</button>
 </div>{% endif %}
+</section>
 </div>
 </div>

@@ -306,7 +306,8 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
     ("hub_channel/push.py", "push_batch"): "asks",
     ("hub_channel/server.py", "notify_channel"): "exempt: the transport _emit and push_batch use",
     (HOOK_PY, "wait_for_messages"): "exempt: the long-poll; takes `hold`",
-    (HOOK_PY, "cmd_doorbell"): "asks",
+    # the doorbell of both the plugin (cmd_doorbell) and a team member (cmd_member_doorbell): its `hold` is quiet_hold
+    (HOOK_PY, "ring_when_messages"): "asks",
     (HOOK_PY, "cmd_wait"): "exempt: the agent itself asked to wait",
 }
 SENDS = re.compile(

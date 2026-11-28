@@ -6,7 +6,7 @@
   teardown <slug> [--delete --confirm]
                        archive a team on this host (stop, revoke its agents, delete their Keychain items, keep the charter as
                        .agent-team.archived-<date>/); --delete --confirm also removes the home dir if provisioning created it
-Env: HUB_URL (http://127.0.0.1:8700), HUB_MACHINE (host name, default mini), TEAMS_STATE_DIR, TEAM_TICK_S (5).
+Env: HUB_URL (http://127.0.0.1:8700), HUB_MACHINE (host name, default mini), TEAMS_STATE_DIR, TEAM_TICK_S (5), TEAM_RUN_POLL_S (1: how often the pause between ticks looks for a new run).
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 
 from hub_teams import runtime
 from hub_teams.registry import Registry
@@ -31,12 +30,13 @@ def main(argv: list[str]) -> int:
         sup.start_heartbeat()
         sup.start_machine_reports()
         tick = float(os.environ.get("TEAM_TICK_S", "5"))
+        poll = float(os.environ.get("TEAM_RUN_POLL_S", "1"))
         while True:
             try:
                 sup.tick()
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 sup.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
-            time.sleep(tick)
+            sup.await_runs(tick, poll)
     if cmd == "teardown" and len(argv) >= 2 and set(argv[2:]) <= {"--delete", "--confirm"}:
         sup = runtime.build()
         out = sup.teardown.run(

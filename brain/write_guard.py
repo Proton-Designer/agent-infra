@@ -57,8 +57,9 @@ _MARKERS = (
     re.compile(r"more headings, call with section="),
 )
 _ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
-_SCALAR_KEYS = ("title", "type", "status", "summary", "domain", "owner", "created", "visibility")
-_LIST_KEYS = ("tags", "aliases")
+_SCALAR_KEYS = ("title", "type", "status", "summary", "domain", "owner", "created", "visibility",
+                "abstract", "abstract_by", "abstract_body")  # fmt: skip
+_LIST_KEYS = ("tags", "aliases", "topics")
 
 
 def enabled() -> bool:

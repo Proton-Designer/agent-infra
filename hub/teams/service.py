@@ -621,14 +621,14 @@ async def delete_team(
         if team["mode"] != "adopted" and await _ever_provisioned(
             c, team["id"]
         ):  # adopted: nothing on the host to stop, revoke or wipe
-            async with c.execute(
-                "SELECT 1 FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
-                " AND p.action IN ('archive','delete') AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id"
-                " AND q.step='_run' AND q.state IN ('running','succeeded','failed'))",
-                (team["id"],),
-            ) as cur:
-                if await cur.fetchone():
-                    raise HubError(409, "an archive run is already waiting for the host")
+            waiting = await provision.open_run(c, team["id"])
+            if waiting is not None and waiting["action"] in ("archive", "delete"):
+                raise RunPending(409, "an archive run is already waiting for the host")
+            if waiting is not None:
+                raise RunPending(
+                    409,
+                    f"this team's {waiting['action']} is still in progress: wait for it to finish",
+                )
             run = await provision.create_run(
                 c,
                 team["id"],
@@ -703,6 +703,10 @@ async def lead_lifecycle(
     return out
 
 
+class RunPending(HubError):
+    """Another run of this team (start/stop/pause/resume/archive/delete) has not finished."""
+
+
 async def lifecycle(
     db: Database,
     state: Any,
@@ -721,19 +725,37 @@ async def lifecycle(
             409,
             "an adopted team is not started, stopped, paused or resumed from the hub: it already runs and the host only observes it",
         )
-    if team["status"] not in LIFECYCLE[action]:
-        raise HubError(409, f"cannot {action} a team that is {team['status']}")
     ts = now()
     run = None
     async with db.write() as c:
-        if action == "stop" and not await _ever_provisioned(c, team["id"]):
+        waiting = await provision.open_run(c, team["id"])
+        if waiting is not None and waiting["action"] != action:
+            raise RunPending(
+                409,
+                f"this team's {waiting['action']} is still in progress: wait for it to finish, then {action}",
+            )
+        if waiting is None and team["status"] not in LIFECYCLE[action]:
+            raise HubError(409, f"cannot {action} a team that is {team['status']}")
+        if waiting is not None:
+            pass  # a second click or retry: the same run, never another
+        elif action == "stop" and not await _ever_provisioned(c, team["id"]):
+            # called off before any host set it up: the waiting create must not provision it afterwards
+            await provision.cancel_unclaimed(
+                c, ("create",), "the team was stopped", team_id=team["id"]
+            )
             await c.execute(
                 "UPDATE teams SET status='stopped', updated_at=? WHERE id=?", (ts, team["id"])
             )
         else:
             run = await provision.create_run(c, team["id"], action, ctx.agent_id)
         detail = {"via": via, "reason": (reason or "")[:300]} if via else None
-        await audit(c, ctx.agent_id, f"team.{action}", team["id"], detail)
+        if waiting is None:
+            await audit(c, ctx.agent_id, f"team.{action}", team["id"], detail)
+    if waiting is not None:
+        return {
+            "team": await get_team(db, ctx, team["id"]),
+            "run": await provision.get_run_internal(db, waiting["id"]),
+        }
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     if run:
         await provision.announce_run(state, db, run, team["host"])
@@ -743,11 +765,18 @@ async def lifecycle(
     }
 
 
+async def host_removal(db: Database, team_id: str, mode: str) -> bool:
+    """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
+    return mode != "adopted" and await db.fetchone(_PROVISIONED_SQL, (team_id,)) is not None
+
+
+_PROVISIONED_SQL = (
+    "SELECT 1 FROM provision_runs WHERE team_id=? AND step='_run' AND state='succeeded' LIMIT 1"
+)
+
+
 async def _ever_provisioned(c: Any, team_id: str) -> bool:
-    async with c.execute(
-        "SELECT 1 FROM provision_runs WHERE team_id=? AND step='_run' AND state='succeeded' LIMIT 1",
-        (team_id,),
-    ) as cur:
+    async with c.execute(_PROVISIONED_SQL, (team_id,)) as cur:
         return await cur.fetchone() is not None
 
 
@@ -1084,6 +1113,8 @@ async def report_member_state(
         from hub.delivery import ladder
 
         out["doorbells"] = await ladder.collect_doorbells(db, sorted(ok))
+    if state.settings.team_dev_channel:
+        out["team_dev_channel"] = True
     return out
 
 

@@ -1,6 +1,7 @@
 """Embeddings for hybrid search (docs/10 §7, ADR 0001: pointers only).
 
-What is embedded: the note's TITLE, ALIASES, TAGS and its EXPLICIT frontmatter summary, nothing else.
+What is embedded: the note's TITLE, ALIASES, TAGS and its EXPLICIT frontmatter summary, nothing else (with BRAIN_ABSTRACT=1
+also its frontmatter `abstract` and `topics`, which the indexer then keeps on the node).
 Never the body: an auto-generated summary is the start of the body, so it is excluded too
 (`summary_source == "auto"` contributes nothing). The text is built here from graph properties, so
 the same function serves the indexer (new/changed notes) and the catch-up pass.
@@ -65,7 +66,13 @@ def loopback_url(url: str) -> str:
 
 
 def embed_text(
-    title: str, aliases: Sequence[str], tags: Sequence[str], summary: str, summary_source: str
+    title: str,
+    aliases: Sequence[str],
+    tags: Sequence[str],
+    summary: str,
+    summary_source: str,
+    abstract: str = "",
+    topics: Sequence[str] = (),
 ) -> str:
     """The ONLY text that is ever embedded."""
     parts = [title.strip()]
@@ -75,6 +82,10 @@ def embed_text(
         parts.append("tags: " + ", ".join(tags))
     if summary_source == "explicit" and summary.strip():
         parts.append(summary.strip())
+    if topics:
+        parts.append("topics: " + ", ".join(topics))
+    if abstract.strip():
+        parts.append(abstract.strip())
     return "\n".join(p for p in parts if p)[:MAX_TEXT_CHARS]
 
 
@@ -199,7 +210,8 @@ class EmbedStage:
                 if not rows:
                     break
                 texts = [
-                    embed_text(r["title"], r["aliases"] or [], r["tags"] or [], r["summary"] or "", r["summary_source"] or "")
+                    embed_text(r["title"], r["aliases"] or [], r["tags"] or [], r["summary"] or "", r["summary_source"] or "",
+                               r.get("abstract") or "", r.get("topics") or [])
                     for r in rows
                 ]  # fmt: skip
                 vecs = await self.embedder.embed(texts)

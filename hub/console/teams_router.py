@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sse_starlette.sse import EventSourceResponse
 
@@ -237,9 +237,7 @@ async def team_overview(tid: str, request: Request) -> Response:
         return got
     ctx = got
     src = source(request, ctx)
-    team = await src.team(_ok(tid))
-    if team is None:
-        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    team = await _controls(src, _ok(tid))
     return render(
         request,
         "console/teams/overview.html",
@@ -262,7 +260,7 @@ async def hierarchy(
         {
             "id": m["agent_id"],
             "title": m.get("role_title") or "",
-            "role_title": m.get("name") or m.get("role_title") or m["agent_id"],
+            "role_title": m.get("short") or m.get("name") or m.get("role_title") or m["agent_id"],
             "model": m.get("model") or "sonnet",
             "status": m.get("status") or "offline",
             "parent": at.get(m.get("parent_agent_id")),
@@ -271,6 +269,57 @@ async def hierarchy(
         for m in ms
     ]
     return render(request, "console/teams/_hierarchy.html", team=team, tree_json=json.dumps(tree))
+
+
+@router.get("/agents/teams/{tid}/remove", response_class=HTMLResponse)
+async def team_remove_sheet(
+    tid: str,
+    request: Request,
+    kind: str = Query(default="archive"),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """The confirm sheet: what archiving (or deleting) this team will do, in words, before anything happens."""
+    src: Any = source(request, ctx)  # only the real service can remove a team
+    team = await src.team(_ok(tid))
+    if team is None or not hasattr(src, "remove_team"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    host_run = await src.host_removal(tid)
+    return render(
+        request,
+        "console/teams/_remove.html",
+        team=team,
+        delete=kind == "delete" and host_run,
+        host_run=host_run,
+    )
+
+
+@router.post("/agents/teams/{tid}/remove", response_class=HTMLResponse)
+async def team_remove(
+    tid: str,
+    request: Request,
+    kind: str = Form(default="", max_length=10),
+    confirm: str = Form(default="", max_length=5),
+    typed: str = Form(default="", max_length=200),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    src: Any = source(request, ctx)
+    if not hasattr(src, "remove_team"):
+        return _err("The teams service is not available on this hub yet.", 503)
+    team = await src.team(_ok(tid))
+    if team is None:
+        return _err("No such team.", 404)
+    if kind not in ("archive", "delete") or confirm != "yes":
+        return _err("Nothing changed: confirm it in the sheet first.")
+    if kind == "delete" and typed.strip() != str(team["name"]).strip():
+        return _err("Nothing changed: type the team's name exactly as shown.")
+    try:
+        await src.remove_team(tid, kind == "delete")
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
 
 
 @router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)
@@ -283,9 +332,26 @@ async def team_action(
         return _err("The teams service is not available on this hub yet.", 503)
     try:
         await src.set_team_status(_ok(tid), action)
+    except td.Busy as e:
+        return _err(str(e), 409)
     except td.TeamsError as e:
         return _err(str(e))
-    team = await src.team(tid)
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
+
+
+async def _controls(src: Any, tid: str) -> dict[str, Any]:
+    read = getattr(src, "controls", None)  # a demo source has no runs
+    team = await (read(tid) if read else src.team(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    return team
+
+
+@router.get("/fragments/teams/{tid}/controls", response_class=HTMLResponse)
+async def team_controls(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    team = await _controls(source(request, ctx), _ok(tid))
     return render(request, "console/teams/_controls.html", team=team)
 
 

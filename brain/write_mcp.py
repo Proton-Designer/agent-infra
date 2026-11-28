@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from brain import ace, proposals, usage, write_guard
+from brain import ace, proposals, usage, v2, visibility, write_guard
 from brain.docs import normalize_export
 from brain.parser import parse_note
 from brain.write_docs import (
@@ -542,7 +542,17 @@ class Writer:
         for k in fields:
             if not isinstance(k, str) or not _KEY.match(k):
                 raise WriteRefused(f"{k!r} is not a frontmatter key (letters, digits, _ and -)")
+        stamped = {"abstract_by", "abstract_body"} & set(fields)
+        if stamped:
+            raise WriteRefused(
+                f"{', '.join(sorted(stamped))}: set by this server with the abstract, not by the caller"
+            )
+        for k in ("abstract", "topics"):
+            if fields.get(k) is not None and (problems := v2.abstract_fields({k: fields[k]})[3]):
+                raise WriteRefused(problems[0])
         meta, mime = self._writable(file_id, expected_modified_time)
+        if "abstract" in fields or "topics" in fields:
+            fields = self._stamp_abstract(meta, mime, fields)
         if (
             mime == DOC_MIME
         ):  # the Doc's own header paragraphs, edited by index: nothing else in the Doc is touched
@@ -582,6 +592,60 @@ class Writer:
         after = self.drive.read_full(file_id, mime)
         res["body_verified"] = after.endswith(tail)
         return res
+
+    def _stamp_abstract(
+        self, meta: dict[str, Any], mime: str, fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """BRAIN-ABSTRACT: refuse where the fields may not be, then say who wrote the abstract and which body it was written
+        against (a header-only write leaves the body, so its hash, as it is). The stamp is added ONLY together with an
+        abstract written in this very call: it must never vouch for a line that was already there (in a Doc, a body
+        paragraph that happens to start "Abstract:" right after the header reads as one)."""
+        out = dict(fields)
+        text = self.drive.read_full(meta["id"], mime)
+        if mime == DOC_MIME:
+            text = normalize_export(text)  # as the indexer reads a Doc
+        keys, stamped = v2.abstract_lines(v2.block(text))
+        if keys and (not stamped or len(keys) != len(set(keys))):
+            raise WriteRefused(
+                "the header already has an `abstract` or `topics` line this server did not write (in a Doc it may be the "
+                "text itself): it is left as it is"
+            )
+        adding = fields.get("abstract") is not None or fields.get("topics") is not None
+        if adding:
+            self._abstract_allowed(meta, mime, text, fields)
+        if fields.get("abstract") is not None:
+            out["abstract_by"] = "librarian"
+            out["abstract_body"] = v2.hashes(text)[1][: v2.BODY_MARK]
+            # a `topics` line always goes with our abstract, empty if there are none: a Doc's body paragraph "Topics: ..."
+            # written after the header later is then a doubled key, and a doubled key takes nothing
+            if fields.get("topics") is None and ("topics" in fields or "topics" not in keys):
+                out["topics"] = []
+        elif fields.get("topics") is not None and (not stamped or "abstract" in fields):
+            raise WriteRefused("topics go with an abstract: write both in one call")
+        elif "abstract" in fields:
+            # removed: the topics and the stamp go in the same write. A stamp left without its abstract would vouch for a
+            # Doc's body paragraph "Abstract: ..." written after the header later.
+            out.update(topics=None, abstract_by=None, abstract_body=None)
+        elif "topics" in fields and fields["topics"] is None and "abstract" in keys:
+            out["topics"] = []  # emptied, not removed, while the abstract stays
+        return out
+
+    def _abstract_allowed(
+        self, meta: dict[str, Any], mime: str, text: str, fields: dict[str, Any]
+    ) -> None:
+        """Never on a note that is private, hidden or in a restricted domain, as it is or as this write would leave it."""
+        doc = mime == DOC_MIME
+        if doc and not text.startswith("---"):
+            # without a header the indexer reads these lines as the Doc's text
+            raise WriteRefused(
+                "this Doc has no header yet: give it one (for example `type: note`) before an abstract"
+            )
+        folders = self._folder_names(list(meta.get("parents") or []))
+        name = str(meta.get("name") or "")
+        for version in (text, merge_frontmatter(text, fields)):
+            for seen in visibility.both_ways(version, name=name, folders=folders, doc=doc):
+                if not seen.shown or seen.note is None or visibility.restricted(seen.note.domain):
+                    raise WriteRefused("no abstract or topics on a private or restricted note")
 
     def edit_note(
         self, file_id: str, old_text: str, new_text: str, expected_modified_time: str
@@ -791,7 +855,9 @@ def build_server(writer: Writer, proposals_db: str | None = None):
         """Change only the frontmatter of a note, server-side: `fields` maps keys (summary, tags, type, aliases, status, ...) to new
         values (text, number, true/false, or a list of text); a value of null removes the key; keys you do not name are untouched.
         The note body is NOT sent and is kept byte-for-byte (for .md files verified after the write; for a Google Doc only its header paragraphs are edited, in place). Works on notes of any size.
-        Use this, not update_note, for summaries, tags and other metadata."""
+        Use this, not update_note, for summaries, tags and other metadata.
+        `abstract` (2-4 sentences, at most 600 characters) and `topics` (a list of at most 8 short texts) help search find the
+        note; they do not replace `summary`. The server stamps `abstract_by` and `abstract_body`. Removing `abstract` (null) removes `topics` with it."""
         return await run(writer.set_frontmatter, file_id, fields, expected_modified_time)
 
     @mcp.tool()
