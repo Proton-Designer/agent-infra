@@ -36,6 +36,8 @@ from hub.teams.service import (
 router = APIRouter(prefix="/dashboard", tags=["teams"], include_in_schema=False)
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
+# hub_teams.teardown names it so (ARCHIVE_PREFIX + date, -n when taken)
+ARCHIVE_DIR = re.compile(r"charter kept in (\.agent-team\.archived-\d{8}(?:-\d{1,3})?)(?:;|$)")
 
 
 def source(request: Request, ctx: AuthContext | None = None) -> td.TeamsSource:
@@ -247,6 +249,18 @@ async def team_overview(tid: str, request: Request) -> Response:
     )
 
 
+def _archived_files(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """From the archive run's steps, as the host reported them: the folder the charter moved to (`folder`, only the exact name
+    the teardown writes), and whether the team's directory went to the Trash. No steps: the hub archived its records only."""
+    done = {s["step"]: s["detail"] for s in steps if s["state"] == "ok"}
+    kept = ARCHIVE_DIR.match(done.get("charter", ""))
+    return {
+        "by_host": bool(steps),
+        "folder": kept[1] if kept else "",
+        "trashed": done.get("delete", "").startswith("moved "),
+    }
+
+
 @router.get("/fragments/teams/{tid}/hierarchy", response_class=HTMLResponse)
 async def hierarchy(
     tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
@@ -254,6 +268,14 @@ async def hierarchy(
     team = await source(request, ctx).team(_ok(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    if team["status"] == "archived":  # no members to draw: say so, and where its files went
+        ran = await _controls(source(request, ctx), team["id"])
+        return render(
+            request,
+            "console/teams/_archived.html",
+            team=team,
+            **_archived_files(ran.get("steps") or []),
+        )
     ms = (team or {}).get("members", [])
     at = {m["agent_id"]: i for i, m in enumerate(ms)}
     tree = [

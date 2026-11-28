@@ -22,11 +22,13 @@
 <button type="button" id="bv-struct" aria-pressed="true" title="Draw the faint structure: every note to its hub, every subdomain to its domain">Structure</button>
 <button type="button" id="bv-clusters" aria-pressed="false" title="Show only the domain and subdomain hubs, sized by note count; click a hub to open it">Clusters</button>
 <button type="button" id="bv-reset" title="Clear the filters, selection and search highlight, then reset the focus">Reset filters</button>
+<button type="button" id="bv-view-reset" title="Turn the graph back to how it was laid out, and fit it" hidden>Reset view</button>
 <button type="button" id="bv-relayout" title="Forget the saved layout and let the brain unfold again">Re-layout</button>
 </div>
 <div class="bv-chips" id="bv-chips" aria-label="Filter by domain"></div></div>
 <button type="button" id="bv-focus" class="bv-focus" title="Reset focus (F)" aria-label="Reset focus"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5"/></svg></button>
 <div class="bv-legend" id="bv-legend"></div>
+<div class="bv-hint2d" id="bv-hint2d" hidden>Drag to rotate · right-drag to pan · scroll to zoom</div>
 <div class="bv-hint" id="bv-hint" hidden><span id="bv-hint-text"></span><button type="button" id="bv-hint-x" aria-label="Dismiss the hint">×</button></div>
 <div class="bv-status" id="bv-status" role="status"><span class="live-dot" id="bv-live" title="live updates"></span><span id="bv-status-text">loading…</span></div>
 <div class="bv-card" id="bv-card" hidden></div>
