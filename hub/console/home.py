@@ -258,7 +258,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "key": f"ops:{r['id']}", "kind": "ops", "agent": None, "team": None, "count": 1,
                 "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
                 "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
-                "href": "", "_ops": [r["id"]], "body": _text(body, 900),
+                "href": "", "_ops": [r["id"]], "body": reveal(body).strip(),  # in full: only the preview line is cut
             }
         )  # fmt: skip
     # TASK-241: questions waiting for one tap (shown from the ask's own row; the options are exactly what an answer carries)

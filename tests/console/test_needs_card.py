@@ -489,3 +489,26 @@ async def test_each_notice_can_be_read_and_cleared_on_home_by_itself(hub):
     r = await c.post("/dashboard/home/done", data=data, headers=HX)
     assert r.status_code == 200 and "Token rotation due" not in r.text and "the disk is" in r.text
     assert '<details class="ny-notes" data-qa="ny-notes" open>' in r.text
+
+
+async def test_a_long_notice_is_read_in_full_and_the_open_list_says_it_pauses(hub):
+    await setup(hub)
+    body = "Disk report.\n" + "x" * 1200 + " THE-END <b>"
+    nid, _ = await add_message(hub, "system", room="room-ops", kind="system", body=body)
+    c = await login(hub)
+    html = (await c.get("/dashboard/fragments/home")).text
+    preview = re.search(r'data-qa="ny-notice-open">([^<]*)</summary>', html)
+    full = re.search(r'<div class="ny-note-full">([^<]*)</div>', html)
+    assert (
+        preview and len(preview.group(1)) <= home.SUMMARY_MAX and "THE-END" not in preview.group(1)
+    )
+    assert (
+        full and full.group(1).startswith("Disk report.\n") and "THE-END &lt;b&gt;" in full.group(1)
+    )
+    assert "Home is not refreshing while this list is open" in html
+    # the stamp covers all that is shown, not only the cut line
+    old = await stamped(c, f"ops:{nid}")
+    async with hub.db.write() as db:
+        await db.execute("UPDATE messages SET body = body || ' and more' WHERE id=?", (nid,))
+    r = await c.post("/dashboard/home/done", data={"key": f"ops:{nid}", "seen": old}, headers=HX)
+    assert r.status_code == 409

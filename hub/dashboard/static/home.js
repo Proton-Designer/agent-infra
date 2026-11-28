@@ -62,6 +62,11 @@
     var el = e.detail && e.detail.requestConfig && e.detail.requestConfig.elt;
     if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open], .ny-notes[open]")) e.detail.shouldSwap = false;
   });
+  /* closing the notices list ends its pause: refresh now, not at the next tick ("toggle" does not bubble) */
+  doc.addEventListener("toggle", function (e) {
+    var d = e.target, region = doc.getElementById("hm-cards-region");
+    if (d.classList && d.classList.contains("ny-notes") && !d.open && region && window.htmx) window.htmx.trigger(region, "refresh");
+  }, true);
   doc.addEventListener("htmx:afterSettle", apply);
   apply();
 })();
