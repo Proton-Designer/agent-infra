@@ -119,3 +119,38 @@ async def test_a_team_lead_cannot_make_an_adopted_team_s_host_start_anything(hub
         "n"
     ] == 0
     assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM provision_runs"))["n"] == before["n"]
+
+
+async def test_a_member_that_did_not_start_fails_the_run_not_the_team(hub):
+    t = await make_team(hub)
+
+    async def pending() -> list[tuple[str, str]]:
+        rows = await hub.db.fetchall(
+            "SELECT run_id, action FROM provision_runs WHERE team_id='kg2' AND step='_run' AND state='requested' ORDER BY rowid"
+        )
+        return [(r["run_id"], r["action"]) for r in rows]
+
+    async def finish(run: str, result: str, detail: str | None = None) -> None:
+        assert (await t.call("owner", "POST", f"/v1/provision-runs/{run}/claim")).status_code == 200
+        r = await t.call(
+            "owner",
+            "POST",
+            f"/v1/provision-runs/{run}/finish",
+            json={"state": result, "detail": detail},
+        )
+        assert r.status_code == 200, r.text
+
+    for run, _ in await pending():
+        await finish(run, "succeeded")  # the create run: the team runs
+    assert (
+        await t.call("owner", "POST", "/v1/teams/kg2/members", json=new("kg2-lead-1"))
+    ).status_code == 201
+    run, action = (await pending())[-1]  # the rows are a log: the newest request is the add's
+    assert action == "edit"
+    await finish(run, "failed", "added but not up: kg2-engineer-3")
+    assert (await t.call("owner", "GET", "/v1/teams/kg2")).json()["status"] == "running"
+    said = await hub.db.fetchone(
+        "SELECT detail FROM provision_runs WHERE run_id=? AND step='_run' AND state='failed'",
+        (run,),
+    )
+    assert "not up" in said["detail"]
