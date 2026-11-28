@@ -120,28 +120,84 @@ def audit_listeners(text: str | None = None) -> list[Health]:
     ]
 
 
-def rss_mb() -> dict[str, float]:
-    """Resident memory (MB) of the stack's processes, grouped for the budget table."""
+# what each of the stack's own services looks like on a command line (not the CLIs or the librarian's brain.write_mcp)
+SERVICE_MARKS = (
+    "hub.serve",
+    "hub.app:app",
+    "brain.mcp.__main__:build",
+    "-m brain.mcp",
+    "-m brain run",
+)
+
+
+@dataclass(frozen=True)
+class Proc:
+    pid: int
+    ppid: int
+    mb: float
+    cmd: str
+
+    @property
+    def wrapper(self) -> bool:
+        """A `uv run` shell around the real process: the service is counted once, not per layer."""
+        return os.path.basename(self.cmd.split(None, 1)[0]) == "uv"
+
+    @property
+    def service(self) -> bool:
+        return any(x in self.cmd for x in SERVICE_MARKS)
+
+
+def parse_ps(text: str) -> list[Proc]:
+    """`ps -axo pid=,ppid=,rss=,command=`."""
+    out = []
+    for line in text.splitlines():
+        p = line.split(None, 3)
+        if len(p) == 4 and p[0].isdigit() and p[1].isdigit() and p[2].isdigit():
+            out.append(Proc(int(p[0]), int(p[1]), int(p[2]) / 1024, p[3].strip()))
+    return out
+
+
+def processes() -> list[Proc]:
     try:
         ps = subprocess.run(
-            ["ps", "-axo", "rss=,command="], capture_output=True, text=True, timeout=10, check=False
+            ["ps", "-axo", "pid=,ppid=,rss=,command="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_ps(ps)
+
+
+def orphans(procs: list[Proc]) -> list[Proc]:
+    """Service processes whose launcher is gone, with their children. A live service's top process is launchd's own
+    `... python -m ops run <name>` (its parent is 1 too); any other service command with parent 1 was left behind."""
+    found = {p.pid for p in procs if p.ppid == 1 and p.service and "-m ops run" not in p.cmd}
+    while True:
+        more = {p.pid for p in procs if p.ppid in found} - found
+        if not more:
+            return [p for p in procs if p.pid in found]
+        found |= more
+
+
+def rss_mb(procs: list[Proc] | None = None) -> dict[str, float]:
+    """Resident memory (MB) of the stack's processes, grouped for the budget table. Orphans are reported apart."""
+    procs = processes() if procs is None else procs
+    if not procs:
         return {}
+    gone = {p.pid for p in orphans(procs)}
     groups = {"neo4j": 0.0, "hub+brain": 0.0, "other": 0.0}
-    for line in ps.splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit():
+    for p in procs:
+        if "neo4j" in p.cmd and "java" in p.cmd.lower():
+            groups["neo4j"] += p.mb
+        elif p.pid in gone or p.wrapper:
             continue
-        mb, cmd = int(parts[0]) / 1024, parts[1]
-        if "neo4j" in cmd and "java" in cmd.lower():
-            groups["neo4j"] += mb
+        elif p.service:  # includes ops/supervise.py, whose arguments name the service
+            groups["hub+brain"] += p.mb
         elif any(
-            x in cmd for x in ("hub.app:app", "hub.serve", "brain.mcp", "-m brain", "ops run")
+            x in p.cmd for x in ("hub_node", "mini_worker", "cloudflared", "tailscaled", "ollama")
         ):
-            groups["hub+brain"] += mb
-        elif any(
-            x in cmd for x in ("hub_node", "mini_worker", "cloudflared", "tailscaled", "ollama")
-        ):
-            groups["other"] += mb
+            groups["other"] += p.mb
     return groups

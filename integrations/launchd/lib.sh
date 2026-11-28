@@ -21,6 +21,9 @@
 #   With LAUNCHD_GONE_PATTERN set, step 2c also waits until no process matches it: a JVM closes its sockets BEFORE it releases
 #   its store lock and exits, and `launchctl bootout` returns before the process is gone, so a start in that window dies on the
 #   lock and respawns (the 2026-11-22 Neo4j outage; TASK-052b/099).
+#   With LAUNCHD_REAP=1, step 2 also covers the job's process tree as it was before the bootout: whatever of it is still alive
+#   LAUNCHD_REAP_S (5) after the job is gone is killed (SIGKILL, by exact pid, said on stderr), and one that survives that fails
+#   the reload. launchd drops the job while grandchildren live on, holding memory and connections (BRAIN-MCP-ORPHANS).
 #   Returns 0, or 1 with one clear line on stderr: the service has been booted out and is now NOT running (step 1 already
 #   happened), plus the exact manual command. ("already" in a bootstrap error counts as success because step 2 proved the old
 #   job was gone; the loaded check in step 4 still has to hold. A bootout that fails for any reason is ignored: step 2 decides.)
@@ -86,10 +89,55 @@ launchd_wait_listening() {
   done
 }
 
+# "pid|start time" of process $1 and every descendant, one per line. The start time keeps a reused pid from being mistaken.
+launchd_tree() {
+  local p started
+  ps -axo pid=,ppid= | awk -v root="$1" '{ up[$1] = $2 } END { for (x in up) { y = x; for (i = 0; i < 64 && y != ""; i++) { if (y == root) { print x; break } y = up[y] } } }' |
+    while read -r p; do
+      started="$(ps -o lstart= -p "$p" 2>/dev/null)" || continue
+      printf '%s|%s\n' "$p" "$started"
+    done
+}
+
+# The pids of a launchd_tree listing that are still that same running (not zombie) process.
+launchd_alive() {
+  local p started now
+  while IFS='|' read -r p started; do
+    [ -n "$p" ] || continue
+    now="$(ps -o stat=,lstart= -p "$p" 2>/dev/null)" || continue
+    case "$now" in Z*) continue ;; esac
+    case "$now" in *"$started"*) printf '%s ' "$p" ;; esac
+  done <<<"$1"
+}
+
+# launchd_reap <label> <plist> <tree>: wait for the old job's processes, kill what remains. Returns 1 if one survives that.
+launchd_reap() {
+  local label="$1" plist="$2" tree="$3" dom="gui/$(id -u)" secs="${LAUNCHD_REAP_S:-5}" poll="${LAUNCHD_POLL_S:-1}" end left p killed=""
+  end=$((SECONDS + secs))
+  while true; do
+    left="$(launchd_alive "$tree")"
+    [ -z "$left" ] && return 0
+    if [ "$SECONDS" -ge "$end" ]; then
+      [ -n "$killed" ] && break
+      echo "launchd_reload: WARNING: $label left processes behind ${secs}s after its bootout: killing pids ${left% }" >&2
+      for p in $left; do kill -KILL "$p" 2>/dev/null || true; done
+      killed=1
+      end=$((SECONDS + 5))
+    fi
+    sleep "$poll"
+  done
+  echo "launchd_reload: pids ${left% } of the old $label survived SIGKILL: $label is NOT running. Once they are gone: launchctl bootstrap $dom $plist" >&2
+  return 1
+}
+
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
-  local i out end
+  local i out end pid tree=""
+  if [ -n "${LAUNCHD_REAP:-}" ]; then
+    pid="$("$lc" print "$dom/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)" || pid=""
+    [ -z "$pid" ] || tree="$(launchd_tree "$pid")"
+  fi
   "$lc" bootout "$dom/$label" >/dev/null 2>&1 || true
   end=$((SECONDS + gone_s))
   while "$lc" print "$dom/$label" >/dev/null 2>&1; do
@@ -99,6 +147,9 @@ launchd_reload() {
     fi
     sleep "$poll"
   done
+  if [ -n "$tree" ]; then
+    launchd_reap "$label" "$plist" "$tree" || return 1
+  fi
   if [ -n "${LAUNCHD_GONE_PATTERN:-}" ]; then
     launchd_wait_proc_gone "$label" "$plist" "$LAUNCHD_GONE_PATTERN" || return 1
   fi

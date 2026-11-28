@@ -217,6 +217,9 @@ def argv(name: str, uv: str) -> list[str]:
             "127.0.0.1",
             "--port",
             "8710",
+            # a client's open MCP stream otherwise keeps a stopping server alive for ever (BRAIN-MCP-ORPHANS)
+            "--timeout-graceful-shutdown",
+            "2",
         ]
     if name == "brain-indexer":
         return [*base, "python", "-m", "brain", "run"]

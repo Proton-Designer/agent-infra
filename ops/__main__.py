@@ -89,7 +89,9 @@ def cmd_run(a: argparse.Namespace) -> int:
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
-    os.execve(cmd[0], cmd, env)  # noqa: S606 (fixed argv, minimal env)
+    # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
+    sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *cmd]
+    os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
 
@@ -233,9 +235,17 @@ def cmd_url(a: argparse.Namespace) -> int:
 
 
 def cmd_ram(a: argparse.Namespace) -> int:
-    for k, v in hl.rss_mb().items():
+    procs = hl.processes()
+    for k, v in hl.rss_mb(procs).items():
         budget = hl.RAM_BUDGET_MB[k]
         print(f"{'ok  ' if v <= budget else 'OVER'} {k:<10} {v:7.0f} MB (budget {budget} MB)")
+    left = hl.orphans(procs)
+    if left:
+        pids = " ".join(str(p.pid) for p in left)
+        mb = sum(p.mb for p in left)
+        print(
+            f"WARN orphans    {mb:7.0f} MB left over from an old run, not counted above: pids {pids}"
+        )
     return 0
 
 

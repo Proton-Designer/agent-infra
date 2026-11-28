@@ -414,3 +414,57 @@ def test_wait_listening_waits_for_the_port_and_names_the_restart_command(rig):
         assert r.returncode == 0  # positive control
     finally:
         srv2.close()
+
+
+# ----------------------------------------------------------------------------- leftovers of the old job (BRAIN-MCP-ORPHANS)
+def job_with_a_grandchild(rig: Rig) -> tuple[subprocess.Popen[str], int]:
+    """A fake loaded job: `launchctl print` names a real shell's pid; the shell has a child that ignores SIGTERM."""
+    rig.load()
+    job = subprocess.Popen(
+        ["/bin/sh", "-c", "trap '' TERM; sleep 60 >/dev/null & echo $!; wait"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert job.stdout
+    child = int(job.stdout.readline())
+    real = rig.bin / "launchctl.fake"
+    (rig.bin / "launchctl").rename(real)
+    (rig.bin / "launchctl").write_text(
+        f'#!/bin/bash\nif [ "$1" = print ]; then "{real}" "$@" >/dev/null && echo "	pid = {job.pid}"; exit; fi\n'
+        f'[ "$1" = bootout ] && kill -KILL {job.pid} 2>/dev/null\nexec "{real}" "$@"\n'
+    )
+    (rig.bin / "launchctl").chmod(0o755)
+    return job, child
+
+
+def running(pid: int) -> bool:
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return r.returncode == 0 and not r.stdout.strip().startswith("Z")
+
+
+def test_what_the_old_job_leaves_behind_is_killed_loudly_before_the_bootstrap(rig):
+    job, child = job_with_a_grandchild(rig)
+    try:
+        r = rig.reload(LAUNCHD_REAP="1", LAUNCHD_REAP_S="1")
+        job.wait(timeout=10)
+        assert r.returncode == 0, r.stderr
+        assert "left processes behind" in r.stderr and str(child) in r.stderr
+        assert not running(child) and rig.lines("bootstrap")
+    finally:
+        if running(child):
+            os.kill(child, 9)
+
+
+def test_without_reap_the_old_jobs_processes_are_not_touched(rig):
+    job, child = job_with_a_grandchild(rig)
+    try:
+        assert rig.reload().returncode == 0
+        assert running(child)
+    finally:
+        os.kill(child, 9)
+        job.wait(timeout=10)
+
+
+def test_prod_restart_and_install_ask_for_the_reap():
+    s = (ROOT / "scripts" / "prod.sh").read_text()
+    assert s.count("LAUNCHD_REAP=1") == 2
