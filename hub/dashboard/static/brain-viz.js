@@ -324,7 +324,7 @@
     } else {
       if (!window.ForceGraph) throw new Error("2D library missing");
       g = new window.ForceGraph(el.canvas).backgroundColor("rgba(0,0,0,0)").nodeRelSize(1.8).linkDirectionalParticles(0)
-        .enablePanInteraction(false);   // left drag turns the view and right drag pans it (below); the wheel still zooms
+        .enablePanInteraction(false);   // left drag pans the view and right drag turns it (below); the wheel still zooms
     }
     g.warmupTicks(S.settled ? 0 : 40).cooldownTicks(S.settled ? 50 : 260).d3VelocityDecay(S.settled ? 0.55 : 0.3);
     g.width(d.w).height(d.h).nodeId("id").nodeLabel(tip).nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth)
@@ -841,7 +841,7 @@
   }, true);
   el.stage.addEventListener("click", function (e) { if (S.space || S.panMoved) swallow(e); }, true);
   window.addEventListener("pointerup", function () { el.stage.classList.remove("grabbing"); S.panning = null; S.pd = null; }, { passive: true });
-  // ------------------------------------------------------------------ 2D: drag turns, right-drag pans (3D keeps its own controls)
+  // ------------------------------------------------------------------ 2D: drag pans, right-drag turns (3D keeps its own controls)
   var G2 = { drag: null, touches: {}, pinch: null, panWheelAt: -1e9, redraw: null };
   function on2d() { return S.mode === "2d" && !!S.view && !!Core; }
   function controls2d(on) {
@@ -887,14 +887,14 @@
   function spread(t) { return { d: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y), x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2 }; }
   el.stage.addEventListener("pointerdown", function (e) {   // after the handler above, which resets S.panMoved
     if (!on2d() || e.target !== el.canvas.querySelector("canvas")) return;
-    var p = at(e), pan = e.button === 2 || (e.button === 0 && e.ctrlKey);
+    var p = at(e), turn = e.button === 2 || (e.button === 0 && e.ctrlKey);   // right-drag (or Control+drag) turns, left-drag pans
     el.canvas.classList.add("by-pointer"); el.canvas.focus({ preventScroll: true });   // focused for the keys, with no ring after a click or touch
     if (e.pointerType === "touch") {
       G2.touches[e.pointerId] = p;
       if (Object.keys(G2.touches).length > 1) { G2.drag = null; G2.pinch = spread(two()); S.panMoved = true; return; }
     }
-    if (pan) G2.drag = { id: e.pointerId, pan: true, start: p, last: p };
-    else if (e.button === 0 && !onADot(p)) G2.drag = { id: e.pointerId, pan: false, start: p, last: p };   // on a node: the library drags it
+    if (turn) G2.drag = { id: e.pointerId, pan: false, start: p, last: p };
+    else if (e.button === 0 && !onADot(p)) G2.drag = { id: e.pointerId, pan: true, start: p, last: p };   // on a node: the library drags it
   }, true);
   window.addEventListener("pointermove", function (e) {
     if (!on2d()) return;
