@@ -50,7 +50,7 @@ async def card_task(
     reason=None,
     poster="lead-a",
     who="eng-a",
-    team="tm",
+    team: str | None = "tm",
     spec="",
 ):
     mid, _ = await add_message(
@@ -127,11 +127,11 @@ async def test_rows_group_by_team_with_other_last_and_messages_and_chores_are_fo
     assert await home.needs_count(hub.db, hub.app.state, "ayman") == 3  # badge, tile and card agree
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/home")).text
-    assert (
-        'class="hm-tn">3<' in html
-        and "1 system item needs a look" in html
-        and html.count('name="ny"') == 3
+    assert 'class="hm-tn">3<' in html and html.count('name="ny"') == 3
+    sysn = d["system"] + len(
+        (await home.svc.status_bar(hub.db, hub.app.state, "ayman"))["system"]["problems"]
     )
+    assert f"{sysn} system items need a look" in html  # hub health and the notice share one line
 
 
 async def test_snooze_hides_a_task_row_until_its_time(hub):
@@ -195,7 +195,7 @@ async def test_actions_need_the_owner_session_csrf_and_a_card_that_still_waits(h
     await setup(hub)
     mid = await card_task(hub, "Guarded", reason="sign up")
     body = {"task_id": mid, "action": "done"}
-    assert (await client(hub).post(ACT, data=body, headers=HX)).status_code == 401
+    assert (await client(hub.app).post(ACT, data=body, headers=HX)).status_code == 401
     c = await login(hub)
     assert (await c.post(ACT, data=body)).status_code == 403  # no HX-Request
     assert (
