@@ -1335,6 +1335,93 @@ async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_not
         assert row is not None and row["revoked_at"] is None and row["status"] == "away"
 
 
+def identity_traces(e) -> list[str]:
+    """Anything in the session directory that claims an identity: a record, a session record, a lock."""
+    names = [p.name for p in e.dir.iterdir()] if e.dir.exists() else []
+    claims = (".lock", ".session.json", ".json", ".token")
+    return sorted(
+        n
+        for n in names
+        if n.endswith(claims) and (n.startswith(("pid-", "fixed-")) or "session" in n)
+    )
+
+
+@pytest.mark.parametrize("token", ["ahk_junk", "real"])
+async def test_with_the_hub_away_nobody_is_claimed_and_the_next_prompt_asks_again(tmp_path, token):
+    """MUST 1: AGENT_TEAM_AGENT must never name the session. A junk token plus `lead` took the lead's record and lock."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read", "hub:send"]
+        )  # fmt: skip
+        given = member.token if token == "real" else token
+        away = e.env(
+            HUB_TOKEN=given, AGENT_TEAM_AGENT="lead", TMUX_PANE="%7", HUB_URL="http://127.0.0.1:9"
+        )
+        start = {
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "cwd": str(tmp_path),
+            "source": "startup",
+        }
+        code, out, _ = await e.run("session-start", start, env=away)
+        assert code == 0 and "You are hub agent" not in out and identity_traces(e) == []
+        assert (await e.run("prompt-submit", {**start, "prompt": "go"}, env=away))[0] == 0
+        assert identity_traces(e) == []
+        back = e.env(HUB_TOKEN=given, AGENT_TEAM_AGENT="lead", TMUX_PANE="%7")
+        assert (await e.run("prompt-submit", {**start, "prompt": "go"}, env=back))[0] == 0
+        if token != "real":
+            assert identity_traces(e) == []  # refused: still nobody
+        else:  # the hub's word, not the environment's
+            rec = json.loads((e.dir / f"{start['session_id']}.session.json").read_text())
+            assert rec["agent_id"] == "tt-lead-1" and "fixed-lead.lock" not in identity_traces(e)
+
+
+async def test_a_long_dotted_member_id_is_that_agent_too(tmp_path):
+    """MUST 2: the hub allows 64 characters with . and _; such a member got no identity and no word about it."""
+    long_id = "a-team-with-a-rather_long.name-0123456-engineer-1"
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id=long_id, kind="claude_code", tier="local", scopes=["hub:read", "hub:send"]
+        )  # fmt: skip
+        start = {
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "cwd": str(tmp_path),
+            "source": "startup",
+        }
+        code, out, _ = await e.run("session-start", start, env=e.env(HUB_TOKEN=member.token))
+        assert code == 0 and f"You are hub agent `{long_id}`" in out
+
+
+async def test_the_owners_token_leaves_his_presence_alone(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        owner = (
+            await create_permanent(
+                hub.db,
+                None,
+                id="ayman",
+                kind="human",
+                tier="owner",
+                scopes=["hub:read", "hub:send"],
+                allow_owner=True,
+            )
+        ).token
+        before = await hub.db.fetchone(
+            "SELECT status, heartbeat_at FROM presence WHERE agent_id='ayman'"
+        )
+        start = {
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "cwd": str(tmp_path),
+            "source": "startup",
+        }
+        assert (await e.run("session-start", start, env=e.env(HUB_TOKEN=owner)))[0] == 0
+        after = await hub.db.fetchone(
+            "SELECT status, heartbeat_at FROM presence WHERE agent_id='ayman'"
+        )
+        assert (before and tuple(before)) == (after and tuple(after))
+
+
 async def test_a_refused_given_token_gives_no_identity_and_no_spawn(tmp_path):
     async with live_hub(tmp_path) as hub:
         e = await setup(tmp_path, hub)
