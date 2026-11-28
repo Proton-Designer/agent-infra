@@ -7,7 +7,7 @@ connection speaks the older handshake, which cannot carry skills); this serves t
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,14 @@ IDENTIFIER = "io.modelcontextprotocol/skills"
 FOLDER = Path(__file__).resolve().parents[2] / "integrations" / "claude-code" / "plugin" / "skills"
 MAX_BYTES = 20_000  # what Claude Code re-attaches of a skill after a compaction
 TTL_MS = 300_000
+# the hub tools each procedure tells its reader to call; a skill not listed here is offered nowhere
+NEEDS = {
+    "hub-handoff": ("write_handoff", "handoff", "move_task", "block_task"),
+    "hub-standup": ("list_pipeline", "list_directives", "read_inbox", "move_task", "block_task"),
+    "hub-directive-brief": (
+        "get_directive", "get_directive_file", "ack_directive", "ask_directive", "report_directive", "add_pipeline_task",
+    ),
+}  # fmt: skip
 ON = False
 
 
@@ -66,8 +74,8 @@ def _entry(skill: dict[str, Any]) -> dict[str, Any]:
 class Skills(Extension):
     identifier = IDENTIFIER
 
-    def __init__(self, folder: Path = FOLDER) -> None:
-        self.skills = load(folder)
+    def __init__(self, found: list[dict[str, Any]]) -> None:
+        self.skills = found
 
     def resources(self) -> Sequence[ResourceBinding]:
         return [
@@ -88,6 +96,18 @@ class Skills(Extension):
             MethodBinding("skills/list", PaginatedRequestParams, partial(_list, self.skills)),
             MethodBinding("skills/get", SkillUri, partial(_get, self.skills)),
         ]
+
+
+def extensions(tools: Collection[str], folder: Path = FOLDER) -> list[Extension] | None:
+    """The extension for a tool set that has `tools`: only the skills it can follow, nothing declared when there is none."""
+    if not ON:
+        return None
+    usable = [
+        s
+        for s in load(folder)
+        if (need := NEEDS.get(s["frontmatter"]["name"])) and set(need) <= set(tools)
+    ]
+    return [Skills(usable)] if usable else None
 
 
 async def _list(skills: list[dict[str, Any]], ctx: Any, params: Any) -> dict[str, Any]:

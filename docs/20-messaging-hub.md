@@ -117,7 +117,7 @@ The plugin's `PermissionRequest` hook sends what Claude Code is about to ask (`P
 
 ### Skills (hub procedures)
 
-Three procedures ship as Agent Skills, one source in `integrations/claude-code/plugin/skills/`: `hub-handoff`, `hub-standup`, `hub-directive-brief`. Plugin sessions load them from the plugin. With `HUB_MCP_SKILLS=1` (off by default) the hub's `/mcp` also serves the same files through the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640) for clients on protocol 2026-07-28, such as cloud connectors; the local stdio proxy speaks the older handshake and carries none. A client holds only names and descriptions until a skill is used. They hold no data of any agent.
+Three procedures ship as Agent Skills, one source in `integrations/claude-code/plugin/skills/`: `hub-handoff`, `hub-standup`, `hub-directive-brief`. Plugin sessions load them from the plugin. With `HUB_MCP_SKILLS=1` (off by default) the hub's `/mcp` also serves the same files through the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640) for clients on protocol 2026-07-28 that reach `/mcp` directly; the local stdio proxy speaks the older handshake and carries none. A tool set is offered only the skills whose tools it has, so cloud connectors (the reduced set) get none today. A client holds only names and descriptions until a skill is used. They hold no data of any agent.
 
 ## 5. Rooms and permissions
 

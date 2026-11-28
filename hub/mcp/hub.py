@@ -64,13 +64,9 @@ ROLE_HINT = (
 )
 
 
-def _build(reduced: bool) -> MCPServer:
-    server = MCPServer(
-        "agent-hub-public" if reduced else "agent-hub",
-        instructions=INSTRUCTIONS,
-        version="1",
-        extensions=[skills.Skills()] if skills.ON else None,
-    )
+def offered(reduced: bool) -> dict[str, Any]:
+    """The tools one tool set registers: by tier, and by what is switched on."""
+    out: dict[str, Any] = {}
     for name, spec in tools.REGISTRY.items():
         if reduced and not spec.public:
             continue
@@ -86,6 +82,19 @@ def _build(reduced: bool) -> MCPServer:
             continue  # W2-15
         if name == "list_roles" and not roles.ON:
             continue  # TASK-242
+        out[name] = spec
+    return out
+
+
+def _build(reduced: bool) -> MCPServer:
+    server = MCPServer(
+        "agent-hub-public" if reduced else "agent-hub",
+        instructions=INSTRUCTIONS,
+        version="1",
+        # a skill is offered only where every tool it names exists (cloud connectors have few of them)
+        extensions=skills.extensions(offered(reduced)),
+    )
+    for name, spec in offered(reduced).items():
         # CHAT-PERSONAS: connectors get the optional persona; the local tool set is unchanged
         server.add_tool(
             keyed.keyed(name, spec.fn) if reduced else spec.fn,

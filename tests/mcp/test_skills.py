@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from hub.delivery import handoffs
 from hub.mcp import skills
 from tests.mcp.conftest import Env, open_env
 
@@ -28,6 +29,7 @@ def test_every_plugin_skill_is_well_formed_and_small():
 async def env_with(tmp_path, on: bool) -> AsyncIterator[tuple[Env, httpx.AsyncClient]]:
     with pytest.MonkeyPatch.context() as m:
         m.setenv("HUB_MCP_SKILLS", "1" if on else "0")
+        m.setattr(handoffs, "ON", True)  # write_handoff exists only then
         try:
             async with open_env(tmp_path) as env:
                 await env.agent("reader")
@@ -78,3 +80,19 @@ async def test_off_by_default_nothing_is_declared(tmp_path):
         seen = (await rpc(env, client, "server/discover"))["result"]["capabilities"]
         assert skills.IDENTIFIER not in seen.get("extensions", {})
         assert "error" in await rpc(env, client, "skills/list")
+
+
+def test_a_skill_is_offered_only_where_its_tools_exist(monkeypatch):
+    from hub.mcp import hub as mcp_hub
+
+    monkeypatch.setattr(skills, "ON", True)
+    monkeypatch.setattr(handoffs, "ON", False)
+    assert set(skills.NEEDS) == set(NAMES)
+    named = {t for need in skills.NEEDS.values() for t in need}
+    assert named <= set(mcp_hub.tools.REGISTRY)  # no skill names a tool the hub does not have
+    got = skills.extensions(mcp_hub.offered(reduced=False))
+    assert got is not None and [x["frontmatter"]["name"] for x in got[0].skills] == [  # type: ignore[attr-defined]
+        "hub-directive-brief",
+        "hub-standup",
+    ]
+    assert skills.extensions(mcp_hub.offered(reduced=True)) is None  # a cloud connector: none
