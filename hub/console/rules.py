@@ -21,6 +21,7 @@ from hub.agents.label import owner_label, short_labels
 from hub.console import timefmt
 from hub.dashboard import auth
 from hub.db.conn import Database
+from hub.db.util import now as now_iso
 from hub.rules.schedule import Window
 from hub.rules.service import platform_of
 
@@ -140,14 +141,16 @@ async def directory(db: Database) -> dict[str, Any]:
     }
     agents = {}
     for r in await db.fetchall(
-        "SELECT id, display_name, kind, wake FROM agents WHERE revoked_at IS NULL "
-        "AND kind NOT IN ('human','system') ORDER BY id"
+        "SELECT id, display_name, kind, wake, (expires_at IS NOT NULL AND expires_at <= ?) AS expired "
+        "FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system') ORDER BY id",
+        (now_iso(),),
     ):
         raw = r["display_name"]
         agents[r["id"]] = {
             "raw": raw,
             "name": owner_label(r["id"], raw),
             "platform": platform_of(r["id"], r["kind"], r["wake"]),
+            "expired": bool(r["expired"]),  # still listed by name, never counted
         }
     roles = [
         r["role"]
@@ -228,15 +231,21 @@ def add_to(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
 def who_line(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
     """One short line under the layer's title: whom a rule set here is about today, as a count. Never a list of agents."""
     key = scope_id or ""
+    # an expired agent runs under no rule: not counted (the affects-N confirm leaves it out too)
+    live = {a for a, v in who["agents"].items() if not v.get("expired")}
     if kind == "agent":
-        return f"Applies to {short_name(key, who)} only."
+        gone = key in who["agents"] and key not in live
+        return (
+            f"Applies to {short_name(key, who)} only{' (expired, so none today)' if gone else ''}."
+        )
     if kind == "all":
-        said, count = "every agent", len(who["agents"])
+        said, count = "every agent", len(live)
     elif kind == "platform":
         said = f"every agent on {PLATFORMS.get(key, key)}"
-        count = sum(v["platform"] == key for v in who["agents"].values())
+        count = sum(who["agents"][a]["platform"] == key for a in live)
     elif kind == "team":
-        said, count = f"every member of {team_name(key, who)}", len(who["members"].get(key, []))
+        said = f"every member of {team_name(key, who)}"
+        count = sum(a in live for a, _ in who["members"].get(key, []))
     elif kind == "team_role":
         team, _, role = key.partition(":")
         name = team_name(team, who)
@@ -245,11 +254,11 @@ def who_line(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
             if role == "custom"
             else f"the {role_plural(role)} of {name} only"
         )
-        count = sum(r == role for _, r in who["members"].get(team, []))
+        count = sum(r == role and a in live for a, r in who["members"].get(team, []))
     else:
         said = f"every agent with the role {key}, in any team"
         held = {a for m in who["members"].values() for a, r in m if r == key}
-        count = len((held | who["holders"].get(key, set())) & set(who["agents"]))
+        count = len((held | who["holders"].get(key, set())) & live)
     return f"Applies to {said} ({count or 'none today'})."
 
 
@@ -538,6 +547,10 @@ GROUPS = (
 )
 GROUP_OF = {"all": "all", "platform": "platforms", "team": "teams", "team_role": "teams", "role": "roles",
             "agent": "agents"}  # fmt: skip
+CHIP_TITLES = {
+    "teams": "Rules on teams, their roles and their members. A member's own rule is also counted under Agents.",
+    "agents": "Rules on one agent. A team member's own rule is also counted under Teams.",
+}
 
 
 def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str) -> dict[str, Any]:
@@ -567,12 +580,14 @@ def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str
         roles.update(dict.fromkeys(k.removeprefix(prefix) for k in used if k.startswith(prefix)))
         role_nodes = [node(prefix + r, role_plural(r).capitalize()) for r in roles]
         whole = node(f"team:{team_id}", "Whole team")
+        member_nodes = [agent_node(a) for a, _ in members]
         return {
             "id": team_id,
             "name": team_name(team_id, who),
             "nodes": [whole, *role_nodes],
-            "members": [agent_node(a) for a, _ in members],
-            "count": whole["count"] + sum(n["count"] for n in role_nodes),
+            "members": member_nodes,
+            # every rule shown in this team's column, once: the whole team, its roles, its members' own
+            "count": whole["count"] + sum(n["count"] for n in [*role_nodes, *member_nodes]),
         }
 
     team_ids = dict.fromkeys(
@@ -616,9 +631,20 @@ def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str
     totals = {key: 0 for key, _ in GROUPS}
     for r in rules:
         totals[GROUP_OF[r["scope_kind"]]] += 1
+    # a member's own rule is in the Teams menu and in the Agents menu: each chip counts it, once, and says so
+    in_teams = {a for team_members in who["members"].values() for a, _ in team_members}
+    totals["teams"] += sum(
+        r["scope_kind"] == "agent" and r.get("scope_id") in in_teams for r in rules
+    )
     return {
         "chips": [
-            {"key": key, "label": label, "count": totals[key], "on": key == group}
+            {
+                "key": key,
+                "label": label,
+                "count": totals[key],
+                "on": key == group,
+                "title": CHIP_TITLES.get(key, ""),
+            }
             for key, label in GROUPS
         ],
         "everyone": node("all", "Everyone"),

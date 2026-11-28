@@ -642,6 +642,15 @@ HEALTH_WORDS = {
     "tailscaled": ("Tailscale needs a look", "Tailscale is down"),
 }  # fmt: skip
 DOD_WORDS = "a definition-of-done check is failing"
+# the node row warns for more than a failed wake: (how its detail reads, the words for that state)
+NODE_WARNINGS = (
+    ("restarting", "the agent launcher on the Mac Mini is restarting"),
+    ("hub db unreadable", "the agent launcher on the Mac Mini could not be checked"),
+    (
+        "last wake got no result",
+        "the agent launcher on the Mac Mini sent a wake that got no result",
+    ),
+)
 
 
 async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
@@ -730,6 +739,9 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
         else:
             words = HEALTH_WORDS.get(it["key"])
             text = words[it["state"] == svc.BAD] if words else "a background service needs a look"
+            if it["key"] == "hub-node" and it["state"] == svc.WARN:
+                tip = it.get("tip") or ""
+                text = next((said for mark, said in NODE_WARNINGS if mark in tip), text)
         problems.append(
             {"key": it["key"], "label": it["label"], "state": it["state"], "text": text, "title": PANEL.get(it["key"], ("", it["label"]))[1],
              "href": it.get("href") or HEALTH_HREF, "action": "Fix" if it["key"] in ("slack", "email", "exposure") else "View"}
