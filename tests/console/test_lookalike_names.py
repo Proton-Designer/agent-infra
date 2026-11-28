@@ -178,6 +178,7 @@ KNOWN_READERS: dict[str, int] = {
     "oauth/service.py": 4,
     "oauth/slots.py": 4,
     "teams/identities.py": 2,
+    "teams/service.py": 2,  # a renamed member: compared and rewritten, never shown
 }
 
 
