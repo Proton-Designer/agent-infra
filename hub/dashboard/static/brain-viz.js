@@ -23,7 +23,7 @@
     mode: store.get("mode") || (phone ? "2d" : "3d"), colorBy: store.get("color") || "domain", sizeByLinks: true, hideOrphans: false, showStubs: true,
     showStruct: store.get("struct") !== "0", off: { domain: {}, type: {} }, nodes: [], byId: {}, edges: [], adj: {}, kids: {}, open: {}, links: [],
     sel: null, hits: null, glow: {}, ghosts: [], view: null, truncated: null, counts: null, updatedAt: null, fitted: false, labelNodes: [],
-    rotateTimer: null, pos: {}, posTimer: null, dist0: 0, settled: false, visIds: {}, lastClick: null, clickTimer: null, seeded: false,
+    rotateTimer: null, pos: {}, posTimer: null, rot: { a: 0, tx: 0, ty: 0 }, dist0: 0, settled: false, visIds: {}, lastClick: null, clickTimer: null, seeded: false,
   };
   if (S.mode !== "2d" && S.mode !== "3d") S.mode = "3d";
   if (S.colorBy !== "type") S.colorBy = "domain";
@@ -204,16 +204,20 @@
   function jitter(n, base, spread) {
     n.x = base.x + (Math.random() - 0.5) * spread; n.y = base.y + (Math.random() - 0.5) * spread; n.z = S.mode === "3d" ? (base.z || 0) + (Math.random() - 0.5) * spread : 0;
   }
+  function savedAt(id) {   // a saved position, turned like the nodes already on screen
+    var p = S.pos[id]; if (!p || !Core) return p;
+    var q = Core.applyRigid(S.rot, p[0], p[1]); return [q.x, q.y, p[2]];
+  }
   function seedAll() {   // positions before the first layout: domain hubs on a small ring/sphere (sized by the brain), the rest beside their hub
-    S.nodes.forEach(function (n) { if (n.hub === "root" && n.x == null) { var p = S.pos[n.id]; n.x = p ? p[0] : 0; n.y = p ? p[1] : 0; n.z = p ? p[2] : 0; } });   // the root is the centre of the brain
+    S.nodes.forEach(function (n) { if (n.hub === "root" && n.x == null) { var p = savedAt(n.id); n.x = p ? p[0] : 0; n.y = p ? p[1] : 0; n.z = p ? p[2] : 0; } });   // the root is the centre of the brain
     var doms = S.nodes.filter(function (n) { return n.hub === "domain"; }).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     var R = (S.mode === "3d" ? 8 : 6) * Math.sqrt(Math.max(1, noteCount())) + 30, saved = 0, total = 0;
-    doms.forEach(function (n, i) { if (n.x == null) { var p = S.pos[n.id]; if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; } else { var c = ringCenter(i, doms.length, R); n.x = c.x; n.y = c.y; n.z = c.z; } } });
+    doms.forEach(function (n, i) { if (n.x == null) { var p = savedAt(n.id); if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; } else { var c = ringCenter(i, doms.length, R); n.x = c.x; n.y = c.y; n.z = c.z; } } });
     var order = S.nodes.filter(function (n) { return n.hub !== "domain"; }).sort(function (a, b) { return (b.hub ? 1 : 0) - (a.hub ? 1 : 0); });   // subdomain hubs before notes
     order.forEach(function (n) {
       total++;
       if (n.x != null) { saved++; return; }
-      var p = S.pos[n.id];
+      var p = savedAt(n.id);
       if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; saved++; return; }
       var home = n.home ? S.byId[n.home] : null, nb = home && home.x != null ? home : null;
       if (!nb) { var a = S.adj[n.id], ids = a ? a.out.concat(a.in) : []; for (var i = 0; i < ids.length && !nb; i++) { var m = S.byId[ids[i]]; if (m && m.x != null) nb = m; } }
@@ -225,7 +229,7 @@
     clearTimeout(S.posTimer);
     S.posTimer = setTimeout(function () {
       var o = S.pos, c = 0;
-      S.nodes.forEach(function (n) { if (n.x != null && isFinite(n.x)) { o[n.id] = [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10, Math.round((n.z || 0) * 10) / 10]; c++; } });
+      S.nodes.forEach(function (n) { if (n.x != null && isFinite(n.x)) { var q = Core ? Core.unRigid(S.rot, n.x, n.y) : n; o[n.id] = [Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10, Math.round((n.z || 0) * 10) / 10]; c++; } });
       var keys = Object.keys(o); if (keys.length > POS_MAX) keys.slice(0, keys.length - POS_MAX).forEach(function (k) { delete o[k]; });
       store.set(POS_KEY, JSON.stringify(o));
     }, 900);
@@ -319,7 +323,8 @@
         .backgroundColor("rgba(0,0,0,0)").showNavInfo(false).nodeResolution(10).nodeOpacity(1).linkOpacity(1).linkDirectionalParticles(0);
     } else {
       if (!window.ForceGraph) throw new Error("2D library missing");
-      g = new window.ForceGraph(el.canvas).backgroundColor("rgba(0,0,0,0)").nodeRelSize(1.8).linkDirectionalParticles(0);
+      g = new window.ForceGraph(el.canvas).backgroundColor("rgba(0,0,0,0)").nodeRelSize(1.8).linkDirectionalParticles(0)
+        .enablePanInteraction(false);   // left drag turns the view and right drag pans it (below); the wheel still zooms
     }
     g.warmupTicks(S.settled ? 0 : 40).cooldownTicks(S.settled ? 50 : 260).d3VelocityDecay(S.settled ? 0.55 : 0.3);
     g.width(d.w).height(d.h).nodeId("id").nodeLabel(tip).nodeColor(nodeColor).nodeVal(nodeVal).linkColor(linkColor).linkWidth(linkWidth)
@@ -337,6 +342,7 @@
     S.view = g;
     hookRender(g, mode);
     S.space = false; el.stage.classList.remove("panning", "grabbing");
+    controls2d(mode === "2d");
     if (mode === "3d") { setupRotate(); tuneCamera(g); S.needSolid = 8; }
     return g;
   }
@@ -790,7 +796,7 @@
   $("bv-struct").setAttribute("aria-pressed", S.showStruct ? "true" : "false");
   $("bv-focus").addEventListener("click", function () { resetFocus(900); });
   $("bv-relayout").addEventListener("click", function () {   // forget the saved layout and let the brain unfold again
-    store.del(POS_KEY); S.pos = {}; S.settled = false; S.fitted = false;
+    store.del(POS_KEY); S.pos = {}; S.settled = false; S.fitted = false; S.rot = { a: 0, tx: 0, ty: 0 };
     S.nodes.forEach(function (n) { delete n.x; delete n.y; delete n.z; delete n.vx; delete n.vy; delete n.vz; });
     seedAll(); S.settled = false; if (S.view) { makeView(S.mode); push(); } setTimeout(function () { fit(700); }, 2500);
   });
@@ -835,9 +841,96 @@
   }, true);
   el.stage.addEventListener("click", function (e) { if (S.space || S.panMoved) swallow(e); }, true);
   window.addEventListener("pointerup", function () { el.stage.classList.remove("grabbing"); S.panning = null; S.pd = null; }, { passive: true });
+  // ------------------------------------------------------------------ 2D: drag turns, right-drag pans (3D keeps its own controls)
+  var G2 = { drag: null, touches: {}, pinch: null, panWheelAt: -1e9, redraw: null };
+  function on2d() { return S.mode === "2d" && !!S.view && !!Core; }
+  function controls2d(on) {
+    el.canvas.classList.toggle("two-d", on);
+    if (on) { el.canvas.tabIndex = 0; el.canvas.setAttribute("aria-label", "Knowledge graph. Q and E rotate, arrow keys pan"); }
+    else { el.canvas.removeAttribute("tabindex"); el.canvas.setAttribute("aria-label", "Knowledge graph"); }
+    var b = $("bv-view-reset"), t = $("bv-hint2d"); if (b) b.hidden = !on; if (t) t.hidden = !on;
+    G2.drag = null; G2.pinch = null; G2.touches = {};
+  }
+  function redraw2d() {   // the layout is frozen while it is being moved: ask for frames for a moment
+    if (!on2d()) return;
+    S.view.autoPauseRedraw(false); clearTimeout(G2.redraw);
+    G2.redraw = setTimeout(function () { if (on2d()) S.view.autoPauseRedraw(true); }, 250);
+  }
+  function at(e) { var r = el.canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  function middle() { var r = el.canvas.getBoundingClientRect(); return { x: r.width / 2, y: r.height / 2 }; }
+  function turnView(d) {   // the picture turns about the middle of the screen
+    if (!on2d() || !d) return;
+    var t = Core.turnPicture(S.view.graphData().nodes, S.rot, S.view.centerAt(), d);
+    S.rot = t.rot; S.view.centerAt(t.centre.x, t.centre.y); S.userMoved = true; redraw2d();
+  }
+  function panView(dx, dy) {   // the graph follows the pointer
+    if (!on2d()) return;
+    var z = S.view.zoom(), c = S.view.centerAt(); S.view.centerAt(c.x - dx / z, c.y - dy / z); S.userMoved = true; redraw2d();
+  }
+  function zoomAbout(k, p) {   // pinch: the graph point under p stays under p
+    var before = S.view.screen2GraphCoords(p.x, p.y); S.view.zoom(S.view.zoom() * k);
+    var after = S.view.screen2GraphCoords(p.x, p.y), c = S.view.centerAt(); S.view.centerAt(c.x + before.x - after.x, c.y + before.y - after.y); redraw2d();
+  }
+  function onADot(p) {
+    var g = S.view.screen2GraphCoords(p.x, p.y);
+    return !!Core.hitNode(S.view.graphData().nodes, g.x, g.y, worldRadius, 2 / S.view.zoom());
+  }
+  function resetView() {   // the original orientation, then everything in view
+    if (!on2d()) return;
+    var r = S.rot; S.view.graphData().nodes.forEach(function (n) {
+      if (n.x != null) { var q = Core.unRigid(r, n.x, n.y); n.x = q.x; n.y = q.y; }
+      if (n.fx != null && n.fy != null) { var f = Core.unRigid(r, n.fx, n.fy); n.fx = f.x; n.fy = f.y; }
+    });
+    S.rot = { a: 0, tx: 0, ty: 0 }; redraw2d(); resetFocus(500);
+  }
+  function two() { return Object.keys(G2.touches).slice(0, 2).map(function (k) { return G2.touches[k]; }); }
+  function spread(t) { return { d: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y), x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2 }; }
+  el.stage.addEventListener("pointerdown", function (e) {   // after the handler above, which resets S.panMoved
+    if (!on2d() || e.target !== el.canvas.querySelector("canvas")) return;
+    var p = at(e), pan = e.button === 2 || (e.button === 0 && e.ctrlKey);
+    el.canvas.focus({ preventScroll: true });
+    if (e.pointerType === "touch") {
+      G2.touches[e.pointerId] = p;
+      if (Object.keys(G2.touches).length > 1) { G2.drag = null; G2.pinch = spread(two()); S.panMoved = true; return; }
+    }
+    if (pan) G2.drag = { id: e.pointerId, pan: true, start: p, last: p };
+    else if (e.button === 0 && !onADot(p)) G2.drag = { id: e.pointerId, pan: false, start: p, last: p };   // on a node: the library drags it
+  }, true);
+  window.addEventListener("pointermove", function (e) {
+    if (!on2d()) return;
+    if (G2.touches[e.pointerId]) G2.touches[e.pointerId] = at(e);
+    if (G2.pinch && Object.keys(G2.touches).length > 1) {
+      var now = spread(two()), was = G2.pinch; panView(now.x - was.x, now.y - was.y); if (was.d > 0 && now.d > 0) zoomAbout(now.d / was.d, now); G2.pinch = now; return;
+    }
+    var g = G2.drag; if (!g || g.id !== e.pointerId) return;
+    var p = at(e);
+    if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) <= 4) return;   // a click, not a drag
+    g.moved = true; S.panMoved = true; el.stage.classList.add("grabbing");
+    if (g.pan) panView(p.x - g.last.x, p.y - g.last.y);
+    else { var c = middle(); if (Math.hypot(p.x - c.x, p.y - c.y) > 12) turnView(Core.sweep(c.x, c.y, g.last.x, g.last.y, p.x, p.y)); }   // at the middle the angle is noise
+    g.last = p;
+  });
+  ["pointerup", "pointercancel"].forEach(function (ev) { window.addEventListener(ev, function (e) {
+    delete G2.touches[e.pointerId]; if (Object.keys(G2.touches).length < 2) G2.pinch = null;
+    if (G2.drag && G2.drag.id === e.pointerId) G2.drag = null;
+  }); });
+  el.canvas.addEventListener("contextmenu", function (e) { if (on2d()) e.preventDefault(); });
+  el.stage.addEventListener("wheel", function (e) {
+    if (!on2d() || !el.canvas.contains(e.target)) return;
+    var now = performance.now(); if (!Core.wheelIsPan(e, G2.panWheelAt, now)) return;   // zoom: the library's own
+    e.preventDefault(); e.stopPropagation(); G2.panWheelAt = now; panView(-e.deltaX, -e.deltaY);
+  }, { capture: true, passive: false });
+  el.canvas.addEventListener("keydown", function (e) {
+    if (!on2d() || e.metaKey || e.ctrlKey || e.altKey) return;
+    var k = e.key.toLowerCase(), step = 60, pan = { arrowleft: [step, 0], arrowright: [-step, 0], arrowup: [0, step], arrowdown: [0, -step] }[k];
+    if (k === "q") turnView(-Math.PI / 12); else if (k === "e") turnView(Math.PI / 12); else if (pan) panView(pan[0], pan[1]); else return;
+    e.preventDefault();
+  });
+  if ($("bv-view-reset")) $("bv-view-reset").addEventListener("click", resetView);
+  if ($("bv-hint2d") && window.matchMedia && matchMedia("(pointer: coarse)").matches) $("bv-hint2d").textContent = "Drag to rotate · two fingers to pan and zoom";
   // the one-time hint
   (function () {
-    var hint = $("bv-hint"); if (!hint || store.get("hint138") === "1") return;
+    var hint = $("bv-hint"); if (!hint || S.mode === "2d" || store.get("hint138") === "1") return;   // 2D has its own line
     var touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
     $("bv-hint-text").textContent = touch ? "Two fingers to pan · ⌖ resets the focus" : "Hold Space to pan · F to reset focus";
     hint.hidden = false; var done = function () { hint.hidden = true; store.set("hint138", "1"); };
@@ -875,7 +968,7 @@
   if (window.ResizeObserver) new ResizeObserver(function () { resize(); }).observe(el.stage); else window.addEventListener("resize", resize);
   ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; interactStart(); if (ev === "wheel") interactEnd(); }, { passive: true }); });
   ["pointerup", "pointercancel", "touchend"].forEach(function (ev) { window.addEventListener(ev, function () { if (S.interacting) interactEnd(); }, { passive: true }); });
-  window.__bv = { resetFocus: resetFocus, panMode: panMode, state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
+  window.__bv = { turnView: turnView, panView: panView, resetView: resetView, resetFocus: resetFocus, panMode: panMode, state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
   resizeOverlay(); requestAnimationFrame(frame); setInterval(status, 5000);
   $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d");
   load(false).then(function () { stream(); libFeed(); });
