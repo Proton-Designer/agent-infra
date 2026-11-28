@@ -3,6 +3,7 @@ this module renders it (HTML fragments the page refreshes over the existing SSE)
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -11,7 +12,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import home, service
+from hub.console import home, needs_card, service
 from hub.console.home_cmd import CommandError, parse_command
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -82,8 +83,14 @@ def home_since(hours: int) -> str:
 async def home_fragment(
     request: Request, hidden: int = 0, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
-    data = await home.build(get_db(request), request.app.state, ctx, include_hidden=bool(hidden))
-    return render(request, "console/_home.html", h=data, show_hidden=bool(hidden))
+    return await _home_cards(request, ctx, hidden=bool(hidden))
+
+
+async def _home_cards(
+    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = ""
+) -> HTMLResponse:
+    data = await home.build(get_db(request), request.app.state, ctx, include_hidden=hidden)
+    return render(request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error)
 
 
 @router.get("/fragments/digest", response_class=HTMLResponse)
@@ -203,6 +210,25 @@ async def done(
     except HubError as e:
         raise HTTPException(e.status_code, detail=e.detail) from None
     return await home_fragment(request, 0, ctx)
+
+
+@router.post("/home/needs/act", response_class=HTMLResponse)
+async def needs_act(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    """A button on a Needs-you task row. Owner session and CSRF; who acts comes from the session, never from the form. A refusal
+    is shown on the card (200), so what he typed elsewhere is not replaced by an error page."""
+    auth.check_csrf(request)
+    form = {k: str(v)[:4000] for k, v in (await request.form()).items()}
+    try:
+        sent = await needs_card.act(
+            get_db(request), request.app.state, ctx, form.get("task_id", "")[:40], form.get("action", "")[:12], form,
+            datetime.now(UTC),
+        )  # fmt: skip
+    except (HubError, HTTPException) as e:
+        detail = (
+            e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
+        )
+        return await _home_cards(request, ctx, error=f"Not done: {detail}")
+    return await _home_cards(request, ctx, sent=sent)
 
 
 @router.get("/activity", response_class=HTMLResponse)

@@ -775,6 +775,26 @@ async def unblock_task(
     return await get_task(db, ctx, task_id)
 
 
+async def owner_resume(db: Database, state: Any, ctx: AuthContext, task_id: str, note: str) -> None:
+    """Ayman answered a task that waits: it goes back to work with his words on it (an open blocker is closed). The update is
+    posted as him, so the assignee reads it as owner_verified."""
+    if not cm.is_owner(ctx):
+        raise HubError(403, "only the owner can answer")
+    r, team = await _load(db, ctx, task_id)
+    if r["on_kind"]:
+        await unblock_task(db, state, ctx, task_id, note)
+        return
+    await _set_state(db, state, ctx, r, "working", note)
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {"task_id": task_id, "team_id": team["id"], "stage": "in_progress", "from_stage": "blocked",
+         "assignee_id": r["assignee_id"]},
+        team["id"],
+    )  # fmt: skip
+
+
 async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     if not cm.is_owner(ctx):
         raise HubError(403, "only the owner has a Needs-you list")
