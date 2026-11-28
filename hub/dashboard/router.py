@@ -312,9 +312,7 @@ async def _set_pause(request: Request, ctx: AuthContext, paused: bool) -> HTMLRe
     if (
         request.headers.get("hx-target") == "pause-tile"
     ):  # the Security page's big switch: it also refreshes the sidebar's button
-        return render(
-            request, "console/_sec_pause.html", paused=await _paused(request), oob_pause=True
-        )
+        return render(request, "console/_sec_pause.html", paused=await _paused(request))
     return render(request, "_pause.html", paused=await _paused(request))
 
 

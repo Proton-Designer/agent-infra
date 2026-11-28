@@ -23,7 +23,8 @@
 .ac-flag.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 45%,transparent); background:var(--warn-soft); }
 /* the side panel pads 14px here, not the 16px os.css assumes: the sticky header must not stick out (TASK-212b) */
 .drawer:not(:empty) .drawer-head { margin:-12px -14px 8px; top:-12px; padding-inline:14px; }
-.ap-dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 16px; margin:0; } .ap-dl dt { color:var(--muted); } .ap-dl dd { margin:0; overflow-wrap:anywhere; }
+/* one key column for every section of the agent drawer */
+.ap-dl { display:grid; grid-template-columns:7.5rem minmax(0,1fr); gap:6px 12px; margin:0; font-size:13px; } .ap-dl dt { color:var(--muted); } .ap-dl dd { margin:0; overflow-wrap:anywhere; }
 .t-taskdlg .drawer-head { position:sticky; top:0; z-index:2; align-items:center; background:var(--t-card); }
 .t-taskdlg .drawer-tools { display:flex; gap:6px; flex:none; } .t-taskdlg .tp-body { overflow-wrap:anywhere; }
 .t-taskdlg .tp-body h4 { margin:0 0 6px; } .ap-links { gap:8px; flex-wrap:wrap; }
@@ -39,3 +40,26 @@
 .badge.service { background:var(--surface-2, #eef0f4); color:var(--muted, #667); border-color:transparent; margin-right:4px; }
 /* TASK-241b: the verified id under a display name */
 .ac-id { display:block; font-size:11px; line-height:1.3; overflow-wrap:anywhere; white-space:normal; }
+/* UI-POLISH: the agent drawer (popup on Agents, side panel on Security; both tabs) */
+.agent-dr .ad-head { align-items:flex-start; } .agent-dr .ad-who { min-width:0; flex:1; }
+.agent-dr .ad-head h3 { margin:0; font-size:18px; line-height:1.3; overflow-wrap:anywhere; }
+.agent-dr .ad-sub { display:flex; align-items:baseline; gap:2px; margin:2px 0 0; font-size:12.5px; overflow-wrap:anywhere; }
+.agent-dr .drawer-tools { display:flex; gap:6px; flex:none; }
+.agent-dr .ad-icon { width:34px; height:34px; min-height:34px; padding:0; border-radius:var(--r-sm); }
+.agent-dr .dr-tabs { display:flex; gap:18px; padding:4px 20px 0; border-bottom:1px solid var(--line); }
+.agent-dr .dr-tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; min-height:36px; padding:0 2px; margin-bottom:-1px; color:var(--muted); }
+.agent-dr .dr-tabs button.on { background:none; color:var(--fg); border-bottom-color:var(--accent); }
+.drawer .agent-dr .dr-tabs { padding-inline:0; }
+.agent-dr .dr-body { display:flex; flex-direction:column; gap:12px; padding-top:14px; }
+.agent-dr .dc { background:var(--s2); border:1px solid var(--line); border-radius:var(--r); padding:12px 14px; min-width:0; overflow-wrap:anywhere; }
+.agent-dr .dc > h4 { margin:0 0 8px; font-size:13px; font-weight:600; text-transform:none; letter-spacing:0; color:var(--fg); }
+.agent-dr .dc > h4 .muted { font-weight:400; font-size:12px; }
+.agent-dr .dc p { margin:0; font-size:13px; }
+.agent-dr .dc .line { font-size:13px; }
+.agent-dr .ap-links { margin:0; }
+.ad-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:13px; }
+.ad-chip { display:inline-flex; align-items:center; gap:2px; margin:0; padding:1px 2px 1px 10px; border:1px solid var(--line2); border-radius:999px; background:var(--s1); }
+.ad-chip button { min-height:26px; width:26px; padding:0; border:0; border-radius:999px; background:none; color:var(--muted); font-size:16px; line-height:1; }
+.ad-chip button:hover { color:var(--bad); background:var(--bad-soft); }
+.ad-give { display:flex; gap:8px; margin:10px 0 6px; } .agent-dr .ad-give input { flex:1; min-width:0; min-height:34px; background:var(--s1); } .ad-give button { flex:none; min-height:34px; }
+.agent-dr .dc .ad-note { font-size:12px; }

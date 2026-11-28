@@ -1,0 +1,5 @@
+{# One agent's drawer header, the same on every tab: name, one muted line (id, platform, machine) with the status dot, and the tools.
+   `h` is console/agents.header(); `refresh` is the URL of the tab that is open. #}
+<header class="drawer-head dr-head ad-head"><div class="ad-who"><h3 id="tp-title">{{ h.name }}</h3>
+<p class="ad-sub muted">{% if h.status %}<span class="dot {{ h.status }}" role="img" aria-label="{{ h.state }}" title="{{ h.state }}"></span>{% endif %}<span>{{ h.line|join(" · ") }}</span></p></div>
+<span class="drawer-tools"><button type="button" class="ad-icon" hx-get="{{ refresh }}" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#os-refresh"/></svg></button><button class="close drawer-x ad-icon" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>

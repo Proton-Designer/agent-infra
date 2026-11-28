@@ -31,7 +31,6 @@
 </nav>
 <div class="side-foot">
 <div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
-{% include "_pause.html" %}
 <button type="button" class="ghost" data-act="palette" title="Search (Ctrl/Cmd-K)"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="label">Search</span></button>
 <button type="button" class="ghost" data-act="theme" title="Light / dark"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label">Theme</span></button>
 <button type="button" class="ghost" hx-post="/dashboard/logout" title="Sign out"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg><span class="label">Sign out</span></button>
@@ -61,7 +60,6 @@
 <a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
 <button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
 <button type="button" class="row-btn" data-act="theme"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg>Light / dark</button>
-{% if paused %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/resume" hx-target="this" hx-swap="outerHTML">Resume sends</button>{% else %}<button type="button" class="row-btn pause-row" hx-post="/dashboard/pause" hx-confirm="Pause all sends except ayman's?" hx-target="this" hx-swap="outerHTML">Pause all sends</button>{% endif %}
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
 </div>
 <aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>

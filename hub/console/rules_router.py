@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
+from hub.console import agents as agents_view
 from hub.console import rules as view
 from hub.console import service
 from hub.dashboard import auth
@@ -526,4 +527,5 @@ async def drawer_rules(
         e = await view.effective(request, get_db(request), agent_id)
     except view.ApiError as err:
         why = err.message
-    return render(request, "console/_rules_drawer.html", e=e, why=why, agent_id=agent_id)
+    head = await agents_view.header(get_db(request), agent_id)
+    return render(request, "console/_rules_drawer.html", e=e, why=why, agent_id=agent_id, h=head)
