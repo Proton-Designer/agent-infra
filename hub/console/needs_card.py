@@ -63,6 +63,7 @@ def _shown(c: dict[str, Any]) -> str:
         parts,
         c.get("ask"),
         "" if c["kind"] == "agent" else c.get("summary"),
+        c.get("body"),  # a notice is shown in full, past what its summary holds
     ]
     return hashlib.sha256(json.dumps(said).encode()).hexdigest()
 
@@ -242,7 +243,7 @@ async def build(
             system += 1
             if c["kind"] == "ops":
                 notices.append(
-                    {"key": c["key"], "text": c["body"], "age": c["age"], "seen": _shown(c), "latest_at": c["latest_at"]}
+                    {"key": c["key"], "preview": c["summary"], "text": c["body"], "age": c["age"], "seen": _shown(c), "latest_at": c["latest_at"]}
                 )  # fmt: skip
         elif row := _item_row(c, teams):
             rows.append(row)
