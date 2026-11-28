@@ -132,5 +132,42 @@
   }
   function isTypingTarget(tag, editable) { tag = String(tag || "").toUpperCase(); return !!editable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"; }
 
-  return { bounds: bounds, radiusAround: radiusAround, fitDistance: fitDistance, fitScale2d: fitScale2d, defaultDirection: defaultDirection, worldPerPixel: worldPerPixel, panDelta: panDelta, spaceAction: spaceAction, isTypingTarget: isTypingTarget, projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
+  /* The 2D view's rotation (screen y grows downward, so a positive angle looks clockwise). sweep = the signed angle, in (-PI, PI],
+     from (ax, ay) to (bx, by) as seen from (cx, cy). The view's turn is ONE rigid transform {a, tx, ty} (shown = R(a) * original + t):
+     turning about any point composes into it, so the original layout can always be got back exactly. */
+  function sweep(cx, cy, ax, ay, bx, by) {
+    var d = Math.atan2(by - cy, bx - cx) - Math.atan2(ay - cy, ax - cx);
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d <= -Math.PI) d += 2 * Math.PI;
+    return d;
+  }
+  function turn(x, y, a) { var c = Math.cos(a), s = Math.sin(a); return { x: c * x - s * y, y: s * x + c * y }; }
+  function applyRigid(r, x, y) { var p = turn(x, y, r.a); return { x: p.x + r.tx, y: p.y + r.ty }; }
+  function unRigid(r, x, y) { return turn(x - r.tx, y - r.ty, -r.a); }
+  function turnAbout(r, ox, oy, d) { var t = turn(r.tx - ox, r.ty - oy, d); return { a: r.a + d, tx: ox + t.x, ty: oy + t.y }; }
+  function rotateNodes(nodes, ox, oy, d) {   // positions, pins and velocities, about (ox, oy)
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i], p;
+      if (n.x != null && n.y != null) { p = turn(n.x - ox, n.y - oy, d); n.x = ox + p.x; n.y = oy + p.y; }
+      if (n.fx != null && n.fy != null) { p = turn(n.fx - ox, n.fy - oy, d); n.fx = ox + p.x; n.fy = oy + p.y; }
+      if (n.vx != null && n.vy != null) { p = turn(n.vx, n.vy, d); n.vx = p.x; n.vy = p.y; }
+    }
+  }
+  function hitNode(nodes, x, y, radius, slack) {   // the nearest node whose disc (plus slack) holds the point, else null
+    var best = null, near = Infinity;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i]; if (n.x == null) continue;
+      var d = Math.hypot(n.x - x, n.y - y);
+      if (d <= radius(n) + (slack || 0) && d < near) { near = d; best = n; }
+    }
+    return best;
+  }
+  /* A wheel event that is a trackpad's two-finger drag (pan) rather than a zoom: it moves sideways, or it follows such a move at once
+     (the same gesture). A pinch arrives with ctrlKey and zooms; a mouse wheel is vertical only and zooms. */
+  function wheelIsPan(e, lastPanAt, now) {
+    if (!e || e.ctrlKey || e.metaKey) return false;
+    return !!e.deltaX || now - lastPanAt < 200;
+  }
+
+  return { sweep: sweep, applyRigid: applyRigid, unRigid: unRigid, turnAbout: turnAbout, rotateNodes: rotateNodes, hitNode: hitNode, wheelIsPan: wheelIsPan, bounds: bounds, radiusAround: radiusAround, fitDistance: fitDistance, fitScale2d: fitScale2d, defaultDirection: defaultDirection, worldPerPixel: worldPerPixel, panDelta: panDelta, spaceAction: spaceAction, isTypingTarget: isTypingTarget, projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
 });

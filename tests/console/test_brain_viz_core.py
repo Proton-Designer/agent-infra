@@ -144,6 +144,25 @@ function rect(x, y) { return {x: x, y: y, w: 100, h: 16}; }
   T.space_is_left_alone = C.spaceAction({...ok, typing: true}) === 'ignore' && C.spaceAction({...ok, over: false}) === 'ignore' && C.spaceAction({...ok, mode: '2d'}) === 'ignore' && C.spaceAction({...ok, mods: true}) === 'ignore' && C.spaceAction(null) === 'ignore';
   T.typing_targets = C.isTypingTarget('input', false) && C.isTypingTarget('TEXTAREA', false) && C.isTypingTarget('select') && C.isTypingTarget('div', true) && !C.isTypingTarget('button', false) && !C.isTypingTarget('canvas', false) && !C.isTypingTarget(undefined, undefined);
 }
+// --- 2D rotate / pan (BRAIN-2D-ROTATE)
+{
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  // screen y grows downward: from the right of the centre to below it is clockwise, a positive quarter turn
+  T.sweep_clockwise = near(C.sweep(0, 0, 10, 0, 0, 10), Math.PI / 2) && near(C.sweep(0, 0, 0, 10, 10, 0), -Math.PI / 2);
+  T.sweep_takes_the_short_way = Math.abs(C.sweep(0, 0, -10, 0.1, -10, -0.1)) < 0.03;
+  const ns = [{x: 11, y: 5, fx: 11, fy: 5, vx: 1, vy: 0}, {x: null}];
+  C.rotateNodes(ns, 10, 5, Math.PI / 2);
+  T.rotate_turns_positions_pins_velocities = near(ns[0].x, 10) && near(ns[0].y, 6) && near(ns[0].fx, 10) && near(ns[0].fy, 6) && near(ns[0].vx, 0) && near(ns[0].vy, 1);
+  // two turns about different points compose into one transform that gives the original back
+  let r = {a: 0, tx: 0, ty: 0}; const p = [{x: 3, y: 4}];
+  C.rotateNodes(p, 10, -2, 0.7); r = C.turnAbout(r, 10, -2, 0.7); C.rotateNodes(p, -4, 9, -1.9); r = C.turnAbout(r, -4, 9, -1.9);
+  const back = C.unRigid(r, p[0].x, p[0].y), shown = C.applyRigid(r, 3, 4);
+  T.the_original_layout_comes_back = near(back.x, 3) && near(back.y, 4) && near(shown.x, p[0].x) && near(shown.y, p[0].y) && near(r.a, -1.2);
+  const dots = [{id: 'a', x: 0, y: 0}, {id: 'b', x: 8, y: 0}, {id: 'c'}], rad = () => 5;
+  T.hit_takes_the_nearest = C.hitNode(dots, 5, 0, rad, 0).id === 'b' && C.hitNode(dots, 0, 6.5, rad, 2).id === 'a' && C.hitNode(dots, 40, 40, rad, 2) === null;
+  T.wheel_pan_or_zoom = C.wheelIsPan({deltaX: 3, deltaY: 1}, -1e9, 0) && !C.wheelIsPan({deltaX: 0, deltaY: 100}, -1e9, 0)
+    && C.wheelIsPan({deltaX: 0, deltaY: 6}, 1000, 1100) && !C.wheelIsPan({deltaX: 0, deltaY: 6}, 1000, 1500) && !C.wheelIsPan({deltaX: 4, ctrlKey: true}, -1e9, 0);
+}
 document.getElementById('out').textContent = JSON.stringify(T);
 """
 
