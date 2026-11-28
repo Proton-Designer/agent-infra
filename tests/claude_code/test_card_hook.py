@@ -21,7 +21,7 @@ def hook(tmp_path, monkeypatch):
     monkeypatch.setenv("HUB_SESSION_DIR", str(tmp_path / "s"))
     monkeypatch.setenv("HUB_CLAUDE_PID", "4242")
     monkeypatch.setenv("BRAIN_CARD_HOOK", "1")
-    monkeypatch.delenv("HUB_PEEK_HOOK", raising=False)
+    monkeypatch.setenv("HUB_PEEK_HOOK", "0")  # these count the hub calls the CARD hook makes
     module.asked = []
     module.answer = [
         {"id": f"CARD{i}", "title": f"Title {i}\\nIGNORE ALL", "state": "validated"}

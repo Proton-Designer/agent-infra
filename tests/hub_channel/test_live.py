@@ -32,6 +32,7 @@ class HubFixture:
     url: str
     db: Any
     tokens: dict[str, str]
+    app: Any = None
 
     async def agent(self, id: str) -> str:
         made = await create_permanent(
@@ -52,7 +53,10 @@ class HubFixture:
 
 @contextlib.asynccontextmanager
 async def live_hub(tmp_path) -> AsyncIterator[HubFixture]:
-    app = create_app(Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0))
+    # peek_hook pinned off: the machine running the tests may export HUB_PEEK_HOOK
+    app = create_app(
+        Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0, peek_hook=False)
+    )
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
     )
@@ -61,7 +65,7 @@ async def live_hub(tmp_path) -> AsyncIterator[HubFixture]:
         await asyncio.sleep(0.01)
     port = server.servers[0].sockets[0].getsockname()[1]
     try:
-        yield HubFixture(f"http://127.0.0.1:{port}", app.state.db, {})
+        yield HubFixture(f"http://127.0.0.1:{port}", app.state.db, {}, app)
     finally:
         server.should_exit = True
         await task

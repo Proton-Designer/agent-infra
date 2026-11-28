@@ -968,6 +968,54 @@ async def test_the_peek_hook_says_one_line_only_when_something_waits(tmp_path):
         ] == ""  # never loops
 
 
+async def test_the_hub_decides_the_peek_hook_and_the_local_variable_overrides_it(tmp_path):
+    """LAUNCH-ENV: no HUB_PEEK_HOOK in the agent's environment: the hub's setting rules, live, with no relaunch; 1/0 override."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        await hub.dm("bob", agent_id, "secretword")
+        data, stop = {"session_id": "sess-aaa", "prompt": "hello"}, {"session_id": "sess-aaa"}
+        line = "hub: 1 for you - call read_inbox"
+
+        async def said(**env: str) -> str:
+            return (await e.run("prompt-submit", data, env=e.env(**env)))[1].strip()
+
+        hub.app.state.settings.peek_hook = False
+        assert await said() == "" and (await e.run("stop", stop))[1] == ""
+        assert await said(HUB_PEEK_HOOK="1") == line
+        hub.app.state.settings.peek_hook = True
+        assert await said() == line
+        assert await said(HUB_PEEK_HOOK="0") == ""
+        assert (await e.run("stop", stop, env=e.env(HUB_PEEK_HOOK="0")))[1] == ""
+        down = e.env(HUB_URL="http://127.0.0.1:9")
+        assert (await e.run("stop", stop, env=down))[1] == ""
+        assert json.loads((await e.run("stop", stop))[1]) == {"decision": "block", "reason": line}
+        assert (await e.run("stop", stop, env=down))[
+            1
+        ] == ""  # a failed peek does not forget what was said
+        assert (await e.run("stop", stop))[1] == ""
+
+
+async def test_a_quiet_agents_turn_is_not_continued_for_waiting_messages(tmp_path):
+    """LAUNCH-ENV review: rule "No wakes (quiet)" holds the peek Stop block, also under HUB_PEEK_HOOK=1; said once it lifts."""
+    from hub.rules import service as rules
+
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        hub.app.state.settings.peek_hook = True
+        rule = {"scope_kind": "agent", "scope_id": agent_id, "rule_key": "quiet_hours_no_wakes"}
+        made = await rules.add_rule(hub.db, "ayman", "default", {**rule, "value": True})
+        await hub.dm("bob", agent_id, "secretword")
+        stop = {"session_id": "sess-aaa"}
+        for env in (e.env(), e.env(HUB_PEEK_HOOK="1")):
+            assert (await e.run("stop", stop, env=env))[1] == ""
+        await rules.delete_rule(hub.db, "ayman", made["id"])
+        assert json.loads((await e.run("stop", stop))[1])["decision"] == "block"
+
+
 async def test_the_presence_beacon_sends_a_state_word_when_it_changes(tmp_path, monkeypatch):
     """TASK-232: tool and permission hooks report states; repeats inside a minute are not sent; nothing is printed."""
     monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")
