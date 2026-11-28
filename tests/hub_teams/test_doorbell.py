@@ -50,3 +50,15 @@ def test_the_hub_s_answer_to_a_state_report_queues_the_ring(tmp_path):
     rig.hub.member_state = lambda *a, **kw: {"ok": True, "live": {}, "doorbells": [E1]}  # type: ignore[method-assign]
     rig.sup._report(spec, rig.now, "running", [])
     assert rig.sup._doorbells == {"agent-hub": {E1}}
+
+
+def test_the_channel_flag_follows_what_the_hub_last_said(tmp_path):
+    rig = IdRig(tmp_path)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    assert rig.launcher.dev_channel is False
+    for turn, (answer, want) in enumerate((({"team_dev_channel": True}, True), ({}, False))):
+        rig.hub.member_state = lambda *a, _out=answer, **kw: {"ok": True, "live": {}, **_out}  # type: ignore[method-assign]
+        rig.sup._report(spec, rig.now + 3600 * turn, "running", [])  # past the report gap
+        assert rig.launcher.dev_channel is want
+        sh = rig.launcher.write_files(spec, spec.members[0]).read_text()
+        assert ("development-channels" in sh) is want

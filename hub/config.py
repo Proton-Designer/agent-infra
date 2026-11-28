@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
     wake_ladder: bool = False
+    # HUB_TEAM_DEV_CHANNEL: team launchers add Claude Code's development-channel flag (off: no flag, no security prompt)
+    team_dev_channel: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
     quota_aware: bool = False
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL

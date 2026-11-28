@@ -461,8 +461,14 @@ def test_an_adopted_member_comes_back_with_its_own_profile_plus_identity_and_man
     run = sh[sh.index("\nexec ") :]
     assert "--model opus --dangerously-skip-permissions" in run
     assert (
+        f"--mcp-config {idrig.md(LEAD) / 'mcp.json'}" in run and "development-channels" not in run
+    )
+    on = launcher.render_launch_sh(
+        spec, m, "http://127.0.0.1:8700", resume_only=True, dev_channel=True
+    )
+    assert (
         f"--mcp-config {idrig.md(LEAD) / 'mcp.json'} --dangerously-load-development-channels server:hub"
-        in run
+        in on[on.index("\nexec ") :]
     )
     for restricting in ("--strict-mcp-config", "--setting-sources", "--settings ", "--effort"):
         assert restricting not in run
@@ -488,6 +494,9 @@ def test_an_adopted_member_comes_back_with_its_own_profile_plus_identity_and_man
     managed = parse_spec(d, (idrig.tmp,))
     sh = launcher.render_launch_sh(managed, managed.member(E1), "http://127.0.0.1:8700")
     assert "--setting-sources project,local" in sh and "--strict-mcp-config" in sh
+    assert "development-channels" not in sh
+    on = launcher.render_launch_sh(managed, managed.member(E1), "http://x", dev_channel=True)
+    assert "--dangerously-load-development-channels server:hub" in on
 
 
 RULE = "─" * 60 + "\n"

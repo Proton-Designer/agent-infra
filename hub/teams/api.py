@@ -632,9 +632,15 @@ async def get_run(
 
 @router.get("/v1/provision-runs/{run_id}/spec")
 async def run_spec(
-    run_id: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+    run_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    return await provision.team_spec(db, ctx, run_id)
+    out = await provision.team_spec(db, ctx, run_id)
+    if _st(request).settings.team_dev_channel:  # the host renders the launch scripts
+        out["team_dev_channel"] = True
+    return out
 
 
 @router.post("/v1/provision-runs/{run_id}/claim")

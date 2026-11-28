@@ -289,8 +289,9 @@ def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
         )  # subagents allowed unless the team says no
         assert cfg["permissions"]["defaultMode"] == "bypassPermissions"
         mcp = json.loads((md / "mcp.json").read_text())["mcpServers"]["hub"]
-        assert mcp["env"]["HUB_TOKEN"] == "${HUB_TOKEN}" and mcp["env"]["HUB_CHANNEL_PUSH"] == "1"
+        assert mcp["env"]["HUB_TOKEN"] == "${HUB_TOKEN}" and mcp["env"]["HUB_CHANNEL_PUSH"] == "0"
         sh = (md / "launch.sh").read_text()
+        assert "development-channels" not in sh
         assert "security find-generic-password -s agent-hub-team" in sh and f"-a {m.agent_id}" in sh
         assert (
             "--strict-mcp-config" in sh
