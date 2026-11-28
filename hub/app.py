@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from hub.agents import passport
+from hub.agents import chat_keys, passport
 from hub.agents.brain_hook import from_settings as brain_hook
+from hub.agents.chat_keys_api import router as chat_keys_router
 from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
@@ -273,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
     app.include_router(agents_router)
+    app.include_router(chat_keys_router)  # CHAT-KEYS: 404 unless HUB_CHAT_KEYS=1
     app.include_router(rooms_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
@@ -310,6 +312,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StaticFiles(directory=DASHBOARD_DIR / "static"),
         name="dashboard-static",
     )
+    chat_keys.configure(
+        settings.chat_keys
+    )  # before the tool sets are built: they carry agent_key or not
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only

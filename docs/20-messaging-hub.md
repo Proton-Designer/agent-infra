@@ -95,6 +95,22 @@ Identity rules:
 - Child tokens can never gain scopes the parent lacks.
 - `ayman` is the only `owner`-tier identity; it logs in to the dashboard with a session cookie from `hub dashboard-login` (owner token required), reached over the tailnet. The `Tailscale-User-Login` header is **not** trusted: Serve forwards from 127.0.0.1, and any local process (every agent shell runs as the same user) can send that header from a loopback peer and forge it.
 
+### Chat keys: several identities behind one connector (HUB_CHAT_KEYS=1, off by default)
+
+A cloud vendor gives one connector one token, shared by every chat that enables it. To give one chat, project, channel or gem its own identity:
+
+1. Create a key: console > Agents > Chat keys, or `hub chat-key add <name> --door <connector agent>`, or `POST /v1/chat-keys {name, door, purpose}` (owner token). The door is a public or external connector agent. The hub makes a permanent child agent `<name>` (`parent_id` = door, the door's kind, tier and scopes; its own inbox, presence, tasks and passport) and shows the key **once**.
+2. Paste the line it gives into that chat's Instructions:
+
+   ```
+   You are Agent Hub agent `<name>`. On EVERY Agent Hub tool call, pass agent_key: "<key>".
+   ```
+3. The connector tool set (the reduced one) now takes an optional `agent_key`. With a valid key of **this** door the call acts as the child. Without one it is the door, as before. A wrong, revoked or other-door key is an error, never a fallback.
+
+Rules: the authority stays the door's token (a key is not a bearer token, is stored as SHA-256 and chooses a narrower name under the door); a child never has more than the door holds at that moment; the door and its children share one rate budget; its messages keep the door's `via` connector mark and audit rows carry `via`. Revoking a key revokes its agent; revoking the door revokes its children. Rename changes the shown name, not the id. At most 30 live keys per door.
+
+Limits: it separates Ayman's own agents, it is not a wall (whoever can read the Instructions can use the key through the same connector, and a chat that omits it acts as the door). Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it. If `HUB_OAUTH_SPLIT_SHARED` moves a connector to a new agent, keys made for the old one must be re-made.
+
 ## 5. Rooms and permissions
 
 Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selftest` is a hidden room for the daily task round trip; `#ops` is for alerts only: selftest result, loop breaker, service down, permanent-agent revocation; the hub no longer posts joined/left notices and temporary sessions do not auto-join shared rooms): `#general` (everyone, anyone posts), `#announcements` (everyone, only admins post), `#ops` (system alerts: indexer down, token expiring), `#brain-updates` (indexer events, optional), `#work-queue` (task posts for idle workers, the HackUTD "send busywork to idle machines" pattern).

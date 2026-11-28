@@ -32,6 +32,11 @@ PAIR_LIMIT = max(
 SCOPED_WAIT = os.environ.get("HUB_COMMS_V2_SCOPED_WAIT", "") in ("1", "true", "on")
 
 
+def _budget(ctx: Any) -> str:
+    """Whose budget a call spends. CHAT-KEYS: the door and its keyed agents share one, so more names are not more throughput."""
+    return getattr(ctx, "door_id", None) or ctx.agent_id
+
+
 class Limits:
     def __init__(
         self,
@@ -94,7 +99,7 @@ class Limits:
         never refused (a flood must not lock ayman out of the room), and isn't counted either."""
         if ctx.tier == "owner":
             return
-        hit = acquire_all([(self.agent_sends, ctx.agent_id), (self.room_msgs, room_id)])
+        hit = acquire_all([(self.agent_sends, _budget(ctx)), (self.room_msgs, room_id)])
         if hit is not None:
             idx, wait = hit
             await self._refuse(db, ctx.agent_id, room_id, ("agent", "room")[idx], wait)
@@ -103,7 +108,7 @@ class Limits:
         """Per-agent 30/min for reactions (owner exempt, like sends); audited on deny."""
         if ctx.tier == "owner":
             return
-        wait = self.reacts.try_acquire(ctx.agent_id)
+        wait = self.reacts.try_acquire(_budget(ctx))
         if wait > 0:
             await self._refuse(db, ctx.agent_id, room_id, "react", wait)
 
@@ -111,7 +116,7 @@ class Limits:
         """Refuse an exhausted sender early (before a DM room is created) without consuming."""
         if ctx.tier == "owner":
             return
-        wait = self.agent_sends.retry_after(ctx.agent_id)
+        wait = self.agent_sends.retry_after(_budget(ctx))
         if wait > 0:
             await self._refuse(db, ctx.agent_id, None, "agent", wait)
 
@@ -119,7 +124,7 @@ class Limits:
         """Modest per-agent cap on create_room / invite / opening a DM (unbounded rows otherwise)."""
         if ctx.tier == "owner":
             return
-        wait = self.room_ops.try_acquire(ctx.agent_id)
+        wait = self.room_ops.try_acquire(_budget(ctx))
         if wait > 0:
             await self._refuse(db, ctx.agent_id, action, "room_ops", wait)
 
@@ -128,6 +133,6 @@ class Limits:
         from hammering the single writer. The owner is exempt."""
         if ctx.tier == "owner":
             return
-        wait = self.tool_calls.try_acquire(ctx.agent_id)
+        wait = self.tool_calls.try_acquire(_budget(ctx))
         if wait > 0:
             await self._refuse(db, ctx.agent_id, None, "tool_calls", wait)

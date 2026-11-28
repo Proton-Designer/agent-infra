@@ -142,8 +142,9 @@ async def _audit(
         or kw.get("attachment_id")
         or kw.get("agent_id")
     )
+    detail = ({"error": err} if err else {}) | ({"via": who.door_id} if who.door_id else {})
     async with state.db.write() as c:
-        await audit(c, who.agent_id, f"mcp.{name}", target, {"error": err} if err else None, ok=ok)
+        await audit(c, who.agent_id, f"mcp.{name}", target, detail or None, ok=ok)
 
 
 def need(who: AuthContext, scope: str) -> None:

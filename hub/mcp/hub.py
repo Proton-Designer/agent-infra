@@ -15,8 +15,9 @@ from mcp_types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from hub.agents import chat_keys
 from hub.delivery import admission, handoffs
-from hub.mcp import compact, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
+from hub.mcp import compact, keyed, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
@@ -82,8 +83,9 @@ def _build(reduced: bool) -> MCPServer:
             continue  # W2-15
         if name == "list_roles" and not roles.ON:
             continue  # TASK-242
+        # CHAT-KEYS: connectors get the optional agent_key; the local tool set is unchanged
         server.add_tool(
-            spec.fn,
+            keyed.keyed(name, spec.fn) if reduced and chat_keys.ON else spec.fn,
             name=name,
             description=spec.description
             + (ROLE_HINT if roles.ON and name in ("send", "post_task") else ""),

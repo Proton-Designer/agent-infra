@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     # TASK-222: give a plain (/mcp) connector that shares an identity with a named /a/<slug> one an identity of its own, at start
     # and on every sign-in or refresh. OFF by default: it renames whoever talks over the plain connector, so Ayman picks the moment.
     oauth_split_shared: bool = False
+    # CHAT-KEYS: several identities behind one cloud connector; a chat passes `agent_key` on each call
+    chat_keys: bool = False
     oauth_auto_approve: Annotated[list[str], NoDecode] = [
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",
