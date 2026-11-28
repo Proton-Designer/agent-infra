@@ -616,12 +616,18 @@ class Writer:
         if fields.get("abstract") is not None:
             out["abstract_by"] = "librarian"
             out["abstract_body"] = v2.hashes(text)[1][: v2.BODY_MARK]
+            # a `topics` line always goes with our abstract, empty if there are none: a Doc's body paragraph "Topics: ..."
+            # written after the header later is then a doubled key, and a doubled key takes nothing
+            if fields.get("topics") is None and ("topics" in fields or "topics" not in keys):
+                out["topics"] = []
         elif fields.get("topics") is not None and (not stamped or "abstract" in fields):
             raise WriteRefused("topics go with an abstract: write both in one call")
         elif "abstract" in fields:
             # removed: the topics and the stamp go in the same write. A stamp left without its abstract would vouch for a
             # Doc's body paragraph "Abstract: ..." written after the header later.
             out.update(topics=None, abstract_by=None, abstract_body=None)
+        elif "topics" in fields and fields["topics"] is None and "abstract" in keys:
+            out["topics"] = []  # emptied, not removed, while the abstract stays
         return out
 
     def _abstract_allowed(

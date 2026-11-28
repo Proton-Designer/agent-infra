@@ -354,7 +354,41 @@ def test_removing_the_abstract_takes_topics_and_the_stamp_with_it(writer):
         w.set_frontmatter(MD, {"abstract": None, "topics": ["quokka"]}, mt(d, MD))
     w.set_frontmatter(MD, {"abstract": None}, mt(d, MD))
     assert d.text[MD] == PLAIN
-    # topics alone may still be removed: the abstract and its stamp stay
+    # topics alone may still be cleared: the abstract and its stamp stay
     w.set_frontmatter(MD, {"abstract": ABSTRACT, "topics": ["quokka"]}, mt(d, MD))
     w.set_frontmatter(MD, {"topics": None}, mt(d, MD))
     assert parsed(d.text[MD]).abstract == ABSTRACT and parsed(d.text[MD]).topics == []
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_our_abstract_always_has_a_topics_line_so_a_later_body_one_takes_nothing(writer, clear):
+    """eng1: without it, a Doc paragraph "Topics: [a, b]" typed right after the header was read as the note's topics."""
+    d, w = writer
+    d.text[MD] = PLAIN
+    if clear:
+        w.set_frontmatter(MD, {"abstract": ABSTRACT, "topics": ["quokka"]}, mt(d, MD))
+        w.set_frontmatter(MD, {"topics": None}, mt(d, MD))
+    else:
+        w.set_frontmatter(MD, {"abstract": ABSTRACT}, mt(d, MD))
+    assert "\ntopics: []\n" in d.text[MD]
+    ours = parsed(d.text[MD])
+    assert ours.abstract == ABSTRACT and ours.topics == [] and ours.abstract_problems == []
+    # as a Doc's export would read once the paragraph is typed under the header
+    doc = parsed(
+        d.text[MD]
+        .replace("\n---\n", "\nTopics: [secretword]\n---\n", 1)
+        .replace("Topics:", "topics:")
+    )
+    assert doc.abstract == "" and doc.topics == []
+    # a later abstract keeps the line single, and removal takes it along
+    w.set_frontmatter(MD, {"abstract": ABSTRACT}, mt(d, MD))
+    assert d.text[MD].count("topics:") == 1
+    w.set_frontmatter(MD, {"abstract": None}, mt(d, MD))
+    assert d.text[MD] == PLAIN
+
+
+def test_a_docs_body_topics_line_after_our_header_takes_nothing():
+    ours = f"type: note\n\nabstract: {ABSTRACT}\n\ntopics: []\n\nabstract_by: librarian\n\n"
+    assert parsed(normalize_export(ours + "# T\n\nbody\n")).abstract == ABSTRACT  # positive control
+    later = parsed(normalize_export(ours + "Topics: [secretword]\n\nbody\n"))
+    assert later.abstract == "" and later.topics == []
