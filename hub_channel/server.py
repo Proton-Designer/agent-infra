@@ -22,6 +22,7 @@ from typing import Any
 from hub_channel import compact
 from hub_channel.config import Settings
 from hub_channel.link import HubLink, HubUnavailable
+from hub_channel.standdown import STOOD_DOWN
 
 log = logging.getLogger("hub_channel.server")
 
@@ -91,8 +92,11 @@ Write = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class ChannelServer:
-    def __init__(self, link: HubLink, settings: Settings, write: Write) -> None:
+    def __init__(
+        self, link: HubLink, settings: Settings, write: Write, stood_down: str = ""
+    ) -> None:
         self.link, self.settings, self._write = link, settings, write
+        self.stood_down = stood_down  # where the session already has these tools (standdown.py): then we offer none
         self.initialized = asyncio.Event()
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
@@ -176,6 +180,13 @@ class ChannelServer:
     async def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         wanted = params.get("protocolVersion")
         self.protocol_version = wanted if wanted in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
+        if self.stood_down:
+            return {
+                "protocolVersion": self.protocol_version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "hub-channel", "version": "1"},
+                "instructions": STOOD_DOWN.format(where=self.stood_down),
+            }
         caps: dict[str, Any] = {"tools": {"listChanged": True}}
         wait = getattr(self.link, "wait_ready", None)
         if wait is not None:
@@ -202,6 +213,8 @@ class ChannelServer:
         }
 
     async def _tools_list(self) -> dict[str, Any]:
+        if self.stood_down:
+            return {"tools": []}
         try:
             tools = await self.link.list_tools(wait_s=self.settings.token_wait_s)
         except HubUnavailable:
@@ -241,6 +254,8 @@ class ChannelServer:
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(args, dict):
             raise _InvalidParams("tools/call needs a name and an arguments object")
+        if self.stood_down:
+            return text_result(STOOD_DOWN.format(where=self.stood_down), is_error=True)
         if name == "upload_attachment":
             return await self._upload(args)
         key = self._send_key(args) if name == "send" else None

@@ -298,6 +298,50 @@ async def test_a_held_wake_survives_a_hub_restart(rig):
     assert len(rig.posts) == 1  # once
 
 
+async def test_a_held_wake_waiting_out_the_min_interval_survives_a_restart(rig):
+    await rig.agent("bob", {**NTFY, "min_interval_s": 600})
+    room = await rig.dm("sender", "bob")
+    await rig.say("sender", room)  # rings now: the next one is not before ten minutes
+    await seen(rig, "bob", 1)
+    await rig.say("sender", room)  # held: seen a second ago
+    rig.clock.advance(100)
+    await rig.say("sender", room)  # takes the held one with it, into the wait for the interval
+    assert len(rig.posts) == 1
+    fresh = restarted(rig)
+    rig.clock.advance(600)
+    await fresh.tick()
+    assert len(rig.posts) == 2 and (await rig.log())[-1]["reason"] == "2 new direct messages"
+
+
+async def test_a_held_wake_that_reaches_quiet_hours_survives_a_restart(rig):
+    quiet = {"start": "12:01", "end": "13:00", "tz": "UTC"}
+    await rig.agent("bob", {**NTFY, "quiet_hours": quiet})
+    room = await rig.dm("sender", "bob")
+    await seen(rig, "bob", 1)
+    await rig.say("sender", room)
+    rig.clock.advance(100)
+    await rig.d.tick()  # due now, but its quiet hours began
+    assert rig.posts == []
+    rig.clock.advance(3600)
+    await restarted(rig).tick()
+    assert len(rig.posts) == 1
+
+
+async def test_quiet_hours_that_start_while_a_wake_is_being_judged_still_hold_it(rig, monkeypatch):
+    quiet = {"start": "12:01", "end": "13:00", "tz": "UTC"}
+    await rig.agent("bob", {**NTFY, "quiet_hours": quiet})
+    room = await rig.dm("sender", "bob")
+    recent = rig.d._recent_wakes
+
+    async def slow(agent_id):
+        rig.clock.advance(90)
+        return await recent(agent_id)
+
+    monkeypatch.setattr(rig.d, "_recent_wakes", slow)
+    await rig.say("sender", room)
+    assert rig.posts == [] and [r["error"] for r in await rig.log("bob")] == ["quiet_hours"]
+
+
 async def beacon(rig, agent, state):
     at = rig.clock().strftime("%Y-%m-%dT%H:%M:%S.000Z")
     async with rig.hub.db.write() as c:

@@ -322,6 +322,32 @@ async def _count_repeat(c: Any, seq: int) -> None:
         )
 
 
+async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
+    """A push that was allowed but not sent yet is looked at again right before it goes. In quiet hours, unless it carries a
+    hub alarm or a question whose deadline falls inside them, its items join the queue for the ONE push at their end (which
+    asks the daily budget again). True = do not send now."""
+    until = quiet_until(now)
+    if until is None or not seqs:
+        return until is not None
+    marks = ",".join("?" * len(seqs))
+    rows = await db.fetchall(
+        f"SELECT seq, cls, deadline, source FROM attention_items WHERE state='pushed' AND seq IN ({marks})",  # noqa: S608
+        tuple(seqs),
+    )
+    for r in rows:
+        if r["source"] == HUB or (
+            r["cls"] == QUESTION and r["deadline"] and _t(r["deadline"]) <= until
+        ):
+            return False
+    async with db.write() as c:
+        for r in rows:
+            await c.execute(
+                "UPDATE attention_items SET state='queued', pushed_at=NULL, judged_at=?, due_at=? WHERE seq=?",
+                (_iso(now), _iso(until), r["seq"]),
+            )
+    return True
+
+
 async def release(db: Database, now: datetime | None = None) -> bool:
     """Quiet hours are over: everything queued becomes ONE push (or is listed as held when the budget is spent)."""
     now = now or datetime.now(UTC)

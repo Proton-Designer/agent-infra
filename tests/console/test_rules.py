@@ -413,6 +413,23 @@ def chip_of(page: str, key: str) -> str:
     return page[start:end]
 
 
+def test_the_teams_chip_counts_a_members_rule_only_when_a_column_shows_it():
+    who = {
+        "teams": {}, "archived": {"old": "Old (archived)"}, "members": {"old": [("w1", "engineer")]}, "roles": [],
+        "agents": {"w1": {"name": "W one", "short": "w1", "teams": []}},
+    }  # fmt: skip
+    own = {"scope_kind": "agent", "scope_id": "w1"}
+
+    def chip(rules):
+        bar = view.scope_bar(rules, who, "all")
+        return next(c["count"] for c in bar["chips"] if c["key"] == "teams")
+
+    assert chip([own]) == 0  # no column for the archived team
+    assert (
+        chip([own, {"scope_kind": "team", "scope_id": "old"}]) == 2
+    )  # its column is there, with the member
+
+
 async def test_the_scope_bar_offers_every_layer_in_its_menu_with_rule_counts(hub, fake):
     await team(hub)
     fake.rulesets[0]["rules"] += [

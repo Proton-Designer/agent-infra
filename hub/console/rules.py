@@ -632,7 +632,8 @@ def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str
     for r in rules:
         totals[GROUP_OF[r["scope_kind"]]] += 1
     # a member's own rule is in the Teams menu and in the Agents menu: each chip counts it, once, and says so
-    in_teams = {a for team_members in who["members"].values() for a, _ in team_members}
+    # only the teams the menu draws: an archived team keeps its members, but has a column only if it has a rule of its own
+    in_teams = {a for t in team_ids for a, _ in who["members"].get(t, [])}
     totals["teams"] += sum(
         r["scope_kind"] == "agent" and r.get("scope_id") in in_teams for r in rules
     )
