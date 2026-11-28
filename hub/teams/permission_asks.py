@@ -24,7 +24,7 @@ ONCE, ALWAYS, DENY, TERMINAL = (
     "Ask at the terminal",
 )
 HOOK_REPLY = "hook"  # in reply_message_id: nobody is messaged
-DETAIL_MAX = 350
+DETAIL_MAX = 400
 
 router = APIRouter(tags=["permission-asks"])
 

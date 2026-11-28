@@ -96,11 +96,13 @@ async def create(
     now = now or datetime.now(UTC)
     ask_id, deadline = new_id(), _iso(now + timedelta(minutes=deadline_minutes))
     async with db.write() as c:
-        async with c.execute(
-            "SELECT COALESCE(SUM(answered_at IS NULL), 0) AS open, COALESCE(SUM(created_at > ?), 0) AS recent"
-            " FROM owner_asks WHERE asker_id=?",
-            (_iso(now - timedelta(hours=1)), ctx.agent_id),
-        ) as cur:
+        async with (
+            c.execute(
+                "SELECT COALESCE(SUM(answered_at IS NULL), 0) AS open, COALESCE(SUM(created_at > ?), 0) AS recent"
+                " FROM owner_asks WHERE asker_id=? AND (COALESCE(reply_message_id, '') = ?) = ?",  # permission prompts apart
+                (_iso(now - timedelta(hours=1)), ctx.agent_id, reply or "hook", reply is not None),
+            ) as cur
+        ):
             have = await cur.fetchone()
         assert have is not None  # an aggregate always returns a row
         if have["open"] >= MAX_OPEN:

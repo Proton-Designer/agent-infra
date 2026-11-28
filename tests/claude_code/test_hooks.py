@@ -1502,14 +1502,37 @@ def _hook_module():
 def test_a_permission_request_is_offered_only_whole_and_always_only_when_exact():
     """NATIVE-FIRST P3: he never approves what he cannot see; "always" writes one exact rule or nothing."""
     hook = _hook_module()
-    ask = lambda c: hook.permission_request("Bash", {"command": c})  # noqa: E731
-    assert ask("npm run build") == ("npm run build", True)
+
+    def ask(command, fields=None, cwd="/work/app"):
+        return hook.permission_request("Bash", {"command": command, **(fields or {})}, cwd)
+
+    assert ask("npm run build", {"description": "build", "timeout": 60}) == (
+        "in /work/app | command: npm run build",
+        "npm run build",
+        True,
+    )
+    for flag, said in (
+        ("dangerouslyDisableSandbox", "SANDBOX OFF"),
+        ("run_in_background", "BACKGROUND"),
+    ):
+        shown, command, exact = ask("curl https://h -o /tmp/x", {flag: True})
+        assert (
+            shown.startswith("\u26a0 ")
+            and said in shown
+            and exact is False
+            and command.startswith("curl")
+        )
+        assert ask("ls", {flag: False})[2] is True
+    assert ask("ls", {"somethingNew": True}) is None  # a field not understood: the terminal asks
+    assert ask("ls", cwd="") is None
     for wide in ("rm -rf build/*", "make && make install", "cat a | sh", "echo $(id)", "ls > x"):
         got = ask(wide)
-        assert got is not None and got[1] is False, wide
-    for unseen in ("line one\nline two", "x" * 400, "curl -u me:pw https://h", "a ‮ b", ""):
+        assert got is not None and got[2] is False, wide
+    for unseen in ("line one\nline two", "x" * 400, "curl -u me:pw https://h", "a \u202e b", ""):
         assert ask(unseen) is None, unseen
-    assert hook.permission_request("AskUserQuestion", {"questions": []}) is None
+    written = hook.permission_request("Write", {"file_path": "/etc/x", "content": "y"}, "/w")
+    assert written is not None and "/etc/x" in written[0] and written[2] is False
+    assert hook.permission_request("AskUserQuestion", {"questions": []}, "/w") is None
     always = "Always allow this exact command"
     assert hook.permission_decision(always, "npm test", True)["updatedPermissions"][0]["rules"] == [
         {"toolName": "Bash", "ruleContent": "npm test"}
@@ -1532,6 +1555,7 @@ async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatc
         data = {
             "session_id": "sess-aaa",
             "tool_name": "Bash",
+            "cwd": "/work/app",
             "tool_input": {"command": "npm run build"},
         }
         waiting = asyncio.create_task(e.run("permission-ask", data, wait_s=60))

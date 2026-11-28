@@ -2402,37 +2402,52 @@ def beacon(event: str, data: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------------------------
 # NATIVE-FIRST P3: a permission prompt answered from Ayman's phone (the hub decides whether: HUB_PERMISSION_ASK_MIN)
 # --------------------------------------------------------------------------------------------
-PERMISSION_DETAIL_MAX = 350
+PERMISSION_DETAIL_MAX = 400
 PERMISSION_POLL_S = 3.0
 PERMISSION_SKIP = ("AskUserQuestion", "ExitPlanMode")  # their answer is more than yes or no
 _COMPOUND = re.compile(r"[;&|<>`\n]|\$\(")
 
 
-def permission_request(tool: str, given: Any) -> tuple[str, bool] | None:
-    """(the whole request as one line, may "always" name exactly it). None when it cannot be shown to him COMPLETE and as it
-    is: more than one line, too long, or anything a credential mask would change. He never approves what he cannot see."""
-    if tool in PERMISSION_SKIP or not isinstance(given, dict):
+# the only fields of a Bash call that change nothing about what it may do
+BASH_PLAIN = ("command", "description", "timeout")
+# fields that change it: said first and loudly, and never "always"
+BASH_RISKS = {
+    "dangerouslyDisableSandbox": "SANDBOX OFF",
+    "run_in_background": "KEEPS RUNNING IN THE BACKGROUND",
+}
+
+
+def permission_request(tool: str, given: Any, cwd: str) -> tuple[str, str, bool] | None:
+    """(what he is shown, the Bash command a rule would name, may "always" be offered). Shown: the risks, the folder, then the
+    COMPLETE command or input. None when that cannot be done exactly: more than one line, too long, a field not understood, or
+    anything a credential mask would change. He never approves what he cannot see."""
+    if tool in PERMISSION_SKIP or not isinstance(given, dict) or not cwd:
         return None
+    risks: list[str] = []
     if tool == "Bash":
-        text = str(given.get("command") or "")
-    else:
-        text = json.dumps(given, ensure_ascii=False, sort_keys=True)
+        if set(given) - set(BASH_PLAIN) - set(BASH_RISKS):
+            return None
+        risks = [label for key, label in BASH_RISKS.items() if given.get(key)]
+        text, what = str(given.get("command") or ""), "command"
+    else:  # every field of the input, paths to be written included
+        text, what = json.dumps(given, ensure_ascii=False, sort_keys=True), "input"
+    shown = "".join(f"\u26a0 {r} | " for r in risks) + f"in {cwd} | {what}: {text}"
     if (
         not text
-        or len(text) > PERMISSION_DETAIL_MAX
+        or len(shown) > PERMISSION_DETAIL_MAX
         or text != text.strip()
-        or not text.isprintable()
+        or not shown.isprintable()
     ):
         return None
-    masked = text
-    for pattern, keep in SECRET_SHAPES:
-        masked = pattern.sub(keep, masked)
-    masked = SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", masked)
-    if masked != text:
-        return None
+    for part in (cwd, text):
+        masked = part
+        for pattern, keep in SECRET_SHAPES:
+            masked = pattern.sub(keep, masked)
+        if SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", masked) != part:
+            return None
     # "*" would make the rule a pattern, and a compound command is judged part by part: neither is an exact rule
-    exact = tool == "Bash" and "*" not in text and not _COMPOUND.search(text)
-    return text, exact
+    exact = tool == "Bash" and not risks and "*" not in text and not _COMPOUND.search(text)
+    return shown, text, exact
 
 
 def permission_decision(answer: str, command: str, exact: bool) -> dict[str, Any] | None:
@@ -2457,11 +2472,11 @@ def cmd_permission_ask(data: dict[str, Any]) -> int:
     """PermissionRequest: wait for his tap, at most as long as the hub says. Any failure, silence or default: print nothing."""
     sid = safe_session_id(data.get("session_id"))
     tool = str(data.get("tool_name") or "")
-    shown = permission_request(tool, data.get("tool_input"))
+    shown = permission_request(tool, data.get("tool_input"), str(data.get("cwd") or ""))
     token = _rules_token(sid) if sid and shown else None
     if not token or not shown:
         return 0
-    detail, exact = shown
+    detail, command, exact = shown
     try:
         asked = (
             call(
@@ -2486,7 +2501,7 @@ def cmd_permission_ask(data: dict[str, Any]) -> int:
         return 0
     if got.get("answered_by") != "ayman":
         return 0
-    decision = permission_decision(str(got.get("answer") or ""), detail, exact)
+    decision = permission_decision(str(got.get("answer") or ""), command, exact)
     if decision:
         print(
             json.dumps(
