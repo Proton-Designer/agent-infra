@@ -28,3 +28,5 @@
 </div>
 </div>
 </div>
+{# the nav badges follow the card in the same swap (a button on it, or a timed refresh): out of band, outside #hm-cards #}
+{% set n = h.needs.card.count %}<b class="badge-n" id="nav-needs" title="needs you" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b><b class="badge-n" id="tab-needs" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b>

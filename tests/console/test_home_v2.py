@@ -94,7 +94,7 @@ async def test_chrome_shows_one_pill_the_new_nav_order_and_quiet_badges(hub):
     assert tab.index("Home") < tab.index("Work") < tab.index("Chat") < tab.index("Agents")
     assert "System · " in html and 'class="chip' not in html and "&#9873;" not in html
     assert (
-        'class="badge-n" title="needs you">1<' in nav
+        'class="badge-n" id="nav-needs" title="needs you">1<' in nav
     )  # one agent waiting = ONE (not the old inbox count)
     assert (
         'class="badge-n quiet" title="unread messages">3<' in nav

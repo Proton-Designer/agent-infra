@@ -1,5 +1,5 @@
 {# Instead of the chart of an archived team. Paths and the host name are untrusted text: never mark them safe. #}
-<div data-qa="team-archived-note"><p><b>Archived {{ team.updated_at|d12 }}, nothing runs.</b></p>
+{% set when = team.updated_at|d12 %}<div data-qa="team-archived-note"><p><b>Archived {{ when|lower if when in ("Today", "Yesterday") else when }}, nothing runs.</b></p>
 {% if trashed %}<p class="muted">The team's directory <code>{{ team.home_dir }}</code> was moved to the Trash on {{ team.host }}{% if folder %}, with its archive folder <code>{{ folder }}</code>{% endif %}.</p>
 {% elif folder %}<p class="muted">Archive folder on {{ team.host }}: <code>{{ team.home_dir }}/{{ folder }}</code></p>
 {% elif by_host %}<p class="muted">The host named no archive folder. The team's directory: <code>{{ team.home_dir }}</code></p>
