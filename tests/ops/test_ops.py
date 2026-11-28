@@ -650,3 +650,19 @@ def test_ops_hub_runs_the_admin_cli_with_the_production_settings(tmp_path, monke
     # a dev .env in the data dir is refused, like for the services
     (lay.data / ".env").write_text("HUB_BRAIN_DEEN_AGENTS=\n")
     assert ops_main(["hub", "--dry-run", "agent", "list"]) == EX_CONFIG
+
+
+def test_the_listener_audit_does_not_need_usr_sbin_on_path(monkeypatch):
+    """`prod.sh status` said "lsof unavailable" in environments without /usr/sbin on PATH."""
+    from ops import health
+
+    ran: list[str] = []
+
+    def run(argv, **kw):
+        ran.append(argv[0])
+        return type("R", (), {"stdout": ""})()
+
+    monkeypatch.setattr(health.subprocess, "run", run)
+    health.audit_listeners()
+    if os.path.exists("/usr/sbin/lsof"):
+        assert ran == ["/usr/sbin/lsof"]

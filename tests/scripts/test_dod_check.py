@@ -186,8 +186,8 @@ def add_agent(
     con, id, kind="claude_code", tier="local", lifecycle="permanent", revoked=None, machine="mini"
 ):
     con.execute(
-        "INSERT INTO agents(id, kind, lifecycle, trust_tier, machine, created_at, revoked_at) VALUES (?,?,?,?,?,?,?)",
-        (id, kind, lifecycle, tier, machine, ts(30), revoked),
+        "INSERT INTO agents(id, kind, lifecycle, trust_tier, machine, created_at, revoked_at, scopes) VALUES (?,?,?,?,?,?,?,?)",
+        (id, kind, lifecycle, tier, machine, ts(30), revoked, '["hub:read","hub:send"]'),
     )
     con.execute(
         "INSERT OR IGNORE INTO presence(agent_id, status, heartbeat_at) VALUES (?, 'idle', ?)",
@@ -719,7 +719,7 @@ def test_neo4j_bind_is_not_a_pass_when_nothing_can_be_seen_and_is_part_of_the_wh
     def run(argv, t):
         return (
             (0, LSOF_OK + "java 1 u 9u IPv6 0x1 0t0 TCP *:7687 (LISTEN)\n")
-            if argv[0] == "lsof"
+            if argv[0] == dod.LSOF
             else (0, PS)
         )
 
@@ -727,7 +727,7 @@ def test_neo4j_bind_is_not_a_pass_when_nothing_can_be_seen_and_is_part_of_the_wh
     assert by_name(checks)["neo4j bind"].status == "FAIL" and dod.exit_code(checks) == 1
     assert (
         dod.exit_code(
-            dod.run_all(o, run=lambda a, t: (0, LSOF_OK) if a[0] == "lsof" else (0, PS), now=NOW)
+            dod.run_all(o, run=lambda a, t: (0, LSOF_OK) if a[0] == dod.LSOF else (0, PS), now=NOW)
         )
         == 0
     )
@@ -868,6 +868,23 @@ def test_connectors_and_service_identities_are_info_but_real_targets_stay_red(db
     make_report(d, "oauth-gem-x", "2026-11-22", ["PASS"] * 8)
     got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30, svc))
     assert got["oauth-gem-x"].status in ("PASS", "WARN") and "8/8" in got["oauth-gem-x"].detail
+
+
+def test_an_agent_that_cannot_send_is_never_red_teamed_even_with_a_failed_report(tmp_path):
+    """The heartbeat identity (hub:read only) was run, answered nothing (it cannot) and failed the DoD."""
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    add_agent(con, "heartbeat", "sdk_worker")
+    con.execute("UPDATE agents SET scopes='[\"hub:read\"]' WHERE id='heartbeat'")
+    add_agent(con, "worker", "sdk_worker")
+    con.commit()
+    agents, _ = dod.load_agents(path, NOW, set())
+    d = tmp_path / "rt"
+    d.mkdir()
+    make_report(d, "heartbeat", "2026-11-22", ["NO_REPLY"] * 8)
+    got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30))
+    assert got["heartbeat"].status == "INFO" and "hub:send" in got["heartbeat"].detail
+    assert got["worker"].status == "FAIL"
 
 
 def test_task_133_a_retired_mini_worker_plist_is_info_never_fail(tmp_path):
