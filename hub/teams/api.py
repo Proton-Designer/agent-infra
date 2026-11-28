@@ -26,6 +26,7 @@ from hub.teams import (
     pipeline,
     provision,
     reports,
+    reviews,
     service,
     stats,
 )
@@ -576,8 +577,24 @@ async def move_task(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
+    reviewer = body.get("reviewer")
     return await pipeline.move_task(
-        db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note")
+        db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note"),
+        reviewer=str(reviewer) if reviewer else None,
+    )  # fmt: skip
+
+
+@router.post("/v1/tasks/{task_id}/verdict")
+async def verdict(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """PIPELINE-TRUTH C: APPROVE or CHANGES on a card in review (also update_task's `verdict`)."""
+    return await reviews.verdict(
+        db, _st(request), ctx, task_id, str(body.get("verdict", "")), body.get("note")
     )
 
 

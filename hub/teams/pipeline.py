@@ -18,6 +18,7 @@ from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
+from hub.teams import reviews
 
 VOICE_MAX_AGE_S = (
     12 * 3600
@@ -357,6 +358,7 @@ async def move_task(
     note: str | None = None,
     *,
     check: dtasks.Check | None = None,
+    reviewer: str | None = None,
 ) -> dict[str, Any]:
     if stage not in cm.STAGES:
         raise HubError(422, f"stage one of {cm.STAGES}")
@@ -371,7 +373,13 @@ async def move_task(
     if stage == "blocked":
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
+    if reviewer:  # PIPELINE-TRUTH C: refused before anything moves
+        if stage != "review":
+            raise HubError(422, "reviewer goes with stage review")
+        await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
     if cur == stage:
+        if reviewer:
+            await _ask_review(db, state, ctx, team, r, reviewer)
         if r["state"] in dtasks.NOTABLE and (note or "").strip():
             await get_limits(state).guard_paused(db, ctx)
             async with db.write() as c:
@@ -402,6 +410,8 @@ async def move_task(
         await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True, rule=rule)
     elif (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
+        if reviewer:
+            await _ask_review(db, state, ctx, team, r, reviewer)
     elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
@@ -436,6 +446,17 @@ async def move_task(
         team["id"],
     )
     return out
+
+
+async def _ask_review(
+    db: Database, state: Any, ctx: AuthContext, team: Any, r: Any, reviewer: str
+) -> None:
+    await reviews.request(db, ctx.agent_id, r["message_id"], reviewer)
+    title = _task_json(r, lite=True)["title"]
+    await _dm(
+        db, state, ctx, reviewer, reviews.ask_line(r["message_id"], title),
+        {"kind": "task_review", "task_id": r["message_id"], "team_id": team["id"]},
+    )  # fmt: skip
 
 
 # --------------------------------------------------------------------------------------- blockers
