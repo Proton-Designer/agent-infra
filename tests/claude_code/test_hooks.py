@@ -1016,6 +1016,40 @@ async def test_a_quiet_agents_turn_is_not_continued_for_waiting_messages(tmp_pat
         assert json.loads((await e.run("stop", stop))[1])["decision"] == "block"
 
 
+async def test_a_provisioned_member_hears_waiting_messages_with_no_channel_and_no_plugin(tmp_path):
+    """NO-DEV-CHANNEL: its settings.json runs member-prompt / member-stop on its own HUB_TOKEN; the hub decides; quiet holds."""
+    from hub.rules import service as rules
+
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(HUB_TOKEN=member.token, AGENT_TEAM_AGENT="tt-lead-1")
+        await hub.agent("bob")
+        data, stop = {"session_id": "m1", "prompt": "go"}, {"session_id": "m1"}
+        line = "hub: 1 for you - call read_inbox"
+
+        async def run(cmd: str, payload: dict[str, Any]) -> str:
+            code, out, _ = await e.run(cmd, payload, env=env)
+            assert code == 0
+            return out.strip()
+
+        hub.app.state.settings.peek_hook = True
+        assert await run("member-prompt", data) == "" == await run("member-stop", stop)
+        await hub.dm("bob", "tt-lead-1", "secretword")
+        assert await run("member-prompt", data) == line
+        assert await run("member-stop", {**stop, "stop_hook_active": True}) == ""  # never loops
+        rule = {"scope_kind": "agent", "scope_id": "tt-lead-1", "rule_key": "quiet_hours_no_wakes"}
+        made = await rules.add_rule(hub.db, "ayman", "default", {**rule, "value": True})
+        assert await run("member-stop", stop) == ""
+        await rules.delete_rule(hub.db, "ayman", made["id"])
+        assert json.loads(await run("member-stop", stop)) == {"decision": "block", "reason": line}
+        assert await run("member-stop", stop) == ""  # said once
+        hub.app.state.settings.peek_hook = False
+        assert await run("member-prompt", data) == "" == await run("member-stop", stop)
+
+
 async def test_the_presence_beacon_sends_a_state_word_when_it_changes(tmp_path, monkeypatch):
     """TASK-232: tool and permission hooks report states; repeats inside a minute are not sent; nothing is printed."""
     monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")

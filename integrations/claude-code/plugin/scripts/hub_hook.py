@@ -3,6 +3,7 @@
 
     hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | stop | doorbell | session-end | wait
     hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
+    hub_hook.py member-prompt | member-stop   (provisioned team members: the hub-decided peek of waiting messages)
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -1138,6 +1139,36 @@ def cmd_rules_prompt(data: dict[str, Any]) -> int:
     return 0
 
 
+def cmd_member_prompt(data: dict[str, Any]) -> int:
+    """UserPromptSubmit of a provisioned team member: the peek line alone (the hub decides whether, as for the plugin)."""
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
+    if token and (peek := peek_line(token)) and peek[1]:
+        print(peek[1])
+    return 0
+
+
+def cmd_member_stop(data: dict[str, Any]) -> int:
+    """Stop of a provisioned team member: with no channel this is how a turn ends by reading what arrived during it. Blocks once
+    when MORE is waiting than was last said, never while already continuing from a Stop hook, never for a quiet member."""
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
+    if not token or data.get("stop_hook_active"):
+        return 0
+    if not (peek := peek_line(token)) or peek[2]:
+        return 0
+    n, line, _ = peek
+    mark = state_dir() / f"{sid}.peek"
+    before = _read_count(mark)
+    try:
+        write_private(mark, str(n))
+    except OSError:
+        return 0
+    if n > before:
+        print(json.dumps({"decision": "block", "reason": line}))
+    return 0
+
+
 # pipeline hygiene at the edge: commits made in a turn that touched no card are named at the next prompt (local checks only)
 def _turn_path(sid: str) -> Path:
     return state_dir() / f"{sid}.turn.json"
@@ -2138,6 +2169,8 @@ COMMANDS = {
     "rules-gate": cmd_rules_gate,
     "rules-start": cmd_rules_start,
     "rules-prompt": cmd_rules_prompt,
+    "member-prompt": cmd_member_prompt,
+    "member-stop": cmd_member_stop,
     "tool-failed": cmd_tool_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
@@ -2163,7 +2196,7 @@ def main(argv: list[str]) -> int:
         return 64
     try:
         data = read_input()
-        if cmd.startswith("rules-"):
+        if cmd.startswith(("rules-", "member-")):
             return fn(data)  # no beacon, no usage report: the gate stays fast
         if cmd == "session-end":
             beacon(cmd, data)  # before the identity is given up

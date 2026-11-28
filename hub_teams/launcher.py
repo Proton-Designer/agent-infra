@@ -104,8 +104,17 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                     ]
                 }
             ],
+            # member-*: the peek (counts only, the hub decides): how a member without the channel hears that messages wait
             "UserPromptSubmit": [
-                {"hooks": [{"type": "command", "command": f"{rules} rules-prompt", "timeout": 5}]}
+                {
+                    "hooks": [
+                        {"type": "command", "command": f"{rules} rules-prompt", "timeout": 5},
+                        {"type": "command", "command": f"{rules} member-prompt", "timeout": 5},
+                    ]
+                }
+            ],
+            "Stop": [
+                {"hooks": [{"type": "command", "command": f"{rules} member-stop", "timeout": 5}]}
             ],
             "PreToolUse": [
                 {
