@@ -406,3 +406,21 @@ def test_no_subagents_is_off_by_default_and_adds_the_agent_deny_beside_the_other
     assert deny["engineer"] == ["Agent", "Workflow"]
     assert deny["lead"] == [*launcher.DESKTOP_DENY, "Agent", "Workflow"]
     assert parse_spec(spec_to_dict(on), (tmp_path,)) == on  # the host's registry keeps it
+
+
+def test_with_the_channel_on_a_member_gets_no_stop_hook_of_ours(tmp_path):
+    """REVIEW-NITS: the channel pushes the message; a Stop block and a doorbell beside it were two more nudges for the same one."""
+    s = spec_for(tmp_path)
+    s.home_dir.mkdir(parents=True)
+    for m in s.members:
+        launcher.write_member_files(
+            s, m, "http://127.0.0.1:8700", Path("/repo"), "claude", dev_channel=True
+        )
+        cfg = json.loads((launcher.member_dir(s, m) / "settings.json").read_text())
+        said = json.dumps(cfg["hooks"])
+        assert (
+            "member-stop" not in said
+            and "member-doorbell" not in said
+            and cfg["hooks"]["Stop"] == []
+        )
+        assert "member-prompt" in said and "forbidden-ops-gate.sh" in said

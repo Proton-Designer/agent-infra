@@ -81,7 +81,7 @@ def short_labels(agents: Mapping[str, tuple[str | None, list[str]]]) -> dict[str
     """For a picker that shows names alone and the id on hover (Rules scope bar, Ayman 2026-11-28): id -> the name without its
     " (team)" suffix. `agents`: id -> (display name, the names of its teams, which the picker shows beside it). Where a bare
     name would mislead it stays `name (id)`: it reads as another agent's id or a reserved name, or two agents of the same
-    teams read the same."""
+    teams read the same. An agent in no team that reads like a team member stays `name (id)` too."""
     short: dict[str, str] = {}
     for agent_id, (name, teams) in agents.items():
         text = (name or "").strip()
@@ -97,6 +97,8 @@ def short_labels(agents: Mapping[str, tuple[str | None, list[str]]]) -> dict[str
         mine = keys[agent_id]
         if short[agent_id].casefold() == agent_id:
             continue
-        if ids.get(mine[0], agent_id) != agent_id or seen[mine] > 1:
+        in_teams = {key[0] for key in keys.values() if key[1]}
+        like_member = not mine[1] and mine[0] in in_teams
+        if ids.get(mine[0], agent_id) != agent_id or seen[mine] > 1 or like_member:
             short[agent_id] = owner_label(agent_id, name)
     return short
