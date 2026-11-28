@@ -305,20 +305,20 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
     # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
     db.execute(
-        f"INSERT INTO teams(id,name,host,created_at,updated_at) VALUES ('qa-team','QA team','mini',{now},{now})"
+        "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "
+        f"VALUES ('qa-team','QA team','mini','running','/tmp/qa-team',{now},{now})"
     )
+    # TEAM-CONTROLS: set up by a host as far as the hub knows, so it has Pause/Stop/Archive/Delete (no supervisor runs here)
+    for state in ("requested", "succeeded"):
+        db.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) "
+            f"VALUES ('qa-create-{state}','qa-team','qa-create','create','_run','{state}','{{}}',{now})"
+        )
     for agent, role in (("cc-mini-dev", "lead"), ("cc-macbook-dev", "engineer")):
         db.execute(
             "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
             f"VALUES ('qa-team',?,?,?,'m',{now})",
             (agent, role.title(), role),
-        )
-    # TEAM-CONTROLS: the same team as one a host has set up, so it has Pause/Stop/Archive/Delete (no supervisor runs here)
-    db.execute("UPDATE teams SET status='running', home_dir='/tmp/qa-team' WHERE id='qa-team'")
-    for state in ("requested", "succeeded"):
-        db.execute(
-            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) "
-            f"VALUES ('qa-create-{state}','qa-team','qa-create','create','_run','{state}','{{}}',{now})"
         )
     db.commit()
     db.close()
