@@ -1275,8 +1275,11 @@ async def test_the_stop_hook_mentions_open_ledger_lines_once_and_is_quiet_withou
         assert (await e.run("stop", sid))[1] == ""  # once per move, not at every stop
 
 
-async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_nothing(tmp_path):
+async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_nothing(
+    tmp_path, monkeypatch
+):
     """IDENTITY-DUP: a member's HUB_TOKEN made the plugin register a second cc-* agent beside it."""
+    monkeypatch.setenv("HUB_HOOK_PRESENCE", "1")  # the hub takes the hooks' state beacons
     async with live_hub(tmp_path) as hub:
         e = await setup(tmp_path, hub)
         member = await create_permanent(
@@ -1300,6 +1303,18 @@ async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_not
         assert code == 0 and "You are hub agent `tt-lead-1`" in said and await spawned() == []
         record = json.loads((e.dir / f"{sid}.session.json").read_text())
         assert record["agent_id"] == "tt-lead-1" and record["tmux_pane"] == "%7"
+        # the hub sees the MEMBER: presence now, and the tool hooks' beacons (they landed on the spawned cc-* row before)
+        row = await hub.db.fetchone(
+            "SELECT status, heartbeat_at FROM presence WHERE agent_id='tt-lead-1'"
+        )
+        assert row is not None and row["status"] == "idle" and row["heartbeat_at"]
+        tool = {**start, "tool_name": "Bash", "tool_input": {"command": "SECRET-COMMAND"}}
+        assert (await e.run("tool", tool, env=env))[0] == 0
+        beacons = await hub.db.fetchall("SELECT agent_id, state FROM agent_beacons")
+        assert [(r["agent_id"], r["state"]) for r in beacons] == [("tt-lead-1", "working")]
+        # compaction starts the hooks again in the same process: still the member, still nobody new
+        code, out, _ = await e.run("session-start", {**start, "source": "compact"}, env=env)
+        assert code == 0 and "`tt-lead-1`" in out and await spawned() == []
         # the token stays where it was: no file in the session directory holds it
         assert not [
             p.name for p in e.dir.iterdir() if p.is_file() and member.token in p.read_text()
