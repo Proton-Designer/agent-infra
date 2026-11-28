@@ -306,7 +306,9 @@ async def test_lifecycle_transitions_and_runs(hub):
     assert (await t.call("outsider", "GET", f"/v1/provision-runs/{run}")).status_code == 404
     assert (await t.call("e1", "GET", "/v1/provision-runs")).status_code == 403
     pend = (await t.call("director", "GET", "/v1/provision-runs?host=mini")).json()["runs"]
-    assert all(p["state"] == "requested" for p in pend) and pend  # the second start intent
+    assert (
+        pend == []
+    )  # one start, one run; the stop before it called off the waiting create (TEAM-CONTROLS)
     # pause/resume now legal
     assert (await t.call("lead", "POST", "/v1/teams/kg2/pause")).status_code == 202
 

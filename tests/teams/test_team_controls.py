@@ -86,14 +86,82 @@ async def test_two_clicks_at_once_make_one_run(hub):
     assert [r.status_code for r in got] == [200] * 5 and len(await runs(t)) == before + 1
 
 
-async def test_a_request_no_host_ever_took_stops_blocking_after_ten_minutes(hub):
-    t, c = await running_team(hub)
-    assert (await act(c, "stop")).status_code == 200
+async def age(t: Team) -> None:
+    """Eleven minutes pass: every row moves back together, so their order stays."""
     async with t.hub.db.write() as w:
         await w.execute(
-            "UPDATE provision_runs SET at='2026-01-01T00:00:00.000Z' WHERE action='stop'"
+            "UPDATE provision_runs SET at=strftime('%Y-%m-%dT%H:%M:%fZ', at, '-11 minutes')"
         )
-    assert (await act(c, "pause")).status_code == 200
+
+
+async def listed(t: Team) -> list[str]:
+    got = await t.call("owner", "GET", "/v1/provision-runs?state=requested&host=mini")
+    return [r["id"] for r in got.json()["runs"]]
+
+
+@pytest.mark.parametrize(
+    "who_looks_first", ["host_claims", "host_lists", "owner_reloads", "owner_clicks"]
+)
+async def test_an_expired_request_is_cancelled_for_good_and_never_runs(hub, who_looks_first):
+    t, c = await running_team(hub)
+    assert (await act(c, "stop")).status_code == 200
+    run = (await runs(t))[-1][0]
+    await age(t)
+
+    async def claim() -> int:
+        return (await t.call("owner", "POST", f"/v1/provision-runs/{run}/claim")).status_code
+
+    if who_looks_first == "host_claims":
+        assert await claim() == 409
+    elif who_looks_first == "host_lists":
+        assert run not in await listed(t)
+    elif who_looks_first == "owner_reloads":
+        assert "The stop was cancelled" in (await c.get(CONTROLS)).text
+    else:
+        assert (await act(c, "pause")).status_code == 200
+    assert await claim() == 409 and run not in await listed(t)
+    state = (await t.call("owner", "GET", f"/v1/provision-runs/{run}")).json()
+    assert state.get("run", state)["state"] == "cancelled"
+    if who_looks_first != "owner_clicks":
+        page = (await c.get(CONTROLS)).text
+        assert (
+            "The stop was cancelled (no host took it within 10 minutes). It will not run." in page
+        )
+        assert 'data-qa="team-stop"' in page and "every 1s" not in page
+        assert (await act(c, "stop")).status_code == 200 and (await runs(t))[-1][
+            0
+        ] != run  # a fresh one
+
+
+@pytest.mark.parametrize("kind", ["archive", "delete"])
+async def test_an_archive_or_delete_never_expires_off_the_page(hub, kind):
+    t, c = await running_team(hub)
+    url, form = (
+        "/dashboard/agents/teams/kg2/remove",
+        {"kind": kind, "confirm": "yes", "typed": NAME},
+    )
+    assert (await c.post(url, data=form, headers=HX)).status_code == 200
+    run, before = (await runs(t))[-1][0], len(await runs(t))
+    await age(t)
+    page = (await c.get(CONTROLS)).text
+    doing = {"archive": "Archiving…", "delete": "Deleting…"}[kind]
+    assert doing in page and "data-post" not in page and "mini has not picked this up yet." in page
+    assert (await act(c, "stop")).status_code == 409
+    assert (await c.post(url, data=form, headers=HX)).status_code == 409 and len(
+        await runs(t)
+    ) == before
+    assert run in await listed(t)  # what is shown is what will happen
+    assert (await t.call("owner", "POST", f"/v1/provision-runs/{run}/claim")).status_code == 200
+
+
+async def test_stopping_a_team_no_host_set_up_calls_off_its_waiting_create(hub):
+    t = await make_team(hub)
+    create = (await runs(t))[-1][0]
+    assert (await t.call("owner", "POST", "/v1/teams/kg2/stop")).json()["team"][
+        "status"
+    ] == "stopped"
+    assert create not in await listed(t)
+    assert (await t.call("owner", "POST", f"/v1/provision-runs/{create}/claim")).status_code == 409
 
 
 async def test_a_create_no_host_has_taken_does_not_block_stop_but_a_taken_one_does(hub):

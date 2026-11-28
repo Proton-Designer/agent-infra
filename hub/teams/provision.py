@@ -36,14 +36,19 @@ def _can_drive(ctx: AuthContext) -> bool:
 
 
 BUTTON_ACTIONS = ("create", "start", "stop", "pause", "resume", "archive", "delete")
-UNCLAIMED_STALE = timedelta(minutes=10)  # a request no host ever took stops blocking the buttons
+# A start/stop/pause/resume no host took in this long is CANCELLED, for real: no host can list or claim it afterwards, so it
+# cannot run later behind the owner's back. Archive and delete never expire: they stay on the page until a host takes them.
+UNCLAIMED_STALE = timedelta(minutes=10)
+EXPIRES = ("start", "stop", "pause", "resume")
+ENDED = ("succeeded", "failed", "cancelled")
+EXPIRED_WHY = "no host took it within 10 minutes"
 _OPEN_SQL = (
     "SELECT p.run_id, p.action, p.at,"
     " EXISTS (SELECT 1 FROM provision_runs r WHERE r.run_id=p.run_id AND r.step='_run' AND r.state='running') AS claimed"
     " FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
     " AND p.action IN ('create','start','stop','pause','resume','archive','delete')"
     " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run'"
-    " AND q.state IN ('succeeded','failed'))"
+    " AND q.state IN ('succeeded','failed','cancelled'))"
     # a create no host has taken yet does not block: Stop is how a team that never gets set up is called off
     " AND (p.action<>'create' OR EXISTS (SELECT 1 FROM provision_runs w WHERE w.run_id=p.run_id AND w.step='_run'"
     " AND w.state='running')) ORDER BY p.at DESC, p.rowid DESC"
@@ -55,15 +60,54 @@ def _stale_before(now_dt: datetime | None = None) -> str:
     return cut.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _unclaimed_sql(actions: tuple[str, ...], team: bool, before: bool) -> str:
+    return (
+        "SELECT p.run_id, p.team_id, p.action FROM provision_runs p WHERE p.step='_run' AND p.state='requested'"  # noqa: S608
+        f" AND p.action IN ({','.join('?' * len(actions))})"
+        " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run' AND q.state<>'requested')"
+        + (" AND p.team_id=?" if team else "")
+        + (" AND p.at<?" if before else "")
+    )
+
+
+async def cancel_unclaimed(
+    c: Any,
+    actions: tuple[str, ...],
+    why: str,
+    *,
+    team_id: str | None = None,
+    before: str | None = None,
+) -> None:
+    """On an open write transaction: end the runs no host has claimed, so that none ever can."""
+    args = (*actions, *([team_id] if team_id else []), *([before] if before else []))
+    async with c.execute(_unclaimed_sql(actions, bool(team_id), bool(before)), args) as cur:
+        rows = await cur.fetchall()
+    for r in rows:
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)",
+            (new_id(), r["team_id"], r["run_id"], r["action"], "_run", "cancelled", why, now()),
+        )  # fmt: skip
+        await audit(
+            c, "system", "provision.cancel", r["run_id"], {"team": r["team_id"], "why": why}
+        )
+
+
+async def expire_stale(db: Database) -> None:
+    """Cancel what waited too long. Asked before runs are listed, claimed or shown; writes only when there is something."""
+    cutoff = _stale_before()
+    if await db.fetchone(_unclaimed_sql(EXPIRES, False, True), (*EXPIRES, cutoff)) is None:
+        return
+    async with db.write() as c:
+        await cancel_unclaimed(c, EXPIRES, EXPIRED_WHY, before=cutoff)
+
+
 async def open_run(c: Any, team_id: str) -> dict[str, Any] | None:
     """The team's run (any of BUTTON_ACTIONS) that is still waiting or running, if any. On a write transaction, so two
     clicks cannot both find none."""
-    cutoff = _stale_before()
+    await cancel_unclaimed(c, EXPIRES, EXPIRED_WHY, team_id=team_id, before=_stale_before())
     async with c.execute(_OPEN_SQL, (team_id,)) as cur:
-        for r in await cur.fetchall():
-            if r["claimed"] or r["at"] >= cutoff:
-                return {"id": r["run_id"], "team_id": team_id, "action": r["action"]}
-    return None
+        r = await cur.fetchone()
+    return {"id": r["run_id"], "team_id": team_id, "action": r["action"]} if r else None
 
 
 def _steps(rows: list[Any]) -> list[dict[str, Any]]:
@@ -76,22 +120,27 @@ def _steps(rows: list[Any]) -> list[dict[str, Any]]:
 
 
 async def button_state(db: Database, team_id: str) -> dict[str, Any]:
-    """For the team page's controls, from the newest such run: `pending` (still going), `failed` (why), and for an archive or
-    delete its `steps` and the host's reason when it kept the folder (`kept`)."""
-    out: dict[str, Any] = {"pending": None, "failed": None, "steps": [], "kept": ""}
-    cutoff = _stale_before()
+    """For the team page's controls, from the newest such run: `pending` (still going), `failed` or `cancelled` (why), and for
+    an archive or delete its `steps` and the host's reason when it kept the folder (`kept`)."""
+    out: dict[str, Any] = {
+        "pending": None,
+        "failed": None,
+        "cancelled": None,
+        "steps": [],
+        "kept": "",
+    }
+    await expire_stale(db)
     for r in await db.fetchall(_OPEN_SQL, (team_id,)):
-        if r["claimed"] or r["at"] >= cutoff:
-            since = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
-            waited = (datetime.now(UTC) - since).total_seconds()
-            out["pending"] = {
-                "id": r["run_id"],
-                "action": r["action"],
-                "unclaimed_s": 0 if r["claimed"] else int(waited),
-            }
-            if r["action"] in ("archive", "delete"):
-                out["steps"] = _steps(await _rows(db, r["run_id"]))
-            return out
+        since = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
+        waited = (datetime.now(UTC) - since).total_seconds()
+        out["pending"] = {
+            "id": r["run_id"],
+            "action": r["action"],
+            "unclaimed_s": 0 if r["claimed"] else int(waited),
+        }
+        if r["action"] in ("archive", "delete"):
+            out["steps"] = _steps(await _rows(db, r["run_id"]))
+        return out
     marks = ",".join("?" * len(BUTTON_ACTIONS))  # placeholders only
     last = await db.fetchone(
         "SELECT run_id, action FROM provision_runs WHERE team_id=? AND step='_run' AND state='requested'"  # noqa: S608
@@ -112,6 +161,9 @@ async def button_state(db: Database, team_id: str) -> dict[str, Any]:
             ),
             "",
         )
+    gone = next((r for r in rows if r["step"] == "_run" and r["state"] == "cancelled"), None)
+    if gone is not None:
+        out["cancelled"] = {"action": last["action"], "why": gone["detail"] or ""}
     end = next((r for r in rows if r["step"] == "_run" and r["state"] == "failed"), None)
     if end is not None:
         bad = next((x for x in reversed(steps) if x["state"] == "failed"), None)
@@ -195,7 +247,7 @@ def _fold(rows: list[Any]) -> dict[str, Any] | None:
         if r["step"] != "_run"
     ]
     started = next((h["at"] for h in head if h["state"] == "running"), None)
-    fin = last["at"] if last["state"] in ("succeeded", "failed") else None
+    fin = last["at"] if last["state"] in ENDED else None
     claimed = next(
         (cm.loads(h["detail"], {}).get("claimed_by") for h in head if h["state"] == "running"), None
     )
@@ -244,6 +296,7 @@ async def pending(
 ) -> list[dict[str, Any]]:
     if not _can_drive(ctx):
         raise HubError(403, "only a director/host identity can list runs")
+    await expire_stale(db)
     q = "SELECT p.run_id FROM provision_runs p JOIN teams t ON t.id=p.team_id WHERE p.step='_run' AND p.state='requested'"
     args: list[Any] = []
     if host:
@@ -265,6 +318,7 @@ async def claim_run(
 ) -> dict[str, Any]:
     if not _can_drive(ctx):
         raise HubError(403, "only a director/host identity can claim a run")
+    await expire_stale(db)
     run = await get_run_internal(db, run_id)
     async with db.write() as c:
         async with c.execute(
@@ -460,7 +514,7 @@ async def stream(
         if run["team_id"] != team["id"]:
             raise HubError(404, "run not found")
         yield "run", {"run": run}
-        if run["state"] in ("succeeded", "failed"):
+        if run["state"] in ENDED:
             yield (
                 "done",
                 {

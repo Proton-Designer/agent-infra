@@ -739,6 +739,10 @@ async def lifecycle(
         if waiting is not None:
             pass  # a second click or retry: the same run, never another
         elif action == "stop" and not await _ever_provisioned(c, team["id"]):
+            # called off before any host set it up: the waiting create must not provision it afterwards
+            await provision.cancel_unclaimed(
+                c, ("create",), "the team was stopped", team_id=team["id"]
+            )
             await c.execute(
                 "UPDATE teams SET status='stopped', updated_at=? WHERE id=?", (ts, team["id"])
             )
@@ -763,15 +767,16 @@ async def lifecycle(
 
 async def host_removal(db: Database, team_id: str, mode: str) -> bool:
     """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
-    async with db.write() as c:
-        return mode != "adopted" and await _ever_provisioned(c, team_id)
+    return mode != "adopted" and await db.fetchone(_PROVISIONED_SQL, (team_id,)) is not None
+
+
+_PROVISIONED_SQL = (
+    "SELECT 1 FROM provision_runs WHERE team_id=? AND step='_run' AND state='succeeded' LIMIT 1"
+)
 
 
 async def _ever_provisioned(c: Any, team_id: str) -> bool:
-    async with c.execute(
-        "SELECT 1 FROM provision_runs WHERE team_id=? AND step='_run' AND state='succeeded' LIMIT 1",
-        (team_id,),
-    ) as cur:
+    async with c.execute(_PROVISIONED_SQL, (team_id,)) as cur:
         return await cur.fetchone() is not None
 
 

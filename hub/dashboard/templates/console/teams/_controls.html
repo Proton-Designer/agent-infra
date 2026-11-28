@@ -15,5 +15,6 @@
 <a class="t-btn" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open pipeline</a>
 {% if team.steps %}<ol class="t-steps" data-qa="team-remove-steps">{% for s in team.steps %}<li class="s-{{ s.state }}"><b>{{ s.step }}</b> {{ s.state }}{% if s.detail %} <span class="muted">{{ s.detail }}</span>{% endif %}</li>{% endfor %}</ol>{% endif %}
 {% if team.kept %}<p class="err t-ctlerr" role="alert" data-qa="team-folder-kept">The folder was kept: {{ team.kept }}</p>{% endif %}
+{% if team.cancelled and not team.pending %}<p class="err t-ctlerr" role="status" data-qa="team-run-cancelled">The {{ team.cancelled.action }} was cancelled ({{ team.cancelled.why }}). It will not run.</p>{% endif %}
 {% if team.failed and not team.pending %}<p class="err t-ctlerr" role="alert" data-qa="team-run-error">The last {{ team.failed.action }} failed: {{ team.failed.error }}</p>{% endif %}
 </div>
