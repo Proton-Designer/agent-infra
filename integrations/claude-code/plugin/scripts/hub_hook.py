@@ -1517,8 +1517,19 @@ def handoff_brief(token: str, source: str) -> str:
 
 
 FAILED_MAX = 200
-SECRET_ARG_RE = re.compile(
-    r"(?i)((?:password|passwd|token|secret|api[_-]?key)[\w-]*(?:=|\s+))(?!\[)\S+"
+_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"']+)"""  # a quoted value goes whole
+SECRET_SHAPES = tuple(
+    (re.compile(pattern), keep)
+    for pattern, keep in (
+        (r"(://)[^/\s@\"']+(@)", r"\1[redacted]\2"),  # https://user:password@host
+        (r"""(?i)((?:x-api-key|api-key|authorization|cookie)\s*:\s*)[^"']+""", r"\1[redacted]"),
+        (rf"((?:^|\s)(?:-u|--user)(?:\s+|=)){_VALUE}", r"\1[redacted]"),
+        (r"(\bmysql\w*\b.*?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (
+            rf"(?i)((?:password|passwd|token|secret|api[_-]?key)[\w-]*(?:=|\s+))(?!\[){_VALUE}",
+            r"\1[redacted]",
+        ),
+    )
 )
 
 
@@ -1529,7 +1540,8 @@ def _failed_path() -> Path:
 def shown_command(command: str) -> str:
     """One line of a command with what looks like a credential masked; a long path is not one."""
     line = " ".join(command.split())
-    line = SECRET_ARG_RE.sub(r"\1[redacted]", line)
+    for pattern, keep in SECRET_SHAPES:
+        line = pattern.sub(keep, line)
     line = SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", line)
     return line.replace('"', "'")[:FAILED_MAX]
 
@@ -2234,6 +2246,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         state_dir() / f"pid-{claude_pid()}.beacon-latest",
         state_dir() / f"pid-{claude_pid()}.usage",
         state_dir() / f"pid-{claude_pid()}.ledger",
+        _failed_path(),
     ] + ([token_path(sid), session_record_path(sid), _turn_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0

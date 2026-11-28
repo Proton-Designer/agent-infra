@@ -4,6 +4,7 @@ event JSON on stdin. Against a real hub (uvicorn on loopback). No Keychain (HUB_
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -1205,6 +1206,24 @@ async def test_compaction_and_resume_get_task_pointers_only_with_handoffs_on(tmp
         _, out, _ = await e.run("session-start", again)
         ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         assert '01TASK [working] "fix it"; no handoff yet' in ctx and "SECRET-BODY" not in ctx
+
+
+def test_a_remembered_command_keeps_no_credential():
+    spec = importlib.util.spec_from_file_location("hub_hook_redact", SCRIPT)
+    assert spec and spec.loader
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    for command in (
+        "git clone https://me:PASS@host/x.git",
+        "curl -u me:PASS https://host",
+        'curl -H "x-api-key: PASS" https://host',
+        'login --password "two PASS words"',
+        "mysql -h db -pPASS shop",
+        "HUB_TOKEN=PASS make run",
+    ):
+        shown = hook.shown_command(command)
+        assert "PASS" not in shown and "[redacted]" in shown, shown
+    assert hook.shown_command("mkdir -p build/out") == "mkdir -p build/out"
 
 
 async def test_the_compaction_summary_is_asked_to_keep_the_thread(tmp_path, monkeypatch):
