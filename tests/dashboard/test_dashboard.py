@@ -101,7 +101,7 @@ async def test_identity_headers_are_never_trusted(hub):
 
 async def test_pause_csrf_and_owner_only(hub):
     c = await login(hub)
-    assert "Pause all sends" in (await c.get("/dashboard")).text
+    assert "Pause all sends" in (await c.get("/dashboard/security")).text
     # no htmx header -> refused (cross-site form post); cross-origin -> refused; nothing paused
     assert (await c.post("/dashboard/pause")).status_code == 403
     r = await c.post(
@@ -172,7 +172,7 @@ async def test_pause_button_with_the_real_limits_module(hub):
         "/v1/rooms/%23general/messages", headers=hub.h(w), json={"body": "hi"}
     )
     assert sent.status_code == 503
-    assert "Resume sends" in (await c.get("/dashboard")).text
+    assert "Resume sends" in (await c.get("/dashboard/security")).text
     # the owner can still send while paused
     ok = await hub.client.post(
         "/v1/rooms/%23general/messages", headers=hub.h(hub.admin), json={"body": "still here"}

@@ -1,6 +1,6 @@
 {% from "console/teams/_macros.html" import model, ctx, ctxlabel %}
 {% macro node(m) %}<li><div class="t-node s-{{ m.status }}" data-agent="{{ m.agent_id }}" tabindex="0" role="button" aria-label="{{ m.role_title }} {{ m.agent_id }}" data-drawer="/dashboard/agents/teams/{{ team.id }}/members/{{ m.agent_id|urlencode }}">
-<div class="row"><i class="t-dot s-{{ m.status }}"></i><b>{{ m.name }}</b>{{ model(m.model) }}</div>
+<div class="row"><i class="t-dot s-{{ m.status }}"></i><b title="{{ m.agent_id }}">{{ m.short or m.name }}</b>{{ model(m.model) }}</div>
 <div class="mono-id">{{ m.role_title }} · {{ m.agent_id }}</div>
 <div class="row meta">{{ ctx(m.ctx_pct, m.ctx) }}<span class="muted">{{ ctxlabel(m.ctx_pct, m.ctx) }}</span></div>
 <div class="work muted">{{ m.working_on or ("idle · " ~ m.last_active if m.status != "offline" else "offline · " ~ m.last_active) }}</div></div>

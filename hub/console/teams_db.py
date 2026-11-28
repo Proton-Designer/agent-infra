@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from hub.agents.label import owner_label
+from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
 from hub.console import picker
 from hub.console import teams_data as td
@@ -269,6 +269,16 @@ class DbTeams(td.TeamsSource):
         members = t.get("members") or []
         names = await self._names([m["agent_id"] for m in members])
         ms = [self._member(m, names) for m in members]
+        team = str(
+            t.get("name") or ""
+        )  # the chart shows the name alone: the team is the page, the id is in title=
+        short = short_labels(
+            {
+                m["agent_id"]: (names.get(m["agent_id"]) or m.get("role_title"), [team])
+                for m in members
+            }
+        )
+        ms = [{**m, "short": short[m["agent_id"]]} for m in ms]
         out = {
             **t,
             "members": ms,

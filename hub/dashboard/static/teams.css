@@ -276,3 +276,5 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .pk-picked { display:flex; flex-wrap:wrap; align-items:center; gap:6px; } .pk-picked:has(.pk-count:empty) { display:none; } .pk-chips { display:contents; }
 .pk-chip { all:unset; cursor:pointer; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; padding:3px 9px; border:1px solid var(--t-line); border-radius:999px; background:var(--s2); }
 .pk-chip:focus-visible { outline:2px solid var(--accent); }
+/* UI-POLISH: the team page spaces its panels in the container (the same 14px as the card grids), not with margins on some */
+.t-page.t-gapped { display:flex; flex-direction:column; gap:14px; } .t-page.t-gapped > * { margin-block:0; }

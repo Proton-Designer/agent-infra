@@ -15,7 +15,7 @@ async def test_rows_and_popover_for_several_machines(hub):
     c = await login(hub)
     page = (await c.get("/dashboard/agents")).text
     assert 'class="machines"' in page and 'id="mpop"' in page and "machines.js" in page
-    assert page.index('class="machines"') < page.index("Pause all sends")  # above the pause button
+    assert "Pause all sends" not in page  # nothing below the machines but search, theme, sign out
     h = (await c.get("/dashboard/fragments/machines")).text
     assert (
         h.count('data-machine="') == 2

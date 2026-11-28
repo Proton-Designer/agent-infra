@@ -99,9 +99,8 @@ async def test_chrome_shows_one_pill_the_new_nav_order_and_quiet_badges(hub):
     assert (
         'class="badge-n quiet" title="unread messages">3<' in nav
     )  # unread DMs moved to the Chat item
-    assert html.index("Pause all sends") > html.index(
-        'class="side-foot"'
-    )  # pause lives at the bottom of the sidebar
+    # no pause control or "running" pill in the sidebar or the phone sheet: Security's card is the only one
+    assert "Pause all sends" not in html and 'id="pause"' not in html and "pause-row" not in html
 
 
 async def test_the_pill_is_green_when_nothing_is_wrong(hub):
