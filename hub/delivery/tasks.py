@@ -15,6 +15,7 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import notices
 from hub.delivery.notify import Notifier
 from hub.limits import Limits, get_limits
 
@@ -91,12 +92,9 @@ async def _record_update(
 
 
 async def _announce(db: Database, notifier: Notifier, actor: str, posted: dict[str, Any]) -> None:
-    """After commit: wake long-polls/streams of everyone else in the room."""
-    rows = await db.fetchall(
-        "SELECT agent_id FROM members WHERE room_id=? AND agent_id != ?",
-        (posted["room_id"], actor),
-    )
-    ids = [r["agent_id"] for r in rows]
+    """After commit: wake long-polls/streams of the assignee and poster (nobody for a routine system move). The room can still
+    read it; the dashboard and the wake dispatcher see every message through their taps and filter for themselves."""
+    ids = sorted(await notices.audience(db, posted["seq"]) - {actor})
     try:
         await notifier.publish(posted["room_id"], posted["seq"], ids)
         await notifier.emit("task_update", posted["event"], ids)

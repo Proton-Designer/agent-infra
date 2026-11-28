@@ -64,8 +64,9 @@ async def run_check(call: Call, me: str) -> list[str]:
         if m.get("id") == tid:
             task_msg = m
         data = m.get("data") or {}
-        if m.get("kind") == "task_update" and data.get("task") == tid:
-            states[str(data.get("state"))] = str((m.get("from") or {}).get("id"))
+        if m.get("kind") == "task_update" and (data.get("task") or m.get("thread_root")) == tid:
+            state = str(m.get("content", "")).removeprefix("task ").split(":")[0]
+            states[str(data.get("state") or state)] = str((m.get("from") or {}).get("id"))
     if task_msg is None:
         bad.append("the task is not in #selftest history")
     else:
