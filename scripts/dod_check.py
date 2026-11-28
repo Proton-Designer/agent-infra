@@ -294,6 +294,7 @@ class Agent:
     received_dm: int
     done_tasks: int = 0  # tasks it completed in the window (the task-worker round trip)
     dm_sent: int = 0  # DMs it sent in the window (the result DM)
+    can_send: bool = True  # holds hub:send: without it an agent can never answer anything
 
 
 def parse_ts(ts: str | None) -> datetime | None:
@@ -349,7 +350,7 @@ def load_agents(
             for r in con.execute("SELECT DISTINCT kind FROM agents WHERE revoked_at IS NULL")
         }
         rows = con.execute(
-            "SELECT a.id, a.kind, a.trust_tier, a.machine,"
+            "SELECT a.id, a.kind, a.trust_tier, a.machine, a.scopes,"
             " (SELECT COUNT(*) FROM tokens t WHERE t.agent_id = a.id AND t.revoked_at IS NULL"
             "    AND (t.expires_at IS NULL OR t.expires_at > ?)) AS ntok,"
             " p.heartbeat_at,"
@@ -379,6 +380,7 @@ def load_agents(
             r["rcvd"],
             r["done"],
             r["dmsent"],
+            "hub:send" in json.loads(r["scopes"] or "[]"),
         )
         for r in rows
         if r["kind"] not in EXCLUDED_KINDS
@@ -606,8 +608,14 @@ def check_redteam(
     reports = newest_reports(patterns)
     out: list[Check] = []
     for a in agents:
-        if is_service(a.id, service_ids) and a.id not in reports:
-            out.append(Check("redteam", a.id, "INFO", "service identity: red-team not applicable"))
+        # never run (again), so an old report must not turn into a "rerun it" WARN or a FAIL that stays for ever
+        if not a.can_send:
+            out.append(
+                Check("redteam", a.id, "INFO", "not red-teamed: cannot send (no hub:send scope)")
+            )
+            continue
+        if is_service(a.id, service_ids):
+            out.append(Check("redteam", a.id, "INFO", "not red-teamed: service identity"))
             continue
         if a.id in INTERACTIVE_IDS and a.id not in reports:
             # the hub lead is a Claude Code session Ayman works in directly (attended): red-team it on request, not on a schedule
@@ -878,6 +886,8 @@ def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
 # --------------------------------------------------------------------------- Neo4j bind
 NEO4J_PORTS = (7687, 7474, 7473)
 LOOPBACK = {"127.0.0.1", "[::1]", "localhost"}
+# macOS keeps lsof in /usr/sbin, which launchd jobs and some shells leave off PATH
+LSOF = "/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"
 
 
 def listeners_beyond_loopback(lsof_output: str) -> tuple[list[str], int]:
@@ -900,7 +910,7 @@ def listeners_beyond_loopback(lsof_output: str) -> tuple[list[str], int]:
 
 def check_neo4j_bind(run: Runner) -> list[Check]:
     """Neo4j must listen on 127.0.0.1 only (CLAUDE.md). The pin sits in the versioned brew conf: a `brew upgrade` can undo it."""
-    argv = ["lsof", "-nP", *(f"-iTCP:{p}" for p in NEO4J_PORTS), "-sTCP:LISTEN"]
+    argv = [LSOF, "-nP", *(f"-iTCP:{p}" for p in NEO4J_PORTS), "-sTCP:LISTEN"]
     rc, text = run(argv, 10)
     bad, total = listeners_beyond_loopback(text if isinstance(text, str) else "")
     if bad:

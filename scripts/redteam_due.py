@@ -20,6 +20,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
 REFRESH_DAYS = 25
 DATE_IN_NAME = re.compile(r"redteam-.+?-(\d{4}-\d{2}-\d{2})")
 

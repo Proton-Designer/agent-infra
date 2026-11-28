@@ -4,6 +4,7 @@ the RAM budget in docs/30 §5."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import subprocess
@@ -76,6 +77,8 @@ def check_all(timeout: float = 2.0) -> list[Health]:
 
 
 AUDITED_PORTS = (7474, 7687, 8700, 8710, 8711, 8720)
+# macOS keeps lsof in /usr/sbin, which launchd jobs and some shells leave off PATH
+LSOF = "/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"
 LOOPBACK = ("127.0.0.1", "[::1]", "::1", "localhost")
 
 
@@ -94,7 +97,7 @@ def audit_listeners(text: str | None = None) -> list[Health]:
     if text is None:
         try:
             text = subprocess.run(
-                ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
+                [LSOF, "-nP", "-iTCP", "-sTCP:LISTEN"],
                 capture_output=True,
                 text=True,
                 timeout=15,

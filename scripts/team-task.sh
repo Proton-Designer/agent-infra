@@ -15,7 +15,7 @@ token() {
   local item="${TEAM_TASK_TOKEN_ITEM:-}"
   [ -z "$item" ] && [ -n "${TEAM_TASK_AGENT:-}" ] && item="agent-hub-${TEAM_TASK_AGENT}"
   [ -n "$item" ] || die "set HUB_TOKEN, or TEAM_TASK_AGENT (Keychain item agent-hub-<agent>) or TEAM_TASK_TOKEN_ITEM"
-  security find-generic-password -a "${TEAM_TASK_ACCOUNT:-$(scutil --get LocalHostName 2>/dev/null || hostname -s)}" -s "$item" -w 2>/dev/null || die "no Keychain item $item"
+  security find-generic-password -a "${TEAM_TASK_ACCOUNT:-$("$([ -x /usr/sbin/scutil ] && echo /usr/sbin/scutil || echo scutil)" --get LocalHostName 2>/dev/null || hostname -s)}" -s "$item" -w 2>/dev/null || die "no Keychain item $item"
 }
 # python builds the JSON body from argv (no shell quoting hazards) and does the request; the token comes in on stdin, not argv
 call() { # call METHOD PATH JSON
