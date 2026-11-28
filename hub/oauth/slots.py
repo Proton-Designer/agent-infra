@@ -1,6 +1,6 @@
 """TASK-139: cloud-agent slots. One slot = one address (`/a/<slug>/mcp`, `/a/<slug>/brain/mcp`) = one hub identity.
 
-Only the owner creates slots (console Security > Connections), so nobody can mint an identity by inventing a URL: an unknown slug
+Only the owner creates slots (console Security > Connections, or `hub slot create` on the Mini), so nobody can mint an identity by inventing a URL: an unknown slug
 is a 404 everywhere. The first approved OAuth sign-in on a slot creates its agent (`cloud-<slug>`); later sign-ins reuse it."""
 
 from __future__ import annotations

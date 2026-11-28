@@ -27,6 +27,10 @@ Every hub agent has an ID card (a "passport"): who it is, how long it lives, who
 - `list_agent_types()`: the templates (Claude Code session, Brain librarian, Mini worker, Spectre, Cloud app connector, Voice agent, Sub-agent).
 - `register_self(type, purpose)`: an agent fills its OWN card from a template and/or sets its purpose. The hub checks the type against the agent's kind (and its id for the service types). It never changes kind, tier or scopes.
 
+**Cloud-agent slots.** One slot is one connector address (`/a/<slug>/mcp`) and one identity (`cloud-<slug>`, made at its first
+sign-in). Add one in the console (Security > Connections) or on the Mini: `scripts/prod.sh hub slot create "<name>" [--kind claude_app|chatgpt|gemini|perplexity]`
+prints the connector URL to paste into the app; `scripts/prod.sh hub slot list` shows every slot and who is bound to it.
+
 ## 4. REST (token with `hub:read`)
 ```
 GET  /v1/agents/<id>/passport                 # the card

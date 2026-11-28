@@ -23,6 +23,7 @@ from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.messages import roles
+from hub.oauth import slots
 from hub.rooms.errors import HubError
 
 app = typer.Typer(help="Agent Hub admin CLI", no_args_is_help=True)
@@ -38,6 +39,8 @@ app.add_typer(stats_app, name="stats")
 app.add_typer(os_pin_app, name="os-pin")
 role_app = typer.Typer(help="Roles (<role>@ addresses)", no_args_is_help=True)
 app.add_typer(role_app, name="role")
+slot_app = typer.Typer(help="Cloud-agent slots (/a/<slug>/mcp)", no_args_is_help=True)
+app.add_typer(slot_app, name="slot")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
@@ -352,6 +355,64 @@ def role_list(db: str | None = DbOption) -> None:
         holders = ", ".join(f"{h['agent']} ({h['presence']})" for h in r["holders"]) or "(nobody)"
         waiting = f"  [{r['queued']} waiting]" if r["queued"] else ""
         typer.echo(f"{r['role']:20} {holders}{waiting}")
+
+
+def _connector_origin() -> str:
+    """HUB_PUBLIC_BASE_URL's origin, '' when the public endpoint is not configured (then only the path is printed)."""
+    from hub.public.app import PublicConfigError, public_origin
+
+    try:
+        return public_origin(get_settings())
+    except PublicConfigError:
+        return ""
+
+
+def _say_no_origin(origin: str) -> None:
+    if not origin:
+        typer.echo("HUB_PUBLIC_BASE_URL is not set: put your public https origin before the path")
+
+
+@slot_app.command("create")
+def slot_create(
+    name: str,
+    kind: str = typer.Option("claude_app", help=" | ".join(slots.KINDS)),
+    db: str | None = DbOption,
+) -> None:
+    """Add a cloud agent: its own connector address, and its own identity at its first sign-in. Exit 2 if refused."""
+
+    async def fn(d: Database) -> dict[str, Any]:
+        return await slots.create(d, "system-cli", name, kind)
+
+    try:
+        made = _run(db, fn)
+    except slots.SlotError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(2) from e
+    origin = _connector_origin()
+    typer.echo(f"created: {made['slug']} ({made['kind']})")
+    typer.echo(f"connector URL: {slots.connector_url(origin, made['slug'])}")
+    _say_no_origin(origin)
+
+
+@slot_app.command("list")
+def slot_list(db: str | None = DbOption) -> None:
+    """Cloud-agent slots, who is bound to each and its connector URL."""
+    origin = _connector_origin()
+
+    async def fn(d: Database) -> list[dict[str, Any]]:
+        return await slots.listing(d, origin)
+
+    got = _run(db, fn)
+    if not got:
+        typer.echo("no cloud-agent slots")
+        return
+    for s in got:
+        if s["agent_id"] is None:
+            who = "not signed in yet"
+        else:
+            who = s["agent_id"] if s["active"] else f"{s['agent_id']} (revoked)"
+        typer.echo(f"{s['slug']:31} {s['kind']:12} {who:24} {s['url']}")
+    _say_no_origin(origin)
 
 
 @agent_app.command("alias")
