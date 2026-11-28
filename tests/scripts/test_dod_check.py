@@ -520,7 +520,7 @@ def test_everything_green_exits_0_and_each_red_flips_it(tmp_path):
     assert "OVERALL: GREEN" in dod.render(checks)
     assert (
         dod.exit_code(
-            dod.run_all(o, run=lambda a, t: (0, PS) if "ps" in a[0] else (1, "FAIL hub"), now=NOW)
+            dod.run_all(o, run=lambda a, t: (0, PS) if a[0] == "ps" else (1, "FAIL hub"), now=NOW)
         )
         == 1
     )  # status red

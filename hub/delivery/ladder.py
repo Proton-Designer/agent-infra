@@ -157,6 +157,12 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
             (_iso(at),),
         )
+        # pushed to a live daemon and out of rungs: settled for good, so a later restart of that daemon (a deploy) neither
+        # shows it again nor rings
+        await c.execute(
+            f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND {_PUSHED}",
+            (_iso(at), _iso(at - timedelta(seconds=LIVE_S))),
+        )
         async with c.execute(
             "SELECT seq, agent_id, rung, fired FROM ladder_items WHERE done_at IS NULL AND due_at <= ? ORDER BY seq, agent_id",
             (_iso(at),),

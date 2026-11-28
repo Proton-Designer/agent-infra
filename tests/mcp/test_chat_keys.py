@@ -277,3 +277,31 @@ def test_the_cli_adds_lists_and_revokes(tmp_path):
     assert run("chat-key", "revoke", "duet-bot").exit_code == 0
     assert "revoked" in run("chat-key", "list").output
     assert run("chat-key", "add", "x2", "--door", "nobody").exit_code == 2
+
+
+async def test_with_the_flag_off_again_a_passed_key_is_refused_never_sent_as_the_door(tmp_path):
+    async with env_with(tmp_path) as env:
+        key, tokens = await make(env, "duet-bot"), dict(env.tokens)
+    with pytest.MonkeyPatch.context() as m:  # the same hub, restarted with the flag off
+        m.setenv("HUB_CHAT_KEYS", "0")
+        async with (
+            open_env(tmp_path) as env,
+            env.session(DOOR, tokens[DOOR]) as door,
+            env.session("peer", tokens["peer"]) as peer,
+        ):
+            send = next(t for t in (await door.list_tools()).tools if t.name == "send")
+            assert chat_keys.PARAM not in send.input_schema["properties"]
+            bad, out = await call(door, "send", to_agent="peer", text="x", agent_key=key)
+            assert bad and "switched off" in str(out), out
+            assert (await ok(peer, "read_inbox"))["messages"] == []
+            await ok(door, "send", to_agent="peer", text="no key")  # the door itself is unaffected
+
+
+async def test_a_voice_connector_is_not_a_door(tmp_path):
+    async with env_with(tmp_path) as env:
+        db = env.app.state.db
+        await env.agent("voice-door", kind="voice", tier="public")
+        assert "voice-door" not in [d["id"] for d in await chat_keys.doors(db)]
+        with pytest.raises(chat_keys.ChatKeyError) as e:
+            await chat_keys.create(db, "ayman", "talker", "voice-door")
+        assert e.value.code == "not_a_door"

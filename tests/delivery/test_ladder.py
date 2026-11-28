@@ -349,3 +349,25 @@ async def test_only_a_live_push_fed_daemon_silences_what_was_delivered(hub):
     assert await ladder.stuck(hub.db)  # a dead daemon shows
     await sql("UPDATE agents SET scopes='[\"hub:read\"]' WHERE id=?", E1)
     assert await ladder.stuck(hub.db) == []  # it can never answer
+
+
+async def test_what_a_live_daemon_got_stays_settled_after_it_goes_offline(hub):
+    """A deploy takes a daemon offline for minutes: its old rows must not come back and ring again."""
+    base = await ready(hub)
+    room = await dm(hub, LEAD, E1)
+    _, first = await add_message(hub, LEAD, room=room, body="one")
+    async with hub.db.write() as c:
+        await c.execute("DELETE FROM team_member_state WHERE agent_id=?", (E1,))  # a daemon
+        await c.execute(
+            "INSERT INTO presence(agent_id, status, connected) VALUES (?,'idle',1)"
+            " ON CONFLICT(agent_id) DO UPDATE SET connected=1", (E1,),
+        )  # fmt: skip
+    await receipts.record(hub.db, "delivered", first, E1)
+    await climb(hub, base)
+    await ladder.sweep(hub.db, base + timedelta(seconds=RUNGS[-1] + 10))
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE presence SET connected=0, heartbeat_at='2020-01-01T00:00:00Z' WHERE agent_id=?",
+            (E1,),
+        )
+    assert await ladder.stuck(hub.db) == []

@@ -431,8 +431,10 @@ def fallback_slug(name: str) -> str:
 
 def parse_value(key: str, raw: str, cat: Mapping[str, Any]) -> Any:
     """The form's string as the catalog's type. The backend validates again."""
-    raw = raw.strip()
+    raw = raw.replace("\r\n", "\n").strip()  # a form sends a textarea's line breaks as CR LF
     if key.startswith("custom:"):
+        if len(raw) > 500:
+            raise ApiError(422, "At most 500 characters.")
         if not raw:
             raise ApiError(422, "Write what the rule says.")
         return raw

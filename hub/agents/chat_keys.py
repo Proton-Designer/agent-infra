@@ -61,7 +61,7 @@ async def doors(db: Database) -> list[dict[str, Any]]:
     """The agents a key can be made for: live connector identities."""
     rows = await db.fetchall(
         "SELECT id, display_name, kind FROM agents WHERE trust_tier IN ('public','external') AND revoked_at IS NULL"
-        " AND parent_id IS NULL ORDER BY id"
+        " AND parent_id IS NULL AND kind != 'voice' ORDER BY id"  # voice tool set takes no agent_key
     )
     return [  # the shown name leaves only as the label (hub/agents/label.py)
         {"id": r["id"], "kind": r["kind"], "label": owner_label(r["id"], r["display_name"])}
@@ -86,7 +86,12 @@ async def create(
             (door_id,),
         ) as cur:
             door = await cur.fetchone()
-        if door is None or door["trust_tier"] not in DOOR_TIERS or door["parent_id"]:
+        if (
+            door is None
+            or door["trust_tier"] not in DOOR_TIERS
+            or door["parent_id"]
+            or door["kind"] == "voice"
+        ):
             raise ChatKeyError(422, "not_a_door", "pick a live cloud connector agent")
         async with c.execute(
             "SELECT COUNT(*) AS n FROM chat_keys WHERE door_id=? AND revoked_at IS NULL", (door_id,)
@@ -172,8 +177,17 @@ async def rename(db: Database, actor: str, agent_id: str, display_name: str) -> 
     return shown
 
 
+async def any_made(db: Database) -> bool:
+    """Whether a key was ever made here: then somebody may still be passing one, whatever the flag says."""
+    return await db.fetchone("SELECT 1 FROM chat_keys LIMIT 1") is not None
+
+
 async def resolve(db: Database, door: AuthContext, key: str) -> AuthContext:
     """Who a call through `door` with `key` is. Raises ChatKeyError: there is no fallback."""
+    if not ON:
+        raise ChatKeyError(
+            403, "chat_keys_off", "chat keys are switched off on the hub: nothing was done"
+        )
     row = await db.fetchone(
         "SELECT k.agent_id, k.door_id, k.revoked_at AS key_revoked, a.revoked_at, a.expires_at, a.kind, a.scopes"
         " FROM chat_keys k JOIN agents a ON a.id=k.agent_id WHERE k.key_hash=?",

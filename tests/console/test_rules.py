@@ -782,6 +782,21 @@ async def test_a_reminder_in_another_script_gets_a_generated_name(hub, fake):
     assert fake.writes()[-1][2]["value"] == words
 
 
+async def test_a_reminder_is_edited_in_a_multi_line_box_and_keeps_its_lines(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    row = part_of(page, 'data-rule="custom:house-style"', 'data-qa="rule-remove"')
+    assert "<textarea" in row and 'type="text" data-qa="rule-value"' not in row
+    words = "\r\n".join(["a" * 249, "b" * 250])  # 500 characters as the box counts them
+    sent = {"layer": "all", "custom_name": "Two lines", "value": words, "confirm": "yes"}
+    await c.post("/dashboard/rules-do/base/rule", data=sent, headers=HX)
+    assert fake.writes()[-1][2]["value"] == "a" * 249 + "\n" + "b" * 250
+    before = len(fake.writes())
+    r = await c.post("/dashboard/rules-do/base/rule", data={**sent, "value": "x" * 501}, headers=HX)
+    assert "Nothing changed." in r.text and len(fake.writes()) == before
+
+
 async def test_removing_a_rule_is_confirmed_in_its_own_row(hub, fake):
     await team(hub)
     c = await login(hub)

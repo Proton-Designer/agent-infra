@@ -253,7 +253,9 @@ async def save_rule(
     rule_id: str = Form(default="", max_length=64),
     rule_key: str = Form(default="", max_length=80),
     custom_name: str = Form(default="", max_length=60),
-    value: str = Form(default="", max_length=500),
+    value: str = Form(
+        default="", max_length=1000
+    ),  # CR LF counts twice here; parse_value holds the 500
     locked: str = Form(default="", max_length=4),
     repo: str = Form(default="", max_length=100),
     machine: str = Form(default="", max_length=100),

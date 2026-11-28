@@ -1,6 +1,7 @@
 """CHAT-KEYS: the one place a tool call can become a keyed child (hub/agents/chat_keys.py).
 
-The reduced (connector) tool set is registered through `keyed`, which adds the optional `agent_key` argument. The key is taken
+The reduced (connector) tool set is registered through `keyed`, which adds the optional `agent_key` argument (advertised only
+with the flag on, accepted either way, so a chat still passing a key never speaks as the door unnoticed). The key is taken
 out of the arguments here, before the tool, its audit row or anything else sees them."""
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
         if not agent_key:
             return await fn(ctx, **kw)
         door, state = agent_of(ctx), app_of(ctx).state
+        if not chat_keys.ON and not await chat_keys.any_made(state.db):
+            return await fn(ctx, **kw)  # the feature was never used here: as before
         try:
             child = await chat_keys.resolve(state.db, door, agent_key.strip())
         except chat_keys.ChatKeyError as e:

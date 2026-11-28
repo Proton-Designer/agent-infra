@@ -85,7 +85,7 @@ def _build(reduced: bool) -> MCPServer:
             continue  # TASK-242
         # CHAT-KEYS: connectors get the optional agent_key; the local tool set is unchanged
         server.add_tool(
-            keyed.keyed(name, spec.fn) if reduced and chat_keys.ON else spec.fn,
+            keyed.keyed(name, spec.fn) if reduced else spec.fn,
             name=name,
             description=spec.description
             + (ROLE_HINT if roles.ON and name in ("send", "post_task") else ""),
@@ -97,6 +97,10 @@ def _build(reduced: bool) -> MCPServer:
                 open_world_hint=False,
             ),
         )
+        if reduced and not chat_keys.ON:  # accepted (to be refused), not offered
+            tool = server._tool_manager.get_tool(name)  # noqa: SLF001 - as _build_gemini does
+            assert tool is not None
+            tool.parameters["properties"].pop(chat_keys.PARAM, None)
     return server
 
 

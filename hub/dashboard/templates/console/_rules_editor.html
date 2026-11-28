@@ -57,14 +57,14 @@
 <a class="btn ghost" href="{{ removing.cancel }}" autofocus>Keep</a></div>
 {% else %}<div class="r-line">
 <div class="r-name"><span class="r-meta"><span class="r-title-text">{{ r.title }}</span>{% if r.locked %} <span class="badge r-lock" title="Lower layers can't loosen it">locked</span>{% endif %}{% if (r.conditions or {}).get('repo') %} <span class="badge">repo {{ r.conditions['repo'] }}</span>{% endif %}{% if (r.conditions or {}).get('machine') %} <span class="badge">on {{ r.conditions['machine'] }}</span>{% endif %}</span>
-{% if r.custom %}<div class="r-sub">{{ r.shown }}</div>{% endif %}{% if r.note %}<div class="r-sub">{{ r.note }}</div>{% endif %}</div>
+{% if r.custom %}<div class="r-sub r-text">{{ r.shown }}</div>{% endif %}{% if r.note %}<div class="r-sub">{{ r.note }}</div>{% endif %}</div>
 <span class="r-val{{ ' off' if r.pill in ('off', 'reminder') }}">{{ r.pill }}</span>
 </div>
 <details class="r-editbox">
 <summary class="r-icon" aria-label="Edit {{ r.title }}" title="Edit">{{ icon("edit") }}</summary>
 <form class="r-form r-panel" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
 <input type="hidden" name="layer" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><input type="hidden" name="rule_key" value="{{ r.rule_key }}">
-{% with entry = r.entry, value = r.value %}{% include "console/_rules_value.html" %}{% endwith %}
+{% with entry = r.entry, value = r.value, custom = r.custom %}{% include "console/_rules_value.html" %}{% endwith %}
 <label>Only in repo<input type="text" name="repo" maxlength="100" placeholder="any repo" value="{{ (r.conditions or {}).get('repo', '') }}"></label>
 <label>Only on machine<input type="text" name="machine" maxlength="100" placeholder="any machine" value="{{ (r.conditions or {}).get('machine', '') }}"></label>
 <label>Note<input type="text" name="note" maxlength="500" value="{{ r.note or '' }}"></label>
@@ -105,7 +105,7 @@
 {% if inherited_why %}<p class="muted r-empty" role="alert">{{ inherited_why }}</p>{% endif %}
 {% for r in inherited %}<div class="r-rule" data-inherited="{{ r.key }}" data-qa="rules-inherited-row"><div class="r-line">
 <div class="r-name"><span class="r-meta"><span class="r-title-text">{{ r.title }}</span>{% if r.locked %} <span class="badge r-lock">locked</span>{% endif %} <span class="badge">{{ r.source }}</span> <span class="badge r-enf {{ r.enforcement }}" title="{{ r.tip }}">{{ r.enforced }}</span></span>
-{% if r.text %}<div class="r-sub">{{ r.text }}</div>{% endif %}</div>
+{% if r.text %}<div class="r-sub r-text">{{ r.text }}</div>{% endif %}</div>
 <span class="r-val{{ ' off' if r.pill in ('off', 'reminder') }}">{{ r.pill }}</span>
 </div></div>{% else %}{% if not inherited_why %}<p class="muted r-empty">Nothing else applies to this agent.</p>{% endif %}{% endfor %}
 </div>{% endif %}

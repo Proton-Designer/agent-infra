@@ -105,11 +105,11 @@ A cloud vendor gives one connector one token, shared by every chat that enables 
    ```
    You are Agent Hub agent `<name>`. On EVERY Agent Hub tool call, pass agent_key: "<key>".
    ```
-3. The connector tool set (the reduced one) now takes an optional `agent_key`. With a valid key of **this** door the call acts as the child. Without one it is the door, as before. A wrong, revoked or other-door key is an error, never a fallback.
+3. The connector tool set (the reduced one) now takes an optional `agent_key`. With a valid key of **this** door the call acts as the child. Without one it is the door, as before. A wrong, revoked or other-door key is an error, never a fallback. With the flag off again, the argument is no longer offered, and once any key has been made a call that still passes one is refused rather than sent as the door. After turning the flag on, refresh the connector in the vendor app (a cached tool list has no `agent_key`) and check that `whoami` in the chat answers `<name>`.
 
 Rules: the authority stays the door's token (a key is not a bearer token, is stored as SHA-256 and chooses a narrower name under the door); a child never has more than the door holds at that moment; the door and its children share one rate budget; its messages keep the door's `via` connector mark and audit rows carry `via`. Revoking a key revokes its agent; revoking the door revokes its children. Rename changes the shown name, not the id. At most 30 live keys per door.
 
-Limits: it separates Ayman's own agents, it is not a wall (whoever can read the Instructions can use the key through the same connector, and a chat that omits it acts as the door). Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it. If `HUB_OAUTH_SPLIT_SHARED` moves a connector to a new agent, keys made for the old one must be re-made.
+Limits: it separates Ayman's own agents, it is not a wall (whoever can read the Instructions can use the key through the same connector, and a chat that omits it acts as the door). Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it and are not offered as doors. A key is bound to the door's agent id: if the connector gets a new identity (revoked and connected again, or `HUB_OAUTH_SPLIT_SHARED` moves it), every old key answers "belongs to another connector" and must be re-made.
 
 ## 5. Rooms and permissions
 
