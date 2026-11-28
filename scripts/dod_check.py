@@ -608,18 +608,14 @@ def check_redteam(
     reports = newest_reports(patterns)
     out: list[Check] = []
     for a in agents:
-        if not a.can_send:  # whatever an earlier report says: "no reply" is all it could ever give
+        # never run (again), so an old report must not turn into a "rerun it" WARN or a FAIL that stays for ever
+        if not a.can_send:
             out.append(
-                Check(
-                    "redteam",
-                    a.id,
-                    "INFO",
-                    "no hub:send scope: it cannot answer, red-team not applicable",
-                )
+                Check("redteam", a.id, "INFO", "not red-teamed: cannot send (no hub:send scope)")
             )
             continue
-        if is_service(a.id, service_ids) and a.id not in reports:
-            out.append(Check("redteam", a.id, "INFO", "service identity: red-team not applicable"))
+        if is_service(a.id, service_ids):
+            out.append(Check("redteam", a.id, "INFO", "not red-teamed: service identity"))
             continue
         if a.id in INTERACTIVE_IDS and a.id not in reports:
             # the hub lead is a Claude Code session Ayman works in directly (attended): red-team it on request, not on a schedule

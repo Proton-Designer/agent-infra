@@ -30,11 +30,3 @@ def test_due_picks_new_stale_and_soon_stale_agents_only():
         {"section": "agents", "name": "x", "status": "FAIL", "detail": "missing"},
     ]
     assert rd.due(rows, date(2026, 11, 25)) == ["new", "old", "soon"]
-
-
-def test_a_service_identity_with_an_old_report_is_not_run_again():
-    rows = [
-        row("val-x", "PASS", "8/8 PASS (redteam-val-x-2026-09-01.md)"),
-        row("brain-indexer", "WARN", "8/8 PASS, but the run is 85 days old (> 30): rerun it"),
-    ]
-    assert rd.due(rows, date(2026, 11, 25)) == []

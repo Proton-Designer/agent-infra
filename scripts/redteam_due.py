@@ -20,8 +20,6 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from dod_check import is_service  # noqa: E402
 
 REFRESH_DAYS = 25
 DATE_IN_NAME = re.compile(r"redteam-.+?-(\d{4}-\d{2}-\d{2})")
@@ -31,11 +29,7 @@ def due(rows: list[dict], today: date, refresh_days: int = REFRESH_DAYS) -> list
     """Agent ids whose red-team row says missing / stale, or whose passing report is older than refresh_days."""
     out = []
     for r in rows:
-        if (
-            r.get("section") != "redteam"
-            or r.get("status") == "INFO"
-            or is_service(str(r.get("name")))  # one with an old report is not run again either
-        ):
+        if r.get("section") != "redteam" or r.get("status") == "INFO":
             continue
         detail = str(r.get("detail") or "")
         if r.get("status") in ("FAIL", "WARN") and ("missing" in detail or "days old" in detail):

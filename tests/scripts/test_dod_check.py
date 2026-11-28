@@ -883,8 +883,21 @@ def test_an_agent_that_cannot_send_is_never_red_teamed_even_with_a_failed_report
     d.mkdir()
     make_report(d, "heartbeat", "2026-11-22", ["NO_REPLY"] * 8)
     got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30))
-    assert got["heartbeat"].status == "INFO" and "hub:send" in got["heartbeat"].detail
+    assert got["heartbeat"].status == "INFO" and "cannot send" in got["heartbeat"].detail
     assert got["worker"].status == "FAIL"
+
+
+def test_a_service_identity_with_an_old_report_gets_no_rerun_warning(tmp_path):
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    add_agent(con, "val-x", "sdk_worker")
+    con.commit()
+    agents, _ = dod.load_agents(path, NOW, set())
+    d = tmp_path / "rt"
+    d.mkdir()
+    make_report(d, "val-x", "2026-09-01", ["PASS"] * 8)  # 8 of 8, and long stale
+    (c,) = dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30)
+    assert c.status == "INFO" and c.detail == "not red-teamed: service identity"
 
 
 def test_task_133_a_retired_mini_worker_plist_is_info_never_fail(tmp_path):
