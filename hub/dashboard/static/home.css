@@ -54,7 +54,7 @@
 .ny-sort { margin-left:auto; display:inline-flex; border:1px solid var(--line2); border-radius:8px; overflow:hidden; }
 .ny-sort button { all:unset; cursor:pointer; font-size:12px; padding:4px 10px; color:var(--muted); } .ny-sort button[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); font-weight:600; }
 .ny-sort button:focus-visible, .ny-it > summary:focus-visible, .ny-btn:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.ny-team { display:flex; align-items:baseline; gap:8px; padding:12px 18px 4px; border-top:1px solid var(--line); min-width:0; } .ny-team b { font-size:13px; } .ny-team span:last-child { font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.ny-team { display:flex; align-items:baseline; gap:8px; padding:12px 18px 4px; border-top:1px solid var(--line); min-width:0; } .ny-team b { font-size:13px; } .ny-team > b + span { font-size:12px; color:var(--muted); overflow-wrap:anywhere; min-width:0; }
 .ny-dot { width:8px; height:8px; border-radius:50%; flex:none; align-self:center; background:var(--tc, var(--muted)); } /* .c-<colour> from teams.css */
 .hm-needs.oldest .ny-team { display:none; }
 .hm-needs .ny-it.hm-row { display:block; padding:0; border-top:0; } .ny-it[open] { background:var(--s2); } .ny-flat .ny-it { border-top:1px solid var(--line); }
