@@ -1,8 +1,9 @@
 """Who a task_update is PUSHED to, and how little of it is repeated (Ayman: cheaper notices).
 
 A task_update is a room message, so everyone there can read it. It is rung, pushed or put in front of a turn only for the task's
-assignee and its poster, never for whoever made it (every caller already leaves a sender out), and for nobody at all when it is the
-hub's own routine pipeline move (a commit reached main, a deploy completed the card)."""
+assignee and its poster, plus the lead of the task's team when it needs a lead (review, blocked = input_required, failed: most team
+cards are posted by the engineer who holds them), never for whoever made it (every caller already leaves a sender out), and for
+nobody at all when it is the hub's own routine pipeline move (a commit reached main, a deploy completed the card)."""
 
 from __future__ import annotations
 
@@ -16,12 +17,17 @@ _ROUTINE = (
 )
 
 
+_FOR_LEAD = "COALESCE(json_extract(m.data,'$.state'),'') IN ('review','input_required','failed')"
+
+
 def rings_sql(me: str) -> str:
     """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. Anything but a task_update may."""
     return (
-        f"(m.kind != 'task_update' OR (NOT {_ROUTINE} AND EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
+        f"(m.kind != 'task_update' OR (NOT {_ROUTINE} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
         f" ON nr.id=nt.message_id WHERE nt.message_id=json_extract(m.data,'$.task')"
-        f" AND (nt.assignee_id={me} OR nr.sender_id={me}))))"
+        f" AND (nt.assignee_id={me} OR nr.sender_id={me}))"
+        f" OR ({_FOR_LEAD} AND EXISTS (SELECT 1 FROM tasks lt JOIN teams tm ON tm.id=lt.team_id"
+        f" WHERE lt.message_id=json_extract(m.data,'$.task') AND tm.lead_agent_id={me})))))"
     )
 
 

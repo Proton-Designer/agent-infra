@@ -128,3 +128,30 @@ def test_data_that_says_more_than_the_body_is_left_alone():
         ("task_update", "task review: n", {**full, "extra": 1}),
     ):
         assert notices.slim_data(kind, body, "T", data) is data
+
+
+async def test_the_team_lead_hears_what_needs_a_lead_even_on_a_self_posted_card(rig):  # noqa: F811
+    for who in PEOPLE:
+        await rig.agent(who, wake={**NTFY, "min_interval_s": 10})
+        await rig.set_notify(ROOM, who, "all")
+    tid, _ = await add_message(rig.hub, "eng", kind="task", task=True)  # eng posted it and holds it
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, lead_agent_id, created_at, updated_at)"
+            " VALUES ('tt','TT','mini','running','lead','x','x')"
+        )
+        await c.execute(
+            "UPDATE tasks SET assignee_id='eng', state='working', team_id='tt' WHERE message_id=?",
+            (tid,),
+        )
+        await c.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages)")
+    for state in ("review", "input_required", "failed"):
+        assert (await update(rig, tid, "eng", state))[1] == {"lead"}, state
+        assert (await update(rig, tid, "lead", state))[1] == {"eng"}, state  # never the actor
+    assert rig.posts and await rig.log("lead") and not await rig.log("bystander")
+    assert len(await seen_by(rig, "lead", mentions_only=True)) == 3  # the channel push
+    for state in ("working", "completed", "canceled"):  # nothing for a lead to do
+        assert (await update(rig, tid, "eng", state))[1] == set(), state
+    for state, note in (("review", "merged abc1234"), ("completed", "deployed abc1234")):
+        assert (await update(rig, tid, "system", state, note))[1] == set(), note
+    assert (await update(rig, tid, "system", "review", "sent back"))[1] == {"eng", "lead"}
