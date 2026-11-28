@@ -72,7 +72,7 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
-from hub.teams import ask_owner
+from hub.teams import ask_owner, truth
 from hub.teams.api import router as teams_router
 from hub.teams.cards import router as cards_router
 from hub.teams.ledger import router as ledger_router
@@ -201,6 +201,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         episodes = asyncio.create_task(
             console_home.episodes_loop(db, app.state, system_posts.OWNER)
         )
+        # PIPELINE-TRUTH: the 10-minute sweep that holds the board against git
+        truth.configure(
+            settings.pipeline_truth,
+            settings.pipeline_repos,
+            truth.deploy_dir_of(settings.db_path),
+        )
+        truth_task = (
+            asyncio.create_task(truth.loop(db, app.state)) if settings.pipeline_truth else None
+        )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -223,6 +232,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             episodes.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await episodes
+            if truth_task is not None:
+                truth_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await truth_task
             role_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await role_task
