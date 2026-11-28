@@ -44,7 +44,7 @@ async def waiting_task(hub, agent: str, title="Which approach?", asks=None) -> s
     return mid
 
 
-async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hub):
+async def test_one_card_per_agent_merges_task_and_dms_and_a_notice_naming_it_stays_its_own(hub):
     await hub.make("lead-a")
     await waiting_task(hub, "lead-a", "Pick the sender name", asks=["Option A", "Option B"])
     await dm(hub, "lead-a", 3, make=False)
@@ -52,13 +52,11 @@ async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hu
         hub, "system", room="room-ops", kind="system", body="lead-a is blocked: needs a decision"
     )
     d = await build(hub)
-    (it,) = d["needs"]["items"]
+    (it,) = (x for x in d["needs"]["items"] if x["kind"] != "ops")
+    (notice,) = (x for x in d["needs"]["items"] if x["kind"] == "ops")
     assert it["key"] == "agent:lead-a" and it["kind"] == "agent" and it["agent"] == "lead-a"
-    assert it["count"] == 5 and {p["type"] for p in it["parts"]} == {
-        "task",
-        "dm",
-        "notice",
-    }  # 1 task + 3 DMs + 1 notice, ONE card
+    assert it["count"] == 4 and {p["type"] for p in it["parts"]} == {"task", "dm"}  # ONE card
+    assert notice["key"].startswith("ops:") and notice["count"] == 1
     assert it["asks"] == ["Option A", "Option B"] and it["actions"]["snooze"] == [
         "tonight",
         "tomorrow",
@@ -67,10 +65,7 @@ async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hu
         it["href"].startswith("/dashboard/channels/dm:")
         and "waiting for your answer" in it["title"]
     )
-    assert (
-        d["briefing"]["headline"] == "One thing needs you. Everything else is running."
-        and d["briefing"]["tone"] == "attention"
-    )
+    assert d["briefing"]["tone"] == "attention"
 
 
 async def test_test_revoked_archived_and_system_traffic_is_hidden_but_counted(hub):
@@ -167,15 +162,17 @@ async def dm_more(hub, room: str, sender: str) -> None:
         )
 
 
-async def test_done_acks_the_ops_notices_that_name_the_agent_and_validates_keys_and_owner(hub):
+async def test_done_on_an_agent_leaves_the_notices_naming_it_and_validates_keys_and_owner(hub):
     await hub.make("lead-d")
     nid, _ = await add_message(
         hub, "system", room="room-ops", kind="system", body="lead-d hit a limit"
     )
     await dm(hub, "lead-d", 1, make=False)
     await home.done(hub.db, owner(), "agent:lead-d", now=NOW)
-    ack = await hub.db.fetchone("SELECT 1 FROM ui_acks WHERE kind='ops_alert' AND ref=?", (nid,))
-    assert ack is not None
+    sql = "SELECT 1 FROM ui_acks WHERE kind='ops_alert' AND ref=?"
+    assert await hub.db.fetchone(sql, (nid,)) is None  # not the item he acted on
+    await home.done(hub.db, owner(), f"ops:{nid}", now=NOW)
+    assert await hub.db.fetchone(sql, (nid,)) is not None
     from hub.rooms.errors import HubError
 
     for bad in ("", "agent:", "agent:a b", "x", "ops:short"):

@@ -362,3 +362,28 @@ async def test_only_what_waits_for_him_is_a_row(hub):
             (new_id(), mine, now()),
         )
     assert set(await rows(hub)) == {"Blocked on him"}
+
+
+async def test_done_on_an_agents_task_leaves_the_notice_naming_it_where_it_was(hub):
+    """QA: Done on mini-worker's row also made its "token rotation due" row vanish (it moved with the agent's other items)."""
+    await setup(hub)
+    await hub.make("mini-worker")
+    mid = await card_task(
+        hub, "Loose chore", reason="sign up", team=None, who="mini-worker", poster="mini-worker"
+    )
+    await add_message(
+        hub, "system", room="room-ops", kind="system",
+        body="Token rotation due: the hub token of agent 'mini-worker' is 95 days old (limit 90).",
+    )  # fmt: skip
+
+    async def card() -> tuple[set[str], int]:
+        d = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+        return {r["title"] for r in d["rows"]}, d["system"]
+
+    before = await card()
+    assert before == ({"Loose chore"}, 1)
+    c = await login(hub)
+    data = {"task_id": mid, "action": "done", "seen": await seen(c, mid)}
+    assert (await c.post(ACT, data=data, headers=HX)).status_code == 200
+    assert await card() == (set(), 1)  # only the item he acted on is gone
+    assert await hub.db.fetchone("SELECT 1 FROM ui_acks WHERE kind='ops_alert'") is None
