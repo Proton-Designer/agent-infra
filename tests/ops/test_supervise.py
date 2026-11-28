@@ -69,7 +69,7 @@ def test_what_a_finished_command_leaves_running_goes_too_and_its_code_is_kept(tm
 
 
 def test_ops_run_goes_through_the_supervisor():
-    assert SUP.is_file() and supervise.GRACE_S < 20  # before launchd's own ExitTimeOut
+    assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()
     run = src[src.index("def cmd_run") : src.index("def _indexer_running")]
     assert '"-I", "-S", str(REPO / "ops" / "supervise.py")' in run

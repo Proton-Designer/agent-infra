@@ -3,7 +3,8 @@
 `ops run <service>` execs this (`python -I -S ops/supervise.py cmd...`, standard library only, so it stays small). The services
 are `uv run` chains: when launchd stopped a job whose service did not exit, it killed the top `uv` only and the inner uv and
 uvicorn lived on with parent 1 (BRAIN-MCP-ORPHANS). On SIGTERM/SIGINT/SIGHUP, or when our parent dies, the whole group gets
-SIGTERM, and SIGKILL after GRACE_S (below launchd's 20 s ExitTimeOut, so we act before launchd does).
+SIGTERM, and SIGKILL after GRACE_S (below launchd's exit timeout of 5 s, as `launchctl print` shows it for these jobs, so we act
+before launchd does).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import time
 
-GRACE_S = 10.0
+GRACE_S = 4.0
 POLL_S = 0.1
 
 

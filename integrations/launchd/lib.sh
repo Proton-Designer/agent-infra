@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Shared launchd helper, sourced by every installer (TASK-071). Needs bash; the caller sets nothing but may override:
-#   LAUNCHCTL (default launchctl), LAUNCHD_GONE_S (25: wait for the old job to disappear; launchd's own ExitTimeOut is 20 s), LAUNCHD_TRIES (3 bootstrap tries),
+#   LAUNCHCTL (default launchctl), LAUNCHD_GONE_S (25: wait for the old job to disappear; launchd's own exit timeout is 5 s here), LAUNCHD_TRIES (3 bootstrap tries),
 #   LAUNCHD_POLL_S (1: pause between polls/tries), LAUNCHD_VERIFY_S (5: wait for state running / a pid),
 #   LAUNCHD_FREE_PORTS ("8700 8720": loopback ports that must be free before bootstrap), LAUNCHD_FREE_PORTS_S (30),
 #   LAUNCHD_PORT_PROBE (tests: a command that exits 0 when the port given as $1 is busy), CURL (curl),
@@ -9,7 +9,7 @@
 #
 #   launchd_reload <label> <plist> [--scheduled]
 #     1. bootout (a job that is not loaded is fine)
-#     2. wait until `launchctl print` no longer knows the label (<= LAUNCHD_GONE_S, default 25 s: a job that ignores SIGTERM is killed by launchd after 20 s), else fail: bootstrap right after a
+#     2. wait until `launchctl print` no longer knows the label (<= LAUNCHD_GONE_S, default 25 s: a job that ignores SIGTERM is killed by launchd after its exit timeout), else fail: bootstrap right after a
 #        bootout while the job is still torn down is the live "Bootstrap failed: 5: Input/output error" (2026-11-22)
 #     3. bootstrap, up to LAUNCHD_TRIES times; "already loaded/bootstrapped" counts as success
 #     4. verify: the label must be loaded; unless --scheduled (a calendar job that only runs at its time) it should also be
@@ -136,7 +136,8 @@ launchd_reload() {
   local i out end pid tree=""
   if [ -n "${LAUNCHD_REAP:-}" ]; then
     pid="$("$lc" print "$dom/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)" || pid=""
-    [ -z "$pid" ] || tree="$(launchd_tree "$pid")"
+    # never pid 1 or 0: their "tree" is every process on the machine
+    [ -z "$pid" ] || [ "$pid" -le 1 ] || tree="$(launchd_tree "$pid")"
   fi
   "$lc" bootout "$dom/$label" >/dev/null 2>&1 || true
   end=$((SECONDS + gone_s))

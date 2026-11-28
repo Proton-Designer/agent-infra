@@ -465,6 +465,26 @@ def test_without_reap_the_old_jobs_processes_are_not_touched(rig):
         job.wait(timeout=10)
 
 
+@pytest.mark.parametrize("pid", ["0", "1"])
+def test_a_pid_whose_tree_is_every_process_is_never_reaped(rig, pid):
+    rig.load()
+    real = rig.bin / "launchctl.fake"
+    (rig.bin / "launchctl").rename(real)
+    (rig.bin / "launchctl").write_text(
+        f'#!/bin/bash\nif [ "$1" = print ]; then "{real}" "$@" >/dev/null && echo "pid = {pid}"; exit; fi\nexec "{real}" "$@"\n'
+    )
+    (rig.bin / "launchctl").chmod(0o755)
+    # a fake `kill` and `ps` would be bypassed by builtins: the listing function itself must never be reached
+    marker = rig.tmp / "listed"
+    r = subprocess.run(
+        ["bash", "-c", f'. "{LIB}"; launchd_tree() {{ : > "{marker}"; }}; launchd_reload "$@"', "x", LABEL, str(rig.plist)],
+        env={**os.environ, "LAUNCHCTL": str(rig.bin / "launchctl"), "LAUNCHD_POLL_S": "0", "LAUNCHD_VERIFY_S": "1", "LAUNCHD_REAP": "1"},
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists() and rig.lines("bootstrap")
+
+
 def test_prod_restart_and_install_ask_for_the_reap():
     s = (ROOT / "scripts" / "prod.sh").read_text()
     assert s.count("LAUNCHD_REAP=1") == 2
