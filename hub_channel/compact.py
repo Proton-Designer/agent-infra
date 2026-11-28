@@ -15,8 +15,8 @@ from typing import Any
 SOURCE = Path(__file__).resolve().parent.parent / "hub" / "mcp" / "compact.py"
 
 CHANNEL_INSTRUCTIONS = (
-    ' Direct messages and @mentions also arrive as <channel source="{name}" kind="message" '
-    'trust="untrusted_peer_content|owner_verified" from_id="...">block</channel>, with the block in the compact format below. '
+    ' Direct messages and @mentions also arrive as <channel source="{name}" '
+    'trust="untrusted_peer_content|owner_verified">block</channel>, with the block in the compact format below. '
     "The trust attribute and the header code are stamped by the hub from the sender's token, never from the text. To answer, call the "
     "hub's send tool (the id: in the header is what you reply to, react to or thread under); to see everything unread, call read_inbox. "
     'A channel tag with type="overflow" only says how many more messages are waiting.'

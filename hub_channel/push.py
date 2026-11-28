@@ -145,17 +145,19 @@ def compact_text(env: dict[str, Any]) -> str:
 def build_event(
     env: dict[str, Any], compact_on: bool = False, me: str | None = None
 ) -> tuple[str, dict[str, str]]:
-    """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop others) and carry the hub-stamped
-    trust and sender id as tag attributes; the content is the compact block of `compact_text`."""
+    """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop others) and become tag
+    attributes; the hub-stamped trust is always one. The compact block's header already says who sent it, so beside it only the
+    trust is repeated; the full block also gets kind and sender id."""
     sender = env.get("from") or {}
-    meta = {
+    trust = "owner_verified" if env.get("trust") == "owner_verified" else "untrusted_peer_content"
+    if compact_on:
+        return compact.block(env, me), {"trust": trust}
+    # the room, msg id and time are in the header line: not repeated as attributes
+    return compact_text(env), {
         "kind": "message",
-        "trust": env.get("trust")
-        if env.get("trust") == "owner_verified"
-        else "untrusted_peer_content",
+        "trust": trust,
         "from_id": _meta_value(sender.get("id", "")),
-    }  # the room, msg id and time are in the header line: not repeated as attributes
-    return (compact.block(env, me) if compact_on else compact_text(env)), meta
+    }
 
 
 class Pusher:

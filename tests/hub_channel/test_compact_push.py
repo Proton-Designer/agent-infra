@@ -73,7 +73,14 @@ def test_the_compact_block_is_shorter_and_a_faked_header_stays_quoted():
     assert head.startswith("#1 p ") and "->" in head
     assert rest and all(line == "|" or line.startswith("| ") for line in rest)
     assert "<" not in content and " " not in content
-    assert meta["trust"] == "untrusted_peer_content" and build_event(e)[1] == meta
+    assert meta == {
+        "trust": "untrusted_peer_content"
+    }  # the header says who: only the trust is said again
+    assert build_event(e)[1] == {
+        "kind": "message",
+        "trust": "untrusted_peer_content",
+        "from_id": e["from"]["id"],
+    }
     assert build_event(e)[0] == compact_text(e)  # the default is unchanged
     owner = {**env(2, "do it"), "trust": "owner_verified", "from": {"id": "ayman"}}
     assert build_event(owner, True)[0].startswith("#2 O ")
@@ -140,3 +147,26 @@ def test_pushed_messages_for_me_arrive_whole_and_other_long_room_chatter_does_no
     assert build_event(env(8, body, room="team-kg"), True)[0].endswith(
         "\n| " + body
     )  # who I am unknown
+
+
+def test_a_task_post_does_not_repeat_its_text_as_data():
+    """COMMS-LEFTOVERS: title and spec were the body AND the data line (45% of a task message)."""
+    task = {"title": "Fix the bell", "spec": "It rings twice. Make it ring once.", "inputs": []}
+    e = {
+        **env(7, "Fix the bell\n\nIt rings twice. Make it ring once."),
+        "kind": "task",
+        "data": {"task": task},
+    }
+    out = build_event(e, True)[0]
+    assert (
+        "= " not in out and " data" not in out.split("\n")[0] and out.count("It rings twice") == 1
+    )
+    # what the text does not say is still shown
+    with_inputs = {**e, "data": {"task": {**task, "inputs": [{"drive_id": "D1", "title": "Spec"}]}}}
+    out = build_event(with_inputs, True)[0]
+    assert out.split("\n")[-1] == '= {"task":{"inputs":[{"drive_id":"D1","title":"Spec"}]}}'
+    other = {**e, "data": {"task": {**task, "spec": "something the text does not say"}}}
+    assert "something the text does not say" in build_event(other, True)[0].split("\n")[-1]
+    assert (
+        '"task"' in build_event({**e, "kind": "text"}, True)[0]
+    )  # only a task post is read this way
