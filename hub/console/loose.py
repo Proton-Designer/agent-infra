@@ -94,6 +94,9 @@ def initials(agent_id: str | None) -> str:
     """Two letters for an assignee: E2 for an engineer, LD for a lead, "–" for nobody."""
     if not agent_id:
         return "\u2013"
+    # cc-<machine>-<project>-…: the project is often "dev" for every one of them, the machine tells them apart
+    if m := re.match(r"cc-([A-Za-z0-9]{2})", agent_id):
+        return m[1].upper()
     if m := re.search(r"eng(?:ineer)?-?(\d{1,2})$", agent_id):
         return f"E{m[1]}"
     if re.search(r"(?:^|-)lead(?:-\d+)?$", agent_id):
@@ -112,7 +115,10 @@ def split_code(title: str) -> tuple[str, str]:
 def changes_asked(note: str) -> bool:
     """Is the card's newest note a review verdict asking for changes?"""
     note = note.lstrip()
-    return note.startswith("CHANGES") or "CHANGES on " in note
+    if note.startswith("CHANGES"):
+        return True
+    # said further in ("task review: CHANGES on x"): not once the same note speaks of the APPROVE
+    return "CHANGES on " in note and not re.search(r"\bAPPROVE\b", note)
 
 
 def _row(r: Any) -> dict[str, Any]:

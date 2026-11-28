@@ -163,6 +163,9 @@ async def test_a_card_reads_title_first_with_its_code_owner_and_verdict(hub):
     assert changes_asked("CHANGES on eng1 @abc (2 MUSTs)") and changes_asked(
         "task review: CHANGES on x"
     )
+    assert [initials(a) for a in ("cc-mini-dev", "cc-macbook-dev-1a2b")] == ["MI", "MA"]
+    assert not changes_asked("eng1 APPROVE after CHANGES on x, fixed")
+    assert not changes_asked("CHANGES on x fixed; delta APPROVE")
     assert not changes_asked("APPROVE; no changes needed") and not changes_asked(
         "fixed the requested changes"
     )
