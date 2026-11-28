@@ -27,7 +27,7 @@
 <aside class="side">
 <div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
 <nav class="nav" aria-label="Main">
-{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" and bar and bar.needs %}<b class="badge-n" title="needs you">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" %}<b class="badge-n" id="nav-needs" title="needs you"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 </nav>
 <div class="side-foot">
 <div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
@@ -49,7 +49,7 @@
 </div>
 </div>
 <nav class="tabbar" aria-label="Main">
-{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" and bar and bar.needs %}<b class="badge-n">{{ bar.needs }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" %}<b class="badge-n" id="tab-needs"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 <button type="button" data-act="more"{% if active in ("rules","brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
 </nav>
 <div class="sheet-backdrop" data-act="sheet-close"></div>

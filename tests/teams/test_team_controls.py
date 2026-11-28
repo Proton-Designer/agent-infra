@@ -315,7 +315,7 @@ async def test_an_archived_team_says_so_where_its_chart_was(hub, kind, extra, sa
         await t.call("owner", "POST", f"/v1/provision-runs/{run}/finish", json=finish)
     ).status_code == 200
     note = (await c.get(HIERARCHY)).text
-    assert "<b>Archived Today, nothing runs.</b>" in note and said in note
+    assert "<b>Archived today, nothing runs.</b>" in note and said in note
     assert ".agent-team.archived-20261128-2</code>" in note and "data-tree" not in note
     assert "click a node" not in (await c.get("/dashboard/agents/teams/kg2")).text
 

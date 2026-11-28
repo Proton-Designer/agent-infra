@@ -362,3 +362,31 @@ async def test_only_what_waits_for_him_is_a_row(hub):
             (new_id(), mine, now()),
         )
     assert set(await rows(hub)) == {"Blocked on him"}
+
+
+async def test_the_nav_badges_come_with_the_card_after_a_button(hub):
+    """QA: the card said 3 while the sidebar still said 8 until a reload."""
+    await setup(hub)
+    one = await card_task(hub, "One", reason="sign up")
+    await card_task(hub, "Two", reason="please")
+    c = await login(hub)
+
+    def badges(html: str) -> list[tuple[str, str, bool]]:
+        found = re.findall(r'<b class="badge-n" id="(nav-needs|tab-needs)"([^>]*)>(\d+)</b>', html)
+        return [(i, n, " hidden" in attrs) for i, attrs, n in found]
+
+    page = (await c.get("/dashboard")).text
+    assert badges(page) == [("nav-needs", "2", False), ("tab-needs", "2", False)]
+    data = {"task_id": one, "action": "done", "seen": await seen(c, one)}
+    r = await c.post(ACT, data=data, headers=HX)
+    assert badges(r.text) == [("nav-needs", "1", False), ("tab-needs", "1", False)]
+    assert r.text.count('hx-swap-oob="true"') == 2
+    mid = re.search(r'name="task_id" value="([^"]+)"', r.text)
+    assert mid is not None
+    data = {"task_id": mid[1], "action": "done", "seen": await seen(c, mid[1])}
+    r = await c.post(ACT, data=data, headers=HX)
+    assert [b[1:] for b in badges(r.text)] == [
+        ("0", True),
+        ("0", True),
+    ]  # gone, and still there to count again
+    assert [b[2] for b in badges((await c.get("/dashboard")).text)] == [True, True]
