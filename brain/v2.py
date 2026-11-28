@@ -76,6 +76,45 @@ def lint(meta: dict[str, Any], note_type: str) -> tuple[dict[str, Any], list[str
     return out, warnings
 
 
+# BRAIN-ABSTRACT (BRAIN_ABSTRACT=1): two header fields written by the librarian to give search more to work with. `summary` stays
+# whose it was. `abstract_body` is the start of the body hash the abstract was written against (set by brain_write), so a rebuild
+# from Drive alone can still tell that the body has changed since.
+ABSTRACT_MAX, TOPICS_MAX, TOPIC_MAX, BODY_MARK = 600, 8, 60, 16
+_MARK = re.compile(r"^[0-9a-f]{16}$")
+
+
+def abstract_fields(meta: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
+    """(abstract, topics, body mark, problems). Strict: a field that is not exactly right is left out and named."""
+    abstract, topics, problems = "", [], []
+    raw = meta.get("abstract")
+    if raw is not None:
+        text = " ".join(raw.split()) if isinstance(raw, str) else ""
+        if text and len(text) <= ABSTRACT_MAX:
+            abstract = text
+        else:
+            problems.append(f"abstract: expected text of 1-{ABSTRACT_MAX} characters")
+    raw = meta.get("topics")
+    if raw is not None:
+        if (
+            isinstance(raw, list)
+            and len(raw) <= TOPICS_MAX
+            and all(isinstance(t, str) and 0 < len(t.strip()) <= TOPIC_MAX for t in raw)
+        ):
+            topics = list(dict.fromkeys(" ".join(t.split()) for t in raw))
+        else:
+            problems.append(f"topics: expected a list of at most {TOPICS_MAX} short texts")
+    mark = meta.get("abstract_body")
+    return abstract, topics, mark if isinstance(mark, str) and _MARK.match(mark) else "", problems
+
+
+def abstract_lines(head: str) -> tuple[list[str], bool]:
+    """(the `abstract`/`topics` key lines of a frontmatter block, in order, whatever their case; is it stamped as ours)."""
+    keys = [k.casefold() for k in re.findall(r"(?im)^(abstract|topics)[ \t]*:", head)]
+    return keys, bool(
+        re.search(r"(?im)^abstract_by[ \t]*:[ \t]*[\"']?librarian[\"']?[ \t]*$", head)
+    )
+
+
 def hashes(text: str) -> tuple[str, str]:
     """(frontmatter hash, body hash) of a note's text, line endings and BOM aside."""
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")

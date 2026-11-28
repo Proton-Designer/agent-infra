@@ -151,8 +151,15 @@ class BrainReader(Protocol):
 
 class Neo4jReader:
     def __init__(
-        self, driver: AsyncDriver, database: str | None = None, embedder: Embedder | None = None
+        self,
+        driver: AsyncDriver,
+        database: str | None = None,
+        embedder: Embedder | None = None,
+        abstract: bool = False,
     ) -> None:
+        self.abstract = (
+            abstract  # BRAIN_ABSTRACT: the corpus carries abstract/topics for the ranking
+        )
         self._driver, self._database = driver, database
         self._embedder = embedder  # None = text search only (BRAIN_EMBEDDINGS=off)
         self._mismatch_logged = False
@@ -262,11 +269,12 @@ class Neo4jReader:
 
     async def corpus(self, a):
         """Metadata of every note this caller may see (TASK-219 ranks it in process). A successor is listed only if visible too."""
+        extra = ", n.abstract AS abstract, n.topics AS topics" if self.abstract else ""
         return await self._rows(scope.scoped(
             a,
             f"MATCH (n:Note) WHERE SEE(n) RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "
             f"n.verification AS verification, [(n)-[:{c.rel('SUPERSEDED_BY')}]->(m:Note) WHERE SEE(m) | m.drive_id] "
-            "AS successors",
+            f"AS successors{extra}",
         ))  # fmt: skip
 
     async def corpus_stamp(self, a) -> tuple[Any, ...]:

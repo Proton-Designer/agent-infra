@@ -13,10 +13,11 @@ from dataclasses import dataclass
 
 from brain import v2 as frontmatter
 from brain.docs import doc_is_private
-from brain.mcp.access import ALIASES, RESTRICTED
+from brain.mcp.access import RESTRICTED
 from brain.parser import (
     ParsedNote,
     domain_for,
+    in_restricted,
     is_private_head,
     may_hold_restricted,
     parse_note,
@@ -75,9 +76,7 @@ def sensitive(text: str) -> bool:
 
 def restricted(domain: str) -> bool:
     """Is `domain` a restricted one (or under it), under its old top-level name too?"""
-    top, _, rest = domain.casefold().partition("/")
-    domain = ALIASES.get(top, top) + ("/" + rest if rest else "")
-    return any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
+    return in_restricted(domain)
 
 
 def _stripped(name: str, path: str, note: ParsedNote) -> ParsedNote:

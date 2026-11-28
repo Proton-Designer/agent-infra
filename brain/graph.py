@@ -43,7 +43,12 @@ KeyOf = Callable[[str], str]
 
 
 def note_properties(
-    file: DriveFile, note: ParsedNote, now: str, embeddings: bool = False, strict: bool = False
+    file: DriveFile,
+    note: ParsedNote,
+    now: str,
+    embeddings: bool = False,
+    strict: bool = False,
+    abstract: bool = False,
 ) -> dict[str, Any]:
     """Property map for the :Note node. `None` values remove a property (Neo4j SET semantics)."""
     props = {
@@ -78,10 +83,21 @@ def note_properties(
             "volatility": note.volatility,
             "verified_at": note.verified_at,
             "review_after": note.review_after,
+            # BRAIN-ABSTRACT: None (flag off, or no such field) removes the property
+            "abstract": (note.abstract or None) if abstract else None,
+            "topics": (list(note.topics) or None) if abstract else None,
         }
     if embeddings:  # hash of the ONLY text that is embedded; the vector is set later, by EmbedStage
         props["embed_src"] = text_hash(
-            embed_text(note.title, note.aliases, note.tags, note.summary, note.summary_source)
+            embed_text(
+                note.title,
+                note.aliases,
+                note.tags,
+                note.summary,
+                note.summary_source,
+                note.abstract if strict and abstract else "",
+                note.topics if strict and abstract else (),
+            )
         )
     return props
 
@@ -119,8 +135,9 @@ class Neo4jGraph:
         database: str | None = None,
         embeddings_enabled: bool = False,
         strict: bool = False,  # indexer v2 (TASK-218)
+        abstract: bool = False,  # BRAIN_ABSTRACT
     ) -> None:
-        self._strict = strict
+        self._strict, self._abstract = strict, abstract
         self._key: KeyOf = v2.alias_key if strict else normalize_name
         self._driver = driver
         self._database = database
@@ -135,12 +152,13 @@ class Neo4jGraph:
         database: str | None = None,
         embeddings_enabled: bool = False,
         strict: bool = False,
+        abstract: bool = False,
     ) -> Neo4jGraph:
         logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
         driver = AsyncGraphDatabase.driver(
             uri, auth=(user, password), notifications_min_severity="OFF"
         )
-        return cls(driver, database, embeddings_enabled, strict)
+        return cls(driver, database, embeddings_enabled, strict, abstract)
 
     async def close(self) -> None:
         await self._driver.close()
@@ -185,7 +203,7 @@ class Neo4jGraph:
         key_of, strict = self._key, self._strict
         keys = name_keys(note, key_of)
         names = _target_names(note, key_of)
-        props = note_properties(file, note, now, self._embeddings, self._strict)
+        props = note_properties(file, note, now, self._embeddings, self._strict, self._abstract)
         drive_id = file.drive_id
 
         async def work(tx: Any) -> None:

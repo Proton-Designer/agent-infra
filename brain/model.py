@@ -74,6 +74,11 @@ class ParsedNote:
     schema: list[str] = field(default_factory=list)  # findings to record (field and key names only)
     maturity: str | None = None
     volatility: str | None = None
+    # BRAIN-ABSTRACT (read under indexer v2; used only with BRAIN_ABSTRACT=1)
+    abstract: str = ""
+    topics: list[str] = field(default_factory=list)
+    abstract_body: str = ""
+    abstract_problems: list[str] = field(default_factory=list)
     verified_at: str | None = None
     review_after: str | None = None
 

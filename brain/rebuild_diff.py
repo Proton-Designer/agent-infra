@@ -22,14 +22,14 @@ IGNORED = frozenset({"indexed_at", "embedding", "embed_src", "embed_done", "link
 class MemoryGraph:
     """A GraphSink that keeps note properties and authored edges as (source, type, name key)."""
 
-    def __init__(self, strict: bool) -> None:
-        self.strict = strict
+    def __init__(self, strict: bool, abstract: bool = False) -> None:
+        self.strict, self.abstract = strict, abstract
         self.notes: dict[str, dict[str, Any]] = {}
         self.edges: dict[str, set[tuple[str, str, str]]] = {}
 
     async def upsert_note(self, file: DriveFile, note: ParsedNote) -> None:
         key = frontmatter.alias_key if self.strict else normalize_name
-        props = note_properties(file, note, "", strict=self.strict)
+        props = note_properties(file, note, "", strict=self.strict, abstract=self.abstract)
         self.notes[file.drive_id] = {k: v for k, v in props.items() if v is not None}
         named = [("LINKS_TO", link.target) for link in note.links]
         named += [(rel, target) for rel, targets in note.relations.items() for target in targets]
@@ -115,11 +115,13 @@ def diff(
     return lines
 
 
-async def build_in_memory(drive: Any, root_id: str, strict: bool) -> MemoryGraph:
-    graph = MemoryGraph(strict)
+async def build_in_memory(
+    drive: Any, root_id: str, strict: bool, abstract: bool = False
+) -> MemoryGraph:
+    graph = MemoryGraph(strict, abstract and strict)
     state = await IndexerState.open(":memory:")
     try:
-        await Indexer(drive, graph, state, root_id, v2=strict).bootstrap()
+        await Indexer(drive, graph, state, root_id, v2=strict, abstract=abstract).bootstrap()
     finally:
         await state.close()
     return graph
@@ -136,7 +138,9 @@ async def run_live(settings: Any) -> list[str]:
     drive = open_drive(settings)
     graph = load_graph(settings)
     try:
-        built = await build_in_memory(drive, settings.root_folder_id, settings.indexer_v2)
+        built = await build_in_memory(
+            drive, settings.root_folder_id, settings.indexer_v2, settings.abstract
+        )
         return diff(await graph.snapshot(), built)
     finally:
         await graph.close()

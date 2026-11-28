@@ -69,6 +69,7 @@ def load_graph(settings: BrainSettings) -> Any:
         settings.neo4j_secret(),
         embeddings_enabled=settings.embeddings == "ollama",
         strict=settings.indexer_v2,
+        abstract=settings.abstract and settings.indexer_v2,
     )
 
 
@@ -97,6 +98,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         alerts=Alerts(events) if isinstance(events, HubEvents) else None,
         embed=embed,
         v2=settings.indexer_v2,
+        abstract=settings.abstract,
         detectors=settings.detectors,
         usage_db=settings.usage_db,
     )

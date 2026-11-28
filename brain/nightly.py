@@ -95,6 +95,7 @@ async def run(
     state: IndexerState,
     root_id: str,
     strict: bool,
+    abstract: bool = False,
     state_path: str,
     usage_db: str,
     notify: Any,  # async (kind, numbers, ids) -> bool
@@ -105,7 +106,7 @@ async def run(
     differences: int | None = None
     notices: list[tuple[str, dict[str, float], list[str]]] = []
     try:
-        built = await rebuild_diff.build_in_memory(drive, root_id, strict)
+        built = await rebuild_diff.build_in_memory(drive, root_id, strict, abstract)
         lines = rebuild_diff.diff(await graph.snapshot(), built)
         differences = len(lines)
         if lines:
@@ -155,6 +156,7 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
             state=state,
             root_id=settings.root_folder_id,
             strict=settings.indexer_v2,
+            abstract=settings.abstract,
             state_path=settings.state_path,
             usage_db=usage_db,
             notify=notify,
