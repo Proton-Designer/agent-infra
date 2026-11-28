@@ -795,6 +795,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         p.goto(base + "/dashboard/rules/default", 0.6)
         p.click(q("rules-team-toggle", "qa-team"))
         p.click(leads)
+        appear(p, q("rules-who"), "the line saying who it is about")
         until(
             p,
             f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('leads')",
@@ -812,7 +813,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         reach = text_of(p, q("rules-reach"))
         p.click(q("rules-confirm-yes"))
         appear(p, q("rule", "compact_at_pct"), "the leads' rule")
-        return f"{text_of(p, q('rules-add-title'))}: {reach}"
+        return f"{text_of(p, q('rules-add-title'))}: {reach}; {text_of(p, q('rules-who'))}"
 
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)

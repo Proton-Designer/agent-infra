@@ -23,7 +23,7 @@
   // the viewer's own click or key press, not the `toggle` event (that also fires for a list the server rendered open)
   document.addEventListener("click", function (e) {
     var s = e.target.closest ? e.target.closest(".r-agents > summary") : null;
-    if (s) window.setTimeout(function () { store(s.parentNode.open); }, 0);
+    if (s) store(!s.parentNode.open); // saved at once: this runs before the browser flips it, and a reload may follow
   });
   document.addEventListener("htmx:afterSettle", restore);
   restore();

@@ -351,6 +351,7 @@ async def test_a_bad_or_stale_layer_or_target_is_refused_never_widened(hub, fake
         "team_role:gone:lead",
         "team_role:alpha:none",
         "team_role:alpha:lead:x",
+        "team_role:alpha:pilot",  # a role no member can carry
         "team_role::lead",
     )
     for path, data in writes:
@@ -406,9 +407,7 @@ async def test_a_team_opens_to_its_roles_and_members_and_the_agent_list_starts_c
     page = (await c.get("/dashboard/rules/base")).text
     tree = part_of(page, 'data-qa="rules-tree"', "</nav>")
     alpha = part_of(tree, 'data-qa="rules-team" data-qa-id="alpha"', "</details>")
-    assert (
-        '<span>Alpha team</span><span class="badge">2</span>' in alpha
-    )  # its own rule and the leads' one
+    assert "every member: w1<" in alpha and '<span class="badge">2</span></summary>' in alpha
     for layer in ("team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer", "agent:w1"):
         assert f'data-layer="{layer}"' in alpha, layer
     assert 'data-layer="agent:w2"' not in alpha  # not a member
@@ -430,14 +429,46 @@ async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
     await team(hub)
     c = await login(hub)
     for layer, said in (
-        ("team:alpha", "to team Alpha team<"),
-        ("team_role:alpha:lead", "to team Alpha team · leads<"),
+        ("team:alpha", "to Alpha team<"),
+        ("team_role:alpha:lead", "to Alpha team · leads<"),
         ("role:engineer", "to role engineer in all teams<"),
         ("agent:w1", "to w1<"),
         ("all", "to Everyone<"),
     ):
         page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
         assert said in part_of(page, 'data-qa="rules-add-title"', "</h2>") + "<", layer
+
+
+async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    for layer, said in (
+        ("all", "Every agent: w1, w2"),
+        ("platform:claude_code", "Every agent on Claude Code: w1, w2"),
+        ("platform:gemini", "Every agent on Gemini: no agent today"),
+        ("team:alpha", "Every member of Alpha team: w1"),
+        ("team_role:alpha:engineer", "Only agents who are an engineer in Alpha team: w1"),
+        ("team_role:alpha:lead", "Only agents who are a lead in Alpha team: no agent today"),
+        ("role:engineer", "Every agent with the role engineer, in any team: w1"),
+        ("agent:w2", "Only this agent: w2"),
+    ):
+        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
+        assert f">{said}</p>" in page, layer
+
+
+def test_a_team_is_never_called_team_twice():
+    who = {
+        "teams": {"a": "agent-hub", "q": "QA team", "t": "Tiger Team"},
+        "archived": {"o": "Old team (archived)"},
+    }
+    assert view.scope_label("team_role", "a:lead", who) == "team agent-hub · leads"
+    assert view.scope_label("team_role", "q:engineer", who) == "QA team · engineers"
+    assert (
+        view.add_to("team", "t", who) == "Tiger Team"
+        and view.add_to("team", "o", who) == "Old team (archived)"
+    )
+    assert view.add_to("team", "a", who) == "team agent-hub"
+    assert view.names_line([str(i) for i in range(14)]).endswith("11 and 2 more")
 
 
 async def test_a_rule_for_one_teams_leads_says_whom_it_reaches_then_writes_that_scope(hub, fake):

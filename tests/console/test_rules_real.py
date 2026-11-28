@@ -197,3 +197,36 @@ async def test_removals_of_something_in_force_say_what_stops_now(hub):
     assert await hub.app.state.db.fetchone("SELECT 1 FROM rule_schedules WHERE id='seed-work'")
     gone = await post("remove-exception", rule_id="nothere")
     assert "Nothing changed. That rule is no longer there." in gone.text
+
+
+async def test_a_team_leads_rule_saves_through_the_screens_and_reaches_only_that_teams_lead(hub):
+    for agent in ("w1", "w2", "w3"):
+        await worker(hub, agent)
+    async with hub.app.state.db.write() as w:
+        for team, name in (("agent-hub", "agent-hub"), ("other", "Other crew")):
+            await w.execute(
+                "INSERT INTO teams(id,name,host,created_at,updated_at) VALUES (?,?,'mini','t','t')",
+                (team, name),
+            )
+        for team, agent, role in (
+            ("agent-hub", "w1", "lead"),
+            ("agent-hub", "w2", "engineer"),
+            ("other", "w3", "lead"),
+        ):
+            await w.execute(
+                "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) VALUES (?,?,?,?,'m','t')",
+                (team, agent, role, role),
+            )
+    c = await login(hub)
+    form = {"layer": "team_role:agent-hub:lead", "rule_key": "report_max_lines", "value": "3"}
+    r = await c.post("/dashboard/rules-do/default/rule", data=form, headers=HX)
+    assert "Affects 1 agent</strong>: w1" in r.text, r.text[:900]
+    r = await c.post(
+        "/dashboard/rules-do/default/rule", data={**form, "confirm": "yes"}, headers=HX
+    )
+    assert "Saved." in r.text and 'data-rule="report_max_lines"' in r.text, r.text[:900]
+    assert "team agent-hub · leads" in r.text and "Role: agent-hub" not in r.text
+    assert "Only agents who are a lead in agent-hub: w1</p>" in r.text
+    for agent, has in (("w1", True), ("w2", False), ("w3", False)):
+        got = (await c.get(f"/dashboard/rules-do/effective?agent={agent}", headers=HX)).text
+        assert ("from team agent-hub · leads" in got) is has, agent

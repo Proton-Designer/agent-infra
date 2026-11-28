@@ -25,14 +25,14 @@
 {% for n in tree.platforms %}{{ layer_link(n) }}{% endfor %}
 {% if tree.teams %}<h4>Teams</h4>
 {% for t in tree.teams %}<details class="r-team" data-qa="rules-team" data-qa-id="{{ t.id }}"{% if t.open %} open{% endif %}>
-<summary data-qa="rules-team-toggle" data-qa-id="{{ t.id }}"><span>{{ t.name }}</span>{% if t.count %}<span class="badge">{{ t.count }}</span>{% endif %}</summary>
-<div class="r-sub">{% for n in t.nodes %}{{ layer_link(n) }}{% endfor %}
+<summary data-qa="rules-team-toggle" data-qa-id="{{ t.id }}"><span><b>{{ t.name }}</b><small class="muted" data-qa="rules-team-who">{% if t.who %}every member: {{ t.who }}{% else %}no members today{% endif %}</small></span>{% if t.count %}<span class="badge">{{ t.count }}</span>{% endif %}</summary>
+<div class="r-sub">{{ layer_link(t.nodes[0]) }}<h5>Roles in this team</h5>{% for n in t.nodes[1:] %}{{ layer_link(n) }}{% endfor %}
 {% if t.members %}<h5>Members</h5>{% for n in t.members %}{{ layer_link(n) }}{% endfor %}{% endif %}</div>
 </details>{% endfor %}{% endif %}
 {% if tree.roles %}<h4>Roles (all teams)</h4>
 {% for n in tree.roles %}{{ layer_link(n) }}{% endfor %}{% endif %}
 <details class="r-agents" data-qa="rules-agents"{% if tree.agents_open %} open{% endif %}>
-<summary data-qa="rules-agents-toggle"><span>Agents</span><span class="badge">{{ tree.agents|length }}</span></summary>
+<summary data-qa="rules-agents-toggle"><span>Agents (all)</span><span class="badge">{{ tree.agents|length }}</span></summary>
 <div class="r-sub">
 <input type="search" class="r-filter" data-qa="rules-agents-filter" aria-label="Filter agents" placeholder="Filter agents" autocomplete="off">
 {% for n in tree.agents %}{{ layer_link(n) }}{% endfor %}
@@ -44,6 +44,7 @@
 <div class="r-main">
 <section class="r-card" aria-label="Rules of this layer">
 <h2 data-qa="rules-layer-title">{{ layer_name }} <span class="muted">{% if layer != "all" %}{{ layer_kind }} · {% endif %}rules set here</span></h2>
+<p class="muted r-who" data-qa="rules-who">{{ who_line }}</p>
 {% for r in rules %}<div class="r-rule" data-rule="{{ r.rule_key }}" data-qa="rule" data-qa-id="{{ r.rule_key }}">
 <div class="r-row"><div><strong>{{ r.title }}</strong> <span class="badge">{{ r.shown }}</span>{% if r.locked %} <span class="badge r-lock">Locked floor</span>{% endif %}
 {% if r.where or r.note %}<div class="muted">{{ r.where }}{% if r.where and r.note %} · {% endif %}{{ r.note }}</div>{% endif %}</div>
