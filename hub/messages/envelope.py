@@ -8,6 +8,8 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
+from hub.delivery.notices import slim_data
+
 TRUST = "untrusted_peer_content"
 OWNER_TRUST = "owner_verified"
 OWNER_ID = "ayman"  # the hub's seeded owner identity (a human, owner tier); no agent can be created with this id
@@ -79,7 +81,7 @@ def to_envelope(row: Any) -> dict[str, Any]:
         **({"to_role": f"{row['to_role']}@"} if "to_role" in row.keys() and row["to_role"] else {}),
         **({"note": OWNER_NOTE} if owner else {}),
         "content": row["body"],
-        "data": _loads(row["data"], None),
+        "data": slim_data(row["kind"], row["body"], row["thread_root"], _loads(row["data"], None)),
         "thread_root": row["thread_root"],
         "mentions": _loads(row["mentions"], []),
         "requires_ack": bool(row["requires_ack"]),

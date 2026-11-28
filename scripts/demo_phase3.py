@@ -81,8 +81,12 @@ async def run_demo(
         hist = await call("get_history", {"room": room, "limit": 30})
         for m in hist.get("messages", []):
             data = m.get("data") or {}
-            if m.get("kind") == "task_update" and data.get("task") == d.task_id:
-                st = str(data.get("state"))
+            if (
+                m.get("kind") == "task_update"
+                and (data.get("task") or m.get("thread_root")) == d.task_id
+            ):
+                said = str(m.get("content", "")).removeprefix("task ").split(":")[0]
+                st = str(data.get("state") or said)
                 if st not in d.states:
                     d.states[st] = now
                     d.mark(now, f"task {st} (by {m['from']['id']})")

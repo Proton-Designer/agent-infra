@@ -53,7 +53,7 @@ from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import quota
+from hub.delivery import notices, quota
 from hub.delivery.notify import Notifier
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
@@ -536,6 +536,11 @@ class WakeDispatcher:
         ] + "Z"
         label = room_label(row["rname"], row["rkind"])
         held = await quota.held(self.db, seq)  # TASK-237: no wake for what waits
+        if (
+            row["kind"] == "task_update"
+        ):  # only its assignee and poster; routine system moves ring nobody
+            may = await notices.audience(self.db, seq)
+            members = [m for m in members if m["agent_id"] in may]
         for m in members:
             if m["agent_id"] in held:
                 continue
@@ -598,8 +603,9 @@ class WakeDispatcher:
         if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
             return
         already = await self.db.fetchone(  # a member who already got this one via the room loop
-            "SELECT 1 FROM members WHERE room_id = ? AND agent_id = ? AND (notify = 'all' OR ? = 'dm')",
-            (row["rid"], OWNER_ID, row["rkind"]),
+            "SELECT 1 FROM members mem JOIN messages m ON m.seq = ? WHERE mem.room_id = ? AND mem.agent_id = ?"
+            f" AND (mem.notify = 'all' OR ? = 'dm') AND {notices.rings_sql('mem.agent_id')}",  # noqa: S608 (fixed text)
+            (seq, row["rid"], OWNER_ID, row["rkind"]),
         )
         if already is not None:
             return
@@ -728,7 +734,7 @@ class WakeDispatcher:
             " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
             " AND (m.expires_at IS NULL OR m.expires_at > :now) AND (r.kind='dm' OR mem.notify='all' OR EXISTS"
             " (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=:me))"
-            f" AND {quota.NOT_HELD_SQL} ORDER BY m.seq DESC LIMIT 100",
+            f" AND {quota.NOT_HELD_SQL} AND {notices.rings_sql(':me')} ORDER BY m.seq DESC LIMIT 100",
             {"me": agent_id, "now": utc_now()},
         )
         if not rows:

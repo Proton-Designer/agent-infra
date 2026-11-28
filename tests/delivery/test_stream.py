@@ -132,7 +132,9 @@ async def test_task_update_message_and_event(live):
         assert r.status_code == 200
         env = await next_of(it, "message")
         assert env["kind"] == "task_update" and env["from"]["id"] == "worker"
-        assert env["thread_root"] == mid and env["data"]["state"] == "working"
+        assert (
+            env["thread_root"] == mid and env["content"] == "task working" and env["data"] is None
+        )
         ev = await next_of(it, "task_update")
         assert ev["message_id"] == mid and ev["state"] == "working"
         r = await h.client.put(
@@ -142,12 +144,7 @@ async def test_task_update_message_and_event(live):
         )
         assert r.status_code == 200
         env = await next_of(it, "message")
-        assert env["data"] == {
-            "task": mid,
-            "state": "completed",
-            "note": "done",
-            "result_ref": "note:x",
-        }
+        assert env["content"] == "task completed: done" and env["data"] == {"result_ref": "note:x"}
     # also in the room history for everyone via inbox
     inbox = (await h.client.get("/v1/inbox", headers=h.h(poster))).json()["messages"]
     assert [m["kind"] for m in inbox if m["kind"] == "task_update"] == [
