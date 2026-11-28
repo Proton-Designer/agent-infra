@@ -126,6 +126,17 @@ async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
     return True
 
 
+async def _said_merged(db: Database, card_id: str) -> bool:
+    return (
+        await db.fetchone(
+            "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data, '$.task')=?"
+            " AND json_extract(data, '$.note') LIKE 'merged %'",
+            (card_id,),
+        )
+        is not None
+    )
+
+
 def _reviewed(cards: list[Any], reached: set[str]) -> set[str]:
     """The review cards (already in review) whose every commit named in the title is in the new head. Not necessarily new in it: a
     verdict handed in after the merge is just as finished."""
@@ -171,6 +182,7 @@ async def apply_refs(
     messages: list[str] | None = None,
     fresh: set[str] | None = None,
     reached: set[str] | None = None,
+    remark: bool = True,
 ) -> Applied:
     """Move the open cards that the commits name (`subjects`, full `messages` for trailers) or that name one of the commits
     themselves: `fresh` is what just reached main or went live, `reached` everything the new head contains. `state` (the running
@@ -198,7 +210,12 @@ async def apply_refs(
         if not await _follows_rule(db, card["assignee_id"]):
             continue
         if card["state"] == done:
-            if event == "merged" and await _mark_merged(db, card["id"], note):
+            # a repeating sweep (remark=False) says "merged" once per card, not again for every new head of main
+            if (
+                event == "merged"
+                and (remark or not await _said_merged(db, card["id"]))
+                and await _mark_merged(db, card["id"], note)
+            ):
                 out.marked.append(card["id"])
             continue
         async with db.write() as c:

@@ -1,0 +1,8 @@
+{# PIPELINE-TRUTH: what the 10-minute sweep found for this team. Subjects and titles are peer text: autoescaped. #}
+<section data-qa="truth"><div class="row"><h3>Board vs git</h3><span class="muted">checked {{ t.at|w12 }}</span></div>
+{% if not t.stale and not t.unlinked and not t.loose %}<p class="muted">Nothing drifted.</p>{% endif %}
+{% if t.stale %}<h4>Unchanged for a day</h4><ul>{% for c in t.stale %}<li class="row" data-qa="truth-stale" data-qa-id="{{ c.id }}"><span class="grow">{{ c.title }} <span class="muted">{{ c.agent }}</span></span>
+{% for action, label in (("close", "Close"), ("park", "Park")) %}<form class="inline" hx-post="/dashboard/work/teams/{{ team_id }}/truth/{{ c.id }}/{{ action }}" hx-target="#truth" hx-swap="innerHTML"><button type="submit" class="t-btn">{{ label }}</button></form>{% endfor %}</li>{% endfor %}</ul>{% endif %}
+{% if t.loose %}<h4>Branches no card names</h4><ul>{% for b in t.loose %}<li data-qa="truth-loose">{{ b.branch }} <span class="muted">{{ b.agent }}</span></li>{% endfor %}</ul>{% endif %}
+{% if t.unlinked %}<h4>On main without a card ({{ t.unlinked|length }})</h4><ul>{% for u in t.unlinked[:12] %}<li data-qa="truth-unlinked"><code>{{ u.sha }}</code> {{ u.subject }} <span class="muted">{{ u.repo }} · {{ u.agent }}</span></li>{% endfor %}</ul>{% endif %}
+</section>

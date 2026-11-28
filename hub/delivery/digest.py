@@ -17,7 +17,7 @@ from hub.gates import service as gates
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
-from hub.teams import ledger
+from hub.teams import ledger, truth
 
 log = logging.getLogger("hub.digest")
 MAX_CHARS = 6000
@@ -226,6 +226,8 @@ async def build(
     if gates.ON and not agent and not team:  # EVIDENCE-GATES: what the checks caught
         if line := gates.digest_line(await gates.counts(db, start)):
             text += f"\n{line}"
+    if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
+        text += f"\n{line}"
     return {"since": start, "agents": rows, "text": text}
 
 

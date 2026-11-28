@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     chat_keys: bool = False
     # EVIDENCE-GATES: checks on agents' claims, each off | observe | enforce (console > Rules); everything here is off without it
     evidence_gates: bool = False
+    # PIPELINE-TRUTH: hold the pipeline against git every 10 minutes (read-only git in the teams' folders)
+    pipeline_truth: bool = False
+    pipeline_repos: str = (
+        ""  # extra repositories to watch, comma-separated paths (team folders are watched anyway)
+    )
     oauth_auto_approve: Annotated[list[str], NoDecode] = [
         "https://claude.ai/oauth/mcp-oauth-client-metadata",
         "https://chatgpt.com/oauth/client.json",

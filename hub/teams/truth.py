@@ -1,0 +1,312 @@
+"""PIPELINE-TRUTH phase A: a sweep that holds the board against git, with no model and no agent turn (HUB_PIPELINE_TRUTH=1).
+
+Every EVERY_S, per repository the hub knows (running teams' folders and HUB_PIPELINE_REPOS):
+  merged / deployed  cards handed in as `branch @sha` follow it onto main, and into the deployed checkout (hub/rules/hygiene.py)
+  unlinked           work on main that no card names (a merge counts as one piece of work)
+  loose branches     a member's branch ahead of main with a fresh commit that no card names: that member is untracked
+  stale              a card unchanged for a day while its assignee works on something else
+The result is kept as one snapshot (hub_state) for the digest and the team page. git is only ever read, with a timeout, and any
+failure leaves that part out: the sweep never blocks anyone."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.delivery import receipts
+from hub.delivery import tasks as dtasks
+from hub.rules import hygiene
+
+log = logging.getLogger("hub.truth")
+ON = False
+EXTRA_REPOS: tuple[str, ...] = ()
+DEPLOY_DIR: Path | None = None
+EVERY_S = 600
+DAYS = 7
+STALE_H = 24
+STATE_KEY = "pipeline_truth"
+MAX_LISTED = 50
+GIT_TIMEOUT_S = 10
+OPEN_STATES = ("working", "review")
+NO_CARD = re.compile(r"^[ \t]*card[ \t]*:[ \t]*none\b[ \t]*\(", re.I | re.M)
+AUTHOR = re.compile(r"\(\s*((?:eng\d+|lead))\b|^Merge branch '((?:eng\d+|lead))-", re.I)
+
+
+def deploy_dir_of(db_path: str) -> Path:
+    """scripts/prod.sh keeps the deployed checkout beside the hub's data folder: <data>/hub/hub.db and <data>/deploy."""
+    return Path(db_path).expanduser().parent.parent / "deploy"
+
+
+def configure(on: bool, extra: str = "", deploy_dir: Path | None = None) -> None:
+    global ON, EXTRA_REPOS, DEPLOY_DIR
+    ON = on
+    EXTRA_REPOS = tuple(p.strip() for p in extra.split(",") if p.strip())
+    DEPLOY_DIR = deploy_dir
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _git(repo: str, *args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "-C", repo, *args],
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False, errors="replace",
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+async def git(repo: str, *args: str) -> str | None:
+    return await asyncio.to_thread(_git, repo, *args)
+
+
+async def repos(db: Database) -> list[str]:
+    rows = await db.fetchall(
+        "SELECT home_dir FROM teams WHERE status IN ('running','paused') AND home_dir IS NOT NULL"
+    )
+    return _checkouts([r["home_dir"] for r in rows] + list(EXTRA_REPOS))
+
+
+def _checkouts(paths: list[str]) -> list[str]:
+    full = (os.path.realpath(os.path.expanduser(p)) for p in paths)
+    return list(dict.fromkeys(p for p in full if (Path(p) / ".git").exists()))
+
+
+# ------------------------------------------------------------------------------------------------ what the cards name
+async def named(db: Database) -> tuple[set[str], str]:
+    """(every commit id any card update or title names as work, all of that text: a branch name counts as named too)."""
+    rows = await db.fetchall(
+        "SELECT json_extract(data,'$.note') AS note, json_extract(data,'$.result_ref') AS ref FROM messages"
+        " WHERE kind='task_update'"
+    )
+    titles = await db.fetchall(
+        "SELECT m.body AS note, NULL AS ref FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.team_id IS NOT NULL"
+    )
+    shas: set[str] = set()
+    said = []
+    for r in [*rows, *titles]:
+        note, ref = str(r["note"] or ""), str(r["ref"] or "")
+        shas.update(hygiene.shas_in(note, ref))
+        said.append(note)
+    return shas, "\n".join(said)
+
+
+def _linked(message: str) -> bool:
+    ids, tasks = hygiene.refs_in(message.splitlines())
+    return bool(ids or tasks or hygiene.trailer_ids([message]) or NO_CARD.search(message))
+
+
+async def unlinked(repo: str, shas: set[str]) -> list[dict[str, str]]:
+    """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
+    first = await git(
+        repo, "log", "main", "--first-parent", f"--since={DAYS}.days", "--format=%H %P"
+    )
+    if first is None:
+        return []
+    out = []
+    for line in first.splitlines():
+        head, *parents = line.split()
+        span = [head, "--not", parents[0]] if len(parents) > 1 else ["-1", head]
+        log_ = await git(repo, "log", "--max-count=200", "--format=%H%x1f%B%x1e", *span)
+        if log_ is None:
+            continue
+        group = [x.strip().partition("\x1f") for x in log_.split("\x1e") if x.strip()]
+        if any(_linked(body) or any(h.startswith(s) for s in shas) for h, _, body in group):
+            continue
+        subject = next((b for h, _, b in group if h == head), "").strip().split("\n")[0]
+        who = AUTHOR.search(subject)
+        out.append(
+            {"repo": Path(repo).name, "sha": head[:12], "subject": subject[:120],
+             "agent": next((g for g in who.groups() if g), "-") if who else "-"}
+        )  # fmt: skip
+    return out
+
+
+async def loose_branches(
+    db: Database, repo: str, said: str, shas: set[str], at: datetime
+) -> list[dict[str, str]]:
+    """Members' branches with a commit in the last day, not on main, that no card names by branch or commit."""
+    listed = await git(
+        repo,
+        "for-each-ref",
+        "refs/heads",
+        "--no-merged=main",
+        "--format=%(refname:short) %(objectname) %(committerdate:unix)",
+    )
+    if not listed:
+        return []
+    members = await db.fetchall(
+        "SELECT tm.team_id, tm.agent_id FROM team_members tm JOIN teams t ON t.id=tm.team_id"
+        " WHERE tm.removed_at IS NULL AND t.status IN ('running','paused')"
+    )
+    short = {m["agent_id"].removeprefix(f"{m['team_id']}-"): m for m in members}
+    out = []
+    for line in listed.splitlines():
+        branch, tip, when = line.rsplit(" ", 2)
+        member = next(
+            (m for name, m in short.items() if branch == name or branch.startswith(f"{name}-")),
+            None,
+        )
+        if member is None or at.timestamp() - float(when) > STALE_H * 3600:
+            continue
+        own = await git(repo, "rev-list", "--max-count=100", f"main..{tip}") or ""
+        if re.search(rf"(?<![\w-]){re.escape(branch)}(?![\w-])", said) or any(
+            c.startswith(s) for c in own.split() for s in shas
+        ):
+            continue
+        out.append({"team": member["team_id"], "agent": member["agent_id"], "branch": branch})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ moving and flagging
+async def _follow_git(db: Database, state: Any, repo: str) -> list[str]:
+    """Cards whose handed-in commits are on main (merged) or in the deployed checkout (complete)."""
+    moved: list[str] = []
+    heads = [("merged", repo, "main")]
+    if DEPLOY_DIR is not None and _checkouts([str(DEPLOY_DIR)]):
+        heads.append(("deployed", str(DEPLOY_DIR), "HEAD"))
+    for event, where, ref in heads:
+        head = (await git(where, "rev-parse", ref) or "").strip()
+        # the deployed checkout counts for this repository only if its head is a commit of it
+        if not head or await git(repo, "cat-file", "-e", f"{head}^{{commit}}") is None:
+            continue
+        reached = set((await git(repo, "rev-list", "--max-count=3000", head) or "").split())
+        done = await hygiene.apply_refs(
+            db, state, event, head, [], repo, fresh=reached, reached=reached, remark=False
+        )
+        moved += done.moved
+    return moved
+
+
+async def stale(db: Database, at: datetime) -> list[dict[str, str]]:
+    """Open, unblocked cards unchanged for STALE_H while the assignee has been active since."""
+    cut = _iso(at - timedelta(hours=STALE_H))
+    rows = await db.fetchall(
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at FROM tasks t JOIN teams m ON m.id=t.team_id"
+        f" WHERE t.state IN ({','.join('?' * len(OPEN_STATES))}) AND t.assignee_id IS NOT NULL AND t.updated_at < ?"
+        " AND m.status IN ('running','paused')"
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+        " ORDER BY t.updated_at",
+        (*OPEN_STATES, cut),
+    )
+    active: dict[str, bool] = {}
+    out = []
+    for r in rows:
+        who = r["assignee_id"]
+        if who not in active:
+            active[who] = (await receipts.activity_at(db, who)) >= cut
+        if active[who]:
+            out.append(
+                {"id": r["id"], "team": r["team_id"], "agent": who, "since": r["updated_at"]}
+            )
+    return out
+
+
+async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
+    at = at or datetime.now(UTC)
+    began = time.monotonic()
+    moved: list[str] = []
+    for repo in await repos(db):
+        moved += await _follow_git(db, state, repo)
+    shas, said = await named(
+        db
+    )  # after the moves: their notes name nothing new, but a hand-in may just have arrived
+    loose: list[dict[str, str]] = []
+    outside: list[dict[str, str]] = []
+    for repo in await repos(db):
+        outside += await unlinked(repo, shas)
+        loose += await loose_branches(db, repo, said, shas, at)
+    snap = {
+        "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "loose": loose,
+        "stale": (await stale(db, at))[:MAX_LISTED], "moved": moved, "ms": int((time.monotonic() - began) * 1000),
+    }  # fmt: skip
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (STATE_KEY, json.dumps(snap), now()),
+        )
+    log.info(
+        "pipeline truth sweep",
+        extra={"ms": snap["ms"], "moved": len(moved), "unlinked": len(outside)},
+    )
+    return snap
+
+
+async def snapshot(db: Database) -> dict[str, Any] | None:
+    if not ON:
+        return None
+    r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,))
+    return json.loads(r["value"]) if r else None
+
+
+async def digest_line(db: Database, since: str) -> str:
+    snap = await snapshot(db)
+    if snap is None:
+        return ""
+    rows = await db.fetchall(
+        "SELECT COALESCE(json_extract(detail,'$.by'),'') AS how, COUNT(*) AS n FROM audit_log WHERE action='task.stage'"
+        " AND at >= ? GROUP BY how",
+        (since,),
+    )
+    code = sum(r["n"] for r in rows if r["how"] == "git")
+    hand = sum(r["n"] for r in rows if r["how"] != "git")
+    return (
+        f"pipeline: {snap['unlinked_n']} unlinked commits, {len(snap['stale'])} stale cards,"
+        f" cards moved by code {code} / by hand {hand}"
+    )
+
+
+async def settle(db: Database, state: Any, actor: str, task_id: str, action: str) -> bool:
+    """The owner's Close or Park of a stale card. Close completes it; Park puts it back in the backlog."""
+    new = {"close": "completed", "park": "submitted"}[action]
+    note = "closed as stale" if action == "close" else "parked as stale"
+    async with db.write() as c:
+        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (task_id,)) as cur:
+            row = await cur.fetchone()
+        if row is None or row["state"] not in OPEN_STATES:
+            return False
+        await c.execute(
+            "UPDATE tasks SET state=?, updated_at=?, claimed_at=CASE WHEN ?='submitted' THEN NULL ELSE claimed_at END"
+            " WHERE message_id=?",
+            (new, now(), new, task_id),
+        )
+        await audit(
+            c, actor, "task.stage", task_id, {"from": row["state"], "to": new, "note": note}
+        )
+        posted = await dtasks._record_update(c, task_id, actor, new, note, None)  # noqa: SLF001
+        # it leaves the stale list at once, not at the next sweep
+        async with c.execute("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,)) as cur:
+            kept = await cur.fetchone()
+        if kept:
+            snap = json.loads(kept["value"])
+            snap["stale"] = [x for x in snap["stale"] if x["id"] != task_id]
+            await c.execute(
+                "UPDATE hub_state SET value=? WHERE key=?", (json.dumps(snap), STATE_KEY)
+            )
+    if state is not None:
+        await dtasks._announce(db, state.notifier, actor, posted)  # noqa: SLF001
+    return True
+
+
+async def loop(db: Database, state: Any, every_s: float = EVERY_S) -> None:
+    while True:
+        try:
+            await sweep(db, state)
+        except Exception:  # noqa: BLE001  the next pass tries again
+            log.exception("pipeline truth sweep failed")
+        await asyncio.sleep(every_s)

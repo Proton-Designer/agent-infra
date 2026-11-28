@@ -16,6 +16,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.delivery import receipts
+from hub.teams import truth
 from hub_teams.jobs import NEVER_BLOCK, USE_LANES
 
 ACTIVE_S = 20 * 60  # "active": a sign of work in the last 20 minutes
@@ -168,8 +169,14 @@ async def scan(db: Database, at: datetime | None = None) -> list[tuple[str, str]
         " AND a.kind NOT IN ('human','system','service','bridge')",
         TEAM_STATUSES,
     )
+    # PIPELINE-TRUTH: commits on a branch no card names count as untracked work, open cards or not
+    snap = await truth.snapshot(db)
+    loose = {(x["team"], x["agent"]) for x in (snap or {}).get("loose", [])}
     out = []
     for r in rows:
+        if (r["team_id"], r["agent_id"]) in loose and await _active(db, r["agent_id"], ts):
+            out.append((r["team_id"], r["agent_id"]))
+            continue
         if await _has_open_task(db, r["agent_id"]):
             continue  # an open task in ANY of its teams = tracked (an agent in two teams is judged once, not per team)
         if await _active(db, r["agent_id"], ts):

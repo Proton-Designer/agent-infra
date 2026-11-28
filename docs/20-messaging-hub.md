@@ -303,3 +303,14 @@ Two escapes, so a wrong gate cannot trap an agent: after **2** refusals of one g
 Records (`gate_events`) hold the gate, agent, scope, task id, outcome and the gate's own one-line reason: never message text or command arguments. The digest adds one line with the counts per gate.
 
 Gates: `proof_done`, `claims`, `directive_fields`, `admissions`, `review_rerun`.
+
+## 15. Pipeline truth (HUB_PIPELINE_TRUTH=1, off by default)
+
+Every 10 minutes the hub reads git (read-only, 10 s timeout, any failure skips that part) in each running team's folder and in `HUB_PIPELINE_REPOS`:
+
+- a card handed in as `branch @sha` is marked merged when that commit is on `main`, and completed when it is in the deployed checkout (team repositories only);
+- work on `main` in the last 7 days that no card names is listed as **unlinked** (a merge counts as one piece; `card: <id>` or `card: none (<reason>)` in a message links it);
+- a member's branch (`<member>-…`) with a commit in the last day that no card names makes that member untracked, even with other open cards;
+- an open, unblocked card unchanged for 24 h while its assignee is active is **stale**: the team page offers Close or Park (back to backlog).
+
+The team page shows the result; the digest adds one line (unlinked, stale, cards moved by code / by hand). Nothing is sent to agents and no tool is added: it costs agents no tokens.

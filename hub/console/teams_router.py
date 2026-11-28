@@ -28,6 +28,7 @@ from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_va
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
+from hub.teams import truth
 from hub.teams.api import read_upload
 from hub.teams.service import (
     MAX_MEMBERS,
@@ -612,8 +613,59 @@ async def team_page(tid: str, request: Request) -> Response:
         "console/teams/team_page.html",
         team=team,
         td=td,
+        truth_on=truth.ON,
         **await chrome(request, got, "work"),
     )
+
+
+# ---------------------------------------------------------------- PIPELINE-TRUTH: board vs git
+async def _truth_view(request: Request, tid: str) -> Response:
+    db = get_db(request)
+    snap = await truth.snapshot(db)
+    home = await db.fetchone("SELECT home_dir FROM teams WHERE id=?", (tid,))
+    if snap is None or home is None:
+        return HTMLResponse("")
+    titles = {
+        r["id"]: (r["body"] or "").split("\n")[0][:120]
+        for r in await db.fetchall(
+            "SELECT t.message_id AS id, m.body FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.team_id=?",
+            (tid,),
+        )
+    }
+    repo = Path(home["home_dir"] or "").name
+    mine = {
+        "at": snap["at"],
+        "stale": [
+            {**c, "title": titles.get(c["id"], c["id"])} for c in snap["stale"] if c["team"] == tid
+        ],
+        "loose": [b for b in snap["loose"] if b["team"] == tid],
+        "unlinked": [u for u in snap["unlinked"] if u["repo"] == repo],
+    }
+    return render(request, "console/teams/_truth.html", t=mine, team_id=tid)
+
+
+@router.get("/fragments/work/teams/{tid}/truth", response_class=HTMLResponse)
+async def team_truth(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    return await _truth_view(request, _ok(tid))
+
+
+@router.post("/work/teams/{tid}/truth/{task_id}/{action}", response_class=HTMLResponse)
+async def team_truth_settle(
+    tid: str, task_id: str, action: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    auth.check_csrf(request)
+    if not truth.ON or action not in ("close", "park"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such action"})
+    db, tid = get_db(request), _ok(tid)
+    if (
+        await db.fetchone("SELECT 1 FROM tasks WHERE message_id=? AND team_id=?", (task_id, tid))
+        is None
+    ):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+    await truth.settle(db, request.app.state, ctx.agent_id, task_id, action)
+    return await _truth_view(request, tid)
 
 
 # ---------------------------------------------------------------- Messages panel (TASK-165)
