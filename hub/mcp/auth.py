@@ -6,7 +6,7 @@ from typing import Any
 
 from starlette.requests import Request
 
-from hub.agents import chat_keys
+from hub.agents import personas
 from hub.auth.deps import AuthContext, current_agent
 from hub.rooms.errors import HubError
 
@@ -28,8 +28,8 @@ def agent_of(ctx: Any) -> AuthContext:
     auth = request_of(ctx).scope.get("hub_auth")
     if auth is None:
         raise HubError(401, "unauthenticated")
-    # CHAT-KEYS: inside one call made with a valid agent_key, the child (hub/mcp/keyed.py checked it against this very token)
-    return chat_keys.acting.get() or auth
+    # CHAT-PERSONAS: inside one call that named a persona, that child (hub/mcp/keyed.py checked it against this very token)
+    return personas.acting.get() or auth
 
 
 async def authenticate(scope: dict[str, Any]) -> AuthContext:

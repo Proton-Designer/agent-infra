@@ -16,7 +16,7 @@ from typing import Any
 import typer
 
 from hub.agents import alias as alias_mod
-from hub.agents import brain_defaults, chat_keys, service
+from hub.agents import brain_defaults, personas, service
 from hub.agents.service import AgentError
 from hub.auth import scopes as sc
 from hub.config import get_settings
@@ -42,10 +42,10 @@ role_app = typer.Typer(help="Roles (<role>@ addresses)", no_args_is_help=True)
 app.add_typer(role_app, name="role")
 slot_app = typer.Typer(help="Cloud-agent slots (/a/<slug>/mcp)", no_args_is_help=True)
 app.add_typer(slot_app, name="slot")
-chat_key_app = typer.Typer(
-    help="Per-chat identities behind one connector (HUB_CHAT_KEYS)", no_args_is_help=True
+persona_app = typer.Typer(
+    help="Named identities behind one connector (HUB_CHAT_KEYS)", no_args_is_help=True
 )
-app.add_typer(chat_key_app, name="chat-key")
+app.add_typer(persona_app, name="persona")
 
 gate_app = typer.Typer(help="Evidence gates (HUB_EVIDENCE_GATES)", no_args_is_help=True)
 app.add_typer(gate_app, name="gate")
@@ -389,40 +389,38 @@ def role_list(db: str | None = DbOption) -> None:
         typer.echo(f"{r['role']:20} {holders}{waiting}")
 
 
-@chat_key_app.command("add")
-def chat_key_add(
+@persona_app.command("add")
+def persona_add(
     name: str,
     door: str = typer.Option(..., help="the connector agent it belongs to"),
     purpose: str = typer.Option("", help="one line, shown on its passport"),
     db: str | None = DbOption,
 ) -> None:
-    """Make an identity behind a connector and print its key ONCE, with the line to paste into the chat's Instructions."""
+    """Register a persona behind a connector and print the line to paste into the chat's Instructions."""
 
     async def fn(d: Database) -> dict[str, Any]:
-        return await chat_keys.create(d, "system-cli", name, door, purpose or None)
+        return await personas.create(d, "system-cli", name, door, purpose or None)
 
     try:
         made = _run(db, fn)
-    except chat_keys.ChatKeyError as e:
+    except personas.PersonaError as e:
         typer.echo(f"error: {e.message}", err=True)
         raise typer.Exit(2) from e
-    typer.echo(f"created: {made['id']} (behind {made['door']})")
-    typer.echo(
-        "paste this into the chat, project, channel or gem Instructions (the key is shown only now):"
-    )
+    typer.echo(f"created: {made['id']} (persona of {made['door']})")
+    typer.echo("paste this into the chat, project, channel or gem Instructions:")
     typer.echo(made["snippet"])
     if not get_settings().chat_keys:
         typer.echo(
-            "note: HUB_CHAT_KEYS is off here: the key does nothing until the hub runs with HUB_CHAT_KEYS=1"
+            "note: HUB_CHAT_KEYS is off here: personas do nothing until the hub runs with HUB_CHAT_KEYS=1"
         )
 
 
-@chat_key_app.command("list")
-def chat_key_list(db: str | None = DbOption) -> None:
-    """Keyed identities by connector (never the keys)."""
-    got = _run(db, chat_keys.listing)
+@persona_app.command("list")
+def persona_list(db: str | None = DbOption) -> None:
+    """Personas by connector."""
+    got = _run(db, personas.listing)
     if not got:
-        typer.echo("no chat keys")
+        typer.echo("no personas")
         return
     for k in got:
         state = "active" if k["active"] else "revoked"
@@ -431,16 +429,30 @@ def chat_key_list(db: str | None = DbOption) -> None:
         )
 
 
-@chat_key_app.command("revoke")
-def chat_key_revoke(name: str, db: str | None = DbOption) -> None:
-    """The key stops working and its identity is revoked."""
+@persona_app.command("rename")
+def persona_rename(name: str, shown: str, db: str | None = DbOption) -> None:
+    """Change the shown name; what the chat passes stays."""
+
+    async def fn(d: Database) -> str:
+        return await personas.rename(d, "system-cli", name, shown)
+
+    try:
+        typer.echo(f"renamed: {_run(db, fn)}")
+    except personas.PersonaError as e:
+        typer.echo(f"error: {e.message}", err=True)
+        raise typer.Exit(2) from e
+
+
+@persona_app.command("revoke")
+def persona_revoke(name: str, db: str | None = DbOption) -> None:
+    """The persona stops working and its identity is revoked."""
 
     async def fn(d: Database) -> None:
-        await chat_keys.revoke(d, "system-cli", name)
+        await personas.revoke(d, "system-cli", name)
 
     try:
         _run(db, fn)
-    except (chat_keys.ChatKeyError, AgentError) as e:
+    except (personas.PersonaError, AgentError) as e:
         typer.echo(f"error: {e.message}", err=True)
         raise typer.Exit(2) from e
     typer.echo(f"revoked: {name}")

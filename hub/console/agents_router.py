@@ -11,7 +11,7 @@ import re
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from hub.agents import chat_keys
+from hub.agents import personas
 from hub.agents import service as agents
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
@@ -65,31 +65,31 @@ async def agents_page(request: Request) -> Response:
         cards=await view.agent_cards(db),
         src=source(request, got),
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
-        chat=await _chat_keys_data(request),
+        chat=await _personas_data(request),
         plan=await plan_meter.meters(db, request.app.state, home._zone(request.app.state)),
         **await _chrome(request, got),
     )
 
 
-async def _chat_keys_data(request: Request, **extra: object) -> dict[str, object] | None:
-    """CHAT-KEYS: the section's rows, None while the flag is off."""
-    if not chat_keys.ON:
+async def _personas_data(request: Request, **extra: object) -> dict[str, object] | None:
+    """CHAT-PERSONAS: the section's rows, None while the flag is off."""
+    if not personas.ON:
         return None
     db = get_db(request)
-    return {"keys": await chat_keys.listing(db), "doors": await chat_keys.doors(db), **extra}
+    return {"personas": await personas.listing(db), "doors": await personas.doors(db), **extra}
 
 
-async def _chat_keys_panel(request: Request, **extra: object) -> HTMLResponse:
-    got = await _chat_keys_data(request, **extra)
+async def _personas_panel(request: Request, **extra: object) -> HTMLResponse:
+    got = await _personas_data(request, **extra)
     if got is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "HUB_CHAT_KEYS is off"})
-    page = render(request, "console/_chat_keys.html", chat=got)
+    page = render(request, "console/_personas.html", chat=got)
     page.headers["Cache-Control"] = "no-store"  # a new key is in it, once
     return page
 
 
-@router.post("/chat-keys", response_class=HTMLResponse)
-async def chat_key_new(
+@router.post("/personas", response_class=HTMLResponse)
+async def persona_new(
     request: Request,
     name: str = Form(max_length=40),
     door: str = Form(max_length=64),
@@ -97,44 +97,44 @@ async def chat_key_new(
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    if not chat_keys.ON:
-        return await _chat_keys_panel(request)
+    if not personas.ON:
+        return await _personas_panel(request)
     try:
-        made = await chat_keys.create(get_db(request), ctx.agent_id, name, door, purpose or None)
-    except chat_keys.ChatKeyError as e:
-        return await _chat_keys_panel(request, error=e.message)
-    return await _chat_keys_panel(request, made=made)
+        made = await personas.create(get_db(request), ctx.agent_id, name, door, purpose or None)
+    except personas.PersonaError as e:
+        return await _personas_panel(request, error=e.message)
+    return await _personas_panel(request, made=made)
 
 
-@router.post("/chat-keys/{agent_id}/rename", response_class=HTMLResponse)
-async def chat_key_rename(
+@router.post("/personas/{agent_id}/rename", response_class=HTMLResponse)
+async def persona_rename(
     agent_id: str,
     request: Request,
     display_name: str = Form(max_length=60),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    if not chat_keys.ON:
-        return await _chat_keys_panel(request)
+    if not personas.ON:
+        return await _personas_panel(request)
     try:
-        await chat_keys.rename(get_db(request), ctx.agent_id, _id(agent_id), display_name)
-    except chat_keys.ChatKeyError as e:
-        return await _chat_keys_panel(request, error=e.message)
-    return await _chat_keys_panel(request)
+        await personas.rename(get_db(request), ctx.agent_id, _id(agent_id), display_name)
+    except personas.PersonaError as e:
+        return await _personas_panel(request, error=e.message)
+    return await _personas_panel(request)
 
 
-@router.post("/chat-keys/{agent_id}/revoke", response_class=HTMLResponse)
-async def chat_key_revoke(
+@router.post("/personas/{agent_id}/revoke", response_class=HTMLResponse)
+async def persona_revoke(
     agent_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    if not chat_keys.ON:
-        return await _chat_keys_panel(request)
+    if not personas.ON:
+        return await _personas_panel(request)
     try:
-        await chat_keys.revoke(get_db(request), ctx.agent_id, _id(agent_id))
-    except (chat_keys.ChatKeyError, agents.AgentError) as e:
-        return await _chat_keys_panel(request, error=e.message)
-    return await _chat_keys_panel(request)
+        await personas.revoke(get_db(request), ctx.agent_id, _id(agent_id))
+    except (personas.PersonaError, agents.AgentError) as e:
+        return await _personas_panel(request, error=e.message)
+    return await _personas_panel(request)
 
 
 @router.get("/fragments/agent-cards", response_class=HTMLResponse)

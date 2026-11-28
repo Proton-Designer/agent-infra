@@ -33,7 +33,7 @@ class AuthContext:
     token_id: str
     audience: str | None = None  # RFC 8707 resource this token was issued for (None = static)
     door_id: str | None = (
-        None  # CHAT-KEYS: set when a call acts under a key; the connector whose token it is
+        None  # CHAT-PERSONAS: set when a call names a persona; the connector whose token it is
     )
 
 

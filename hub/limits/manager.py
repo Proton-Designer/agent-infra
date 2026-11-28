@@ -33,7 +33,7 @@ SCOPED_WAIT = os.environ.get("HUB_COMMS_V2_SCOPED_WAIT", "") in ("1", "true", "o
 
 
 def _budget(ctx: Any) -> str:
-    """Whose budget a call spends. CHAT-KEYS: the door and its keyed agents share one, so more names are not more throughput."""
+    """Whose budget a call spends. CHAT-PERSONAS: the door and its personas share one, so more names are not more throughput."""
     return getattr(ctx, "door_id", None) or ctx.agent_id
 
 

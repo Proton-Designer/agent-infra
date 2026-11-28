@@ -17,7 +17,7 @@ import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
-from hub.agents import brain_defaults
+from hub.agents import brain_defaults, personas
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
@@ -35,7 +35,7 @@ async def labels(db: Database) -> dict[str, str]:
         "SELECT agent_id, MIN(client_id) AS client, group_concat(slot, ',') AS slots FROM oauth_grants GROUP BY agent_id"
     ):
         out[r["agent_id"]] = via_label(r["client"], r["slots"])
-    return out
+    return out | await personas.labels(db)  # CHAT-PERSONAS: "persona of <door>"
 
 
 async def multiply_bound(db: Database) -> list[dict[str, Any]]:

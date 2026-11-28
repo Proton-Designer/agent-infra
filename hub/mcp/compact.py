@@ -93,6 +93,8 @@ def render(env: dict[str, Any], me: str | None = None, whole: bool = False) -> s
     lines = [_line(x) for x in body.splitlines()]
     parts = [f"#{int(env.get('seq') or 0)}", code(env), _token(env.get("kind") or "text", 20),
              f"{_token(sender.get('id'))}->{_token(env.get('room'), 80)}"]  # fmt: skip
+    if sender.get("persona_of"):  # CHAT-PERSONAS (hub-stamped)
+        parts.append(f"persona-of:{_token(sender['persona_of'], 64)}")
     if sender.get("via"):  # TASK-222: which connector a cloud identity spoke through (hub-stamped)
         parts.append(f"via:{_token(str(sender['via']).replace('/', '.'), 70)}")
     if env.get("to_role"):  # TASK-242
