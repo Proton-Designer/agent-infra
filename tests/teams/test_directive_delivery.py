@@ -193,6 +193,33 @@ async def test_ack_reminder_after_ten_connected_minutes_then_needs_you_and_ops_o
     assert len(ops) == 1 and d["id"] in ops[0]["body"] and "Ship KG" not in ops[0]["body"]
 
 
+async def test_a_holder_that_only_uses_its_token_is_waited_on_not_called_never_connected(hub):
+    """One definition of "on the hub" (identity.live_map): a push-off member idle in presence was counted offline here."""
+    t = await setup(hub)
+    await create(t)
+    noon = datetime.now(UTC).replace(hour=17, minute=0, second=0, microsecond=0)
+
+    def iso(when):
+        return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    async with hub.db.write() as c:
+        await c.execute("UPDATE goal_deliveries SET sent_at=?", (iso(noon),))
+    for i in range(13):  # no presence at all, a token use in each minute
+        when = noon + timedelta(minutes=i)
+        async with hub.db.write() as c:
+            await c.execute("UPDATE presence SET connected=0, heartbeat_at=NULL")
+            await c.execute("UPDATE tokens SET last_used_at=? WHERE agent_id=?", (iso(when), LEAD))
+        await delivery.sweep(hub.db, hub.app.state, when)
+    row = await hub.db.fetchone(
+        "SELECT wait_s, offline_s FROM goal_deliveries WHERE agent_id=?", (LEAD,)
+    )
+    assert row["offline_s"] == 0 and row["wait_s"] >= delivery.REMIND_S
+    assert [m["data"]["kind"] for m in await inbox(t, "lead")] == [
+        "directive",
+        "directive_reminder",
+    ]
+
+
 async def test_quiet_hours_keep_the_escalation_on_the_console_only(hub):
     t = await setup(hub)
     await create(t)

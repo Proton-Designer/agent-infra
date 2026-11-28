@@ -5,10 +5,9 @@ from __future__ import annotations
 
 import contextlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -18,23 +17,31 @@ LIVE_S = 120  # a heartbeat, a use of its own token or a state beacon this recen
 NOTE_EVERY_S = 600  # at most one line per member in this window
 
 
-async def live_map(db: Database, agent_ids: list[str]) -> dict[str, bool]:
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def live_map(
+    db: Database, agent_ids: list[str], at: datetime | None = None
+) -> dict[str, bool]:
     """agent id -> is it on the hub AS that agent. EMPTY while the hub is paused: silence then says nothing about the member.
 
     Presence alone is not enough: a member started with push off has no live stream, and when idle nothing heartbeats, while it
-    goes on using its own token (context reports, inbox peeks). Every signal here is tied to the agent by its token."""
+    goes on using its own token (context reports, inbox peeks). Every signal here is tied to the agent by its token. The one
+    definition of "on the hub" for the team supervisor and directive escalation; `at` = the moment asked about (default now)."""
     from hub.limits import Limits
 
     if not agent_ids or await Limits.is_paused(db):
         return {}
     marks = ",".join("?" * len(agent_ids))
-    since = in_seconds(-LIVE_S)
+    at = at or datetime.now(UTC)
+    since = _iso(at - timedelta(seconds=LIVE_S))
     rows = await db.fetchall(
         f"SELECT agent_id FROM presence WHERE agent_id IN ({marks}) AND (connected=1 OR heartbeat_at > ?)"  # noqa: S608
         f" UNION SELECT agent_id FROM tokens WHERE agent_id IN ({marks}) AND last_used_at > ?"
         " AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
         f" UNION SELECT agent_id FROM agent_beacons WHERE agent_id IN ({marks}) AND at > ? AND state != 'stopped'",
-        (*agent_ids, since, *agent_ids, since, now(), *agent_ids, since),
+        (*agent_ids, since, *agent_ids, since, _iso(at), *agent_ids, since),
     )
     on = {r["agent_id"] for r in rows}
     return {a: a in on for a in agent_ids}

@@ -31,6 +31,7 @@ from hub.limits import Limits, get_limits
 from hub.messages import attention
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
+from hub.teams import identity
 
 log = logging.getLogger("hub.teams.delivery")
 
@@ -42,7 +43,6 @@ HOLD_TEAM = frozenset({"stopped", "failed", "provisioning", "archived"})
 NEEDS_ACK = ("new", "changed", "stop")
 REMIND_S = 10 * 60  # connected and silent this long: one reminder
 ESCALATE_S = 30 * 60  # 20 more minutes (or this long never connected): Ayman
-LIVE_S = 120
 TICK_CAP_S = 90  # one sweep never counts more than this (a sleeping Mac is not silence)
 MAX_BODY_BYTES = 15_000
 _lock = asyncio.Lock()
@@ -490,13 +490,6 @@ async def pending(db: Database, agent_id: str) -> dict[str, Any]:
     return {"directives": out, "text": "\n".join(lines)}
 
 
-async def _live(db: Database, agent_id: str, ts: float) -> bool:
-    p = await db.fetchone(
-        "SELECT connected, heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
-    )
-    return p is not None and (bool(p["connected"]) or ts - _t(p["heartbeat_at"]) < LIVE_S)
-
-
 async def states(db: Database, goal_id: str) -> list[dict[str, Any]]:
     """Per current holder: where the directive is (for the card and get_directive)."""
     had = await latest(db, goal_id)
@@ -580,6 +573,10 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
         " AND d.acked_at IS NULL AND d.event IN ('new','changed','stop') AND d.escalated_at IS NULL"
         " AND d.version=(SELECT MAX(x.version) FROM goal_deliveries x WHERE x.goal_id=d.goal_id AND x.agent_id=d.agent_id)"
     )
+    # who is on the hub: the team supervisor's definition (a member that only uses its token is there, not "never connected")
+    on = await identity.live_map(db, sorted({r["agent_id"] for r in rows}), at)
+    if rows and not on:  # paused meanwhile: silence says nothing
+        return
     for r in rows:
         if r["event"] != "stop" and (r["gstatus"] != "active" or r["archived_at"]):
             continue
@@ -591,7 +588,7 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
             await _ticked(db, r, stamp)
             continue
         frozen = r["tstatus"] is not None and r["tstatus"] != "running"
-        live = await _live(db, r["agent_id"], ts)
+        live = on[r["agent_id"]]
         wait = r["wait_s"] + (step if live and not frozen else 0)
         offline = r["offline_s"] + (step if not live and not frozen else 0)
         escalate = wait >= ESCALATE_S or offline >= ESCALATE_S
