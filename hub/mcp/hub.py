@@ -17,7 +17,7 @@ from starlette.routing import Route
 
 from hub.agents import personas
 from hub.delivery import admission, handoffs
-from hub.mcp import compact, keyed, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
+from hub.mcp import compact, keyed, skills, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
@@ -66,7 +66,10 @@ ROLE_HINT = (
 
 def _build(reduced: bool) -> MCPServer:
     server = MCPServer(
-        "agent-hub-public" if reduced else "agent-hub", instructions=INSTRUCTIONS, version="1"
+        "agent-hub-public" if reduced else "agent-hub",
+        instructions=INSTRUCTIONS,
+        version="1",
+        extensions=[skills.Skills()] if skills.ON else None,
     )
     for name, spec in tools.REGISTRY.items():
         if reduced and not spec.public:

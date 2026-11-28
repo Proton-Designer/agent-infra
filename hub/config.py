@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # NATIVE-FIRST P3: a permission prompt waits this many minutes for Ayman's answer on his phone before the terminal asks
     # (0 = off; needs HUB_ASK_OWNER=1)
     permission_ask_min: int = Field(default=0, ge=0, le=5)
+    # NATIVE-FIRST P4: serve the hub procedures as MCP skills (names and descriptions only until one is used)
+    mcp_skills: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
     quota_aware: bool = False
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL
