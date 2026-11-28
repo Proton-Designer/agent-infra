@@ -37,6 +37,9 @@ EVERY_S = 600
 DAYS = 7
 STALE_H = 24
 STATE_KEY = "pipeline_truth"
+SINCE_KEY = (
+    "pipeline_truth_since"  # {"": when the sweep first ran, repo name: marked as history at}
+)
 MAX_LISTED = 50
 GIT_TIMEOUT_S = 10
 OPEN_STATES = ("working", "review")
@@ -169,8 +172,35 @@ async def _same_patch(repo: str, heads: list[str], patches: set[str]) -> set[str
     return {p[1] for p in pairs if len(p) == 2 and p[0] in patches}
 
 
+async def _since(db: Database) -> dict[str, str]:
+    r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (SINCE_KEY,))
+    return json.loads(r["value"]) if r else {}
+
+
+async def _put(c: Any, key: str, value: Any) -> None:
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, json.dumps(value), now()),
+    )
+
+
+async def mark_history(db: Database, actor: str, repo: str) -> None:
+    """Everything now on main of `repo` is history, not drift: only what lands from here on is listed."""
+    marks = await _since(db)
+    marks[repo] = _iso(datetime.now(UTC))
+    snap = await _kept(db)
+    async with db.write() as c:
+        await _put(c, SINCE_KEY, marks)
+        if snap:
+            snap["unlinked_n"] -= snap.get("unlinked_by_repo", {}).pop(repo, 0)
+            snap["unlinked"] = [u for u in snap["unlinked"] if u["repo"] != repo]
+            await _put(c, STATE_KEY, snap)
+        await audit(c, actor, "pipeline.history", repo, {})
+
+
 async def unlinked(
-    repo: str, shas: set[str], patches: set[str] | None = None
+    repo: str, shas: set[str], patches: set[str] | None = None, since: str = ""
 ) -> list[dict[str, str]]:
     """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
     log_ = await git(
@@ -184,6 +214,12 @@ async def unlinked(
         for head, group in _groups(log_)
         if not any(_linked(body) or _is_named(h, shas, lengths) for h, body in group)
     ]
+    if since and open_:  # landed before the baseline = history
+        at = datetime.fromisoformat(since.replace("Z", "+00:00")).strftime(
+            "%Y-%m-%dT%H:%M:%S+00:00"
+        )
+        recent = set((await git(repo, "rev-list", f"--since={at}", "main") or "").split())
+        open_ = [(head, group) for head, group in open_ if head in recent]
     seen = await _same_patch(repo, [h for _, g in open_ for h, _ in g][:200], patches or set())
     out = []
     for head, group in open_:
@@ -322,19 +358,25 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     outside: list[dict[str, str]] = []
     rows = await db.fetchall("SELECT patch_id FROM card_commits WHERE patch_id != ''")
     patches = {r["patch_id"] for r in rows}
+    marks = await _since(db)
+    if "" not in marks:  # the first run: what is already there is history
+        marks[""] = _iso(at)
+        async with db.write() as c:
+            await _put(c, SINCE_KEY, marks)
+    by_repo: dict[str, int] = {}
     for repo in await repos(db):
-        outside += await unlinked(repo, shas, patches)
+        name = Path(repo).name
+        found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
+        by_repo[name] = by_repo.get(name, 0) + len(found)
+        outside += found
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
-        "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "loose": loose,
+        "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo,
+        "loose": loose,
         "stale": (await stale(db, at))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
     async with db.write() as c:
-        await c.execute(
-            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
-            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (STATE_KEY, json.dumps(snap), now()),
-        )
+        await _put(c, STATE_KEY, snap)
     log.info(
         "pipeline truth sweep",
         extra={"ms": snap["ms"], "moved": len(moved), "unlinked": len(outside)},

@@ -615,3 +615,18 @@
   doc.body.addEventListener("htmx:beforeSwap", function (e) { var t = e.target; if (t && t.id === "msgs" && e.detail.xhr.status >= 400) { e.detail.shouldSwap = false; toast(errText(e.detail.xhr.responseText)); } });
   if (location.hash.indexOf("#task-") === 0) { doc.body.addEventListener("htmx:afterSwap", function once(e) { if (e.target.id !== "pipeline") return; var c = $('.tcard[data-task="' + CSS.escape(location.hash.slice(6)) + '"]'); if (c) { c.focus(); c.scrollIntoView({ block: "center" }); } doc.body.removeEventListener("htmx:afterSwap", once); }); }
 })();
+
+/* PIPELINE-TRUTH: a fold marked data-remember stays as the owner left it (toggle does not bubble: capture). */
+(function () {
+  "use strict";
+  function key(d) { return d && d.getAttribute && d.getAttribute("data-remember"); }
+  document.addEventListener("toggle", function (e) {
+    var k = key(e.target);
+    if (k) { try { localStorage.setItem("fold." + k, e.target.open ? "1" : ""); } catch (x) { /* not remembered */ } }
+  }, true);
+  document.addEventListener("htmx:afterSwap", function () {
+    document.querySelectorAll("details[data-remember]").forEach(function (d) {
+      try { if (localStorage.getItem("fold." + key(d)) === "1") d.open = true; } catch (x) { /* stays folded */ }
+    });
+  });
+})();

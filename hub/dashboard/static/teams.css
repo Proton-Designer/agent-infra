@@ -303,3 +303,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-tip:hover .bubble, .t-tip:focus-within .bubble { opacity:1; }
 .t-pill.p-stopped, .t-pill.p-archived { background:var(--s2); color:var(--muted); }
 @media (prefers-reduced-motion: reduce) { .t-tip .bubble { transition:none; } }
+/* PIPELINE-TRUTH: the one-line "Board vs git" fold */
+details[data-remember] > summary { cursor:pointer; list-style:none; gap:10px; align-items:center; flex-wrap:wrap; }
+details[data-remember] > summary::-webkit-details-marker { display:none; }
+details[data-remember] .fold-hint::before { content:"Show"; } details[data-remember][open] .fold-hint::before { content:"Hide"; }

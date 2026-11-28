@@ -641,6 +641,9 @@ async def _truth_view(request: Request, tid: str) -> Response:
         "loose": [b for b in snap["loose"] if b["team"] == tid],
         "unlinked": [u for u in snap["unlinked"] if u["repo"] == repo],
     }
+    mine["unlinked_n"] = snap.get("unlinked_by_repo", {}).get(repo, len(mine["unlinked"]))
+    if not (mine["stale"] or mine["loose"] or mine["unlinked_n"]):
+        return HTMLResponse("")  # everything is linked: no panel at all
     return render(request, "console/teams/_truth.html", t=mine, team_id=tid)
 
 
@@ -649,6 +652,19 @@ async def team_truth(
     tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> Response:
     return await _truth_view(request, _ok(tid))
+
+
+@router.post("/work/teams/{tid}/truth/history", response_class=HTMLResponse)
+async def team_truth_history(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    auth.check_csrf(request)
+    db, tid = get_db(request), _ok(tid)
+    home = await db.fetchone("SELECT home_dir FROM teams WHERE id=?", (tid,))
+    if not truth.ON or home is None or not home["home_dir"]:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    await truth.mark_history(db, ctx.agent_id, Path(home["home_dir"]).name)
+    return await _truth_view(request, tid)
 
 
 @router.post("/work/teams/{tid}/truth/{task_id}/{action}", response_class=HTMLResponse)

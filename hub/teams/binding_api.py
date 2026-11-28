@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.teams import binding, truth
+from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
 
@@ -47,3 +49,21 @@ async def branch(
     return await binding.commit(
         db, state, ctx, *where, cards=body.cards, none=body.none, patch_id=body.patch_id
     )
+
+
+@router.post("/v1/teams/{team}/pipeline-history")
+async def history(
+    team: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """Owner or this team's lead: what is on main of the team's repository now is history, not drift."""
+    if not truth.ON:
+        raise HTTPException(
+            404, detail={"code": "not_found", "message": "HUB_PIPELINE_TRUTH is off"}
+        )
+    t = await cm.visible_team(db, ctx, team)
+    await cm.need_manage(db, ctx, t)
+    repo = Path(str(t["home_dir"] or "")).name
+    if not repo:
+        raise HTTPException(409, detail={"code": "conflict", "message": "the team has no folder"})
+    await truth.mark_history(db, ctx.agent_id, repo)
+    return {"repo": repo}

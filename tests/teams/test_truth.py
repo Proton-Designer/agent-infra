@@ -4,6 +4,7 @@ loose branches count as untracked, quiet cards go stale and can be closed or par
 
 from __future__ import annotations
 
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,6 +60,8 @@ async def setup(hub, repo: Path):
             "UPDATE teams SET status='running', home_dir=? WHERE id='kg2'", (monkeypatched,)
         )
     truth.ON = True  # creating the app reads the flag
+    async with hub.db.write() as c:  # these tests list what they commit: no history to hide
+        await truth._put(c, truth.SINCE_KEY, {"": "2000-01-01T00:00:00Z"})
     return team
 
 
@@ -229,3 +232,39 @@ async def test_a_broken_or_missing_repository_never_stops_the_sweep(hub, repo, m
     monkeypatch.setattr(truth, "_git", lambda repo, *args: None)
     snap = await truth.sweep(hub.db, None)
     assert snap["unlinked"] == [] and snap["loose"] == [] and snap["moved"] == []
+
+
+def dated(repo: Path, name: str, when: str) -> None:
+    (repo / name).write_text(name)
+    git(repo, "add", name)
+    env = {**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}  # fmt: skip
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", name], check=True, env=env)
+
+
+async def test_old_commits_are_history_the_panel_is_one_fold_and_can_be_marked(hub, repo):
+    team = await setup(hub, repo)
+    async with hub.db.write() as c:
+        await c.execute("DELETE FROM hub_state WHERE key=?", (truth.SINCE_KEY,))
+    dated(repo, "before", (datetime.now(UTC) - timedelta(days=2)).isoformat())
+    assert (await truth.sweep(hub.db, None))["unlinked"] == []  # there before the first run
+    c_ = await login(hub)
+    url = "/dashboard/fragments/work/teams/kg2/truth"
+    assert (await c_.get(url)).text == ""  # all linked: no panel
+    async with hub.db.write() as c:  # as if the sweep was switched on yesterday
+        await truth._put(
+            c, truth.SINCE_KEY, {"": (datetime.now(UTC) - timedelta(days=1)).isoformat()}
+        )
+    for n in range(13):
+        dated(repo, f"after{n}", (datetime.now(UTC) - timedelta(hours=1)).isoformat())
+    assert (await truth.sweep(hub.db, None))["unlinked_n"] == 13
+    panel = (await c_.get(url)).text
+    assert "13 commits without a card" in panel and "<details data-remember" in panel
+    assert panel.count('data-qa="truth-unlinked"') == 10 and "+ 3 more" in panel
+    post = "/dashboard/work/teams/kg2/truth/history"
+    assert (await c_.post(post)).status_code == 403
+    assert (await team.call("e1", "POST", "/v1/teams/kg2/pipeline-history")).status_code == 403
+    assert (await c_.post(post, headers=HX)).text == ""
+    assert (await team.call("lead", "POST", "/v1/teams/kg2/pipeline-history")).status_code == 200
+    dated(repo, "newer", (datetime.now(UTC) + timedelta(seconds=60)).isoformat())
+    assert [u["subject"] for u in (await truth.sweep(hub.db, None))["unlinked"]] == ["newer"]
