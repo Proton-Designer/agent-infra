@@ -16,7 +16,7 @@ from typing import Any
 import typer
 
 from hub.agents import alias as alias_mod
-from hub.agents import brain_defaults, service
+from hub.agents import brain_defaults, chat_keys, service
 from hub.agents.service import AgentError
 from hub.auth import scopes as sc
 from hub.config import get_settings
@@ -41,6 +41,10 @@ role_app = typer.Typer(help="Roles (<role>@ addresses)", no_args_is_help=True)
 app.add_typer(role_app, name="role")
 slot_app = typer.Typer(help="Cloud-agent slots (/a/<slug>/mcp)", no_args_is_help=True)
 app.add_typer(slot_app, name="slot")
+chat_key_app = typer.Typer(
+    help="Per-chat identities behind one connector (HUB_CHAT_KEYS)", no_args_is_help=True
+)
+app.add_typer(chat_key_app, name="chat-key")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
@@ -379,6 +383,63 @@ def role_list(db: str | None = DbOption) -> None:
         holders = ", ".join(f"{h['agent']} ({h['presence']})" for h in r["holders"]) or "(nobody)"
         waiting = f"  [{r['queued']} waiting]" if r["queued"] else ""
         typer.echo(f"{r['role']:20} {holders}{waiting}")
+
+
+@chat_key_app.command("add")
+def chat_key_add(
+    name: str,
+    door: str = typer.Option(..., help="the connector agent it belongs to"),
+    purpose: str = typer.Option("", help="one line, shown on its passport"),
+    db: str | None = DbOption,
+) -> None:
+    """Make an identity behind a connector and print its key ONCE, with the line to paste into the chat's Instructions."""
+
+    async def fn(d: Database) -> dict[str, Any]:
+        return await chat_keys.create(d, "system-cli", name, door, purpose or None)
+
+    try:
+        made = _run(db, fn)
+    except chat_keys.ChatKeyError as e:
+        typer.echo(f"error: {e.message}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"created: {made['id']} (behind {made['door']})")
+    typer.echo(
+        "paste this into the chat, project, channel or gem Instructions (the key is shown only now):"
+    )
+    typer.echo(made["snippet"])
+    if not get_settings().chat_keys:
+        typer.echo(
+            "note: HUB_CHAT_KEYS is off here: the key does nothing until the hub runs with HUB_CHAT_KEYS=1"
+        )
+
+
+@chat_key_app.command("list")
+def chat_key_list(db: str | None = DbOption) -> None:
+    """Keyed identities by connector (never the keys)."""
+    got = _run(db, chat_keys.listing)
+    if not got:
+        typer.echo("no chat keys")
+        return
+    for k in got:
+        state = "active" if k["active"] else "revoked"
+        typer.echo(
+            f"{k['id']:24} {k['door_id']:28} {state:8} last used {k['last_used_at'] or 'never'}"
+        )
+
+
+@chat_key_app.command("revoke")
+def chat_key_revoke(name: str, db: str | None = DbOption) -> None:
+    """The key stops working and its identity is revoked."""
+
+    async def fn(d: Database) -> None:
+        await chat_keys.revoke(d, "system-cli", name)
+
+    try:
+        _run(db, fn)
+    except (chat_keys.ChatKeyError, AgentError) as e:
+        typer.echo(f"error: {e.message}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"revoked: {name}")
 
 
 def _connector_origin() -> str:

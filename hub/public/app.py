@@ -200,6 +200,13 @@ _TRACE_KINDS = frozenset(
 _trace_log = logging.getLogger("hub.public.mcp_trace")
 
 
+def _no_key(value: Any) -> Any:
+    """CHAT-KEYS: a key passed as a tool argument is a credential: never in a log."""
+    if isinstance(value, dict):
+        return {k: "[redacted]" if k == "agent_key" else _no_key(v) for k, v in value.items()}
+    return [_no_key(v) for v in value] if isinstance(value, list) else value
+
+
 def _trace(scope: Any, ctx: AuthContext, receive: Any, send: Any) -> tuple[Any, Any]:
     """Wrap receive/send to log one line per request: JSON-RPC methods, MCP headers, status, size, and the start of the
     response body. Never the Authorization header or a token."""
@@ -231,7 +238,7 @@ def _trace(scope: Any, ctx: AuthContext, receive: Any, send: Any) -> tuple[Any, 
                         "agent": ctx.agent_id,
                         "http_method": scope.get("method"),
                         "rpc": [
-                            {k: i.get(k) for k in ("method", "id", "params") if k in i}
+                            {k: _no_key(i.get(k)) for k in ("method", "id", "params") if k in i}
                             for i in items
                             if isinstance(i, dict)
                         ],

@@ -15,6 +15,7 @@
 <div class="seg" role="group" aria-label="Presence filter"><button type="button" data-f="" class="on">All</button><button type="button" data-f="online">Online</button><button type="button" data-f="offline">Offline</button></div><span id="agent-count" class="muted"></span>{% if src and src.available %}<select id="agent-team" aria-label="Team"><option value="">All teams</option>{% for t in team_of.values()|unique %}<option>{{ t }}</option>{% endfor %}</select><select id="agent-kind" aria-label="Kind"><option value="">All kinds</option><option>claude_code</option><option>claude_app</option><option>sdk_worker</option><option>voice</option></select><div class="seg" role="group" aria-label="Layout"><button type="button" data-layout="cards" class="on">Cards</button><button type="button" data-layout="table">Table</button></div>{% endif %}</div>
 {% include "console/_agent_groups.html" %}
 </section>
+{% if chat %}{% include "console/_chat_keys.html" %}{% endif %}
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 <script src="/dashboard/static/agents.js"></script>{% if src and src.available %}<script src="/dashboard/static/teams_tree.js"></script>{% endif %}<script src="/dashboard/static/teams.js"></script>
 {% endblock %}
