@@ -890,7 +890,7 @@
     S.rot = { a: 0, tx: 0, ty: 0 }; redraw2d(); resetFocus(500);
   }
   function two() { return Object.keys(G2.touches).slice(0, 2).map(function (k) { return G2.touches[k]; }); }
-  function spread(t) { return { d: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y), x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2 }; }
+  function spread(t) { return { d: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y), x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2, a: Math.atan2(t[1].y - t[0].y, t[1].x - t[0].x) }; }
   el.stage.addEventListener("pointerdown", function (e) {   // after the handler above, which resets S.panMoved
     if (!on2d() || e.target !== el.canvas.querySelector("canvas")) return;
     var p = at(e), turn = e.button === 2 || (e.button === 0 && e.ctrlKey);   // right-drag (or Control+drag) turns, left-drag pans
@@ -906,7 +906,9 @@
     if (!on2d()) return;
     if (G2.touches[e.pointerId]) G2.touches[e.pointerId] = at(e);
     if (G2.pinch && Object.keys(G2.touches).length > 1) {
-      var now = spread(two()), was = G2.pinch; panView(now.x - was.x, now.y - was.y); if (was.d > 0 && now.d > 0) zoomAbout(now.d / was.d, now); G2.pinch = now; return;
+      var now = spread(two()), was = G2.pinch; panView(now.x - was.x, now.y - was.y); if (was.d > 0 && now.d > 0) zoomAbout(now.d / was.d, now);
+      var da = now.a - was.a; if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI; if (Math.abs(da) > 0.002) turnView(da);   // two-finger twist rotates (touch has no right button)
+      G2.pinch = now; return;
     }
     var g = G2.drag; if (!g || g.id !== e.pointerId) return;
     var p = at(e);
