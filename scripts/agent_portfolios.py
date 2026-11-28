@@ -344,6 +344,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(c["agent_id"] for c in cards))
         return 0
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.existing is None:
+        print(
+            "note: without --existing, uploading over a note in Drive drops the librarian's abstract",
+            file=sys.stderr,
+        )
     for c in cards:
         note = render(c)
         old = a.existing / f"{c['agent_id']}.md" if a.existing else None
