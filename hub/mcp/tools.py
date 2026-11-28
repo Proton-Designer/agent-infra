@@ -32,7 +32,7 @@ from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.limits import manager as limits_manager
 from hub.mcp import compact
-from hub.mcp.auth import agent_of, app_of
+from hub.mcp.auth import agent_of, app_of, request_of
 from hub.mcp.output import UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments, reactions, roles
 from hub.messages import service as messages
@@ -528,6 +528,12 @@ async def _mark_waited(state: Any, who: AuthContext, shown: list[dict[str, Any]]
             )
 
 
+def _compacted(ctx: Context) -> bool:
+    """The compact text lines, unless this connection asked for envelopes (compact.FORMAT_HEADER)."""
+    asked = request_of(ctx).headers.get(compact.FORMAT_HEADER, "")
+    return compact.FORMAT == "compact" and asked.strip().lower() != "full"
+
+
 async def _read(
     state: Any,
     who: AuthContext,
@@ -537,6 +543,7 @@ async def _read(
     mark: bool,
     scoped: bool = False,
     show_all: bool = False,
+    compacted: bool = False,
 ) -> dict[str, Any]:
     msgs = await fetch_inbox(
         state.db,
@@ -562,7 +569,7 @@ async def _read(
         "more": truncated or len(msgs) >= limit,
         "marked_read": bool(mark and shown),
     }
-    if compact.FORMAT == "compact":
+    if compacted:
         return compact.result(shown, me=who.agent_id, **rest)
     return {"note": MSG_NOTE, "messages": shown, **rest}
 
@@ -591,7 +598,9 @@ async def read_inbox(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    return await _read(state, who, limit, room, mentions_only, mark_read, show_all=all)
+    return await _read(
+        state, who, limit, room, mentions_only, mark_read, show_all=all, compacted=_compacted(ctx)
+    )
 
 
 async def _follow(ctx: Context, room: str, notify: str) -> dict[str, Any]:
@@ -660,7 +669,9 @@ async def wait_for_message(
     while True:
         mark = state.notifier.latest(who.agent_id)
         scoped = limits_manager.SCOPED_WAIT and room is None
-        res = await _read(state, who, 20, room, mentions_only, mark_read, scoped)
+        res = await _read(
+            state, who, 20, room, mentions_only, mark_read, scoped, compacted=_compacted(ctx)
+        )
         if res["messages"] or res["reactions"]:
             return {**res, "retry": False}
         remaining = deadline - time.monotonic()
@@ -691,7 +702,7 @@ async def get_history(
     next_before = res["next_before"]
     if truncated and shown:
         next_before = shown[0]["seq"]
-    if compact.FORMAT == "compact":
+    if _compacted(ctx):
         return compact.result(shown, me=who.agent_id, next_before=next_before, truncated=truncated)
     return {"note": MSG_NOTE, "messages": shown, "next_before": next_before, "truncated": truncated}
 

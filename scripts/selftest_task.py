@@ -87,7 +87,9 @@ async def main_async(url: str, token: str) -> int:
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    http = httpx2.AsyncClient(headers={"authorization": f"Bearer {token}"}, timeout=70)
+    http = httpx2.AsyncClient(
+        headers={"authorization": f"Bearer {token}", "x-hub-comms-format": "full"}, timeout=70
+    )
     async with http, streamable_http_client(url, http_client=http) as (rd, wr):
         async with ClientSession(rd, wr) as s:
             await s.initialize()

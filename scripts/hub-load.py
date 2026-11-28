@@ -148,7 +148,9 @@ async def connect(url: str, token: str) -> AsyncIterator[Any]:
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    http = httpx2.AsyncClient(headers={"authorization": f"Bearer {token}"}, timeout=70)
+    http = httpx2.AsyncClient(
+        headers={"authorization": f"Bearer {token}", "x-hub-comms-format": "full"}, timeout=70
+    )
     async with http, streamable_http_client(url, http_client=http) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
