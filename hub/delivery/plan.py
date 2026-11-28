@@ -1,7 +1,9 @@
 """PLAN-METER: what the plan (not one agent) has left. Fed by the official `rate_limits` numbers of the Claude Code status line
 that the plugin and team hosts already post (hub/delivery/quota.py, only with HUB_QUOTA_AWARE=1).
 
-A reading older than STALE_S, or from a window that has reset, is UNKNOWN, never "plenty". Weekly pace = used % of the week over
+With no reading newer than STALE_S, or only windows that have reset, it is UNKNOWN, never "plenty". Use only rises
+inside a window, and an idle session keeps posting old figures: of the readings of the latest open window, the highest
+speaks, whichever session sent it and whenever. Weekly pace = used % of the week over
 elapsed % of the week. States:
   EXHAUSTED  week >= 95 % or 5-hour >= 95 %
   CONSERVE   5-hour >= 80 %, or the week is at or ahead of even pace (only once PACE_MIN_USED % is used: on the first day a few
@@ -29,6 +31,11 @@ PACE_MIN_USED = 10.0
 FIVE_CONSERVE, FIVE_EXHAUSTED, WEEK_EXHAUSTED = 80.0, 95.0, 95.0
 CALM_S = 1800  # an easing is only said once the louder state is this old: no line per wobble around a threshold
 DEFAULT_ACCOUNT = "main"
+SAME_WINDOW_S = 120  # sessions of one account name the same reset a little differently
+_READINGS = (
+    "SELECT five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
+    " WHERE account=?"
+)
 UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
 RANK = {NORMAL: 0, CONSERVE: 1, EXHAUSTED: 2}
 SPARK_W, SPARK_H = 120, 28
@@ -44,18 +51,37 @@ def _t(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def window(
+    rows: list[Any], pct: str, resets: str, now: datetime
+) -> tuple[float | None, str | None]:
+    """(highest %, reset time) of the latest window still open among `rows`. A figure without a reset time counts only
+    while fresh."""
+    ts, fresh = _iso(now), _iso(now - timedelta(seconds=STALE_S))
+    have = [r for r in rows if r[pct] is not None]
+    open_ = [r for r in have if r[resets] is not None and r[resets] > ts]
+    latest = max((r[resets] for r in open_), default=None)
+    if latest is not None:
+        floor = _iso(_t(latest) - timedelta(seconds=SAME_WINDOW_S))
+        open_ = [r for r in open_ if r[resets] >= floor]
+    undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
+    return max((r[pct] for r in open_ + undated), default=None), latest
+
+
 async def record_series(c: Any, row: dict[str, Any], account: str, now: datetime) -> None:
-    """Inside the transaction that stores the reading (`row` as hub.delivery.quota.record builds it)."""
-    at = _t(row["c"])
-    if now - at > timedelta(seconds=STALE_S):
+    """Inside the transaction that stores the reading (`row` as hub.delivery.quota.record builds it). A point holds the
+    account's figures (see `window`), not the one session's."""
+    if now - _t(row["c"]) > timedelta(seconds=STALE_S):
         return  # an old file read again: not a point of the series
-    bucket = _iso(datetime.fromtimestamp(at.timestamp() // BUCKET_S * BUCKET_S, UTC))
+    rows = await (await c.execute(_READINGS, (account,))).fetchall()
+    five, _ = window(rows, "five_hour_pct", "five_hour_resets_at", now)
+    week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
+    bucket = _iso(datetime.fromtimestamp(_t(row["c"]).timestamp() // BUCKET_S * BUCKET_S, UTC))
     await c.execute(
         "INSERT INTO plan_readings(account, bucket, at, five_hour_pct, seven_day_pct, seven_day_resets_at)"
         " VALUES (?,?,?,?,?,?) ON CONFLICT(account, bucket) DO UPDATE SET at=excluded.at,"
         " five_hour_pct=excluded.five_hour_pct, seven_day_pct=excluded.seven_day_pct,"
         " seven_day_resets_at=excluded.seven_day_resets_at WHERE excluded.at >= plan_readings.at",
-        (account, bucket, row["c"], row["f"], row["s"], row["sr"]),
+        (account, bucket, row["c"], five, week if week_resets else None, week_resets),
     )
     await c.execute(
         "DELETE FROM plan_readings WHERE at < ?", (_iso(now - timedelta(days=KEEP_DAYS)),)
@@ -94,24 +120,18 @@ def judge(
 async def usage(
     db: Database, account: str = DEFAULT_ACCOUNT, now: datetime | None = None
 ) -> dict[str, Any]:
-    """The newest fresh reading of any agent on `account`, judged. Figures that cannot be trusted are None."""
+    """The account's figures, judged. Figures that cannot be trusted are None."""
     now = now or datetime.now(UTC)
-    ts = _iso(now)
-    r = await db.fetchone(
-        "SELECT five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
-        " WHERE account=? ORDER BY captured_at DESC LIMIT 1",
-        (account,),
-    )
-    age = None if r is None else max(0, int((now - _t(r["captured_at"])).total_seconds()))
-    fresh = age is not None and age <= STALE_S
+    rows = await db.fetchall(_READINGS, (account,))
+    newest = max((r["captured_at"] for r in rows), default=None)
+    age = None if newest is None else max(0, int((now - _t(newest)).total_seconds()))
     five = week = None
     five_resets = week_resets = None
-    if r is not None and fresh:
-        five_resets, week_resets = r["five_hour_resets_at"], r["seven_day_resets_at"]
-        if r["five_hour_pct"] is not None and (five_resets is None or five_resets > ts):
-            five = r["five_hour_pct"]
-        if r["seven_day_pct"] is not None and week_resets is not None and week_resets > ts:
-            week = r["seven_day_pct"]
+    if age is not None and age <= STALE_S:
+        five, five_resets = window(rows, "five_hour_pct", "five_hour_resets_at", now)
+        week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
+        if week_resets is None:
+            week = None  # a week without its reset time has no pace
     said = judge(five, week, week_resets if week is not None else None, now)
     return {
         "account": account,
@@ -126,7 +146,7 @@ async def usage(
             "pace_ratio": said["pace_ratio"],
             "ahead_points": said["ahead_points"],
         },
-        "captured_at": None if r is None else r["captured_at"],
+        "captured_at": newest,
         "age_s": age,
     }
 

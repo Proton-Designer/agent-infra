@@ -47,7 +47,7 @@ def test_states_and_pace():
 async def test_usage_is_per_account_and_stale_or_reset_is_unknown(on: Hub):  # noqa: F811
     a, b, c = [await on.make(x) for x in ("a1", "b1", "c1")]
     await usage(on, a, 20, age=60, **week(30, 50))
-    await usage(on, b, 40, age=10, **week(31, 50))  # the newest of the account speaks
+    await usage(on, b, 40, age=10, **week(31, 50))  # the highest of the account speaks
     await usage(on, c, 90, account="work", **week(90, 50))
     main = await plan.usage(on.db)
     assert main["state"] == "NORMAL" and main["five_hour"] is not None
@@ -58,10 +58,27 @@ async def test_usage_is_per_account_and_stale_or_reset_is_unknown(on: Hub):  # n
     stale = await plan.usage(on.db, now=later)
     assert (stale["state"], stale["five_hour"], stale["seven_day"]) == ("UNKNOWN", None, None)
     assert (await plan.usage(on.db, "nobody"))["state"] == "UNKNOWN"
-    await usage(on, a, 99, resets_in=-5)  # that window is over: its figure says nothing
+    for t in (a, b):  # those windows are over: their figures say nothing
+        await usage(on, t, 99, resets_in=-5)
     assert (await plan.usage(on.db))["state"] == "UNKNOWN"
     points = await on.db.fetchone("SELECT COUNT(*) AS n FROM plan_readings")
     assert points is not None and points["n"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_an_idle_sessions_old_figures_do_not_make_the_plan_look_healthy(on: Hub):  # noqa: F811
+    a, b = [await on.make(x) for x in ("a1", "b1")]
+    ends = {"five_hour_resets_at": time.time() + 3600, **week(30, 50)}
+    await usage(on, a, 96, age=60, **ends)
+    await usage(on, b, 4, **ends)
+    got = await plan.usage(on.db)
+    assert got["state"] == "EXHAUSTED" and got["five_hour"] is not None
+    assert got["five_hour"]["used_pct"] == 96
+    point = await on.db.fetchone("SELECT COUNT(*) AS n FROM plan_readings")
+    last = await on.db.fetchone("SELECT five_hour_pct AS f FROM plan_readings ORDER BY at DESC")
+    assert point is not None and point["n"] >= 1 and last is not None and last["f"] == 96
+    later = datetime.now(UTC) + timedelta(seconds=plan.STALE_S - 30)  # a's reading is now old
+    assert (await plan.usage(on.db, now=later))["state"] == "EXHAUSTED"
 
 
 @pytest.mark.asyncio
@@ -89,7 +106,7 @@ async def test_a_change_of_state_is_said_once(on: Hub):  # noqa: F811
     for _ in range(3):
         await plan.watch(on.db, None)
     assert await said() == ["plan_conserve"]
-    await usage(on, a, 10, **week(20, 50))
+    await usage(on, a, 10, resets_in=9000, **week(20, 50))  # the next window
     await plan.watch(on.db, None)  # easing at once: not yet said
     assert await said() == ["plan_conserve"]
     async with on.db.write() as c:
