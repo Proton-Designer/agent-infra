@@ -360,6 +360,8 @@ async def move_task(
 ) -> dict[str, Any]:
     if stage not in cm.STAGES:
         raise HubError(422, f"stage one of {cm.STAGES}")
+    if note is not None and not isinstance(note, str):  # the REST body is free JSON
+        raise HubError(422, "note must be text")
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
     if not await _can_move(db, ctx, team, r):

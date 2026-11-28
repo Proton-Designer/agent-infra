@@ -526,3 +526,18 @@ async def test_a_callers_check_runs_before_a_progress_note(hub):
     after = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
     assert after["updated_at"] == before["updated_at"]
     assert await hub.db.fetchone("SELECT 1 FROM audit_log WHERE action='task.note'") is None
+
+
+async def test_a_move_with_a_note_that_is_not_text_is_refused_not_a_crash(hub):
+    """The REST body is free JSON: a number, list or object as `note` is 422 and records nothing, same stage or not."""
+    t = await make_team(hub)
+    tid = await card(t, "long job")
+    before = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    for stage in ("in_progress", "review"):
+        for note in (5, ["a"], {"a": 1}, True, 0):
+            r = await t.call(
+                "e1", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": stage, "note": note}
+            )
+            assert r.status_code == 422, (stage, note, r.status_code, r.text)
+    after = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    assert after["updated_at"] == before["updated_at"] and await state_of(hub, tid) == "working"
