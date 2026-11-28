@@ -24,7 +24,8 @@ ENVELOPE_SELECT = (
     "m.mentions, m.requires_ack, m.hop, m.created_at, "
     "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport, "
     "m.via_slots AS sender_slots, m.via_client AS sender_client, "
-    "(SELECT rm.role FROM role_messages rm WHERE rm.message_id = m.id) AS to_role "
+    "(SELECT rm.role FROM role_messages rm WHERE rm.message_id = m.id) AS to_role, "
+    "(SELECT p.door_id FROM personas p WHERE p.agent_id = m.sender_id) AS persona_of "
     "FROM messages m JOIN rooms r ON r.id = m.room_id JOIN agents a ON a.id = m.sender_id"
 )
 
@@ -69,6 +70,10 @@ def to_envelope(row: Any) -> dict[str, Any]:
         sender["via"] = via_label(
             row["sender_client"], row["sender_slots"]
         )  # hub-stamped from the grants as they were when the message was sent (migration 031)
+    if "persona_of" in row.keys() and row["persona_of"]:
+        sender["persona_of"] = row[
+            "persona_of"
+        ]  # CHAT-PERSONAS: a name the connector selected, said as such
     return {
         "id": row["id"],
         "seq": row["seq"],

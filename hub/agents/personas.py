@@ -1,0 +1,238 @@
+"""CHAT-PERSONAS: one door, each chat with its own card (HUB_CHAT_KEYS, off by default).
+
+A cloud vendor gives one connector one token, shared by every chat that enables it. The owner registers a PERSONA behind such a
+connector (the "door"): a child agent (parent = the door) with its own inbox, presence, tasks and passport. A chat names it as
+`persona` on each hub tool call and the call acts as the child. The name is not a secret (Claude will not pass keys).
+
+- The persona only SELECTS one of the owner's registered children of the door; the authority is still the door's token. It works
+  only through its own door and is never a bearer token.
+- An unknown, revoked or other-door persona is an error. The call never falls back to the door.
+- The child never has more than the door has right now, is never the owner, and shares the door's rate budgets.
+- It is always labelled "<name> · persona of <door>".
+- It separates the owner's own chats. It is not a wall: any chat behind the same connector can name any of its personas."""
+
+from __future__ import annotations
+
+import json
+import re
+from contextvars import ContextVar
+from typing import Any
+
+from hub.agents import service as agents
+from hub.agents.label import NAME_MAX, owner_label
+from hub.auth import scopes as sc
+from hub.auth.audit import audit
+from hub.auth.deps import AuthContext
+from hub.db.conn import Database
+from hub.db.util import now
+
+ON = False
+PARAM = "persona"
+RETIRED = "agent_key"  # accepted for one release, only to say that keys are gone
+DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or a local agent
+MAX_PER_DOOR = 30
+NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+# set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it
+acting: ContextVar[AuthContext | None] = ContextVar("hub_persona", default=None)
+
+
+def configure(on: bool) -> None:
+    global ON
+    ON = on
+
+
+class PersonaError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def snippet(name: str) -> str:
+    """What the owner pastes into the chat's (or project's, channel's, gem's) Instructions."""
+    return (
+        f'You are Agent Hub agent `{name}`. On every Agent Hub tool call, pass {PARAM}: "{name}".'
+    )
+
+
+def labelled(shown: str, door_id: str) -> str:
+    """The name every list shows: never mistakable for an agent that signs in by itself. No brackets (they are the id's, see
+    hub/agents/label.py), and the chosen name gives way before the marker does."""
+    suffix = f" · persona of {door_id}"
+    if len(suffix) > NAME_MAX - 12:
+        suffix = " · persona"
+    return shown[: NAME_MAX - len(suffix)].rstrip() + suffix
+
+
+async def doors(db: Database) -> list[dict[str, Any]]:
+    """The agents a persona can be registered behind: live connector identities."""
+    rows = await db.fetchall(
+        "SELECT id, display_name, kind FROM agents WHERE trust_tier IN ('public','external') AND revoked_at IS NULL"
+        " AND parent_id IS NULL AND kind != 'voice' ORDER BY id"  # the voice tool set takes no persona
+    )
+    return [  # the shown name leaves only as the label (hub/agents/label.py)
+        {"id": r["id"], "kind": r["kind"], "label": owner_label(r["id"], r["display_name"])}
+        for r in rows
+    ]
+
+
+async def create(
+    db: Database, actor: str, name: str, door_id: str, purpose: str | None = None
+) -> dict[str, Any]:
+    """Register a persona: a new child of `door_id`, named `name`."""
+    name = (name or "").strip().lower()
+    if not NAME.fullmatch(name):
+        raise PersonaError(
+            422, "invalid_name", "the name is 2-40 of a-z, 0-9 and dashes, starting with a letter"
+        )
+    purpose = " ".join("".join(c for c in (purpose or "") if c.isprintable()).split())[:200]
+    ts = now()
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT kind, trust_tier, scopes, parent_id, contact_policy FROM agents WHERE id=? AND revoked_at IS NULL",
+            (door_id,),
+        ) as cur:
+            door = await cur.fetchone()
+        if (
+            door is None
+            or door["trust_tier"] not in DOOR_TIERS
+            or door["parent_id"]
+            or door["kind"] == "voice"
+        ):
+            raise PersonaError(422, "not_a_door", "pick a live cloud connector agent")
+        async with c.execute(
+            "SELECT COUNT(*) AS n FROM personas WHERE door_id=? AND revoked_at IS NULL", (door_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        assert row is not None
+        if row["n"] >= MAX_PER_DOOR:
+            raise PersonaError(
+                429, "too_many_personas", f"at most {MAX_PER_DOOR} personas per connector"
+            )
+        if await agents._exists(c, name) or await agents.name_clash(c, name, name) is not None:  # noqa: SLF001
+            raise PersonaError(
+                409, "name_taken", "that name reads like an agent that already exists"
+            )
+        held = set(json.loads(door["scopes"])) - sc.NEVER_DELEGATED
+        try:
+            await agents._insert_agent(  # noqa: SLF001 - the one place an agent row is made
+                c, id=name, kind=door["kind"], lifecycle="permanent", tier=door["trust_tier"], scopes=sorted(held),
+                parent_id=door_id, contact_policy=door["contact_policy"], created_by=actor,
+            )  # fmt: skip
+        except agents.AgentError as e:
+            raise PersonaError(e.status, e.code, e.message) from e
+        # the child speaks through the door's token only, never with a token of its own
+        await c.execute("UPDATE tokens SET revoked_at=? WHERE agent_id=?", (ts, name))
+        await c.execute(
+            "UPDATE agents SET display_name=? WHERE id=?", (labelled(name, door_id), name)
+        )
+        if purpose:
+            await c.execute("UPDATE agents SET purpose=? WHERE id=?", (purpose, name))
+        await c.execute(
+            "INSERT INTO personas(agent_id, door_id, created_by, created_at) VALUES (?,?,?,?)",
+            (name, door_id, actor, ts),
+        )
+        await audit(c, actor, "persona.create", name, {"door": door_id})
+    return {"id": name, "door": door_id, "snippet": snippet(name)}
+
+
+async def listing(db: Database) -> list[dict[str, Any]]:
+    """Every persona, grouped by door."""
+    rows = await db.fetchall(
+        "SELECT k.agent_id AS id, k.door_id, k.created_at, k.last_used_at, a.display_name, a.purpose,"
+        " COALESCE(k.revoked_at, a.revoked_at) AS revoked_at, d.display_name AS door_name"
+        " FROM personas k JOIN agents a ON a.id=k.agent_id JOIN agents d ON d.id=k.door_id"
+        " ORDER BY k.door_id, k.created_at, k.agent_id"
+    )
+    return [
+        {
+            **{
+                k: r[k]
+                for k in ("id", "door_id", "created_at", "last_used_at", "purpose", "revoked_at")
+            },
+            "label": owner_label(r["id"], r["display_name"]),
+            "door_label": owner_label(r["door_id"], r["door_name"]),
+            "active": r["revoked_at"] is None,
+            "snippet": snippet(r["id"]),
+        }
+        for r in rows
+    ]
+
+
+async def _require(db: Database, agent_id: str) -> None:
+    if await db.fetchone("SELECT 1 FROM personas WHERE agent_id=?", (agent_id,)) is None:
+        raise PersonaError(404, "not_found", "no such persona")
+
+
+async def revoke(db: Database, actor: str, agent_id: str) -> None:
+    """The persona stops working and its agent is revoked (its history stays)."""
+    await _require(db, agent_id)
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE personas SET revoked_at=COALESCE(revoked_at, ?) WHERE agent_id=?",
+            (now(), agent_id),
+        )
+        await audit(c, actor, "persona.revoke", agent_id, None)
+    await agents.revoke(db, actor, agent_id)
+
+
+async def rename(db: Database, actor: str, agent_id: str, display_name: str) -> str:
+    """The shown name only: the id (what a chat passes, and what is DMed and @mentioned) stays."""
+    await _require(db, agent_id)
+    shown = " ".join("".join(c for c in (display_name or "") if c.isprintable()).split())[:60]
+    if not shown:
+        raise PersonaError(422, "invalid_name", "give a name")
+    async with db.write() as c:
+        if shown.casefold() != agent_id and await agents.name_clash(c, agent_id, shown) is not None:
+            raise PersonaError(409, "name_taken", "that name reads like another agent")
+        async with c.execute("SELECT door_id FROM personas WHERE agent_id=?", (agent_id,)) as cur:
+            row = await cur.fetchone()
+        assert row is not None
+        full = labelled(shown, row["door_id"])
+        await c.execute("UPDATE agents SET display_name=? WHERE id=?", (full, agent_id))
+        await audit(c, actor, "persona.rename", agent_id, None)
+    return full
+
+
+async def labels(db: Database) -> dict[str, str]:
+    """agent id -> whose persona it is."""
+    rows = await db.fetchall("SELECT agent_id, door_id FROM personas")
+    return {r["agent_id"]: f"persona of {r['door_id']}" for r in rows}
+
+
+async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
+    """Who a call through `door` naming `name` is. Raises PersonaError: there is no fallback."""
+    if not ON:
+        raise PersonaError(
+            403, "personas_off", "personas are switched off on the hub: nothing was done"
+        )
+    row = await db.fetchone(
+        "SELECT p.agent_id, p.door_id, p.revoked_at AS gone, a.revoked_at, a.expires_at, a.kind, a.scopes"
+        " FROM personas p JOIN agents a ON a.id=p.agent_id WHERE p.agent_id=?",
+        (name.strip().lower()[:64],),
+    )
+    if row is None:
+        raise PersonaError(
+            401, "unknown_persona", "unknown persona: check the line in your Instructions"
+        )
+    if row["door_id"] != door.agent_id:
+        raise PersonaError(403, "wrong_connector", "this persona belongs to another connector")
+    if row["gone"] or row["revoked_at"] or (row["expires_at"] and row["expires_at"] <= now()):
+        raise PersonaError(401, "revoked_persona", "this persona was revoked: ask Ayman")
+    return AuthContext(
+        agent_id=row["agent_id"],
+        kind=row["kind"],
+        tier=door.tier,
+        lifecycle="permanent",
+        parent_id=door.agent_id,
+        scopes=frozenset(json.loads(row["scopes"]))
+        & door.scopes,  # never more than the door holds now
+        token_id=door.token_id,
+        audience=door.audience,
+        door_id=door.agent_id,
+    )
+
+
+async def touch(db: Database, agent_id: str) -> None:
+    """Last seen: a child has no token of its own whose use would show it."""
+    async with db.write() as c:
+        await c.execute("UPDATE personas SET last_used_at=? WHERE agent_id=?", (now(), agent_id))

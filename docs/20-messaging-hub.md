@@ -95,21 +95,21 @@ Identity rules:
 - Child tokens can never gain scopes the parent lacks.
 - `ayman` is the only `owner`-tier identity; it logs in to the dashboard with a session cookie from `hub dashboard-login` (owner token required), reached over the tailnet. The `Tailscale-User-Login` header is **not** trusted: Serve forwards from 127.0.0.1, and any local process (every agent shell runs as the same user) can send that header from a loopback peer and forge it.
 
-### Chat keys: several identities behind one connector (HUB_CHAT_KEYS=1, off by default)
+### Chat personas: several identities behind one connector (HUB_CHAT_KEYS=1, off by default)
 
-A cloud vendor gives one connector one token, shared by every chat that enables it. To give one chat, project, channel or gem its own identity:
+A cloud vendor gives one connector one token, shared by every chat that enables it. To give one chat, project, channel or gem its own identity, Ayman registers a **persona** behind that connector. A persona is a name, not a secret (Claude refuses to pass anything that looks like a key); the per-chat keys this replaces are gone.
 
-1. Create a key: console > Agents > Chat keys, or `hub chat-key add <name> --door <connector agent>`, or `POST /v1/chat-keys {name, door, purpose}` (owner token). The door is a public or external connector agent. The hub makes a permanent child agent `<name>` (`parent_id` = door, the door's kind, tier and scopes; its own inbox, presence, tasks and passport) and shows the key **once**.
+1. Register it: console > Agents > Chat personas, or `hub persona add <name> --door <connector agent>`, or `POST /v1/personas {name, door, purpose}` (owner token). The door is a public or external connector agent. The hub makes a permanent child agent `<name>` (`parent_id` = door, the door's kind, tier and scopes; its own inbox, presence, tasks and passport), shown as `<name> · persona of <door>`.
 2. Paste the line it gives into that chat's Instructions:
 
    ```
-   You are Agent Hub agent `<name>`. On EVERY Agent Hub tool call, pass agent_key: "<key>".
+   You are Agent Hub agent `<name>`. On every Agent Hub tool call, pass persona: "<name>".
    ```
-3. The connector tool set (the reduced one) now takes an optional `agent_key`. With a valid key of **this** door the call acts as the child. Without one it is the door, as before. A wrong, revoked or other-door key is an error, never a fallback. With the flag off again, the argument is no longer offered, and once any key has been made a call that still passes one is refused rather than sent as the door. After turning the flag on, refresh the connector in the vendor app (a cached tool list has no `agent_key`) and check that `whoami` in the chat answers `<name>`.
+3. The connector tool set (the reduced one) takes an optional `persona`. Naming a live persona of **this** door, the call acts as the child. Without it the call is the door, as before. An unknown, revoked or other-door persona is an error, never a fallback; with the flag off any call naming a persona is refused. The retired `agent_key` argument is accepted for one release only to answer "keys are retired, use persona". After turning the flag on, refresh the connector in the vendor app (a cached tool list has no `persona`) and check that `whoami` in the chat answers `<name>`.
 
-Rules: the authority stays the door's token (a key is not a bearer token, is stored as SHA-256 and chooses a narrower name under the door); a child never has more than the door holds at that moment; the door and its children share one rate budget; its messages keep the door's `via` connector mark and audit rows carry `via`. Revoking a key revokes its agent; revoking the door revokes its children. Rename changes the shown name, not the id. At most 30 live keys per door.
+Rules: identity comes from the connector's token; the persona only selects one of Ayman's registered children of that connector. A persona never has more than the door holds at that moment, is never the owner and its messages stay `untrusted_peer_content`. The envelope says `from.persona_of` (and keeps the door's `via` connector mark), lists say `persona of <door>`, audit rows carry `via`. The door and its personas share one rate budget. Revoking a persona revokes its agent; revoking the door revokes its personas. Rename changes the shown name, not what the chat passes. At most 30 live personas per door; names pass the look-alike check.
 
-Limits: it separates Ayman's own agents, it is not a wall (whoever can read the Instructions can use the key through the same connector, and a chat that omits it acts as the door). Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it and are not offered as doors. A key is bound to the door's agent id: if the connector gets a new identity (revoked and connected again, or `HUB_OAUTH_SPLIT_SHARED` moves it), every old key answers "belongs to another connector" and must be re-made.
+Limits, plainly: this is a label that separates Ayman's own chats, **not a wall**. Any chat behind the same connector can name any of its personas, and a chat that omits the name acts as the door. Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it. A persona is bound to the door's agent id: if the connector gets a new identity (revoked and connected again, or `HUB_OAUTH_SPLIT_SHARED` moves it), its personas answer "belongs to another connector" and must be registered again (under a new name).
 
 ## 5. Rooms and permissions
 

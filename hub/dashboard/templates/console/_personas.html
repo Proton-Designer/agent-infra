@@ -1,0 +1,19 @@
+{# CHAT-PERSONAS: identities behind one cloud connector. Names and purposes are untrusted text: never mark them safe. #}
+<section class="wide t-card" id="personas" data-qa="personas">
+<h2>Chat personas <span class="muted">give one chat, project or channel its own name behind a shared connector. A label, not a wall: no secret.</span></h2>
+{% if chat.error %}<p class="err" role="alert" data-qa="persona-error">{{ chat.error }}</p>{% endif %}
+{% if chat.made %}<div role="status" data-qa="persona-made"><p><b>{{ chat.made.id }}</b> is ready. Paste this line into its Instructions:</p>
+<pre><code data-qa="persona-snippet">{{ chat.made.snippet }}</code></pre></div>{% endif %}
+{% if chat.doors %}<form class="row" hx-post="/dashboard/personas" hx-target="#personas" hx-swap="outerHTML" data-qa="persona-form">
+<input name="name" required maxlength="40" pattern="[a-z][a-z0-9-]{1,39}" placeholder="name, e.g. research" aria-label="Name" autocomplete="off">
+<select name="door" aria-label="Connector">{% for d in chat.doors %}<option value="{{ d.id }}">{{ d.label }}</option>{% endfor %}</select>
+<input name="purpose" maxlength="200" placeholder="purpose (optional)" aria-label="Purpose" autocomplete="off">
+<button type="submit" class="t-btn primary">Add persona</button></form>
+{% else %}<p class="muted">No cloud connector has signed in yet.</p>{% endif %}
+{% for door, items in chat['personas']|groupby('door_id') %}<h3 class="sub">{{ items[0].door_label }}</h3>
+<ul>{% for k in items %}<li data-qa="persona" data-qa-id="{{ k.id }}" class="row"><b>{{ k.label }}</b>
+<span class="muted">{% if k.purpose %}{{ k.purpose }} · {% endif %}{% if not k.active %}revoked{% elif k.last_used_at %}last used {{ k.last_used_at|w12 }}{% else %}not used yet{% endif %}</span>
+{% if k.active %}<details class="inline"><summary>Instructions line</summary><pre><code>{{ k.snippet }}</code></pre></details>
+<form class="inline" hx-post="/dashboard/personas/{{ k.id|urlencode }}/rename" hx-target="#personas" hx-swap="outerHTML"><input name="display_name" required maxlength="60" placeholder="new name" aria-label="New name for {{ k.id }}"><button type="submit">Rename</button></form>
+<form class="inline" hx-post="/dashboard/personas/{{ k.id|urlencode }}/revoke" hx-target="#personas" hx-swap="outerHTML" hx-confirm="Revoke the persona {{ k.id }}? Its chat can no longer use this name."><button type="submit" data-qa="persona-revoke">Revoke</button></form>{% endif %}</li>{% endfor %}</ul>{% endfor %}
+</section>

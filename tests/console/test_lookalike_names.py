@@ -162,9 +162,9 @@ KNOWN_READERS: dict[str, int] = {
     "agents/router.py": 6,
     "agents/service.py": 21,
     "console/agents.py": 3,
-    "console/agents_router.py": 8,  # + the chat-key rename form field
-    "agents/chat_keys.py": 8,  # doors and listing: through owner_label; rename writes it (name_clash checked)
-    "agents/chat_keys_api.py": 2,  # the rename body only
+    "console/agents_router.py": 8,  # + the persona rename form field
+    "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
+    "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,
     "console/picker.py": 1,
     "console/register.py": 4,

@@ -15,7 +15,7 @@ from mcp_types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from hub.agents import chat_keys
+from hub.agents import personas
 from hub.delivery import admission, handoffs
 from hub.mcp import compact, keyed, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
@@ -83,7 +83,7 @@ def _build(reduced: bool) -> MCPServer:
             continue  # W2-15
         if name == "list_roles" and not roles.ON:
             continue  # TASK-242
-        # CHAT-KEYS: connectors get the optional agent_key; the local tool set is unchanged
+        # CHAT-PERSONAS: connectors get the optional persona; the local tool set is unchanged
         server.add_tool(
             keyed.keyed(name, spec.fn) if reduced else spec.fn,
             name=name,
@@ -97,10 +97,12 @@ def _build(reduced: bool) -> MCPServer:
                 open_world_hint=False,
             ),
         )
-        if reduced and not chat_keys.ON:  # accepted (to be refused), not offered
+        if reduced:  # accepted (to be refused), not offered
             tool = server._tool_manager.get_tool(name)  # noqa: SLF001 - as _build_gemini does
             assert tool is not None
-            tool.parameters["properties"].pop(chat_keys.PARAM, None)
+            tool.parameters["properties"].pop(personas.RETIRED, None)
+            if not personas.ON:
+                tool.parameters["properties"].pop(personas.PARAM, None)
     return server
 
 

@@ -1,4 +1,4 @@
-"""CHAT-KEYS: one connector token, several identities. In-process hub; the "door" is a public-tier connector agent."""
+"""CHAT-PERSONAS: one connector token, several named identities. In-process hub; the "door" is a public-tier connector agent."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from hub.agents import chat_keys
+from hub.agents import personas
 from hub.agents.service import create_permanent
 from hub.auth import scopes as sc
 from hub.cli import app as cli
@@ -32,11 +32,12 @@ async def env_with(tmp_path, on: bool = True) -> AsyncIterator[Env]:
                 await env.agent("peer")
                 yield env
         finally:
-            chat_keys.configure(False)
+            personas.configure(False)
 
 
 async def make(env: Env, name: str, door: str = DOOR) -> str:
-    return (await chat_keys.create(env.app.state.db, "ayman", name, door, f"{name} chat"))["key"]
+    await personas.create(env.app.state.db, "ayman", name, door, f"{name} chat")
+    return name
 
 
 async def call(s: Any, tool: str, /, **args: Any) -> tuple[bool, Any]:
@@ -50,7 +51,7 @@ async def ok(s: Any, tool: str, /, **args: Any) -> Any:
     return out
 
 
-async def test_one_token_and_two_keys_are_two_senders_with_two_inboxes(tmp_path):
+async def test_one_token_and_two_personas_are_two_senders_with_two_inboxes(tmp_path):
     async with env_with(tmp_path) as env:
         db = env.app.state.db
         async with db.write() as c:  # the door signed in over OAuth
@@ -61,12 +62,12 @@ async def test_one_token_and_two_keys_are_two_senders_with_two_inboxes(tmp_path)
             )
         duet, research = await make(env, "duet-bot"), await make(env, "research")
         async with env.session(DOOR) as door, env.session("peer") as peer:
-            me = await ok(door, "whoami", agent_key=duet)
+            me = await ok(door, "whoami", persona=duet)
             assert (me["id"], me["parent_id"], me["tier"]) == ("duet-bot", DOOR, "public")
-            assert (await ok(door, "whoami", agent_key=research))["id"] == "research"
-            assert (await ok(door, "whoami"))["id"] == DOOR  # no key: the door, as before
-            await ok(door, "send", to_agent="peer", text="from duet", agent_key=duet)
-            await ok(door, "send", to_agent="peer", text="from research", agent_key=research)
+            assert (await ok(door, "whoami", persona=research))["id"] == "research"
+            assert (await ok(door, "whoami"))["id"] == DOOR  # no persona: the door, as before
+            await ok(door, "send", to_agent="peer", text="from duet", persona=duet)
+            await ok(door, "send", to_agent="peer", text="from research", persona=research)
             await ok(door, "send", to_agent="peer", text="from the door")
             got = (await ok(peer, "read_inbox"))["messages"]
             assert [(m["from"]["id"], m["content"]) for m in got] == [
@@ -75,18 +76,22 @@ async def test_one_token_and_two_keys_are_two_senders_with_two_inboxes(tmp_path)
             assert all("claude.ai" in m["from"]["via"] for m in got), (
                 got
             )  # the connector stays visible
+            assert [m["from"].get("persona_of") for m in got] == [DOOR, DOOR, None]
+            assert {m["trust"] for m in got} == {"untrusted_peer_content"}
+            shown = (await ok(peer, "list_agents"))["agents"]
+            assert next(a for a in shown if a["id"] == "duet-bot")["via"] == f"persona of {DOOR}"
             await ok(peer, "send", to_agent="duet-bot", text="to duet only")
-            mine = (await ok(door, "read_inbox", agent_key=duet))["messages"]
+            mine = (await ok(door, "read_inbox", persona=duet))["messages"]
             assert [m["content"] for m in mine] == ["to duet only"]
-            for kw in ({"agent_key": research}, {}):
+            for kw in ({"persona": research}, {}):
                 assert (await ok(door, "read_inbox", **kw))["messages"] == [], kw
 
         audits = await db.fetchall("SELECT agent_id, action, detail FROM audit_log")
         sent = [a for a in audits if a["action"] == "mcp.send" and a["agent_id"] == "duet-bot"]
         assert sent and json.loads(sent[0]["detail"])["via"] == DOOR
-        everything = json.dumps([dict(a) for a in audits])
-        assert duet not in everything and research not in everything
-        # the key is no bearer token, and the child has no token of its own
+        name = await db.fetchone("SELECT display_name FROM agents WHERE id='duet-bot'")
+        assert name is not None and name["display_name"] == f"duet-bot · persona of {DOOR}"
+        # a name is no bearer token, and the child has no token of its own
         assert (
             await db.fetchone(
                 "SELECT 1 FROM tokens WHERE agent_id='duet-bot' AND revoked_at IS NULL"
@@ -103,36 +108,39 @@ async def test_one_token_and_two_keys_are_two_senders_with_two_inboxes(tmp_path)
         assert r.status_code == 401
 
 
-async def test_a_wrong_key_is_an_error_and_never_falls_back_to_the_door(tmp_path):
+async def test_a_wrong_persona_is_an_error_and_never_falls_back_to_the_door(tmp_path):
     async with env_with(tmp_path) as env:
         db = env.app.state.db
         duet, foreign = await make(env, "duet-bot"), await make(env, "gpt-notes", OTHER)
         gone = await make(env, "old-one")
-        await chat_keys.revoke(db, "ayman", "old-one")
+        await personas.revoke(db, "ayman", "old-one")
         async with env.session(DOOR) as door, env.session("peer") as peer:
-            for key, why in (
-                ("ahc_nope", "unknown"),
+            for name, why in (
+                ("nobody-here", "unknown"),
+                ("peer", "unknown"),  # an agent that is no persona cannot be named
                 (foreign, "another connector"),
                 (gone, "revoked"),
             ):
-                bad, out = await call(door, "send", to_agent="peer", text="x", agent_key=key)
+                bad, out = await call(door, "send", to_agent="peer", text="x", persona=name)
                 assert bad and why in str(out), (why, out)
+            bad, out = await call(door, "send", to_agent="peer", text="x", agent_key="ahc_old")
+            assert bad and "keys are retired, use persona" in str(out), out
             assert (await ok(peer, "read_inbox"))["messages"] == []
         async with env.session(OTHER) as other:  # the right door for it
-            assert (await ok(other, "whoami", agent_key=foreign))["id"] == "gpt-notes"
-            bad, _ = await call(other, "whoami", agent_key=duet)
+            assert (await ok(other, "whoami", persona=foreign))["id"] == "gpt-notes"
+            bad, _ = await call(other, "whoami", persona=duet)
             assert bad
 
 
-async def test_a_key_never_gives_more_than_the_door_holds_now(tmp_path):
+async def test_a_persona_never_has_more_than_the_door_holds_now(tmp_path):
     async with env_with(tmp_path) as env:
         db = env.app.state.db
         key = await make(env, "duet-bot")
         async with db.write() as c:
             await c.execute("UPDATE agents SET scopes='[\"hub:read\"]' WHERE id=?", (DOOR,))
         async with env.session(DOOR) as door:
-            assert (await ok(door, "whoami", agent_key=key))["scopes"] == ["hub:read"]
-            bad, out = await call(door, "send", to_agent="peer", text="x", agent_key=key)
+            assert (await ok(door, "whoami", persona=key))["scopes"] == ["hub:read"]
+            bad, out = await call(door, "send", to_agent="peer", text="x", persona=key)
             assert bad and "hub:send" in str(out), out
 
 
@@ -145,16 +153,19 @@ async def test_only_connectors_are_offered_the_argument_and_only_with_the_flag(t
                 async with env.session(who) as s:
                     tools = (await s.list_tools()).tools
                     offered = {
-                        chat_keys.PARAM in t.input_schema.get("properties", {}) for t in tools
+                        personas.PARAM in t.input_schema.get("properties", {}) for t in tools
                     }
                     assert offered == {expected}, (on, who)
+                    assert all(
+                        personas.RETIRED not in t.input_schema.get("properties", {}) for t in tools
+                    )
                     send = next(t for t in tools if t.name == "send")
                     assert (
                         "text" in send.input_schema["properties"]
                     )  # the tool's own arguments stay
 
 
-async def test_the_door_and_its_keys_spend_one_budget(tmp_path):
+async def test_the_door_and_its_personas_spend_one_budget(tmp_path):
     from hub.limits.manager import _budget
 
     async with env_with(tmp_path) as env:
@@ -167,7 +178,7 @@ async def test_the_door_and_its_keys_spend_one_budget(tmp_path):
             agent_id=DOOR, kind="claude_app", tier="public", lifecycle="permanent", parent_id=None,
             scopes=frozenset(json.loads(row["scopes"])), token_id="t",
         )  # fmt: skip
-        child = await chat_keys.resolve(db, door, key)
+        child = await personas.resolve(db, door, key)
         assert _budget(child) == _budget(door) == DOOR
 
 
@@ -180,10 +191,10 @@ async def test_names_are_checked_and_only_connectors_can_be_doors(tmp_path):
             ("peer", DOOR, "name_taken"),
             ("Bad Name", DOOR, "invalid_name"),
             ("fine", "peer", "not_a_door"),
-            ("fine", "duet-bot", "not_a_door"),  # a key cannot be hung under a keyed agent
+            ("fine", "duet-bot", "not_a_door"),  # no persona under a persona
         ):
-            with pytest.raises(chat_keys.ChatKeyError) as e:
-                await chat_keys.create(db, "ayman", name, door)
+            with pytest.raises(personas.PersonaError) as e:
+                await personas.create(db, "ayman", name, door)
             assert e.value.code == code, (name, door, e.value.code)
 
 
@@ -219,47 +230,37 @@ async def test_the_owner_manages_keys_in_the_console_and_the_admin_api(tmp_path)
         async with web:
             assert (await web.post("/dashboard/login", data={"token": admin})).status_code == 303
             page = (await web.get("/dashboard/agents")).text
-            assert 'data-qa="chat-key-form"' in page and DOOR in page
+            assert 'data-qa="persona-form"' in page and DOOR in page
             form = {"name": "research", "door": DOOR, "purpose": "reads papers"}
             assert (
-                await web.post("/dashboard/chat-keys", data=form)
+                await web.post("/dashboard/personas", data=form)
             ).status_code == 403  # no HX header
             hx = {"HX-Request": "true"}
-            r = await web.post("/dashboard/chat-keys", data=form, headers=hx)
-            assert (
-                r.status_code == 200
-                and "agent_key" in r.text
-                and r.headers["cache-control"] == "no-store"
-            )
-            key = r.text.split("agent_key: &#34;")[1].split("&#34;")[0]
-            assert key.startswith(chat_keys.PREFIX)
-            assert key not in (await web.get("/dashboard/agents")).text  # shown once
+            r = await web.post("/dashboard/personas", data=form, headers=hx)
+            assert r.status_code == 200 and "persona: &#34;research&#34;" in r.text, r.text
             r = await web.post(
-                "/dashboard/chat-keys/research/rename",
+                "/dashboard/personas/research/rename",
                 data={"display_name": "Paper reader"},
                 headers=hx,
             )
-            assert "Paper reader" in r.text
-            r = await web.post("/dashboard/chat-keys/research/revoke", headers=hx)
-            assert "revoked" in r.text and 'data-qa="chat-key-revoke"' not in r.text
+            assert f"Paper reader · persona of {DOOR}" in r.text
+            r = await web.post("/dashboard/personas/research/revoke", headers=hx)
+            assert "revoked" in r.text and 'data-qa="persona-revoke"' not in r.text
 
         api = httpx.AsyncClient(transport=httpx.ASGITransport(app=env.app), base_url=base)
         async with api:
             h = {"Authorization": f"Bearer {admin}"}
-            denied = await api.get("/v1/chat-keys", headers={"Authorization": f"Bearer {local}"})
+            denied = await api.get("/v1/personas", headers={"Authorization": f"Bearer {local}"})
             assert denied.status_code == 403
             made = await api.post(
-                "/v1/chat-keys", json={"name": "duet-bot", "door": DOOR}, headers=h
+                "/v1/personas", json={"name": "duet-bot", "door": DOOR}, headers=h
             )
-            assert made.status_code == 201 and made.json()["key"] in made.json()["snippet"], (
+            assert made.status_code == 201 and 'persona: "duet-bot"' in made.json()["snippet"], (
                 made.text
             )
-            listed = (await api.get("/v1/chat-keys", headers=h)).json()["keys"]
+            listed = (await api.get("/v1/personas", headers=h)).json()["personas"]
             assert {k["id"]: k["active"] for k in listed} == {"research": False, "duet-bot": True}
-            assert "key_hash" not in json.dumps(listed) and made.json()["key"] not in json.dumps(
-                listed
-            )
-            assert (await api.delete("/v1/chat-keys/duet-bot", headers=h)).status_code == 200
+            assert (await api.delete("/v1/personas/duet-bot", headers=h)).status_code == 200
 
 
 def test_the_cli_adds_lists_and_revokes(tmp_path):
@@ -270,18 +271,19 @@ def test_the_cli_adds_lists_and_revokes(tmp_path):
         "agent", "create", DOOR, "--kind", "claude_app", "--tier", "public", "--scopes", "hub:read"
     )
     assert r.exit_code == 0, r.output
-    made = run("chat-key", "add", "duet-bot", "--door", DOOR)
-    assert made.exit_code == 0 and f'agent_key: "{chat_keys.PREFIX}' in made.output, made.output
-    listed = run("chat-key", "list").output
-    assert "duet-bot" in listed and "active" in listed and chat_keys.PREFIX not in listed
-    assert run("chat-key", "revoke", "duet-bot").exit_code == 0
-    assert "revoked" in run("chat-key", "list").output
-    assert run("chat-key", "add", "x2", "--door", "nobody").exit_code == 2
+    made = run("persona", "add", "duet-bot", "--door", DOOR)
+    assert made.exit_code == 0 and 'persona: "duet-bot"' in made.output, made.output
+    listed = run("persona", "list").output
+    assert "duet-bot" in listed and "active" in listed
+    assert run("persona", "rename", "duet-bot", "Duet").exit_code == 0
+    assert run("persona", "revoke", "duet-bot").exit_code == 0
+    assert "revoked" in run("persona", "list").output
+    assert run("persona", "add", "x2", "--door", "nobody").exit_code == 2
 
 
-async def test_with_the_flag_off_again_a_passed_key_is_refused_never_sent_as_the_door(tmp_path):
+async def test_with_the_flag_off_a_named_persona_is_refused_never_sent_as_the_door(tmp_path):
     async with env_with(tmp_path) as env:
-        key, tokens = await make(env, "duet-bot"), dict(env.tokens)
+        name, tokens = await make(env, "duet-bot"), dict(env.tokens)
     with pytest.MonkeyPatch.context() as m:  # the same hub, restarted with the flag off
         m.setenv("HUB_CHAT_KEYS", "0")
         async with (
@@ -290,18 +292,64 @@ async def test_with_the_flag_off_again_a_passed_key_is_refused_never_sent_as_the
             env.session("peer", tokens["peer"]) as peer,
         ):
             send = next(t for t in (await door.list_tools()).tools if t.name == "send")
-            assert chat_keys.PARAM not in send.input_schema["properties"]
-            bad, out = await call(door, "send", to_agent="peer", text="x", agent_key=key)
+            assert personas.PARAM not in send.input_schema["properties"]
+            bad, out = await call(door, "send", to_agent="peer", text="x", persona=name)
             assert bad and "switched off" in str(out), out
             assert (await ok(peer, "read_inbox"))["messages"] == []
-            await ok(door, "send", to_agent="peer", text="no key")  # the door itself is unaffected
+            await ok(door, "send", to_agent="peer", text="plain")  # the door itself is unaffected
 
 
 async def test_a_voice_connector_is_not_a_door(tmp_path):
     async with env_with(tmp_path) as env:
         db = env.app.state.db
         await env.agent("voice-door", kind="voice", tier="public")
-        assert "voice-door" not in [d["id"] for d in await chat_keys.doors(db)]
-        with pytest.raises(chat_keys.ChatKeyError) as e:
-            await chat_keys.create(db, "ayman", "talker", "voice-door")
+        assert "voice-door" not in [d["id"] for d in await personas.doors(db)]
+        with pytest.raises(personas.PersonaError) as e:
+            await personas.create(db, "ayman", "talker", "voice-door")
         assert e.value.code == "not_a_door"
+
+
+async def test_the_cap_is_thirty_per_connector(tmp_path):
+    async with env_with(tmp_path) as env:
+        for i in range(personas.MAX_PER_DOOR):
+            await make(env, f"p-{i}")
+        with pytest.raises(personas.PersonaError) as e:
+            await make(env, "one-more")
+        assert e.value.code == "too_many_personas"
+
+
+async def test_keyed_identities_of_before_stay_as_revoked_history(tmp_path):
+    """Migration 053 on a hub that already holds a live key row: it moves over, revoked, and cannot be named."""
+    from hub.db import migrate as m
+    from hub.db.conn import Database
+
+    db = await Database.open(str(tmp_path / "old.db"))
+    try:
+        every = m._migration_files
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(m, "_migration_files", lambda: [f for f in every() if f[0] < 53])
+            await m.migrate(db)
+        await m.seed(db)
+        async with db.write() as c:
+            for who in ("door1", "kid"):
+                await c.execute(
+                    "INSERT INTO agents(id, display_name, kind, lifecycle, trust_tier, scopes, created_at)"
+                    " VALUES (?,?,'claude_app','permanent','public','[]','t')",
+                    (who, who),
+                )
+            await c.execute(
+                "INSERT INTO chat_keys(agent_id, door_id, key_hash, created_by, created_at) VALUES ('kid','door1','h','ayman','t')"
+            )
+        assert 53 in await m.migrate(db)
+        [row] = await db.fetchall("SELECT * FROM personas")
+        assert row["agent_id"] == "kid" and row["revoked_at"]
+    finally:
+        await db.close()
+
+
+def test_the_persona_marker_survives_the_label_rules():
+    from hub.agents.label import NAME_MAX, plain
+
+    for shown, door in (("duet", DOOR), ("a" * 40, DOOR), ("duet", "d" * 64)):
+        got = personas.labelled(shown, door)
+        assert plain(got) == got and len(got) <= NAME_MAX and " · persona" in got, got
