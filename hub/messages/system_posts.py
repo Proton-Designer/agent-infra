@@ -40,9 +40,15 @@ SHARED_TEXT = {
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
     "slack_ring_expired": "Slack session expired: refresh the ring session",
+    # PLAN-METER: said once per change of state
+    "plan_normal": "Plan usage is back to NORMAL.",
+    "plan_conserve": "Plan usage: CONSERVE (at or ahead of the weekly pace, or the 5-hour window is nearly full). Check plan_usage before big work.",
+    "plan_exhausted": "Plan usage: EXHAUSTED (the week or the 5-hour window is almost used up).",
 }
 # the fixed lines that do not interrupt; any new one does until it is listed here
-SHARED_QUIET = frozenset({"public_exposure_recovered"})
+SHARED_QUIET = frozenset(
+    {"public_exposure_recovered", "plan_normal", "plan_conserve", "plan_exhausted"}
+)
 
 
 async def _insert(

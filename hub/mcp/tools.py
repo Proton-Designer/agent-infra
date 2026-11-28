@@ -26,7 +26,7 @@ from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.delivery import briefing as briefings
-from hub.delivery import handoffs, queue, tasks
+from hub.delivery import handoffs, plan, queue, tasks
 from hub.delivery.inbox import fetch_inbox
 from hub.goals import service as goals
 from hub.limits import get_limits
@@ -221,6 +221,27 @@ async def verify_agent(
     except passport.PassportError as e:
         raise HubError(e.status, e.message) from e
     return await passport.verify(state.db, agent_id, verification_number)
+
+
+@tool(
+    "How much of the Claude plan is left, for the whole account: 5-hour and weekly used %, reset times, weekly pace and a state "
+    "(NORMAL, CONSERVE, EXHAUSTED, or UNKNOWN when there is no fresh figure: never read UNKNOWN as plenty). Ask before big work.",
+    read_only=True,
+    public=False,
+)
+async def plan_usage(
+    ctx: Context,
+    account: Annotated[
+        str, Field(max_length=40, description="plan label; main unless you were told another")
+    ] = "main",
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    need(who, "hub:read")
+    if who.tier not in ("owner", "local"):
+        raise HubError(403, "plan usage is for the owner's own agents")
+    if not state.settings.quota_aware:
+        return {"enabled": False}
+    return {"enabled": True, **await plan.usage(state.db, account)}
 
 
 @tool(

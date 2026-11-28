@@ -18,7 +18,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
-from hub.console import register, service
+from hub.console import home, plan_meter, register, service
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -66,6 +66,7 @@ async def agents_page(request: Request) -> Response:
         src=source(request, got),
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         chat=await _chat_keys_data(request),
+        plan=await plan_meter.meters(db, request.app.state, home._zone(request.app.state)),
         **await _chrome(request, got),
     )
 

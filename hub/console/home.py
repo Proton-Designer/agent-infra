@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
+from hub.console import plan_meter
 from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.audit import audit
@@ -273,7 +274,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert, json_extract(data,'$.kind') AS data_kind FROM messages"
         " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
-        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold')"
+        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold','plan_normal','plan_conserve','plan_exhausted')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):
@@ -473,6 +474,7 @@ async def build(
         "earlier": await _earlier(db, now, zone, done_today),
         "attention": await attention.status(db) if attention.ON else None,  # TASK-244: counts only
         "online_count": online, "health": health,
+        "plan": await plan_meter.meters(db, app_state, zone, now),  # PLAN-METER
     }  # fmt: skip
 
 
