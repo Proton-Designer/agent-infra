@@ -147,10 +147,12 @@ class Indexer:
         embed: Any = None,
         v2: bool = False,  # BRAIN_INDEXER_V2 (TASK-218)
         detectors: bool = False,  # BRAIN_DETECTORS (TASK-226)
+        abstract: bool = False,  # BRAIN_ABSTRACT: keep and watch the abstract/topics header fields (needs v2)
         usage_db: str | None = None,  # brain-mcp's usage log, to forget notes that go away
         proposals_db: str | None = None,  # the proposal store (TASK-246)
     ) -> None:
         self.v2, self.detectors = v2, detectors
+        self.abstract = abstract and v2
         self.usage_db = usage_db
         self.proposals_db = proposals_db
         self.drive, self.graph, self.state, self.root_id = drive, graph, state, root_id
@@ -368,6 +370,7 @@ class Indexer:
         )
         if self.v2:
             await self._record_schema(f.drive_id, note)
+            await self._record_stale_abstract(f.drive_id, note, marks[1])
         else:
             await self.state.resolve_findings("schema", f.drive_id)  # readable again
         self._run.changes += 1
@@ -416,10 +419,26 @@ class Indexer:
     async def _record_schema(self, drive_id: str, note: Any) -> None:
         """Replace the note's schema findings with what this version of it has."""
         await self.state.resolve_findings("schema", drive_id)
-        for message in note.schema:
+        for message in [*note.schema, *(note.abstract_problems if self.abstract else [])]:
             # the reason is kept only for the fixed broken-header words; other messages can name keys from the note
             reason = message if message.startswith(BROKEN_PREFIX) else ""
             await self.state.add_finding("schema", drive_id, message, _now(), reason)
+
+    async def _record_stale_abstract(self, drive_id: str, note: Any, body: str | None) -> None:
+        """BRAIN-ABSTRACT: the body is no longer the one the abstract was written against: the librarian should look again."""
+        if not self.abstract:
+            return
+        await self.state.resolve_findings("stale_abstract", drive_id)
+        if (
+            note.abstract
+            and note.abstract_body
+            and body
+            and not body.startswith(note.abstract_body)
+        ):
+            # the evidence names the body version, so a dismissal ends at the next change
+            await self.state.add_finding(
+                "stale_abstract", drive_id, f"body changed since abstract {body[:12]}", _now()
+            )
 
     async def _export_doc(self, f: DriveFile) -> tuple[str | None, str | None]:
         """(text, error) for a Google Doc: its text/markdown export, else text/plain, normalised to
@@ -531,6 +550,10 @@ class Indexer:
     # ------------------------------------------------------------------------------------
     # bootstrap
     # ------------------------------------------------------------------------------------
+    def _version(self) -> str:
+        """What the graph was built with: a change of either flag rebuilds it."""
+        return ("2+abstract" if self.abstract else "2") if self.v2 else "1"
+
     async def load(self) -> None:
         """Restore the folder cache from indexer.db (drop it if the brain root changed)."""
         if await self.state.get("root_id") not in (None, self.root_id):
@@ -538,7 +561,7 @@ class Indexer:
             await self.state.reset()
         # Switching BRAIN_INDEXER_V2 either way changes how notes and names are keyed: rebuild (the graph is derived).
         made_by = await self.state.get("indexer_version") or "1"
-        if await self.state.get("page_token") and made_by != ("2" if self.v2 else "1"):
+        if await self.state.get("page_token") and made_by != self._version():
             log.warning("indexer version changed: full rebuild")
             await self.state.reset()
         self.folders = {f.id: f for f in await self.state.folders()}
@@ -568,7 +591,7 @@ class Indexer:
         await self._finish(run)
         await self.state.set("root_id", self.root_id)
         if self.v2:
-            await self.state.set("indexer_version", "2")
+            await self.state.set("indexer_version", self._version())
         await self.state.set("page_token", token)  # last: only after everything committed
         return run
 

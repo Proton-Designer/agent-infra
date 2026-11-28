@@ -23,10 +23,11 @@ WEIGHTS = {"exact": 2.0, "text": 1.0, "vector": 1.0, "graph": 1.0}
 DAMPING, ITERATIONS, SEEDS = 0.85, 30, 10
 MAX_LINKS = 12_000
 FIELDS = {"title": 3.0, "aliases": 3.0, "tags": 2.0, "summary": 1.0}
+ABSTRACT_FIELDS = {"abstract": 1.0, "topics": 1.5}  # BRAIN_ABSTRACT
 COMMON_TAG = 10  # a tag on more (visible) notes than this says nothing about any of them
 K1, B = 1.2, 0.75
 PRIOR_MIN, PRIOR_MAX = 0.5, 1.2
-HIDDEN_FIELDS = ("aliases", "maturity", "verification", "successors")
+HIDDEN_FIELDS = ("aliases", "maturity", "verification", "successors", "abstract", "topics")
 _WORD = re.compile(r"[^\W_]+")
 
 
@@ -71,7 +72,8 @@ class Ranking:
     """Everything about one caller's corpus that does not depend on the query: built once, then each query only looks at the
     notes its words or its name point to (W2-4b). The scores are the same arithmetic as ranking the whole corpus."""
 
-    def __init__(self, corpus: Sequence[dict[str, Any]]) -> None:
+    def __init__(self, corpus: Sequence[dict[str, Any]], abstract: bool = False) -> None:
+        weights = FIELDS | ABSTRACT_FIELDS if abstract else FIELDS
         self.by_id = {r["drive_id"]: r for r in corpus}
         self.links: dict[str, set[str]] = {}  # filled by `link` (W2-17)
         tag_count = Counter(t for r in corpus for t in set(r.get("tags") or []))
@@ -84,10 +86,16 @@ class Ranking:
         for row in corpus:
             tf: Counter[str] = Counter()
             length = 0.0
-            for name, tokens in _fields(row, common).items():
-                length += FIELDS[name] * len(tokens)
+            fields = _fields(row, common)
+            if abstract:
+                fields |= {
+                    "abstract": words(row.get("abstract") or ""),
+                    "topics": words(" ".join(row.get("topics") or [])),
+                }
+            for name, tokens in fields.items():
+                length += weights[name] * len(tokens)
                 for t in tokens:
-                    tf[t] += FIELDS[name]  # type: ignore[assignment] - weighted counts
+                    tf[t] += weights[name]  # type: ignore[assignment] - weighted counts
             total += length
             for t, n in tf.items():
                 self.postings.setdefault(t, []).append((row["drive_id"], n, length))
@@ -257,7 +265,7 @@ CACHED_SCOPES = 8  # rankings kept per reader: one per distinct set of domains a
 
 
 async def _built(reader: Any, access: Any, links: bool) -> Ranking:
-    built = Ranking(await reader.corpus(access))
+    built = Ranking(await reader.corpus(access), getattr(reader, "abstract", False))
     if links:  # through the same scope door: both ends of every link are checked for this caller
         edges, _ = await reader.graph_edges(access, MAX_LINKS)
         built.link(edges)
@@ -273,7 +281,13 @@ async def ranking_for(reader: Any, access: Any, links: bool = False) -> Ranking:
     stamp_of = getattr(reader, "corpus_stamp", None)
     if stamp_of is None:
         return await _built(reader, access, links)
-    key = (access.all_domains, tuple(access.domains), tuple(access.deny), links)
+    key = (
+        access.all_domains,
+        tuple(access.domains),
+        tuple(access.deny),
+        links,
+        getattr(reader, "abstract", False),
+    )
     cache: OrderedDict[Any, tuple[Any, Ranking]] = reader.__dict__.setdefault(
         "_rankings", OrderedDict()
     )

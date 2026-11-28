@@ -335,7 +335,9 @@ async def test_the_live_diff_never_opens_the_indexer_state_and_only_reads_the_gr
     monkeypatch.setattr(rebuild_diff.IndexerState, "open", no_state)
     monkeypatch.setattr(service, "open_drive", lambda settings: drive)
     monkeypatch.setattr(service, "load_graph", lambda settings: LiveGraph())
-    settings = SimpleNamespace(root_folder_id=root, indexer_v2=True, state_path=str(state_file))
+    settings = SimpleNamespace(
+        root_folder_id=root, indexer_v2=True, abstract=False, state_path=str(state_file)
+    )
     assert await rebuild_diff.run_live(settings) == []
     assert calls == ["snapshot", "close"]
     assert state_file.read_bytes() == b"the running indexer's own state"

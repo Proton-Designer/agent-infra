@@ -80,7 +80,8 @@ CLEAR_EMBEDDINGS: LiteralString = (
 PENDING_EMBEDDINGS: LiteralString = (
     "MATCH (n:Note) WHERE n.embed_src IS NOT NULL AND (n.embed_done IS NULL OR n.embed_done <> n.embed_src) "
     "RETURN n.drive_id AS drive_id, n.title AS title, n.aliases AS aliases, n.tags AS tags, "
-    "n.summary AS summary, n.summary_source AS summary_source, n.embed_src AS embed_src LIMIT $limit"
+    "n.summary AS summary, n.summary_source AS summary_source, n.abstract AS abstract, n.topics AS topics, "
+    "n.embed_src AS embed_src LIMIT $limit"
 )
 SET_EMBEDDING: LiteralString = (
     "MATCH (n:Note {drive_id: $id}) WHERE n.embed_src = $src "

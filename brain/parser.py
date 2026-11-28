@@ -522,6 +522,9 @@ def parse_note(
         note.maturity, note.volatility = fields.get("maturity"), fields.get("volatility")
         note.verified_at, note.review_after = fields.get("verified_at"), fields.get("review_after")
         note.warnings.extend(warnings)
+        note.abstract, note.topics, note.abstract_body, note.abstract_problems = v2.abstract_fields(
+            meta
+        )
         note.schema = [
             f"unknown relation key: {kind}"
             for kind in sorted({g.kind for g in note.generic_relations})

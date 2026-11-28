@@ -55,6 +55,8 @@ class BrainMcpSettings(BaseSettings):
     search: Literal["v1", "hybrid"] = "v1"
     # W2-17: personalized PageRank as one more ranker of the v2 search. Off until the eval gate passes.
     ppr: bool = False
+    # BRAIN_ABSTRACT: the v2 search also ranks on abstract/topics (never shown in a hit: `summary` still is)
+    abstract: bool = False
     # TASK-246 (BRAIN_PROPOSALS, default off): propose_edit / list_proposals; the file is BRAIN_PROPOSALS_DB or beside the state db
     proposals: bool = False
     state_path: str = (
