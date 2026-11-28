@@ -22,6 +22,8 @@ from hub.auth import scopes as sc
 from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
+from hub.messages import roles
+from hub.rooms.errors import HubError
 
 app = typer.Typer(help="Agent Hub admin CLI", no_args_is_help=True)
 agent_app = typer.Typer(help="Manage agents", no_args_is_help=True)
@@ -34,6 +36,8 @@ app.add_typer(token_app, name="token")
 stats_app = typer.Typer(help="Measurements", no_args_is_help=True)
 app.add_typer(stats_app, name="stats")
 app.add_typer(os_pin_app, name="os-pin")
+role_app = typer.Typer(help="Roles (<role>@ addresses)", no_args_is_help=True)
+app.add_typer(role_app, name="role")
 
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
@@ -298,6 +302,56 @@ def agent_revoke_scope(
 ) -> None:
     """Remove scopes from an agent."""
     _scope_cmd(agent_id, scopes, db, grant=False)
+
+
+def _role_name(raw: str) -> str:
+    return raw.strip().lower().removesuffix("@")  # as the console takes it
+
+
+def _role_run[T](db: str | None, fn: Callable[[Database], Awaitable[T]]) -> T:
+    try:
+        return _run(db, fn)
+    except HubError as e:
+        typer.echo(f"error: {e.detail}", err=True)
+        raise typer.Exit(2) from e
+
+
+@role_app.command("grant")
+def role_grant(role: str, agent_id: str, db: str | None = DbOption) -> None:
+    """Give an agent a role. Exit 2 if refused."""
+    name = _role_name(role)
+
+    async def fn(d: Database) -> None:
+        await roles.grant_as(d, "system-cli", name, agent_id)
+
+    _role_run(db, fn)
+    typer.echo(f"{agent_id} holds {name}@")
+
+
+@role_app.command("remove")
+def role_remove(role: str, agent_id: str, db: str | None = DbOption) -> None:
+    """Take a role back (also from a revoked agent)."""
+    name = _role_name(role)
+
+    async def fn(d: Database) -> bool:
+        return await roles.remove_as(d, "system-cli", name, agent_id)
+
+    if _role_run(db, fn):
+        typer.echo(f"removed: {agent_id} no longer holds {name}@")
+    else:
+        typer.echo(f"nothing to change: {agent_id} does not hold {name}@")
+
+
+@role_app.command("list")
+def role_list(db: str | None = DbOption) -> None:
+    """Roles, their holders and how many messages wait."""
+    got = _role_run(db, roles.listing)
+    if not got:
+        typer.echo("no role has a holder")
+    for r in got:
+        holders = ", ".join(f"{h['agent']} ({h['presence']})" for h in r["holders"]) or "(nobody)"
+        waiting = f"  [{r['queued']} waiting]" if r["queued"] else ""
+        typer.echo(f"{r['role']:20} {holders}{waiting}")
 
 
 @agent_app.command("alias")
