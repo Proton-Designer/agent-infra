@@ -1,5 +1,6 @@
 {
   "idleCompaction": false,
+  "cleanupPeriodDays": 365,
   "enabledMcpjsonServers": [
     "brain_write"
   ],

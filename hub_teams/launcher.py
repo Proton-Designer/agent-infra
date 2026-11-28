@@ -35,6 +35,7 @@ RULES_HOOK_SRC = (
 )
 JOBS_SRC = Path(__file__).parent / "jobs.py"  # installed as bin/agent-job (TASK-214)
 DESKTOP_DENY = ["mcp__cua-driver__*", "Bash(macctl:*)", "Bash(cua-driver:*)"]
+KEEP_TRANSCRIPT_DAYS = 365  # as in the owner's own user settings
 # TASK-248 / RULES.md no_subagents, for a member the rules (or an older hub's team policy) forbid subagents: a bare tool name in permissions.deny (managed members) or --disallowedTools
 # (adopted members, who run on their own profile) removes the tool, in every permission mode
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
@@ -105,6 +106,8 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
     return {
         **({"skipDangerousModePermissionPrompt": True} if bypass else {}),
         "permissions": {"defaultMode": spec.policies.permission_mode, "deny": deny},
+        # a member loads no user settings, and Claude Code's default would delete every project's transcripts after 30 days
+        "cleanupPeriodDays": KEEP_TRANSCRIPT_DAYS,
         "hooks": {
             "SessionStart": [
                 {

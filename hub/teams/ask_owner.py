@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -156,6 +157,25 @@ async def open_asks(db: Database, now: datetime | None = None) -> list[dict[str,
     return [{**dict(r), "options": json.loads(r["options"])} for r in rows]
 
 
+HOOK_GONE_S = 15.0  # the permission hook reads its question every 3 s (2 s timeout): this silent, it stopped waiting
+
+
+def hook_seen(state: Any, ask_id: str) -> None:
+    """The hook that asked has just asked or read: it is still waiting. In memory: a hub restart ends every waiting hook anyway."""
+    seen = getattr(state, "hook_seen", None)
+    if seen is None:
+        seen = state.hook_seen = {}
+    now = time.monotonic()
+    for k in [k for k, at in seen.items() if now - at > 3600]:
+        del seen[k]
+    seen[ask_id] = now
+
+
+def _hook_waiting(state: Any, ask_id: str) -> bool:
+    at = getattr(state, "hook_seen", {}).get(ask_id)
+    return at is not None and time.monotonic() - at <= HOOK_GONE_S
+
+
 async def answer(
     db: Database,
     state: Any,
@@ -168,12 +188,22 @@ async def answer(
     if ctx.agent_id != OWNER or ctx.tier != "owner":
         raise HubError(403, "only Ayman answers")
     now = now or datetime.now(UTC)
-    row = await db.fetchone("SELECT options FROM owner_asks WHERE id=?", (ask_id,))
+    row = await db.fetchone(
+        "SELECT options, reply_message_id FROM owner_asks WHERE id=?", (ask_id,)
+    )
     if row is None:
         raise HubError(404, "no such question")
     choices = json.loads(row["options"])
     if not 0 <= choice < len(choices):
         raise HubError(422, "no such option")
+    if row["reply_message_id"] == "hook" and not _hook_waiting(state, ask_id):
+        # nobody is reading any more: the tap allows nothing and is not recorded as an answer
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE owner_asks SET answer=default_option, answered_by='default', answered_at=?"
+                " WHERE id=? AND answered_at IS NULL",
+                (_iso(now), ask_id),
+            )
     async with db.write() as c:
         cur = await c.execute(
             "UPDATE owner_asks SET answer=?, answered_by='ayman', answered_at=? WHERE id=? AND answered_at IS NULL"
@@ -212,6 +242,11 @@ async def late_taps(db: Database, now: datetime | None = None) -> list[dict[str,
             else f"the deadline passed at {hhmm(r['deadline'])}; “{r['default_option']}” applies when the hub resumes"
         )
         text = f"Too late: {what}. Your tap “{r['late_choice']}” was not sent."
+        if r["reply_message_id"] == "hook":
+            text = (
+                f"Expired: nothing was allowed. Your tap “{r['late_choice']}” came after the session stopped waiting;"
+                " its terminal asks instead."
+            )
         out.append({**dict(r), "text": text})
     return out
 

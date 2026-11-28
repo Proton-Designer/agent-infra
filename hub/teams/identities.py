@@ -4,6 +4,7 @@ subset of MEMBER_SCOPES; it may rotate or revoke only agents it created itself."
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from hub.agents import service
@@ -14,6 +15,33 @@ from hub.rooms.errors import HubError
 
 MEMBER_SCOPES = frozenset({"hub:read", "hub:send", "hub:rooms", "hub:tasks", "hub:directives"})
 REFUSED_FIELDS = ("wake", "agent_card", "contact_policy")
+WORKER_SCOPES = frozenset({"hub:read", "hub:send", "hub:tasks"})
+
+
+def role_scopes(role_key: str) -> frozenset[str]:
+    """What the provisioner gives a role (the same two sets as hub_teams.spec)."""
+    return MEMBER_SCOPES if role_key in ("lead", "manager") else WORKER_SCOPES
+
+
+async def rescope(c: Any, actor: str, agent_id: str, role_key: str) -> None:
+    """A member's role changed: its identity gets the new role's scopes, in the caller's transaction. Only an identity the team
+    provisioner made and that still holds one of its two role sets: an adopted member's own, or a hand-edited one, is left alone."""
+    async with c.execute(
+        "SELECT a.scopes, p.scopes AS maker FROM agents a JOIN agents p ON p.id=a.created_by"
+        " WHERE a.id=? AND a.revoked_at IS NULL AND a.kind='claude_code' AND a.trust_tier='local'",
+        (agent_id,),
+    ) as cur:
+        r = await cur.fetchone()
+    if r is None or "hub:provision" not in json.loads(r["maker"]):
+        return
+    have, want = frozenset(json.loads(r["scopes"])), role_scopes(role_key)
+    if have == want or have not in (MEMBER_SCOPES, WORKER_SCOPES):
+        return
+    await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted(want)), agent_id))
+    await audit(
+        c, actor, "agent.grant" if want > have else "agent.revoke_scope", agent_id,
+        {"scopes": sorted(want ^ have), "why": f"role {role_key}"},
+    )  # fmt: skip
 
 
 def is_provisioner(ctx: AuthContext) -> bool:

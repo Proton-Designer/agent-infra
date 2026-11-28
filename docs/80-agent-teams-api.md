@@ -133,7 +133,8 @@ window with typed text, never resumes a session live elsewhere, waits 60 s idle 
 lead (Ayman for the lead) when a member is lost > 15 min or sits at an unknown prompt > 2 min. No permission, trust or MCP prompt is ever answered from
 screen text: folder trust and bypass acceptance are pre-set in config (safe `~/.claude.json` write: Claude Code's own lock + a shared lock, temp + recheck +
 atomic rename, 5 backups); only the resume dialogs and the team's own hub dev-channel warning are answered, matched on the dialog itself.
-`touch <home>/.agent-team/NO_RESTORE` holds all of it (take a team down on purpose, or move it to another account). Still no compaction, usage pause or typing.
+`touch <home>/.agent-team/NO_RESTORE` holds all of it (take a team down on purpose, or move it to another account). The supervisor does no compaction, usage pause or typing for the team's own (adopted) members. Members the host added from the console are the
+exception for the usage pause: the same threshold, `PAUSE` file, pause gate and resume as a managed team, and only their windows are told.
 
 ### 2.2 REST
 | method path | body → result |

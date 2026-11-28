@@ -20,7 +20,7 @@ from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
 from hub.teams import common as cm
-from hub.teams import provision
+from hub.teams import identities, provision
 from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
@@ -582,6 +582,14 @@ async def update_team(
                     "UPDATE team_members SET parent_agent_id=?, role_key=CASE WHEN role_key='lead' THEN 'manager' ELSE role_key END WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
                     (sets["lead_agent_id"], team["id"], team["lead_agent_id"]),
                 )
+                for who in (sets["lead_agent_id"], team["lead_agent_id"]):
+                    async with c.execute(
+                        "SELECT role_key FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
+                        (team["id"], who),
+                    ) as cur:
+                        held = await cur.fetchone()
+                    if held:
+                        await identities.rescope(c, ctx.agent_id, who, held["role_key"])
             if needs_run:
                 run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
             await audit(c, ctx.agent_id, "team.update", team["id"], {"fields": sorted(sets)})
@@ -958,6 +966,8 @@ async def update_member(
         )
         if "role_title" in f and f["role_title"] != me["role_title"]:
             await _rename_agent(c, agent_id, team["name"], me["role_title"], str(f["role_title"]))
+        if "role_key" in f and f["role_key"] != me["role_key"]:
+            await identities.rescope(c, ctx.agent_id, agent_id, f["role_key"])
         run = None
         if set(f) - host_fields:
             run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)

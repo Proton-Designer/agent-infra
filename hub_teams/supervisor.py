@@ -187,8 +187,10 @@ class TeamSupervisor:
 
     def observe(self, spec: TeamSpec, status: str, now: float) -> None:
         """OBSERVE ONLY (adopted teams, TASK-173): report presence, busy/idle and ctx % to the hub. No restarts, no compaction, no usage
-        pause, no typing into any window: the overnight-session scripts own those for this team."""
+        pause, no typing into any window here: the overnight-session scripts own those for the team's own members (`pause_hosted`
+        covers the members added from the console)."""
         facts: list[dict[str, Any]] = []
+        held = self._hosted_paused(spec)
         for m in spec.members:
             if not self._adopted_alive(spec, m):
                 facts.append(
@@ -204,7 +206,7 @@ class TeamSupervisor:
             facts.append(
                 {
                     "agent_id": m.agent_id,
-                    "state": state,
+                    "state": "paused" if m.agent_id in held else state,
                     "ctx_pct": self._pct(m, pane, spec),
                     "at": _iso(now),
                 }
@@ -850,12 +852,52 @@ class TeamSupervisor:
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
                 self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
 
+    def _hosted_paused(self, spec: TeamSpec) -> set[str]:
+        """Adopted team: the members under a usage pause (only ever the ones the host runs)."""
+        if not self.reg.memory(spec.slug).get("hosted_paused"):
+            return set()
+        return {m.agent_id for m in spec.members if m.managed}
+
+    def pause_hosted(self, spec: TeamSpec, usage: policies.Usage | None, now: float) -> None:
+        """Usage pause for the members added from the console to an adopted team: the same decision and pause gate as a managed
+        team. The team's own members have their own profile: no gate of ours reads this file and nothing is typed to them."""
+        hosted = [m for m in spec.members if m.managed]
+        path = spec.team_dir / "PAUSE"
+        mem = self.reg.memory(spec.slug)
+        paused = mem.get("hosted_paused")
+        if not hosted:
+            if paused:
+                path.unlink(missing_ok=True)
+                mem.pop("hosted_paused", None)
+                self.reg.save_memory(spec.slug, mem)
+            return
+        act = policies.usage_decision(usage, spec.policies, paused, now)
+        if act.kind == "pause":
+            record = {"reason": act.reason, "resume_at": act.resume_at, "at": now}
+            path.write_text(json.dumps({**record, "paused_at": now}))
+            mem["hosted_paused"] = record
+            text = PAUSE_TEXT
+        elif act.kind == "resume":
+            path.unlink(missing_ok=True)
+            mem.pop("hosted_paused", None)
+            text = RESUME_TEXT
+        else:
+            return
+        self.reg.save_memory(spec.slug, mem)
+        for m in hosted:
+            if self.launcher.member_alive(spec, m) and (
+                act.kind == "resume" or not self._idle(spec, m, 1)
+            ):
+                self._tell(spec, m, text)
+        self.log(f"hosted_{act.kind}", team=spec.slug, reason=act.reason)
+
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
         if spec.adopted:
             if status == "running":
                 self.restore_adopted(spec, now)
+                self.pause_hosted(spec, usage, now)
             self.check_identity(spec, status, now)
             self.check_dialogs(spec, now)
             self.observe(spec, status, now)

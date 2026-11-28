@@ -2,6 +2,9 @@
 """TEAM-MEMBERS-UI, the host's side, on real tmux with the fake claude: a member added to a team is started (or waits for resume),
 one removed is ended and revoked; on an adopted team that holds only for the members added from the console."""
 
+import json
+import time
+
 from hub_teams.spec import parse_spec, spec_dict_from_hub
 from tests.hub_teams.test_engine import needs_tmux, rig  # noqa: F401
 
@@ -113,3 +116,37 @@ def test_a_gone_window_never_stands_for_a_longer_named_one(rig):  # engineer-1 a
     assert rig.tmux.pane(session, "engineer-1") == ""
     rig.tmux.kill_window(session, "engineer-10")
     assert rig.tmux.windows(session) == ["keep"]
+
+
+def reading(rig, pct, resets_in):
+    window = {"used_percentage": pct, "resets_at": rig.now + resets_in}
+    rig.usage.write_text(json.dumps({"captured_at": rig.now, "rate_limits": {"five_hour": window}}))
+
+
+@needs_tmux
+def test_the_usage_pause_covers_a_hosted_member_and_never_the_adopted_team_s_own(rig):
+    session = f"team-{rig.slug}"
+    rig.home.mkdir(parents=True, exist_ok=True)
+    assert rig.tmux.new_session(session, "boss", str(rig.home), "cat")
+    base = rig.payload()["members"][:1]
+    base[0] |= {"tmux_target": f"{session}:boss", "agent_ready": True}
+    new = joined(rig, base, managed=True)
+    edit(rig, "A1", [*base, new], mode="adopted", tmux_session=session)
+    aid = new["agent_id"]
+    assert up(rig, aid)
+    pause = rig.home / ".agent-team" / "PAUSE"
+    settings = rig.spec().team_dir / "members" / aid / "settings.json"
+    assert f"OVERNIGHT_PAUSE_FILE={pause}" in settings.read_text()  # its gate reads this file
+    rig.now = time.time()
+    reading(rig, 96, 120)
+    rig.sup.tick()
+    assert pause.exists() and json.loads(pause.read_text())["resume_at"] == rig.now + 180
+    rig.now += 31
+    rig.sup.tick()
+    states = {f["agent_id"]: f["state"] for f in rig.hub.states[-1][2]}
+    assert states[aid] == "paused" and states[base[0]["agent_id"]] != "paused"
+    assert "Usage pause" not in rig.tmux.pane(session, "boss")
+    rig.now += 200
+    reading(rig, 3, 18000)
+    rig.sup.tick()
+    assert not pause.exists()

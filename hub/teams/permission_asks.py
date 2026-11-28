@@ -65,6 +65,7 @@ async def create(
         minutes,
         reply=HOOK_REPLY,
     )
+    ask_owner.hook_seen(request.app.state, got["ask_id"])
     return {"ask_id": got["ask_id"], "wait_s": minutes * 60}
 
 
@@ -82,4 +83,5 @@ async def read(
     )
     if r is None:
         raise HubError(404, "no such permission question")
+    ask_owner.hook_seen(request.app.state, ask_id[:64])
     return {"answered_by": r["answered_by"], "answer": r["answer"]}
