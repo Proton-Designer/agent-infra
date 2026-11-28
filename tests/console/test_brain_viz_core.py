@@ -162,6 +162,11 @@ function rect(x, y) { return {x: x, y: y, w: 100, h: 16}; }
   T.hit_takes_the_nearest = C.hitNode(dots, 5, 0, rad, 0).id === 'b' && C.hitNode(dots, 0, 6.5, rad, 2).id === 'a' && C.hitNode(dots, 40, 40, rad, 2) === null;
   T.wheel_pan_or_zoom = C.wheelIsPan({deltaX: 3, deltaY: 1}, -1e9, 0) && !C.wheelIsPan({deltaX: 0, deltaY: 100}, -1e9, 0)
     && C.wheelIsPan({deltaX: 0, deltaY: 6}, 1000, 1100) && !C.wheelIsPan({deltaX: 0, deltaY: 6}, 1000, 1500) && !C.wheelIsPan({deltaX: 4, ctrlKey: true}, -1e9, 0);
+  // a turn after a pan: seen from the view's centre the picture turns by d, and nothing moves nearer to or further from (0,0)
+  const n2 = [{x: 300, y: 40}], c0 = {x: 250, y: -90};
+  const t2 = C.turnPicture(n2, {a: 0, tx: 0, ty: 0}, c0, Math.PI / 2);
+  T.turn_keeps_the_picture = near(n2[0].x - t2.centre.x, -(40 - c0.y)) && near(n2[0].y - t2.centre.y, 300 - c0.x);
+  T.turn_is_about_the_force_centre = near(Math.hypot(n2[0].x, n2[0].y), Math.hypot(300, 40)) && near(t2.rot.tx, 0) && near(t2.rot.ty, 0);
 }
 document.getElementById('out').textContent = JSON.stringify(T);
 """

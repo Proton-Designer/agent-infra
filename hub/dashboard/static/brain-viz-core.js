@@ -153,6 +153,9 @@
       if (n.vx != null && n.vy != null) { p = turn(n.vx, n.vy, d); n.vx = p.x; n.vy = p.y; }
     }
   }
+  /* Turn what is on screen: the nodes and the view's centre go round graph (0,0) by the same angle, so the picture turns about the
+     middle of the screen while the forces, which pull toward (0,0), see the same layout and do not slide it on the next reheat. */
+  function turnPicture(nodes, r, centre, d) { rotateNodes(nodes, 0, 0, d); return { rot: turnAbout(r, 0, 0, d), centre: turn(centre.x, centre.y, d) }; }
   function hitNode(nodes, x, y, radius, slack) {   // the nearest node whose disc (plus slack) holds the point, else null
     var best = null, near = Infinity;
     for (var i = 0; i < nodes.length; i++) {
@@ -169,5 +172,5 @@
     return !!e.deltaX || now - lastPanAt < 200;
   }
 
-  return { sweep: sweep, applyRigid: applyRigid, unRigid: unRigid, turnAbout: turnAbout, rotateNodes: rotateNodes, hitNode: hitNode, wheelIsPan: wheelIsPan, bounds: bounds, radiusAround: radiusAround, fitDistance: fitDistance, fitScale2d: fitScale2d, defaultDirection: defaultDirection, worldPerPixel: worldPerPixel, panDelta: panDelta, spaceAction: spaceAction, isTypingTarget: isTypingTarget, projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
+  return { sweep: sweep, applyRigid: applyRigid, unRigid: unRigid, turnAbout: turnAbout, rotateNodes: rotateNodes, turnPicture: turnPicture, hitNode: hitNode, wheelIsPan: wheelIsPan, bounds: bounds, radiusAround: radiusAround, fitDistance: fitDistance, fitScale2d: fitScale2d, defaultDirection: defaultDirection, worldPerPixel: worldPerPixel, panDelta: panDelta, spaceAction: spaceAction, isTypingTarget: isTypingTarget, projectPoint: projectPoint, pxPerUnit: pxPerUnit, cameraDelta: cameraDelta, order: order, priority: priority, LabelFader: LabelFader, overlaps: overlaps };
 });

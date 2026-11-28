@@ -858,10 +858,10 @@
   }
   function at(e) { var r = el.canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
   function middle() { var r = el.canvas.getBoundingClientRect(); return { x: r.width / 2, y: r.height / 2 }; }
-  function turnView(d) {   // about the graph point under the middle of the screen
+  function turnView(d) {   // the picture turns about the middle of the screen
     if (!on2d() || !d) return;
-    var c = middle(), o = S.view.screen2GraphCoords(c.x, c.y);
-    Core.rotateNodes(S.view.graphData().nodes, o.x, o.y, d); S.rot = Core.turnAbout(S.rot, o.x, o.y, d); S.userMoved = true; redraw2d();
+    var t = Core.turnPicture(S.view.graphData().nodes, S.rot, S.view.centerAt(), d);
+    S.rot = t.rot; S.view.centerAt(t.centre.x, t.centre.y); S.userMoved = true; redraw2d();
   }
   function panView(dx, dy) {   // the graph follows the pointer
     if (!on2d()) return;
