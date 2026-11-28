@@ -290,6 +290,9 @@ def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
         assert cfg["permissions"]["defaultMode"] == "bypassPermissions"
         for event, command in (("UserPromptSubmit", "member-prompt"), ("Stop", "member-stop")):
             assert f"hub_hook.py {command}" in json.dumps(cfg["hooks"][event]).replace("'", "")
+        bell = cfg["hooks"]["Stop"][0]["hooks"][1]
+        assert bell["command"].startswith("exec ") and bell["command"].endswith("member-doorbell")
+        assert (bell["asyncRewake"], bell["timeout"]) == (True, 1860)
         mcp = json.loads((md / "mcp.json").read_text())["mcpServers"]["hub"]
         assert mcp["env"]["HUB_TOKEN"] == "${HUB_TOKEN}" and mcp["env"]["HUB_CHANNEL_PUSH"] == "0"
         sh = (md / "launch.sh").read_text()

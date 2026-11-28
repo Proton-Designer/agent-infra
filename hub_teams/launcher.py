@@ -114,7 +114,17 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                 }
             ],
             "Stop": [
-                {"hooks": [{"type": "command", "command": f"{rules} member-stop", "timeout": 5}]}
+                {
+                    "hooks": [
+                        {"type": "command", "command": f"{rules} member-stop", "timeout": 5},
+                        {  # exec: the doorbell watches its parent, which must be Claude and not a shell between
+                            "type": "command",
+                            "command": f"exec {rules} member-doorbell",
+                            "asyncRewake": True,
+                            "timeout": 1860,
+                        },
+                    ]
+                }
             ],
             "PreToolUse": [
                 {

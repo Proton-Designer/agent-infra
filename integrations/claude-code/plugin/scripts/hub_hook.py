@@ -3,7 +3,7 @@
 
     hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | stop | doorbell | session-end | wait
     hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
-    hub_hook.py member-prompt | member-stop   (provisioned team members: the hub-decided peek of waiting messages)
+    hub_hook.py member-prompt | member-stop | member-doorbell   (provisioned team members: the peek of waiting messages, the idle doorbell)
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
 - A hook must never break the session: every failure is logged (no secrets) and exits 0, except
@@ -1143,6 +1143,8 @@ def cmd_member_prompt(data: dict[str, Any]) -> int:
     """UserPromptSubmit of a provisioned team member: the peek line alone (the hub decides whether, as for the plugin)."""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid else None
+    if sid:  # a new turn resets the doorbell's rewake cap, as the plugin's prompt-submit does
+        (state_dir() / f"{sid}.rewakes").unlink(missing_ok=True)
     if token and (peek := peek_line(token)) and peek[1]:
         print(peek[1])
     return 0
@@ -1918,27 +1920,53 @@ def cmd_doorbell(data: dict[str, Any]) -> int:
         return 0
     sid = safe_session_id(data.get("session_id"))
     token = session_token(sid)
-    if not token:
+    if not sid or not token:
         return 0
-    count_file = _rewakes_path()
+    return ring_when_messages(
+        data,
+        sid,
+        token,
+        _rewakes_path(),
+        state_dir() / f"pid-{claude_pid()}.doorbell",
+        since_path(),
+    )
+
+
+def cmd_member_doorbell(data: dict[str, Any]) -> int:
+    """The same doorbell on the Stop of a provisioned team member (its settings.json, its HUB_TOKEN): with no channel this is
+    what wakes an IDLE member, the lead included. Its files are keyed by session, not by parent pid."""
+    if non_interactive():
+        return 0
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
+    if not sid or not token:
+        return 0
+    d = state_dir()
+    return ring_when_messages(
+        data, sid, token, d / f"{sid}.rewakes", d / f"{sid}.doorbell", d / f"{sid}.since"
+    )
+
+
+def ring_when_messages(
+    data: dict[str, Any], sid: str, token: str, count_file: Path, lock: Path, since: Path
+) -> int:
     if data.get("stop_hook_active") and _read_count(count_file) >= MAX_REWAKES:
         return 0  # the unread messages aren't being read: stop ringing until a human turn
     try:
         poll_s = min(60.0, max(0.1, float(env("HUB_DOORBELL_PARENT_POLL_S", "1.0"))))
     except ValueError:
         poll_s = 1.0  # parsed BEFORE the lock: a bad value must not leave a lock behind
-    lock = state_dir() / f"pid-{claude_pid()}.doorbell"
     if not take_lock(lock):
         return 0  # one doorbell per Claude process is enough
     watch_parent(lock, poll_s)
     try:
-        raw = read_private(since_path())
+        raw = read_private(since)
         cursor = int(raw) if raw and raw.isdigit() else None
         n = wait_for_messages(
             token,
             float(env("HUB_DOORBELL_MAX_S", str(DOORBELL_MAX_S))),
             cursor,
-            lambda c: write_private(since_path(), str(c)),
+            lambda c: write_private(since, str(c)),
             lambda found: quiet_hold(sid, token, found),
         )
     except HubError:
@@ -2171,6 +2199,7 @@ COMMANDS = {
     "rules-prompt": cmd_rules_prompt,
     "member-prompt": cmd_member_prompt,
     "member-stop": cmd_member_stop,
+    "member-doorbell": cmd_member_doorbell,
     "tool-failed": cmd_tool_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
