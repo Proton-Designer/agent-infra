@@ -216,8 +216,16 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
     }  # fmt: skip
 
 
-async def build(db: Database, app_state: Any, owner: str, now: datetime) -> dict[str, Any]:
-    items, snoozed, _ = await home._needs_items(db, app_state, owner, now)
+async def build(
+    db: Database,
+    app_state: Any,
+    owner: str,
+    now: datetime,
+    gathered: tuple[list[dict[str, Any]], int] | None = None,
+) -> dict[str, Any]:
+    """`gathered` = the aggregator's (items, snoozed) the caller already shows: the card and its stamps must be of those very
+    items, never of a second look."""
+    items, snoozed = gathered or (await home._needs_items(db, app_state, owner, now))[:2]
     teams = await _teams(db)
     hidden_until = await home._ack_times(db, owner, home.SNOOZE)
     stamp = home._iso(now)

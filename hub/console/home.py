@@ -411,7 +411,7 @@ async def build(
     system, health = bar["system"], bar["system"]["problems"]
     from hub.console import needs_card
 
-    card = await needs_card.build(db, app_state, owner, now)
+    card = await needs_card.build(db, app_state, owner, now, gathered=(items, snoozed))
     needs = {
         "items": items,
         "card": card,

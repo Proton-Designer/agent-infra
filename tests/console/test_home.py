@@ -325,6 +325,26 @@ async def test_the_api_refuses_a_stamp_from_before_the_item_changed(hub):
     assert key not in await stamps() and "agent:lead-e" in await stamps()
 
 
+async def test_the_items_and_their_stamps_come_from_one_look(hub, monkeypatch):
+    """An item clearing between two gathers was a 500; one changing got a stamp newer than the text beside it."""
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("lead-e")
+    await dm(hub, "lead-e", 1, make=False)
+    c = await login(hub)
+    real, calls = home._needs_items, []
+
+    async def gone_after_the_first(*a):
+        calls.append(1)
+        return await real(*a) if len(calls) == 1 else ([], 0, {})
+
+    monkeypatch.setattr(home, "_needs_items", gone_after_the_first)
+    r = await c.get("/dashboard/api/home")
+    assert r.status_code == 200
+    needs = r.json()["needs"]
+    assert [i["key"] for i in needs["items"]] == ["agent:lead-e"] and needs["items"][0]["stamp"]
+    assert [b["key"] for b in needs["card"]["bound"]] == ["agent:lead-e"]
+
+
 async def test_peer_text_stays_plain_and_hidden_characters_are_revealed(hub):
     await hub.make("lead-f")
     await waiting_task(hub, "lead-f", "<script>alert(1)</script>‮ evil")
