@@ -301,8 +301,38 @@ def tiles(
     return out
 
 
+# the same session registered under another agent id leaves the older agent's wake pointing at it: hub_node refuses every such
+# ring (`agent_mismatch`), silently. The newest registration is the session's agent; the others are said here.
+_SESSION_WAKES = (
+    "SELECT a.id AS id, json_extract(a.wake,'$.target.session_id') AS sid,"
+    " (SELECT MAX(l.at) FROM audit_log l WHERE l.action='agent.wake' AND l.target=a.id) AS at"
+    " FROM agents a WHERE json_valid(a.wake) AND json_extract(a.wake,'$.type') IN ('resume','tmux')"
+    " AND json_extract(a.wake,'$.target.session_id') IS NOT NULL"
+)
+
+
+async def stale_wakes(db: Database) -> dict[str, str]:
+    """{agent whose wake is stale: the agent the session registered as since}. An agent that is revoked rings nobody and is not
+    listed, but it can still be the newer one."""
+    rows = await db.fetchall(_SESSION_WAKES)
+    revoked = {
+        r["id"] for r in await db.fetchall("SELECT id FROM agents WHERE revoked_at IS NOT NULL")
+    }
+    newest: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        if r["at"] and r["at"] > newest.get(r["sid"], ("", ""))[0]:
+            newest[r["sid"]] = (r["at"], r["id"])
+    return {
+        r["id"]: newest[r["sid"]][1]
+        for r in rows
+        if r["sid"] in newest and newest[r["sid"]][1] != r["id"] and r["id"] not in revoked
+    }
+
+
 def access_rows(
-    tokens: list[dict[str, Any]], services: list[dict[str, Any]]
+    tokens: list[dict[str, Any]],
+    services: list[dict[str, Any]],
+    stale: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Agents' tokens and background services in ONE list: rows that need attention first, then agents, then services.
     Each row is a name (the id muted underneath only when it differs) and chips for kind, tier, age, last use and expiry."""
@@ -319,5 +349,12 @@ def access_rows(
             "used": c.get("seen") or "never", "expires": tk["expires"] if tk else "", "flag": "" if tk else "no token",
             "detail": c.get("about") or "", "status": c.get("status") or "", "token": bool(tk),
         })  # fmt: skip
+    for row in rows:
+        if newer := (stale or {}).get(row["id"]):
+            row["flag"] = row["flag"] or "stale wake"
+            row["detail"] = (
+                f"Its wake points at a session now registered as {clean(newer, 64)}, so rings are refused. "
+                f"Clear it: hub agent wake {clean(row['id'], 64)} --clear"
+            )
     rows.sort(key=lambda r: (0 if r["flag"] else 1, 1 if r["service"] else 0))
     return rows

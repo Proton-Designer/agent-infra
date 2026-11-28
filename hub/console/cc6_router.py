@@ -105,7 +105,7 @@ async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> di
     return {
         "tokens": toks,
         "services": svcs,
-        "access": security.access_rows(toks, svcs),
+        "access": security.access_rows(toks, svcs, await security.stale_wakes(db)),
         "tiles": security.tiles(
             paused=await _paused(request),
             exposure=exp,
