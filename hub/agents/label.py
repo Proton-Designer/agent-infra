@@ -7,7 +7,7 @@ meant for Ayman shows it beside any other name. A name cannot imitate that shape
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from hub.invisible import is_invisible
 
@@ -75,3 +75,28 @@ def looks_like(name: str, others: Iterable[str | None]) -> str | None:
     if not mine:
         return None
     return next((o for o in (*RESERVED_NAMES, *others) if o and skeleton(o) == mine), None)
+
+
+def short_labels(agents: Mapping[str, tuple[str | None, list[str]]]) -> dict[str, str]:
+    """For a picker that shows names alone and the id on hover (Rules scope bar, Ayman 2026-11-28): id -> the name without its
+    " (team)" suffix. `agents`: id -> (display name, the names of its teams, which the picker shows beside it). Where a bare
+    name would mislead it stays `name (id)`: it reads as another agent's id or a reserved name, or two agents of the same
+    teams read the same."""
+    short: dict[str, str] = {}
+    for agent_id, (name, teams) in agents.items():
+        text = (name or "").strip()
+        for team in teams:
+            text = text.removesuffix(f"({team})").rstrip()
+        short[agent_id] = plain(text) or agent_id
+    ids = {skeleton(i): i for i in agents} | {skeleton(r): r for r in RESERVED_NAMES}
+    seen: dict[tuple[str, tuple[str, ...]], int] = {}
+    keys = {i: (skeleton(short[i]), tuple(sorted(agents[i][1]))) for i in agents}
+    for key in keys.values():
+        seen[key] = seen.get(key, 0) + 1
+    for agent_id, (name, _) in agents.items():
+        mine = keys[agent_id]
+        if short[agent_id].casefold() == agent_id:
+            continue
+        if ids.get(mine[0], agent_id) != agent_id or seen[mine] > 1:
+            short[agent_id] = owner_label(agent_id, name)
+    return short

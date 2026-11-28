@@ -58,7 +58,7 @@ async def test_the_pages_carry_the_hooks_that_are_there_before_any_script_runs(h
         ("/dashboard/rules", ("rules-home", "preset", "rules-floors")),
         (
             "/dashboard/rules/default",
-            ("rules-tree", "rules-add", "rules-layer-title", "rule-key", "rule-value", "rule-add"),
+            ("rules-bar", "rules-add", "rules-layer-title", "rule-key", "rule-value", "rule-add"),
         ),
         ("/dashboard/rules/overnight-build", ("rules-days",)),
         ("/dashboard/security", ("toggles",)),

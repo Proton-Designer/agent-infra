@@ -3,7 +3,7 @@
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
 {% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p><a class="btn" href="/dashboard/rules">Back to Rules</a></section>{% else %}
 {% set post = "/dashboard/rules-do/" ~ (rs.id|urlencode) %}
-{% if bad_layer %}<p class="rules-note bad" role="alert">That layer does not exist any more. Showing Everyone: pick a layer on the left before changing anything.</p>{% endif %}
+{% if bad_layer %}<p class="rules-note bad" role="alert">That layer does not exist any more. Showing Everyone: pick who the rules are for before changing anything.</p>{% endif %}
 <header class="r-head r-title"><div><a href="/dashboard/rules">Rules</a> <span class="muted">/</span> <h2>{{ rs.name }}</h2>
 <span class="badge">{{ "Always on" if rs.is_default else "Mode" }}</span>{% if rs.description %}<p class="muted">{{ rs.description }}</p>{% endif %}</div>
 {% if not rs.is_default %}<details class="r-apply"><summary class="btn">Rename or delete…</summary>
@@ -17,33 +17,31 @@
 
 {% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
 
-<div class="r-cols r-editor">
-{% macro layer_link(n) %}<a href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ n.layer|urlencode }}"{% if n.on %} class="on" aria-current="true"{% endif %} data-layer="{{ n.layer }}" data-qa="rules-layer" data-qa-id="{{ n.layer }}"><span>{{ n.label }}</span>{% if n.count %}<span class="badge">{{ n.count }}</span>{% endif %}</a>{% endmacro %}
-<nav class="r-card r-tree" aria-label="Layers" data-qa="rules-tree">
-{{ layer_link(tree.everyone) }}
-<h4>Platforms</h4>
-{% for n in tree.platforms %}{{ layer_link(n) }}{% endfor %}
-{% if tree.teams %}<h4>Teams</h4>
-{% for t in tree.teams %}<details class="r-team" data-qa="rules-team" data-qa-id="{{ t.id }}"{% if t.open %} open{% endif %}>
-<summary data-qa="rules-team-toggle" data-qa-id="{{ t.id }}"><span><b>{{ t.name }}</b><small class="muted" data-qa="rules-team-who">{% if t.who %}every member: {{ t.who }}{% else %}no members today{% endif %}</small></span>{% if t.count %}<span class="badge">{{ t.count }}</span>{% endif %}</summary>
-<div class="r-sub">{{ layer_link(t.nodes[0]) }}<h5>Roles in this team</h5>{% for n in t.nodes[1:] %}{{ layer_link(n) }}{% endfor %}
-{% if t.members %}<h5>Members</h5>{% for n in t.members %}{{ layer_link(n) }}{% endfor %}{% endif %}</div>
-</details>{% endfor %}{% endif %}
-{% if tree.roles %}<h4>Roles (all teams)</h4>
-{% for n in tree.roles %}{{ layer_link(n) }}{% endfor %}{% endif %}
-<details class="r-agents" data-qa="rules-agents"{% if tree.agents_open %} open{% endif %}>
-<summary data-qa="rules-agents-toggle"><span>Agents (all)</span><span class="badge">{{ tree.agents|length }}</span></summary>
-<div class="r-sub">
-<input type="search" class="r-filter" data-qa="rules-agents-filter" aria-label="Filter agents" placeholder="Filter agents" autocomplete="off">
-{% for n in tree.agents %}{{ layer_link(n) }}{% endfor %}
-<p class="muted r-none" hidden>No agent matches.</p>
+{% macro layer_link(n) %}<a href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ n.layer|urlencode }}"{% if n.on %} class="on" aria-current="true"{% endif %}{% if n.title %} title="{{ n.title }}"{% endif %} data-layer="{{ n.layer }}" data-qa="rules-layer" data-qa-id="{{ n.layer }}"><span>{{ n.label }}{% if n.team %} <small class="muted">{{ n.team }}</small>{% endif %}</span>{% if n.count %}<span class="badge">{{ n.count }}</span>{% endif %}</a>{% endmacro %}
+<nav class="r-card r-bar" aria-label="Who the rules are for" data-qa="rules-bar">
+<div class="r-picks"><span class="muted">Rules for</span>
+{% for c in scope.chips %}<div class="r-pick">
+{% if c.key == "all" %}<a class="r-chip{{ ' on' if c.on }}" href="/dashboard/rules/{{ rs.id|urlencode }}?layer=all"{% if c.on %} aria-current="true"{% endif %} data-layer="all" data-qa="rules-chip" data-qa-id="all">{{ c.label }}{% if c.count %} <span class="badge">{{ c.count }}</span>{% endif %}</a>
+{% else %}<button type="button" class="r-chip{{ ' on' if c.on }}" aria-expanded="false" aria-controls="r-menu-{{ c.key }}" data-qa="rules-chip" data-qa-id="{{ c.key }}">{{ c.label }}{% if c.count %} <span class="badge">{{ c.count }}</span>{% endif %} <span aria-hidden="true">▾</span></button>
+<div class="r-menu{{ ' r-two' if c.key == 'teams' }}" id="r-menu-{{ c.key }}" data-qa="rules-menu" data-qa-id="{{ c.key }}" hidden>
+{% if c.key == "platforms" %}<div class="r-col">{% for n in scope.platforms %}{{ layer_link(n) }}{% endfor %}</div>
+{% elif c.key == "teams" %}{% if scope.teams %}<div class="r-col"><h5>Teams</h5>{% for t in scope.teams %}<button type="button" class="r-teambtn{{ ' on' if t.shown }}" aria-expanded="{{ 'true' if t.shown else 'false' }}" data-team="{{ t.id }}" title="{{ t.id }}" data-qa="rules-team-pick" data-qa-id="{{ t.id }}"><span>{{ t.name }}</span>{% if t.count %}<span class="badge">{{ t.count }}</span>{% endif %}<span aria-hidden="true">›</span></button>{% endfor %}</div>
+{% for t in scope.teams %}<div class="r-col r-pane" data-pane="{{ t.id }}" data-qa="rules-team" data-qa-id="{{ t.id }}"{% if not t.shown %} hidden{% endif %}><h5>{{ t.name }}</h5>{% for n in t.nodes %}{{ layer_link(n) }}{% endfor %}
+<h5>Members</h5>{% for n in t.members %}{{ layer_link(n) }}{% else %}<p class="muted">No members today.</p>{% endfor %}</div>{% endfor %}
+{% else %}<p class="muted">No teams yet.</p>{% endif %}
+{% elif c.key == "roles" %}<div class="r-col"><h5>Roles (all teams)</h5>{% for n in scope.roles %}{{ layer_link(n) }}{% else %}<p class="muted">No roles yet.</p>{% endfor %}</div>
+{% else %}<div class="r-col"><input type="search" class="r-filter" data-qa="rules-agents-filter" aria-label="Filter agents" placeholder="Filter agents" autocomplete="off">
+{% for n in scope.agents %}{{ layer_link(n) }}{% endfor %}<p class="muted r-none"{% if scope.agents %} hidden{% endif %}>No agent matches.</p></div>
+{% endif %}
+</div>{% endif %}
+</div>{% endfor %}
 </div>
-</details>
+<p class="r-trail" data-qa="rules-trail"><span class="muted">Editing:</span> {% for part in scope.trail %}{% if loop.last %}<b>{{ part }}</b>{% else %}{{ part }} <span class="muted" aria-hidden="true">›</span> {% endif %}{% endfor %}</p>
 </nav>
 
 <div class="r-main">
 <section class="r-card" aria-label="Rules of this layer">
-<h2 data-qa="rules-layer-title">{{ layer_name }} <span class="muted">{% if layer != "all" %}{{ layer_kind }} · {% endif %}rules set here</span></h2>
+<h2 data-qa="rules-layer-title"{% if layer_id %} title="{{ layer_id }}"{% endif %}>{{ layer_name }} <span class="muted">{% if layer != "all" %}{{ layer_kind }} · {% endif %}rules set here</span></h2>
 <p class="muted r-who" data-qa="rules-who">{{ who_line }}</p>
 {% for r in rules %}<div class="r-rule" data-rule="{{ r.rule_key }}" data-qa="rule" data-qa-id="{{ r.rule_key }}">
 <div class="r-row"><div><strong>{{ r.title }}</strong> <span class="badge">{{ r.shown }}</span>{% if r.locked %} <span class="badge r-lock">Locked floor</span>{% endif %}
@@ -117,7 +115,6 @@
 <option value="">Pick an agent…</option>{% for id, name in agents %}<option value="{{ id }}"{% if id == preview_agent %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <div id="r-effective" aria-live="polite"></div>
 </section>
-</div>
 </div>
 {% endif %}
 </div>
