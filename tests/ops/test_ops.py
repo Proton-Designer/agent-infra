@@ -122,6 +122,9 @@ def test_prod_env_takes_only_site_settings_never_secrets(tmp_path):
     assert load_prod_env(
         secret(tmp_path / "ok.env", "BRAIN_NEO4J_PASSWORD_FILE=/x/y\n")
     )  # *_FILE is a path
+    assert load_prod_env(secret(tmp_path / "flag.env", "HUB_CHAT_KEYS=1\n")) == {"HUB_CHAT_KEYS": "1"}  # an on/off flag, not a secret
+    with pytest.raises(ConfigError, match="secret"):
+        load_prod_env(secret(tmp_path / "bad2.env", "HUB_CHAT_KEYS=ck_live_abc\n"))  # a real-looking value still trips
     with pytest.raises(ConfigError, match="0600"):
         load_prod_env(secret(tmp_path / "loose.env", "HUB_X=1\n", 0o644))
 

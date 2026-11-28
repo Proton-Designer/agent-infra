@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parent.parent
 NOT_SECRETS = frozenset(
     {"HUB_WAKE_SECRET_ITEMS", "HUB_OAUTH_AUTO_APPROVE"}
 )  # Keychain item NAMES / public client-metadata URLs, not secrets ("OAUTH" contains "AUTH")
+# an on/off value is a feature flag, never a secret, whatever the name says (HUB_CHAT_KEYS=1 tripped "KEY" on 2026-11-28)
+FLAG_VALUES = frozenset({"0", "1", "true", "false", "on", "off", "yes", "no"})
 # keys with these endings hold flags/paths/addresses, never a secret value (HUB_PUBLIC_OAUTH_ENABLED...)
 SAFE_SUFFIXES = ("_FILE", "_ENABLED", "_ITEMS", "_HOSTS", "_URL", "_ADDRESS", "_TIMEZONE", "_PORT")
 
@@ -46,7 +48,7 @@ def load_prod_env(path: Path) -> dict[str, str]:
         k, v = k.strip(), v.strip().strip("'\"")
         if not sep or not KEY.match(k):
             raise ConfigError(f"prod.env line {n}: expected HUB_*/BRAIN_*/NEO4J_* KEY=VALUE")
-        if SECRETISH.search(k) and not k.endswith(SAFE_SUFFIXES) and k not in NOT_SECRETS:
+        if SECRETISH.search(k) and not k.endswith(SAFE_SUFFIXES) and k not in NOT_SECRETS and v.lower() not in FLAG_VALUES:
             raise ConfigError(f"prod.env line {n}: {k} looks like a secret; use a *_FILE path")
         out[k] = v
     return out
