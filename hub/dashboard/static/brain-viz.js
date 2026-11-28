@@ -445,6 +445,10 @@
   function syncButtons() {
     var allSubsClosed = !S.nodes.some(function (n) { return n.hub === "subdomain" && isOpen(n); }) && S.nodes.some(function (n) { return n.hub === "subdomain"; });
     var b = $("bv-clusters"); if (b) b.setAttribute("aria-pressed", allSubsClosed ? "true" : "false");
+    // "Clear filters" shows only when there is something to clear (a hidden domain or type, hidden orphans or unresolved links, a search
+    // highlight, a selection)
+    var on = function (o) { return Object.keys(o || {}).some(function (k) { return o[k]; }); };
+    var r = $("bv-reset"); if (r) r.hidden = !(on(S.off.domain) || on(S.off.type) || S.hideOrphans || !S.showStubs || (S.hits && on(S.hits)) || S.sel);
   }
   var clickTimer = null;
   // TASK-138: hold Space (3D only) and drag with the left button to PAN: the camera and its orbit target move together in the screen plane by
@@ -511,7 +515,7 @@
   // ------------------------------------------------------------------ selection and the detail card
   function select(id, fly) {
     S.sel = id && S.byId[id] ? id : null;
-    refreshStyle();
+    refreshStyle(); syncButtons();
     if (!S.sel) { el.card.hidden = true; return; }
     var n = S.byId[S.sel]; reveal(n); card(n); if (fly) flyTo(n);
   }
@@ -794,7 +798,9 @@
   press("bv-struct", function (on) { S.showStruct = on; store.set("struct", on ? "1" : "0"); push(); });
   press("bv-clusters", function (on) { clustersMode(on); });
   $("bv-struct").setAttribute("aria-pressed", S.showStruct ? "true" : "false");
-  $("bv-focus").addEventListener("click", function () { resetFocus(900); });
+  $("bv-focus").addEventListener("click", function () { recentre(); });
+  // one "reset focus" for both views: recentre and fit; in 2D it also turns the picture back (the old separate "Reset view")
+  function recentre() { if (on2d() && S.rot && (S.rot.a || S.rot.tx || S.rot.ty)) resetView(); else resetFocus(900); }
   $("bv-relayout").addEventListener("click", function () {   // forget the saved layout and let the brain unfold again
     store.del(POS_KEY); S.pos = {}; S.settled = false; S.fitted = false; S.rot = { a: 0, tx: 0, ty: 0 };
     S.nodes.forEach(function (n) { delete n.x; delete n.y; delete n.z; delete n.vx; delete n.vy; delete n.vz; });
@@ -809,14 +815,14 @@
   document.body.addEventListener("htmx:afterSettle", function () {
     var rows = root.querySelectorAll("#brain-results .bv-hit"), hits = {}, first = null;
     rows.forEach(function (r) { var id = r.getAttribute("data-id"); if (id && S.byId[id]) { hits[id] = 1; if (!first) first = id; } });
-    S.hits = first ? hits : null; refreshStyle();
+    S.hits = first ? hits : null; refreshStyle(); syncButtons();
     if (first) { var n = S.byId[first]; reveal(n); flyTo(n); }
   });
   document.addEventListener("keydown", function (e) {
     var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-    if (e.key === "Escape") { S.hits = null; if (S.sel) select(null); else refreshStyle(); var res = $("brain-results"); if (res && !typing) res.textContent = ""; return; }
+    if (e.key === "Escape") { S.hits = null; if (S.sel) select(null); else { refreshStyle(); syncButtons(); } var res = $("brain-results"); if (res && !typing) res.textContent = ""; return; }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "f") resetFocus(900); else if (e.key === "3") setMode("3d"); else if (e.key === "2") setMode("2d");
+    if (e.key === "f") recentre(); else if (e.key === "3") setMode("3d"); else if (e.key === "2") setMode("2d");
   });
   // TASK-138: Space = pan mode, but only over the graph and never while typing (so the page does not scroll and the composer keeps its spaces)
   el.stage.addEventListener("pointerenter", function () { S.over = true; }); el.stage.addEventListener("pointerleave", function () { S.over = false; });
@@ -848,7 +854,7 @@
     el.canvas.classList.toggle("two-d", on);
     if (on) { el.canvas.tabIndex = 0; el.canvas.setAttribute("aria-label", "Knowledge graph. Q and E rotate, arrow keys pan"); }
     else { el.canvas.removeAttribute("tabindex"); el.canvas.setAttribute("aria-label", "Knowledge graph"); }
-    var b = $("bv-view-reset"), t = $("bv-hint2d"); if (b) b.hidden = !on; if (t) t.hidden = !on;
+    var t = $("bv-hint2d"); if (t) t.hidden = !on;
     G2.drag = null; G2.pinch = null; G2.touches = {};
   }
   function redraw2d() {   // the layout is frozen while it is being moved: ask for frames for a moment
@@ -928,7 +934,6 @@
     if (k === "q") turnView(-Math.PI / 12); else if (k === "e") turnView(Math.PI / 12); else if (pan) panView(pan[0], pan[1]); else return;
     e.preventDefault();
   });
-  if ($("bv-view-reset")) $("bv-view-reset").addEventListener("click", resetView);
   if ($("bv-hint2d") && window.matchMedia && matchMedia("(pointer: coarse)").matches) $("bv-hint2d").textContent = "Drag to rotate · two fingers to pan and zoom";
   // the one-time hint
   (function () {

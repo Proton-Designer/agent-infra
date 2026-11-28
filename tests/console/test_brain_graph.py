@@ -258,7 +258,8 @@ async def test_the_brain_page_has_the_graph_the_tabs_and_a_style_only_csp_relaxa
     assert (
         'id="bv-focus"' in html
         and "Reset focus (F)" in html
-        and "Reset filters" in html
+        and "Clear filters" in html
+        and 'id="bv-view-reset"' not in html  # merged into the focus button
         and 'id="bv-fit"' not in html
     )  # TASK-138: the focus button replaced Fit
     assert 'id="bv-hint"' in html
