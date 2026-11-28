@@ -12,7 +12,8 @@ from hub_channel.config import from_env
 from hub_channel.server import ChannelServer
 
 ENV = {"HUB_CHANNEL_PLUGIN": "1", "HUB_TOKEN": "t1", "HUB_URL": "http://127.0.0.1:8700"}
-MEMBER = {"command": "uv", "args": ["run", "--directory", "/repo", "python", "-m", "hub_channel"],
+REPO = str(Path(__file__).resolve().parents[2])
+MEMBER = {"command": "uv", "args": ["run", "--directory", REPO, "python", "-m", "hub_channel"],
           "env": {"HUB_URL": "http://127.0.0.1:8700", "HUB_CHANNEL_PUSH": "0", "HUB_TOKEN": "${HUB_TOKEN}"}}  # fmt: skip
 
 
@@ -36,13 +37,6 @@ def found(
         (MEMBER, {}),
         ({**MEMBER, "env": {"HUB_URL": "http://localhost:8700/"}}, {}),  # inherits the same token
         (MEMBER, {"HUB_TOKEN": ""}),  # both read the session's token file
-        (
-            {
-                "url": "http://127.0.0.1:8700/mcp",
-                "headers": {"Authorization": "Bearer ${HUB_TOKEN}"},
-            },
-            {},
-        ),
         ({**MEMBER, "env": {**MEMBER["env"], "HUB_CHANNEL_PUSH": "1"}}, {"HUB_CHANNEL_PUSH": "1"}),
     ],
 )
@@ -78,28 +72,70 @@ def test_where_it_looks(tmp_path):
     assert (
         found(tmp_path, MEMBER, command="claude --mcp-config {f} --model sonnet") == "--mcp-config"
     )
-    home, project = tmp_path / "home", tmp_path / "proj"
-    home.mkdir()
-    project.mkdir()
-    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
-    env = {**ENV, "HOME": str(home), "CLAUDE_PROJECT_DIR": str(project)}
-    none = lambda p: (0, "")  # noqa: E731
-
-    def config(**entry):
-        (home / ".claude.json").write_text(json.dumps(entry))
-        return standdown.other_server(env, pid=10, parents=none)
-
-    assert config() == ""  # a project .mcp.json nobody approved is not loaded by Claude
     assert (
-        config(projects={str(project): {"enabledMcpjsonServers": ["hub"]}})
-        == "this project's .mcp.json"
+        found(tmp_path, MEMBER, command="/h/.local/share/claude/versions/2.1.9 --mcp-config {f}")
+        == "--mcp-config"
     )
-    assert config(mcpServers={"hub": MEMBER}) == "your user configuration"
+    assert (
+        found(tmp_path, MEMBER, command="python something.py --mcp-config {f}") == ""
+    )  # not a Claude
 
     def broken(p):
         raise OSError("no ps")
 
-    assert standdown.other_server(env | {"CLAUDE_PROJECT_DIR": ""}, pid=10, parents=broken) == ""
+    assert standdown.other_server({**ENV, "HOME": str(tmp_path)}, pid=10, parents=broken) == ""
+
+
+def chain_of(tmp_path, chain: dict, env: dict | None = None) -> str:
+    return standdown.other_server(
+        {**ENV, "HOME": str(tmp_path), **(env or {})}, pid=10, parents=lambda p: chain[p]
+    )
+
+
+def test_a_claude_inside_another_claude_keeps_its_tools(tmp_path):
+    """eng2 probe 1: `claude -p` run from a member's shell has no --mcp-config of its own."""
+    f = tmp_path / "mcp.json"
+    f.write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
+    chain = {
+        10: (9, "uv run python -m hub_channel"),
+        9: (8, "claude -p do-it"),
+        8: (7, "/bin/zsh -c x"),
+        7: (1, f"claude --mcp-config {f}"),
+    }
+    assert chain_of(tmp_path, chain) == ""
+    assert chain_of(tmp_path, {**chain, 9: (8, f"claude -p --mcp-config {f}")}) == "--mcp-config"
+
+
+@pytest.mark.parametrize("key", ["disabledMcpServers", "disabledMcpjsonServers"])
+def test_a_server_that_is_switched_off_does_not_count(tmp_path, key):
+    """eng2 probe 2."""
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"projects": {"/some/dir": {key: ["hub"], "enableAllProjectMcpServers": True}}})
+    )
+    assert found(tmp_path, MEMBER) == ""
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"projects": {"/some/dir": {key: ["other"]}}})
+    )
+    assert found(tmp_path, MEMBER) == "--mcp-config"
+
+
+def test_configuration_elsewhere_is_not_believed_and_the_later_file_of_a_name_wins(tmp_path):
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
+    chain = {10: (9, "uv run"), 9: (1, "claude --resume x")}
+    assert chain_of(tmp_path, chain, {"CLAUDE_PROJECT_DIR": str(project)}) == ""
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
+    b.write_text(
+        json.dumps({"mcpServers": {"hub": {**MEMBER, "env": {"HUB_URL": "http://127.0.0.1:9999"}}}})
+    )
+    assert chain_of(tmp_path, {10: (9, "uv run"), 9: (1, f"claude --mcp-config {a} {b}")}) == ""
+    assert (
+        chain_of(tmp_path, {10: (9, "uv run"), 9: (1, f"claude --mcp-config {b} {a}")})
+        == "--mcp-config"
+    )
 
 
 async def test_stood_down_it_offers_nothing_and_never_asks_the_hub():

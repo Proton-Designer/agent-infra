@@ -1,11 +1,12 @@
 """COMMS-LEFTOVERS: the Agent Hub plugin brings its own `hub` server. A session that was ALSO started with one (a team member's
-`--mcp-config`, a user-scope entry) then carries every hub tool twice and is told the same rules twice. The plugin's copy stands
-down (no tools, no push, one line) when, and only when, the other one is the same hub with the same identity and does everything
-this one would. When in doubt it stays: a session must never be left without hub tools.
+`--mcp-config`) then carries every hub tool twice. The plugin's copy stands down (no tools, no push, one line) ONLY when the
+Claude that started it was itself handed an enabled hub server for the same hub and identity. When in doubt it stays: a session
+must never be left without hub tools.
 
-Looked at: the files given to Claude with `--mcp-config` (read from its command line), the user-scope servers of ~/.claude.json,
-and, when CLAUDE_PROJECT_DIR is set, that project's local servers and its approved .mcp.json ones. HUB_CHANNEL_PLUGIN_TOOLS=always
-keeps the plugin's tools. Nothing read here is logged or shown: only which kind of place was found."""
+Only one thing is believed: the `--mcp-config` files on the command line of the NEAREST Claude above us (never one further out,
+whose servers are not ours, and nothing inherited through the environment). User, local and project configuration is not read:
+whether those are enabled, and which one of a name wins, cannot be told from here. HUB_CHANNEL_PLUGIN_TOOLS=always keeps the
+plugin's tools. Nothing read here is logged or shown."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,28 +42,31 @@ def _same_url(a: str, b: str) -> bool:
 
 
 def covers(server: Any, env: Mapping[str, str]) -> bool:
-    """Does this configured server give the session everything ours would: the same hub, the same identity, push if we push?"""
-    if not isinstance(server, dict):
+    """Would this configured server give the session everything ours would: the same hub, the same identity, push if we push?
+    Only a hub_channel counts (an HTTP entry reports no context use), and only one that can start."""
+    if not isinstance(server, dict) or server.get("disabled") or not server.get("command"):
         return False
-    mine = env.get("HUB_URL") or DEFAULT_URL
-    pushing = env.get("HUB_CHANNEL_PUSH", "") in ON
     args = [str(a) for a in server.get("args") or []]
-    if "hub_channel" in args or any(a.endswith("hub_channel") for a in args):
-        theirs = {k: _expand(v, env) for k, v in (server.get("env") or {}).items()}
-        merged = {**env, **theirs}  # what that process would see
-        if not _same_url(merged.get("HUB_URL") or DEFAULT_URL, mine):
-            return False
-        if any(
-            (merged.get(k) or "") != (env.get(k) or "")
-            for k in ("HUB_TOKEN", "HUB_TOKEN_FILE", "HUB_SESSION_DIR")
-        ):
-            return False
-        return not pushing or merged.get("HUB_CHANNEL_PUSH", "") in ON
-    url = server.get("url")  # the hub's HTTP endpoint named directly: it never pushes
-    if not url or pushing or not env.get("HUB_TOKEN"):
+    if "hub_channel" not in args:
         return False
-    auth = _expand((server.get("headers") or {}).get("Authorization", ""), env)
-    return _same_url(_expand(url, env), mine) and auth == f"Bearer {env['HUB_TOKEN']}"
+    for flag in ("--directory", "--project"):  # a checkout that is gone starts nothing
+        if flag in args:
+            at = args.index(flag) + 1
+            if (
+                at >= len(args)
+                or not (Path(_expand(args[at], env)) / "hub_channel" / "__main__.py").is_file()
+            ):
+                return False
+    theirs = {k: _expand(v, env) for k, v in (server.get("env") or {}).items()}
+    merged = {**env, **theirs}  # what that process would see
+    if not _same_url(merged.get("HUB_URL") or DEFAULT_URL, env.get("HUB_URL") or DEFAULT_URL):
+        return False
+    if any(
+        (merged.get(k) or "") != (env.get(k) or "")
+        for k in ("HUB_TOKEN", "HUB_TOKEN_FILE", "HUB_SESSION_DIR")
+    ):
+        return False
+    return env.get("HUB_CHANNEL_PUSH", "") not in ON or merged.get("HUB_CHANNEL_PUSH", "") in ON
 
 
 def _ps(pid: int) -> tuple[int, str]:
@@ -87,16 +91,23 @@ def config_files(command: str) -> list[Path]:
     return found
 
 
+def _is_claude(command: str) -> bool:
+    words = command.split()
+    first = words[0] if words else ""
+    return (
+        Path(first).name == "claude" or "/claude/versions/" in first or "claude-code/cli" in command
+    )
+
+
 def _launch_files(pid: int, parents: Parents) -> list[Path]:
-    """From the nearest ancestor that was given --mcp-config (we are started by `uv`, which Claude started)."""
+    """What the NEAREST Claude above us was given with --mcp-config (we are started by `uv`, which it started)."""
     for _ in range(6):
         if pid <= 1:
             break
         pid_up, command = parents(pid)
-        if "--strict-mcp-config" in command:
-            return []  # then Claude loads no plugin servers anyway: nothing to decide
-        if files := config_files(command):
-            return files
+        if _is_claude(command):
+            # --strict-mcp-config loads no plugin servers at all: nothing to decide
+            return [] if "--strict-mcp-config" in command else config_files(command)
         pid = pid_up
     return []
 
@@ -109,24 +120,17 @@ def _read(path: Path) -> dict[str, Any]:
     return got if isinstance(got, dict) else {}
 
 
-def _configured(env: Mapping[str, str], pid: int, parents: Parents) -> Iterator[tuple[str, Any]]:
-    for path in _launch_files(pid, parents):
-        for server in (_read(path).get("mcpServers") or {}).values():
-            yield "--mcp-config", server
-    home = Path(env.get("CLAUDE_CONFIG_DIR") or env.get("HOME") or Path.home())
-    mine = _read(home / ".claude.json")
-    for server in (mine.get("mcpServers") or {}).values():
-        yield "your user configuration", server
-    project = env.get("CLAUDE_PROJECT_DIR")
-    if not project:
-        return
-    entry = (mine.get("projects") or {}).get(project) or {}
-    for server in (entry.get("mcpServers") or {}).values():
-        yield "this project's local configuration", server
-    approved = set(entry.get("enabledMcpjsonServers") or [])
-    for name, server in (_read(Path(project) / ".mcp.json").get("mcpServers") or {}).items():
-        if name in approved or entry.get("enableAllProjectMcpServers") is True:
-            yield "this project's .mcp.json", server
+def _switched_off(env: Mapping[str, str]) -> set[str]:
+    """Every server name switched off anywhere in ~/.claude.json: which project's list applies to us is not something to guess."""
+    mine = _read(
+        Path(env.get("CLAUDE_CONFIG_DIR") or env.get("HOME") or Path.home()) / ".claude.json"
+    )
+    off: set[str] = set()
+    for entry in [mine, *(mine.get("projects") or {}).values()]:
+        if isinstance(entry, dict):
+            for key in ("disabledMcpServers", "disabledMcpjsonServers"):
+                off |= {str(x) for x in entry.get(key) or []}
+    return off
 
 
 def other_server(
@@ -137,9 +141,14 @@ def other_server(
     if env.get("HUB_CHANNEL_PLUGIN") != "1" or env.get("HUB_CHANNEL_PLUGIN_TOOLS") == "always":
         return ""
     try:
-        for where, server in _configured(env, os.getppid() if pid is None else pid, parents):
-            if covers(server, env):
-                return where
+        servers: dict[
+            str, Any
+        ] = {}  # by name: a later file's entry of the same name is the one Claude runs
+        for path in _launch_files(os.getppid() if pid is None else pid, parents):
+            servers.update(_read(path).get("mcpServers") or {})
+        off = _switched_off(env)
+        if any(name not in off and covers(server, env) for name, server in servers.items()):
+            return "--mcp-config"
     except Exception:  # noqa: BLE001 - not knowing means we stay
         return ""
     return ""
