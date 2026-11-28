@@ -1,4 +1,4 @@
-/* TASK-198: Loose tasks List/Board switch is client-side. The fragment renders BOTH views once; #loose[data-view] decides which one shows,
+/* TASK-198: Loose tasks Pipeline/List switch is client-side (Pipeline = "board", the default). The fragment renders BOTH views once; #loose[data-view] decides which one shows,
    so a switch is one attribute change (no request, no re-render, the toolbar never moves). The choice is remembered in localStorage.
    #loose itself is never swapped, so its data-view survives every refetch (filters, SSE refresh); the radios are re-synced after a swap. */
 (function () {
@@ -8,7 +8,7 @@
   function load() { try { var v = localStorage.getItem(KEY); return v === "board" || v === "list" ? v : ""; } catch (e) { return ""; } }
   function save(v) { try { localStorage.setItem(KEY, v); } catch (e) { /* private mode: the choice just is not remembered */ } }
   function sync() {
-    var v = root.getAttribute("data-view") || "list";
+    var v = root.getAttribute("data-view") || "board";
     root.querySelectorAll('#loose-view input[name="view"]').forEach(function (r) { r.checked = r.value === v; });
   }
   function set(v, fade) {
@@ -19,7 +19,7 @@
       clearTimeout(set._t); set._t = setTimeout(function () { root.classList.remove("lfade"); }, 200);  // drop it after the 120 ms fade, or every later filter change / live refresh replays it (a blink)
     }
   }
-  root.setAttribute("data-view", load() || "list");  // before the fragment arrives: no flash of the wrong view
+  root.setAttribute("data-view", load() || "board");  // before the fragment arrives: no flash of the wrong view
   root.addEventListener("change", function (e) {
     var t = e.target;
     if (t && t.name === "view" && t.closest("#loose-view")) { e.stopPropagation(); save(t.value); set(t.value, true); }

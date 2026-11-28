@@ -52,7 +52,7 @@ LABEL = {
     "review": "Review",
     "complete": "Done",
 }
-VIEWS = ("list", "board")
+VIEWS = ("board", "list")  # "board" is shown as Pipeline and is the default (UI-POLISH)
 
 
 def is_test_poster(sender_id: str | None) -> bool:
@@ -131,7 +131,7 @@ async def loose_tasks(
     open_rows = [c for c in cards if c["stage"] in OPEN_STAGES and stage in ("", c["stage"])]
     done = [c for c in cards if c["stage"] == "complete"]
     return {
-        "view": view if view in VIEWS else "list",
+        "view": view if view in VIEWS else VIEWS[0],
         "stage": stage,
         "show_tests": show_tests,
         "hidden_tests": hidden,

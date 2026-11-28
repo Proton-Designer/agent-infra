@@ -274,7 +274,12 @@ class DbTeams(td.TeamsSource):
         )  # the chart shows the name alone: the team is the page, the id is in title=
         short = short_labels(
             {
-                m["agent_id"]: (names.get(m["agent_id"]) or m.get("role_title"), [team])
+                m["agent_id"]: (  # as `name`: an agent whose only name is its id goes by its role
+                    n
+                    if (n := names.get(m["agent_id"])) and n != m["agent_id"]
+                    else m.get("role_title"),
+                    [team],
+                )
                 for m in members
             }
         )

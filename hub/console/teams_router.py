@@ -262,7 +262,7 @@ async def hierarchy(
         {
             "id": m["agent_id"],
             "title": m.get("role_title") or "",
-            "role_title": m.get("name") or m.get("role_title") or m["agent_id"],
+            "role_title": m.get("short") or m.get("name") or m.get("role_title") or m["agent_id"],
             "model": m.get("model") or "sonnet",
             "status": m.get("status") or "offline",
             "parent": at.get(m.get("parent_agent_id")),
