@@ -256,7 +256,7 @@ class TeamSupervisor:
                 if sid
                 else "no recorded session with a transcript to resume"
             )
-            if why:
+            if why or not sid:
                 if self._once(mem, "no_restore", m, why):
                     self.log("restore_skipped", team=spec.slug, member=m.agent_id, reason=why)
                 continue
