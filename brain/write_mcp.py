@@ -616,12 +616,12 @@ class Writer:
         if fields.get("abstract") is not None:
             out["abstract_by"] = "librarian"
             out["abstract_body"] = v2.hashes(text)[1][: v2.BODY_MARK]
-        elif fields.get("topics") is not None and not stamped:
+        elif fields.get("topics") is not None and (not stamped or "abstract" in fields):
             raise WriteRefused("topics go with an abstract: write both in one call")
-        elif "abstract" in fields:  # removed
-            out["abstract_body"] = None
-            if fields.get("topics") is None:
-                out["abstract_by"] = None
+        elif "abstract" in fields:
+            # removed: the topics and the stamp go in the same write. A stamp left without its abstract would vouch for a
+            # Doc's body paragraph "Abstract: ..." written after the header later.
+            out.update(topics=None, abstract_by=None, abstract_body=None)
         return out
 
     def _abstract_allowed(
@@ -851,7 +851,7 @@ def build_server(writer: Writer, proposals_db: str | None = None):
         The note body is NOT sent and is kept byte-for-byte (for .md files verified after the write; for a Google Doc only its header paragraphs are edited, in place). Works on notes of any size.
         Use this, not update_note, for summaries, tags and other metadata.
         `abstract` (2-4 sentences, at most 600 characters) and `topics` (a list of at most 8 short texts) help search find the
-        note; they do not replace `summary`. The server stamps `abstract_by` and `abstract_body`."""
+        note; they do not replace `summary`. The server stamps `abstract_by` and `abstract_body`. Removing `abstract` (null) removes `topics` with it."""
         return await run(writer.set_frontmatter, file_id, fields, expected_modified_time)
 
     @mcp.tool()

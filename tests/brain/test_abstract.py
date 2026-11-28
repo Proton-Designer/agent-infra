@@ -343,3 +343,18 @@ def test_a_body_line_that_doubles_our_header_key_takes_nothing():
     assert parsed(normalize_export(ours + "# T\n\nbody\n")).abstract == ABSTRACT  # positive control
     doubled = parsed(normalize_export(ours + "Abstract: secret body words\n\nbody\n"))
     assert doubled.abstract == "" and doubled.topics == []
+
+
+def test_removing_the_abstract_takes_topics_and_the_stamp_with_it(writer):
+    """eng1: topics kept after a removal would keep the stamp, which then vouches for a later "Abstract: ..." body line."""
+    d, w = writer
+    d.text[MD] = PLAIN
+    w.set_frontmatter(MD, {"abstract": ABSTRACT, "topics": ["quokka"]}, mt(d, MD))
+    with pytest.raises(WriteRefused, match="topics go with an abstract"):
+        w.set_frontmatter(MD, {"abstract": None, "topics": ["quokka"]}, mt(d, MD))
+    w.set_frontmatter(MD, {"abstract": None}, mt(d, MD))
+    assert d.text[MD] == PLAIN
+    # topics alone may still be removed: the abstract and its stamp stay
+    w.set_frontmatter(MD, {"abstract": ABSTRACT, "topics": ["quokka"]}, mt(d, MD))
+    w.set_frontmatter(MD, {"topics": None}, mt(d, MD))
+    assert parsed(d.text[MD]).abstract == ABSTRACT and parsed(d.text[MD]).topics == []
