@@ -14,6 +14,7 @@ import pytest
 from hub.delivery import digest, hook_presence
 from hub.delivery.wake import WakeDispatcher
 from hub.messages import attention, system_posts
+from hub.rules import service as rules
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.delivery.test_wake import POLICY, public_dns
 
@@ -155,6 +156,54 @@ async def test_the_wake_dispatcher_rings_him_only_when_the_dispatcher_says_so(on
     assert len(posts) == 1 and "needs you" not in posts[0].content.decode()
 
 
+async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
+    """WAKE-LIBRARIAN keeps the wake of a recently seen member: for him only what the dispatcher let through."""
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 10,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    clock = [NOON]
+    d = WakeDispatcher(
+        on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        clock=lambda: clock[0], default_tz="UTC", policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
+
+    async def say(subject: str, now: datetime) -> None:
+        clock[0] = now
+        async with on.db.write() as c:
+            await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+            await c.execute(
+                "INSERT OR REPLACE INTO presence(agent_id, status, heartbeat_at, connected) VALUES ('ayman','idle',?,0)",
+                (attention._iso(now - timedelta(seconds=20)),),
+            )
+            cls = attention.REPORT if subject.startswith("report") else attention.INTERRUPT
+            seq = await system_posts.dispatch_owner(
+                c, "a line", {"alert": "x"}, cls=cls, subject=subject
+            )
+        assert seq is not None
+        await d.on_message(seq)
+
+    async def kept() -> int:
+        return len(await on.db.fetchall("SELECT 1 FROM wake_held WHERE agent_id='ayman'"))
+
+    await say("report-1", NOON)
+    await say("night", NIGHT)  # quiet hours: queued for the one morning ring, not kept here too
+    assert posts == [] and await kept() == 0 and await states(on) == ["digest", "queued"]
+    await say("urgent", NOON)
+    assert posts == [] and await kept() == 1
+    clock[0] = NOON + timedelta(seconds=90)
+    await d.tick()
+    assert await kept() == 0 and len(posts) >= 1
+    assert await rules.is_quiet(on.db, "ayman") is False  # so wake_unread is never asked for him
+
+
 async def test_a_task_waiting_on_him_still_rings_and_so_does_a_permission_prompt_but_not_in_quiet_hours(
     on,
 ):
@@ -278,12 +327,22 @@ async def test_the_hubs_own_alarms_never_wait_behind_agents_and_are_still_dedupe
 
 
 def test_every_ring_of_the_owner_goes_through_the_dispatcher():
-    """A new `_note` call is a new way to interrupt him: it must be gated, then counted here."""
+    """A new ring (`_note`), or a new wake kept for later, is a new way to interrupt him: it must be gated, then counted here."""
     src = (HUB / "delivery" / "wake.py").read_text()
-    calls = [i for i in range(len(src)) if src.startswith("await self._note(", i)]
+
+    def at(what: str) -> list[int]:
+        return [m.start() for m in re.finditer(re.escape(what), src)]
+
+    calls, later = at("await self._note("), at("await self._later(")
     assert len(calls) == 3, "a new ring path: gate it with _owner_may (or the release) and count it"
+    assert len(later) == 2 and len(at("await self._hold(")) == 2, "a new kept wake: see below"
     on_message, owner_watch, release = calls
-    assert "_owner_may(seq, row)" in src[on_message - 250 : on_message]
+    # the room loop: ONE gate, ahead of both ways it can ring him in that pass (kept for later, or now)
+    gate = src.index('m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row)')
+    assert src.index("for m in members:") < gate < later[0] < on_message
+    assert "for m in members" not in src[gate:on_message]
+    # the other kept wakes: wake_unread (agents a "No wakes" rule held, never him) and _fire_due (already pending)
+    assert src.index("async def wake_unread(") < later[1] < src.index("async def tick(")
     assert "_owner_may(seq, row)" in src[owner_watch - 150 : owner_watch]
     assert "attention.release(" in src[release - 600 : release]
     others = [
