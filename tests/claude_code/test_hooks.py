@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -377,6 +378,7 @@ def test_plugin_files_match_the_documented_shapes():
         "PostToolUseFailure",
         "PostModelSwitch",
         "Notification",
+        "PermissionRequest",
         "Stop",
         "SessionEnd",
     }
@@ -392,6 +394,9 @@ def test_plugin_files_match_the_documented_shapes():
         "timeout"
     ] <= 5
     assert hooks["SessionEnd"][0]["hooks"][0]["timeout"] <= 2  # SessionEnd budget is ~1.5 s
+    assert (
+        hooks["PermissionRequest"][0]["hooks"][0]["timeout"] > 300
+    )  # longer than he is waited for
     assert hooks["UserPromptSubmit"][0]["hooks"][0]["timeout"] <= 30
     assert os.access(PLUGIN / "scripts" / "hub-wait", os.X_OK)
 
@@ -1484,3 +1489,98 @@ async def test_a_refused_given_token_gives_no_identity_and_no_spawn(tmp_path):
         )
         assert code == 0 and "You are hub agent" not in out
         assert await hub.db.fetchall("SELECT id FROM agents WHERE id LIKE 'cc-%'") == []
+
+
+def _hook_module():
+    spec = importlib.util.spec_from_file_location("hub_hook_perm", SCRIPT)
+    assert spec and spec.loader
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    return hook
+
+
+def test_a_permission_request_is_offered_only_whole_and_always_only_when_exact():
+    """NATIVE-FIRST P3: he never approves what he cannot see; "always" writes one exact rule or nothing."""
+    hook = _hook_module()
+
+    def ask(command, fields=None, cwd="/work/app"):
+        return hook.permission_request("Bash", {"command": command, **(fields or {})}, cwd)
+
+    assert ask("npm run build", {"description": "build", "timeout": 60}) == (
+        "in /work/app | command: npm run build",
+        "npm run build",
+        True,
+    )
+    for flag, said in (
+        ("dangerouslyDisableSandbox", "SANDBOX OFF"),
+        ("run_in_background", "BACKGROUND"),
+    ):
+        shown, command, exact = ask("curl https://h -o /tmp/x", {flag: True})
+        assert (
+            shown.startswith("\u26a0 ")
+            and said in shown
+            and exact is False
+            and command.startswith("curl")
+        )
+        assert ask("ls", {flag: False})[2] is True
+    assert ask("ls", {"somethingNew": True}) is None  # a field not understood: the terminal asks
+    assert ask("ls", cwd="") is None
+    for wide in ("rm -rf build/*", "make && make install", "cat a | sh", "echo $(id)", "ls > x"):
+        got = ask(wide)
+        assert got is not None and got[2] is False, wide
+    for unseen in ("line one\nline two", "x" * 400, "curl -u me:pw https://h", "a \u202e b", ""):
+        assert ask(unseen) is None, unseen
+    written = hook.permission_request("Write", {"file_path": "/etc/x", "content": "y"}, "/w")
+    assert written is not None and "/etc/x" in written[0] and written[2] is False
+    assert hook.permission_request("AskUserQuestion", {"questions": []}, "/w") is None
+    always = "Always allow this exact command"
+    assert hook.permission_decision(always, "npm test", True)["updatedPermissions"][0]["rules"] == [
+        {"toolName": "Bash", "ruleContent": "npm test"}
+    ]
+    for answer, exact in ((always, False), ("Ask at the terminal", True), ("yes", True)):
+        assert hook.permission_decision(answer, "x", exact) is None, answer
+
+
+@pytest.mark.parametrize("by_owner", [True, False])
+async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatch, by_owner):
+    from hub.auth import scopes as sc
+    from hub.auth.deps import AuthContext
+    from hub.teams import ask_owner
+
+    monkeypatch.setenv("HUB_PERMISSION_ASK_MIN", "1")
+    async with live_hub(tmp_path) as hub:
+        monkeypatch.setattr(ask_owner, "ON", True)
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        data = {
+            "session_id": "sess-aaa",
+            "tool_name": "Bash",
+            "cwd": "/work/app",
+            "tool_input": {"command": "npm run build"},
+        }
+        waiting = asyncio.create_task(e.run("permission-ask", data, wait_s=60))
+        row = None
+        for _ in range(100):
+            row = await hub.db.fetchone("SELECT * FROM owner_asks WHERE asker_id=?", (agent_id,))
+            if row:
+                break
+            await asyncio.sleep(0.1)
+        assert row is not None and "npm run build" in row["question"]
+        assert row["default_option"] == "Ask at the terminal"
+        if by_owner:
+            owner = AuthContext("ayman", "human", "owner", "permanent", None, sc.ALL_SCOPES, "t")
+            await ask_owner.answer(hub.db, hub.app.state, owner, row["id"], 0)
+        else:  # the deadline's default is not him
+            await ask_owner.sweep(hub.db, hub.app.state, datetime.now(UTC) + timedelta(minutes=2))
+        code, out, _ = await waiting
+        assert code == 0
+        if by_owner:
+            assert json.loads(out)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+        else:
+            assert out == ""
+        # nobody is messaged about it: an allowance exists only for the request that asked
+        sent = await hub.db.fetchone(
+            "SELECT 1 FROM messages WHERE json_extract(data,'$.ask_id')=? AND json_extract(data,'$.kind')='answer'",
+            (row["id"],),
+        )
+        assert sent is None

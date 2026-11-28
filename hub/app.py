@@ -60,6 +60,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
+from hub.mcp import skills as mcp_skills
 from hub.messages import attention, roles, system_posts
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
@@ -77,6 +78,7 @@ from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
 from hub.teams.ledger import router as ledger_router
+from hub.teams.permission_asks import router as permission_asks_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 
 log = logging.getLogger("hub")
@@ -309,6 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(handoffs_router)
+    app.include_router(permission_asks_router)  # NATIVE-FIRST P3: 404 unless on
     app.include_router(ledger_router)
     app.include_router(rules_router)
     app.include_router(cards_router)  # W2-15: 404 unless BRAIN_CASE_CARDS=1
@@ -345,6 +348,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     personas.configure(
         settings.chat_keys
     )  # before the tool sets are built: they carry persona or not
+    mcp_skills.configure(
+        settings.mcp_skills
+    )  # likewise: the skills extension is part of a tool set
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only
