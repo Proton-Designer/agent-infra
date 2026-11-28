@@ -358,3 +358,12 @@ async def test_ops_checks_are_health_not_needs_you_cards(hub):
     d = await build(hub)
     assert all(i["kind"] not in ("dod",) for i in d["needs"]["items"])
     assert all(not h["text"][:1].isupper() and ": " not in h["text"] for h in d["health"])
+
+
+def test_a_warning_never_reads_as_down():
+    for key, (warn, bad) in home.HEALTH_WORDS.items():
+        assert " is down" not in warn and warn != bad, key
+    assert home.HEALTH_WORDS["hub-node"] == (
+        "the agent launcher on the Mac Mini had a failed wake",
+        "the agent launcher on the Mac Mini is down",
+    )

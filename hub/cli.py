@@ -261,6 +261,30 @@ def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
     _clear_brain_cache()
 
 
+@agent_app.command("wake")
+def agent_wake(
+    agent_id: str,
+    clear: bool = typer.Option(False, "--clear", help="remove the agent's wake configuration"),
+    db: str | None = DbOption,
+) -> None:
+    """Stop the hub ringing an agent (a stale tmux/resume wake). Exit 2 if refused. A session registers its own wake again at
+    its next start."""
+    if not clear:
+        typer.echo("error: say what to do: --clear", err=True)
+        raise typer.Exit(2)
+
+    async def fn(d: Database) -> None:
+        await service.set_wake_for(d, "system-cli", agent_id, None)
+
+    try:
+        _role_run(db, fn)  # a locked rule's refusal is a HubError: exit 2 too
+    except typer.Exit as e:
+        if e.exit_code == 1:
+            raise typer.Exit(2) from e
+        raise
+    typer.echo(f"{agent_id}: wake cleared")
+
+
 def _scope_list(raw: str) -> list[str]:
     out = [x.strip() for x in raw.split(",") if x.strip()]
     if not out:

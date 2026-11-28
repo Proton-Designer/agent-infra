@@ -25,6 +25,9 @@ from ops.paths import Layout
 
 OK, WARN, DOWN, OFF = "ok", "warn", "down", "off"
 NODE_STALE_S = 180.0
+WAKE_OLD_S = (
+    86400.0  # a failed wake older than this is history on a connected node, not a problem now
+)
 SELFTEST_STALE_H = 36.0
 BACKUP_WARN_H, BACKUP_DOWN_H = 30.0, 72.0
 DEFAULT_CAP = 30
@@ -156,7 +159,7 @@ def node_row(
         since = parse_ts(wake["at"])
         in_flight = since is not None and (now - since).total_seconds() < WAKE_PENDING_S
         detail += f"; last wake {'in flight' if in_flight else 'got no result'} {age(since, now)}"
-        return Row(name, OK if in_flight else WARN, detail)
+        return Row(name, OK if in_flight or _old_wake(since, now) else WARN, detail)
     if wake:
         code = str(wake["error"] or "")
         w = (
@@ -167,7 +170,11 @@ def node_row(
         detail += f"; last wake {'ok' if w[0] else 'FAILED' + (f' ({w[1]})' if w[1] else '')} {age(w[2], now)}"
     else:
         detail += "; no wake yet"
-    return Row(name, WARN if w and not w[0] else OK, detail)
+    return Row(name, WARN if w and not w[0] and not _old_wake(w[2], now) else OK, detail)
+
+
+def _old_wake(at: datetime | None, now: datetime) -> bool:
+    return at is not None and (now - at).total_seconds() > WAKE_OLD_S
 
 
 def librarian_row(

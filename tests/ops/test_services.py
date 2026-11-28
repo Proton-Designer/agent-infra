@@ -57,6 +57,21 @@ def test_node_row_states():
     assert sv.node_row(True, None, False, None, None, NOW).state == "warn"
 
 
+def test_an_old_failed_wake_on_a_connected_node_is_history_not_a_warning():
+    node = {"id": "node-mini", "connected": 1, "heartbeat_at": iso(NOW)}
+    for error, said in (
+        ("agent_mismatch", "FAILED (agent_mismatch)"),
+        (sv.WAKE_PENDING, "got no result"),
+    ):
+        for hours, state in ((23, "warn"), (25, "ok"), (49, "ok")):
+            r = sv.node_row(
+                True, None, False, [node], {"at": iso(hrs(hours)), "ok": 0, "error": error}, NOW
+            )
+            assert (r.state, said in r.detail) == (state, True), (error, hours, r.detail)
+    unknown = sv.node_row(True, None, False, [node], {"at": None, "ok": 0, "error": "x"}, NOW)
+    assert unknown.state == "warn"  # no time on it: not called old
+
+
 def test_launchd_verdict_when_asked():
     node = {"id": "node-mini", "connected": 1, "heartbeat_at": iso(NOW)}
     assert sv.node_row(True, "running", True, [node], None, NOW).state == "ok"

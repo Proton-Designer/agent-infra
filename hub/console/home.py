@@ -627,15 +627,21 @@ async def _librarian_passes(db: Database, now: datetime, zone: ZoneInfo) -> int:
     return int(r["n"]) if r else 0
 
 
-# plain-words clause for each status-bar key (a problem only; healthy and "off" items never get here)
+# plain-words clause for each status-bar key, per state: (needs a look, down). A warning never reads as "is down"; healthy and
+# "off" items never get here.
 HEALTH_WORDS = {
-    "neo4j": "the knowledge graph is down", "brain-indexer": "the Brain indexer is down",
-    "exposure": "public access is failing", "slack": "Slack needs a look", "email": "email needs a look",
-    "hub-node": "the agent launcher on the Mac Mini is down", "mini-worker": "the helper worker is down",
-    "selftest": "the nightly self-check is failing", "neo4j-agent": "the agents' knowledge graph is down",
-    "tailscaled": "Tailscale is down", "dod": "a definition-of-done check is failing",
-    "pipeline": "an agent has been working without a pipeline task",
+    "neo4j": ("the knowledge graph needs a look", "the knowledge graph is down"),
+    "brain-indexer": ("the Brain indexer needs a look", "the Brain indexer is down"),
+    "exposure": ("public access has not been checked yet", "public access is failing"),
+    "slack": ("Slack needs a look", "Slack is down"),
+    "email": ("email needs a look", "email is down"),
+    "hub-node": ("the agent launcher on the Mac Mini had a failed wake", "the agent launcher on the Mac Mini is down"),
+    "mini-worker": ("the helper worker needs a look", "the helper worker is down"),
+    "selftest": ("the nightly self-check is failing", "the nightly self-check is not running"),  # its FAIL is a warning
+    "neo4j-agent": ("the agents' knowledge graph needs a look", "the agents' knowledge graph is down"),
+    "tailscaled": ("Tailscale needs a look", "Tailscale is down"),
 }  # fmt: skip
+DOD_WORDS = "a definition-of-done check is failing"
 
 
 async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
@@ -713,11 +719,7 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 else f"the last backup was {it['text']} ago"
             )
         elif it["key"] == "dod":
-            text = (
-                HEALTH_WORDS["dod"]
-                if dod_n == 1
-                else f"{dod_n} definition-of-done checks are failing"
-            )
+            text = DOD_WORDS if dod_n == 1 else f"{dod_n} definition-of-done checks are failing"
         elif it["key"] == "pipeline":
             n = len(untracked)
             text = (
@@ -726,7 +728,8 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 else f"{n} agents have been working for over an hour without a pipeline task"
             )
         else:
-            text = HEALTH_WORDS.get(it["key"]) or "a background service needs a look"
+            words = HEALTH_WORDS.get(it["key"])
+            text = words[it["state"] == svc.BAD] if words else "a background service needs a look"
         problems.append(
             {"key": it["key"], "label": it["label"], "state": it["state"], "text": text, "title": PANEL.get(it["key"], ("", it["label"]))[1],
              "href": it.get("href") or HEALTH_HREF, "action": "Fix" if it["key"] in ("slack", "email", "exposure") else "View"}
