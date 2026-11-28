@@ -85,10 +85,16 @@ async def fetch_inbox(
 
 @router.get("/inbox/peek")
 async def peek(
-    ctx: AuthContext = Depends(require_scope("hub:read")), db: Database = Depends(get_db)
+    request: Request,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
 ) -> dict[str, int]:
-    """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write."""
-    return await peek_counts(db, ctx.agent_id)
+    """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write. `hook` (1/0) is the hub's
+    HUB_PEEK_HOOK: whether the plugin's hooks should announce these, so no agent needs the setting of its own."""
+    return {
+        **await peek_counts(db, ctx.agent_id),
+        "hook": int(request.app.state.settings.peek_hook),
+    }
 
 
 async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
