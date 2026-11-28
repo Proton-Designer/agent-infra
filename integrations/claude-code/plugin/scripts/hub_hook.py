@@ -1343,8 +1343,8 @@ def brain_index_brief(token: str, source: str) -> str:
     return ("\n" + text[:40_000]) if text else ""
 
 
-def peek_line(token: str) -> tuple[int, str] | None:
-    """TASK-228: (how many need me, the one line to show: "" when nothing does). Counts only. None: the peek hook is off, or the
+def peek_line(token: str) -> tuple[int, str, bool] | None:
+    """TASK-228: (how many need me, the one line to show: "" when nothing does, quiet: do not continue a turn). Counts only. None: the peek hook is off, or the
     hub cannot say. The hub decides (`hook` in the answer, its HUB_PEEK_HOOK); HUB_PEEK_HOOK=1 or 0 here overrides it."""
     local = env("HUB_PEEK_HOOK")
     if local == "0":
@@ -1354,14 +1354,14 @@ def peek_line(token: str) -> tuple[int, str] | None:
         if local != "1" and not got.get("hook"):
             return None
         n, owner = int(got.get("for_me") or 0), int(got.get("from_ayman") or 0)
+        quiet = bool(got.get("quiet"))
     except (HubError, ValueError, TypeError, AttributeError) as e:
         log(f"peek: {type(e).__name__}")
         return None
     if n <= 0:
-        return 0, ""
-    return n, f"hub: {n} for you" + (
-        f" ({owner} from Ayman)" if owner > 0 else ""
-    ) + " - call read_inbox"
+        return 0, "", quiet
+    line = f"hub: {n} for you" + (f" ({owner} from Ayman)" if owner > 0 else "")
+    return n, line + " - call read_inbox", quiet
 
 
 def _peeked_path() -> Path:
@@ -1687,8 +1687,9 @@ def cmd_stop(data: dict[str, Any]) -> int:
     except HubError as e:
         log(f"stop: {e.status}")
     reasons: list[str] = []
-    if up and (peek := peek_line(token)):
-        n, line = peek
+    # quiet (rule "No wakes"): no block, whatever HUB_PEEK_HOOK says here; the count is left alone, so it is said afterwards
+    if up and (peek := peek_line(token)) and not peek[2]:
+        n, line, _ = peek
         # only when MORE is waiting than last time, and never while already continuing from a Stop hook: it cannot loop
         before = _read_count(_peeked_path())
         try:

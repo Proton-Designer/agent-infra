@@ -90,11 +90,12 @@ async def peek(
     db: Database = Depends(get_db),
 ) -> dict[str, int]:
     """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write. `hook` (1/0) is the hub's
-    HUB_PEEK_HOOK: whether the plugin's hooks should announce these, so no agent needs the setting of its own."""
-    return {
-        **await peek_counts(db, ctx.agent_id),
-        "hook": int(request.app.state.settings.peek_hook),
-    }
+    HUB_PEEK_HOOK: whether the plugin's hooks should announce these, so no agent needs the setting of its own. `quiet` (1/0):
+    rule "No wakes" holds these, so a turn must not be continued for them (hold_wake: Ayman's own still get through; it also
+    notes that the agent is owed a wake when the rule lifts)."""
+    counts = await peek_counts(db, ctx.agent_id)
+    quiet = counts["for_me"] > 0 and await rules.hold_wake(db, ctx.agent_id)
+    return {**counts, "hook": int(request.app.state.settings.peek_hook), "quiet": int(quiet)}
 
 
 async def peek_counts(db: Database, agent_id: str) -> dict[str, int]:
