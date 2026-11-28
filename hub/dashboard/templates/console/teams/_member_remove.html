@@ -1,0 +1,10 @@
+{# TEAM-MEMBERS-UI: confirm removing one member. Names are untrusted text: never mark them safe. #}
+<header class="dr-head"><h3>Remove {{ me.short or me.name }}?</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+{% if lead %}<div class="dr-body"><p>The lead cannot be removed. Make another agent the lead first.</p></div>
+{% else %}<form class="dr-body" data-member action="/dashboard/agents/teams/{{ team.id }}/member/remove" data-qa="member-remove-form">
+<input type="hidden" name="node" value="{{ me.agent_id }}"><input type="hidden" name="confirm" value="yes">
+<p>{% if observed %}Its session keeps running; the lead stops it. Only the hub's records change, and the lead is told.{% else %}Its session stops and its hub identity is revoked.{% endif %}</p>
+<p>Its open tasks go back to the pipeline unassigned.{% if reports %} Its {{ reports }} report{{ "" if reports == 1 else "s" }} move{{ "s" if reports == 1 else "" }} up to {{ boss.name }}.{% endif %}</p>
+<p class="err" role="alert" hidden></p>
+<div class="row"><button type="submit" class="t-btn danger" data-qa="member-remove-go">Remove</button><button type="button" class="t-btn" data-close>Cancel</button></div>
+</form>{% endif %}

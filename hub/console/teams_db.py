@@ -351,6 +351,26 @@ class DbTeams(td.TeamsSource):
             team |= await prov.button_state(self.db, tid)
         return team
 
+    # ---- members (TEAM-MEMBERS-UI): the service checks, audits, says it in the room and queues the host's edit run
+    async def add_member(self, tid: str, spec: dict[str, Any]) -> str:
+        try:
+            m = await svc.add_member(self.db, self.state, self.ctx, tid, spec)
+        except HubError as e:
+            raise _wrap(e) from None
+        return str(m["agent_id"])
+
+    async def update_member(self, tid: str, agent_id: str, fields: dict[str, Any]) -> None:
+        try:
+            await svc.update_member(self.db, self.state, self.ctx, tid, agent_id, **fields)
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def remove_member(self, tid: str, agent_id: str) -> None:
+        try:
+            await svc.remove_member(self.db, self.state, self.ctx, tid, agent_id)
+        except HubError as e:
+            raise _wrap(e) from None
+
     async def host_removal(self, tid: str) -> bool:
         t = await self.team(tid)
         return t is not None and await svc.host_removal(self.db, t["id"], str(t.get("mode") or ""))

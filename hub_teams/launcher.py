@@ -249,7 +249,7 @@ def render_launch_sh(
     q = shlex.quote
     get_token = token_command(spec, m, token_cmd)
     fresh = (
-        f'if [ -n "${{TEAM_NEW_SESSION:-}}" ]; then SESS=(--session-id "$SID" --name {q(m.window if spec.adopted else m.agent_id)}); else echo "no transcript for session $SID: not starting a blank one in its place"; sleep 30; exit 4; fi'
+        f'if [ -n "${{TEAM_NEW_SESSION:-}}" ]; then SESS=(--session-id "$SID" --name {q(m.window if spec.observed(m) else m.agent_id)}); else echo "no transcript for session $SID: not starting a blank one in its place"; sleep 30; exit 4; fi'
         if resume_only
         else f'SESS=(--session-id "$SID" --name {q(m.agent_id)})'
     )
@@ -257,7 +257,7 @@ def render_launch_sh(
     # only on the hub's HUB_TEAM_DEV_CHANNEL: Claude Code answers this flag with a full-screen security confirmation on every launch
     if dev_channel:
         mcp += " --dangerously-load-development-channels server:hub"
-    if spec.adopted:
+    if spec.observed(m):
         # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
         flags = " ".join(q(f) for f in adopted_flags(spec, m))
         if subagents_denied(
@@ -368,7 +368,7 @@ class TeamLauncher:
             self.hub_repo,
             self.claude,
             self.token_cmd,
-            resume_only=spec.adopted,
+            resume_only=spec.observed(m),
             dev_channel=self.dev_channel,
             autocompact_pct=self.autocompact_pct,
         )
@@ -384,7 +384,8 @@ class TeamLauncher:
         return r.returncode == 0
 
     def start_member(self, spec: TeamSpec, m: Member) -> bool:
-        _never_adopted(spec)
+        if spec.observed(m):
+            _never_adopted(spec)
         return self._open_window(spec, m)
 
     def restore_member(self, spec: TeamSpec, m: Member, session_id: str) -> bool:
@@ -425,7 +426,8 @@ class TeamLauncher:
         on_member: Callable[[Member, str], None] | None = None,
     ) -> LaunchResult:
         """Start every (or the given) member that is not already running. Idempotent: a running member is left alone."""
-        _never_adopted(spec)
+        if members is None or any(spec.observed(m) for m in members):
+            _never_adopted(spec)
         install_bin(spec)
         res = LaunchResult([], [], [])
         for m in members if members is not None else list(spec.members):

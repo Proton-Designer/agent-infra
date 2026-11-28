@@ -33,6 +33,46 @@
     if (opener && opener.focus && doc.contains(opener)) opener.focus(); opener = null;
     setTimeout(function () { drawer.hidden = true; drawer.classList.remove("wide"); if (scrim) scrim.hidden = true; drawer.replaceChildren(); }, 240);
   }
+  // TEAM-MEMBERS-UI: the "⋯" menu of a hierarchy node. Its items are drawer links, so the click handler below opens them.
+  var nodeMenu = null, menuButton = null;
+  function closeNodeMenu(back) { if (!nodeMenu) return; nodeMenu.remove(); nodeMenu = null; if (back && menuButton && doc.contains(menuButton)) menuButton.focus(); }
+  function openNodeMenu(b) {
+    closeNodeMenu(); menuButton = b;
+    var base = b.getAttribute("data-members"), q = "?node=" + encodeURIComponent(b.getAttribute("data-node-menu")), lead = !!b.getAttribute("data-lead");
+    nodeMenu = el("div", "t-menu"); nodeMenu.setAttribute("role", "menu"); nodeMenu.setAttribute("data-qa", "member-menu-list");
+    [["Add below", base + q + "&mode=below", ""],
+     ["Add beside", base + q + "&mode=beside", lead ? "The lead has no one beside it" : ""],
+     ["Add above", base + q + "&mode=above", lead ? "The lead stays at the top" : ""],
+     ["Edit", base + q + "&mode=edit", ""],
+     ["Remove…", base + "/remove" + q, lead ? "The lead cannot be removed" : ""]].forEach(function (it) {
+      var i = el("button", null, it[0]); i.type = "button"; i.setAttribute("role", "menuitem");
+      if (it[2]) { i.disabled = true; i.title = it[2]; i.appendChild(el("small", null, it[2])); } else i.setAttribute("data-drawer", it[1]);
+      nodeMenu.appendChild(i);
+    });
+    doc.body.appendChild(nodeMenu);
+    var r = b.getBoundingClientRect(), w = nodeMenu.offsetWidth;
+    nodeMenu.style.top = (r.bottom + window.scrollY + 4) + "px";
+    nodeMenu.style.left = Math.max(8, Math.min(r.right - w, doc.documentElement.clientWidth - w - 8)) + window.scrollX + "px";
+    var first = $("button:not([disabled])", nodeMenu); if (first) first.focus();
+  }
+  doc.addEventListener("submit", function (e) {
+    var form = e.target.closest ? e.target.closest("form[data-member]") : null;
+    if (!form) return;
+    e.preventDefault();
+    var go = $("[type=submit]", form), err = $(".err", form);
+    function failed(m) { err.textContent = m; err.hidden = false; go.disabled = false; }
+    go.disabled = true; err.hidden = true;
+    post(form.getAttribute("action"), new FormData(form)).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+      if (!x[0]) { failed(errText(x[1])); refresh("#hier"); return; }
+      closeDrawer(); refresh("#hier,#team-controls");
+    }).catch(function () { failed("The request did not reach the hub. Try again."); });
+  });
+  doc.addEventListener("click", function (e) {
+    var more = e.target.closest ? e.target.closest("[data-node-menu]") : null;
+    if (more) { e.preventDefault(); e.stopImmediatePropagation(); openNodeMenu(more); return; }
+    closeNodeMenu();
+  });
+  doc.addEventListener("keydown", function (e) { if (e.key === "Escape") closeNodeMenu(true); });
   doc.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target.closest("[data-drawer]") : null;
     if (t) { e.preventDefault(); openDrawer(t.getAttribute("data-drawer")); return; }
@@ -200,6 +240,10 @@
           d.setAttribute("title", m.id);
           var r = el("div", "row"); r.appendChild(el("i", "t-dot s-" + m.status)); r.appendChild(el("b", null, m.role_title)); r.appendChild(el("span", "t-chip m-" + m.model, m.model)); d.appendChild(r);
           d.appendChild(el("div", "mono-id", m.title + " · " + m.id));
+          var more = el("button", "t-more", "⋯"); more.type = "button"; more.setAttribute("data-node-menu", m.id);
+          more.setAttribute("data-members", box.getAttribute("data-members") || ""); if (m.lead) more.setAttribute("data-lead", "1");
+          more.setAttribute("aria-label", "Add, edit or remove: " + m.role_title); more.setAttribute("aria-haspopup", "menu"); more.setAttribute("data-qa", "member-menu");
+          d.appendChild(more);
         } });
       }
       box.classList.add("drawn"); paint();

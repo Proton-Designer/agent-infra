@@ -145,7 +145,7 @@ class TeamSupervisor:
         s = policies.statusline_pct(pane)
         if s is not None:
             return s
-        if spec is not None and spec.adopted:
+        if spec is not None and spec.observed(m):
             return None
         tr = launcher.transcript_for(m.session_id, self.projects_dir)
         return policies.context_pct(tr) if tr else None
@@ -425,7 +425,7 @@ class TeamSupervisor:
             mem["identity"][m.agent_id] = [*times, now]
             mem.get("identity_gave_up", {}).pop(m.agent_id, None)
             self.reg.save_memory(spec.slug, mem)  # counted before it is done: a crash must not loop
-            if spec.adopted:
+            if spec.observed(m):
                 ok = self.launcher.restore_member(spec, m, sid)
             else:
                 ok = self.launcher.start_member(spec, replace(m, session_id=sid))
@@ -533,6 +533,9 @@ class TeamSupervisor:
         pre = self.reg.load(slug) if slug else None
         if pre is not None and pre[0].adopted and action in ("archive", "delete"):
             # nothing to stop, revoke or wipe: the windows, identities and directory belong to the running team
+            for m in pre[0].members:
+                if m.managed:  # the ones added from the console are the host's: stopped and revoked
+                    self._retire(pre[0], m)
             self.reg.set_status(slug, "archived")
             self.api.finish_run(rid, "succeeded", "archived", "")
             self.log("run_done", run=rid, action=action, ok=True, adopted=True)
@@ -651,11 +654,14 @@ class TeamSupervisor:
         (spec.team_dir / "PAUSE").unlink(missing_ok=True)
         mem = self.reg.memory(spec.slug)
         mem.pop("paused", None)
+        joined = set(mem.pop("start_on_resume", []))  # added while paused: never started yet
         self.reg.save_memory(spec.slug, mem)
         self.reg.set_status(spec.slug, "running")
         for m in spec.members:
             if self.launcher.member_alive(spec, m):
                 self._tell(spec, m, RESUME_TEXT)
+        if joined:
+            self.launcher.launch(spec, [m for m in spec.members if m.agent_id in joined])
         self.log("team_resumed", team=spec.slug)
 
     def apply_edit(self, rid: str, payload: dict[str, Any]) -> str:
@@ -695,8 +701,12 @@ class TeamSupervisor:
         for m in new.members:
             prev = old_ids.get(m.agent_id)
             if prev is None:
-                if status == "running" and not new.adopted:
+                if new.observed(m):
+                    continue
+                if status == "running":
                     self.launcher.launch(new, [m])
+                elif status == "paused":
+                    mem.setdefault("start_on_resume", []).append(m.agent_id)
             elif (prev.model != m.model or prev.effort != m.effort) and not new.adopted:
                 mem.setdefault("restart_at_idle", []).append(m.agent_id)
             elif changed and self.launcher.member_alive(new, m):
@@ -710,19 +720,33 @@ class TeamSupervisor:
                     pass
         if old:
             for m in old.members:
-                if new.adopted:
-                    break  # a member removed from an adopted team keeps its window and identity
+                if old.observed(m):
+                    continue  # an adopted team's own member keeps its window and identity
                 if m.agent_id not in {x.agent_id for x in new.members}:
-                    self.t.kill_window(old.tmux_session, m.window)
-                    try:  # the identity must not outlive the member: revoke on the hub (404 = already gone) and drop the Keychain item
-                        self.api.revoke_agent(m.agent_id)
-                    except ApiError as e:
-                        if e.status != 404:
-                            self.log("revoke_failed", member=m.agent_id, error=str(e))
-                    self.prov.store.delete(m.agent_id)
+                    self._retire(old, m)
         self.reg.save_memory(new.slug, mem)
         self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
         return ""
+
+    def _retire(self, spec: TeamSpec, m: Member) -> None:
+        """A member the host runs leaves: its session ends, and its identity must not outlive it (revoke; 404 = already gone) nor
+        its Keychain item."""
+        self._end_member(spec, m)
+        try:
+            self.api.revoke_agent(m.agent_id)
+        except ApiError as e:
+            if e.status != 404:
+                self.log("revoke_failed", member=m.agent_id, error=str(e))
+        self.prov.store.delete(m.agent_id)
+
+    def _end_member(self, spec: TeamSpec, m: Member) -> None:
+        """End one member's session the way a team stop does: a busy one is asked to checkpoint and given a short window first."""
+        if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1):
+            self._tell(spec, m, CHECKPOINT)
+            end = self.clock() + 45
+            while self.clock() < end and not self._idle(spec, m, 1):
+                time.sleep(1.5)
+        self.t.kill_window(spec.tmux_session, m.window)
 
     # ------------------------------------------------------------------ heartbeat (its own thread: tick() blocks on settle/stop)
     def heartbeat(self) -> None:
@@ -921,7 +945,7 @@ class TeamSupervisor:
             len(times) > CRASHLOOP_N
         ):  # a member that keeps dying: say so once per window instead of restarting in silence
             self._crashloop_alert(spec, m, mem, now, len(times))
-        if spec.adopted:
+        if spec.observed(m):
             ok = self.launcher.restore_member(spec, m, sid)
         else:  # the recorded session (it changes at `/clear`), else the one the spec fixes
             sid = identity.restorable_session(

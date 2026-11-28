@@ -315,6 +315,13 @@ def render_adopted_md(spec: TeamSpec) -> str:
     rows = "\n".join(
         f"| {m.agent_id} | `{spec.tmux_session}:{m.window}` | `{spec.team_dir / 'members' / m.agent_id / 'launch.sh'}` |"
         for m in spec.members
+        if not m.managed
+    )
+    hosted = ", ".join(m.agent_id for m in spec.members if m.managed)
+    added = (
+        f"\nAdded from the console and run by the host (started, stopped and revoked like a managed team's): {hosted}.\n"
+        if hosted
+        else ""
     )
     return f"""# {spec.name}: an ADOPTED team (TASK-173)
 
@@ -328,7 +335,7 @@ A relaunch ends background shells and monitors the member was waiting on; a wind
 | member | existing tmux window | launch script (hub_channel wired) |
 |---|---|---|
 {rows}
-
+{added}
 ## Giving a member hub pushes (hub_channel), at a task boundary, by the lead
 A member without hub_channel only reaches the hub through the lead until it is restarted with the generated config. For ONE member,
 when it is idle (RESUME_PLAN written, nothing in flight):

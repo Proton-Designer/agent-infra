@@ -287,11 +287,171 @@ async def hierarchy(
             "model": m.get("model") or "sonnet",
             "status": m.get("status") or "offline",
             "parent": at.get(m.get("parent_agent_id")),
+            "lead": m["agent_id"] == team["lead_agent_id"],
             "url": f"/dashboard/agents/teams/{tid}/members/{quote(m['agent_id'])}",
         }
         for m in ms
     ]
     return render(request, "console/teams/_hierarchy.html", team=team, tree_json=json.dumps(tree))
+
+
+# ---------------------------------------------------------------- members of an existing team (TEAM-MEMBERS-UI)
+MEMBER_ROLES = ("engineer", "reviewer", "researcher", "manager", "custom")
+MEMBER_MODELS = ("opus", "sonnet", "haiku")
+MEMBER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MEMBER_MODES = ("below", "beside", "above", "edit")
+
+
+async def _member_team(
+    request: Request, tid: str, node: str, ctx: AuthContext
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """(the real service, the team, the member `node` of it) or 404."""
+    src: Any = source(request, ctx)
+    team = await src.team(_ok(tid)) if hasattr(src, "add_member") else None
+    me = next((m for m in (team or {}).get("members", []) if m["agent_id"] == node), None)
+    if team is None or me is None or team["status"] == "archived":
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such member"})
+    return src, team, me
+
+
+def _below(members: list[dict[str, Any]], root: str) -> set[str]:
+    """`root` and everyone under it: nobody there can become its parent."""
+    out = {root}
+    while more := {m["agent_id"] for m in members if m.get("parent_agent_id") in out} - out:
+        out |= more
+    return out
+
+
+@router.get("/agents/teams/{tid}/member", response_class=HTMLResponse)
+async def member_form(
+    tid: str,
+    request: Request,
+    node: str = Query(max_length=64),
+    mode: str = Query(default="below", max_length=10),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    _, team, me = await _member_team(request, tid, node, ctx)
+    mode = mode if mode in MEMBER_MODES else "below"
+    members = team["members"]
+    lead = me["agent_id"] == team["lead_agent_id"]
+    parent = me["agent_id"] if mode == "below" else me.get("parent_agent_id")
+    excluded = _below(members, me["agent_id"]) if mode == "edit" else set()
+    return render(
+        request,
+        "console/teams/_member_form.html",
+        team=team,
+        me=me,
+        mode=mode,
+        lead=lead,
+        parent=parent,
+        parents=[m for m in members if m["agent_id"] not in excluded],
+        roles=MEMBER_ROLES,
+        models=MEMBER_MODELS,
+        efforts=MEMBER_EFFORTS,
+    )
+
+
+@router.post("/agents/teams/{tid}/member/save", response_class=HTMLResponse)
+async def member_save(
+    tid: str,
+    request: Request,
+    node: str = Form(default="", max_length=64),
+    mode: str = Form(default="", max_length=10),
+    name: str = Form(default="", max_length=80),
+    role: str = Form(default="", max_length=20),
+    model: str = Form(default="", max_length=80),
+    effort: str = Form(default="", max_length=10),
+    parent: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    src, team, me = await _member_team(request, tid, node, ctx)
+    name, effort = " ".join(name.split()), effort or ""
+    lead = me["agent_id"] == team["lead_agent_id"]
+    if mode not in MEMBER_MODES:
+        return _err("Nothing changed: unknown action.")
+    if not name:
+        return _err("Give the agent a name.")
+    try:
+        if mode == "edit":
+            wanted: dict[str, Any] = {
+                "role_title": name,
+                "model": model or me["model"],
+                "effort": effort or None,
+            }
+            if not lead:
+                wanted |= {"role_key": role, "parent_agent_id": parent}
+            changed = {k: v for k, v in wanted.items() if v != me.get(k)}
+            if not changed:
+                return _err("Nothing changed.")
+            await src.update_member(tid, me["agent_id"], changed)
+        else:
+            if mode != "below" and lead:
+                return _err("The lead stays at the top: add the new agent under it.")
+            new = await src.add_member(
+                tid,
+                {
+                    "role_title": name,
+                    "role_key": role,
+                    "model": model,
+                    "effort": effort or None,
+                    "parent_agent_id": me.get("parent_agent_id") if mode == "above" else parent,
+                },
+            )
+            if mode == "above":
+                try:
+                    await src.update_member(tid, me["agent_id"], {"parent_agent_id": new})
+                except td.TeamsError as e:
+                    return _err(
+                        f"{name} was added, but {me['name']} could not be moved under it: {e}"
+                    )
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.get("/agents/teams/{tid}/member/remove", response_class=HTMLResponse)
+async def member_remove_sheet(
+    tid: str,
+    request: Request,
+    node: str = Query(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    _, team, me = await _member_team(request, tid, node, ctx)
+    boss = next((m for m in team["members"] if m["agent_id"] == me.get("parent_agent_id")), None)
+    return render(
+        request,
+        "console/teams/_member_remove.html",
+        team=team,
+        me=me,
+        boss=boss,
+        lead=me["agent_id"] == team["lead_agent_id"],
+        reports=sum(1 for m in team["members"] if m.get("parent_agent_id") == me["agent_id"]),
+        observed=team.get("mode") == "adopted" and not me.get("managed"),
+    )
+
+
+@router.post("/agents/teams/{tid}/member/remove", response_class=HTMLResponse)
+async def member_remove(
+    tid: str,
+    request: Request,
+    node: str = Form(default="", max_length=64),
+    confirm: str = Form(default="", max_length=5),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    src, _, me = await _member_team(request, tid, node, ctx)
+    if confirm != "yes":
+        return _err("Nothing changed: confirm it in the sheet first.")
+    try:
+        await src.remove_member(tid, me["agent_id"])
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
 @router.get("/agents/teams/{tid}/remove", response_class=HTMLResponse)
@@ -307,12 +467,17 @@ async def team_remove_sheet(
     if team is None or not hasattr(src, "remove_team"):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
     host_run = await src.host_removal(tid)
+    hosted = []
+    if team.get("mode") == "adopted":  # its host only stops what was added from the console
+        hosted = [m["name"] for m in team["members"] if m.get("managed")]
+        host_run = False
     return render(
         request,
         "console/teams/_remove.html",
         team=team,
         delete=kind == "delete" and host_run,
         host_run=host_run,
+        hosted=hosted,
     )
 
 

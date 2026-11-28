@@ -11,6 +11,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.agents import service as agents
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -23,6 +24,9 @@ from hub.teams import provision
 from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
+HOST_MAX_MEMBERS = (
+    24  # hub_teams/spec.py parse_spec refuses a larger team: adding past it would fail on the host
+)
 MAX_LINKS = 50
 LIFECYCLE = {  # action -> allowed from-statuses
     "start": ("stopped", "failed", "provisioning"),
@@ -204,7 +208,7 @@ async def _members(
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
             "tmux_target": r["tmux_target"], "session_id": r["session_id"], "added_at": r["added_at"], "removed_at": r["removed_at"],
-            "agent_ready": bool(r["ready"]), "status": status,
+            "agent_ready": bool(r["ready"]), "status": status, "managed": bool(r["managed"]),
             "ctx": (cv := agent_ctx.choose(r["ctx_pct"] if status else None, r["reported_at"], own.get(r["agent_id"]), ts)),
             "ctx_pct": cv["pct"],
             "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
@@ -618,9 +622,7 @@ async def delete_team(
     ts = now()
     run = None
     async with rule_locks.guarded_write(db, ctx, team["id"], "archiving the team") as c:
-        if team["mode"] != "adopted" and await _ever_provisioned(
-            c, team["id"]
-        ):  # adopted: nothing on the host to stop, revoke or wipe
+        if await _host_has_work(c, team["id"], team["mode"]):
             waiting = await provision.open_run(c, team["id"])
             if waiting is not None and waiting["action"] in ("archive", "delete"):
                 raise RunPending(409, "an archive run is already waiting for the host")
@@ -767,7 +769,20 @@ async def lifecycle(
 
 async def host_removal(db: Database, team_id: str, mode: str) -> bool:
     """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
-    return mode != "adopted" and await db.fetchone(_PROVISIONED_SQL, (team_id,)) is not None
+    if mode == "adopted":  # only the members it was given from the console
+        return await db.fetchone(_HOSTED_SQL, (team_id,)) is not None
+    return await db.fetchone(_PROVISIONED_SQL, (team_id,)) is not None
+
+
+_HOSTED_SQL = "SELECT 1 FROM team_members WHERE team_id=? AND managed=1 AND removed_at IS NULL"
+
+
+async def _host_has_work(c: Any, team_id: str, mode: str) -> bool:
+    """Is there anything on the host to stop, revoke or wipe when this team goes?"""
+    if mode != "adopted":
+        return await _ever_provisioned(c, team_id)
+    async with c.execute(_HOSTED_SQL, (team_id,)) as cur:
+        return await cur.fetchone() is not None
 
 
 _PROVISIONED_SQL = (
@@ -781,6 +796,18 @@ async def _ever_provisioned(c: Any, team_id: str) -> bool:
 
 
 # --------------------------------------------------------------------------------------- members
+async def _say(db: Database, state: Any, team: Any, text: str, mention: str | None = None) -> None:
+    """One system line in the team room about a change of its members."""
+    from hub.teams.pipeline import _room_system  # lazy: the pipeline reads this module
+
+    if team["room_id"]:
+        await _room_system(db, state, team["room_id"], " ".join(text.split()), mention)
+
+
+def _called(rows: list[Any], agent_id: str | None) -> str:
+    return next((str(r["role_title"]) for r in rows if r["agent_id"] == agent_id), str(agent_id))
+
+
 async def _active(db: Database, team_id: str) -> list[Any]:
     return await db.fetchall(
         "SELECT * FROM team_members WHERE team_id=? AND removed_at IS NULL", (team_id,)
@@ -805,8 +832,8 @@ async def add_member(
     team = await cm.visible_team(db, ctx, ref)
     await cm.need_manage(db, ctx, team)
     rows = await _active(db, team["id"])
-    if len(rows) >= MAX_MEMBERS:
-        raise HubError(422, f"at most {MAX_MEMBERS} members")
+    if len(rows) >= HOST_MAX_MEMBERS:
+        raise HubError(422, f"A team has at most {HOST_MAX_MEMBERS} agents.")
     rk = spec.get("role_key", "engineer")
     if rk not in cm.ROLE_KEYS or rk == "lead":
         raise HubError(
@@ -822,6 +849,8 @@ async def add_member(
     if parent is None or parent not in {r["agent_id"] for r in rows}:
         raise HubError(422, "parent_agent_id must be an active member of this team")
     agent_id = spec.get("agent_id")
+    # on an adopted team a member the hub makes up is the host's to start and stop; a named one already runs by itself
+    managed = int(team["mode"] == "adopted" and agent_id is None)
     if agent_id is None:
         n = 1 + sum(
             1
@@ -851,16 +880,17 @@ async def add_member(
     ts = now()
     async with rule_locks.guarded_write(db, ctx, team["id"], "adding a member") as c:
         await c.execute(
-            "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
+            "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at,"
+            " managed) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
             " role_key=excluded.role_key, parent_agent_id=excluded.parent_agent_id, model=excluded.model, effort=excluded.effort,"
-            " removed_at=NULL, added_at=excluded.added_at",
-            (team["id"], agent_id, title, rk, parent, model, spec.get("effort"), int(spec.get("position", len(rows))), ts),
+            " removed_at=NULL, added_at=excluded.added_at, managed=excluded.managed",
+            (team["id"], agent_id, title, rk, parent, model, spec.get("effort"), int(spec.get("position", len(rows))), ts, managed),
         )  # fmt: skip
         run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
         await audit(c, ctx.agent_id, "team.member.add", team["id"], {"agent": agent_id})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     await provision.announce_run(state, db, run, team["host"])
+    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}.")
     return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
 
 
@@ -914,6 +944,8 @@ async def update_member(
             f"UPDATE team_members SET {cols} WHERE team_id=? AND agent_id=?",
             (*f.values(), team["id"], agent_id),
         )
+        if "role_title" in f and f["role_title"] != me["role_title"]:
+            await _rename_agent(c, agent_id, team["name"], me["role_title"], str(f["role_title"]))
         run = None
         if set(f) - host_fields:
             run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
@@ -927,7 +959,25 @@ async def update_member(
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     if run:
         await provision.announce_run(state, db, run, team["host"])
+    if "parent_agent_id" in f and f["parent_agent_id"] != me["parent_agent_id"]:
+        await _say(
+            db,
+            state,
+            team,
+            f"{f.get('role_title', me['role_title'])} now reports to {_called(rows, f['parent_agent_id'])}.",
+        )
     return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
+
+
+async def _rename_agent(c: Any, agent_id: str, team_name: str, old: str, new: str) -> None:
+    """The hub identity follows a renamed member, only where its shown name is the provisioner's own "<title> (<team>)" and the
+    new one does not read like another agent."""
+    shown = f"{new.strip()} ({team_name})"
+    if await agents.name_clash(c, agent_id, shown) is None:
+        await c.execute(
+            "UPDATE agents SET display_name=? WHERE id=? AND display_name=?",
+            (shown, agent_id, f"{old} ({team_name})"),
+        )
 
 
 async def remove_member(
@@ -941,7 +991,16 @@ async def remove_member(
     if agent_id == team["lead_agent_id"]:
         raise HubError(409, "the lead cannot be removed; change lead_agent_id first")
     ts = now()
+    rows = await _active(db, team["id"])
     async with rule_locks.guarded_write(db, ctx, team["id"], f"removing {agent_id}") as c:
+        # its open work goes back to the pipeline: nobody's. A blocked card and one waiting for review keep their stage.
+        await c.execute(
+            "UPDATE tasks SET state=CASE WHEN state='working' OR (state='input_required' AND NOT EXISTS (SELECT 1 FROM"
+            " task_blockers b WHERE b.task_id=tasks.message_id AND b.resolved_at IS NULL)) THEN 'submitted' ELSE state END,"
+            " assignee_id=NULL, claimed_at=NULL, updated_at=? WHERE team_id=? AND assignee_id=?"
+            " AND state IN ('submitted','working','input_required','review')",
+            (ts, team["id"], agent_id),
+        )
         await c.execute(
             "UPDATE team_members SET parent_agent_id=? WHERE team_id=? AND parent_agent_id=? AND removed_at IS NULL",
             (me["parent_agent_id"], team["id"], agent_id),
@@ -962,6 +1021,14 @@ async def remove_member(
         await audit(c, ctx.agent_id, "team.member.remove", team["id"], {"agent": agent_id})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     await provision.announce_run(state, db, run, team["host"])
+    under = _called(rows, me["parent_agent_id"])
+    had = any(r["parent_agent_id"] == agent_id for r in rows)
+    moved = f"; its reports moved under {under}" if had else ""
+    text, lead = f"{_called(rows, agent_id)} was removed{moved}.", None
+    if team["mode"] == "adopted" and not me["managed"]:
+        lead = team["lead_agent_id"]
+        text += f" Its session keeps running: {lead}, stop it."
+    await _say(db, state, team, text, lead)
 
 
 async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dict[str, Any]:

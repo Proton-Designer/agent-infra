@@ -1,0 +1,18 @@
+{# TEAM-MEMBERS-UI: add an agent below / beside / above a node, or edit one. Names are untrusted text: never mark them safe. #}
+{% set who = me.short or me.name %}{% set titles = {"below": "Add an agent under " ~ who, "beside": "Add an agent beside " ~ who, "above": "Add an agent above " ~ who, "edit": "Edit " ~ who} %}
+<header class="dr-head"><div><div class="eyebrow">{{ team.name }}</div><h3>{{ titles[mode] }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<form class="dr-body" data-member action="/dashboard/agents/teams/{{ team.id }}/member/save" data-qa="member-form">
+<input type="hidden" name="node" value="{{ me.agent_id }}"><input type="hidden" name="mode" value="{{ mode }}">
+<label>Name<input type="text" name="name" required maxlength="80" value="{{ me.role_title if mode == 'edit' else '' }}" placeholder="Engineer 4" data-qa="member-name"></label>
+{% if mode == "edit" and lead %}<p class="muted small">The lead keeps its role and stays at the top.</p>{% else %}
+<label>Role<select name="role">{% for r in roles %}<option value="{{ r }}"{% if (mode == "edit" and me.role_key == r) or (mode != "edit" and r == "engineer") %} selected{% endif %}>{{ r|capitalize }}</option>{% endfor %}</select></label>{% endif %}
+<label>Model<select name="model">{% if mode == "edit" and me.model not in models %}<option value="{{ me.model }}" selected>{{ me.model }}</option>{% endif %}{% for m in models %}<option value="{{ m }}"{% if (mode == "edit" and me.model == m) or (mode != "edit" and m == "sonnet") %} selected{% endif %}>{{ m|capitalize }}</option>{% endfor %}</select></label>
+<label>Effort<select name="effort">{% if mode == "edit" and not me.effort %}<option value="" selected>Default</option>{% endif %}{% for e in efforts %}<option value="{{ e }}"{% if (mode == "edit" and me.effort == e) or (mode != "edit" and e == "high") %} selected{% endif %}>{{ e }}</option>{% endfor %}</select></label>
+{% if mode == "above" %}<p class="muted small">It takes {{ who }}'s place under {% for p in parents if p.agent_id == parent %}{{ p.name }}{% endfor %}, and {{ who }} moves under it.</p>
+{% elif not lead %}<label>Reports to<select name="parent">{% for p in parents %}<option value="{{ p.agent_id }}"{% if p.agent_id == parent %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+{% elif mode == "below" %}<input type="hidden" name="parent" value="{{ me.agent_id }}"><p class="muted small">Reports to {{ me.name }}.</p>{% endif %}
+{% if mode == "edit" %}<p class="muted small">{% if team.mode == "adopted" %}Hub records only: no session is restarted.{% else %}A changed model or effort applies when the agent is next idle (it is restarted).{% endif %}</p>
+{% else %}<p class="muted small">{% if team.mode == "adopted" %}The host creates its identity and starts it in a new window of this team's tmux session. The team's own members are not touched.{% elif team.status == "running" %}The host creates its identity and starts it now.{% else %}The team is {{ team.status }}: the agent starts with the team.{% endif %}</p>{% endif %}
+<p class="err" role="alert" hidden></p>
+<div class="row"><button type="submit" class="t-btn primary" data-qa="member-save">{{ "Save" if mode == "edit" else "Add agent" }}</button><button type="button" class="t-btn" data-close>Cancel</button></div>
+</form>
