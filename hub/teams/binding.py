@@ -1,0 +1,188 @@
+"""PIPELINE-TRUTH phase B: a branch belongs to a card, told by the git hook (hub_teams/assets/hub_card.py), never by an agent turn.
+
+Who is asking comes from the token. For a commit the card is: one the message names, else the branch's card, else the member's ONE
+card in progress. None of those: one line back, once per branch. The first commit takes a backlog card to In progress; a blocked card
+is never moved. Repo, branch and ids are data: bounded, and only a card of the caller's own team is ever used."""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.rooms.errors import HubError
+from hub.rules import hygiene
+from hub.teams import common as cm
+from hub.teams import pipeline
+
+BASES = ("main", "master", "HEAD")
+BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
+SHA = re.compile(r"[0-9a-f]{40}")
+OPEN_STATES = ("submitted", "working", "input_required", "review")
+_CARD = (
+    "SELECT t.message_id AS id, t.state, t.team_id, t.assignee_id, COALESCE(t.title, '') AS title,"
+    " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
+    " FROM tasks t JOIN team_members tm ON tm.team_id=t.team_id AND tm.agent_id=? AND tm.removed_at IS NULL"
+    f" WHERE t.state IN ({','.join(repr(s) for s in OPEN_STATES)})"
+)
+
+
+def _check(repo: str, branch: str, sha: str) -> str:
+    if not repo.startswith("/") or len(repo) > 400:
+        raise HubError(422, "repo must be an absolute path")
+    if not BRANCH.fullmatch(branch):
+        raise HubError(422, "bad branch name")
+    if not SHA.fullmatch(sha):
+        raise HubError(422, "sha must be a full commit id")
+    return os.path.normpath(repo)
+
+
+async def _card(db: Database, agent_id: str, task_id: str) -> Any:
+    return await db.fetchone(f"{_CARD} AND t.message_id=?", (agent_id, task_id))
+
+
+async def _bound(db: Database, repo: str, branch: str) -> Any:
+    return await db.fetchone(
+        "SELECT task_id FROM card_branches WHERE repo=? AND branch=?", (repo, branch)
+    )
+
+
+async def _keep(
+    db: Database, agent_id: str, repo: str, branch: str, sha: str, task_id: str | None, patch: str
+) -> None:
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at) VALUES (?,?,?,?,?,?)"
+            " ON CONFLICT(repo, branch) DO UPDATE SET task_id=excluded.task_id, agent_id=excluded.agent_id, tip=excluded.tip,"
+            " updated_at=excluded.updated_at",
+            (repo, branch, task_id, agent_id, sha, ts),
+        )
+        if task_id:
+            await c.execute(
+                "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
+                (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),
+            )
+
+
+async def _start(db: Database, state: Any, ctx: AuthContext, card: Any, branch: str) -> None:
+    """A card in the backlog whose work just began is In progress. Someone else's card is left where it is."""
+    if card["state"] != "submitted" or card["blocked"]:
+        return
+    if card["assignee_id"] not in (None, ctx.agent_id):
+        return
+    try:
+        await pipeline.move_task(
+            db, state, ctx, card["id"], "in_progress", f"first commit on {branch}"
+        )
+    except HubError:
+        return  # paused, or moved meanwhile: the binding stands either way
+
+
+async def commit(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    repo: str,
+    branch: str,
+    sha: str,
+    *,
+    cards: list[str] | None = None,
+    none: bool = False,
+    patch_id: str = "",
+) -> dict[str, Any]:
+    repo = _check(repo, branch, sha)
+    quiet: dict[str, Any] = {"task_id": None, "line": ""}
+    if branch in BASES or none or cm.is_owner(ctx):
+        return quiet
+    me = ctx.agent_id
+    if not await db.fetchone(
+        "SELECT 1 FROM team_members WHERE agent_id=? AND removed_at IS NULL", (me,)
+    ):
+        return quiet
+    card = None
+    for task_id in (cards or [])[:5]:
+        if card := await _card(db, me, task_id):
+            break
+    had = await _bound(db, repo, branch)
+    if card is None and had and had["task_id"]:
+        card = await _card(db, me, had["task_id"])
+    if card is None:
+        mine = await db.fetchall(f"{_CARD} AND t.assignee_id=? AND t.state='working'", (me, me))
+        card = mine[0] if len(mine) == 1 else None
+    if card is None:
+        await _keep(db, me, repo, branch, sha, None, "")
+        if had and had["task_id"] is None:
+            return quiet  # told already
+        return {
+            "task_id": None,
+            "line": f'no card for branch {branch}: run `hub-card new "title"` (creates + binds) or `hub-card bind <id>`',
+        }
+    await _keep(db, me, repo, branch, sha, card["id"], patch_id)
+    if not had or had["task_id"] != card["id"]:
+        async with db.write() as c:
+            await audit(c, me, "task.bind", card["id"], {"branch": branch})
+    await _start(db, state, ctx, card, branch)
+    return {"task_id": card["id"], "line": ""}
+
+
+async def bind(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    repo: str,
+    branch: str,
+    sha: str,
+    task_id: str,
+) -> dict[str, Any]:
+    repo = _check(repo, branch, sha)
+    if branch in BASES:
+        raise HubError(422, "make a branch first: work on main is not bound to one card")
+    card = await _card(db, ctx.agent_id, task_id)
+    if card is None:
+        raise HubError(404, "no open card with that id in your team")
+    if card["assignee_id"] not in (None, ctx.agent_id):
+        raise HubError(403, "that card is assigned to someone else")
+    await _keep(db, ctx.agent_id, repo, branch, sha, card["id"], "")
+    async with db.write() as c:
+        await audit(c, ctx.agent_id, "task.bind", card["id"], {"branch": branch})
+    await _start(db, state, ctx, card, branch)
+    return {"task_id": card["id"], "line": f"branch {branch} is card {card['id']}"}
+
+
+async def new(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    repo: str,
+    branch: str,
+    sha: str,
+    title: str,
+) -> dict[str, Any]:
+    """Create a card and bind it; an open card of the same member for this branch, or with this title, is used instead."""
+    repo = _check(repo, branch, sha)
+    title = " ".join(title.split())
+    had = await _bound(db, repo, branch)
+    if had and had["task_id"]:
+        card = await _card(db, ctx.agent_id, had["task_id"])
+        if card and card["assignee_id"] == ctx.agent_id:
+            return await bind(db, state, ctx, repo, branch, sha, card["id"])
+    same = await db.fetchone(
+        f"{_CARD} AND t.assignee_id=? AND t.title=?", (ctx.agent_id, ctx.agent_id, title)
+    )
+    if same:
+        return await bind(db, state, ctx, repo, branch, sha, same["id"])
+    teams = await db.fetchall(
+        "SELECT t.id, t.home_dir FROM teams t JOIN team_members m ON m.team_id=t.id WHERE m.agent_id=? AND m.removed_at IS NULL"
+        " AND t.status != 'archived' ORDER BY t.id",
+        (ctx.agent_id,),
+    )
+    if not teams:
+        raise HubError(403, "you are not in a team")
+    team = next((t for t in teams if hygiene._is_repo(t["home_dir"], repo)), teams[0])  # noqa: SLF001
+    made = await pipeline.add_task(db, state, ctx, team["id"], title, assignee=ctx.agent_id)
+    return await bind(db, state, ctx, repo, branch, sha, made["id"])

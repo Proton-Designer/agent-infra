@@ -113,6 +113,17 @@ def _main_checkout(repo: str) -> str:
     )
 
 
+@app.command("card")
+def card(
+    op: str = typer.Argument(..., help="new | bind"),
+    value: str = typer.Argument(..., help="a title (new) or a card id (bind)"),
+) -> None:
+    """PIPELINE-TRUTH: create or bind the card of the branch you are on, as this session's own agent (also `hub-card`)."""
+    from hub_teams.assets import hub_card
+
+    raise typer.Exit(hub_card.main([op, value]))
+
+
 @app.command("pipeline-refs")
 def pipeline_refs(
     event: str = typer.Argument(..., help="merged | deployed"),

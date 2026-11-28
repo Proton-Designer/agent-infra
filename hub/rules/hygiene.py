@@ -103,7 +103,15 @@ async def _handed_in(db: Database, cards: list[Any]) -> dict[str, list[str]]:
         d = json.loads(r["data"] or "{}")
         if d.get("state") == "review" and r["sender_id"] == assignee.get(d.get("task")):
             out[d["task"]] = shas_in(str(d.get("note") or ""), str(d.get("result_ref") or ""))
-    return out
+    # PIPELINE-TRUTH B: a hand-in that names no commit is its bound branches' tips (all of them must have landed)
+    bound = await db.fetchall(
+        f"SELECT task_id, tip FROM card_branches WHERE task_id IN ({marks})",  # noqa: S608 (fixed text)
+        tuple(assignee),
+    )
+    tips: dict[str, list[str]] = {}
+    for r in bound:
+        tips.setdefault(r["task_id"], []).append(r["tip"])
+    return {**out, **{i: t for i, t in tips.items() if not out.get(i)}}
 
 
 def _landed(shas: list[str], fresh: set[str], reached: set[str]) -> bool:
