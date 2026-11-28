@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+from hub.auth.tokens import in_seconds
+from hub.db.util import now
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 E1, E2 = "kg2-engineer-1", "kg2-engineer-2"
@@ -59,3 +63,79 @@ async def test_a_paused_hub_says_nothing_about_who_is_live(hub, monkeypatch):  #
     monkeypatch.setattr(Limits, "is_paused", staticmethod(paused))
     r = await report(t, identity="ok")
     assert r.status_code == 200 and r.json()["live"] == {}
+
+
+async def live(t) -> bool:
+    r = await report(t, identity="ok")
+    assert r.status_code == 200, r.text
+    return r.json()["live"][E1]
+
+
+async def sql(hub, statement, *args):  # noqa: F811
+    async with hub.db.write() as c:
+        await c.execute(statement, args)
+
+
+async def quiet(hub):  # noqa: F811
+    """E1 as an idle member with push off: nothing in presence, no recent use of its token, no beacon."""
+    await sql(
+        hub,
+        "UPDATE presence SET connected=0, heartbeat_at=? WHERE agent_id=?",
+        in_seconds(-900),
+        E1,
+    )
+    await sql(hub, "UPDATE tokens SET last_used_at=? WHERE agent_id=?", in_seconds(-900), E1)
+    await sql(hub, "DELETE FROM agent_beacons WHERE agent_id=?", E1)
+
+
+async def test_a_member_using_its_own_token_is_on_the_hub_without_any_presence(hub):  # noqa: F811
+    """The false "identity lost": idle members with push off were relaunched every hour while using their tokens."""
+    t = await make_team(hub)
+    await sql(hub, "UPDATE teams SET status='running' WHERE id='kg2'")
+    await quiet(hub)
+    assert await live(t) is False  # truly absent: still found out
+    assert (
+        await t.call("e1", "GET", "/v1/inbox/peek")
+    ).status_code == 200  # a real use of its token
+    await sql(
+        hub,
+        "UPDATE presence SET connected=0, heartbeat_at=? WHERE agent_id=?",
+        in_seconds(-900),
+        E1,
+    )
+    assert await live(t) is True
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    ["revoked_at", "expires_at", "stale"],
+)
+async def test_a_dead_or_old_token_use_does_not_count(hub, spoil):  # noqa: F811
+    t = await make_team(hub)
+    await quiet(hub)
+    await sql(hub, "UPDATE tokens SET last_used_at=? WHERE agent_id=?", now(), E1)
+    assert await live(t) is True
+    if spoil == "stale":
+        await sql(hub, "UPDATE tokens SET last_used_at=? WHERE agent_id=?", in_seconds(-121), E1)
+    else:
+        await sql(hub, f"UPDATE tokens SET {spoil}=? WHERE agent_id=?", in_seconds(-1), E1)  # noqa: S608
+    assert await live(t) is False
+
+
+@pytest.mark.parametrize(
+    "state,age,want",
+    [("idle", 5, True), ("working", 5, True), ("stopped", 5, False), ("idle", 300, False)],
+)
+async def test_a_fresh_beacon_counts_unless_the_session_said_it_stopped(hub, state, age, want):  # noqa: F811
+    t = await make_team(hub)
+    await quiet(hub)
+    at = in_seconds(-age)
+    await sql(
+        hub,
+        "INSERT INTO agent_beacons(agent_id, state, at, since) VALUES (?,?,?,?)",
+        E1,
+        state,
+        at,
+        at,
+    )
+    assert await live(t) is want

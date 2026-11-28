@@ -420,7 +420,10 @@ async def test_member_state_reports(hub):
     r = await t.call("director", "PUT", "/v1/teams/kg2/member-state", json=body)
     got = r.json()
     assert (got["ok"], got["accepted"], got["ignored"]) == (True, 1, 1)
-    assert set(got["live"]) and not any(got["live"].values())  # TASK-204: nobody is connected
+    # TASK-204: nobody is connected; only engineer-1 has used its own token just now (its refused try above)
+    assert [a for a, on in got["live"].items() if on] == ["kg2-engineer-1"] and len(
+        got["live"]
+    ) == 3
     m = next(
         x
         for x in (await t.call("owner", "GET", "/v1/teams/kg2")).json()["members"]
