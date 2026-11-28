@@ -1,4 +1,5 @@
-"""TASK-162: the old Work board is retired (redirects), and tasks that belong to no team show as "Tasks" on Directives."""
+"""TASK-162 / ALL-TASKS-STACKS: the old Work board is retired (redirects), and "Tasks" on Directives is every team's tasks plus
+those of no team."""
 
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ async def test_old_board_urls_redirect_to_directives_and_the_old_post_routes_are
     assert "New Directive" in page and "New goal" not in page
 
 
-async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_default(hub):
+async def test_tasks_include_team_tasks_fold_done_and_hide_test_tasks_by_default(hub):
     t = await seed(hub)
     c = await login(hub)
     await make_team(c)
@@ -80,7 +81,7 @@ async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_d
     assert (
         "loose open task" in h and "loose working &lt;i&gt;x&lt;/i&gt;" in h and "<i>x</i>" not in h
     )
-    assert "belongs to a team" not in h  # a team task is not loose
+    assert "belongs to a team" in h  # every team's tasks are here
     assert (
         "selftest probe task" not in h and "1 hidden" in h
     )  # a test poster is hidden, and the count says so
@@ -96,7 +97,7 @@ async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_d
     assert 'class="t-pill p-blocked">Failed<' in done
     # chips with counts; one stage only
     assert (
-        "Open <b>1</b>" in h
+        "Open <b>2</b>" in h
         and "In progress <b>1</b>" in h
         and "Blocked <b>0</b>" in h
         and "Done <b>2</b>" in h
@@ -104,10 +105,10 @@ async def test_loose_tasks_exclude_team_tasks_fold_done_and_hide_test_tasks_by_d
     h = await frag(c, "?stage=in_progress")
     assert "loose working" in h and "loose open task" not in h
     h = await frag(c, "?stage=complete")
-    assert '<details class="t-done" open>' in h and "No loose tasks done" not in h
+    assert '<details class="t-done" open>' in h and "No tasks done" not in h
     h = await frag(c, "?tests=1")
     assert "selftest probe task" in h and ">test<" in h and "hidden)" not in h
-    assert "belongs to a team" not in await frag(c, "?tests=1&stage=complete")
+    assert "belongs to a team" not in await frag(c, "?tests=1&stage=complete")  # it is open
 
 
 async def test_both_views_are_rendered_once_and_the_toolbar_is_identical(hub):
@@ -199,11 +200,7 @@ async def test_empty_state_and_the_drawer_for_one_loose_task(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
     h = await frag(c)
-    assert (
-        "No loose tasks" in h
-        and "Every task belongs to a team" in h
-        and 'href="/dashboard/agents"' in h
-    )
+    assert "<b>No tasks.</b>" in h and 'href="/dashboard/agents"' in h
     await hub.make("w2")
     mid, _ = await add_message(
         hub, "w2", body="drawer <b>task</b>\nsecond line spec", kind="task", task=True
@@ -238,7 +235,7 @@ async def test_state_to_stage_mapping_matches_the_team_pipeline_and_posters_are_
 async def test_loose_fragment_is_owner_only_and_empty_state_is_one_quiet_line(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
-    assert "No loose tasks" in await frag(c)
+    assert "No tasks." in await frag(c)
     tok = await hub.make("w9")
     assert (await client(hub.app).get("/dashboard/fragments/loose-tasks")).status_code in (303, 401)
     assert (
@@ -273,11 +270,7 @@ async def test_open_tasks_are_never_capped_and_the_empty_state_names_hidden_test
     await add_message(hub, "redteam", body="probe", kind="task", task=True)
     c = await login(hub)
     h = await frag(c)
-    assert (
-        "No open loose tasks." in h
-        and "1 test task hidden" in h
-        and "Every task belongs to a team" not in h
-    )
+    assert "No open tasks." in h and "1 test task hidden" in h
 
 
 def test_the_phone_board_stacks_instead_of_clipping():

@@ -421,11 +421,20 @@ async def loose_tasks_fragment(
     stage: str = "",
     view: str = "list",
     tests: str = "",
+    team: str = "",
+    fold: str = "1",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
-    """Tasks that belong to no team (agents create them through the task API): a table (default) or a 5-column board, status chips
-    with counts, Done folded, test tasks hidden unless toggled (TASK-189)."""
-    v = await loose.loose_tasks(get_db(request), stage=stage, show_tests=tests == "1", view=view)
+    """Every team's tasks and the tasks of no team: a 5-column board (stacks per team, stale ones folded) or a table, team and status
+    chips with counts, test tasks hidden unless toggled (TASK-189)."""
+    v = await loose.loose_tasks(
+        get_db(request),
+        stage=stage,
+        show_tests=tests == "1",
+        view=view,
+        team=team,
+        fold=fold != "0",
+    )
     return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
 
 

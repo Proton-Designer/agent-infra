@@ -110,6 +110,32 @@ async def test_a_task_number_two_teams_use_goes_to_the_repo_s_team(hub):
     assert found.moved == [mine] and await state_of(hub, theirs) == "submitted"
 
 
+async def test_a_review_card_completes_when_the_commit_it_names_is_in(hub):
+    t = await make_team(hub)
+    sha, away = "1a2b3c4" + "0" * 33, "9f8e7d6" + "0" * 33
+    seen = await card(t, "Review live-one @1a2b3c4 (one liveness)", E2, "review")
+    again = await card(t, "Re-check live-one @1a2b3c4", E2, "review")
+    open_still = await card(t, "Review the rest @1a2b3c4", E2)  # not handed in yet
+    other = await card(t, "Review other work @9f8e7d6", E2, "review")  # that commit is not in
+    bare = await card(t, "Review the design", E2, "review")  # nothing links it
+    build = await card(t, "build it @1a2b3c4", E1, "review")  # not a review card
+    done = await hygiene.apply_refs(
+        hub.db, None, "merged", "f" * 40, ["merge"], REPO, fresh={"f" * 40}, reached={sha, "f" * 40}
+    )  # the reviewed commit reached main earlier: still counts
+    assert sorted(done.moved) == sorted([seen, again])
+    assert [await state_of(hub, i) for i in (seen, again, open_still, other, bare, build)] == [
+        "completed", "completed", "working", "review", "review", "review",
+    ]  # fmt: skip
+    done = await hygiene.apply_refs(
+        hub.db, None, "deployed", away, ["x"], "/Users/x/o", fresh={away}, reached={away}
+    )
+    assert done.moved == [] and await state_of(hub, other) == "review"  # another repo
+    done = await hygiene.apply_refs(
+        hub.db, None, "deployed", away, ["x"], REPO, fresh={away}, reached={away}
+    )
+    assert done.moved == [other]
+
+
 async def test_a_nudge_that_was_stored_is_never_sent_twice(hub, monkeypatch):
     from hub.messages import service as messages
 

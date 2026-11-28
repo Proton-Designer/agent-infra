@@ -1,12 +1,14 @@
-"""Loose tasks (TASK-162): hub tasks that belong to no team, shown at the bottom of Directives in the team pipeline's card style.
+"""The Tasks pipeline at the bottom of Directives: every team's tasks plus the tasks of no team (ALL-TASKS-STACKS; was TASK-162's
+"loose tasks", whose names the routes and CSS keep).
 
 Read-only SQL. Titles and room names are peer content: autoescaped by the template, hidden characters revealed here.
-Hub task state -> pipeline stage (the same mapping the team pipeline uses, hub/teams/pipeline.py stage_of); completed, failed and
-canceled are all stage Complete with a small state chip."""
+Hub task state -> pipeline stage is the team pipeline's mapping (hub/teams/pipeline.py stage_of) for a team's task, STAGE_OF for a task
+of no team; completed, failed and canceled are all stage Complete with a small state chip. Tasks of archived teams are left out."""
 
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.console.service import ago, trunc
@@ -14,6 +16,7 @@ from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.teams import ledger
+from hub.teams.pipeline import stage_of
 
 STAGE_OF = {
     "submitted": "backlog",
@@ -44,6 +47,9 @@ TEST_ROOM = re.compile(r"^#?selftest$", re.I)  # exactly the hidden room, not "s
 TERMINAL_STATES = ("completed", "failed", "canceled")
 DONE_FETCH = 2000  # finished tasks read for the Done count and list; open tasks are never capped
 DONE_SHOWN = 100
+STALE_S = 24 * 3600  # "untouched 24 h+": what the board folds away
+COLUMN_SHOWN = 30  # cards drawn per column, per stack and per stale fold; the list has everything
+NO_TEAM = "none"  # the team filter's value for tasks of no team
 OPEN_STAGES = ("backlog", "in_progress", "blocked", "review")
 LABEL = {
     "backlog": "Open",
@@ -76,12 +82,16 @@ def is_test_task(
 
 
 def _row(r: Any) -> dict[str, Any]:
-    title = reveal(_task_title(r["body"], r["data"])) or "(untitled)"
+    title = reveal(r["title"] or _task_title(r["body"], r["data"])) or "(untitled)"
     room = "direct message" if r["room_kind"] == "dm" else (r["room_name"] or r["room_id"])
     return {
         "id": r["message_id"],
         "title": title,
-        "stage": STAGE_OF[r["state"]],
+        "stage": stage_of(r["state"], bool(r["blocked"])) if r["team_id"] else STAGE_OF[r["state"]],
+        "team": r["team_id"] or NO_TEAM,
+        "team_name": reveal(r["team_name"] or "") or "No team",
+        "color": r["team_color"] or "slate",
+        "updated_at": r["updated_at"],
         "state": r["state"],
         "chip": CHIP.get(r["state"], ""),
         "poster": r["sender_id"] or "?",
@@ -100,39 +110,93 @@ def _row(r: Any) -> dict[str, Any]:
 
 
 _SELECT = (
-    "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, m.sender_id, m.created_at, m.body, m.data,"
-    " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived"
+    "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.title, t.team_id, m.sender_id, m.created_at, m.body, m.data,"
+    " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived,"
+    " tm.name AS team_name, tm.color AS team_color,"
+    " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked"
     " FROM tasks t JOIN messages m ON m.id = t.message_id LEFT JOIN rooms r ON r.id = m.room_id"
+    " LEFT JOIN teams tm ON tm.id = t.team_id"
 )
+_LIVE = "(t.team_id IS NULL OR tm.status != 'archived')"
+
+
+def column(cards: list[dict[str, Any]], stage: str, cutoff: str, fold: bool) -> dict[str, Any]:
+    """One board column: `items` newest first, where a team with 2+ fresh cards is one stack at its newest card's place, and the
+    cards untouched since `cutoff` set aside in `stale` (when folding)."""
+    mine = [c for c in cards if c["stage"] == stage]
+    stale = [c for c in mine if fold and c["updated_at"] < cutoff]
+    by_team: dict[str, list[dict[str, Any]]] = {}
+    for c in mine:
+        if not (fold and c["updated_at"] < cutoff):
+            by_team.setdefault(c["team"], []).append(c)
+    items = [
+        {"team": key, "name": xs[0]["team_name"], "color": xs[0]["color"], "cards": xs}
+        for key, xs in by_team.items()
+    ]
+    return {"stage": stage, "items": items[:COLUMN_SHOWN], "stale": stale,
+            "more": sum(len(i["cards"]) for i in items[COLUMN_SHOWN:])}  # fmt: skip
 
 
 async def loose_tasks(
-    db: Database, *, stage: str = "", show_tests: bool = False, view: str = "list"
+    db: Database,
+    *,
+    stage: str = "",
+    show_tests: bool = False,
+    view: str = "list",
+    team: str = "",
+    fold: bool = True,
 ) -> dict[str, Any]:
-    """Everything the Loose tasks list needs: per-stage counts (test tasks excluded unless shown), the open rows (newest first,
-    filtered by `stage` when it is one of the open stages), the folded Done rows, and how many test tasks are hidden."""
+    """Everything the Tasks section needs: the team chips with their open counts, per-stage counts (test tasks excluded unless
+    shown), the open rows (newest first, filtered by `stage` when it is one of the stages), the folded Done rows, the board's columns,
+    and how many test tasks are hidden. `team` is a team id or "none" (tasks of no team); anything else means all teams."""
     open_marks, done_marks = ",".join("?" * len(OPEN_STATES)), ",".join("?" * len(TERMINAL_STATES))
     # open tasks are read without a cap (an old untouched one must never fall off the list or the chip counts); only finished ones are capped
     rows = await db.fetchall(
-        _SELECT
-        + f" WHERE t.team_id IS NULL AND t.state IN ({open_marks}) ORDER BY t.updated_at DESC",
+        _SELECT + f" WHERE {_LIVE} AND t.state IN ({open_marks}) ORDER BY t.updated_at DESC",  # noqa: S608
         OPEN_STATES,
     )
     rows += await db.fetchall(
         _SELECT
-        + f" WHERE t.team_id IS NULL AND t.state IN ({done_marks}) ORDER BY t.updated_at DESC LIMIT ?",
+        + f" WHERE {_LIVE} AND t.state IN ({done_marks}) ORDER BY t.updated_at DESC LIMIT ?",  # noqa: S608
         (*TERMINAL_STATES, DONE_FETCH),
     )
-    cards = [_row(r) for r in rows]
-    hidden = sum(1 for c in cards if c["test"] and not show_tests)
-    cards = [c for c in cards if show_tests or not c["test"]]
+    teams = [
+        (r["id"], reveal(r["name"]), r["color"])
+        for r in await db.fetchall(
+            "SELECT id, name, color FROM teams WHERE status != 'archived' ORDER BY name, id"
+        )
+    ] + [(NO_TEAM, "No team", "slate")]
+    team = team if team in {t[0] for t in teams} else ""
+    every = [_row(r) for r in rows]
+    shown = [c for c in every if show_tests or not c["test"]]
+    team_chips = [
+        {"id": tid, "name": name, "color": color,
+         "n": sum(1 for c in shown if c["team"] == tid and c["stage"] in OPEN_STAGES)}
+        for tid, name, color in teams
+    ]  # fmt: skip
+    n_all = sum(1 for c in shown if c["stage"] in OPEN_STAGES)
+    hidden = sum(1 for c in every if c["test"] and not show_tests and team in ("", c["team"]))
+    cards = [c for c in shown if team in ("", c["team"])]
+    cards.sort(key=lambda c: c["updated_at"], reverse=True)
     counts = {st: sum(1 for c in cards if c["stage"] == st) for st in LABEL}
     stage = stage if stage in LABEL else ""
     open_rows = [c for c in cards if c["stage"] in OPEN_STAGES and stage in ("", c["stage"])]
     done = [c for c in cards if c["stage"] == "complete"]
+    cutoff = (
+        (datetime.now(UTC) - timedelta(seconds=STALE_S))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    on_board = open_rows if stage != "complete" else []
+    on_board = on_board + (done[:DONE_SHOWN] if stage in ("", "complete") else [])
     return {
         "view": view if view in VIEWS else VIEWS[0],
         "stage": stage,
+        "team": team,
+        "team_name": next((t["name"] for t in team_chips if t["id"] == team), "all teams"),
+        "teams": team_chips,
+        "n_all": n_all,
+        "fold": fold,
         "show_tests": show_tests,
         "hidden_tests": hidden,
         "counts": counts,
@@ -140,15 +204,16 @@ async def loose_tasks(
         "open": open_rows,
         "done": done[:DONE_SHOWN],
         "done_more": max(0, len(done) - DONE_SHOWN),
-        "cards": cards,
+        "columns": [column(on_board, st, cutoff, fold) for st in LABEL if stage in ("", st)],
+        "column_shown": COLUMN_SHOWN,
         "labels": LABEL,
         "chips": [(st, LABEL[st], counts[st]) for st in (*OPEN_STAGES, "complete")],
     }
 
 
 async def loose_task(db: Database, task_id: str) -> dict[str, Any] | None:
-    """One loose task for the drawer (read-only). The spec is peer text: shown autoescaped, truncated."""
-    r = await db.fetchone(_SELECT + " WHERE t.team_id IS NULL AND t.message_id = ?", (task_id,))
+    """One task of the pipeline for the drawer (read-only). The spec is peer text: shown autoescaped, truncated."""
+    r = await db.fetchone(_SELECT + f" WHERE {_LIVE} AND t.message_id = ?", (task_id,))
     if r is None:
         return None
     return {

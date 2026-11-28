@@ -11,7 +11,9 @@ A card is named by a commit (its hub id in a subject or a `card: <id>` trailer; 
 in the team whose folder is the repo). Or its assignee handed it in with its work: the update that moved it to review says
 `branch @sha`. Only such a card, while in review and in the repo's own team, follows that commit; a sha mentioned anywhere else
 moves nothing. A card that reached main stays in review and is marked "merged"; a deploy completes it. A backlog card moves only
-when a commit names its id. Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. Of messages, only the notes of task updates are read, and only for commit ids."""
+when a commit names its id. A REVIEW card (title "Review ..." or "Re-check ...") that names the reviewed commit in its title ("Review X @sha") is
+complete once it is in review and that commit is on main or live: the work it judged has gone in. Without a sha in the title nothing
+links it, and it stays. Blocked cards are never moved. Everything is idempotent, works for every team, and does nothing for an assignee whose `pipeline_hygiene` rule is off. Of messages, only the notes of task updates are read, and only for commit ids."""
 
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ ACTIVE_S = 20 * 60
 EVENTS = {"merged": "review", "deployed": "completed"}
 TASK_REF = re.compile(r"(?<![A-Za-z0-9])TASK-\d+[a-z]?(?![A-Za-z0-9])", re.I)
 CARD_ID = re.compile(r"(?<![A-Za-z0-9])0[0-9A-HJKMNP-TV-Z]{25}(?![A-Za-z0-9])")
+REVIEW_CARD = re.compile(r"\s*(?:review|re-check)\b", re.I)
 TRAILER = re.compile(r"^[ \t]*card[ \t]*:[ \t]*(.+)$", re.I | re.M)
 # work handed in: "eng3-x @2047c70", "eng3-x@2047c70", "@2047c70". Bare hex is never read.
 SHA = re.compile(r"(?P<ref>[\w./-]*)@(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])")
@@ -123,6 +126,16 @@ async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
     return True
 
 
+def _reviewed(cards: list[Any], reached: set[str]) -> set[str]:
+    """The review cards (already in review) whose every commit named in the title is in the new head. Not necessarily new in it: a
+    verdict handed in after the merge is just as finished."""
+    return {
+        c["id"]
+        for c in cards
+        if REVIEW_CARD.match(c["title"]) and _landed(shas_in(c["title"]), reached, reached)
+    }
+
+
 def _is_repo(home: str | None, repo: str) -> bool:
     return bool(home and repo) and os.path.realpath(str(home)) == os.path.realpath(repo)
 
@@ -175,20 +188,23 @@ async def apply_refs(
     for card_id, shas in (await _handed_in(db, list(waiting.values()))).items():
         if fresh and _landed(shas, fresh, reached or fresh):
             chosen[card_id] = waiting[card_id]
+    reviewed = _reviewed(list(waiting.values()), reached or set())
+    chosen |= {i: waiting[i] for i in reviewed}
     for card in chosen.values():
+        done = "completed" if card["id"] in reviewed else new
         if card["blocked"]:
             out.skipped.append(f"{card['id']}: blocked")
             continue
         if not await _follows_rule(db, card["assignee_id"]):
             continue
-        if card["state"] == new:
+        if card["state"] == done:
             if event == "merged" and await _mark_merged(db, card["id"], note):
                 out.marked.append(card["id"])
             continue
         async with db.write() as c:
             cur = await c.execute(
                 "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
-                (new, now(), card["id"], card["state"]),
+                (done, now(), card["id"], card["state"]),
             )
             if cur.rowcount != 1:
                 continue  # someone moved it in the meantime: theirs stands
@@ -197,13 +213,13 @@ async def apply_refs(
                 "system",
                 "task.stage",
                 card["id"],
-                {"from": card["state"], "to": new, "note": note, "by": "git"},
+                {"from": card["state"], "to": done, "note": note, "by": "git"},
             )
-            posted = await dtasks._record_update(c, card["id"], "system", new, note, None)
+            posted = await dtasks._record_update(c, card["id"], "system", done, note, None)
         out.moved.append(card["id"])
         if state is not None:
             await dtasks._announce(db, state.notifier, "system", posted)
-            stage = "review" if new == "review" else "complete"
+            stage = "review" if done == "review" else "complete"
             await cm.emit(
                 state,
                 db,

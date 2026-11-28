@@ -1,5 +1,5 @@
 {% from "console/teams/_macros.html" import avatar %}
-<div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">LOOSE TASK</div><h3>{{ t.title }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">{% if t.team == "none" %}LOOSE TASK{% else %}TASK · {{ t.team_name }}{% endif %}</div><h3>{{ t.title }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body"><div class="row"><span class="t-pill p-{{ 'blocked' if t.chip == 'failed' else t.stage }}">{{ (t.chip|capitalize) if t.chip else td.STAGE_LABEL[t.stage] }}</span>{% if t.test %}<span class="t-chip">test task</span>{% endif %}<span class="muted">updated {{ t.age }} ago</span></div>
 <h4>From</h4><div class="row">{{ avatar(t.poster) }}<span>{{ t.poster }}</span></div>
 <h4>Assigned to</h4><div class="row">{% if t.assignee %}{{ avatar(t.assignee) }}<span>{{ t.assignee }}</span>{% else %}<span class="muted">unassigned</span>{% endif %}</div>
