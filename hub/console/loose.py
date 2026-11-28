@@ -115,10 +115,11 @@ def split_code(title: str) -> tuple[str, str]:
 def changes_asked(note: str) -> bool:
     """Is the card's newest note a review verdict asking for changes?"""
     note = note.lstrip()
-    if note.startswith("CHANGES"):
+    if note.startswith("CHANGES:"):  # a verdict given on the card, whatever it goes on to say
         return True
-    # said further in ("task review: CHANGES on x"): not once the same note speaks of the APPROVE
-    return "CHANGES on " in note and not re.search(r"\bAPPROVE\b", note)
+    # a hand-written one: not once the same note speaks of the APPROVE
+    asked = note.startswith("CHANGES") or "CHANGES on " in note
+    return asked and not re.search(r"\bAPPROVE\b", note)
 
 
 def _row(r: Any) -> dict[str, Any]:
