@@ -647,3 +647,28 @@ async def test_chores_that_ask_nothing_of_him_are_not_notices(hub):
         async with hub.db.write() as db:
             await db.execute("UPDATE messages SET data=? WHERE id=?", (json.dumps(data), mid))
     assert (await card_of(hub))["notices"] == []
+
+
+async def test_a_dismissed_system_item_that_went_away_shows_again(hub, monkeypatch):
+    problems = [{"key": "exposure", "state": "bad", "text": "the public endpoint check is failing"}]
+
+    async def bar(db, app_state, owner_id, needs=None):
+        return {"system": {"problems": list(problems)}}
+
+    monkeypatch.setattr(home.svc, "status_bar", bar)
+    ctx = AuthContext(
+        agent_id="ayman", kind="human", tier="owner", lifecycle="permanent", parent_id=None,
+        scopes=frozenset(), token_id="t",
+    )  # fmt: skip
+
+    async def shown() -> list[dict]:
+        return await home.health_items(hub.db, "ayman", problems, datetime.now(UTC))
+
+    [item] = await shown()
+    await home.done(hub.db, ctx, item["key"], shown=item)
+    await home.forget_recovered(hub.db, hub.app.state, "ayman")  # still failing: stays dismissed
+    assert await shown() == []
+    saved = problems.pop()
+    await home.forget_recovered(hub.db, hub.app.state, "ayman")  # recovered
+    problems.append(saved)  # and failing again, in the same words
+    assert [x["key"] for x in await shown()] == ["health:exposure"]

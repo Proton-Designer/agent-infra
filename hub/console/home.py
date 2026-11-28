@@ -9,8 +9,10 @@ names are peer content: plain text here, autoescaped by the page, hidden charact
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -43,6 +45,7 @@ HUB_KINDS = (
     "ring",
 )  # the non-agent cards (a human must decide or act); the DoD check is a health problem, not a card
 HEALTH_HREF = "/dashboard/security"
+log = logging.getLogger("hub.console.home")
 SNOOZE = "needs_snooze"
 DONE = "needs_done"
 # NEEDS-SIGNAL, "Dismiss until something new happens": one ui_acks row per part of an item, ref = key + 0x1f + part, and
@@ -821,6 +824,43 @@ async def health_items(
             {"key": key, "text": p["text"], "seen": _short(key + part), "marks": [(part, "")]}
         )
     return out
+
+
+def _episodic(key: str) -> bool:
+    """Items that are a state of the system: it ends and comes again in the same words."""
+    return key.startswith(("health:", "directive")) or key in HUB_KINDS or key == "dod"
+
+
+async def forget_recovered(db: Database, app_state: Any, owner: str) -> None:
+    """A Dismiss is of one occurrence: once a system item is gone, its dismissal goes too, so the next one shows."""
+    refs = {ref: ref.split("\x1f")[0] for ref in await _ack_times(db, owner, DISMISS)}
+    held = {k for k in refs.values() if _episodic(k)}
+    if not held:
+        return
+    present = {
+        it.get("key") or it["kind"]
+        for it in await svc.needs_you(db, app_state, owner)
+        if it["kind"] in HUB_KINDS
+    }
+    bar = await svc.status_bar(db, app_state, owner)
+    present |= {f"health:{p['key']}" for p in bar["system"]["problems"]}
+    over = [ref for ref, key in refs.items() if key in held - present]
+    if not over:
+        return
+    async with db.write() as c:
+        for ref in over:
+            await c.execute(
+                "DELETE FROM ui_acks WHERE owner_id=? AND kind=? AND ref=?", (owner, DISMISS, ref)
+            )
+
+
+async def episodes_loop(db: Database, app_state: Any, owner: str, every_s: float = 60.0) -> None:
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            await forget_recovered(db, app_state, owner)
+        except Exception:  # the next pass tries again
+            log.exception("needs-you episode sweep failed")
 
 
 async def _earlier(
