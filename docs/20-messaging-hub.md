@@ -111,6 +111,10 @@ Rules: identity comes from the connector's token; the persona only selects one o
 
 Limits, plainly: this is a label that separates Ayman's own chats, **not a wall**. Any chat behind the same connector can name any of its personas, and a chat that omits the name acts as the door. Brain tools do not take it: Brain reads stay on the connector's identity. Voice connectors do not take it. A persona is bound to the door's agent id: if the connector gets a new identity (revoked and connected again, or `HUB_OAUTH_SPLIT_SHARED` moves it), its personas answer "belongs to another connector" and must be registered again (under a new name).
 
+### Permission prompts on the phone (HUB_PERMISSION_ASK_MIN=1..5, off by default; needs HUB_ASK_OWNER=1)
+
+The plugin's `PermissionRequest` hook sends what Claude Code is about to ask (`POST /v1/permission-asks`, owner or local sessions only); Ayman sees it as a question on Home with **Allow once**, **Always allow this exact command** (single plain commands only), **Deny** and **Ask at the terminal**. Only his own tap (`answered_by='ayman'`) allows or denies. The default, a timeout, an unreachable hub or the question limit print nothing, and Claude Code's own prompt appears. A request is offered only if it can be shown to him whole and unmasked (one line, at most 350 characters, nothing that looks like a credential). While it waits, the terminal prompt is held back. The agent receives no message about it.
+
 ## 5. Rooms and permissions
 
 Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selftest` is a hidden room for the daily task round trip; `#ops` is for alerts only: selftest result, loop breaker, service down, permanent-agent revocation; the hub no longer posts joined/left notices and temporary sessions do not auto-join shared rooms): `#general` (everyone, anyone posts), `#announcements` (everyone, only admins post), `#ops` (system alerts: indexer down, token expiring), `#brain-updates` (indexer events, optional), `#work-queue` (task posts for idle workers, the HackUTD "send busywork to idle machines" pattern).

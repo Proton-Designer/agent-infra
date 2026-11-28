@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
-    hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | stop | doorbell | session-end | wait
+    hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | permission-ask | stop | doorbell | session-end | wait
     hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
     hub_hook.py member-prompt | member-stop | member-doorbell   (provisioned team members: the peek of waiting messages, the idle doorbell)
 
@@ -2399,6 +2399,103 @@ def beacon(event: str, data: dict[str, Any]) -> None:
         log(f"beacon: {type(e).__name__}")
 
 
+# --------------------------------------------------------------------------------------------
+# NATIVE-FIRST P3: a permission prompt answered from Ayman's phone (the hub decides whether: HUB_PERMISSION_ASK_MIN)
+# --------------------------------------------------------------------------------------------
+PERMISSION_DETAIL_MAX = 350
+PERMISSION_POLL_S = 3.0
+PERMISSION_SKIP = ("AskUserQuestion", "ExitPlanMode")  # their answer is more than yes or no
+_COMPOUND = re.compile(r"[;&|<>`\n]|\$\(")
+
+
+def permission_request(tool: str, given: Any) -> tuple[str, bool] | None:
+    """(the whole request as one line, may "always" name exactly it). None when it cannot be shown to him COMPLETE and as it
+    is: more than one line, too long, or anything a credential mask would change. He never approves what he cannot see."""
+    if tool in PERMISSION_SKIP or not isinstance(given, dict):
+        return None
+    if tool == "Bash":
+        text = str(given.get("command") or "")
+    else:
+        text = json.dumps(given, ensure_ascii=False, sort_keys=True)
+    if (
+        not text
+        or len(text) > PERMISSION_DETAIL_MAX
+        or text != text.strip()
+        or not text.isprintable()
+    ):
+        return None
+    masked = text
+    for pattern, keep in SECRET_SHAPES:
+        masked = pattern.sub(keep, masked)
+    masked = SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", masked)
+    if masked != text:
+        return None
+    # "*" would make the rule a pattern, and a compound command is judged part by part: neither is an exact rule
+    exact = tool == "Bash" and "*" not in text and not _COMPOUND.search(text)
+    return text, exact
+
+
+def permission_decision(answer: str, command: str, exact: bool) -> dict[str, Any] | None:
+    """What Claude Code is told for HIS answer; None = say nothing, its own prompt appears."""
+    if answer == "Deny":
+        return {"behavior": "deny", "message": "Ayman declined this from his phone."}
+    if answer == "Allow once":
+        return {"behavior": "allow"}
+    if answer == "Always allow this exact command" and exact:
+        rule = {"toolName": "Bash", "ruleContent": command}
+        update = {
+            "type": "addRules",
+            "rules": [rule],
+            "behavior": "allow",
+            "destination": "localSettings",
+        }
+        return {"behavior": "allow", "updatedPermissions": [update]}
+    return None
+
+
+def cmd_permission_ask(data: dict[str, Any]) -> int:
+    """PermissionRequest: wait for his tap, at most as long as the hub says. Any failure, silence or default: print nothing."""
+    sid = safe_session_id(data.get("session_id"))
+    tool = str(data.get("tool_name") or "")
+    shown = permission_request(tool, data.get("tool_input"))
+    token = _rules_token(sid) if sid and shown else None
+    if not token or not shown:
+        return 0
+    detail, exact = shown
+    try:
+        asked = (
+            call(
+                "POST",
+                "/v1/permission-asks",
+                token,
+                {"tool": tool, "detail": detail, "exact": exact},
+                2.0,
+            )
+            or {}
+        )
+        ask_id = str(asked.get("ask_id") or "")
+        if not TASK_ID_RE.match(ask_id):
+            return 0
+        end = time.monotonic() + min(float(asked.get("wait_s") or 0), 300.0)
+        got: dict[str, Any] = {}
+        while time.monotonic() < end and not got.get("answered_by"):
+            time.sleep(PERMISSION_POLL_S)
+            got = call("GET", f"/v1/permission-asks/{ask_id}", token, None, 2.0) or {}
+    except (HubError, ValueError, TypeError, AttributeError) as e:
+        log(f"permission ask: {type(e).__name__}")
+        return 0
+    if got.get("answered_by") != "ayman":
+        return 0
+    decision = permission_decision(str(got.get("answer") or ""), detail, exact)
+    if decision:
+        print(
+            json.dumps(
+                {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
+            )
+        )
+    return 0
+
+
 def cmd_beacon_only(data: dict[str, Any]) -> int:
     return 0  # the permission notification: main() sends the beacon
 
@@ -2421,6 +2518,7 @@ COMMANDS = {
     "tool-failed": cmd_tool_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
+    "permission-ask": cmd_permission_ask,
     "session-start": cmd_session_start,
     "pre-compact": cmd_pre_compact,
     "prompt-submit": cmd_prompt_submit,
@@ -2443,7 +2541,7 @@ def main(argv: list[str]) -> int:
         return 64
     try:
         data = read_input()
-        if cmd.startswith(("rules-", "member-")):
+        if cmd.startswith(("rules-", "member-")) or cmd == "permission-ask":
             return fn(data)  # no beacon, no usage report: the gate stays fast
         if cmd == "session-end":
             beacon(cmd, data)  # before the identity is given up

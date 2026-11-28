@@ -73,6 +73,7 @@ async def create(
     default: str,
     deadline_minutes: int,
     now: datetime | None = None,
+    reply: str | None = None,  # set: the asker reads the answer itself and no message is sent
 ) -> dict[str, Any]:
     if not ON:
         raise HubError(404, "ask_owner is off on this hub")
@@ -109,9 +110,18 @@ async def create(
         if have["recent"] >= MAX_PER_HOUR:
             raise HubError(429, f"at most {MAX_PER_HOUR} questions an hour")
         await c.execute(
-            "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (ask_id, ctx.agent_id, asked, json.dumps(choices), fallback, deadline, _iso(now)),
+            "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at,"
+            " reply_message_id) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                ask_id,
+                ctx.agent_id,
+                asked,
+                json.dumps(choices),
+                fallback,
+                deadline,
+                _iso(now),
+                reply,
+            ),
         )
         # ids and time only: the question itself is shown on his Needs-you card, from the row above
         seq = await system_posts.dispatch_owner(

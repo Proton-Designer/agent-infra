@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # NATIVE-FIRST: the PreCompact hook also asks the summary to keep the directive ids, open owner questions and the last
     # failing command
     compact_keep: bool = False
+    # NATIVE-FIRST P3: a permission prompt waits this many minutes for Ayman's answer on his phone before the terminal asks
+    # (0 = off; needs HUB_ASK_OWNER=1)
+    permission_ask_min: int = Field(default=0, ge=0, le=5)
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
     quota_aware: bool = False
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL

@@ -77,6 +77,7 @@ from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
 from hub.teams.ledger import router as ledger_router
+from hub.teams.permission_asks import router as permission_asks_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 
 log = logging.getLogger("hub")
@@ -309,6 +310,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
     app.include_router(handoffs_router)
+    app.include_router(permission_asks_router)  # NATIVE-FIRST P3: 404 unless on
     app.include_router(ledger_router)
     app.include_router(rules_router)
     app.include_router(cards_router)  # W2-15: 404 unless BRAIN_CASE_CARDS=1
