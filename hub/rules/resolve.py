@@ -1,7 +1,7 @@
 """resolve(): what one agent is under, from the default ruleset and the active modes (pure; RULES.md, Model).
 
 * candidates: rules of the default and of every mode whose target covers the agent, whose scope and conditions match;
-* the winner is the most specific NON-locked candidate (agent > role > team > platform > all); at equal specificity a
+* the winner is the most specific NON-locked candidate (agent > team_role > role > team > platform > all); at equal specificity a
   mode beats the default and the later activated mode beats the earlier; still equal, the stricter value;
 * a locked rule is a floor: the result is never looser than the strictest locked candidate."""
 
@@ -17,7 +17,7 @@ from typing import Any
 from hub.invisible import is_invisible
 from hub.rules.catalog import Entry, is_custom
 
-RANK = {"all": 0, "platform": 1, "team": 2, "role": 3, "agent": 4}
+RANK = {"all": 0, "platform": 1, "team": 2, "role": 3, "team_role": 4, "agent": 5}
 TEXT_MAX = 6000
 
 
@@ -29,6 +29,7 @@ class Agent:
     roles: tuple[str, ...] = ()
     machine: str | None = None
     repo: str | None = None
+    team_roles: tuple[str, ...] = ()  # "<team_id>:<role_key>", from membership only
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ def matches(
         "platform": scope_id == agent.platform,
         "team": scope_id in agent.teams,
         "role": scope_id in agent.roles,
+        "team_role": scope_id in agent.team_roles,
         "agent": scope_id == agent.id,
     }.get(scope_kind, False)
     facts = {"repo": agent.repo, "machine": agent.machine}

@@ -156,6 +156,15 @@ async def test_edits_are_validated_and_audited(tmp_path):
         assert await add(rule_key="custom:Bad Key", value="x") == 422
         assert await add(scope_kind="team", scope_id="ghost") == 422
         assert await add(scope_kind="agent", scope_id="ghost") == 422
+        for bad in (
+            "agent-hub",
+            "agent-hub:",
+            "agent-hub:boss",
+            "ghost:lead",
+            ":lead",
+            "agent-hub:lead:x",
+        ):
+            assert await add(scope_kind="team_role", scope_id=bad) == 422, bad
         assert await add(scope_kind="platform", scope_id="cray") == 422
         assert await add(conditions={"path": "x"}) == 422
         assert await add(locked="yes") == 422
@@ -361,6 +370,10 @@ async def test_affects_counts_the_agents_a_layer_reaches(tmp_path):
 
         assert await affects(scope_kind="team", scope_id="agent-hub") == ["agent-hub-eng1"]
         assert await affects(scope_kind="role", scope_id="engineer") == ["agent-hub-eng1"]
+        assert await affects(scope_kind="team_role", scope_id="agent-hub:engineer") == [
+            "agent-hub-eng1"
+        ]
+        assert await affects(scope_kind="team_role", scope_id="agent-hub:lead") == []
         assert await affects(scope_kind="platform", scope_id="claude_ai") == ["duet"]
         assert len(await affects(scope_kind="all")) == 4
 
