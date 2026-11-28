@@ -1343,19 +1343,25 @@ def brain_index_brief(token: str, source: str) -> str:
     return ("\n" + text[:40_000]) if text else ""
 
 
-def peek_line(token: str) -> tuple[int, str]:
-    """TASK-228: (how many need me, the one line to show). Counts only; ("", 0) when nothing waits or the hub cannot say."""
+def peek_line(token: str) -> tuple[int, str, bool] | None:
+    """TASK-228: (how many need me, the one line to show: "" when nothing does, quiet: do not continue a turn). Counts only. None: the peek hook is off, or the
+    hub cannot say. The hub decides (`hook` in the answer, its HUB_PEEK_HOOK); HUB_PEEK_HOOK=1 or 0 here overrides it."""
+    local = env("HUB_PEEK_HOOK")
+    if local == "0":
+        return None
     try:
         got = call("GET", "/v1/inbox/peek", token, None, 2.0) or {}
+        if local != "1" and not got.get("hook"):
+            return None
         n, owner = int(got.get("for_me") or 0), int(got.get("from_ayman") or 0)
+        quiet = bool(got.get("quiet"))
     except (HubError, ValueError, TypeError, AttributeError) as e:
         log(f"peek: {type(e).__name__}")
-        return 0, ""
+        return None
     if n <= 0:
-        return 0, ""
-    return n, f"hub: {n} for you" + (
-        f" ({owner} from Ayman)" if owner > 0 else ""
-    ) + " - call read_inbox"
+        return 0, "", quiet
+    line = f"hub: {n} for you" + (f" ({owner} from Ayman)" if owner > 0 else "")
+    return n, line + " - call read_inbox", quiet
 
 
 def _peeked_path() -> Path:
@@ -1608,17 +1614,18 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
         return 0
+    up = False
     try:
         set_status(token, "busy", redact_prompt(str(data.get("prompt") or "")) or None, timeout=2.0)
+        up = True
         (state_dir() / f"pid-{claude_pid()}.rewakes").unlink(
             missing_ok=True
         )  # a human turn resets the cap
     except (HubError, OSError) as e:
         log(f"prompt-submit: {type(e).__name__}")
-    if env("HUB_PEEK_HOOK") == "1":
-        line = peek_line(token)[1]
-        if line:
-            print(line)  # UserPromptSubmit: stdout becomes context; nothing printed = nothing spent
+    # a hub that just failed is not asked again: this hook has 5 s for everything
+    if up and (peek := peek_line(token)) and peek[1]:
+        print(peek[1])  # UserPromptSubmit: stdout becomes context; nothing printed = nothing spent
     if hint := cards_prompt(token, data):
         print(hint)
     if sid := safe_session_id(data.get("session_id")):
@@ -1673,13 +1680,16 @@ def cmd_stop(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
         return 0
+    up = False
     try:
         set_status(token, "idle", None, timeout=2.0)
+        up = True
     except HubError as e:
         log(f"stop: {e.status}")
     reasons: list[str] = []
-    if env("HUB_PEEK_HOOK") == "1":
-        n, line = peek_line(token)
+    # quiet (rule "No wakes"): no block, whatever HUB_PEEK_HOOK says here; the count is left alone, so it is said afterwards
+    if up and (peek := peek_line(token)) and not peek[2]:
+        n, line, _ = peek
         # only when MORE is waiting than last time, and never while already continuing from a Stop hook: it cannot loop
         before = _read_count(_peeked_path())
         try:

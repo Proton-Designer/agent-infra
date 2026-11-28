@@ -1,0 +1,47 @@
+"""LAUNCH-ENV: `/v1/inbox/peek` carries the hub's HUB_PEEK_HOOK, which is what the plugin's hooks follow."""
+
+import pytest
+
+from hub.config import Settings
+from hub.rules import service as rules
+from tests.delivery.conftest import hub  # noqa: F401
+
+
+def test_the_setting_is_read_from_hub_peek_hook_and_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("HUB_PEEK_HOOK", raising=False)
+    assert Settings(_env_file=None).peek_hook is False  # type: ignore[call-arg]
+    monkeypatch.setenv("HUB_PEEK_HOOK", "1")
+    assert Settings(_env_file=None).peek_hook is True  # type: ignore[call-arg]
+
+
+@pytest.mark.asyncio
+async def test_peek_says_whether_the_hook_is_on(hub):  # noqa: F811
+    token = await hub.make("w1")
+    for on in (False, True):
+        hub.app.state.settings.peek_hook = on
+        r = await hub.client.get("/v1/inbox/peek", headers=hub.h(token))
+        assert r.json() == {"for_me": 0, "from_ayman": 0, "unread": 0, "hook": int(on), "quiet": 0}
+
+
+@pytest.mark.asyncio
+async def test_peek_says_quiet_under_the_rule_except_for_ayman(hub):  # noqa: F811
+    token = await hub.make("w1")
+    other = await hub.make("w2")
+
+    async def peek() -> dict[str, int]:
+        return (await hub.client.get("/v1/inbox/peek", headers=hub.h(token))).json()
+
+    async def dm(sender: str) -> None:
+        r = await hub.client.post("/v1/dm/w1/messages", headers=hub.h(sender), json={"body": "x"})
+        assert r.status_code < 300, r.text
+
+    rule = {"scope_kind": "agent", "scope_id": "w1", "rule_key": "quiet_hours_no_wakes"}
+    await rules.add_rule(hub.db, "ayman", "default", {**rule, "value": True})
+    assert (await peek())["quiet"] == 0  # nothing waits: nothing is held, nothing is owed
+    await dm(other)
+    got = await peek()
+    assert got["for_me"] == 1 and got["quiet"] == 1
+    assert await hub.db.fetchone("SELECT 1 FROM rule_quiet_agents WHERE agent_id='w1'")
+    await dm(hub.admin)  # Ayman's own words get through
+    got = await peek()
+    assert got["from_ayman"] == 1 and got["quiet"] == 0

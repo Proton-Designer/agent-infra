@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
     # TASK-232: presence from the Claude Code plugin's hook beacons, and a card for a long permission wait
     hook_presence: bool = False
+    # TASK-228 (HUB_PEEK_HOOK): the plugin's hooks announce waiting messages. The plugin learns it from /v1/inbox/peek.
+    peek_hook: bool = False
     # TASK-244 (HUB_ATTENTION): one dispatcher for what may interrupt Ayman; C1 defaults, all reversible
     attention: bool = False
     attention_budget: int = 8  # pushes a day
