@@ -301,11 +301,14 @@ async def _set_state(
     assignee: str | None = None,
     claim: bool = False,
     rule: str | None = None,
+    check: dtasks.Check | None = None,
 ) -> None:
     """Move the underlying task state in one transaction, with the same message/notify side effects as update_task."""
     await get_limits(state).guard_paused(db, ctx)
     ts = now()
     async with db.write() as c:
+        if check:
+            await check(c)
         async with c.execute(
             "SELECT state FROM tasks WHERE message_id=?", (r["message_id"],)
         ) as cur:
@@ -346,7 +349,14 @@ async def _can_move(db: Database, ctx: AuthContext, team: Any, r: Any) -> bool:
 
 
 async def move_task(
-    db: Database, state: Any, ctx: AuthContext, task_id: str, stage: str, note: str | None = None
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    stage: str,
+    note: str | None = None,
+    *,
+    check: dtasks.Check | None = None,
 ) -> dict[str, Any]:
     if stage not in cm.STAGES:
         raise HubError(422, f"stage one of {cm.STAGES}")
@@ -362,7 +372,7 @@ async def move_task(
     if cur == stage:
         return _task_json(r)
     if cur == "blocked" and stage == "in_progress":
-        return await unblock_task(db, state, ctx, task_id, note)
+        return await unblock_task(db, state, ctx, task_id, note, check=check)
     if (cur, stage) == ("backlog", "in_progress"):
         rule: str | None = None
         who = r["assignee_id"] or ctx.agent_id
@@ -384,9 +394,9 @@ async def move_task(
     elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
-        await _set_state(db, state, ctx, r, "completed", note)
+        await _set_state(db, state, ctx, r, "completed", note, check=check)
     elif (cur, stage) == ("review", "in_progress"):
-        await _set_state(db, state, ctx, r, "working", note)
+        await _set_state(db, state, ctx, r, "working", note, check=check)
         if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
             await _dm(
                 db,
@@ -693,7 +703,13 @@ async def block_task(
 
 
 async def unblock_task(
-    db: Database, state: Any, ctx: AuthContext, task_id: str, note: str | None = None
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    note: str | None = None,
+    *,
+    check: dtasks.Check | None = None,
 ) -> dict[str, Any]:
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
@@ -715,6 +731,8 @@ async def unblock_task(
     ts = now()
     await get_limits(state).guard_paused(db, ctx)
     async with db.write() as c:
+        if check:
+            await check(c)
         cur = await c.execute(
             "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
             (ts, ctx.agent_id, task_id),
@@ -773,6 +791,34 @@ async def unblock_task(
         team["id"],
     )
     return await get_task(db, ctx, task_id)
+
+
+async def owner_resume(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    note: str,
+    *,
+    check: dtasks.Check | None = None,
+) -> None:
+    """Ayman answered a task that waits: it goes back to work with his words on it (an open blocker is closed). The update is
+    posted as him, so the assignee reads it as owner_verified."""
+    if not cm.is_owner(ctx):
+        raise HubError(403, "only the owner can answer")
+    r, team = await _load(db, ctx, task_id)
+    if r["on_kind"]:
+        await unblock_task(db, state, ctx, task_id, note, check=check)
+        return
+    await _set_state(db, state, ctx, r, "working", note, check=check)
+    await cm.emit(
+        state,
+        db,
+        "task.stage",
+        {"task_id": task_id, "team_id": team["id"], "stage": "in_progress", "from_stage": "blocked",
+         "assignee_id": r["assignee_id"]},
+        team["id"],
+    )  # fmt: skip
 
 
 async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:

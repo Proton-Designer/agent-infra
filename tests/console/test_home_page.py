@@ -98,14 +98,15 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
     await dm(hub, "redteam", 5)  # test traffic: hidden, counted
     frag = (await c.get("/dashboard/fragments/home")).text
     assert (
-        frag.count('class="hm-row"') == 1 and 'class="hm-tn">1<' in frag
+        frag.count('class="ny-it hm-row"') == 1 and 'class="hm-tn">1<' in frag
     )  # tile and list agree: one item, once
     assert 'data-key="agent:real1-lead-1"' in frag
     assert (
-        "Answer" in frag
+        ">Answer<" in frag
         and "Remind me tonight" in frag
-        and "Remind me tomorrow" in frag
+        and "Tomorrow 9:00" in frag
         and ">Done<" in frag
+        and "Open chat" in frag
     )
     assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]
     shown = (await c.get("/dashboard/fragments/home?hidden=1")).text

@@ -334,6 +334,7 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             (role, agent),
         )
     db.commit()
+    needs_seed(db, post, owner, tokens, now)
     db.close()
     # R3: a mode switched on by hand (the top-bar pill), one exception and one violation
     c.post(
@@ -345,6 +346,34 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
            "rule_key": "compact_at_pct", "value": 40, "note": "small context"}).raise_for_status()  # fmt: skip
     c.post("/v1/rules/violations", headers=hdr(tokens["cc-mini-dev"]),
            json={"rule_key": "no_subagents", "detail": "Agent call refused <b>bold</b>"}).raise_for_status()  # fmt: skip
+
+
+def needs_seed(db: Any, post: Any, owner: str, tokens: dict[str, str], now: str) -> None:
+    """NEEDS-YOU: one card of each kind waiting for the owner (Do, Answer with numbered asks, Review)."""
+    cards = (
+        ("Create the uptime check", "input_required", "cc-mini-dev", "needs a sign-up only you can do", "s"),
+        ("Phase 0: three things only you know", "input_required", "cc-macbook-dev", "cannot start without these",
+         "1. Is Xcode installed?\n2. Apple developer team?\n3. Test phone number?"),
+        ("Review the outreach package <b>bold</b>", "review", "cc-macbook-dev", None, "42 tests pass; it needs your OK."),
+    )  # fmt: skip
+    for i, (title, state, who, reason, spec) in enumerate(cards):
+        by = owner if state == "review" else tokens[who]
+        mid = post(by, "%23general", f"{title}\n\n{spec}")["id"]
+        db.execute(
+            "UPDATE messages SET kind='task', data=? WHERE id=?",
+            (json.dumps({"task": {"title": title, "spec": spec}}), mid),
+        )
+        db.execute(
+            f"INSERT INTO tasks(message_id,state,assignee_id,team_id,title,updated_at) VALUES (?,?,?,'qa-team',?,{now})",
+            (mid, state, who, title),
+        )
+        if reason:
+            db.execute(
+                "INSERT INTO task_blockers(id,task_id,on_kind,on_id,reason,created_by,created_at)"
+                f" VALUES (?,?,'owner','ayman',?,?,{now})",
+                (f"01QABLOCK{i:017d}", mid, reason, who),
+            )
+        db.commit()
 
 
 # ------------------------------------------------------------------------------------------------ the browser
@@ -939,6 +968,45 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     ]
 
 
+def needs_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """NEEDS-YOU: open a row in place, press its button; then the same card at phone width."""
+
+    def open_and_done() -> str:
+        p.goto(base + "/dashboard", 1.2)
+        appear(p, q("ny-row"), "the Needs-you rows")
+        p.click(q("ny-open", "do"))
+        until(
+            p,
+            f"!!(document.querySelector({json.dumps(q('ny-done'))})||{{}}).offsetParent",
+            "the Do row to open",
+        )
+        if out is not None:
+            p.shot(out / "needs-open.png")
+        p.click(q("ny-done"))
+        appear(p, q("ny-sent"), "the confirmation line")
+        return text_of(p, q("ny-sent"))
+
+    def phone() -> str:
+        p.size(390, 844, True)
+        try:
+            p.goto(base + "/dashboard", 1.2)
+            appear(p, q("ny-row"), "the Needs-you rows on a phone")
+            p.click(q("ny-open", "answer"), "Phase 0")
+            appear(p, q("ny-ask"), "one input per ask")
+            if out is not None:
+                p.shot(out / "needs-phone.png")
+            if p.js("document.documentElement.scrollWidth > window.innerWidth"):
+                raise QaError("the page scrolls sideways at phone width")
+            return "one input per numbered ask; no sideways scroll"
+        finally:
+            p.size(1440, 900, False)
+
+    return [
+        step(p, "needs-done", open_and_done, out),
+        step(p, "needs-phone", phone, out, shoot=False),
+    ]
+
+
 def interact(
     p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
 ) -> list[Check]:
@@ -949,6 +1017,7 @@ def interact(
     _deadline[0] = time.monotonic() + budget_s
     try:
         return [
+            *needs_steps(p, base, out),
             *work_steps(p, base, out, n),
             *channel_steps(p, base, out, n),
             *agent_steps(p, base, out),
