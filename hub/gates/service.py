@@ -8,7 +8,7 @@ one task the owner is told. Every gate starts in observe. Off altogether unless 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.audit import audit
@@ -22,6 +22,7 @@ DEFAULT_MODE = "observe"
 BLOCKS_BEFORE_ESCAPE = 2
 ROUNDS_BEFORE_OWNER = 3
 MAX_REASON = 300
+KEEP_DAYS = 90
 # what each gate checks; the phases that follow call `check` with these keys
 GATES = {
     "proof_done": "A task moves to Done only with evidence (merged, deployed, or its check passing)",
@@ -108,9 +109,12 @@ async def check(
     async with db.write() as c:
         outcome = "would_block"
         if mode == "enforce":
+            # refusals since the last time one was let through, of this task: an escape passes ONE attempt, not the session
             async with c.execute(
-                "SELECT COUNT(*) AS n FROM gate_events WHERE gate=? AND agent_id=? AND scope=? AND outcome='blocked'",
-                (gate, agent_id, scope),
+                "SELECT COUNT(*) AS n FROM gate_events WHERE gate=:g AND agent_id=:a AND scope=:s AND task_id IS :t"
+                " AND outcome='blocked' AND rowid > COALESCE((SELECT MAX(rowid) FROM gate_events WHERE gate=:g AND agent_id=:a"
+                " AND scope=:s AND task_id IS :t AND outcome='escaped'), 0)",
+                {"g": gate, "a": agent_id, "s": scope, "t": task_id},
             ) as cur:
                 row = await cur.fetchone()
             assert row is not None
@@ -118,6 +122,11 @@ async def check(
         await c.execute(
             "INSERT INTO gate_events(id, at, gate, agent_id, scope, task_id, outcome, reason) VALUES (?,?,?,?,?,?,?,?)",
             (new_id(), stamp, gate, agent_id, scope, task_id, outcome, reason),
+        )
+        cut = (at or datetime.now(UTC)).astimezone(UTC) - timedelta(days=KEEP_DAYS)
+        await c.execute(
+            "DELETE FROM gate_events WHERE at < ?",
+            (cut.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
         rounds = 0
         if task_id and outcome != "would_block":

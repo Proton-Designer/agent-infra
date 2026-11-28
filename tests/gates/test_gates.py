@@ -79,10 +79,16 @@ async def test_after_two_blocks_in_a_session_the_next_attempt_passes(hub):
     await setup(hub)
     await gates.set_mode(hub.db, "ayman", "proof_done", "enforce")
     got = [(await run(hub, session="s1")).blocked for _ in range(4)]
-    assert got == [True, True, False, False]
+    assert got == [True, True, False, True]  # one attempt passes, then it blocks again
     assert (await run(hub, session="s2")).blocked  # a new session starts again
     assert (await run(hub, OTHER, session="s1")).blocked  # and so does another agent
-    assert [e[2] for e in await events(hub)][:4] == ["blocked", "blocked", "escaped", "escaped"]
+    assert [e[2] for e in await events(hub)][:4] == ["blocked", "blocked", "escaped", "blocked"]
+    on = [(await run(hub, session="s3", task_id="A")).blocked for _ in range(3)]
+    assert on == [True, True, False]
+    assert [(await run(hub, session="s3", task_id=t)).blocked for t in "BC"] == [
+        True,
+        True,
+    ]  # per task
 
 
 async def test_three_failed_rounds_on_one_task_tell_the_owner_once(hub):

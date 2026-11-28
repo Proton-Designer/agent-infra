@@ -298,7 +298,7 @@ A gate checks something an agent claims against what the hub knows. The gate's o
 
 Modes are set per gate for everyone, and per agent as an exception (an agent without its own row follows everyone). Owner only: console > Rules > Gates, `hub gate list|set <gate> <mode> [--agent <id>]`, or `GET /v1/gates` and `PUT /v1/gates/{gate} {mode, agent?}` with `admin`. `inherit` removes a row.
 
-Two escapes, so a wrong gate cannot trap an agent: after **2** refusals of one gate to one agent in one session (without a session: the task, else the UTC day) the next attempt passes and is recorded as let through; at the **3rd** failed round of one gate on one task, in any session, Ayman gets one question-class notice. Neither happens in observe.
+Two escapes, so a wrong gate cannot trap an agent: after **2** refusals of one gate to one agent on one task in one session (without a session: the task, else the UTC day) the next attempt passes, once, and is recorded as let through; then the count starts again. Records are kept 90 days; at the **3rd** failed round of one gate on one task, in any session, Ayman gets one question-class notice. Neither happens in observe.
 
 Records (`gate_events`) hold the gate, agent, scope, task id, outcome and the gate's own one-line reason: never message text or command arguments. The digest adds one line with the counts per gate.
 
