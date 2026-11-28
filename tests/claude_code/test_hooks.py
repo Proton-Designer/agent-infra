@@ -4,6 +4,7 @@ event JSON on stdin. Against a real hub (uvicorn on loopback). No Keychain (HUB_
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -1205,6 +1206,56 @@ async def test_compaction_and_resume_get_task_pointers_only_with_handoffs_on(tmp
         _, out, _ = await e.run("session-start", again)
         ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         assert '01TASK [working] "fix it"; no handoff yet' in ctx and "SECRET-BODY" not in ctx
+
+
+def test_a_remembered_command_keeps_no_credential():
+    spec = importlib.util.spec_from_file_location("hub_hook_redact", SCRIPT)
+    assert spec and spec.loader
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    for command in (
+        "git clone https://me:PASS@host/x.git",
+        "curl -u me:PASS https://host",
+        'curl -H "x-api-key: PASS" https://host',
+        'login --password "two PASS words"',
+        "mysql -h db -pPASS shop",
+        "HUB_TOKEN=PASS make run",
+    ):
+        shown = hook.shown_command(command)
+        assert "PASS" not in shown and "[redacted]" in shown, shown
+    assert hook.shown_command("mkdir -p build/out") == "mkdir -p build/out"
+
+
+async def test_the_compaction_summary_is_asked_to_keep_the_thread(tmp_path, monkeypatch):
+    """NATIVE-FIRST: with HUB_COMPACT_KEEP, ids (never text) of open owner questions, and the last failing command, masked."""
+    monkeypatch.setenv("HUB_COMPACT_KEEP", "1")
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at)"
+                " VALUES ('01ASK', ?, 'SECRET-QUESTION', '[]', 'a', '2030-01-01', '2026-01-01')",
+                (agent_id,),
+            )
+        data = {"session_id": "sess-aaa", "trigger": "auto"}
+        failing = {
+            "session_id": "sess-aaa",
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": 'pytest /a/long/enough/path/to/the/tests/of/this/thing -q --token="hunter2"'
+            },
+            "error": "Exit code 1",
+        }
+        await e.run("tool-failed", failing)
+        code, out, _ = await e.run("pre-compact", data)
+        assert code == 0 and "01ASK" in out and "SECRET-QUESTION" not in out
+        assert "/a/long/enough/path/to/the/tests/of/this/thing" in out
+        assert "hunter2" not in out and "[redacted]" in out
+        ok = {**failing, "hook_event_name": "PostToolUse"}
+        await e.run("tool", ok)  # the same command passing forgets it
+        _, out, _ = await e.run("pre-compact", data)
+        assert "01ASK" in out and "failing command" not in out and len(out) < 10_000
 
 
 async def test_the_hooks_report_the_session_s_own_five_hour_figure_and_nothing_else(

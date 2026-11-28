@@ -424,3 +424,19 @@ def test_with_the_channel_on_a_member_gets_no_stop_hook_of_ours(tmp_path):
             and cfg["hooks"]["Stop"] == []
         )
         assert "member-prompt" in said and "forbidden-ops-gate.sh" in said
+
+
+# ---------------------------------------------------------------- NATIVE-FIRST: native auto-compaction under the managed one
+def test_the_compaction_safety_net_is_off_by_default_and_never_below_the_managed_step(tmp_path):
+    s = spec_for(tmp_path)
+    lead = next(m for m in s.members if m.is_lead)
+    url = "http://127.0.0.1:8700"
+    assert "AUTOCOMPACT" not in launcher.render_launch_sh(s, lead, url)
+    for m in s.members:
+        sh = launcher.render_launch_sh(s, m, url, autocompact_pct=62)
+        assert "export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=62\n" in sh
+    assert "=60\n" in launcher.autocompact_export(s, lead, 40)  # managed at 55: never first
+    off = spec_for(tmp_path, policies={"compaction_members": {"mode": "off"}})
+    assert off.policies.compaction_members == "off"
+    others = [m for m in off.members if not m.is_lead]
+    assert others and all(launcher.autocompact_export(off, m, 62) == "" for m in others)

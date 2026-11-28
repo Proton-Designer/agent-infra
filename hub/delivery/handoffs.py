@@ -10,7 +10,7 @@ import json
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.audit import audit
@@ -197,8 +197,24 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
     return {"enabled": True, "text": "\n".join(lines), "tasks": [r["id"] for r in rows]}
 
 
+async def keep(db: Database, agent_id: str) -> dict[str, list[str]]:
+    """NATIVE-FIRST: what a compaction summary must not lose, as ids only (no agent-written text reaches the instructions):
+    the directives of my open tasks and my questions to Ayman that have no answer yet."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT goal_id AS id FROM tasks WHERE assignee_id=? AND goal_id IS NOT NULL"
+        f" AND state IN ({','.join('?' * len(OPEN))}) ORDER BY goal_id LIMIT ?",
+        (agent_id, *OPEN, BRIEF_TASKS),
+    )
+    asks = await db.fetchall(
+        "SELECT id FROM owner_asks WHERE asker_id=? AND answered_at IS NULL ORDER BY created_at DESC LIMIT ?",
+        (agent_id, BRIEF_TASKS),
+    )
+    return {"directives": [r["id"] for r in rows], "questions": [r["id"] for r in asks]}
+
+
 @router.get("/v1/agents/me/handoff-brief")
 async def handoff_brief(
+    request: Request,
     ids_only: bool = False,  # the PreCompact hook names the task ids and nothing else
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
@@ -206,6 +222,8 @@ async def handoff_brief(
     out = await brief(db, ctx.agent_id)
     if ids_only:
         out["text"] = ""
+        if request.app.state.settings.compact_keep:
+            out["keep"] = await keep(db, ctx.agent_id)
     if out["text"]:  # what a resume costs in context: `hub stats comms`
         await comms_stats.record(db, ctx.agent_id, "hook.handoff-brief", out["text"])
     return out

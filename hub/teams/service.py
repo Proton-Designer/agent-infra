@@ -1115,6 +1115,8 @@ async def report_member_state(
         out["doorbells"] = await ladder.collect_doorbells(db, sorted(ok))
     if state.settings.team_dev_channel:
         out["team_dev_channel"] = True
+    if state.settings.team_autocompact_pct:
+        out["team_autocompact_pct"] = state.settings.team_autocompact_pct
     return out
 
 
