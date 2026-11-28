@@ -306,3 +306,40 @@ def test_brain_write_refuses_them_on_restricted_private_and_headerless_doc(write
     d.text[DOC] = "Just prose.\n\nAbstract: of the paper\n"
     with pytest.raises(WriteRefused, match="no header yet"):
         w.set_frontmatter(DOC, {"abstract": ABSTRACT}, mt(d, DOC))
+
+
+def test_the_stamp_never_vouches_for_a_line_that_was_already_there(writer):
+    """eng1: a Doc whose body paragraph "Abstract: ..." follows the header reads as a header line. A topics-only write must
+    not stamp it, and nothing may embed it."""
+    d, w = writer
+    doc = "type: note\n\nAbstract: We study zebras in the wild.\n\nmore body\n"
+    for text, mime_id in (
+        (doc, DOC),
+        ("---\ntype: note\nabstract: typed by hand\n---\nbody\n", MD),
+    ):
+        d.text[mime_id] = text
+        for fields in (
+            {"topics": ["a"]},
+            {"abstract": ABSTRACT},
+            {"abstract": ABSTRACT, "topics": ["a"]},
+            {"abstract": None},
+        ):
+            with pytest.raises(WriteRefused, match="this server did not write"):
+                w.set_frontmatter(mime_id, fields, mt(d, mime_id))
+        assert d.text[mime_id] == text
+    d.text[MD] = PLAIN
+    with pytest.raises(WriteRefused, match="topics go with an abstract"):
+        w.set_frontmatter(MD, {"topics": ["a"]}, mt(d, MD))
+    assert d.text[MD] == PLAIN
+    # after our own abstract, topics alone are fine and add no second stamp
+    w.set_frontmatter(MD, {"abstract": ABSTRACT}, mt(d, MD))
+    w.set_frontmatter(MD, {"topics": ["quokka"]}, mt(d, MD))
+    assert d.text[MD].count("abstract_by:") == 1 and parsed(d.text[MD]).topics == ["quokka"]
+
+
+def test_a_body_line_that_doubles_our_header_key_takes_nothing():
+    """The librarian's header is there; later the Doc's text starts "Abstract: ..." right after it: last key would win."""
+    ours = f"type: note\n\nabstract: {ABSTRACT}\n\nabstract_by: librarian\n\n"
+    assert parsed(normalize_export(ours + "# T\n\nbody\n")).abstract == ABSTRACT  # positive control
+    doubled = parsed(normalize_export(ours + "Abstract: secret body words\n\nbody\n"))
+    assert doubled.abstract == "" and doubled.topics == []

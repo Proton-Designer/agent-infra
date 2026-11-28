@@ -107,6 +107,14 @@ def abstract_fields(meta: dict[str, Any]) -> tuple[str, list[str], str, list[str
     return abstract, topics, mark if isinstance(mark, str) and _MARK.match(mark) else "", problems
 
 
+def abstract_lines(head: str) -> tuple[list[str], bool]:
+    """(the `abstract`/`topics` key lines of a frontmatter block, in order, whatever their case; is it stamped as ours)."""
+    keys = [k.casefold() for k in re.findall(r"(?im)^(abstract|topics)[ \t]*:", head)]
+    return keys, bool(
+        re.search(r"(?im)^abstract_by[ \t]*:[ \t]*[\"']?librarian[\"']?[ \t]*$", head)
+    )
+
+
 def hashes(text: str) -> tuple[str, str]:
     """(frontmatter hash, body hash) of a note's text, line endings and BOM aside."""
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")

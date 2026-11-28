@@ -532,8 +532,11 @@ def parse_note(
         # BRAIN-ABSTRACT, enforced here so that nothing downstream can index or embed them otherwise: only what brain_write
         # stamped as the librarian's (any other `abstract:` line is not ours, maybe a Doc's body text), and never in a
         # restricted domain or one that cannot be told. A private note never gets this far.
+        # twice the same key: one of the lines is not ours (a Doc's body paragraph after the header), so neither is taken
+        keys, _ = v2.abstract_lines(v2.block(text))
         if (
             meta.get("abstract_by") == "librarian"
+            and len(keys) == len(set(keys))
             and not note.domain_unsure
             and not in_restricted(note.domain)
         ):
