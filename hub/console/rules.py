@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import Request
 
-from hub.agents.label import owner_label
+from hub.agents.label import owner_label, short_labels
 from hub.console import timefmt
 from hub.dashboard import auth
 from hub.db.conn import Database
@@ -143,8 +143,10 @@ async def directory(db: Database) -> dict[str, Any]:
         "SELECT id, display_name, kind, wake FROM agents WHERE revoked_at IS NULL "
         "AND kind NOT IN ('human','system') ORDER BY id"
     ):
+        raw = r["display_name"]
         agents[r["id"]] = {
-            "name": owner_label(r["id"], r["display_name"]),
+            "raw": raw,
+            "name": owner_label(r["id"], raw),
             "platform": platform_of(r["id"], r["kind"], r["wake"]),
         }
     roles = [
@@ -165,6 +167,14 @@ async def directory(db: Database) -> dict[str, Any]:
     ):
         if r["agent_id"] in agents:
             members.setdefault(r["team_id"], []).append((r["agent_id"], r["role_key"]))
+    of: dict[str, list[str]] = {}  # agent -> the names of its teams
+    for team_id, name in teams.items():
+        for agent, _ in members.get(team_id, []):
+            of.setdefault(agent, []).append(name)
+    for agent, short in short_labels(
+        {a: (v["raw"], of.get(a, [])) for a, v in agents.items()}
+    ).items():
+        agents[agent] |= {"short": short, "teams": of.get(agent, [])}
     holders: dict[str, set[str]] = {}
     for r in await db.fetchall("SELECT role, agent_id FROM role_holders"):
         holders.setdefault(r["role"], set()).add(r["agent_id"])
@@ -185,12 +195,12 @@ def scope_label(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
     if kind == "platform":
         return PLATFORMS.get(key, key)
     if kind == "team":
-        return who["teams"].get(key, key)
+        return team_name(key, who)
     if kind == "agent":
         return who["agents"].get(key, {}).get("name", key)
     if kind == "team_role":
         team, _, role = key.partition(":")
-        return f"{team_phrase(team, who)} · {role_plural(role)}"
+        return f"{team_name(team, who)} · {role_plural(role).capitalize()}"
     return f"Role: {key}"
 
 
@@ -198,59 +208,49 @@ def team_name(team_id: str, who: Mapping[str, Any]) -> str:
     return who["teams"].get(team_id) or who["archived"].get(team_id, team_id)
 
 
-def team_phrase(team_id: str, who: Mapping[str, Any]) -> str:
-    """`team agent-hub`, but a name that already ends in "team" stands alone: never "team QA team"."""
-    name = team_name(team_id, who)
-    last = name.removesuffix(" (archived)").rstrip().lower()
-    return name if last.endswith("team") else f"team {name}"
-
-
 def role_plural(role: str) -> str:
     return PLURALS.get(role, f"role {role}")
 
 
+def short_name(agent_id: str, who: Mapping[str, Any]) -> str:
+    return who["agents"].get(agent_id, {}).get("short", agent_id)
+
+
 def add_to(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
     """The layer a new rule goes to, named so that one team, its leads, one role and one agent cannot be confused."""
-    if kind == "team":
-        return team_phrase(scope_id or "", who)
     if kind == "role":
         return f"role {scope_id} in all teams"
+    if kind == "agent":
+        return short_name(scope_id or "", who)
     return scope_label(kind, scope_id, who)
 
 
-def names_line(ids: list[str]) -> str:
-    """Agent ids (the hub's own, so no self-chosen name can pose as another agent), the first dozen."""
-    more = len(ids) - 12
-    return ", ".join(ids[:12]) + (f" and {more} more" if more > 0 else "")
-
-
 def who_line(kind: str, scope_id: str | None, who: Mapping[str, Any]) -> str:
-    """One plain line under the layer's title: which agents a rule set here is about, as things stand today."""
+    """One short line under the layer's title: whom a rule set here is about today, as a count. Never a list of agents."""
     key = scope_id or ""
     if kind == "agent":
-        return f"Only this agent: {key}"
+        return f"Applies to {short_name(key, who)} only."
     if kind == "all":
-        said, ids = "Every agent", list(who["agents"])
+        said, count = "every agent", len(who["agents"])
     elif kind == "platform":
-        said = f"Every agent on {PLATFORMS.get(key, key)}"
-        ids = [a for a, v in who["agents"].items() if v["platform"] == key]
+        said = f"every agent on {PLATFORMS.get(key, key)}"
+        count = sum(v["platform"] == key for v in who["agents"].values())
     elif kind == "team":
-        said = f"Every member of {team_phrase(key, who)}"
-        ids = [a for a, _ in who["members"].get(key, [])]
+        said, count = f"every member of {team_name(key, who)}", len(who["members"].get(key, []))
     elif kind == "team_role":
         team, _, role = key.partition(":")
-        what = (
-            "in a custom role"
+        name = team_name(team, who)
+        said = (
+            f"the members of {name} in a custom role only"
             if role == "custom"
-            else f"{'an' if role[:1] in 'aeiou' else 'a'} {role}"
+            else f"the {role_plural(role)} of {name} only"
         )
-        said = f"Only agents who are {what} in {team_name(team, who)}"
-        ids = [a for a, r in who["members"].get(team, []) if r == role]
+        count = sum(r == role for _, r in who["members"].get(team, []))
     else:
-        said = f"Every agent with the role {key}, in any team"
+        said = f"every agent with the role {key}, in any team"
         held = {a for m in who["members"].values() for a, r in m if r == key}
-        ids = sorted((held | who["holders"].get(key, set())) & set(who["agents"]))
-    return f"{said}: {names_line(ids)}" if ids else f"{said}: no agent today"
+        count = len((held | who["holders"].get(key, set())) & set(who["agents"]))
+    return f"Applies to {said} ({count or 'none today'})."
 
 
 def target_label(target: str, who: Mapping[str, Any]) -> str:
@@ -529,53 +529,105 @@ async def landing(request: Request, db: Database) -> dict[str, Any]:
     }
 
 
-def tree(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str) -> dict[str, Any]:
-    """Everyone, platforms, each team (with its roles and members), roles across teams, then every agent."""
+GROUPS = (
+    ("all", "Everyone"),
+    ("platforms", "Platforms"),
+    ("teams", "Teams"),
+    ("roles", "Roles"),
+    ("agents", "Agents"),
+)
+GROUP_OF = {"all": "all", "platform": "platforms", "team": "teams", "team_role": "teams", "role": "roles",
+            "agent": "agents"}  # fmt: skip
+
+
+def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str) -> dict[str, Any]:
+    """The "Rules for" chips, their menus and the "Editing:" trail. A layer that has a rule is always offered, even when its
+    team or agent is gone, so every counted rule can be reached."""
     counts: dict[str, int] = {}
     for r in rules:
         key = "all" if r["scope_kind"] == "all" else f"{r['scope_kind']}:{r.get('scope_id')}"
         counts[key] = counts.get(key, 0) + 1
+    used = dict.fromkeys([*counts, selected])  # layers that must be offered
 
-    def node(layer: str, label: str) -> dict[str, Any]:
-        return {
-            "layer": layer,
-            "label": label,
-            "count": counts.get(layer, 0),
-            "on": layer == selected,
-        }
+    def node(layer: str, label: str, title: str = "", team: str = "") -> dict[str, Any]:
+        return {"layer": layer, "label": label, "title": title, "team": team,
+                "count": counts.get(layer, 0), "on": layer == selected}  # fmt: skip
 
-    def team(team_id: str, name: str) -> dict[str, Any]:
+    def of_kind(kind: str) -> list[str]:
+        return [k.removeprefix(f"{kind}:") for k in used if k.startswith(f"{kind}:")]
+
+    def agent_node(agent_id: str, team: str = "") -> dict[str, Any]:
+        return node(f"agent:{agent_id}", short_name(agent_id, who), agent_id, team)
+
+    def team(team_id: str) -> dict[str, Any]:
         members = who["members"].get(team_id, [])
         prefix = f"team_role:{team_id}:"
         # leads and engineers always; any other role a member has, or that still has a rule here
         roles = dict.fromkeys(["lead", "engineer", *(role for _, role in members)])
-        roles.update(dict.fromkeys(k.removeprefix(prefix) for k in counts if k.startswith(prefix)))
-        if selected.startswith(prefix):
-            roles[selected.removeprefix(prefix)] = None
-        nodes = [node(f"team:{team_id}", "Whole team")]
-        nodes += [node(prefix + role, role_plural(role).capitalize()) for role in roles]
-        people = [node(f"agent:{agent}", who["agents"][agent]["name"]) for agent, _ in members]
+        roles.update(dict.fromkeys(k.removeprefix(prefix) for k in used if k.startswith(prefix)))
+        role_nodes = [node(prefix + r, role_plural(r).capitalize()) for r in roles]
+        whole = node(f"team:{team_id}", "Whole team")
         return {
             "id": team_id,
-            "name": name,
-            "who": names_line([a for a, _ in members]),
-            "nodes": nodes,
-            "members": people,
-            "count": sum(n["count"] for n in nodes),
-            "open": any(n["on"] for n in [*nodes, *people]),
+            "name": team_name(team_id, who),
+            "nodes": [whole, *role_nodes],
+            "members": [agent_node(a) for a, _ in members],
+            "count": whole["count"] + sum(n["count"] for n in role_nodes),
         }
 
-    teams = [team(k, v) for k, v in who["teams"].items()]
-    agents = [node(f"agent:{k}", v["name"]) for k, v in who["agents"].items()]
-    # an agent in no team can be seen only in the full list: it opens when that agent is the selected layer
-    in_a_team = any(t["open"] for t in teams)
+    team_ids = dict.fromkeys(
+        [*who["teams"], *of_kind("team"), *(k.partition(":")[0] for k in of_kind("team_role"))]
+    )
+    teams = [team(t) for t in team_ids]
+    agents = who["agents"]
+    solo = [a for a, v in agents.items() if not v["teams"]]
+    solo += [a for a in of_kind("agent") if a not in agents]  # gone, with rules still here
+    joined = [a for a, v in agents.items() if v["teams"]]
+
+    kind, _, scope_id = selected.partition(":")
+    group = GROUP_OF.get(kind, "all")
+    home = ""  # the team whose pane is open, and which the trail goes through
+    if group == "teams":
+        home = scope_id.partition(":")[0]
+    elif kind == "agent":
+        home = next((t["id"] for t in teams if any(m["on"] for m in t["members"])), "")
+        group = "teams" if home else group
+    shown = home or (teams[0]["id"] if teams else "")
+
+    if kind == "all":
+        trail = ["Everyone"]
+    elif kind == "platform":
+        trail = ["Platforms", PLATFORMS.get(scope_id, scope_id)]
+    elif kind == "role":
+        trail = ["Roles (all teams)", scope_id]
+    elif kind == "team":
+        trail = ["Teams", team_name(scope_id, who), "Whole team"]
+    elif kind == "team_role":
+        trail = [
+            "Teams",
+            team_name(home, who),
+            role_plural(scope_id.partition(":")[2]).capitalize(),
+        ]
+    elif home:
+        trail = ["Teams", team_name(home, who), short_name(scope_id, who)]
+    else:
+        trail = ["Agents", short_name(scope_id, who)]
+
+    totals = {key: 0 for key, _ in GROUPS}
+    for r in rules:
+        totals[GROUP_OF[r["scope_kind"]]] += 1
     return {
+        "chips": [
+            {"key": key, "label": label, "count": totals[key], "on": key == group}
+            for key, label in GROUPS
+        ],
         "everyone": node("all", "Everyone"),
         "platforms": [node(f"platform:{k}", v) for k, v in PLATFORMS.items()],
-        "teams": teams,
-        "roles": [node(f"role:{r}", r) for r in who["roles"]],
-        "agents": agents,
-        "agents_open": not in_a_team and any(n["on"] for n in agents),
+        "teams": [{**t, "shown": t["id"] == shown} for t in teams],
+        "roles": [node(f"role:{r}", r) for r in dict.fromkeys([*who["roles"], *of_kind("role")])],
+        "agents": [agent_node(a) for a in solo]
+        + [agent_node(a, ", ".join(agents[a]["teams"])) for a in joined],
+        "trail": trail,
     }
 
 
@@ -651,11 +703,14 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
             "is_default": bool(rs.get("is_default")),
         },
         "layer": selected,
-        "layer_name": scope_label(kind, scope_id, who),
+        "layer_name": short_name(scope_id or "", who)
+        if kind == "agent"
+        else scope_label(kind, scope_id, who),
+        "layer_id": scope_id if kind == "agent" else "",
         "layer_kind": SCOPE_NAMES[kind],
         "add_to": add_to(kind, scope_id, who),
         "who_line": who_line(kind, scope_id, who),
-        "tree": tree(rules, who, selected),
+        "scope": scope_bar(rules, who, selected),
         "rules": describe_rules(here, cat, who),
         "catalog": cat_list,
         "schedules": [

@@ -67,7 +67,7 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
     ("brain", "/dashboard/brain", (q("brain"),), ()),
     ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-tree"), q("rules-effective-row"), q("rules-add"), q("rules-team", "qa-team"), q("rules-agents-filter")), ()),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-bar"), q("rules-effective-row"), q("rules-add"), q("rules-trail"), q("rules-chip", "teams")), ()),
     ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
@@ -764,41 +764,66 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         appear(p, q("rule", "report_max_lines"), "the new rule")
         return reach
 
-    def agents_list() -> str:
-        is_open = f"!!(document.querySelector({json.dumps(q('rules-agents'))})||{{}}).open"
+    def is_shown(selector: str) -> str:
+        return f"[...document.querySelectorAll({json.dumps(selector)})].some(e => e.offsetParent !== null)"
+
+    def scope_menus() -> str:
+        agents = q("rules-menu", "agents")
         shown = (
-            f"[...document.querySelectorAll({json.dumps(q('rules-agents') + ' ' + q('rules-layer'))})]"
+            f"[...document.querySelectorAll({json.dumps(agents + ' ' + q('rules-layer'))})]"
             ".filter(a => !a.hidden).length"
         )
-        editor = base + "/dashboard/rules/default"
-        p.goto(editor, 0.6)
-        p.js("localStorage.removeItem('rules.agents.open')")
-        p.goto(editor, 0.6)
-        if p.js(is_open):
-            raise QaError("the agent list is open before anyone opened it")
-        p.click(q("rules-agents-toggle"))
-        until(p, is_open, "the agent list to open")
+        chip = q("rules-chip", "agents")
+        p.goto(base + "/dashboard/rules/default", 0.6)
+        if p.js(is_shown(agents)):
+            raise QaError("a menu is open before anyone opened it")
+        p.click(chip)
+        until(p, is_shown(agents), "the Agents menu to open")
         every = p.js(shown)
         p.type_text(q("rules-agents-filter"), "worker")
         until(p, f"{shown} === 1", "the filter to leave one agent")
-        p.goto(editor, 0.6)
-        until(p, is_open, "the list to stay open after a reload")
-        p.click(q("rules-agents-toggle"))
-        until(p, f"!({is_open})", "the list to close")
-        p.goto(editor, 0.6)
-        if p.js(is_open):
-            raise QaError("the list opened again after it was closed")
-        return f"{every} agents; filtered to 1; open state kept"
+        p.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        until(p, f"!({is_shown(agents)})", "Escape to close the menu")
+        p.click(chip)
+        until(p, is_shown(agents), "the menu to open again")
+        p.click(q("rules-layer-title"))
+        until(p, f"!({is_shown(agents)})", "a click outside to close the menu")
+        # a button: the keyboard opens it (Enter on a button is its click)
+        p.js(f"document.querySelector({json.dumps(chip)}).focus()")
+        if p.js("document.activeElement.tagName") != "BUTTON":
+            raise QaError("the chip is not a button")
+        # the two-column Teams menu, pictured on desktop and checked on a phone: it must stay inside the screen
+        menu = q("rules-menu", "teams")
+        inside = (
+            f"(r => r.width > 0 && r.left >= 0 && r.right <= window.innerWidth + 1)"
+            f"(document.querySelector({json.dumps(menu)}).getBoundingClientRect())"
+        )
+        for width, height, mobile, name in (
+            (390, 844, True, "phone"),
+            (1440, 900, False, "desktop"),
+        ):
+            p.size(width, height, mobile)
+            p.goto(base + "/dashboard/rules/default?layer=team_role:qa-team:lead", 0.6)
+            p.click(q("rules-chip", "teams"))
+            until(p, is_shown(menu), "the Teams menu to open")
+            if not p.js(inside):
+                raise QaError(f"the Teams menu leaves the {name} screen")
+            if out is not None:
+                p.shot(out / f"rules-menu-teams-{name}.png")
+        return f"{every} agents; filtered to 1; Escape and outside click close; Teams menu fits phone and desktop"
 
     def team_leads_rule() -> str:
         leads = q("rules-layer", "team_role:qa-team:lead")
         p.goto(base + "/dashboard/rules/default", 0.6)
-        p.click(q("rules-team-toggle", "qa-team"))
+        p.click(q("rules-chip", "teams"))
+        appear(p, q("rules-team-pick", "qa-team"), "the teams menu")
+        p.click(q("rules-team-pick", "qa-team"))
+        until(p, is_shown(leads), "the team's roles")
         p.click(leads)
         appear(p, q("rules-who"), "the line saying who it is about")
         until(
             p,
-            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('leads')",
+            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('Leads')",
             "the heading to name the leads",
         )
         p.type_text(q("rule-key"), "compact_at_pct")
@@ -837,7 +862,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     return [
         step(p, "rules-add-rule", add_rule, out),
-        step(p, "rules-agents-list", agents_list, out),
+        step(p, "rules-scope-menus", scope_menus, out),
         step(p, "rules-team-leads-rule", team_leads_rule, out),
         step(p, "rules-agent-drawer-tab", drawer_tab, out),
         step(p, "rules-back-to-default", back_to_default, out),

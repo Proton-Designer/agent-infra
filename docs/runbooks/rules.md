@@ -9,8 +9,9 @@ Ayman sets a rule once and it holds for every agent it covers, through every com
 - **Active now.** Which mode is on, for whom (everyone or one team) and until when. **Switch to…** turns a mode on by hand,
   **Back to default** turns it off. The top bar shows a pill while any mode is on.
 - **Edit** a preset to set rules per layer: Everyone, a platform, a team, one role in one team, a role in all teams, or one
-  agent. A rule can be limited to a repo or a machine. "Effective for <agent>" shows what one agent is under right now and where each rule comes from.
-- **Team roles.** Open a team to set a rule for its leads or its engineers only (shown as "team agent-hub · leads"). It follows
+  agent. Pick the layer in the **Rules for** bar above the rules (Everyone, Platforms, Teams, Roles, Agents; hover a name to see
+  its id). A rule can be limited to a repo or a machine. "Effective for <agent>" shows what one agent is under right now and where each rule comes from.
+- **Team roles.** Under **Teams**, pick a team to set a rule for its leads or its engineers only (shown as "agent-hub · Leads"). It follows
   the member's role in that team. **Roles you give in the Agents drawer also count**, for the "Roles (all teams)" layer only,
   not for one team's role.
 - **Locked floors** and **Exceptions** (rules for one role or agent) are listed on the first page.
@@ -111,7 +112,7 @@ theirs in place.
 - "Overnight build" (no questions to the owner, no subagents, compact at 50%) and "At work" (notify only if urgent). Their
   schedules are **off**; turn them on when you want them.
 
-**To let `agent-hub` use subagents again:** Rules → Default → **Edit** → Teams → agent-hub → remove "No subagents" → confirm.
+**To let `agent-hub` use subagents again:** Rules → Default → **Edit** → Teams → agent-hub → Whole team → remove "No subagents" → confirm.
 The team's own setting follows. Then stop and start the team, because members already running keep their launch settings. Check that
 no active mode (such as "Overnight build") still forbids it.
 
