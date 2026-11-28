@@ -640,6 +640,8 @@ async def run_spec(
     out = await provision.team_spec(db, ctx, run_id)
     if _st(request).settings.team_dev_channel:  # the host renders the launch scripts
         out["team_dev_channel"] = True
+    if _st(request).settings.team_autocompact_pct:
+        out["team_autocompact_pct"] = _st(request).settings.team_autocompact_pct
     return out
 
 

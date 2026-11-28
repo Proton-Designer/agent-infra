@@ -217,6 +217,23 @@ def adopted_flags(spec: TeamSpec, m: Member) -> list[str]:
     return seen
 
 
+def autocompact_export(spec: TeamSpec, m: Member, want: int) -> str:
+    """NATIVE-FIRST: Claude Code's own auto-compaction as the net under the team's managed one, for a session it missed. `want` is
+    the hub's HUB_TEAM_AUTOCOMPACT_PCT (0 = off). Never below the managed threshold + 5, and nothing where compaction is off. The
+    percentage is of the window less about 20k, so it means the same on every model."""
+    p = spec.policies
+    rule, at = (
+        (p.compaction_lead, p.compaction_lead_pct)
+        if m.is_lead
+        else (p.compaction_members, p.compaction_members_pct)
+    )
+    if want <= 0 or rule == "off":
+        return ""
+    if rule == "pct":
+        want = max(want, at + 5)
+    return f"export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE={min(want, 90)}\n"
+
+
 def render_launch_sh(
     spec: TeamSpec,
     m: Member,
@@ -225,6 +242,7 @@ def render_launch_sh(
     token_cmd: str = "",
     resume_only: bool = False,
     dev_channel: bool = False,
+    autocompact_pct: int = 0,
 ) -> str:
     md = member_dir(spec, m)
     effort = f"--effort {shlex.quote(m.effort)} " if m.effort else ""
@@ -262,7 +280,7 @@ HUB_TOKEN="$({get_token} || true)"
 [ -n "$HUB_TOKEN" ] || {{ echo "{m.agent_id}: no token in Keychain item {KEYCHAIN_ITEM}"; sleep 30; exit 3; }}
 unset {PARENT_VARS}
 {NO_RESUME_PROMPT}
-export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
+{autocompact_export(spec, m, autocompact_pct)}export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
 export PATH={q(str(spec.team_dir / "bin"))}:"$PATH"
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
@@ -279,6 +297,7 @@ def write_member_files(
     token_cmd: str = "",
     resume_only: bool = False,
     dev_channel: bool = False,
+    autocompact_pct: int = 0,
 ) -> Path:
     md = member_dir(spec, m)
     md.mkdir(parents=True, exist_ok=True)
@@ -289,7 +308,11 @@ def write_member_files(
         json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
     )
     sh = md / "launch.sh"
-    sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd, resume_only, dev_channel))
+    sh.write_text(
+        render_launch_sh(
+            spec, m, hub_url, claude, token_cmd, resume_only, dev_channel, autocompact_pct
+        )
+    )
     _exe(sh)
     return sh
 
@@ -327,6 +350,7 @@ class TeamLauncher:
         self.settle_timeout = settle_timeout
         self.token_cmd = token_cmd
         self.dev_channel = False  # the hub's HUB_TEAM_DEV_CHANNEL, as it last told this host
+        self.autocompact_pct = 0  # the hub's HUB_TEAM_AUTOCOMPACT_PCT, likewise
         self._sleep = sleep
 
     def member_alive(self, spec: TeamSpec, m: Member) -> bool:
@@ -346,6 +370,7 @@ class TeamLauncher:
             self.token_cmd,
             resume_only=spec.adopted,
             dev_channel=self.dev_channel,
+            autocompact_pct=self.autocompact_pct,
         )
 
     def token_available(self, spec: TeamSpec, m: Member) -> bool:

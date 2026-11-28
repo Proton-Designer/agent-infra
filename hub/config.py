@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     wake_ladder: bool = False
     # HUB_TEAM_DEV_CHANNEL: team launchers add Claude Code's development-channel flag (off: no flag, no security prompt)
     team_dev_channel: bool = False
+    # NATIVE-FIRST: team launchers set Claude Code's own auto-compaction as a safety net at about this % of the context window,
+    # above the team's managed compaction (0 = off)
+    team_autocompact_pct: int = Field(default=0, ge=0, le=90)
+    # NATIVE-FIRST: the PreCompact hook also asks the summary to keep the directive ids, open owner questions and the last
+    # failing command
+    compact_keep: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
     quota_aware: bool = False
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL

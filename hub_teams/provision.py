@@ -145,6 +145,7 @@ class Provisioner:
             except ApiError:
                 directives = []  # kickoff then says "none yet"; not a reason to stop provisioning
         self.launcher.dev_channel = payload.get("team_dev_channel") is True
+        self.launcher.autocompact_pct = int(payload.get("team_autocompact_pct") or 0)
         d = spec_dict_from_hub(payload, directives)
         d["run_id"] = run_id or d.get("run_id")
         spec = parse_spec(d, self.roots)
@@ -211,6 +212,7 @@ class Provisioner:
                 self.launcher.claude,
                 self.launcher.token_cmd,
                 dev_channel=self.launcher.dev_channel,
+                autocompact_pct=self.launcher.autocompact_pct,
             )
             verify_hook(spec, m.agent_id)
         return f"hooks, gates, settings and launch scripts for {len(spec.members)} members; session hook verified"
