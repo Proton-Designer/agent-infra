@@ -60,9 +60,9 @@ def test_grant_list_remove_audited_with_the_setting_off(tmp_path, monkeypatch):
     again = run(db, "role", "remove", "reviewer", "w")
     assert again.exit_code == 0 and "nothing to change" in again.output
     assert audits(db) == [
-        ("system-cli", "role.grant", "w", {"role": "reviewer"}),
-        ("system-cli", "role.grant", "x", {"role": "reviewer"}),
-        ("system-cli", "role.remove", "w", {"role": "reviewer"}),
+        ("system-cli", "role.grant", "w", {"role": "reviewer", "ok": True}),
+        ("system-cli", "role.grant", "x", {"role": "reviewer", "ok": True}),
+        ("system-cli", "role.remove", "w", {"role": "reviewer", "ok": True}),
     ]
 
 
