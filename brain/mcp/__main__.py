@@ -51,7 +51,7 @@ def build() -> object:
 
         embedder = OllamaEmbedder(s.ollama_url, s.embed_model)
     return create_app(
-        Neo4jReader(driver, s.neo4j_database, embedder, s.abstract),
+        Neo4jReader(driver, s.neo4j_database, embedder, s.abstract_text),
         note_source(s),
         auth,
         allowed_hosts=s.mcp_allowed_hosts,

@@ -155,10 +155,10 @@ class Neo4jReader:
         driver: AsyncDriver,
         database: str | None = None,
         embedder: Embedder | None = None,
-        abstract: bool = False,
+        abstract_text: bool = False,
     ) -> None:
-        self.abstract = (
-            abstract  # BRAIN_ABSTRACT: the corpus carries abstract/topics for the ranking
+        self.abstract_text = (
+            abstract_text  # BRAIN_ABSTRACT_TEXT: the corpus carries abstract/topics for BM25
         )
         self._driver, self._database = driver, database
         self._embedder = embedder  # None = text search only (BRAIN_EMBEDDINGS=off)
@@ -269,7 +269,7 @@ class Neo4jReader:
 
     async def corpus(self, a):
         """Metadata of every note this caller may see (TASK-219 ranks it in process). A successor is listed only if visible too."""
-        extra = ", n.abstract AS abstract, n.topics AS topics" if self.abstract else ""
+        extra = ", n.abstract AS abstract, n.topics AS topics" if self.abstract_text else ""
         return await self._rows(scope.scoped(
             a,
             f"MATCH (n:Note) WHERE SEE(n) RETURN {POINTER}, n.aliases AS aliases, n.maturity AS maturity, "

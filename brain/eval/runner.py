@@ -19,7 +19,8 @@ from brain.usage import estimate_tokens
 
 # v1 = text only; hybrid = what search_notes does by default; v2 = BRAIN_SEARCH=hybrid (brain/search.py, no usage prior);
 # v2-novec = the same without the vector list (identical to v2 where embeddings are off)
-# v2-abstract = v2 with BRAIN_ABSTRACT on in the ranking; `v2` is always with it off (the same index for both)
+# v2-abstract = v2 with BRAIN_ABSTRACT_TEXT on (abstract/topics in BM25 too); `v2` is always with it off. One index for both: the
+# vectors hold the abstracts whenever the indexer ran with BRAIN_ABSTRACT, in either config
 CONFIGS = {
     "v1": "text",
     "hybrid": "hybrid",
@@ -43,7 +44,7 @@ async def _ask(
     reader: BrainReader, access: Access, query: str, config: str
 ) -> list[dict[str, Any]]:
     if config.startswith("v2"):
-        reader.abstract = config == "v2-abstract"  # type: ignore[attr-defined] - read by search's ranking and the corpus
+        reader.abstract_text = config == "v2-abstract"  # type: ignore[attr-defined] - read by search's ranking and the corpus
         hits = await search.search(
             reader, access, query, metrics.K, None, [], CONFIGS[config], ppr=config.endswith("-ppr")
         )

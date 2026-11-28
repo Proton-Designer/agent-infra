@@ -23,7 +23,7 @@ WEIGHTS = {"exact": 2.0, "text": 1.0, "vector": 1.0, "graph": 1.0}
 DAMPING, ITERATIONS, SEEDS = 0.85, 30, 10
 MAX_LINKS = 12_000
 FIELDS = {"title": 3.0, "aliases": 3.0, "tags": 2.0, "summary": 1.0}
-ABSTRACT_FIELDS = {"abstract": 1.0, "topics": 1.5}  # BRAIN_ABSTRACT
+ABSTRACT_FIELDS = {"abstract": 1.0, "topics": 1.5}  # BRAIN_ABSTRACT_TEXT
 COMMON_TAG = 10  # a tag on more (visible) notes than this says nothing about any of them
 K1, B = 1.2, 0.75
 PRIOR_MIN, PRIOR_MAX = 0.5, 1.2
@@ -265,7 +265,7 @@ CACHED_SCOPES = 8  # rankings kept per reader: one per distinct set of domains a
 
 
 async def _built(reader: Any, access: Any, links: bool) -> Ranking:
-    built = Ranking(await reader.corpus(access), getattr(reader, "abstract", False))
+    built = Ranking(await reader.corpus(access), getattr(reader, "abstract_text", False))
     if links:  # through the same scope door: both ends of every link are checked for this caller
         edges, _ = await reader.graph_edges(access, MAX_LINKS)
         built.link(edges)
@@ -286,7 +286,7 @@ async def ranking_for(reader: Any, access: Any, links: bool = False) -> Ranking:
         tuple(access.domains),
         tuple(access.deny),
         links,
-        getattr(reader, "abstract", False),
+        getattr(reader, "abstract_text", False),
     )
     cache: OrderedDict[Any, tuple[Any, Ranking]] = reader.__dict__.setdefault(
         "_rankings", OrderedDict()
