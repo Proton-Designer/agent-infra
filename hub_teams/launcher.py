@@ -104,8 +104,27 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                     ]
                 }
             ],
+            # member-*: the peek (counts only, the hub decides): how a member without the channel hears that messages wait
             "UserPromptSubmit": [
-                {"hooks": [{"type": "command", "command": f"{rules} rules-prompt", "timeout": 5}]}
+                {
+                    "hooks": [
+                        {"type": "command", "command": f"{rules} rules-prompt", "timeout": 5},
+                        {"type": "command", "command": f"{rules} member-prompt", "timeout": 5},
+                    ]
+                }
+            ],
+            "Stop": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": f"{rules} member-stop", "timeout": 5},
+                        {  # exec: the doorbell watches its parent, which must be Claude and not a shell between
+                            "type": "command",
+                            "command": f"exec {rules} member-doorbell",
+                            "asyncRewake": True,
+                            "timeout": 1860,
+                        },
+                    ]
+                }
             ],
             "PreToolUse": [
                 {
@@ -137,13 +156,19 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
     }
 
 
-def render_mcp(hub_url: str, hub_repo: Path) -> dict:
+def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
+    """The member's hub MCP server. Push is on only with the channel flag: a proxy that long-polls for a Claude that is not listening
+    would count as presence, and the hub would not wake the member."""
     return {
         "mcpServers": {
             "hub": {
                 "command": "uv",
                 "args": ["run", "--directory", str(hub_repo), "python", "-m", "hub_channel"],
-                "env": {"HUB_URL": hub_url, "HUB_CHANNEL_PUSH": "1", "HUB_TOKEN": "${HUB_TOKEN}"},
+                "env": {
+                    "HUB_URL": hub_url,
+                    "HUB_CHANNEL_PUSH": "1" if dev_channel else "0",
+                    "HUB_TOKEN": "${HUB_TOKEN}",
+                },
             }
         }
     }
@@ -196,6 +221,7 @@ def render_launch_sh(
     claude: str = "claude",
     token_cmd: str = "",
     resume_only: bool = False,
+    dev_channel: bool = False,
 ) -> str:
     md = member_dir(spec, m)
     effort = f"--effort {shlex.quote(m.effort)} " if m.effort else ""
@@ -206,9 +232,10 @@ def render_launch_sh(
         if resume_only
         else f'SESS=(--session-id "$SID" --name {q(m.agent_id)})'
     )
-    mcp = (
-        f"--mcp-config {q(str(md / 'mcp.json'))} --dangerously-load-development-channels server:hub"
-    )
+    mcp = f"--mcp-config {q(str(md / 'mcp.json'))}"
+    # only on the hub's HUB_TEAM_DEV_CHANNEL: Claude Code answers this flag with a full-screen security confirmation on every launch
+    if dev_channel:
+        mcp += " --dangerously-load-development-channels server:hub"
     if spec.adopted:
         # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
         flags = " ".join(q(f) for f in adopted_flags(spec, m))
@@ -248,15 +275,16 @@ def write_member_files(
     claude: str = "claude",
     token_cmd: str = "",
     resume_only: bool = False,
+    dev_channel: bool = False,
 ) -> Path:
     md = member_dir(spec, m)
     md.mkdir(parents=True, exist_ok=True)
     (md / "settings.json").write_text(json.dumps(render_settings(spec, m), indent=1) + "\n")
     (md / "mcp.json").write_text(
-        json.dumps(render_mcp(hub_url, hub_repo or repo_root()), indent=1) + "\n"
+        json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
     )
     sh = md / "launch.sh"
-    sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd, resume_only))
+    sh.write_text(render_launch_sh(spec, m, hub_url, claude, token_cmd, resume_only, dev_channel))
     _exe(sh)
     return sh
 
@@ -293,6 +321,7 @@ class TeamLauncher:
         self.t, self.hub_url, self.hub_repo, self.claude = tmux, hub_url, hub_repo, claude
         self.settle_timeout = settle_timeout
         self.token_cmd = token_cmd
+        self.dev_channel = False  # the hub's HUB_TEAM_DEV_CHANNEL, as it last told this host
         self._sleep = sleep
 
     def member_alive(self, spec: TeamSpec, m: Member) -> bool:
@@ -311,6 +340,7 @@ class TeamLauncher:
             self.claude,
             self.token_cmd,
             resume_only=spec.adopted,
+            dev_channel=self.dev_channel,
         )
 
     def token_available(self, spec: TeamSpec, m: Member) -> bool:

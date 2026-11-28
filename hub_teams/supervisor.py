@@ -637,6 +637,7 @@ class TeamSupervisor:
     def apply_edit(self, rid: str, payload: dict[str, Any]) -> str:
         """Edits after creation (§4 end): re-validate, create identities for new members, regenerate the charter, notify affected members,
         launch new members, retire removed ones, and restart a member whose model changed at its next idle moment. Returns an error text."""
+        self.launcher.dev_channel = payload.get("team_dev_channel") is True
         try:
             d = spec_dict_from_hub(
                 payload, self.api.list_directives(str((payload.get("team") or {}).get("id", "")))
@@ -659,6 +660,7 @@ class TeamSupervisor:
                 self.launcher.hub_repo,
                 self.launcher.claude,
                 self.launcher.token_cmd,
+                dev_channel=self.launcher.dev_channel,
             )
         status = (self.reg.load(new.slug) or (new, "running"))[1]
         self.reg.save(new, status)
@@ -1059,6 +1061,8 @@ class TeamSupervisor:
             self.log("report_failed", team=spec.slug, error=str(e))
             return
         self._events.get(spec.slug, set()).difference_update(events)
+        if isinstance(out, dict):
+            self.launcher.dev_channel = out.get("team_dev_channel") is True
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list
