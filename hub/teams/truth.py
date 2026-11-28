@@ -105,29 +105,57 @@ async def named(db: Database) -> tuple[set[str], str]:
     return shas, "\n".join(said)
 
 
+def _is_named(commit: str, shas: set[str], lengths: set[int]) -> bool:
+    return any(commit[:n] in shas for n in lengths)
+
+
 def _linked(message: str) -> bool:
     ids, tasks = hygiene.refs_in(message.splitlines())
     return bool(ids or tasks or hygiene.trailer_ids([message]) or NO_CARD.search(message))
 
 
+def _groups(log_: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """(first-parent commit, [(commit, message)]) per piece of work, from ONE `git log`: a merge brings the commits only its side
+    reaches. Oldest first-parent commit first, so each commit lands in the merge that brought it in."""
+    commits: dict[str, tuple[list[str], str]] = {}
+    order: list[str] = []
+    for chunk in log_.split("\x1e"):
+        parts = chunk.strip().split("\x1f", 2)
+        if len(parts) == 3:
+            commits[parts[0]] = (parts[1].split(), parts[2])
+            order.append(parts[0])
+    chain: list[str] = []
+    at = order[0] if order else None  # --topo-order: the head comes first
+    while at in commits:
+        chain.append(at)
+        at = next(iter(commits[at][0]), None)
+    taken = set(chain)
+    out = []
+    for head in reversed(chain):
+        group, todo = [(head, commits[head][1])], list(commits[head][0][1:])
+        while todo:
+            c = todo.pop()
+            if c in commits and c not in taken:
+                taken.add(c)
+                group.append((c, commits[c][1]))
+                todo.extend(commits[c][0])
+        out.append((head, group))
+    return out[::-1]
+
+
 async def unlinked(repo: str, shas: set[str]) -> list[dict[str, str]]:
     """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
-    first = await git(
-        repo, "log", "main", "--first-parent", f"--since={DAYS}.days", "--format=%H %P"
+    log_ = await git(
+        repo, "log", "main", "--topo-order", f"--since={DAYS}.days", "--format=%H%x1f%P%x1f%B%x1e"
     )
-    if first is None:
+    if log_ is None:
         return []
+    lengths = {len(s) for s in shas}
     out = []
-    for line in first.splitlines():
-        head, *parents = line.split()
-        span = [head, "--not", parents[0]] if len(parents) > 1 else ["-1", head]
-        log_ = await git(repo, "log", "--max-count=200", "--format=%H%x1f%B%x1e", *span)
-        if log_ is None:
+    for head, group in _groups(log_):
+        if any(_linked(body) or _is_named(h, shas, lengths) for h, body in group):
             continue
-        group = [x.strip().partition("\x1f") for x in log_.split("\x1e") if x.strip()]
-        if any(_linked(body) or any(h.startswith(s) for s in shas) for h, _, body in group):
-            continue
-        subject = next((b for h, _, b in group if h == head), "").strip().split("\n")[0]
+        subject = group[0][1].strip().split("\n")[0]
         who = AUTHOR.search(subject)
         out.append(
             {"repo": Path(repo).name, "sha": head[:12], "subject": subject[:120],
@@ -165,7 +193,7 @@ async def loose_branches(
             continue
         own = await git(repo, "rev-list", "--max-count=100", f"main..{tip}") or ""
         if re.search(rf"(?<![\w-]){re.escape(branch)}(?![\w-])", said) or any(
-            c.startswith(s) for c in own.split() for s in shas
+            _is_named(c, shas, {len(s) for s in shas}) for c in own.split()
         ):
             continue
         out.append({"team": member["team_id"], "agent": member["agent_id"], "branch": branch})
