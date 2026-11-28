@@ -65,7 +65,7 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter")), ()),
     ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev"), q("plan-meter")), ("cc-mini-dev",)),
     ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
-    ("work-team", "/dashboard/work/teams/qa-team", (".msgp-head",), ()),
+    ("work-team", "/dashboard/work/teams/qa-team", (q("msgp-head"),), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
