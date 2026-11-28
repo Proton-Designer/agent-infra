@@ -42,7 +42,7 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rules import service as rules
 from hub.teams import ask_owner as ask_owners
-from hub.teams import cards, ledger
+from hub.teams import cards, ledger, reviews
 from hub.teams import common as cm
 
 log = logging.getLogger("hub.mcp")
@@ -967,19 +967,22 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
     "optional note and result_ref (a brain pointer or URL, never content). Same state with a note "
     "records progress (no notice). The poster may "
     "cancel an unclaimed task. This is how work is reported (review or completed), not a plain send. "
-    "Illegal transitions return 409."
+    "Illegal transitions return 409. Reviewer: verdict=APPROVE|CHANGES + note."
 )
 async def update_task(
     ctx: Context,
     message_id: str,
     task_state: Annotated[
         str, Field(description="working|input_required|review|completed|failed|canceled")
-    ],
+    ] = "",
     note: Annotated[str | None, Field(max_length=2000)] = None,
     result_ref: Annotated[str | None, Field(max_length=1000)] = None,
+    verdict: Annotated[str | None, Field(max_length=10)] = None,
 ) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    if verdict:
+        return await reviews.verdict(state.db, state, who, message_id, verdict, note)
     out = await tasks.update_task(
         state.db, who, message_id, task_state, note, result_ref, get_limits(state), state.notifier
     )

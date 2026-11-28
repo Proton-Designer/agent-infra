@@ -360,7 +360,7 @@ async def add_pipeline_task(
 
 
 @tool(
-    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress. To block use block_task.",
+    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress. To block use block_task. With review, `reviewer` names who checks this card.",
     public=False,
 )
 async def move_task(
@@ -368,9 +368,10 @@ async def move_task(
     task_id: Annotated[str, Field(max_length=80)],
     stage: str,
     note: Annotated[str | None, Field(max_length=2000)] = None,
+    reviewer: Annotated[str | None, Field(max_length=64)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    t = await pipeline.move_task(state.db, state, who, task_id, stage, note)
+    t = await pipeline.move_task(state.db, state, who, task_id, stage, note, reviewer=reviewer)
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
     if t.get("ledger"):
         out["ledger"] = t["ledger"]
