@@ -251,6 +251,20 @@ async def test_the_drawer_shows_escaped_traffic_wake_log_and_audit(hub):
     assert (await c.get("/dashboard/agents/..%2Fx/drawer")).status_code in (404, 422)
 
 
+async def test_a_row_saying_why_no_wake_is_not_shown_as_a_failed_wake(hub):
+    await seed(hub, "w1", kind="sdk_worker")
+    async with hub.app.state.db.write() as w:
+        await w.execute(
+            "INSERT INTO wake_log(id, agent_id, type, reason, at, ok, error) VALUES"
+            " ('wl9','w1','suppressed','held: its quiet hours; wakes when they end', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0, 'quiet_hours')"
+        )
+    c = await agents_page(hub)
+    pop = (await c.get("/dashboard/agents/w1/drawer")).text
+    assert "held: its quiet hours; wakes when they end" in pop and "FAILED" not in pop
+    page = (await c.get("/dashboard/agents")).text
+    assert "quiet_hours" not in page  # the card's "last wake" is about attempts
+
+
 async def test_revoke_is_two_step_enforced_by_the_server_and_audited(hub):
     tok = await seed(hub, "w1", kind="sdk_worker")
     await seed(hub, "w1-child", kind="subagent")

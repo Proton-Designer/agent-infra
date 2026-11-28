@@ -57,12 +57,14 @@ async def test_nothing_is_woken_while_quiet_and_once_when_it_ends(rig):
     rig.clock.advance(3600)
     await rig.d.tick()
     await tick.once(state_of(rig))
-    assert len(rig.posts) == 1 and await rig.log("bob") == [] and await listed(db) == ["bob"]
+    # not woken, and the log says why: one row, not one per message
+    assert len(rig.posts) == 1 and [r["error"] for r in await rig.log("bob")] == ["quiet_rule"]
+    assert await listed(db) == ["bob"]
     await rules.delete_rule(db, "ayman", rule)
     await tick.once(state_of(rig))
     await tick.once(state_of(rig))  # once
     assert len(rig.posts) == 2 and await listed(db) == []
-    assert (await rig.log("bob"))[0]["reason"] == "3 new direct messages"
+    assert (await rig.log("bob"))[-1]["reason"] == "3 new direct messages"
 
 
 async def test_a_hub_restart_during_quiet_loses_nothing(rig):
