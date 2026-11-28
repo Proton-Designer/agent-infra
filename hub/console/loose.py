@@ -49,6 +49,15 @@ DONE_FETCH = 2000  # finished tasks read for the Done count and list; open tasks
 DONE_SHOWN = 100
 STALE_S = 24 * 3600  # "untouched 24 h+": what the board folds away
 COLUMN_SHOWN = 30  # cards drawn per column, per stack and per stale fold; the list has everything
+DONE_CARDS = 3  # the board's Done column: the latest few and the counts; the list has the rest
+FOLDS = (
+    "backlog",
+    "in_progress",
+    "review",
+)  # TASK-CARDS-A: only these stack and fold; blocked work and Done never hide
+# "CODE: title" -> the code is a small tag and the readable title comes first
+CODE = re.compile(r"^([A-Z][A-Z0-9]*(?:[- ][A-Z0-9]+){0,3})\s*:\s+(\S.*)$", re.S)
+AVATARS = ("violet", "pink", "teal", "amber", "blue", "green")
 NO_TEAM = "none"  # the team filter's value for tasks of no team
 OPEN_STAGES = ("backlog", "in_progress", "blocked", "review")
 LABEL = {
@@ -81,12 +90,46 @@ def is_test_task(
     )
 
 
+def initials(agent_id: str | None) -> str:
+    """Two letters for an assignee: E2 for an engineer, LD for a lead, "–" for nobody."""
+    if not agent_id:
+        return "\u2013"
+    if m := re.search(r"eng(?:ineer)?-?(\d{1,2})$", agent_id):
+        return f"E{m[1]}"
+    if re.search(r"(?:^|-)lead(?:-\d+)?$", agent_id):
+        return "LD"
+    return re.sub(r"[^A-Za-z0-9]", "", agent_id.rsplit("-", 1)[-1])[:2].upper() or "?"
+
+
+def split_code(title: str) -> tuple[str, str]:
+    """("CODE", "Readable title") of a "CODE: readable title" card, else ("", title)."""
+    m = CODE.match(title)
+    if m is None or len(m[1]) > 28:
+        return "", title
+    return m[1], m[2][:1].upper() + m[2][1:]
+
+
+def changes_asked(note: str) -> bool:
+    """Is the card's newest note a review verdict asking for changes?"""
+    note = note.lstrip()
+    return note.startswith("CHANGES") or "CHANGES on " in note
+
+
 def _row(r: Any) -> dict[str, Any]:
     title = reveal(r["title"] or _task_title(r["body"], r["data"])) or "(untitled)"
     room = "direct message" if r["room_kind"] == "dm" else (r["room_name"] or r["room_id"])
+    code, name = split_code(title)
+    who = r["assignee_id"]
+    done = r["state"] in TERMINAL_STATES
     return {
         "id": r["message_id"],
         "title": title,
+        "code": code,
+        "name": name,
+        "initials": initials(who),
+        "avatar": AVATARS[sum(map(ord, who)) % len(AVATARS)] if who else "slate",
+        "needs_you": bool(r["owner_blocked"]) and not done,
+        "changes": changes_asked(str(r["note"] or "")) and not done,
         "stage": stage_of(r["state"], bool(r["blocked"])) if r["team_id"] else STAGE_OF[r["state"]],
         "team": r["team_id"] or NO_TEAM,
         "team_name": reveal(r["team_name"] or "") or "No team",
@@ -113,7 +156,11 @@ _SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.title, t.team_id, m.sender_id, m.created_at, m.body, m.data,"
     " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived,"
     " tm.name AS team_name, tm.color AS team_color,"
-    " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked"
+    " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked,"
+    " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL AND b.on_kind = 'owner')"
+    " AS owner_blocked,"
+    " (SELECT json_extract(u.data, '$.note') FROM messages u WHERE u.thread_root = t.message_id AND u.kind = 'task_update'"
+    "  ORDER BY u.seq DESC LIMIT 1) AS note"
     " FROM tasks t JOIN messages m ON m.id = t.message_id LEFT JOIN rooms r ON r.id = m.room_id"
     " LEFT JOIN teams tm ON tm.id = t.team_id"
 )
@@ -121,19 +168,23 @@ _LIVE = "(t.team_id IS NULL OR tm.status != 'archived')"
 
 
 def column(cards: list[dict[str, Any]], stage: str, cutoff: str, fold: bool) -> dict[str, Any]:
-    """One board column: `items` newest first, where a team with 2+ fresh cards is one stack at its newest card's place, and the
-    cards untouched since `cutoff` set aside in `stale` (when folding)."""
+    """One board column, newest first. In Open, In progress and Review a team with 2+ fresh cards is one deck at its newest card's
+    place and the cards untouched since `cutoff` are set aside in `stale` (when folding). Blocked cards are always drawn in full;
+    Done shows the latest few."""
     mine = [c for c in cards if c["stage"] == stage]
-    stale = [c for c in mine if fold and c["updated_at"] < cutoff]
-    by_team: dict[str, list[dict[str, Any]]] = {}
+    if stage == "complete":
+        mine = mine[:DONE_CARDS]
+    folds = stage in FOLDS
+    old = {c["id"] for c in mine if fold and folds and c["updated_at"] < cutoff}
+    groups: dict[str, list[dict[str, Any]]] = {}
     for c in mine:
-        if not (fold and c["updated_at"] < cutoff):
-            by_team.setdefault(c["team"], []).append(c)
+        if c["id"] not in old:
+            groups.setdefault(c["team"] if folds else c["id"], []).append(c)
     items = [
-        {"team": key, "name": xs[0]["team_name"], "color": xs[0]["color"], "cards": xs}
-        for key, xs in by_team.items()
+        {"team": xs[0]["team"], "name": xs[0]["team_name"], "color": xs[0]["color"], "cards": xs}
+        for xs in groups.values()
     ]
-    return {"stage": stage, "items": items[:COLUMN_SHOWN], "stale": stale,
+    return {"stage": stage, "items": items[:COLUMN_SHOWN], "stale": [c for c in mine if c["id"] in old],
             "more": sum(len(i["cards"]) for i in items[COLUMN_SHOWN:])}  # fmt: skip
 
 
@@ -187,6 +238,10 @@ async def loose_tasks(
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
+    today = (  # since local midnight, as stored (UTC)
+        datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )  # fmt: skip
     on_board = open_rows if stage != "complete" else []
     on_board = on_board + (done[:DONE_SHOWN] if stage in ("", "complete") else [])
     return {
@@ -203,6 +258,7 @@ async def loose_tasks(
         "n_open": sum(counts[s] for s in OPEN_STAGES),
         "open": open_rows,
         "done": done[:DONE_SHOWN],
+        "done_today": sum(1 for c in done if c["updated_at"] >= today),
         "done_more": max(0, len(done) - DONE_SHOWN),
         "columns": [column(on_board, st, cutoff, fold) for st in LABEL if stage in ("", st)],
         "column_shown": COLUMN_SHOWN,

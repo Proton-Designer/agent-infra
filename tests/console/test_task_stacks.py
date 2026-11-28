@@ -56,13 +56,13 @@ async def test_a_teams_cards_stack_in_a_column_and_a_single_one_stays_a_card(hub
     c, t = await seed(hub)
     col = review_column(await frag(c))
     assert col.count('<details class="lstack ') == 1 and 'data-key="stack:review:real1"' in col
-    face = col[col.index("<summary>") : col.index("</summary>")]
-    assert " · 3</b>" in face and "card a" in face and "card b" in face and "card c" not in face
-    assert "+ 1 more · open" in face and "Collapse" in face
+    face = col[col.index("<summary ") : col.index("</summary>")]
+    assert '<span class="cnt">3</span>' in face and all(f"card {k}" in face for k in "abc")
+    assert "Open ▾" in face and "Collapse ▴" in face and face.count('class="dk-row"') == 3
     inside = col[col.index("</summary>") : col.index("</details>")]
     assert all(f'data-drawer="/dashboard/work/loose/{t[k]}"' in inside for k in "abc")
     outside = col[: col.index('<details class="lstack ')] + col[col.index("</details>") :]
-    assert f'data-task="{t["solo"]}"' in outside and 'class="lteam c-slate">No team<' in outside
+    assert f'data-task="{t["solo"]}"' in outside and 'title="No team"' in outside
     assert '<span class="n">5</span>' in col  # the count includes the stale one
 
 
@@ -70,10 +70,12 @@ async def test_stale_cards_fold_by_default_and_can_be_unfolded(hub):
     c, t = await seed(hub)
     col = review_column(await frag(c))
     fold = col[col.index('<details class="lfold"') :]
-    assert "+ 1 stale (untouched 24 h+)" in fold and "card old" in fold
+    assert "+ 1 untouched 24 h+ ▾" in fold and "card old" in fold
     assert "card old" not in col[: col.index('<details class="lfold"')]
     col = review_column(await frag(c, "?fold=0&fold=0"))
-    assert "lfold" not in col and " · 4</b>" in col  # unticked: it joins its team's stack
+    assert (
+        "lfold" not in col and '<span class="cnt">4</span>' in col and "Show all 4 ▾" in col
+    )  # unticked
     assert "lfold" in review_column(await frag(c, "?fold=0&fold=1"))  # ticked: the last value wins
 
 
@@ -112,3 +114,94 @@ async def test_the_choices_survive_a_reload_and_a_live_refresh(hub):
     h = await frag(c)
     form = h[h.index('<form class="t-loosef') : h.index("</form>")]
     assert 'name="team"' in form and 'name="fold"' in form  # so every refetch sends them
+
+
+def column_of(h: str, stage: str) -> str:
+    board = h[h.index('<div class="t-lboard') :]
+    return board[board.index(f'<section class="col s-{stage}"') :].split("</section>")[0]
+
+
+async def test_blocked_cards_never_stack_or_fold_and_say_who_they_wait_on(hub):
+    c, t = await seed(hub)
+    async with hub.db.write() as db:
+        await db.execute(
+            "UPDATE tasks SET state='input_required' WHERE message_id<>?", (t["gone"],)
+        )
+        for key in ("a", "b", "old"):
+            await db.execute(
+                "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at)"
+                " VALUES (?,?,?,?,'r','w1','2020-01-01')",
+                (f"b-{key}", t[key], "owner" if key == "old" else "agent", "ayman"),
+            )
+    col = column_of(await frag(c), "blocked")
+    assert "lstack" not in col and "lfold" not in col and "card old" in col
+    old = col[col.index(f'data-task="{t["old"]}"') :].split("</article>")[0]
+    assert "needs you" in old and col.count("needs you") == 1
+
+
+async def test_done_shows_the_latest_three_and_the_counts_never_a_stale_fold(hub):
+    c, t = await seed(hub)
+    async with hub.db.write() as db:
+        await db.execute("UPDATE tasks SET state='completed' WHERE message_id<>?", (t["gone"],))
+    col = column_of(await frag(c), "complete")
+    assert col.count("<article ") == 3 and "lfold" not in col and "lstack" not in col
+    assert "4 done today · 5 in all" in col and "card old" not in col
+
+
+async def test_a_card_reads_title_first_with_its_code_owner_and_verdict(hub):
+    from hub.console.loose import changes_asked, initials, split_code
+
+    assert split_code("PIPELINE-TRUTH: board follows the work") == (
+        "PIPELINE-TRUTH",
+        "Board follows the work",
+    )
+    assert split_code("EVIDENCE-GATES P2: ledger")[0] == "EVIDENCE-GATES P2"
+    for plain in ("Review NEEDS-SIGNAL @8c698a0", "Note: this is prose", "plain title"):
+        assert split_code(plain) == ("", plain), plain
+    ids = ("agent-hub-eng2", "gtm-engineer-1", "lead", "kg-lead-1", "librarian", None)
+    assert [initials(a) for a in ids] == ["E2", "E1", "LD", "LD", "LI", "\u2013"]
+    assert changes_asked("CHANGES on eng1 @abc (2 MUSTs)") and changes_asked(
+        "task review: CHANGES on x"
+    )
+    assert not changes_asked("APPROVE; no changes needed") and not changes_asked(
+        "fixed the requested changes"
+    )
+    c, t = await seed(hub)
+    async with hub.db.write() as db:
+        await db.execute(
+            "UPDATE tasks SET title='NITS-3: remaining notes', assignee_id='w1' WHERE message_id=?",
+            (t["solo"],),
+        )
+        await db.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, created_at)"
+            " SELECT 'upd1', room_id, 'w1', 'task_update', 'x', json_object('note', 'CHANGES on it'), id, created_at"
+            " FROM messages WHERE id=?",
+            (t["solo"],),
+        )
+    h = await frag(c)
+    board = h[h.index('<div class="t-lboard') :]
+    card = board[board.index(f'data-task="{t["solo"]}"') :].split("</article>")[0]
+    assert (
+        card.index("Remaining notes") < card.index('class="lcode">NITS-3<')
+        and "changes asked" in card
+    )
+    assert 'title="w1">W1<' in card
+
+
+async def test_the_console_s_styles_and_scripts_are_asked_about_on_every_use(hub):
+    """The live "run-together stack" bug: new markup drawn with a stylesheet the browser had kept."""
+    c, _ = await seed(hub)
+    for path in ("/dashboard/static/teams.css", "/dashboard/static/loose.js"):
+        r = await c.get(path)
+        assert r.headers["cache-control"] == "no-cache", path
+        again = await c.get(path, headers={"If-None-Match": r.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache", path
+    css = (await c.get("/dashboard/static/teams.css")).text
+    for cls in (".dk-head", ".dk-row", ".dk-foot", ".lcode", ".lav", ".lflag"):
+        assert cls in css, cls
+    # a row's title must not share a class with the org chart's absolutely placed boxes (it drew every title in the page corner)
+    assert (
+        ".dk-row .dk-t" in css
+        and 'class="dk-t"' in await frag(c)
+        and 'class="tt"' not in await frag(c)
+    )

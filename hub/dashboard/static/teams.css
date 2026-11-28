@@ -284,14 +284,22 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .pk-chip { all:unset; cursor:pointer; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; padding:3px 9px; border:1px solid var(--t-line); border-radius:999px; background:var(--s2); }
 .pk-chip:focus-visible { outline:2px solid var(--accent); }
 /* ALL-TASKS-STACKS: team colour on every card (--tc from .c-*), team chips, per-team stacks and the stale fold */
-.t-lboard .lcard, .lstack { border-left:3px solid var(--tc, var(--t-line)); }
 .lteam { font-size:11px; font-weight:600; padding:1px 7px; border-radius:999px; white-space:nowrap; background:color-mix(in srgb,var(--tc,#64748b) 14%,transparent); color:color-mix(in srgb,var(--tc,#64748b) 65%,var(--fg)); }
 .lteams { flex:0 0 100%; } .lteams .sw { width:8px; height:8px; border-radius:2px; background:var(--tc, var(--muted)); }
-.lstack { background:var(--t-card); border-top:1px solid var(--t-line); border-right:1px solid var(--t-line); border-bottom:1px solid var(--t-line); border-radius:8px; box-shadow:0 3px 0 -1px var(--t-card), 0 4px 0 -1px var(--t-line); min-width:0; }
-.lstack > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:5px; padding:10px; min-width:0; } .lstack > summary::-webkit-details-marker, .lfold > summary::-webkit-details-marker { display:none; }
-.lstack > summary:focus-visible, .lfold > summary:focus-visible { outline:2px solid var(--accent); border-radius:6px; }
-.lstack .sh { display:flex; justify-content:space-between; gap:8px; font-size:12.5px; } .lstack .peek { font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .lstack .more, .lstack .collapse { color:var(--accent); font-weight:600; font-size:12px; }
-.lstack .collapse, .lstack[open] .peek, .lstack[open] .more { display:none; } .lstack[open] .collapse { display:inline; } .lstack[open] { box-shadow:none; border-style:dashed; border-left-style:solid; } .lstack > .cards { padding:0 6px 6px; }
+/* TASK-CARDS-A: a stack is a deck (team header, top 3 rows, footer); a full card reads title first, then code, flags, who, age */
+.t-lboard .lcard { border-left:1px solid var(--t-line); border-top:3px solid var(--tc, var(--t-line)); display:flex; flex-direction:column; gap:7px; } .lcard .ti { font-size:13px; font-weight:600; line-height:1.35; }
+.lmeta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; } .lmeta .age, .dk-foot .age { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.lcode { font:600 10.5px var(--mono); color:var(--muted); background:var(--s2); border:1px solid var(--t-line); border-radius:5px; padding:0 5px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+.lflag { font-size:10.5px; font-weight:600; padding:1px 6px; border-radius:999px; white-space:nowrap; } .lflag.you { color:var(--bad); background:color-mix(in srgb,var(--bad) 14%,transparent); } .lflag.chg { color:var(--warn); background:color-mix(in srgb,var(--warn) 16%,transparent); }
+.lav { flex:none; display:inline-grid; place-items:center; width:20px; height:20px; border-radius:50%; background:var(--tc,#64748b); color:#fff; font-size:9px; font-weight:700; }
+.lstack { background:var(--t-card); border:1px solid var(--t-line); border-radius:10px; min-width:0; box-shadow:0 3px 0 -1px var(--t-card), 0 3px 0 0 var(--t-line), 0 6px 0 -2px var(--t-card), 0 6px 0 -1px var(--t-line); margin-bottom:5px; }
+.lstack > summary { cursor:pointer; list-style:none; display:block; min-width:0; } .lstack > summary::-webkit-details-marker, .lfold > summary::-webkit-details-marker { display:none; }
+.lstack > summary:focus-visible, .lfold > summary:focus-visible { outline:2px solid var(--accent); border-radius:10px; }
+.dk-head { display:flex; align-items:center; gap:7px; padding:8px 10px; border-radius:9px 9px 0 0; border-bottom:1px solid var(--t-line); background:color-mix(in srgb,var(--tc,#64748b) 13%,transparent); color:color-mix(in srgb,var(--tc,#64748b) 70%,var(--fg)); }
+.dk-head .sw { width:8px; height:8px; border-radius:2px; background:var(--tc,#64748b); flex:none; } .dk-head b { font-size:12.5px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .dk-head .cnt { margin-left:auto; font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; }
+.dk-rows { display:block; } .dk-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; padding:6px 10px; border-top:1px solid var(--s2); } .dk-row:first-child { border-top:0; } .dk-row .dk-t { color:var(--fg); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dk-foot { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 10px; border-top:1px solid var(--t-line); } .lstack .more, .lstack .collapse { color:var(--accent); font-weight:600; font-size:12px; }
+.lstack .collapse { display:none; padding:6px 10px; } .lstack[open] { box-shadow:none; background:transparent; border-style:dashed; margin-bottom:0; } .lstack[open] .dk-rows, .lstack[open] .dk-foot { display:none; } .lstack[open] .dk-head { border-radius:9px 9px 0 0; } .lstack[open] .collapse { display:block; } .lstack > .cards { padding:6px; }
 .lfold > summary { cursor:pointer; list-style:none; font-size:12.5px; color:var(--muted); padding:6px 4px; border-top:1px dashed var(--t-line); } .lfold > summary:hover { color:var(--fg); }
 /* status guide as one legend line (Ayman 2026-11-28, option A): the same chips as the cards, each explains itself on hover, focus or tap */
 .t-legend { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0 0 12px; font-size:12.5px; }
