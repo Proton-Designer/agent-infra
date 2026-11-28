@@ -58,11 +58,14 @@ def q(name: str, key: str | None = None) -> str:
     return f'[data-qa="{name}"]' + ("" if key is None else f'[data-qa-id="{key}"]')
 
 
+STRICT_WIDTH = ("work-team",)
+
 # (name, path, selectors that must exist, seeded data that must appear [lower-cased]: never the console's own wording)
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter")), ()),
     ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev"), q("plan-meter")), ("cc-mini-dev",)),
     ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
+    ("work-team", "/dashboard/work/teams/qa-team", (".msgp-head",), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
@@ -590,8 +593,11 @@ def check_page(
     if not p.js("(document.title||'').trim().length>0"):
         res.problems.append("empty <title>")
     sw, iw = p.js("[document.documentElement.scrollWidth, window.innerWidth]")
-    if label == "phone" and sw > iw:
-        res.problems.append(f"horizontal overflow at {iw}px: content is {sw}px wide")
+    # phone emulation widens innerWidth to fit content that overflows, so these pages are held to the width asked for
+    # (agents, team and classic overflow that way today and keep the older check until they are fixed)
+    limit = min(iw, w) if name in STRICT_WIDTH else iw
+    if label == "phone" and sw > limit:
+        res.problems.append(f"horizontal overflow at {limit}px: content is {sw}px wide")
     res.problems += list(dict.fromkeys(p.problems))
     if out is not None:
         p.shot(out / f"{name}-{label}.png")
