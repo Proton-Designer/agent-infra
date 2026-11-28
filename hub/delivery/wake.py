@@ -105,6 +105,7 @@ MAX_TARGET_BYTES = 2048
 SUPPRESSED = (
     "suppressed"  # wake_log type of rows that record a skipped wake (not counted by the cap)
 )
+MAX_SEQS = 100  # message numbers a waiting wake remembers
 BUSY_RECHECK_S = 15.0  # how often a wake held for a working session looks whether it is idle now
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
@@ -469,9 +470,8 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
-    kept: bool = (
-        False  # it carries a wake that was in wake_held: while it waits, it goes back there
-    )
+    kept: bool = False  # it carried a wake from wake_held: while it waits, it goes back there
+    seqs: list[int] = field(default_factory=list)  # the newest messages it is about (TASK-244)
 
 
 @dataclass
@@ -742,7 +742,7 @@ class WakeDispatcher:
                 self._merge(st, self._unpack(row["data"]))
                 due = min(due, row["due"])
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
-            data["capped"] = st.capped_logged_until
+            data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -768,6 +768,7 @@ class WakeDispatcher:
             marks=d["marks"],
             capped_logged_until=d.get("capped", 0.0),
             kept=True,
+            seqs=d.get("seqs", []),
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -788,6 +789,7 @@ class WakeDispatcher:
         into.rooms.update(other.rooms)
         into.senders.update(other.senders)
         into.kept = into.kept or other.kept
+        into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
         into.capped_logged_until = max(into.capped_logged_until, other.capped_logged_until)
         for room_id, seq in other.marks.items():
             into.marks[room_id] = max(into.marks.get(room_id, 0), seq)
@@ -834,6 +836,8 @@ class WakeDispatcher:
         st.rooms[label] += 1
         if sender:
             st.senders[sender] += 1
+        if seq:
+            st.seqs = [*st.seqs, seq][-MAX_SEQS:]
         if room_id and seq:
             st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
 
@@ -954,6 +958,8 @@ class WakeDispatcher:
         # looked at again right before it goes: they may have started since the first look
         if await self._in_quiet_hours(agent_id, wake, st):
             return
+        if agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st):
+            return
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
         if busy:
@@ -972,6 +978,20 @@ class WakeDispatcher:
         st.due = ends.timestamp()
         await self._skip(agent_id, "quiet_hours")
         await self._keep_waiting(agent_id, st)
+        return True
+
+    async def _owner_quiet(self, st: _Pending) -> bool:
+        """TASK-244 at send time: what was allowed before Ayman's quiet hours does not ring inside them."""
+        now = self._clock()
+        if not await attention.put_off(self.db, st.seqs, now):
+            return False
+        until = attention.quiet_until(now)
+        if self._pending.get(OWNER_ID) is st:
+            if st.seqs or until is None:
+                del self._pending[OWNER_ID]  # queued: the end of the quiet hours rings once for it
+            else:  # no message to queue (the release ring itself, held up): it waits here
+                st.due = until.timestamp()
+                await self._keep_waiting(OWNER_ID, st)
         return True
 
     async def _keep_waiting(self, agent_id: str, st: _Pending) -> None:

@@ -156,6 +156,48 @@ async def test_the_wake_dispatcher_rings_him_only_when_the_dispatcher_says_so(on
     assert len(posts) == 1 and "needs you" not in posts[0].content.decode()
 
 
+@pytest.mark.parametrize("source,rings_at_night", [("w1", False), (attention.HUB, True)])
+async def test_a_kept_wake_asks_his_quiet_hours_again_when_it_goes(on, source, rings_at_night):
+    """NITS-3 probe: judged 22:59:30, kept because he was just seen, sent at 03:00. Only the hub's own alarm may."""
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 10,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    late = NOON.replace(day=27, hour=4, minute=59, second=30)  # 22:59:30 in Chicago
+    clock = [late]
+    d = WakeDispatcher(
+        on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        clock=lambda: clock[0], default_tz="UTC", policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+        await c.execute(
+            "INSERT OR REPLACE INTO presence(agent_id, status, heartbeat_at, connected) VALUES ('ayman','idle',?,0)",
+            (attention._iso(late - timedelta(seconds=20)),),
+        )
+        seq = await system_posts.dispatch_owner(
+            c, "a line", {"alert": "x"}, cls=attention.INTERRUPT, subject="s", source=source
+        )
+    assert seq is not None
+    await d.on_message(seq)
+    assert posts == []  # kept: he was seen a moment ago
+    clock[0] = late + timedelta(hours=4, minutes=1)  # 03:00
+    await d.tick()
+    assert len(posts) == int(rings_at_night)
+    assert await states(on) == ["pushed" if rings_at_night else "queued"]
+    clock[0] = late + timedelta(hours=8, minutes=2)  # 07:01: one ring for what waited
+    await d.tick()
+    await d.tick()
+    assert len(posts) == 1
+
+
 async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
     """WAKE-LIBRARIAN keeps the wake of a recently seen member: for him only what the dispatcher let through."""
     posts: list[httpx.Request] = []
@@ -392,3 +434,15 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
         'echo "$(date +%s) $what" >>"$STATE/alerts"'
         in (HUB.parent / "scripts" / "heartbeat.sh").read_text()
     )
+
+
+async def test_a_question_whose_deadline_falls_in_the_night_is_not_put_off(on):
+    async with on.db.write() as c:
+        seq = await system_posts.dispatch_owner(
+            c, "a line", {"alert": "x"}, cls=attention.QUESTION, subject="q", source="w1",
+            deadline=attention._iso(NIGHT + timedelta(minutes=30)),
+        )  # fmt: skip
+    assert seq is not None and await attention.judge(on.db, seq, NIGHT)
+    assert not await attention.put_off(on.db, [seq], NIGHT) and await states(on) == ["pushed"]
+    assert await attention.put_off(on.db, [], NIGHT)  # the release ring itself: it waits too
+    assert not await attention.put_off(on.db, [seq], NOON)
