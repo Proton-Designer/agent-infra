@@ -804,10 +804,15 @@ async def _truth_view(request: Request, tid: str) -> Response:
             {**c, "title": titles.get(c["id"], c["id"])} for c in snap["stale"] if c["team"] == tid
         ],
         "loose": [b for b in snap["loose"] if b["team"] == tid],
+        "deliverables": [
+            {**d, "title": titles.get(d["id"], d["id"])}
+            for d in snap.get("deliverables", [])
+            if d["team"] == tid
+        ],
         "unlinked": [u for u in snap["unlinked"] if u["repo"] == repo],
     }
     mine["unlinked_n"] = snap.get("unlinked_by_repo", {}).get(repo, len(mine["unlinked"]))
-    if not (mine["stale"] or mine["loose"] or mine["unlinked_n"]):
+    if not (mine["stale"] or mine["loose"] or mine["unlinked_n"] or mine["deliverables"]):
         return HTMLResponse("")  # everything is linked: no panel at all
     return render(request, "console/teams/_truth.html", t=mine, team_id=tid)
 
@@ -837,7 +842,7 @@ async def team_truth_settle(
     tid: str, task_id: str, action: str, request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> Response:
     auth.check_csrf(request)
-    if not truth.ON or action not in ("close", "park"):
+    if not truth.ON or action not in ("close", "park", "accept"):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such action"})
     db, tid = get_db(request), _ok(tid)
     if (
