@@ -33,7 +33,11 @@ def live_templates() -> str:
 
 NAMED = set(re.findall(r"""\bq\(\s*["']([a-z-]+)["']""", SCRIPT))
 # the two post results share one element: data-qa="post-{{ ok or err }}"
-BUILT = {"post-ok": 'data-qa="post-{{', "post-err": 'data-qa="post-{{'}
+BUILT = {
+    "post-ok": 'data-qa="post-{{',
+    "post-err": 'data-qa="post-{{',
+    "team-stop": 'data-qa="team-{{',
+}
 
 
 def test_every_hook_the_browser_qa_uses_is_in_a_template_that_is_rendered():

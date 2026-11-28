@@ -1,6 +1,19 @@
 {% from "console/teams/_macros.html" import pill %}
-<div class="t-controls" id="team-controls">{{ pill(team) }}
-{% if team.status in ("running",) %}<button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/pause">Pause</button><button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/stop">Stop</button>
-{% elif team.status == "paused" %}<button type="button" class="t-btn primary" data-post="/dashboard/agents/teams/{{ team.id }}/resume">Resume</button><button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/stop">Stop</button>
-{% elif team.status in ("stopped", "failed") %}<button type="button" class="t-btn primary" data-post="/dashboard/agents/teams/{{ team.id }}/start">Start</button>{% endif %}
-<a class="t-btn" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open pipeline</a></div>
+{% set doing = {"start": "Starting…", "stop": "Stopping…", "pause": "Pausing…", "resume": "Resuming…", "create": "Provisioning…", "archive": "Archiving…", "delete": "Deleting…"} %}
+{% macro act(name, label, primary=False) %}<button type="button" class="t-btn{{ ' primary' if primary }}" data-post="/dashboard/agents/teams/{{ team.id }}/{{ name }}" data-busy="{{ doing[name] }}" data-qa="team-{{ name }}" data-qa-id="{{ team.id }}">{{ label }}</button>{% endmacro %}
+<div class="t-controls hx-region" id="team-controls" data-qa="team-controls" hx-get="/dashboard/fragments/teams/{{ team.id }}/controls" hx-trigger="refresh{{ ', every 1s' if team.pending }}" hx-swap="outerHTML">
+{% if team.pending %}<span class="t-pill p-provisioning" role="status" data-qa="team-pending"><i class="t-spin"></i>{{ doing[team.pending.action] }}</span>
+<button type="button" class="t-btn" disabled aria-busy="true">{{ doing[team.pending.action] }}</button>
+{% if team.pending.unclaimed_s >= 30 %}<span class="muted t-ctlnote">{{ team.host }} has not picked this up yet.</span>{% endif %}
+{% elif team.status == "archived" %}<span class="t-pill p-idle" role="status" data-qa="team-archived">Archived</span>
+{% else %}{{ pill(team) }}
+{% if team.status == "running" %}{{ act("pause", "Pause") }}{{ act("stop", "Stop") }}
+{% elif team.status == "paused" %}{{ act("resume", "Resume", True) }}{{ act("stop", "Stop") }}
+{% elif team.status in ("stopped", "failed") %}{{ act("start", "Start", True) }}{% endif %}
+<button type="button" class="t-btn" data-drawer="/dashboard/agents/teams/{{ team.id }}/remove?kind=archive" data-qa="team-archive">Archive team</button>
+<button type="button" class="t-btn danger" data-drawer="/dashboard/agents/teams/{{ team.id }}/remove?kind=delete" data-qa="team-delete">Delete team…</button>{% endif %}
+<a class="t-btn" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open pipeline</a>
+{% if team.steps %}<ol class="t-steps" data-qa="team-remove-steps">{% for s in team.steps %}<li class="s-{{ s.state }}"><b>{{ s.step }}</b> {{ s.state }}{% if s.detail %} <span class="muted">{{ s.detail }}</span>{% endif %}</li>{% endfor %}</ol>{% endif %}
+{% if team.kept %}<p class="err t-ctlerr" role="alert" data-qa="team-folder-kept">The folder was kept: {{ team.kept }}</p>{% endif %}
+{% if team.failed and not team.pending %}<p class="err t-ctlerr" role="alert" data-qa="team-run-error">The last {{ team.failed.action }} failed: {{ team.failed.error }}</p>{% endif %}
+</div>

@@ -189,6 +189,10 @@ class TeamsError(ValueError):
     """A user-facing validation problem (shown in the UI, nothing changed)."""
 
 
+class Busy(TeamsError):
+    """Another action on the team is still in progress (HTTP 409)."""
+
+
 class NotFound(TeamsError):
     """The named team, task or directive does not exist."""
 

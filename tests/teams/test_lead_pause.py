@@ -11,6 +11,18 @@ from tests.teams.test_teams_mcp import call, setup
 async def _running(t, status="running"):
     r = await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": status})
     assert r.status_code == 200, r.text
+    await _host_done(t.hub.db)
+
+
+async def _host_done(db):
+    """The host applied what was asked: no run of the team is left waiting (TEAM-CONTROLS: one would refuse the next action)."""
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at)"
+            " SELECT 'done-' || run_id, team_id, run_id, action, '_run', 'succeeded', NULL, at FROM provision_runs p"
+            " WHERE step='_run' AND state='requested' AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id"
+            " AND q.step='_run' AND q.state IN ('succeeded','failed'))"
+        )
 
 
 async def test_permission_matrix_for_pause_and_resume(hub):
@@ -81,6 +93,7 @@ async def test_pause_team_mcp_tool_lead_only(env: Env):
     assert "Ayman asked in chat" in a["detail"]
     async with env.app.state.db.write() as c:
         await c.execute("UPDATE teams SET status='paused' WHERE id='kg2'")
+    await _host_done(env.app.state.db)
     out, err = await call(env, "kg2-lead-1", "resume_team", team="kg2")
     assert not err and out["queued"]
 

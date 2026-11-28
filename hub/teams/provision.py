@@ -35,6 +35,91 @@ def _can_drive(ctx: AuthContext) -> bool:
     return cm.sees_all(ctx)
 
 
+BUTTON_ACTIONS = ("create", "start", "stop", "pause", "resume", "archive", "delete")
+UNCLAIMED_STALE = timedelta(minutes=10)  # a request no host ever took stops blocking the buttons
+_OPEN_SQL = (
+    "SELECT p.run_id, p.action, p.at,"
+    " EXISTS (SELECT 1 FROM provision_runs r WHERE r.run_id=p.run_id AND r.step='_run' AND r.state='running') AS claimed"
+    " FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
+    " AND p.action IN ('create','start','stop','pause','resume','archive','delete')"
+    " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run'"
+    " AND q.state IN ('succeeded','failed'))"
+    # a create no host has taken yet does not block: Stop is how a team that never gets set up is called off
+    " AND (p.action<>'create' OR EXISTS (SELECT 1 FROM provision_runs w WHERE w.run_id=p.run_id AND w.step='_run'"
+    " AND w.state='running')) ORDER BY p.at DESC, p.rowid DESC"
+)
+
+
+def _stale_before(now_dt: datetime | None = None) -> str:
+    cut = (now_dt or datetime.now(UTC)) - UNCLAIMED_STALE
+    return cut.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def open_run(c: Any, team_id: str) -> dict[str, Any] | None:
+    """The team's run (any of BUTTON_ACTIONS) that is still waiting or running, if any. On a write transaction, so two
+    clicks cannot both find none."""
+    cutoff = _stale_before()
+    async with c.execute(_OPEN_SQL, (team_id,)) as cur:
+        for r in await cur.fetchall():
+            if r["claimed"] or r["at"] >= cutoff:
+                return {"id": r["run_id"], "team_id": team_id, "action": r["action"]}
+    return None
+
+
+def _steps(rows: list[Any]) -> list[dict[str, Any]]:
+    """One line per step, in the order they started, with the latest state and detail."""
+    got: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r["step"] != "_run":
+            got[r["step"]] = {"step": r["step"], "state": r["state"], "detail": r["detail"] or ""}
+    return list(got.values())
+
+
+async def button_state(db: Database, team_id: str) -> dict[str, Any]:
+    """For the team page's controls, from the newest such run: `pending` (still going), `failed` (why), and for an archive or
+    delete its `steps` and the host's reason when it kept the folder (`kept`)."""
+    out: dict[str, Any] = {"pending": None, "failed": None, "steps": [], "kept": ""}
+    cutoff = _stale_before()
+    for r in await db.fetchall(_OPEN_SQL, (team_id,)):
+        if r["claimed"] or r["at"] >= cutoff:
+            since = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
+            waited = (datetime.now(UTC) - since).total_seconds()
+            out["pending"] = {
+                "id": r["run_id"],
+                "action": r["action"],
+                "unclaimed_s": 0 if r["claimed"] else int(waited),
+            }
+            if r["action"] in ("archive", "delete"):
+                out["steps"] = _steps(await _rows(db, r["run_id"]))
+            return out
+    marks = ",".join("?" * len(BUTTON_ACTIONS))  # placeholders only
+    last = await db.fetchone(
+        "SELECT run_id, action FROM provision_runs WHERE team_id=? AND step='_run' AND state='requested'"  # noqa: S608
+        f" AND action IN ({marks}) ORDER BY at DESC, rowid DESC LIMIT 1",
+        (team_id, *BUTTON_ACTIONS),
+    )
+    if last is None:
+        return out
+    rows = await _rows(db, last["run_id"])
+    steps = _steps(rows)
+    if last["action"] in ("archive", "delete"):
+        out["steps"] = steps
+        out["kept"] = next(
+            (
+                x["detail"].removeprefix("skipped:").strip()
+                for x in steps
+                if x["detail"].startswith("skipped:")
+            ),
+            "",
+        )
+    end = next((r for r in rows if r["step"] == "_run" and r["state"] == "failed"), None)
+    if end is not None:
+        bad = next((x for x in reversed(steps) if x["state"] == "failed"), None)
+        why = end["detail"] or (f"{bad['step']}: {bad['detail'] or 'failed'}" if bad else "")
+        out["failed"] = {"action": last["action"], "error": why or "the host gave no reason"}
+    return out
+
+
 async def create_run(
     c: Any, team_id: str, action: str, by: str | None, options: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -167,6 +252,9 @@ async def pending(
     if team:
         q += " AND p.team_id=?"
         args.append(team)
+    if state == "requested":
+        # in SQL, or finished runs fill the 100 oldest rows and a new one is never listed (this is also polled every second)
+        q += " AND NOT EXISTS (SELECT 1 FROM provision_runs x WHERE x.run_id=p.run_id AND x.step='_run' AND x.state<>'requested')"
     rows = await db.fetchall(q + " ORDER BY p.at LIMIT 100", tuple(args))
     runs = [await get_run_internal(db, r["run_id"]) for r in rows]
     return [r for r in runs if state is None or r["state"] == state]
