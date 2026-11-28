@@ -266,22 +266,63 @@ async def test_json_routes_are_owner_only_csrf_protected_and_snooze_then_done_wo
     c = await login(hub)
     r = await c.get("/dashboard/api/home")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    assert [i["key"] for i in r.json()["needs"]["items"]] == ["agent:lead-e"]
+    (item,) = r.json()["needs"]["items"]
+    assert item["key"] == "agent:lead-e"
+    mine = {"key": item["key"], "seen": item["stamp"]}
     assert (
-        await c.post("/dashboard/api/home/snooze", data={"key": "agent:lead-e", "until": "tonight"})
+        await c.post("/dashboard/api/home/snooze", data={**mine, "until": "tonight"})
     ).status_code in (400, 403)  # no HX header
-    s = await c.post(
-        "/dashboard/api/home/snooze", headers=HX, json={"key": "agent:lead-e", "until": "tonight"}
-    )
+    for stamp in ({}, {"seen": "0" * 64}):  # nothing happens without the stamp of what was shown
+        for path in ("snooze", "done"):
+            no = await c.post(
+                f"/dashboard/api/home/{path}", headers=HX, json={"key": item["key"], "until": "tonight", **stamp}
+            )  # fmt: skip
+            assert no.status_code == 409 and no.json()["ok"] is False, path
+    bad = await c.post("/dashboard/api/home/snooze", headers=HX, data={**mine, "until": "never"})
+    assert bad.status_code == 422 and bad.json()["ok"] is False
+    s = await c.post("/dashboard/api/home/snooze", headers=HX, json={**mine, "until": "tonight"})
     assert s.status_code == 200 and s.json()["ok"] is True
     assert (await c.get("/dashboard/api/home")).json()["needs"]["snoozed"] == 1
-    bad = await c.post(
-        "/dashboard/api/home/snooze", headers=HX, data={"key": "agent:lead-e", "until": "never"}
-    )
-    assert bad.status_code == 422 and bad.json()["ok"] is False
-    d = await c.post("/dashboard/api/home/done", headers=HX, data={"key": "agent:lead-e"})
+    async with hub.db.write() as db:  # shown again
+        await db.execute("DELETE FROM ui_acks")
+    d = await c.post("/dashboard/api/home/done", headers=HX, data=mine)
     assert d.status_code == 200
     assert (await c.get("/dashboard/api/home?hidden=1")).status_code == 200
+
+
+async def test_the_api_refuses_a_stamp_from_before_the_item_changed(hub):
+    """Swap probe on the JSON surface; a notice is named the same way."""
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("lead-e")
+    await dm(hub, "lead-e", 1, make=False)
+    nid, _ = await add_message(
+        hub, "system", room="room-ops", kind="system", body="the disk is nearly full"
+    )
+    c = await login(hub)
+
+    async def stamps() -> dict[str, str]:
+        needs = (await c.get("/dashboard/api/home")).json()["needs"]
+        return {i["key"]: i["stamp"] for i in needs["items"]}
+
+    old = await stamps()
+    await add_message(hub, "lead-e", room="dm:ayman:lead-e", body="and one more thing")
+    unread = (
+        "SELECT last_read_seq FROM members WHERE agent_id='ayman' AND room_id='dm:ayman:lead-e'"
+    )
+    before = await hub.db.fetchone(unread)
+    r = await c.post(
+        "/dashboard/api/home/done",
+        headers=HX,
+        data={"key": "agent:lead-e", "seen": old["agent:lead-e"]},
+    )
+    assert r.status_code == 409 and "changed since you saw it" in r.json()["error"]
+    assert await hub.db.fetchone("SELECT 1 FROM ui_acks") is None
+    assert tuple(await hub.db.fetchone(unread)) == tuple(before)
+    key = f"ops:{nid}"
+    assert (
+        await c.post("/dashboard/api/home/done", headers=HX, data={"key": key, "seen": old[key]})
+    ).status_code == 200
+    assert key not in await stamps() and "agent:lead-e" in await stamps()
 
 
 async def test_peer_text_stays_plain_and_hidden_characters_are_revealed(hub):

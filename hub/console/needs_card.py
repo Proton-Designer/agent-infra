@@ -254,6 +254,16 @@ async def build(db: Database, app_state: Any, owner: str, now: datetime) -> dict
         "groups": ordered,
         "system": system,
         "notices": notices,
+        # every aggregator card, also those with no row of their own here (the JSON API names them): what Done/Snooze bind to
+        "bound": [
+            {
+                "key": c["key"],
+                "seen": _shown(c),
+                "latest_at": c["latest_at"],
+                "dm_top": c.get("dm_top", 0),
+            }
+            for c in items
+        ],
         "snoozed": snoozed,
     }
 
@@ -261,9 +271,9 @@ async def build(db: Database, app_state: Any, owner: str, now: datetime) -> dict
 async def shown_item(
     db: Database, app_state: Any, owner: str, item: str, key: str, given: str, now: datetime
 ) -> dict[str, Any]:
-    """The row or notice `item` as it is now, if `given` is the stamp of exactly that (`key` = the session's secret); else 409."""
+    """The item `item` as it is now, if `given` is the stamp of exactly that (`key` = the session's secret); else 409."""
     card = await build(db, app_state, owner, now)
-    for r in [*card["rows"], *card["notices"]]:
+    for r in [*card["rows"], *card["bound"]]:
         if r["key"] == item and matches(key, r["seen"], given):
             return r
     raise HubError(409, CHANGED)
