@@ -324,6 +324,12 @@ async def verify_passport(
     return await passport.verify(db, agent_id, body.verification)
 
 
+@router.get("/me")  # before /{agent_id}
+async def whoami(ctx: AuthContext = Depends(current_agent)) -> dict[str, str]:
+    """Who the hub says this token is. Changes nothing (no presence): the plugin's hooks ask before they act."""
+    return {"agent_id": ctx.agent_id, "kind": ctx.kind}
+
+
 @router.get("/{agent_id}")
 async def get_agent(
     agent_id: str,
