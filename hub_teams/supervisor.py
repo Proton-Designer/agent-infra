@@ -662,6 +662,7 @@ class TeamSupervisor:
         """Edits after creation (§4 end): re-validate, create identities for new members, regenerate the charter, notify affected members,
         launch new members, retire removed ones, and restart a member whose model changed at its next idle moment. Returns an error text."""
         self.launcher.dev_channel = payload.get("team_dev_channel") is True
+        self.launcher.pipeline_truth = payload.get("pipeline_truth") is True
         self.launcher.autocompact_pct = int(payload.get("team_autocompact_pct") or 0)
         try:
             d = spec_dict_from_hub(
@@ -1089,6 +1090,7 @@ class TeamSupervisor:
         self._events.get(spec.slug, set()).difference_update(events)
         if isinstance(out, dict):
             self.launcher.dev_channel = out.get("team_dev_channel") is True
+            self.launcher.pipeline_truth = out.get("pipeline_truth") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(

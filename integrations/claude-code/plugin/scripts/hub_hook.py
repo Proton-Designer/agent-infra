@@ -19,6 +19,7 @@ Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this scr
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -1205,10 +1206,14 @@ def _turn_save(sid: str, turn: dict[str, Any]) -> None:
 
 
 def _commits_are_bound() -> bool:
-    """PIPELINE-TRUTH: the git hook bound a commit to a card here within a day, so the card follows by itself."""
+    """PIPELINE-TRUTH: the git hook bound a commit of THIS identity to a card within a day, so the card follows by itself."""
+    token = given_token()
+    if not token:
+        return False  # binding runs only where the session has a token in its environment
+    mark = f"pipeline-binding-{hashlib.sha256(token.encode()).hexdigest()[:16]}"
     base = Path(env("HUB_PIPELINE_STATE") or "~/.local/state/agent-hub").expanduser()
     try:
-        return time.time() - (base / "pipeline-binding").stat().st_mtime < 86400
+        return time.time() - (base / mark).stat().st_mtime < 86400
     except OSError:
         return False
 

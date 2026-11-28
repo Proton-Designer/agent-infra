@@ -10,8 +10,10 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 from hub.teams import truth
+from hub_teams import launcher
 from hub_teams.assets import hub_card
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, card, commit, git, merge, repo, setup, state_of  # noqa: F401
@@ -209,7 +211,7 @@ def test_the_git_hook_tells_the_hub_spools_when_it_is_down_and_never_fails_git(t
         assert Fake.seen[0][0] == "Bearer t-secret" and len(Fake.seen[0][1]["patch_id"]) == 40
         assert Fake.seen[0][1]["cards"] == ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
         assert (tmp_path / "state" / "pipeline-spool.jsonl").read_text() == ""
-        assert (tmp_path / "state" / "pipeline-binding").exists()
+        assert (tmp_path / "state" / f"pipeline-binding-{hub_card.key('t-secret')}").exists()
         Fake.seen.clear()
         quiet = work("three", HUB_TOKEN="", HUB_URL=f"http://127.0.0.1:{server.server_port}")
         assert quiet.returncode == 0 and Fake.seen == []  # no token: the owner's own commits
@@ -220,3 +222,40 @@ def test_the_git_hook_tells_the_hub_spools_when_it_is_down_and_never_fails_git(t
 def test_a_token_is_never_sent_in_the_clear_to_another_machine(monkeypatch):
     monkeypatch.setenv("HUB_URL", "http://example.invalid:8700")
     assert hub_card.post({}, "t", 0.1) == (400, {})
+
+
+def test_only_the_subject_and_card_lines_name_the_card():
+    one, two, three = ("01ARZ3NDEKTSV4RRFFQ69G5FA" + c for c in "VWX")
+    message = f"fix {one}\n\nlike {two} did\ncard: {three}\n"
+    assert hub_card.cards_in(message) == [one, three]
+
+
+async def test_a_progress_note_naming_the_branch_clears_it(hub, repo):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Something", "in_progress")
+    git(repo, "switch", "-qc", "engineer-1-noted")
+    commit(repo, "n")
+    git(repo, "switch", "-q", "main")
+    assert (await truth.sweep(hub.db, None))["loose"] != []
+    r = await team.call(
+        "e1",
+        "PUT",
+        f"/v1/tasks/{task}/stage",
+        json={"stage": "in_progress", "note": "work is on engineer-1-noted"},
+    )
+    assert r.status_code == 200, r.text
+    assert (await truth.sweep(hub.db, None))["loose"] == []
+
+
+async def test_the_host_is_told_to_install_hooks_only_when_the_flag_is_on(tmp_path, monkeypatch):
+    done: list[Path] = []
+    monkeypatch.setattr(launcher, "install_git_hooks", done.append)
+    for on in (False, True):
+        rig: Any = launcher.TeamLauncher.__new__(launcher.TeamLauncher)
+        rig.pipeline_truth = on
+        monkeypatch.setattr(launcher.TeamLauncher, "write_files", lambda *a: tmp_path / "x.sh")
+        monkeypatch.setattr(launcher.trust, "ensure_trusted", lambda home: None)
+        spec: Any = type("S", (), {"home_dir": tmp_path, "tmux_session": "s"})()
+        member: Any = None
+        assert rig._open_window(spec, member) is False  # noqa: SLF001 (stops at trust)
+    assert done == [tmp_path]

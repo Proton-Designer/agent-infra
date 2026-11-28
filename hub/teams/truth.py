@@ -97,11 +97,15 @@ async def named(db: Database) -> tuple[set[str], str]:
     titles = await db.fetchall(
         "SELECT m.body AS note, NULL AS ref FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.team_id IS NOT NULL"
     )
+    # a note on a card that does not change stage is kept in the audit log only
+    noted = await db.fetchall(
+        "SELECT json_extract(detail,'$.note') AS note, NULL AS ref FROM audit_log WHERE action='task.note'"
+    )
     bound = await db.fetchall("SELECT branch, tip FROM card_branches WHERE task_id IS NOT NULL")
     commits = await db.fetchall("SELECT sha FROM card_commits")
     shas: set[str] = {r["sha"] for r in commits} | {r["tip"] for r in bound}
     said = [r["branch"] for r in bound]
-    for r in [*rows, *titles]:
+    for r in [*rows, *titles, *noted]:
         note, ref = str(r["note"] or ""), str(r["ref"] or "")
         shas.update(hygiene.shas_in(note, ref))
         said.append(note)

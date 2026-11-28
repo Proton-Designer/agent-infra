@@ -365,6 +365,9 @@ class TeamLauncher:
         self.token_cmd = token_cmd
         self.dev_channel = False  # the hub's HUB_TEAM_DEV_CHANNEL, as it last told this host
         self.autocompact_pct = 0  # the hub's HUB_TEAM_AUTOCOMPACT_PCT, likewise
+        self.pipeline_truth = (
+            False  # the hub's HUB_PIPELINE_TRUTH: only then are git hooks installed
+        )
         self._sleep = sleep
 
     def member_alive(self, spec: TeamSpec, m: Member) -> bool:
@@ -409,7 +412,8 @@ class TeamLauncher:
 
     def _open_window(self, spec: TeamSpec, m: Member) -> bool:
         sh = self.write_files(spec, m)
-        install_git_hooks(Path(spec.home_dir))
+        if self.pipeline_truth:
+            install_git_hooks(Path(spec.home_dir))
         # in config, so no trust prompt needs answering. Busy = nothing is killed or started now; the supervisor tries again
         if trust.ensure_trusted(spec.home_dir) is None:
             return False

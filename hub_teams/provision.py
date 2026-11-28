@@ -145,6 +145,7 @@ class Provisioner:
             except ApiError:
                 directives = []  # kickoff then says "none yet"; not a reason to stop provisioning
         self.launcher.dev_channel = payload.get("team_dev_channel") is True
+        self.launcher.pipeline_truth = payload.get("pipeline_truth") is True
         self.launcher.autocompact_pct = int(payload.get("team_autocompact_pct") or 0)
         d = spec_dict_from_hub(payload, directives)
         d["run_id"] = run_id or d.get("run_id")

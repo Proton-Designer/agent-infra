@@ -11,6 +11,7 @@ successful call replays."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -25,7 +26,7 @@ from typing import Any
 HOOK_TIMEOUT_S = 1.0
 CLI_TIMEOUT_S = 10.0
 SPOOL_MAX = 200
-REPLAY_MAX = 20
+REPLAY_MAX = 3  # per commit: git waits for these
 CARD_ID = re.compile(r"(?<![0-9A-Za-z])01[0-9A-HJKMNP-TV-Z]{24}(?![0-9A-Za-z])")
 NO_CARD = re.compile(r"^[ \t]*card[ \t]*:[ \t]*none\b[ \t]*\(", re.I | re.M)
 
@@ -42,6 +43,18 @@ def token() -> str:
         return Path(path).read_text().strip() if path else ""
     except OSError:
         return ""
+
+
+def key(tok: str) -> str:
+    """Whose spool entry or marker this is, without keeping the token."""
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]
+
+
+def cards_in(message: str) -> list[str]:
+    """Card ids the message is ABOUT: its subject and its `card:` lines (an id merely mentioned in the body binds nothing)."""
+    lines = message.splitlines()
+    meant = lines[:1] + [x for x in lines[1:] if x.strip().lower().startswith("card:")]
+    return list(dict.fromkeys(CARD_ID.findall("\n".join(meant))))[:5]
 
 
 def git(*args: str, stdin: str | None = None) -> str:
@@ -90,10 +103,6 @@ def post(body: dict[str, Any], tok: str, timeout: float) -> tuple[int, dict[str,
         return 0, {}
 
 
-def _who() -> str:
-    return os.environ.get("AGENT_TEAM_AGENT", "")
-
-
 def _spooled() -> list[dict[str, Any]]:
     try:
         lines = (state_dir() / "pipeline-spool.jsonl").read_text().splitlines()
@@ -126,7 +135,7 @@ def replay(tok: str) -> None:
         return
     left, sent = [], 0
     for e in entries:
-        if e.get("who") != _who() or sent >= REPLAY_MAX:
+        if e.get("who") != key(tok) or sent >= REPLAY_MAX:
             left.append(e)
             continue
         sent += 1
@@ -136,11 +145,11 @@ def replay(tok: str) -> None:
     _spool_write(left)
 
 
-def _alive() -> None:
+def _alive(tok: str) -> None:
     """Binding works here: the Claude Code hook drops its per-turn pipeline reminder while this is fresh."""
     try:
         state_dir().mkdir(parents=True, exist_ok=True)
-        (state_dir() / "pipeline-binding").touch()
+        (state_dir() / f"pipeline-binding-{key(tok)}").touch()
     except OSError:
         pass
 
@@ -153,15 +162,15 @@ def hook() -> int:
     message = git("log", "-1", "--format=%B")
     patch = git("patch-id", "--stable", stdin=git("show", "--format=%H", "HEAD") + "\n").split()
     body = {
-        **at, "op": "commit", "cards": CARD_ID.findall(message)[:5], "none": bool(NO_CARD.search(message)),
+        **at, "op": "commit", "cards": cards_in(message), "none": bool(NO_CARD.search(message)),
         "patch_id": patch[0] if patch else "",
     }  # fmt: skip
     status, got = post(body, tok, HOOK_TIMEOUT_S)
     if status == 0 or status >= 500:
-        _spool_write([*_spooled(), {"who": _who(), "body": body}])
+        _spool_write([*_spooled(), {"who": key(tok), "body": body}])
         return 0
     if status == 200:
-        _alive()
+        _alive(tok)
         replay(tok)
         if line := str(got.get("line") or ""):
             print(line, file=sys.stderr)
