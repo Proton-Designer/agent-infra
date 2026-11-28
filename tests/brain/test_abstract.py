@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from brain import search, v2
+from brain.docs import normalize_export
 from brain.drive import FakeDrive
 from brain.embed import embed_text
 from brain.graph import note_properties
@@ -17,13 +18,16 @@ from brain.mcp.reader import Neo4jReader
 from brain.model import DriveFile
 from brain.parser import parse_note
 from brain.state import IndexerState
-from brain.write_mcp import Writer, WriteRefused
+from brain.write_mcp import FOLDER_MIME, Writer, WriteRefused
 from tests.brain.fakes import FakeGraph
-from tests.brain.test_write_mcp import MD, ROOT, FakeWriteDrive, mt
+from tests.brain.test_write_mcp import DOC, MD, ROOT, FakeWriteDrive, mt
 
 ABSTRACT = "Covers the zebra migration plan. It records who decided it and why."
 PLAIN = "---\ntype: decision\nsummary: Ayman's own words\n---\nbody text [[Other]]\n"
-WITH = PLAIN.replace("summary:", f'abstract: "{ABSTRACT}"\ntopics: [quokka, migration]\nsummary:')
+WITH = PLAIN.replace(
+    "summary:",
+    f'abstract: "{ABSTRACT}"\ntopics: [quokka, migration]\nabstract_by: librarian\nsummary:',
+)
 FILE = DriveFile("D1", "n.md", "text/markdown")
 
 
@@ -53,7 +57,7 @@ def test_the_header_fields_are_read_strictly_and_never_from_the_body():
     ],
 )
 def test_a_wrong_field_is_ignored_and_named(header, bad):
-    note = parsed(f"---\n{header}\n---\nb\n")
+    note = parsed(f"---\n{header}\nabstract_by: librarian\n---\nb\n")
     assert note.abstract == "" and note.topics == []
     assert [p.split(":")[0] for p in note.abstract_problems] == [bad]
     assert note.schema == []  # with the flag off nothing about them becomes a finding
@@ -151,7 +155,7 @@ async def test_the_indexer_reports_wrong_fields_and_a_body_that_moved_on_only_wh
     mark = v2.hashes(WITH)[1][: v2.BODY_MARK]
     stamped = WITH.replace("topics:", f"abstract_body: {mark}\ntopics:")
     good = drive.add_file("good.md", stamped, root)
-    drive.add_file("bad.md", "---\nabstract: [no]\n---\nb\n", root)
+    drive.add_file("bad.md", "---\nabstract: [no]\nabstract_by: librarian\n---\nb\n", root)
     drive.add_file("secret.md", WITH.replace("type: decision", "visibility: private"), root)
     state = await IndexerState.open(":memory:")
 
@@ -222,9 +226,83 @@ def test_brain_write_refuses_wrong_values_and_a_callers_own_stamp(writer, fields
     assert d.text[MD] == PLAIN
 
 
-def test_a_docs_header_with_the_new_keys_is_still_a_header():
-    from brain.docs import normalize_export
-
-    text = normalize_export(f"abstract: {ABSTRACT}\n\ntopics: [quokka]\n\n# Title\n\nbody\n")
-    note = parsed(text)
+def test_a_doc_whose_body_opens_with_abstract_is_read_as_before():
+    """eng1: `abstract`/`topics` do not make a header; a Doc's text must never become metadata."""
+    body = "Abstract: We study zebras.\n\nTopics: stripes\n\n# Method\n\nmore text\n"
+    assert normalize_export(body) == body
+    note = parsed(normalize_export(body))
+    assert note.abstract == "" and note.topics == [] and note.summary_source == "auto"
+    # even when it follows a real header (any key joins the run, as before), it is not taken without the librarian's stamp
+    after = parsed(normalize_export("type: note\n\nAbstract: We study zebras.\n\nbody\n"))
+    assert after.abstract == "" and after.abstract_problems == []
+    ours = f"type: note\n\nabstract: {ABSTRACT}\n\ntopics: [quokka]\n\nabstract_by: librarian\n\n# Title\n\nbody\n"
+    note = parsed(normalize_export(ours))
     assert note.abstract == ABSTRACT and note.topics == ["quokka"]
+
+
+def test_without_the_librarians_stamp_the_fields_are_not_read():
+    for text in (
+        WITH.replace("abstract_by: librarian\n", ""),
+        WITH.replace("by: librarian", "by: ayman"),
+    ):
+        note = parsed(text)
+        assert note.abstract == "" and note.topics == [] and note.abstract_problems == []
+
+
+@pytest.mark.parametrize(
+    "path,header",
+    [
+        ("Personal/Deen/n.md", ""),
+        ("Deen/n.md", ""),
+        ("Personal/Deen/Sub/n.md", ""),
+        ("Personal/n.md", "domain: personal/deen\n"),
+    ],
+)
+def test_a_restricted_note_never_carries_them_whoever_wrote_them(path, header):
+    text = WITH.replace("type: decision\n", f"type: decision\n{header}")
+    note = parse_note(text, filename="n.md", path=path, strict=True)
+    assert note.domain.endswith("deen") or "deen/" in note.domain, note.domain
+    assert note.abstract == "" and note.topics == [] and note.abstract_problems == []
+    on = note_properties(FILE, note, "now", embeddings=True, strict=True, abstract=True)
+    assert on["abstract"] is None and on["topics"] is None
+    assert "zebra" not in embed_text(
+        note.title,
+        note.aliases,
+        note.tags,
+        note.summary,
+        note.summary_source,
+        note.abstract,
+        note.topics,
+    )
+    # positive control: the same text outside it
+    assert parse_note(WITH, filename="n.md", path="Build/n.md", strict=True).abstract == ABSTRACT
+
+
+def test_brain_write_refuses_them_on_restricted_private_and_headerless_doc(writer):
+    d, w = writer
+    for text in (PLAIN.replace("type: decision\n", "type: decision\nvisibility: private\n"),):
+        d.text[MD] = text
+        with pytest.raises(WriteRefused, match="private or restricted"):
+            w.set_frontmatter(MD, {"abstract": ABSTRACT}, mt(d, MD))
+        assert d.text[MD] == text
+    d.text[MD] = PLAIN
+    # the note under Personal/Deen: refused, for topics alone too; removing is still allowed
+    d._add("PERSONALFOLDER1", "Personal", FOLDER_MIME, ROOT)
+    d._add("DEENFOLDER00001", "Deen", FOLDER_MIME, "PERSONALFOLDER1")
+    d._add("DEENNOTE0000001", "q.md", "text/markdown", "DEENFOLDER00001", PLAIN)
+    for fields in ({"abstract": ABSTRACT}, {"topics": ["a"]}):
+        with pytest.raises(WriteRefused, match="private or restricted"):
+            w.set_frontmatter("DEENNOTE0000001", fields, mt(d, "DEENNOTE0000001"))
+    assert d.text["DEENNOTE0000001"] == PLAIN
+    w.set_frontmatter("DEENNOTE0000001", {"abstract": None}, mt(d, "DEENNOTE0000001"))
+    # a write that would itself make the note restricted
+    d._add("PERSNOTE0000001", "p.md", "text/markdown", "PERSONALFOLDER1", PLAIN)
+    with pytest.raises(WriteRefused, match="private or restricted"):
+        w.set_frontmatter(
+            "PERSNOTE0000001",
+            {"abstract": ABSTRACT, "domain": "personal/deen"},
+            mt(d, "PERSNOTE0000001"),
+        )
+    d.text[DOC] = "Just prose.\n\nAbstract: of the paper\n"
+    with pytest.raises(WriteRefused, match="no header yet"):
+        w.set_frontmatter(DOC, {"abstract": ABSTRACT}, mt(d, DOC))

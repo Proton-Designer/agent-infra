@@ -17,7 +17,7 @@ import yaml
 from frontmatter.default_handlers import YAMLHandler
 
 from brain import v2
-from brain.mcp.access import RESTRICTED
+from brain.mcp.access import ALIASES, RESTRICTED
 from brain.model import (
     DEFAULT_DOMAIN,
     DEFAULT_TYPE,
@@ -193,6 +193,13 @@ def resolve_domain(path: str | None, declared: str | None = None) -> tuple[str, 
     if d == folder or d.startswith(folder + "/"):
         return d, None
     return folder, f"domain: {d!r} is outside {folder!r}; using the folder domain"
+
+
+def in_restricted(domain: str) -> bool:
+    """Is `domain` a restricted one (or under it), under its old top-level name too?"""
+    top, _, rest = domain.casefold().partition("/")
+    domain = ALIASES.get(top, top) + ("/" + rest if rest else "")
+    return any(domain == r or domain.startswith(r + "/") for r in RESTRICTED)
 
 
 def may_hold_restricted(path: str | None) -> bool:
@@ -522,9 +529,17 @@ def parse_note(
         note.maturity, note.volatility = fields.get("maturity"), fields.get("volatility")
         note.verified_at, note.review_after = fields.get("verified_at"), fields.get("review_after")
         note.warnings.extend(warnings)
-        note.abstract, note.topics, note.abstract_body, note.abstract_problems = v2.abstract_fields(
-            meta
-        )
+        # BRAIN-ABSTRACT, enforced here so that nothing downstream can index or embed them otherwise: only what brain_write
+        # stamped as the librarian's (any other `abstract:` line is not ours, maybe a Doc's body text), and never in a
+        # restricted domain or one that cannot be told. A private note never gets this far.
+        if (
+            meta.get("abstract_by") == "librarian"
+            and not note.domain_unsure
+            and not in_restricted(note.domain)
+        ):
+            note.abstract, note.topics, note.abstract_body, note.abstract_problems = (
+                v2.abstract_fields(meta)
+            )
         note.schema = [
             f"unknown relation key: {kind}"
             for kind in sorted({g.kind for g in note.generic_relations})

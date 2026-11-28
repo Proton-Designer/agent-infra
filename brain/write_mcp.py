@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from brain import ace, proposals, usage, v2, write_guard
+from brain import ace, proposals, usage, v2, visibility, write_guard
 from brain.docs import normalize_export
 from brain.parser import parse_note
 from brain.write_docs import (
@@ -552,7 +552,7 @@ class Writer:
                 raise WriteRefused(problems[0])
         meta, mime = self._writable(file_id, expected_modified_time)
         if "abstract" in fields or "topics" in fields:
-            fields = self._stamp_abstract(file_id, mime, fields)
+            fields = self._stamp_abstract(meta, mime, fields)
         if (
             mime == DOC_MIME
         ):  # the Doc's own header paragraphs, edited by index: nothing else in the Doc is touched
@@ -593,11 +593,22 @@ class Writer:
         res["body_verified"] = after.endswith(tail)
         return res
 
-    def _stamp_abstract(self, file_id: str, mime: str, fields: dict[str, Any]) -> dict[str, Any]:
-        """BRAIN-ABSTRACT: say who wrote it and, for the abstract, which body it was written against (a header-only write leaves
-        the body, so its hash, as it is)."""
+    def _stamp_abstract(
+        self, meta: dict[str, Any], mime: str, fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """BRAIN-ABSTRACT: refuse where the fields may not be, then say who wrote them and, for the abstract, which body it was
+        written against (a header-only write leaves the body, so its hash, as it is)."""
         out = dict(fields)
-        if fields.get("abstract") is not None or fields.get("topics") is not None:
+        adding = fields.get("abstract") is not None or fields.get("topics") is not None
+        text = (
+            self.drive.read_full(meta["id"], mime)
+            if adding or fields.get("abstract") is not None
+            else ""
+        )
+        if mime == DOC_MIME:
+            text = normalize_export(text)  # as the indexer reads a Doc
+        if adding:
+            self._abstract_allowed(meta, mime, text, fields)
             out["abstract_by"] = "librarian"
         if "abstract" not in fields:
             return out
@@ -606,11 +617,25 @@ class Writer:
             if fields.get("topics") is None:
                 out["abstract_by"] = None
             return out
-        text = self.drive.read_full(file_id, mime)
-        if mime == DOC_MIME:
-            text = normalize_export(text)  # as the indexer reads a Doc
         out["abstract_body"] = v2.hashes(text)[1][: v2.BODY_MARK]
         return out
+
+    def _abstract_allowed(
+        self, meta: dict[str, Any], mime: str, text: str, fields: dict[str, Any]
+    ) -> None:
+        """Never on a note that is private, hidden or in a restricted domain, as it is or as this write would leave it."""
+        doc = mime == DOC_MIME
+        if doc and not text.startswith("---"):
+            # without a header the indexer reads these lines as the Doc's text
+            raise WriteRefused(
+                "this Doc has no header yet: give it one (for example `type: note`) before an abstract"
+            )
+        folders = self._folder_names(list(meta.get("parents") or []))
+        name = str(meta.get("name") or "")
+        for version in (text, merge_frontmatter(text, fields)):
+            for seen in visibility.both_ways(version, name=name, folders=folders, doc=doc):
+                if not seen.shown or seen.note is None or visibility.restricted(seen.note.domain):
+                    raise WriteRefused("no abstract or topics on a private or restricted note")
 
     def edit_note(
         self, file_id: str, old_text: str, new_text: str, expected_modified_time: str

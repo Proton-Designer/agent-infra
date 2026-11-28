@@ -23,7 +23,7 @@ EXPORT_CAP = (
 HEADER_KEYS = frozenset(
     {
         "type", "tags", "aliases", "summary", "status", "owner", "created", "domain",
-        "visibility", "relations", "title", "superseded_by", "abstract", "topics", "abstract_by", "abstract_body",
+        "visibility", "relations", "title", "superseded_by",
     }
 )  # fmt: skip
 _ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")  # backslash + ASCII punctuation

@@ -24,7 +24,7 @@ OBJECT = (
 HEADER_KEYS = frozenset(
     {
         "type", "tags", "aliases", "summary", "status", "owner", "created", "domain",
-        "visibility", "relations", "title", "superseded_by", "abstract", "topics", "abstract_by", "abstract_body",
+        "visibility", "relations", "title", "superseded_by",
     }
 )  # fmt: skip
 _KEYLINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
