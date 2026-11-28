@@ -58,7 +58,7 @@
 </section>
 
 <section class="r-card" aria-label="Exceptions">
-<h2>Exceptions <span class="muted">rules for one role or one agent</span></h2>
+<h2>Exceptions <span class="muted">rules for a role, one team’s role or one agent</span></h2>
 {% for r in exceptions %}<div class="r-row">
 <div><strong>{{ r.scope }}</strong> · {{ r.chip }} <span class="muted">{{ r.ruleset_name }}{% if r.where %} · {{ r.where }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></div>
 <form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form>

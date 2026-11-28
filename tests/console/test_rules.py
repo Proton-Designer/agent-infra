@@ -10,7 +10,7 @@ import pytest
 
 from hub.agents import service
 from hub.console import rules as view
-from tests.console.rules_fake import Fake
+from tests.console.rules_fake import Fake, rule
 from tests.console.test_console import HX, client, login
 
 
@@ -347,6 +347,12 @@ async def test_a_bad_or_stale_layer_or_target_is_refused_never_widened(hub, fake
         "team:gone",
         "platform:vax",
         "role:none",
+        "team_role:alpha",
+        "team_role:gone:lead",
+        "team_role:alpha:none",
+        "team_role:alpha:lead:x",
+        "team_role:alpha:pilot",  # a role no member can carry
+        "team_role::lead",
     )
     for path, data in writes:
         for layer in bad:
@@ -385,6 +391,109 @@ async def test_a_bad_or_stale_layer_or_target_is_refused_never_widened(hub, fake
         "That layer does not exist"
         not in (await c.get("/dashboard/rules/base?layer=agent:w1")).text
     )
+
+
+def part_of(page: str, start: str, end: str) -> str:
+    cut = page[page.index(start) :]
+    return cut[: cut.index(end)]
+
+
+async def test_a_team_opens_to_its_roles_and_members_and_the_agent_list_starts_closed(hub, fake):
+    await team(hub)
+    fake.rulesets[0]["rules"].append(
+        rule("r9", "base", "compact_at_pct", 30, "team_role", "alpha:lead")
+    )
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules/base")).text
+    tree = part_of(page, 'data-qa="rules-tree"', "</nav>")
+    alpha = part_of(tree, 'data-qa="rules-team" data-qa-id="alpha"', "</details>")
+    assert "every member: w1<" in alpha and '<span class="badge">2</span></summary>' in alpha
+    for layer in ("team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer", "agent:w1"):
+        assert f'data-layer="{layer}"' in alpha, layer
+    assert 'data-layer="agent:w2"' not in alpha  # not a member
+    assert "Roles (all teams)" in tree and 'data-layer="role:engineer"' in tree
+    agents = part_of(tree, 'data-qa="rules-agents"', "</details>")
+    assert 'data-qa="rules-agents-filter"' in agents and 'data-layer="agent:w2"' in agents
+    assert '<details class="r-agents" data-qa="rules-agents">' in tree and " open>" not in tree
+    assert '<script src="/dashboard/static/rules.js"></script>' in page
+    assert (await c.get("/dashboard/static/rules.js")).status_code == 200
+    # a selected team role or member opens its team; an agent in no team opens the full list
+    lead = (await c.get("/dashboard/rules/base?layer=team_role:alpha:lead")).text
+    assert 'data-qa-id="alpha" open>' in lead and 'data-qa="rules-agents">' in lead
+    assert (
+        'data-qa="rules-agents" open>' in (await c.get("/dashboard/rules/base?layer=agent:w2")).text
+    )
+
+
+async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    for layer, said in (
+        ("team:alpha", "to Alpha team<"),
+        ("team_role:alpha:lead", "to Alpha team · leads<"),
+        ("role:engineer", "to role engineer in all teams<"),
+        ("agent:w1", "to w1<"),
+        ("all", "to Everyone<"),
+    ):
+        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
+        assert said in part_of(page, 'data-qa="rules-add-title"', "</h2>") + "<", layer
+
+
+async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    for layer, said in (
+        ("all", "Every agent: w1, w2"),
+        ("platform:claude_code", "Every agent on Claude Code: w1, w2"),
+        ("platform:gemini", "Every agent on Gemini: no agent today"),
+        ("team:alpha", "Every member of Alpha team: w1"),
+        ("team_role:alpha:engineer", "Only agents who are an engineer in Alpha team: w1"),
+        ("team_role:alpha:lead", "Only agents who are a lead in Alpha team: no agent today"),
+        ("role:engineer", "Every agent with the role engineer, in any team: w1"),
+        ("agent:w2", "Only this agent: w2"),
+    ):
+        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
+        assert f">{said}</p>" in page, layer
+
+
+def test_a_team_is_never_called_team_twice():
+    who = {
+        "teams": {"a": "agent-hub", "q": "QA team", "t": "Tiger Team"},
+        "archived": {"o": "Old team (archived)"},
+    }
+    assert view.scope_label("team_role", "a:lead", who) == "team agent-hub · leads"
+    assert view.scope_label("team_role", "q:engineer", who) == "QA team · engineers"
+    assert (
+        view.add_to("team", "t", who) == "Tiger Team"
+        and view.add_to("team", "o", who) == "Old team (archived)"
+    )
+    assert view.add_to("team", "a", who) == "team agent-hub"
+    assert view.names_line([str(i) for i in range(14)]).endswith("11 and 2 more")
+
+
+async def test_a_rule_for_one_teams_leads_says_whom_it_reaches_then_writes_that_scope(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    form = {"layer": "team_role:alpha:lead", "rule_key": "compact_at_pct", "value": "40"}
+    r = await c.post("/dashboard/rules-do/base/rule", data=form, headers=HX)
+    assert "Affects 1 agent</strong>: w1" in r.text and fake.writes() == []
+    assert ("POST", "/affects", {"scope_kind": "team_role", "scope_id": "alpha:lead"}) in fake.calls
+    r = await c.post("/dashboard/rules-do/base/rule", data={**form, "confirm": "yes"}, headers=HX)
+    assert "Saved." in r.text
+    assert fake.writes()[-1][2] == {"value": 40, "locked": False, "conditions": {}, "note": "", "scope_kind": "team_role",
+                                    "rule_key": "compact_at_pct", "scope_id": "alpha:lead"}  # fmt: skip
+    fake.rulesets[0]["rules"].append(
+        rule("r9", "base", "compact_at_pct", 30, "team_role", "alpha:lead")
+    )
+    landing = (await c.get("/dashboard/rules")).text
+    exceptions = part_of(landing, 'aria-label="Exceptions"', "</section>")
+    assert "Alpha team · leads" in exceptions
+    r = await c.post(
+        "/dashboard/rules-do/base/rule-remove",
+        data={"layer": "team_role:alpha:lead", "rule_id": "r9"},
+        headers=HX,
+    )
+    assert "Alpha team · leads" in r.text and "Affects 1 agent" in r.text
 
 
 async def test_floors_lock_reach_and_an_archived_target(hub, fake):

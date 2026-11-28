@@ -39,6 +39,39 @@ def test_the_most_specific_scope_wins():
     assert [o["value"] for o in r["overridden"]] == [80, 70, 59, 60]
 
 
+def test_a_role_in_one_team_ranks_between_role_and_agent():
+    two = Agent(
+        "bob", "claude_code", ("a", "b"), ("engineer", "lead"), team_roles=("a:lead", "b:engineer")
+    )
+    rules = [
+        rule("compact_at_pct", 70, "team", "a"),
+        rule("compact_at_pct", 80, "role", "lead"),
+        rule("compact_at_pct", 85, "team_role", "a:lead"),
+        rule("report_max_lines", 3, "team_role", "b:lead"),  # bob leads a, not b
+    ]
+    out = got(rules, agent=two)
+    assert out["compact_at_pct"]["value"] == 85
+    assert out["compact_at_pct"]["source"] == {
+        "ruleset": "default",
+        "scope_kind": "team_role",
+        "scope_id": "a:lead",
+    }
+    assert "report_max_lines" not in out
+    rules.append(rule("compact_at_pct", 90, "agent", "bob"))
+    assert got(rules, agent=two)["compact_at_pct"]["value"] == 90
+
+
+def test_a_locked_team_role_floor_is_not_loosened_by_an_agent_rule():
+    me = Agent("bob", "claude_code", ("a",), ("lead",), team_roles=("a:lead",))
+    rules = [
+        rule("compact_at_pct", 50, "team_role", "a:lead", locked=True),
+        rule("compact_at_pct", 90, "agent", "bob"),
+    ]
+    r = got(rules, agent=me)["compact_at_pct"]
+    assert (r["value"], r["locked"], r["source"]["scope_kind"]) == (50, True, "team_role")
+    assert "everyone" not in r
+
+
 def test_scopes_that_are_not_this_agent_do_not_apply():
     rules = [
         rule("no_subagents", True, "platform", "gemini"),
