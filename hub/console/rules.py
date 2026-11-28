@@ -53,6 +53,7 @@ OWNER_NOTE = (
 ROLE_KEYS = ("lead", "manager", "engineer", "reviewer", "researcher", "custom")  # the backend's
 PLURALS = {k: f"{k}s" for k in ROLE_KEYS if k != "custom"} | {"custom": "custom roles"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
+UNITS = {"compact_at_pct": "%", "report_max_lines": " lines"}  # after the number in a value pill
 
 
 class ApiError(Exception):
@@ -446,6 +447,13 @@ def parse_value(key: str, raw: str, cat: Mapping[str, Any]) -> Any:
 
 
 # ---------------------------------------------------------------------------------------------- page data
+def pill_text(key: str, value: Any) -> str:
+    """The value as a rule row shows it: on/off, "55%", "5 lines"; a custom rule's text is its note line, not a pill."""
+    if key.startswith("custom:"):
+        return "reminder"
+    return value_text(value) + (UNITS.get(key, "") if not isinstance(value, bool) else "")
+
+
 def describe_rules(
     rules: list[dict[str, Any]], cat: Mapping[str, Any], who: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
@@ -454,6 +462,8 @@ def describe_rules(
             **r,
             "title": rule_title(r["rule_key"], cat),
             "shown": value_text(r["value"]),
+            "pill": pill_text(r["rule_key"], r["value"]),
+            "custom": r["rule_key"].startswith("custom:"),
             "chip": chip(r["rule_key"], r["value"], cat),
             "scope": scope_label(r["scope_kind"], r.get("scope_id"), who),
             "entry": cat.get(r["rule_key"]),
@@ -671,6 +681,11 @@ def effective_rows(
                 "key": r["key"],
                 "title": r.get("title") or r["key"],
                 "shown": value_text(r.get("value")),
+                "pill": pill_text(r["key"], r.get("value")),
+                "text": value_text(r.get("value")) if r["key"].startswith("custom:") else "",
+                "scope_kind": src.get("scope_kind", "all"),
+                "scope_id": src.get("scope_id"),
+                "ruleset_id": ruleset,
                 "locked": bool(r.get("locked")),
                 "from": scope_label(src.get("scope_kind", "all"), src.get("scope_id"), who),
                 "ruleset": names.get(ruleset, ruleset),
@@ -704,6 +719,34 @@ async def effective(request: Request, db: Database, agent_id: str) -> dict[str, 
     }
 
 
+async def inherited(
+    request: Request, db: Database, ruleset_id: str, agent_id: str
+) -> tuple[list[dict[str, Any]], str]:
+    """What is in force for one agent that does not come from this layer's own rules: (rows, why there are none to show).
+    Each row says where it comes from: another preset by name, else the layer."""
+    try:
+        got = await effective(request, db, agent_id)
+    except ApiError as e:
+        return [], e.message
+    who = await directory(db)
+    rows = []
+    for r in got["rows"]:
+        if (r["ruleset_id"], r["scope_kind"], r["scope_id"]) == (ruleset_id, "agent", agent_id):
+            continue
+        kind, scope_id = r["scope_kind"], r["scope_id"]
+        label = scope_label(kind, scope_id, who)
+        if kind == "platform":
+            label = f"Platform: {PLATFORMS.get(scope_id or '', scope_id)}"
+        elif kind == "agent":
+            label = "this agent"
+        if r["ruleset_id"] != got["default_id"]:
+            source = f"from preset {r['ruleset']}" + ("" if kind == "all" else f" ({label})")
+        else:
+            source = f"from {label}"
+        rows.append({**r, "source": source})
+    return rows, ""
+
+
 async def editor(request: Request, db: Database, ruleset_id: str, layer: str) -> dict[str, Any]:
     who = await directory(db)
     cat_list = await catalog(request)
@@ -721,8 +764,18 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
     gone = got is None or not (
         _exists(kind, scope_id, who) or any(_at(r, kind, scope_id) for r in rules)
     )
+    below: list[dict[str, Any]] = []
+    below_why = ""
+    live = kind == "agent" and not gone and scope_id in who["agents"]
+    if live:
+        below, below_why = await inherited(request, db, rs["id"], scope_id or "")
     return {
         "bad_layer": gone,
+        "agent_layer": live,
+        "inherited": below,
+        "inherited_why": below_why,
+        # already set here without a condition: not offered again by the add search
+        "taken": [r["rule_key"] for r in here if not any((r.get("conditions") or {}).values())],
         "rs": {
             "id": rs["id"],
             "name": rs["name"],

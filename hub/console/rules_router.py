@@ -88,13 +88,12 @@ async def editor_page(
     request: Request,
     ruleset_id: str,
     layer: str = Query(default="all", max_length=160),
-    agent: str = Query(default="", max_length=64),
 ) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
     await _viewed(request, got, "rules.editor")
-    ctx = await _editor(request, ruleset_id, layer, preview_agent=agent)
+    ctx = await _editor(request, ruleset_id, layer)
     return render(request, "console/rules_editor.html", **ctx, **await _chrome(request, got))
 
 
@@ -324,8 +323,10 @@ async def remove_rule(
     layer: str = Form(default="", max_length=160),
     rule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
+    inline: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
+    """Without confirm=yes nothing is removed: the answer says whom it reaches, in the rule's own row when `inline`."""
     auth.check_csrf(request)
     try:
         view.seg(rule_id)
@@ -342,6 +343,9 @@ async def remove_rule(
                 button="Remove",
                 cancel=_layer_url(ruleset_id, layer),
             )
+            if inline:
+                removing = {**ask, "id": rule_id}
+                return await _editor_body(request, ruleset_id, layer, removing=removing)
             return await _editor_body(request, ruleset_id, layer, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
