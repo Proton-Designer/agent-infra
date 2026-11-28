@@ -1273,3 +1273,61 @@ async def test_the_stop_hook_mentions_open_ledger_lines_once_and_is_quiet_withou
             "reason": f"ledger has 1 OPEN lines on {mid}; resolve or carry them (ledger_read)",
         }
         assert (await e.run("stop", sid))[1] == ""  # once per move, not at every stop
+
+
+async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_nothing(tmp_path):
+    """IDENTITY-DUP: a member's HUB_TOKEN made the plugin register a second cc-* agent beside it."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db,
+            None,
+            id="tt-lead-1",
+            kind="claude_code",
+            tier="local",
+            scopes=["hub:read", "hub:send"],
+        )
+        env = e.env(HUB_TOKEN=member.token, AGENT_TEAM_AGENT="tt-lead-1", TMUX_PANE="%7")
+        sid = "11111111-2222-4333-8444-555555555555"
+        start = {"session_id": sid, "cwd": str(tmp_path), "source": "startup"}
+
+        async def spawned() -> list[str]:
+            rows = await hub.db.fetchall("SELECT id FROM agents WHERE id LIKE 'cc-%'")
+            return [r["id"] for r in rows]
+
+        code, out, _ = await e.run("session-start", start, env=env)
+        said = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert code == 0 and "You are hub agent `tt-lead-1`" in said and await spawned() == []
+        record = json.loads((e.dir / f"{sid}.session.json").read_text())
+        assert record["agent_id"] == "tt-lead-1" and record["tmux_pane"] == "%7"
+        # the token stays where it was: no file in the session directory holds it
+        assert not [
+            p.name for p in e.dir.iterdir() if p.is_file() and member.token in p.read_text()
+        ]
+        woken = await hub.db.fetchone("SELECT wake FROM agents WHERE id='tt-lead-1'")
+        assert woken is not None and woken["wake"] in (None, "", "null")  # no wake is chosen for it
+        # the later hooks speak as the member; the end of the session never revokes it
+        await hub.agent("bob")
+        await hub.dm("bob", "tt-lead-1", "secretword")
+        code, out, _ = await e.run("prompt-submit", {**start, "prompt": "go"}, env=env)
+        assert code == 0 and "secretword" not in out
+        row = await hub.db.fetchone("SELECT status FROM presence WHERE agent_id='tt-lead-1'")
+        assert row is not None and row["status"] == "busy"
+        assert (await e.run("session-end", {**start, "reason": "exit"}, env=env))[0] == 0
+        row = await hub.db.fetchone(
+            "SELECT a.revoked_at, p.status FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.id='tt-lead-1'"
+        )
+        assert row is not None and row["revoked_at"] is None and row["status"] == "away"
+
+
+async def test_a_refused_given_token_gives_no_identity_and_no_spawn(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        env = e.env(HUB_TOKEN="ahk_not_a_real_token", AGENT_TEAM_AGENT="tt-lead-1")
+        code, out, _ = await e.run(
+            "session-start",
+            {"session_id": "s-bad", "cwd": str(tmp_path), "source": "startup"},
+            env=env,
+        )
+        assert code == 0 and "You are hub agent" not in out
+        assert await hub.db.fetchall("SELECT id FROM agents WHERE id LIKE 'cc-%'") == []
