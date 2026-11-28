@@ -48,7 +48,12 @@ def load_prod_env(path: Path) -> dict[str, str]:
         k, v = k.strip(), v.strip().strip("'\"")
         if not sep or not KEY.match(k):
             raise ConfigError(f"prod.env line {n}: expected HUB_*/BRAIN_*/NEO4J_* KEY=VALUE")
-        if SECRETISH.search(k) and not k.endswith(SAFE_SUFFIXES) and k not in NOT_SECRETS and v.lower() not in FLAG_VALUES:
+        if (
+            SECRETISH.search(k)
+            and not k.endswith(SAFE_SUFFIXES)
+            and k not in NOT_SECRETS
+            and v.lower() not in FLAG_VALUES
+        ):
             raise ConfigError(f"prod.env line {n}: {k} looks like a secret; use a *_FILE path")
         out[k] = v
     return out
