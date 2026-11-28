@@ -176,7 +176,7 @@ async def task_rows(
         goal = home._text(r["goal_title"], 90) if r["goal_title"] else ""
         out.append(
             {
-                "key": f"task:{r['id']}", "seen": _digest(r), "type": "task", "task_id": r["id"], "kind": kind, "tag": TAGS[kind], "title": title,
+                "key": f"task:{r['id']}", "seen": _digest(r), "marks": [(f"task:{_digest(r)}", "")], "type": "task", "task_id": r["id"], "kind": kind, "tag": TAGS[kind], "title": title,
                 "why": why, "since": since, "age": svc.ago(since, now) if since else "now", "team": team,
                 "goal": f"{'Directive' if r['goal_team'] else 'Goal'} · {goal}" if goal else "", "goal_title": goal,
                 "from_name": home.friendly_name(who, i), "message": _block("\n\n".join(x for x in (reason, spec) if x)),
@@ -192,7 +192,7 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
     base = {
         "key": c["key"], "type": c["kind"], "task_id": None, "since": c["since"], "age": c["age"], "goal": "", "goal_title": "",
         "asks": [], "team": teams.get((c.get("team") or {}).get("id", "")), "link": "Open",
-        "seen": _shown(c), "latest_at": c["latest_at"], "dm_top": c.get("dm_top", 0),
+        "seen": _shown(c), "latest_at": c["latest_at"], "dm_top": c.get("dm_top", 0), "marks": c.get("marks", []),
     }  # fmt: skip
     if c["kind"] == "ask":
         a = c["ask"]
@@ -229,22 +229,27 @@ async def build(
     items, snoozed = gathered or (await home._needs_items(db, app_state, owner, now))[:2]
     teams = await _teams(db)
     hidden_until = await home._ack_times(db, owner, home.SNOOZE)
+    gone = await home._ack_times(db, owner, home.DISMISS)
     stamp = home._iso(now)
     rows = []
     for row in await task_rows(db, owner, now):
         if hidden_until.get(row["key"], "") > stamp:
             snoozed += 1
-        else:
+        elif not home.dismissed(gone, row["key"], row["marks"]):
             rows.append(row)
-    system = 0
+    system: list[
+        dict[str, Any]
+    ] = []  # hub-level cards, each with its own Dismiss under the system line
     notices = []  # each #ops notice: read and cleared one by one under the system line
     for c in items:
-        if c["kind"] in SYSTEM_KINDS:
-            system += 1
-            if c["kind"] == "ops":
-                notices.append(
-                    {"key": c["key"], "preview": c["summary"], "text": c["body"], "age": c["age"], "seen": _shown(c), "latest_at": c["latest_at"]}
-                )  # fmt: skip
+        if c["kind"] == "ops":
+            notices.append(
+                {"key": c["key"], "preview": c["summary"], "text": c["body"], "age": c["age"], "seen": _shown(c), "latest_at": c["latest_at"], "marks": c["marks"]}
+            )  # fmt: skip
+        elif c["kind"] in SYSTEM_KINDS:
+            system.append(
+                {"key": c["key"], "text": c["summary"], "seen": _shown(c), "marks": c["marks"]}
+            )
         elif row := _item_row(c, teams):
             rows.append(row)
     rows.sort(key=lambda r: r["since"] or "9999")  # oldest first; undated last
@@ -261,7 +266,8 @@ async def build(
         "count": len(rows),
         "rows": rows,
         "groups": ordered,
-        "system": system,
+        "system": len(system),
+        "system_items": system,
         "notices": notices,
         # every aggregator card, also those with no row of their own here (the JSON API names them): what Done/Snooze bind to
         "bound": [
@@ -270,6 +276,7 @@ async def build(
                 "seen": _shown(c),
                 "latest_at": c["latest_at"],
                 "dm_top": c.get("dm_top", 0),
+                "marks": c.get("marks", []),
             }
             for c in items
         ],
@@ -277,15 +284,39 @@ async def build(
     }
 
 
+async def shown_items(
+    db: Database,
+    app_state: Any,
+    owner: str,
+    key: str,
+    pairs: list[tuple[str, str]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Of (item, stamp) pairs, the items that are still as that stamp was made for (`key` = the session's secret), as they are now."""
+    card = await build(db, app_state, owner, now)
+    rows = [*card["rows"], *card["bound"]]
+    if any(item.startswith("health:") for item, _ in pairs):
+        bar = await svc.status_bar(db, app_state, owner)
+        rows += await home.health_items(db, owner, bar["system"]["problems"], now)
+    return [
+        r
+        for item, given in pairs
+        if (
+            r := next(
+                (r for r in rows if r["key"] == item and matches(key, r["seen"], given)), None
+            )
+        )
+    ]
+
+
 async def shown_item(
     db: Database, app_state: Any, owner: str, item: str, key: str, given: str, now: datetime
 ) -> dict[str, Any]:
-    """The item `item` as it is now, if `given` is the stamp of exactly that (`key` = the session's secret); else 409."""
-    card = await build(db, app_state, owner, now)
-    for r in [*card["rows"], *card["bound"]]:
-        if r["key"] == item and matches(key, r["seen"], given):
-            return r
-    raise HubError(409, CHANGED)
+    """The item `item` as it is now, if `given` is the stamp of exactly that; else 409."""
+    found = await shown_items(db, app_state, owner, key, [(item, given)], now)
+    if not found:
+        raise HubError(409, CHANGED)
+    return found[0]
 
 
 def _note(action: str, form: dict[str, str], row: dict[str, Any]) -> str:

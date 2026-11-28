@@ -8,7 +8,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from hub.console import home
-from hub.delivery import digest, hook_presence, ladder
+from hub.delivery import digest, hook_presence, ladder, receipts
 from hub.messages import stats
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.teams.conftest import make_team
@@ -314,3 +314,38 @@ async def test_a_message_whose_doorbell_rung_falls_inside_the_gap_is_rung_after_
         "SELECT rung, fired FROM ladder_items WHERE agent_id=? AND seq=?", (E1, second)
     )
     assert item["rung"] == 3 and item["fired"].split(",").count("3") == 1
+
+
+async def test_only_a_live_push_fed_daemon_silences_what_was_delivered(hub):
+    """NEEDS-SIGNAL: an inbox answer writes 'delivered' for anyone, the hooks' count checks too; that must not hide a member."""
+    base = await ready(hub)
+    room = await dm(hub, LEAD, E1)
+    _, first = await add_message(hub, LEAD, room=room, body="one")
+    await climb(hub, base)
+    [item] = await ladder.stuck(hub.db)
+    assert item["top"] == first
+
+    async def sql(statement: str, *args) -> None:
+        async with hub.db.write() as c:
+            await c.execute(statement, args)
+
+    await receipts.record(hub.db, "delivered", first, E1)
+    await sql(
+        "INSERT INTO presence(agent_id, status, connected) VALUES (?,'idle',1)"
+        " ON CONFLICT(agent_id) DO UPDATE SET connected=1", E1,
+    )  # fmt: skip
+    assert await ladder.stuck(hub.db)  # a team member: delivered is not evidence
+    await sql("DELETE FROM team_member_state WHERE agent_id=?", E1)
+    await sql(
+        "INSERT OR REPLACE INTO agent_beacons(agent_id, state, at, since) VALUES (?,'idle','t','t')",
+        E1,
+    )
+    assert await ladder.stuck(hub.db)  # a hooked session: neither
+    await sql("DELETE FROM agent_beacons WHERE agent_id=?", E1)
+    assert await ladder.stuck(hub.db) == []  # a live push-fed daemon got it
+    await sql(
+        "UPDATE presence SET connected=0, heartbeat_at='2020-01-01T00:00:00Z' WHERE agent_id=?", E1
+    )
+    assert await ladder.stuck(hub.db)  # a dead daemon shows
+    await sql("UPDATE agents SET scopes='[\"hub:read\"]' WHERE id=?", E1)
+    assert await ladder.stuck(hub.db) == []  # it can never answer

@@ -9,7 +9,10 @@ names are peer content: plain text here, autoescaped by the page, hidden charact
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -42,8 +45,12 @@ HUB_KINDS = (
     "ring",
 )  # the non-agent cards (a human must decide or act); the DoD check is a health problem, not a card
 HEALTH_HREF = "/dashboard/security"
+log = logging.getLogger("hub.console.home")
 SNOOZE = "needs_snooze"
 DONE = "needs_done"
+# NEEDS-SIGNAL, "Dismiss until something new happens": one ui_acks row per part of an item, ref = key + 0x1f + part, and
+# acked_at holds that part's mark as it was (a time or a padded message number). Hidden while no part is new or has moved on.
+DISMISS = "needs_dismiss"
 SUMMARY_MAX = 200
 OPS_HOURS = 24
 
@@ -73,6 +80,20 @@ def _text(s: str | None, n: int = SUMMARY_MAX) -> str:
 
 def is_test(agent_id: str | None, revoked: bool = False) -> bool:
     return bool(revoked or (agent_id and TEST_AGENT.search(agent_id)))
+
+
+def _seq(n: int) -> str:
+    return f"{n:020d}"
+
+
+def _short(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()[:16]
+
+
+def dismissed(gone: dict[str, str], key: str, marks: list[tuple[str, str]]) -> bool:
+    return bool(marks) and all(
+        (was := gone.get(f"{key}\x1f{part}")) is not None and was >= mark for part, mark in marks
+    )
 
 
 # ---------------------------------------------------------------------------------------------- the aggregator
@@ -140,7 +161,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "key": f"agent:{agent}", "kind": "agent", "agent": agent, "name": friendly_name(agent, i),
                 "team": {"id": t["id"], "name": t["name"]} if t else None,
                 "count": 0, "since": None, "latest_at": None, "summary": "", "asks": [],
-                "parts": [], "href": "/dashboard/work", "_dm_room": None, "dm_top": 0, "_ops": [],
+                "parts": [], "href": "/dashboard/work", "_dm_room": None, "dm_top": 0, "_ops": [], "marks": [],
             },
         )  # fmt: skip
 
@@ -156,8 +177,11 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         t = i.get("team")
         return not (is_test(agent, i.get("revoked", False)) or (t and t["status"] == "archived"))
 
-    def add(c: dict[str, Any], typ: str, text: str, ref: str, at: str | None, n: int = 1) -> None:
+    def add(
+        c: dict[str, Any], typ: str, text: str, ref: str, at: str | None, n: int = 1, mark: str = ""
+    ) -> None:
         c["parts"].append({"type": typ, "text": text, "ref": ref})
+        c["marks"].append((f"{typ}:{ref}", mark or at or ""))  # what a Dismiss covers
         c["count"] += n
         if at:
             if not c["since"] or at < c["since"]:
@@ -214,7 +238,15 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
             continue
         c = card(who)
-        add(c, "dm", _text(newest["body"] if newest else ""), r["room"], r["last"], r["n"])
+        add(
+            c,
+            "dm",
+            _text(newest["body"] if newest else ""),
+            r["room"],
+            r["last"],
+            r["n"],
+            _seq(r["top"]),
+        )
         if r["first"] and (not c["since"] or r["first"] < c["since"]):
             c["since"] = r["first"]
         c["_dm_room"], c["dm_top"] = r["room"], max(c["dm_top"], r["top"])
@@ -231,21 +263,29 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             minutes = max(1, int((now - (_parse(item["since"]) or now)).total_seconds() // 60))
             n = item["n"]
             what = f"{n} messages" if n > 1 else "a message"
-            text = f"Has not read {what} from {item['sender_id']} for {minutes} min"
-            add(card(who), "unread", text, item["sender_id"], item["since"])
+            text = f"Has not read {what} from {item['sender_id']} for {minutes} min: check that it is running"
+            add(card(who), "unread", text, item["sender_id"], item["since"], mark=_seq(item["top"]))
     # 4. #ops notices: system chatter is hidden; each of the rest is its own small card, also when it names an agent: merged into
     # the agent's card it moved or vanished with whatever was done to that agent's other items
     acked = await _acked(db, owner, "ops_alert")
     since = _iso(now - timedelta(hours=OPS_HOURS))
     standalone: list[dict[str, Any]] = []
     for r in await db.fetchall(
-        "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
+        "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert, json_extract(data,'$.kind') AS data_kind FROM messages"
+        " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
         " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):
         body = r["body"] or ""
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+            continue
+        # NEEDS-SIGNAL: "Needs you: <task>" repeats the task's own row; an identity restore is already repaired
+        if (
+            str(r["alert"] or "").startswith("needs-you:")
+            or r["data_kind"] == "team_identity_restored"
+        ):
+            hide("ops", "system", 1, r["created_at"], _text(body, 80))
             continue
         if SYSTEM_LINE.match(body.strip()):
             hide("ops", "system", 1, r["created_at"], _text(body, 80))
@@ -259,6 +299,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
                 "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
                 "href": "", "_ops": [r["id"]], "body": reveal(body).strip(),  # in full: only the preview line is cut
+                "marks": [("item", "")],
             }
         )  # fmt: skip
     # TASK-241: questions waiting for one tap (shown from the ask's own row; the options are exactly what an answer carries)
@@ -270,7 +311,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         standalone.append(
             {
                 "key": f"ask:{q['id']}", "kind": "ask", "agent": None, "team": None, "count": 1, "since": q["created_at"],
-                "latest_at": q["created_at"], "summary": q["question"], "asks": [], "parts": [], "href": "", "_ops": [],
+                "latest_at": q["created_at"], "summary": q["question"], "asks": [], "parts": [], "href": "", "_ops": [], "marks": [("item", "")],
                 # the verified id is part of the name; a connector from outside says so too
                 "title": f"{friendly_name(who, info.get(who))} asks you"
                 + (f" · {q['trust_tier']} connector" if q["trust_tier"] in ("public", "external") else ""),
@@ -285,7 +326,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         standalone.append(
             {
                 "key": f"ask:{q['id']}", "kind": "ask", "agent": None, "team": None, "count": 1, "since": q["late_at"],
-                "latest_at": q["late_at"], "summary": q["text"], "asks": [], "parts": [], "href": "", "_ops": [],
+                "latest_at": q["late_at"], "summary": q["text"], "asks": [], "parts": [], "href": "", "_ops": [], "marks": [("late", "")],
                 "title": title, "ask": {"from": q["asker_id"], "question": q["question"], "late": q["text"]},
             }
         )  # fmt: skip
@@ -350,26 +391,26 @@ async def _needs_items(
     g = await _gather(db, owner, now)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
+    paused = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='paused'")
     for it in await svc.needs_you(db, app_state, owner):
         if it["kind"] in HUB_KINDS:
+            # a later pause is a new one; the others change exactly when their words do
+            since_pause = paused["updated_at"] if it["kind"] == "paused" and paused else ""
             hubby.append(
                 {
                     "key": it.get("key") or it["kind"], "kind": it["kind"], "agent": None, "team": None, "count": 1, "since": None, "latest_at": None,
                     "summary": _text(it["text"]), "title": _text(it["text"]), "asks": [], "parts": [], "href": it.get("href") or "",
-                    "_ops": [],
+                    "_ops": [], "marks": [(f"text:{_short(it['text'])}", since_pause)],
                 }
             )  # fmt: skip
-    snoozes, dones = await _ack_times(db, owner, SNOOZE), await _ack_times(db, owner, DONE)
+    snoozes, gone = await _ack_times(db, owner, SNOOZE), await _ack_times(db, owner, DISMISS)
     visible, snoozed = [], 0
     for c in g["agents"] + g["standalone"] + hubby:
         until = snoozes.get(c["key"])
         if until and until > _iso(now):
             snoozed += 1
             continue
-        d = dones.get(c["key"])
-        if d and c["latest_at"] and c["latest_at"] <= d:
-            continue
-        if d and not c["latest_at"] and c["kind"] in HUB_KINDS:
+        if dismissed(gone, c["key"], c["marks"]):
             continue
         visible.append(c)
     visible.sort(
@@ -412,6 +453,8 @@ async def build(
     from hub.console import needs_card
 
     card = await needs_card.build(db, app_state, owner, now, gathered=(items, snoozed))
+    card["system_items"] += await health_items(db, owner, system["problems"], now)
+    card["system"] = len(card["system_items"])
     needs = {
         "items": items,
         "card": card,
@@ -765,6 +808,61 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
     return {"problems": problems, "n": len(problems), "groups": groups, "healthy": healthy}
 
 
+async def health_items(
+    db: Database, owner: str, problems: list[dict[str, Any]], now: datetime
+) -> list[dict[str, Any]]:
+    """The health problems as items of the Needs-you system list, without those snoozed or dismissed. A dismissed one comes back
+    when its words change; the backup's age counts up by itself, so only its state counts there."""
+    snoozes, gone = await _ack_times(db, owner, SNOOZE), await _ack_times(db, owner, DISMISS)
+    out = []
+    for p in problems:
+        key = f"health:{p['key']}"
+        part = _short(p["state"] if p["key"] == "backup" else f"{p['state']}:{p['text']}")
+        if snoozes.get(key, "") > _iso(now) or dismissed(gone, key, [(part, "")]):
+            continue
+        out.append(
+            {"key": key, "text": p["text"], "seen": _short(key + part), "marks": [(part, "")]}
+        )
+    return out
+
+
+def _episodic(key: str) -> bool:
+    """Items that are a state of the system: it ends and comes again in the same words."""
+    return key.startswith(("health:", "directive")) or key in HUB_KINDS or key == "dod"
+
+
+async def forget_recovered(db: Database, app_state: Any, owner: str) -> None:
+    """A Dismiss is of one occurrence: once a system item is gone, its dismissal goes too, so the next one shows."""
+    refs = {ref: ref.split("\x1f")[0] for ref in await _ack_times(db, owner, DISMISS)}
+    held = {k for k in refs.values() if _episodic(k)}
+    if not held:
+        return
+    present = {
+        it.get("key") or it["kind"]
+        for it in await svc.needs_you(db, app_state, owner)
+        if it["kind"] in HUB_KINDS
+    }
+    bar = await svc.status_bar(db, app_state, owner)
+    present |= {f"health:{p['key']}" for p in bar["system"]["problems"]}
+    over = [ref for ref, key in refs.items() if key in held - present]
+    if not over:
+        return
+    async with db.write() as c:
+        for ref in over:
+            await c.execute(
+                "DELETE FROM ui_acks WHERE owner_id=? AND kind=? AND ref=?", (owner, DISMISS, ref)
+            )
+
+
+async def episodes_loop(db: Database, app_state: Any, owner: str, every_s: float = 60.0) -> None:
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            await forget_recovered(db, app_state, owner)
+        except Exception:  # the next pass tries again
+            log.exception("needs-you episode sweep failed")
+
+
 async def _earlier(
     db: Database, now: datetime, zone: ZoneInfo, done_today: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -832,7 +930,7 @@ def _until(kind: str, now: datetime, zone: ZoneInfo) -> datetime:
 def _check_key(key: str) -> None:
     if not (
         re.fullmatch(
-            r"(agent:[A-Za-z0-9._-]{1,64}|(ops|ask|task):[A-Za-z0-9]{10,40}|paused|oauth|dod|ring|directive[A-Za-z0-9:._-]{0,64})",
+            r"(agent:[A-Za-z0-9._-]{1,64}|(ops|ask|task):[A-Za-z0-9]{10,40}|paused|oauth|dod|ring|directive[A-Za-z0-9:._-]{0,64}|health:[a-z0-9-]{1,40})",
             key or "",
         )
     ):
@@ -870,15 +968,26 @@ async def snooze(
 async def done(
     db: Database, ctx: AuthContext, key: str, now: datetime | None = None, shown: dict[str, Any] | None = None
 ) -> None:  # fmt: skip
-    """Hide the card until NEWER activity and mark that agent's DMs read (the owner's cursor only). An `ops:` key marks that one
+    """Dismiss: hide the item until something new happens on it, and mark that agent's DMs read (the owner's cursor only). An `ops:` key marks that one
     notice seen; an agent's card never does. `shown` = the card as the page showed it: nothing newer than that is touched."""
     if ctx.tier != "owner":
         raise HubError(403, "only the owner can mark items done")
     _check_key(key)
     stamp = (shown or {}).get("latest_at") or _iso(now or datetime.now(UTC))
     top = shown.get("dm_top", 0) if shown else 2**62
-    await _put(db, ctx, DONE, key, stamp)
     owner = ctx.agent_id
+    marks = shown.get("marks") if shown else None
+    if marks is None:  # no page behind this call: dismiss the item as it is now
+        g = await _gather(db, owner, now or datetime.now(UTC))
+        marks = next((c["marks"] for c in g["agents"] + g["standalone"] if c["key"] == key), [])
+    async with db.write() as c:
+        for part, mark in marks:
+            await c.execute(
+                "INSERT INTO ui_acks(owner_id, kind, ref, acked_at) VALUES (?,?,?,?)"
+                " ON CONFLICT(owner_id, kind, ref) DO UPDATE SET acked_at=excluded.acked_at",
+                (owner, DISMISS, f"{key}\x1f{part}", mark),
+            )
+    await _put(db, ctx, DONE, key, stamp)  # the audit line, as before
     if key.startswith("agent:"):
         agent = key[6:]
         rows = await db.fetchall(

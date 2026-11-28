@@ -1022,10 +1022,22 @@ def needs_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         )
         return f"{said} -> {text_of(p, q('ny-notes-open'))}"
 
+    def dismiss_all() -> str:
+        p.goto(base + "/dashboard", 1.2)
+        appear(p, q("ny-dismiss-all"), "Dismiss all on a section")
+        count = "document.querySelectorAll('[data-qa=ny-row]').length"
+        before = p.js(count)
+        if out is not None:
+            p.shot(out / "needs-before-dismiss-all.png")
+        p.click(q("ny-dismiss-all"))
+        until(p, f"{count} < {before}", "the section to go")
+        return f"{before} rows -> {p.js(count)}"
+
     return [
         step(p, "needs-notice-done", notice_done, out),
         step(p, "needs-done", open_and_done, out),
         step(p, "needs-phone", phone, out, shoot=False),
+        step(p, "needs-dismiss-all", dismiss_all, out),
     ]
 
 

@@ -20,6 +20,7 @@ from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
+from hub.console import home as console_home
 from hub.console.agents_router import router as console_agents_router
 from hub.console.attachments_router import router as console_attachments_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
@@ -56,7 +57,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub
-from hub.messages import attention, roles
+from hub.messages import attention, roles, system_posts
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
@@ -193,6 +194,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             attention_task = asyncio.create_task(
                 attention.loop(db, app.state.notifier, Path(settings.heartbeat_alerts))
             )
+        # NEEDS-SIGNAL: a dismissed system item that went away is forgotten, so its next occurrence shows
+        episodes = asyncio.create_task(
+            console_home.episodes_loop(db, app.state, system_posts.OWNER)
+        )
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -212,6 +217,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            episodes.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await episodes
             role_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await role_task

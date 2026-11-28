@@ -243,13 +243,32 @@ async def collect_doorbells(
     return out
 
 
-async def stuck(db: Database) -> list[dict[str, Any]]:
-    """Rung 5, for Home: who has not read whose message, oldest first, one line per pair."""
+# This very message was pushed to a push-fed daemon that is online now. A 'delivered' receipt alone proves nothing: every
+# inbox answer writes one, the hooks' own count checks included. So only for an agent that reports no session state (no team
+# member state, no hook beacon: a daemon, not a hooked session) and whose stream or long-poll is live.
+_PUSHED = (
+    "(EXISTS (SELECT 1 FROM receipt_events e WHERE e.agent_id=ladder_items.agent_id AND e.kind='delivered' AND e.seq=ladder_items.seq)"
+    " AND NOT EXISTS (SELECT 1 FROM team_member_state s WHERE s.agent_id=ladder_items.agent_id)"
+    " AND NOT EXISTS (SELECT 1 FROM agent_beacons b WHERE b.agent_id=ladder_items.agent_id)"
+    " AND EXISTS (SELECT 1 FROM presence p WHERE p.agent_id=ladder_items.agent_id AND (p.connected=1 OR p.heartbeat_at > ?)))"
+)
+LIVE_S = 120  # a heartbeat this recent is a live long-poll
+
+
+async def stuck(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
+    """Rung 5, for the owner (Home and his notifications): who has not got whose message, oldest first, one line per pair;
+    `top` = the newest such message. NEEDS-SIGNAL, nothing he can do about it is left out: a message pushed to a live daemon,
+    one to an agent that cannot send (it can never answer), and traffic of test or probe agents on either side."""
+    from hub.console.home import is_test
+
     rows = await db.fetchall(
-        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since FROM ladder_items"
-        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) GROUP BY agent_id, sender_id ORDER BY since"
+        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top FROM ladder_items"
+        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) AND NOT {_PUSHED}"
+        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%')"
+        " GROUP BY agent_id, sender_id ORDER BY since",
+        (_iso((at or datetime.now(UTC)) - timedelta(seconds=LIVE_S)),),
     )
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if not (is_test(r["agent_id"]) or is_test(r["sender_id"]))]
 
 
 async def forget(db: Database) -> None:
