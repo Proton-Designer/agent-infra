@@ -52,6 +52,21 @@ def _digest(r: Any) -> str:
     return hashlib.sha256(json.dumps([r[k] for k in _SEEN]).encode()).hexdigest()
 
 
+def _shown(c: dict[str, Any]) -> str:
+    """The digest of what the page shows of one of the aggregator's cards; its Done and Snooze are bound to it. "Has not read ...
+    for N min" counts up by itself, so only whom it is about counts there."""
+    parts = [(p["type"], p["ref"], "" if p["type"] == "unread" else p["text"]) for p in c["parts"]]
+    said = [
+        c["key"],
+        c["count"],
+        c["latest_at"],
+        parts,
+        c.get("ask"),
+        "" if c["kind"] == "agent" else c.get("summary"),
+    ]
+    return hashlib.sha256(json.dumps(said).encode()).hexdigest()
+
+
 def stamp(key: str, seen: str) -> str:
     """What the form carries: the row's digest signed with the owner's console session, so only a page he was shown can make it."""
     return hmac.new(key.encode(), seen.encode(), hashlib.sha256).hexdigest()
@@ -176,6 +191,7 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
     base = {
         "key": c["key"], "type": c["kind"], "task_id": None, "since": c["since"], "age": c["age"], "goal": "", "goal_title": "",
         "asks": [], "team": teams.get((c.get("team") or {}).get("id", "")), "link": "Open",
+        "seen": _shown(c), "latest_at": c["latest_at"], "dm_top": c.get("dm_top", 0),
     }  # fmt: skip
     if c["kind"] == "ask":
         a = c["ask"]
@@ -212,9 +228,14 @@ async def build(db: Database, app_state: Any, owner: str, now: datetime) -> dict
         else:
             rows.append(row)
     system = 0
+    notices = []  # each #ops notice: read and cleared one by one under the system line
     for c in items:
         if c["kind"] in SYSTEM_KINDS:
             system += 1
+            if c["kind"] == "ops":
+                notices.append(
+                    {"key": c["key"], "text": c["body"], "age": c["age"], "seen": _shown(c), "latest_at": c["latest_at"]}
+                )  # fmt: skip
         elif row := _item_row(c, teams):
             rows.append(row)
     rows.sort(key=lambda r: r["since"] or "9999")  # oldest first; undated last
@@ -232,8 +253,20 @@ async def build(db: Database, app_state: Any, owner: str, now: datetime) -> dict
         "rows": rows,
         "groups": ordered,
         "system": system,
+        "notices": notices,
         "snoozed": snoozed,
     }
+
+
+async def shown_item(
+    db: Database, app_state: Any, owner: str, item: str, key: str, given: str, now: datetime
+) -> dict[str, Any]:
+    """The row or notice `item` as it is now, if `given` is the stamp of exactly that (`key` = the session's secret); else 409."""
+    card = await build(db, app_state, owner, now)
+    for r in [*card["rows"], *card["notices"]]:
+        if r["key"] == item and matches(key, r["seen"], given):
+            return r
+    raise HubError(409, CHANGED)
 
 
 def _note(action: str, form: dict[str, str], row: dict[str, Any]) -> str:

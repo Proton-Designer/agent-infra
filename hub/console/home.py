@@ -140,7 +140,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "key": f"agent:{agent}", "kind": "agent", "agent": agent, "name": friendly_name(agent, i),
                 "team": {"id": t["id"], "name": t["name"]} if t else None,
                 "count": 0, "since": None, "latest_at": None, "summary": "", "asks": [],
-                "parts": [], "href": "/dashboard/work", "_dm_room": None, "_dm_top": 0, "_ops": [],
+                "parts": [], "href": "/dashboard/work", "_dm_room": None, "dm_top": 0, "_ops": [],
             },
         )  # fmt: skip
 
@@ -217,7 +217,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         add(c, "dm", _text(newest["body"] if newest else ""), r["room"], r["last"], r["n"])
         if r["first"] and (not c["since"] or r["first"] < c["since"]):
             c["since"] = r["first"]
-        c["_dm_room"], c["_dm_top"] = r["room"], max(c["_dm_top"], r["top"])
+        c["_dm_room"], c["dm_top"] = r["room"], max(c["dm_top"], r["top"])
         c["href"] = f"/dashboard/channels/{r['room']}"
     # TASK-232: a permission prompt nobody has answered (from the hooks' own report; gone as soon as the session works again)
     for who, since_at in await hook_presence.long_waits(db):
@@ -258,7 +258,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "key": f"ops:{r['id']}", "kind": "ops", "agent": None, "team": None, "count": 1,
                 "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
                 "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
-                "href": "", "_ops": [r["id"]],
+                "href": "", "_ops": [r["id"]], "body": _text(body, 900),
             }
         )  # fmt: skip
     # TASK-241: questions waiting for one tap (shown from the ask's own row; the options are exactly what an answer carries)
@@ -867,21 +867,24 @@ async def snooze(
     return when
 
 
-async def done(db: Database, ctx: AuthContext, key: str, now: datetime | None = None) -> None:
+async def done(
+    db: Database, ctx: AuthContext, key: str, now: datetime | None = None, shown: dict[str, Any] | None = None
+) -> None:  # fmt: skip
     """Hide the card until NEWER activity and mark that agent's DMs read (the owner's cursor only). An `ops:` key marks that one
-    notice seen; an agent's card never does."""
+    notice seen; an agent's card never does. `shown` = the card as the page showed it: nothing newer than that is touched."""
     if ctx.tier != "owner":
         raise HubError(403, "only the owner can mark items done")
     _check_key(key)
-    stamp = _iso(now or datetime.now(UTC))
+    stamp = (shown or {}).get("latest_at") or _iso(now or datetime.now(UTC))
+    top = shown.get("dm_top", 0) if shown else 2**62
     await _put(db, ctx, DONE, key, stamp)
     owner = ctx.agent_id
     if key.startswith("agent:"):
         agent = key[6:]
         rows = await db.fetchall(
             "SELECT mb.room_id AS room, MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-            " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id=? WHERE mb.agent_id=? GROUP BY mb.room_id",
-            (agent, owner),
+            " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.seq <= ? AND m.sender_id=? WHERE mb.agent_id=? GROUP BY mb.room_id",
+            (top, agent, owner),
         )
         async with db.write() as c:
             for r in rows:

@@ -3,6 +3,8 @@ snooze/done through the page, owner only, and the old Home kept at /dashboard/ac
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from hub.console.home_cmd import DEFAULT_TARGET, CommandError, parse_command
@@ -111,17 +113,25 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
     assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]
     shown = (await c.get("/dashboard/fragments/home?hidden=1")).text
     assert "redteam" in shown and "Hide them again" in shown
-    r = await c.post(
-        "/dashboard/home/snooze", data={"key": "agent:real1-lead-1", "until": "tonight"}, headers=HX
+    seen = re.search(
+        r'name="key" value="agent:real1-lead-1"><input type="hidden" name="seen" value="([0-9a-f]+)"',
+        frag,
     )
+    assert seen
+    mine = {"key": "agent:real1-lead-1", "seen": seen[1]}  # the stamp of what the page showed
+    r = await c.post("/dashboard/home/snooze", data={**mine, "until": "tonight"}, headers=HX)
     assert (
         r.status_code == 200 and "Nothing needs you right now." in r.text and "1 snoozed" in r.text
     )
-    r2 = await c.post("/dashboard/home/done", data={"key": "agent:real1-lead-1"}, headers=HX)
+
+    async def show_again() -> None:
+        async with hub.db.write() as db:  # a snoozed card has no buttons
+            await db.execute("DELETE FROM ui_acks")
+
+    await show_again()
+    bad = await c.post("/dashboard/home/snooze", data={**mine, "until": "never"}, headers=HX)
+    r2 = await c.post("/dashboard/home/done", data=mine, headers=HX)
     assert r2.status_code == 200
-    bad = await c.post(
-        "/dashboard/home/snooze", data={"key": "agent:real1-lead-1", "until": "never"}, headers=HX
-    )
     assert bad.status_code == 422
 
 

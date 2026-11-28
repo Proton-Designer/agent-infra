@@ -87,16 +87,18 @@ async def home_fragment(
 
 
 async def _home_cards(
-    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = "", status: int = 200
+    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = "", status: int = 200,
+    notes_open: bool = False,
 ) -> HTMLResponse:  # fmt: skip
     data = await home.build(get_db(request), request.app.state, ctx, include_hidden=hidden)
     key = request.cookies.get(auth.COOKIE, "")
-    for row in data["needs"]["card"]["rows"]:
-        if row["type"] == "task":
-            row["stamp"] = needs_card.stamp(
-                key, row["seen"]
-            )  # what this page showed him; his buttons send it back
-    page = render(request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error)
+    for row in [*data["needs"]["card"]["rows"], *data["needs"]["card"]["notices"]]:
+        row["stamp"] = needs_card.stamp(
+            key, row["seen"]
+        )  # what this page showed him; his buttons send it back
+    page = render(
+        request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error, notes_open=notes_open
+    )  # fmt: skip
     page.status_code = status
     return page
 
@@ -183,16 +185,10 @@ async def snooze(
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    if key.startswith("task:"):  # putting a card away is bound to what he saw of it too
-        rows = await needs_card.task_rows(
-            get_db(request), ctx.agent_id, datetime.now(UTC), only=key[5:]
-        )
-        if not rows or not needs_card.matches(
-            request.cookies.get(auth.COOKIE, ""), rows[0]["seen"], seen
-        ):
-            return await _home_cards(
-                request, ctx, error=f"Not done: {needs_card.CHANGED}", status=409
-            )
+    try:  # putting a card away is bound to what he saw of it too
+        await _shown(request, ctx, key, seen)
+    except HubError:
+        return await _home_cards(request, ctx, error=f"Not done: {needs_card.CHANGED}", status=409)
     try:
         await home.snooze(get_db(request), ctx, key, until)
     except HubError as e:
@@ -219,16 +215,33 @@ async def answer_ask(
     return await home_fragment(request, 0, ctx)
 
 
+async def _shown(request: Request, ctx: AuthContext, item: str, seen: str) -> dict[str, Any]:
+    cookie = request.cookies.get(auth.COOKIE, "")
+    return await needs_card.shown_item(
+        get_db(request), request.app.state, ctx.agent_id, item, cookie, seen, datetime.now(UTC)
+    )
+
+
 @router.post("/home/done", response_class=HTMLResponse)
 async def done(
-    request: Request, key: str = Form(max_length=200), ctx: AuthContext = Depends(auth.owner)
+    request: Request,
+    key: str = Form(max_length=200),
+    seen: str = Form("", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    notes = key.startswith("ops:")  # the notices list stays open for the next one
     try:
-        await home.done(get_db(request), ctx, key)
+        shown = await _shown(request, ctx, key, seen)
+    except HubError:
+        return await _home_cards(
+            request, ctx, error=f"Not done: {needs_card.CHANGED}", status=409, notes_open=notes
+        )
+    try:
+        await home.done(get_db(request), ctx, key, shown=shown)
     except HubError as e:
         raise HTTPException(e.status_code, detail=e.detail) from None
-    return await home_fragment(request, 0, ctx)
+    return await _home_cards(request, ctx, notes_open=notes)
 
 
 @router.post("/home/needs/act", response_class=HTMLResponse)
