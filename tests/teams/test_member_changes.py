@@ -106,3 +106,16 @@ async def test_on_an_adopted_team_only_what_the_hub_adds_is_the_host_s(hub):
     assert await hub.db.fetchone(
         "SELECT 1 FROM provision_runs WHERE team_id='agent-hub' AND action='archive' AND state='requested'"
     )
+
+
+async def test_a_team_lead_cannot_make_an_adopted_team_s_host_start_anything(hub):
+    lead = await hub.make("lead-x", scopes=["hub:read", "hub:send", "hub:tasks", "hub:directives"])
+    c, h = hub.client, hub.h(hub.admin)
+    assert (await c.post("/v1/teams", headers=h, json=adopted())).status_code in (200, 201)
+    before = await hub.db.fetchone("SELECT COUNT(*) AS n FROM provision_runs")
+    r = await c.post("/v1/teams/agent-hub/members", headers=hub.h(lead), json=new("lead-x"))
+    assert r.status_code == 403 and "only the owner" in r.text, r.text
+    assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM team_members WHERE managed=1"))[
+        "n"
+    ] == 0
+    assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM provision_runs"))["n"] == before["n"]

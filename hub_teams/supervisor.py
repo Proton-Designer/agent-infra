@@ -249,6 +249,8 @@ class TeamSupervisor:
             sid = identity.restorable_session(
                 launcher.member_dir(spec, m), m.session_id, self._transcript
             )
+            # one the host runs that never came up has nothing to resume: it is started fresh
+            sid = sid or (m.session_id if m.managed else None)
             why = (
                 self._session_in_use(spec, m, sid, procs)
                 if sid
@@ -698,13 +700,14 @@ class TeamSupervisor:
         self.reg.save(new, status)
         old_ids = {m.agent_id: m for m in old.members} if old else {}
         mem = self.reg.memory(new.slug)
+        down: list[str] = []  # added members that did not come up
         for m in new.members:
             prev = old_ids.get(m.agent_id)
             if prev is None:
                 if new.observed(m):
                     continue
                 if status == "running":
-                    self.launcher.launch(new, [m])
+                    down += self.launcher.launch(new, [m]).failed
                 elif status == "paused":
                     mem.setdefault("start_on_resume", []).append(m.agent_id)
             elif (prev.model != m.model or prev.effort != m.effort) and not new.adopted:
@@ -726,7 +729,7 @@ class TeamSupervisor:
                     self._retire(old, m)
         self.reg.save_memory(new.slug, mem)
         self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
-        return ""
+        return f"added but not up: {', '.join(down)}" if down else ""
 
     def _retire(self, spec: TeamSpec, m: Member) -> None:
         """A member the host runs leaves: its session ends, and its identity must not outlive it (revoke; 404 = already gone) nor
@@ -735,8 +738,11 @@ class TeamSupervisor:
         try:
             self.api.revoke_agent(m.agent_id)
         except ApiError as e:
-            if e.status != 404:
+            if (
+                e.status != 404
+            ):  # still live on the hub: keep its Keychain item, so it is not a token nobody holds
                 self.log("revoke_failed", member=m.agent_id, error=str(e))
+                return
         self.prov.store.delete(m.agent_id)
 
     def _end_member(self, spec: TeamSpec, m: Member) -> None:

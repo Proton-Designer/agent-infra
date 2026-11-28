@@ -775,6 +775,7 @@ async def host_removal(db: Database, team_id: str, mode: str) -> bool:
 
 
 _HOSTED_SQL = "SELECT 1 FROM team_members WHERE team_id=? AND managed=1 AND removed_at IS NULL"
+_EVER_HOSTED_SQL = "SELECT 1 FROM team_members WHERE team_id=? AND managed=1"
 
 
 async def _host_has_work(c: Any, team_id: str, mode: str) -> bool:
@@ -782,7 +783,11 @@ async def _host_has_work(c: Any, team_id: str, mode: str) -> bool:
     if mode != "adopted":
         return await _ever_provisioned(c, team_id)
     async with c.execute(_HOSTED_SQL, (team_id,)) as cur:
-        return await cur.fetchone() is not None
+        if await cur.fetchone() is not None:
+            return True
+    # one was removed and the host has not done that yet: its session and identity are still there
+    async with c.execute(_EVER_HOSTED_SQL, (team_id,)) as cur:
+        return await cur.fetchone() is not None and await provision.open_run(c, team_id) is not None
 
 
 _PROVISIONED_SQL = (
@@ -851,6 +856,13 @@ async def add_member(
     agent_id = spec.get("agent_id")
     # on an adopted team a member the hub makes up is the host's to start and stop; a named one already runs by itself
     managed = int(team["mode"] == "adopted" and agent_id is None)
+    if managed and not cm.is_owner(
+        ctx
+    ):  # it creates an identity and starts a session: the owner's call alone
+        raise HubError(
+            403,
+            "This team runs on its own: only the owner can add an agent the host starts. Name an agent that already runs.",
+        )
     if agent_id is None:
         n = 1 + sum(
             1

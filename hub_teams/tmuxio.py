@@ -1,6 +1,7 @@
 """tmux access for the launcher and the supervisor (one class, so tests drive a real scratch tmux or a fake).
 
-Targets are `=<session>:<window>` (the `=` makes the session name an EXACT match: a bare `team-a` would prefix-match `team-ab`).
+Targets are `=<session>:=<window>`: each `=` makes that name an EXACT match (a bare `team-a` would prefix-match `team-ab`, and the
+window `engineer-1` of a gone member would hit `engineer-10`).
 Only argv lists are executed (no shell); text typed into a pane is sent with `-l` (literal), then Enter separately.
 """
 
@@ -26,7 +27,7 @@ class Tmux:
     def target(session: str, window: str = "") -> str:
         if not SESSION_RE.fullmatch(session) or (window and not WINDOW_RE.fullmatch(window)):
             raise ValueError("bad tmux session/window name")
-        return f"={session}:{window}" if window else f"={session}"
+        return f"={session}:={window}" if window else f"={session}"
 
     def has_session(self, session: str) -> bool:
         return self._run("has-session", "-t", self.target(session)).returncode == 0

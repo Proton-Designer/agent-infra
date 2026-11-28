@@ -85,7 +85,7 @@ def test_on_an_adopted_team_the_host_runs_only_the_member_added_from_the_console
 
 def test_a_hosted_member_may_not_take_a_window_of_the_team_s_own(tmp_path):
     payload = {
-        "team": {"id": "tt1", "name": "T", "home_dir": str(tmp_path), "host": "mini", "mode": "adopted", "tmux_session": "s"},
+        "team": {"id": "tt1", "name": "T", "home_dir": str(tmp_path / "h"), "host": "mini", "mode": "adopted", "tmux_session": "s"},
         "run": {"id": "R"},
         "members": [
             {"agent_id": "tt1-lead-1", "role_key": "lead", "model": "opus", "tmux_target": "s:tt1-engineer-1"},
@@ -99,3 +99,17 @@ def test_a_hosted_member_may_not_take_a_window_of_the_team_s_own(tmp_path):
         assert "window name" in str(e)
     else:
         raise AssertionError("accepted")
+
+
+@needs_tmux
+def test_a_gone_window_never_stands_for_a_longer_named_one(rig):  # engineer-1 and engineer-10
+    session = f"team-{rig.slug}"
+    rig.home.mkdir(parents=True, exist_ok=True)
+    assert rig.tmux.new_session(session, "keep", str(rig.home), "sleep 600")
+    assert rig.tmux.new_window(session, "engineer-10", str(rig.home), "sleep 600")
+    rig.tmux.kill_window(session, "engineer-1")
+    assert rig.tmux.windows(session) == ["keep", "engineer-10"]
+    # reading it gets nothing either (display-message would answer for another pane: callers ask windows() first)
+    assert rig.tmux.pane(session, "engineer-1") == ""
+    rig.tmux.kill_window(session, "engineer-10")
+    assert rig.tmux.windows(session) == ["keep"]
