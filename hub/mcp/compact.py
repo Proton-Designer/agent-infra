@@ -52,6 +52,22 @@ def _data_line(data: Any) -> str | None:
     return _line(text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
 
 
+def _not_repeated(kind: Any, body: str, data: Any) -> Any:
+    """A task post's data names the title and spec its text already is: only what the text does not say is shown (inputs ...)."""
+    task = (
+        data.get("task")
+        if kind == "task" and isinstance(data, dict) and set(data) == {"task"}
+        else None
+    )
+    if not isinstance(task, dict):
+        return data
+    left = {
+        k: v for k, v in task.items()
+        if v not in (None, "", [], {}) and not (k in ("title", "spec") and isinstance(v, str) and v.strip() in body)
+    }  # fmt: skip
+    return {"task": left} if left else None
+
+
 def code(env: dict[str, Any]) -> str:
     if env.get("trust") == "owner_verified":
         return "O"
@@ -78,7 +94,7 @@ def render(env: dict[str, Any], me: str | None = None, whole: bool = False) -> s
         parts.append(f"via:{_token(str(sender['via']).replace('/', '.'), 70)}")
     if env.get("to_role"):  # TASK-242
         parts.append(f"via-role:{_token(str(env['to_role']).rstrip('@'), 40)}@")
-    data = env.get("data")
+    data = _not_repeated(env.get("kind"), body, env.get("data"))
     said = _data_line(data)
     size = len(said.encode()) if said is not None else 0
     mine = addressed(env, me)

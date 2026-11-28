@@ -15,6 +15,7 @@ from hub_channel.context import ContextReporter
 from hub_channel.link import HubLink
 from hub_channel.push import Pusher
 from hub_channel.server import MAX_LINE, ChannelServer
+from hub_channel.standdown import other_server
 from hub_channel.token import resolve_token
 
 
@@ -51,7 +52,14 @@ async def amain() -> None:
             await loop.run_in_executor(None, os.write, 1, data)
 
     link = HubLink(settings.mcp_url, lambda: resolve_token(settings))
-    server = ChannelServer(link, settings, write)
+    stood_down = (
+        other_server()
+    )  # the plugin's copy beside the session's own hub server does nothing at all
+    server = ChannelServer(link, settings, write, stood_down)
+    if stood_down:
+        logging.getLogger("hub_channel").info("standing down: the session has its own hub server")
+        await server.serve(reader)
+        return
     await link.start()
     pusher_task = (
         asyncio.create_task(Pusher(link, server, settings).run()) if settings.push else None
