@@ -15,6 +15,7 @@ from tests.teams.conftest import Team, hub, make_team  # noqa: F401
 pytestmark = pytest.mark.asyncio
 NAME = "Knowledge Graph 2.0"
 CONTROLS = "/dashboard/fragments/teams/kg2/controls"
+HIERARCHY = "/dashboard/fragments/teams/kg2/hierarchy"
 
 
 async def runs(t: Team) -> list[tuple[str, str]]:
@@ -275,6 +276,59 @@ async def test_delete_waits_for_a_pending_run_shows_its_steps_and_says_why_the_f
         "The folder was kept: work that exists only here (.: stashed changes)" in r.text
         and "data-post" not in r.text
     )
+    note = (await c.get(HIERARCHY)).text  # the host reported no charter step: no folder is made up
+    assert "nothing runs" in note and "The host named no archive folder" in note
+    assert "data-tree" not in note and "moved to the Trash" not in note
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra", "said"),
+    [
+        ("archive", [], "Archive folder on mini: <code>"),
+        (
+            "delete",
+            [("delete", "ok", "moved kg to the Trash (kg-teamdelete-20261128)")],
+            "was moved to the Trash on mini, with its archive folder",
+        ),
+    ],
+)
+async def test_an_archived_team_says_so_where_its_chart_was(hub, kind, extra, said):
+    t, c = await running_team(hub)
+    assert "data-tree" in (await c.get(HIERARCHY)).text
+    assert "click a node" in (await c.get("/dashboard/agents/teams/kg2")).text
+    form = {"kind": kind, "confirm": "yes", "typed": NAME}
+    assert (
+        await c.post("/dashboard/agents/teams/kg2/remove", data=form, headers=HX)
+    ).status_code == 200
+    charter = (
+        "charter",
+        "ok",
+        "charter kept in .agent-team.archived-20261128-2; CLAUDE.md block removed",
+    )
+    run = (await runs(t))[-1][0]
+    assert (await t.call("owner", "POST", f"/v1/provision-runs/{run}/claim")).status_code == 200
+    for name, state, detail in [charter, *extra]:
+        body = {"step": name, "state": state, "detail": detail}
+        await t.call("owner", "POST", f"/v1/provision-runs/{run}/steps", json=body)
+    finish = {"state": "succeeded", "team_status": "archived"}
+    assert (
+        await t.call("owner", "POST", f"/v1/provision-runs/{run}/finish", json=finish)
+    ).status_code == 200
+    note = (await c.get(HIERARCHY)).text
+    assert "<b>Archived Today, nothing runs.</b>" in note and said in note
+    assert ".agent-team.archived-20261128-2</code>" in note and "data-tree" not in note
+    assert "click a node" not in (await c.get("/dashboard/agents/teams/kg2")).text
+
+
+async def test_a_team_no_host_set_up_is_archived_in_records_only(hub):
+    await make_team(hub)
+    c = await login(hub)
+    form = {"kind": "archive", "confirm": "yes"}
+    assert (
+        await c.post("/dashboard/agents/teams/kg2/remove", data=form, headers=HX)
+    ).status_code == 200
+    note = (await c.get(HIERARCHY)).text
+    assert "Only the hub's records were archived: nothing on mini was changed" in note
 
 
 async def test_the_pending_list_is_not_filled_by_finished_runs(hub):

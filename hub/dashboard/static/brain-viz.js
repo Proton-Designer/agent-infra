@@ -888,7 +888,7 @@
   el.stage.addEventListener("pointerdown", function (e) {   // after the handler above, which resets S.panMoved
     if (!on2d() || e.target !== el.canvas.querySelector("canvas")) return;
     var p = at(e), pan = e.button === 2 || (e.button === 0 && e.ctrlKey);
-    el.canvas.focus({ preventScroll: true });
+    el.canvas.classList.add("by-pointer"); el.canvas.focus({ preventScroll: true });   // focused for the keys, with no ring after a click or touch
     if (e.pointerType === "touch") {
       G2.touches[e.pointerId] = p;
       if (Object.keys(G2.touches).length > 1) { G2.drag = null; G2.pinch = spread(two()); S.panMoved = true; return; }
@@ -920,8 +920,10 @@
     var now = performance.now(); if (!Core.wheelIsPan(e, G2.panWheelAt, now)) return;   // zoom: the library's own
     e.preventDefault(); e.stopPropagation(); G2.panWheelAt = now; panView(-e.deltaX, -e.deltaY);
   }, { capture: true, passive: false });
+  el.canvas.addEventListener("blur", function () { el.canvas.classList.remove("by-pointer"); });
   el.canvas.addEventListener("keydown", function (e) {
     if (!on2d() || e.metaKey || e.ctrlKey || e.altKey) return;
+    el.canvas.classList.remove("by-pointer");   // from the keyboard on, the ring shows where the keys go
     var k = e.key.toLowerCase(), step = 60, pan = { arrowleft: [step, 0], arrowright: [-step, 0], arrowup: [0, step], arrowdown: [0, -step] }[k];
     if (k === "q") turnView(-Math.PI / 12); else if (k === "e") turnView(Math.PI / 12); else if (pan) panView(pan[0], pan[1]); else return;
     e.preventDefault();
