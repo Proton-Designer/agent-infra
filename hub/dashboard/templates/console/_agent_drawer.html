@@ -50,7 +50,7 @@
 </section>
 <section class="dc"><h4>Wake</h4>
 {% if c %}<p>Mode: {{ c.wake }}</p>{% endif %}
-{% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
+{% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {% if w.why %}{{ w.why }}{% else %}{{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
 </section>
 <section class="dc"><h4>Audit</h4>
 {% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}
