@@ -87,10 +87,18 @@ async def home_fragment(
 
 
 async def _home_cards(
-    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = ""
-) -> HTMLResponse:
+    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = "", status: int = 200
+) -> HTMLResponse:  # fmt: skip
     data = await home.build(get_db(request), request.app.state, ctx, include_hidden=hidden)
-    return render(request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error)
+    key = request.cookies.get(auth.COOKIE, "")
+    for row in data["needs"]["card"]["rows"]:
+        if row["type"] == "task":
+            row["stamp"] = needs_card.stamp(
+                key, row["seen"]
+            )  # what this page showed him; his buttons send it back
+    page = render(request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error)
+    page.status_code = status
+    return page
 
 
 @router.get("/fragments/digest", response_class=HTMLResponse)
@@ -171,9 +179,20 @@ async def snooze(
     request: Request,
     key: str = Form(max_length=200),
     until: str = Form(max_length=20),
+    seen: str = Form("", max_length=64),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
+    if key.startswith("task:"):  # putting a card away is bound to what he saw of it too
+        rows = await needs_card.task_rows(
+            get_db(request), ctx.agent_id, datetime.now(UTC), only=key[5:]
+        )
+        if not rows or not needs_card.matches(
+            request.cookies.get(auth.COOKIE, ""), rows[0]["seen"], seen
+        ):
+            return await _home_cards(
+                request, ctx, error=f"Not done: {needs_card.CHANGED}", status=409
+            )
     try:
         await home.snooze(get_db(request), ctx, key, until)
     except HubError as e:
@@ -215,19 +234,20 @@ async def done(
 @router.post("/home/needs/act", response_class=HTMLResponse)
 async def needs_act(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     """A button on a Needs-you task row. Owner session and CSRF; who acts comes from the session, never from the form. A refusal
-    is shown on the card (200), so what he typed elsewhere is not replaced by an error page."""
+    is shown on the card, never as an error page: 409 with the card re-rendered when what he saw has changed, else 200."""
     auth.check_csrf(request)
     form = {k: str(v)[:4000] for k, v in (await request.form()).items()}
     try:
         sent = await needs_card.act(
             get_db(request), request.app.state, ctx, form.get("task_id", "")[:40], form.get("action", "")[:12], form,
-            datetime.now(UTC),
+            datetime.now(UTC), request.cookies.get(auth.COOKIE, ""),
         )  # fmt: skip
     except (HubError, HTTPException) as e:
         detail = (
             e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
         )
-        return await _home_cards(request, ctx, error=f"Not done: {detail}")
+        status = 409 if detail == needs_card.CHANGED else 200
+        return await _home_cards(request, ctx, error=f"Not done: {detail}", status=status)
     return await _home_cards(request, ctx, sent=sent)
 
 

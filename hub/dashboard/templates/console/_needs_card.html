@@ -15,7 +15,7 @@
 {% if r.message %}<div class="ny-msg">{{ r.message }}</div>{% endif %}
 {% if r.type == "task" %}
 <form class="ny-act" hx-post="/dashboard/home/needs/act" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button">
-<input type="hidden" name="task_id" value="{{ r.task_id }}">
+<input type="hidden" name="task_id" value="{{ r.task_id }}"><input type="hidden" name="seen" value="{{ r.stamp }}">
 {% if r.kind == "answer" and r.asks %}<div class="ny-qf">{% for a in r.asks %}<label for="a{{ loop.index }}-{{ r.task_id }}">{{ a }}</label><input id="a{{ loop.index }}-{{ r.task_id }}" name="a{{ loop.index }}" maxlength="400" data-qa="ny-ask">{% endfor %}</div>{% endif %}
 <textarea name="note" maxlength="2000" aria-label="{{ 'Your answer' if r.kind == 'answer' else 'Optional note' }}" placeholder="{{ 'Your answer' if r.kind == 'answer' and not r.asks else 'Optional note' }}"></textarea>
 <div class="ny-btns">
@@ -31,7 +31,7 @@
 <div class="ny-more">
 {% if r.href %}<a class="ny-btn ghost" href="{{ r.href }}">{{ r.link }} ↗</a>{% endif %}
 <details class="hm-menu"><summary class="ny-btn ghost">Snooze ▾</summary><div class="hm-pop">
-{% for u, label in (("1h", "1 hour"), ("tonight", "Remind me tonight"), ("morning", "Tomorrow 9:00"), ("nextweek", "Next week")) %}<form class="inline" hx-post="/dashboard/home/snooze" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="until" value="{{ u }}"><button type="submit" class="hm-link">{{ label }}</button></form>{% endfor %}
+{% for u, label in (("1h", "1 hour"), ("tonight", "Remind me tonight"), ("morning", "Tomorrow 9:00"), ("nextweek", "Next week")) %}<form class="inline" hx-post="/dashboard/home/snooze" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="until" value="{{ u }}">{% if r.stamp %}<input type="hidden" name="seen" value="{{ r.stamp }}">{% endif %}<button type="submit" class="hm-link">{{ label }}</button></form>{% endfor %}
 </div></details>
 {% if r.type != "task" and (r.type != "ask" or r.ask.late) %}<form class="inline" hx-post="/dashboard/home/done" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><button type="submit" class="ny-btn ghost">Done</button></form>{% endif %}
 </div>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -80,6 +81,15 @@ async def rows(hub):
     }
 
 
+async def seen(c, mid) -> str:
+    """The stamp the page showed for this task's row ("" when it has none)."""
+    html = (await c.get("/dashboard/fragments/home")).text
+    m = re.search(
+        rf'name="task_id" value="{mid}"><input type="hidden" name="seen" value="([0-9a-f]+)"', html
+    )
+    return m.group(1) if m else ""
+
+
 async def state_of(hub, mid):
     r = await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mid,))
     assert r is not None
@@ -138,9 +148,12 @@ async def test_snooze_hides_a_task_row_until_its_time(hub):
     await setup(hub)
     mid = await card_task(hub, "Later", reason="please")
     c = await login(hub)
+    stamp = await seen(c, mid)  # once: a snoozed row is no longer shown
     for until in ("1h", "tonight", "morning", "nextweek"):
         r = await c.post(
-            "/dashboard/home/snooze", data={"key": f"task:{mid}", "until": until}, headers=HX
+            "/dashboard/home/snooze",
+            data={"key": f"task:{mid}", "until": until, "seen": stamp},
+            headers=HX,
         )
         assert r.status_code == 200 and "1 snoozed" in r.text and "Later" not in r.text, until
     monday = home._until("nextweek", datetime(2026, 11, 28, 15, tzinfo=UTC), home.ZoneInfo("UTC"))
@@ -157,9 +170,8 @@ async def test_each_button_moves_the_right_task_and_speaks_as_the_owner(hub):
     c = await login(hub)
 
     async def press(task, action, **form):
-        return await c.post(
-            ACT, data={"task_id": task, "action": action, "from": "eng-a", **form}, headers=HX
-        )
+        data = {"task_id": task, "action": action, "from": "eng-a", "seen": await seen(c, task)}
+        return await c.post(ACT, data={**data, **form}, headers=HX)
 
     for task, action, form, state in (
         (ok, "approve", {}, "completed"),
@@ -197,6 +209,7 @@ async def test_actions_need_the_owner_session_csrf_and_a_card_that_still_waits(h
     body = {"task_id": mid, "action": "done"}
     assert (await client(hub.app).post(ACT, data=body, headers=HX)).status_code == 401
     c = await login(hub)
+    body["seen"] = await seen(c, mid)
     assert (await c.post(ACT, data=body)).status_code == 403  # no HX-Request
     assert (
         await c.post(ACT, data=body, headers={**HX, "origin": "http://evil.example"})
@@ -205,9 +218,12 @@ async def test_actions_need_the_owner_session_csrf_and_a_card_that_still_waits(h
         r = await c.post(ACT, data={**body, "action": action}, headers=HX)
         assert r.status_code == 200 and "Not done:" in r.text, action
     assert await state_of(hub, mid) == "input_required"
-    assert "Not done:" in (await c.post(ACT, data={**body, "task_id": "01NOPE"}, headers=HX)).text
+    for wrong in ({"task_id": "01NOPE"}, {"seen": ""}, {"seen": "0" * 64}, {"seen": "é"}):
+        r = await c.post(ACT, data={**body, **wrong}, headers=HX)
+        assert r.status_code == 409 and "changed since you saw it" in r.text, wrong
+    assert await state_of(hub, mid) == "input_required"
     assert "Sent to" in (await c.post(ACT, data=body, headers=HX)).text
-    assert "no longer waits" in (await c.post(ACT, data=body, headers=HX)).text
+    assert "changed since you saw it" in (await c.post(ACT, data=body, headers=HX)).text
 
 
 async def test_peer_text_is_escaped_and_a_plain_task_can_be_answered(hub):
@@ -226,5 +242,123 @@ async def test_peer_text_is_escaped_and_a_plain_task_can_be_answered(hub):
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/home")).text
     assert "<script>x" not in html and "<img src=x" not in html and "&lt;script&gt;" in html
-    r = await c.post(ACT, data={"task_id": mid, "action": "answer", "note": "fine"}, headers=HX)
+    data = {"task_id": mid, "action": "answer", "note": "fine", "seen": await seen(c, mid)}
+    r = await c.post(ACT, data=data, headers=HX)
     assert "Sent to" in r.text and await state_of(hub, mid) == "working"
+
+
+async def reblock(hub, mid, reason, who="eng-a"):
+    """What an assignee can do on its own: close its blocker and open another with different words."""
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
+            (now(), who, mid),
+        )
+        await c.execute(
+            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at) VALUES (?,?,'owner','ayman',?,?,?)",
+            (new_id(), mid, reason, who, now()),
+        )
+        await c.execute(
+            "UPDATE tasks SET state='input_required', updated_at=? WHERE message_id=?", (now(), mid)
+        )
+
+
+async def heard_by(hub, agent):
+    got = await fetch_inbox(hub.db, agent, since=0, room=None, mentions_only=True, limit=50)
+    return [m for m in got if m["kind"] == "task_update" and m["from"]["id"] == "ayman"]
+
+
+async def test_what_changed_after_he_read_it_is_refused_for_every_button(hub):
+    """eng3's probe: the words are swapped while the row is open; his "yes" must not land on the new question."""
+    await setup(hub)
+    ask = await card_task(
+        hub, "Setup", reason="two checks", spec="1. Is Xcode installed?\n2. Is brew installed?"
+    )
+    chore = await card_task(hub, "Chore", reason="sign up at the site")
+    review = await card_task(hub, "Package", state="review", poster="ayman")
+    later = await card_task(hub, "Later", reason="please")
+    c = await login(hub)
+    old = {m: await seen(c, m) for m in (ask, chore, review, later)}
+    assert all(old.values())
+    await reblock(hub, ask, "1. May I delete the production database?\n2. May I force push main?")
+    await reblock(hub, chore, "wire the money")
+    await reblock(hub, later, "something urgent now")
+    async with hub.db.write() as cur:  # the work under review moved on
+        await cur.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (now() + "x", review))
+
+    for mid, action, form in ((ask, "answer", {"a1": "yes", "a2": "yes"}), (chore, "done", {}),
+                              (review, "approve", {}), (review, "changes", {"note": "no"})):  # fmt: skip
+        r = await c.post(
+            ACT, data={"task_id": mid, "action": action, "seen": old[mid], **form}, headers=HX
+        )
+        assert r.status_code == 409 and "changed since you saw it" in r.text, action
+    assert "May I delete the production database?" in r.text  # the card comes back as it is now
+    r = await c.post(
+        "/dashboard/home/snooze",
+        data={"key": f"task:{later}", "until": "1h", "seen": old[later]},
+        headers=HX,
+    )
+    assert r.status_code == 409 and "something urgent now" in r.text
+    assert [await state_of(hub, m) for m in (ask, chore, review, later)] == [
+        "input_required",
+        "input_required",
+        "review",
+        "input_required",
+    ]
+    assert await heard_by(hub, "eng-a") == []
+    # read again, then it works; snooze too
+    r = await c.post(
+        "/dashboard/home/snooze",
+        data={"key": f"task:{later}", "until": "1h", "seen": await seen(c, later)},
+        headers=HX,
+    )
+    assert r.status_code == 200 and "Later" not in await rows(hub)
+    r = await c.post(
+        ACT, data={"task_id": chore, "action": "done", "seen": await seen(c, chore)}, headers=HX
+    )
+    assert r.status_code == 200 and await state_of(hub, chore) == "working"
+
+
+async def test_a_swap_between_the_check_and_the_write_is_refused_too(hub, monkeypatch):
+    await setup(hub)
+    mid = await card_task(hub, "Raced", reason="sign up")
+    review = await card_task(hub, "Raced review", state="review", poster="ayman")
+    c = await login(hub)
+    real = needs_card.task_rows
+    for task, action in ((mid, "done"), (review, "approve")):
+        data = {"task_id": task, "action": action, "seen": await seen(c, task)}
+        raced = []
+
+        async def swap_after_reading(db, owner, when, only=None, task=task, raced=raced):
+            found = await real(db, owner, when, only)
+            if only == task and not raced:
+                raced.append(True)
+                async with db.write() as cur:
+                    await cur.execute(
+                        "UPDATE tasks SET updated_at=? WHERE message_id=?", (now() + "x", task)
+                    )
+            return found
+
+        monkeypatch.setattr(needs_card, "task_rows", swap_after_reading)
+        r = await c.post(ACT, data=data, headers=HX)
+        monkeypatch.setattr(needs_card, "task_rows", real)
+        assert raced and r.status_code == 409, action
+    assert await state_of(hub, mid) == "input_required" and await state_of(hub, review) == "review"
+    assert await heard_by(hub, "eng-a") == []
+
+
+async def test_only_what_waits_for_him_is_a_row(hub):
+    await setup(hub)
+    await card_task(
+        hub, "Between agents", poster="lead-a"
+    )  # input_required, no blocker: lead-a asked, not Ayman
+    await card_task(hub, "Loose between agents", team=None, who="solo", poster="lead-a")
+    mine = await card_task(hub, "He posted it", poster="ayman")
+    await card_task(hub, "Blocked on him", reason="please")
+    assert set(await rows(hub)) == {"He posted it", "Blocked on him"}
+    async with hub.db.write() as c:  # blocked on another agent, even on his own task
+        await c.execute(
+            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at) VALUES (?,?,'agent','lead-a','x','eng-a',?)",
+            (new_id(), mine, now()),
+        )
+    assert set(await rows(hub)) == {"Blocked on him"}

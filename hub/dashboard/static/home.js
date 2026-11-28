@@ -54,6 +54,10 @@
     var el = e.target;
     if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open]")) e.preventDefault();
   });
+  doc.addEventListener("htmx:beforeSwap", function (e) { /* "this changed since you saw it" comes as 409 with the card as it is now */
+    var x = e.detail.xhr, to = e.detail.target;
+    if (x && x.status === 409 && to && to.id === "hm-cards") { e.detail.shouldSwap = true; e.detail.isError = false; }
+  });
   doc.addEventListener("htmx:beforeSwap", function (e) { /* one already on its way when he opened the row */
     var el = e.detail && e.detail.requestConfig && e.detail.requestConfig.elt;
     if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open]")) e.detail.shouldSwap = false;

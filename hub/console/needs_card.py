@@ -7,8 +7,11 @@ autoescaped by the template. Acting on a row goes through the same task function
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -26,16 +29,50 @@ ASKS_MAX = 8
 SYSTEM_KINDS = ("ops", "paused", "oauth", "ring", "dod")
 _NUMBERED = re.compile(r"^\s*\d{1,2}[.)]\s+(\S.*)$")
 
-# a task waits for him: blocked on the owner, waiting for input with nobody else named, or a card he posted that is up for review
+CHANGED = "this changed since you saw it; read it again"
+# a task waits for him: blocked on him, a task HE posted that asks for input, or a card he posted that is up for review. Agents
+# waiting for each other never do (an answer from here is posted as his own words)
 _TASKS = (
     "SELECT t.message_id AS id, t.state, t.team_id, t.goal_id, t.assignee_id, t.updated_at, t.title, m.sender_id, m.body, m.data,"
-    " b.reason, b.created_at AS blocked_at, b.created_by, b.on_kind, g.title AS goal_title, g.team_id AS goal_team"
+    " b.id AS blocker_id, b.reason, b.created_at AS blocked_at, b.created_by, b.on_kind, b.on_id, g.title AS goal_title, g.team_id AS goal_team"
     " FROM tasks t JOIN messages m ON m.id=t.message_id"
     " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
     " LEFT JOIN goals g ON g.id=t.goal_id"
-    " WHERE ((t.state='input_required' AND (b.on_kind IS NULL OR b.on_kind='owner'))"
+    " WHERE ((t.state='input_required' AND ((b.on_kind='owner' AND b.on_id=:owner) OR (b.on_kind IS NULL AND m.sender_id=:owner)))"
     "  OR (t.state='review' AND m.sender_id=:owner))"
 )
+# everything of a task row that, if it changed, makes what he read and what he would act on two different things
+_SEEN = (
+    "id", "state", "team_id", "goal_id", "assignee_id", "updated_at", "title", "sender_id", "body", "data", "blocker_id", "reason",
+    "blocked_at", "created_by", "on_kind", "on_id",
+)  # fmt: skip
+
+
+def _digest(r: Any) -> str:
+    return hashlib.sha256(json.dumps([r[k] for k in _SEEN]).encode()).hexdigest()
+
+
+def stamp(key: str, seen: str) -> str:
+    """What the form carries: the row's digest signed with the owner's console session, so only a page he was shown can make it."""
+    return hmac.new(key.encode(), seen.encode(), hashlib.sha256).hexdigest()
+
+
+def matches(key: str, seen: str, given: str) -> bool:
+    return bool(key) and hmac.compare_digest(stamp(key, seen).encode(), given.encode())
+
+
+def _unchanged(owner: str, task_id: str, key: str, given: str) -> Callable[[Any], Awaitable[None]]:
+    """For the write that acts: run first, inside its transaction, so nothing can be swapped between the check and the change."""
+
+    async def check(c: Any) -> None:
+        async with c.execute(
+            _TASKS + " AND t.message_id=:only", {"owner": owner, "only": task_id}
+        ) as cur:
+            r = await cur.fetchone()
+        if r is None or not matches(key, _digest(r), given):
+            raise HubError(409, CHANGED)
+
+    return check
 
 
 def _block(text: str | None, limit: int = MESSAGE_MAX) -> str:
@@ -123,7 +160,7 @@ async def task_rows(
         goal = home._text(r["goal_title"], 90) if r["goal_title"] else ""
         out.append(
             {
-                "key": f"task:{r['id']}", "type": "task", "task_id": r["id"], "kind": kind, "tag": TAGS[kind], "title": title,
+                "key": f"task:{r['id']}", "seen": _digest(r), "type": "task", "task_id": r["id"], "kind": kind, "tag": TAGS[kind], "title": title,
                 "why": why, "since": since, "age": svc.ago(since, now) if since else "now", "team": team,
                 "goal": f"{'Directive' if r['goal_team'] else 'Goal'} · {goal}" if goal else "", "goal_title": goal,
                 "from_name": home.friendly_name(who, i), "message": _block("\n\n".join(x for x in (reason, spec) if x)),
@@ -212,9 +249,10 @@ def _note(action: str, form: dict[str, str], row: dict[str, Any]) -> str:
 
 
 async def act(
-    db: Database, app_state: Any, ctx: AuthContext, task_id: str, action: str, form: dict[str, str], now: datetime
+    db: Database, app_state: Any, ctx: AuthContext, task_id: str, action: str, form: dict[str, str], now: datetime, key: str
 ) -> str:  # fmt: skip
-    """One button on a task row. `ctx` is the owner session: nothing in the form says who is acting. Returns the line to show."""
+    """One button on a task row. `ctx` is the owner session: nothing in the form says who is acting. `key` is that session's secret:
+    `form["seen"]` must be the stamp of the row as it still is, else nothing happens. Returns the line to show."""
     from hub.delivery import tasks as dtasks
     from hub.limits import get_limits
     from hub.teams import pipeline
@@ -222,9 +260,11 @@ async def act(
     if ctx.tier != "owner":
         raise HubError(403, "only the owner can answer")
     found = await task_rows(db, ctx.agent_id, now, only=task_id)
-    if not found:
-        raise HubError(409, "that card no longer waits for you")
+    given = form.get("seen", "")
+    if not found or not matches(key, found[0]["seen"], given):
+        raise HubError(409, CHANGED)
     row = found[0]
+    check = _unchanged(ctx.agent_id, task_id, key, given)
     allowed = {"review": ("approve", "changes"), "answer": ("answer",), "do": ("done",)}[
         row["kind"]
     ]
@@ -243,12 +283,12 @@ async def act(
     }[action]
     if row["team"] is None:  # a plain task, outside any pipeline
         await dtasks.update_task(
-            db, ctx, task_id, to_state, note or None, None, get_limits(app_state), app_state.notifier
+            db, ctx, task_id, to_state, note or None, None, get_limits(app_state), app_state.notifier, check=check
         )  # fmt: skip
     elif action in ("approve", "changes"):
         stage = "complete" if action == "approve" else "in_progress"
-        await pipeline.move_task(db, app_state, ctx, task_id, stage, note or None)
+        await pipeline.move_task(db, app_state, ctx, task_id, stage, note or None, check=check)
     else:
-        await pipeline.owner_resume(db, app_state, ctx, task_id, note)
+        await pipeline.owner_resume(db, app_state, ctx, task_id, note, check=check)
     where = f" ({row['team']['name']})" if row["team"] else ""
     return f"Sent to {row['from_name']}{where}"

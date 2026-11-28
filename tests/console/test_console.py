@@ -98,7 +98,8 @@ async def test_needs_you_lists_ops_alerts_tasks_and_dms_and_ack_clears_an_alert(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES"
             " ('01OPSALERT0000000000000001','room-ops','system','system','Public exposure check FAILED: fix it', strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
         )
-    tid, _ = await add_message(hub, "w1", body="Book <b>dentist</b>", kind="task", task=True)
+    # a task HE posted that waits for input: one that only agents wait on is not counted (NEEDS-YOU)
+    tid, _ = await add_message(hub, "ayman", body="Book <b>dentist</b>", kind="task", task=True)
     async with hub.db.write() as c:
         await c.execute(
             "UPDATE tasks SET state='input_required', assignee_id='w1' WHERE message_id=?", (tid,)
