@@ -1,5 +1,11 @@
 {# NEEDS-YOU option A: grouped by team, one row open at a time (details name="ny"), acted on in place. Peer text is autoescaped. #}
 {% set card = h.needs.card %}
+{% set swap = 'hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button"'|safe %}
+{% macro snooze(r, cls) %}<details class="hm-menu"><summary class="{{ cls }}">Snooze ▾</summary><div class="hm-pop">
+{% for u, label in (("1h", "1 hour"), ("tonight", "Remind me tonight"), ("morning", "Tomorrow 9:00"), ("nextweek", "Next week")) %}<form class="inline" hx-post="/dashboard/home/snooze" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="until" value="{{ u }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><button type="submit" class="hm-link">{{ label }}</button></form>{% endfor %}
+</div></details>{% endmacro %}
+{% macro dismiss(r, cls, notice=false) %}<form class="inline" hx-post="/dashboard/home/done" {{ swap }}><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><button type="submit" class="{{ cls }}" {% if notice %}data-qa="ny-notice-done"{% else %}data-qa="ny-dismiss"{% endif %}>Dismiss</button></form>{% endmacro %}
+{% macro dismiss_all(items) %}<form class="inline ny-all" hx-post="/dashboard/home/dismiss-all" {{ swap }}>{% for r in items %}<input type="hidden" name="item" value="{{ r.key }}|{{ r.stamp }}">{% endfor %}<button type="submit" class="hm-link" data-qa="ny-dismiss-all">Dismiss all</button></form>{% endmacro %}
 <section class="hm-card hm-needs" id="needs" aria-label="Needs you" data-qa="needs-card">
 <div class="ny-head"><h2 class="hm-label">NEEDS YOU</h2>{% if card.count %}<span class="ny-count">{{ card.count }}</span>{% endif %}
 {% if card.count > 1 %}<span class="ny-sort" role="group" aria-label="Sort"><button type="button" data-ny-sort="team" aria-pressed="true">By team</button><button type="button" data-ny-sort="oldest" aria-pressed="false">Oldest</button></span>{% endif %}</div>
@@ -7,7 +13,7 @@
 {% if error %}<div class="ny-sent err" role="alert">{{ error }}</div>{% endif %}
 <div class="ny-groups">
 {% for g in card.groups %}<div class="ny-group">
-<div class="ny-team"><span class="ny-dot c-{{ g.team.color if g.team else 'none' }}" aria-hidden="true"></span><b>{{ g.name }}</b><span>{{ g.rows|length }} waiting{% if g.goal %} · {{ g.goal }}{% endif %}</span></div>
+<div class="ny-team"><span class="ny-dot c-{{ g.team.color if g.team else 'none' }}" aria-hidden="true"></span><b>{{ g.name }}</b><span>{{ g.rows|length }} waiting{% if g.goal %} · {{ g.goal }}{% endif %}</span>{{ dismiss_all(g.rows) }}</div>
 {% for r in g.rows %}<details class="ny-it hm-row" name="ny" data-key="{{ r.key }}" data-since="{{ r.since or '' }}" data-qa="ny-row">
 <summary data-qa="ny-open" data-qa-id="{{ r.kind }}"><span class="ny-kind k-{{ r.kind }}">{{ r.tag }}</span><span class="ny-title">{{ r.title }}</span><span class="ny-why">{{ r.why }}</span><span class="ny-age">{{ r.age }}</span></summary>
 <div class="ny-det">
@@ -30,10 +36,8 @@
 {% endif %}
 <div class="ny-more">
 {% if r.href %}<a class="ny-btn ghost" href="{{ r.href }}">{{ r.link }} ↗</a>{% endif %}
-<details class="hm-menu"><summary class="ny-btn ghost">Snooze ▾</summary><div class="hm-pop">
-{% for u, label in (("1h", "1 hour"), ("tonight", "Remind me tonight"), ("morning", "Tomorrow 9:00"), ("nextweek", "Next week")) %}<form class="inline" hx-post="/dashboard/home/snooze" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="until" value="{{ u }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><button type="submit" class="hm-link">{{ label }}</button></form>{% endfor %}
-</div></details>
-{% if r.type != "task" and (r.type != "ask" or r.ask.late) %}<form class="inline" hx-post="/dashboard/home/done" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><button type="submit" class="ny-btn ghost">Done</button></form>{% endif %}
+{{ snooze(r, "ny-btn ghost") }}
+{{ dismiss(r, "ny-btn ghost") }}
 </div>
 </div></details>
 {% endfor %}</div>{% endfor %}
@@ -46,11 +50,14 @@
 {% if card.snoozed %}<span class="hm-note">{{ card.snoozed }} snoozed</span>{% endif %}
 {% if h.needs.setup %}<a class="hm-note" href="{{ h.needs.setup.href }}">Setup: {{ h.needs.setup.steps_left }} step{{ "s" if h.needs.setup.steps_left != 1 }} left</a>{% endif %}
 </div>
-{% set sysn = card.system + h.system.problems|length %}
+{% set sysn = card.system_items|length %}
 {# a paused hub is said by name and View goes to the Resume button (no data-ny-system: that would only open the status pill) #}
 {% set paused = h.needs["items"]|selectattr("kind", "equalto", "paused")|list %}
-{% if sysn %}<div class="ny-sys" id="system"><span class="dot" aria-hidden="true"></span><span>{% if paused %}<b>The hub is paused</b> · {% endif %}{{ sysn }} system item{{ "s need" if sysn != 1 else " needs" }} a look</span>{% if paused %}<a href="/dashboard/security#pause-tile">View</a>{% else %}<a href="/dashboard/security" data-ny-system>View</a>{% endif %}</div>{% endif %}
-{% if card.notices %}<details class="ny-notes" data-qa="ny-notes"{% if notes_open %} open{% endif %}><summary data-qa="ny-notes-open">{{ card.notices|length }} notice{{ "s" if card.notices|length != 1 else "" }}</summary><p class="ny-paused" role="status">Home is not refreshing while this list is open. Close it to refresh.</p><ul>
-{% for n in card.notices %}<li><details class="ny-note-t"><summary data-qa="ny-notice-open">{{ n.preview }}</summary><div class="ny-note-full">{{ n.text }}</div></details><span class="ny-age">{{ n.age }}</span><form class="inline" hx-post="/dashboard/home/done" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="key" value="{{ n.key }}"><input type="hidden" name="seen" value="{{ n.stamp }}"><button type="submit" class="hm-link" data-qa="ny-notice-done">Done</button></form></li>
+{% if sysn %}<div class="ny-sys" id="system"><span class="dot" aria-hidden="true"></span><span>{% if paused %}<b>The hub is paused</b> · {% endif %}{{ sysn }} system item{{ "s need" if sysn != 1 else " needs" }} a look</span>{% if paused %}<a href="/dashboard/security#pause-tile">View</a>{% else %}<a href="/dashboard/security" data-ny-system>View</a>{% endif %}</div>
+<details class="ny-notes" data-qa="ny-system"><summary data-qa="ny-system-open">Dismiss or snooze system items</summary>{{ dismiss_all(card.system_items) }}<ul>
+{% for n in card.system_items %}<li><span class="ny-note-t">{{ n.text }}</span>{{ snooze(n, "hm-link") }}{{ dismiss(n, "hm-link") }}</li>
+{% endfor %}</ul></details>{% endif %}
+{% if card.notices %}<details class="ny-notes" data-qa="ny-notes"{% if notes_open %} open{% endif %}><summary data-qa="ny-notes-open">{{ card.notices|length }} notice{{ "s" if card.notices|length != 1 else "" }}</summary><p class="ny-paused" role="status">Home is not refreshing while this list is open. Close it to refresh.</p>{{ dismiss_all(card.notices) }}<ul>
+{% for n in card.notices %}<li><details class="ny-note-t"><summary data-qa="ny-notice-open">{{ n.preview }}</summary><div class="ny-note-full">{{ n.text }}</div></details><span class="ny-age">{{ n.age }}</span>{{ snooze(n, "hm-link") }}{{ dismiss(n, "hm-link", true) }}</li>
 {% endfor %}</ul></details>{% endif %}
 </section>

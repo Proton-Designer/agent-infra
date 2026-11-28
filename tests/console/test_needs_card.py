@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.auth.deps import AuthContext
 from hub.console import home, needs_card
 from hub.db.util import new_id, now
 from hub.delivery.inbox import fetch_inbox
@@ -133,15 +134,16 @@ async def test_rows_group_by_team_with_other_last_and_messages_and_chores_are_fo
     await add_message(hub, "system", room="room-ops", kind="system", body="the disk is nearly full")
     d = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
     assert [g["name"] for g in d["groups"]] == ["Tracker", "Other"]
-    assert d["count"] == 3 and d["system"] == 1  # the notice is only counted
+    assert (
+        d["count"] == 3 and d["system"] == 0 and len(d["notices"]) == 1
+    )  # listed once, under notices
     assert await home.needs_count(hub.db, hub.app.state, "ayman") == 3  # badge, tile and card agree
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/home")).text
     assert 'class="hm-tn">3<' in html and html.count('name="ny"') == 3
-    sysn = d["system"] + len(
-        (await home.svc.status_bar(hub.db, hub.app.state, "ayman"))["system"]["problems"]
-    )
-    assert f"{sysn} system items need a look" in html  # hub health and the notice share one line
+    sysn = len((await home.svc.status_bar(hub.db, hub.app.state, "ayman"))["system"]["problems"])
+    assert sysn == 0 or f"{sysn} system item" in html  # the line is for hub health only
+    assert "1 notice<" in html
 
 
 async def test_snooze_hides_a_task_row_until_its_time(hub):
@@ -408,7 +410,7 @@ async def test_done_on_an_agents_task_leaves_the_notice_naming_it_where_it_was(h
 
     async def card() -> tuple[set[str], int]:
         d = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
-        return {r["title"] for r in d["rows"]}, d["system"]
+        return {r["title"] for r in d["rows"]}, len(d["notices"])
 
     before = await card()
     assert before == ({"Loose chore"}, 1)
@@ -512,3 +514,136 @@ async def test_a_long_notice_is_read_in_full_and_the_open_list_says_it_pauses(hu
         await db.execute("UPDATE messages SET body = body || ' and more' WHERE id=?", (nid,))
     r = await c.post("/dashboard/home/done", data={"key": f"ops:{nid}", "seen": old}, headers=HX)
     assert r.status_code == 409
+
+
+# ----------------------------------------------------------------------------- NEEDS-SIGNAL: dismiss anything, until it changes
+def pairs(html: str) -> dict[str, str]:
+    """item key -> stamp, for every Dismiss button on the page."""
+    return dict(
+        re.findall(
+            r'hx-post="/dashboard/home/done"[^>]*><input type="hidden" name="key" value="([^"]+)"><input type="hidden" name="seen" value="([0-9a-f]+)"',
+            html,
+        )
+    )
+
+
+async def page(c) -> str:
+    return (await c.get("/dashboard/fragments/home")).text
+
+
+async def dismiss(c, key: str) -> None:
+    r = await c.post(
+        "/dashboard/home/done", data={"key": key, "seen": pairs(await page(c))[key]}, headers=HX
+    )
+    assert r.status_code == 200, r.text
+
+
+async def card_of(hub):
+    return await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+
+
+async def test_a_dismissed_task_row_stays_away_until_the_task_changes(hub):
+    await setup(hub)
+    mid = await card_task(hub, "Parked question", reason="please")
+    c = await login(hub)
+    await dismiss(c, f"task:{mid}")
+    assert (await card_of(hub))["count"] == 0 and await state_of(hub, mid) == "input_required"
+    async with hub.db.write() as db:
+        await db.execute(
+            "UPDATE task_blockers SET reason='please, now with a price' WHERE task_id=?", (mid,)
+        )
+    assert (await card_of(hub))["count"] == 1
+    assert await hub.db.fetchone("SELECT 1 FROM audit_log WHERE action='home.needs_done'")
+
+
+async def test_a_dismissed_unread_item_comes_back_for_a_newer_message_not_by_the_clock(
+    hub, monkeypatch
+):
+    await setup(hub)
+    waiting = [{"agent_id": "eng-a", "sender_id": "lead-a", "n": 2, "since": now(), "top": 7}]
+
+    async def stuck(db):
+        return [dict(x) for x in waiting]
+
+    monkeypatch.setattr(home.ladder, "stuck", stuck)
+    c = await login(hub)
+    assert "check that it is running" in await page(c)
+    await dismiss(c, "agent:eng-a")
+    later = datetime.now(UTC) + timedelta(days=9)
+    assert (await needs_card.build(hub.db, hub.app.state, "ayman", later))["count"] == 0
+    waiting[0].update(n=1)  # one of them was read: nothing new happened
+    assert (await card_of(hub))["count"] == 0
+    waiting[0].update(n=2, top=8)
+    assert (await card_of(hub))["count"] == 1
+
+
+async def test_notices_system_items_and_sections_are_dismissed_and_snoozed(hub):
+    await setup(hub)
+    await card_task(hub, "One", reason="please")
+    await card_task(hub, "Two", reason="please")
+    for body in ("the disk is nearly full", "the token is old"):
+        await add_message(hub, "system", room="room-ops", kind="system", body=body)
+    c = await login(hub)
+    html = await page(c)
+    card = await card_of(hub)
+    assert card["system"] == 0 and len(card["notices"]) == 2  # a notice is not also a "system item"
+    assert html.count('data-qa="ny-dismiss-all"') >= 2
+    forms = re.findall(r'hx-post="/dashboard/home/dismiss-all".*?</form>', html, re.S)
+    for form in forms:
+        items_ = re.findall(r'name="item" value="([^"]+)"', form)
+        r = await c.post("/dashboard/home/dismiss-all", data={"item": items_}, headers=HX)
+        assert r.status_code == 200, r.text
+    card = await card_of(hub)
+    assert card["count"] == 0 and card["notices"] == []
+    html = await page(c)
+    assert "Nothing needs you right now." in html and "system item" not in html
+
+
+async def test_dismiss_all_leaves_what_changed_since_the_page_and_says_so(hub):
+    await setup(hub)
+    one = await card_task(hub, "One", reason="please")
+    await card_task(hub, "Two", reason="please")
+    c = await login(hub)
+    form = re.search(r'hx-post="/dashboard/home/dismiss-all".*?</form>', await page(c), re.S)
+    assert form
+    shown = re.findall(r'name="item" value="([^"]+)"', form.group(0))
+    async with hub.db.write() as db:
+        await db.execute("UPDATE task_blockers SET reason='changed' WHERE task_id=?", (one,))
+    r = await c.post("/dashboard/home/dismiss-all", data={"item": shown}, headers=HX)
+    assert r.status_code == 409 and "1 changed since you saw them" in r.text
+    assert [x["title"] for x in (await card_of(hub))["rows"]] == ["One"]
+
+
+async def test_a_health_problem_can_be_dismissed_and_returns_when_its_words_change(hub):
+    problem = {"key": "dod", "state": "warn", "text": "1 definition-of-done check is failing"}
+    owner_ = "ayman"
+    now_ = datetime.now(UTC)
+    [item] = await home.health_items(hub.db, owner_, [problem], now_)
+    ctx = AuthContext(
+        agent_id=owner_, kind="human", tier="owner", lifecycle="permanent", parent_id=None,
+        scopes=frozenset(), token_id="t",
+    )  # fmt: skip
+    await home.done(hub.db, ctx, item["key"], shown=item)
+    assert await home.health_items(hub.db, owner_, [problem], now_) == []
+    worse = {**problem, "text": "2 definition-of-done checks are failing"}
+    assert await home.health_items(hub.db, owner_, [worse], now_)
+    backup = {"key": "backup", "state": "warn", "text": "the last backup was 28 h ago"}
+    [item] = await home.health_items(hub.db, owner_, [backup], now_)
+    await home.done(hub.db, ctx, item["key"], shown=item)
+    older = {**backup, "text": "the last backup was 29 h ago"}
+    assert await home.health_items(hub.db, owner_, [older], now_) == []
+    assert await home.health_items(hub.db, owner_, [{**older, "state": "bad"}], now_)
+
+
+async def test_chores_that_ask_nothing_of_him_are_not_notices(hub):
+    await setup(hub)
+    for data in (
+        {"alert": "needs-you:01XXXXXXXXXXXXXXXXXXXXXXXX"},
+        {"kind": "team_identity_restored"},
+    ):
+        mid, _ = await add_message(
+            hub, "system", room="room-ops", kind="system", body="Needs you or restored"
+        )
+        async with hub.db.write() as db:
+            await db.execute("UPDATE messages SET data=? WHERE id=?", (json.dumps(data), mid))
+    assert (await card_of(hub))["notices"] == []

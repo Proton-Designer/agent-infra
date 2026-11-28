@@ -107,7 +107,7 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
         ">Answer<" in frag
         and "Remind me tonight" in frag
         and "Tomorrow 9:00" in frag
-        and ">Done<" in frag
+        and ">Dismiss<" in frag
         and "Open chat" in frag
     )
     assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]

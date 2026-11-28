@@ -8,7 +8,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from hub.console import home
-from hub.delivery import digest, hook_presence, ladder
+from hub.delivery import digest, hook_presence, ladder, receipts
 from hub.messages import stats
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.teams.conftest import make_team
@@ -314,3 +314,21 @@ async def test_a_message_whose_doorbell_rung_falls_inside_the_gap_is_rung_after_
         "SELECT rung, fired FROM ladder_items WHERE agent_id=? AND seq=?", (E1, second)
     )
     assert item["rung"] == 3 and item["fired"].split(",").count("3") == 1
+
+
+async def test_what_a_push_stream_delivered_or_nobody_could_answer_never_reaches_ayman(hub):
+    """NEEDS-SIGNAL: push-fed agents never move their cursor; read-only and probe agents never answer."""
+    base = await ready(hub)
+    room = await dm(hub, LEAD, E1)
+    _, first = await add_message(hub, LEAD, room=room, body="one")
+    await climb(hub, base)
+    assert await ladder.stuck(hub.db)
+    await receipts.record(hub.db, "delivered", first, E1)
+    assert await ladder.stuck(hub.db) == []
+    _, second = await add_message(hub, LEAD, room=room, body="two")  # this one was not delivered
+    await climb(hub, base + timedelta(seconds=2000))
+    [item] = await ladder.stuck(hub.db)
+    assert (item["n"], item["top"]) == (1, second)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET scopes='[\"hub:read\"]' WHERE id=?", (E1,))
+    assert await ladder.stuck(hub.db) == []

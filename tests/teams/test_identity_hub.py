@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from hub.auth.tokens import in_seconds
@@ -48,6 +50,10 @@ async def test_identity_report_live_map_card_and_one_line_per_relaunch(hub):  # 
     for rid in (room, "dm:ayman:system"):
         got = await lines(hub, rid)
         assert len(got) == 1 and got[0][:2] == ("system", "system") and E1 in got[0][2]
+    from hub.console import needs_card
+
+    card = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+    assert card["notices"] == []  # NEEDS-SIGNAL: already repaired, nothing for him to do
     assert (await report(t, identity="mine")).status_code == 422
     assert (await report(t, "lead", identity="lost")).status_code == 403  # only the host/director
     assert (await report(t, "e1", identity="ok")).status_code == 403

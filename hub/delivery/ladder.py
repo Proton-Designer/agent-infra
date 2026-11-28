@@ -243,13 +243,23 @@ async def collect_doorbells(
     return out
 
 
+# a push stream handed this very message to this agent (receipts.record): a push-fed agent never moves its read cursor
+_PUSHED = "EXISTS (SELECT 1 FROM receipt_events e WHERE e.agent_id=ladder_items.agent_id AND e.kind='delivered' AND e.seq=ladder_items.seq)"
+
+
 async def stuck(db: Database) -> list[dict[str, Any]]:
-    """Rung 5, for Home: who has not read whose message, oldest first, one line per pair."""
+    """Rung 5, for the owner (Home and his notifications): who has not got whose message, oldest first, one line per pair;
+    `top` = the newest such message. NEEDS-SIGNAL, nothing he can do about it is left out: a message a push stream delivered,
+    one to an agent that cannot send (it can never answer), and traffic of test or probe agents on either side."""
+    from hub.console.home import is_test
+
     rows = await db.fetchall(
-        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since FROM ladder_items"
-        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) GROUP BY agent_id, sender_id ORDER BY since"
+        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top FROM ladder_items"
+        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) AND NOT {_PUSHED}"
+        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%')"
+        " GROUP BY agent_id, sender_id ORDER BY since"
     )
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if not (is_test(r["agent_id"]) or is_test(r["sender_id"]))]
 
 
 async def forget(db: Database) -> None:

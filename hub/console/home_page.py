@@ -92,7 +92,8 @@ async def _home_cards(
 ) -> HTMLResponse:  # fmt: skip
     data = await home.build(get_db(request), request.app.state, ctx, include_hidden=hidden)
     key = request.cookies.get(auth.COOKIE, "")
-    for row in [*data["needs"]["card"]["rows"], *data["needs"]["card"]["notices"]]:
+    card = data["needs"]["card"]
+    for row in [*card["rows"], *card["notices"], *card["system_items"]]:
         row["stamp"] = needs_card.stamp(
             key, row["seen"]
         )  # what this page showed him; his buttons send it back
@@ -242,6 +243,29 @@ async def done(
     except HubError as e:
         raise HTTPException(e.status_code, detail=e.detail) from None
     return await _home_cards(request, ctx, notes_open=notes)
+
+
+@router.post("/home/dismiss-all", response_class=HTMLResponse)
+async def dismiss_all(
+    request: Request,
+    item: list[str] = Form(default=[], max_length=200),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """ "Dismiss all" of one section: exactly the items that section showed (`key|stamp` each); one that changed meanwhile stays."""
+    auth.check_csrf(request)
+    db = get_db(request)
+    pairs = [(k, s) for k, _, s in (x[:300].partition("|") for x in item)]
+    found = await needs_card.shown_items(
+        db, request.app.state, ctx.agent_id, request.cookies.get(auth.COOKIE, ""), pairs, datetime.now(UTC)
+    )  # fmt: skip
+    try:
+        for row in found:
+            await home.done(db, ctx, row["key"], shown=row)
+    except HubError as e:
+        raise HTTPException(e.status_code, detail=e.detail) from None
+    left = len(pairs) - len(found)
+    error = f"{left} changed since you saw them and stayed: read them again" if left else ""
+    return await _home_cards(request, ctx, error=error, status=409 if left else 200)
 
 
 @router.post("/home/needs/act", response_class=HTMLResponse)
