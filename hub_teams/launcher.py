@@ -59,12 +59,26 @@ def install_bin(spec: TeamSpec) -> Path:
         (HOOK_SRC, HOOK_SRC.name),
         (RULES_HOOK_SRC, RULES_HOOK_SRC.name),
         (JOBS_SRC, "agent-job"),
+        (ASSETS / "hub_card.py", "hub-card"),
     ):
         dst = b / name
         if not dst.exists() or dst.read_bytes() != src.read_bytes():
             shutil.copyfile(src, dst)
         _exe(dst)
     return b
+
+
+def install_git_hooks(home: Path) -> None:
+    """PIPELINE-TRUTH: the tracked git hooks in the team's repository (a hook that is not ours is left alone). Never fails a launch."""
+    script = repo_root() / "scripts" / "install-git-hooks.sh"
+    if not (home / ".git").exists() or not script.is_file():
+        return
+    try:
+        subprocess.run(
+            ["bash", str(script), str(home)], capture_output=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
 
 
 def member_dir(spec: TeamSpec, m: Member) -> Path:
@@ -395,6 +409,7 @@ class TeamLauncher:
 
     def _open_window(self, spec: TeamSpec, m: Member) -> bool:
         sh = self.write_files(spec, m)
+        install_git_hooks(Path(spec.home_dir))
         # in config, so no trust prompt needs answering. Busy = nothing is killed or started now; the supervisor tries again
         if trust.ensure_trusted(spec.home_dir) is None:
             return False

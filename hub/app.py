@@ -74,6 +74,7 @@ from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
 from hub.teams import ask_owner, truth
 from hub.teams.api import router as teams_router
+from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
 from hub.teams.ledger import router as ledger_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
@@ -300,6 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agents_router)
     app.include_router(personas_router)  # CHAT-PERSONAS: 404 unless HUB_CHAT_KEYS=1
     gates.configure(settings.evidence_gates)
+    app.include_router(binding_router)  # PIPELINE-TRUTH: 404 unless HUB_PIPELINE_TRUTH=1
     app.include_router(gates_router)  # EVIDENCE-GATES: 404 unless HUB_EVIDENCE_GATES=1
     app.include_router(console_gates_router)
     app.include_router(rooms_router, prefix="/v1")

@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Git hook (post-merge, post-commit), installed by scripts/install-git-hooks.sh. RULES.md pipeline_hygiene: when commits reach main,
 # the cards they name move to review on the hub, so the board does not wait for anyone to remember. Never fails or blocks git work.
+# A commit on any other branch binds that branch to a card (hub_teams/assets/hub_card.py).
 #   post-merge    the range ORIG_HEAD..HEAD (merges and fast-forwards)
 #   post-commit   a commit made on main itself, including the commit that concludes a merge with conflicts
 set -u
 kind="$(basename "$0")"
-[ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" = main ] || exit 0
+DEPLOY="${AGENT_INFRA_DEPLOY:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/deploy}"
+if [ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" != main ]; then
+  # PIPELINE-TRUTH: a member's commit on a branch binds that branch to its card (only in a session that has a hub token)
+  [ "$kind" = post-commit ] && [ -n "${HUB_TOKEN:-}${HUB_TOKEN_FILE:-}" ] || exit 0
+  card="$(command -v hub-card || printf '%s' "$DEPLOY/hub_teams/assets/hub_card.py")"
+  [ -f "$card" ] && python3 "$card" hook
+  exit 0
+fi
 if [ "$kind" = post-merge ]; then old="$(git rev-parse --verify --quiet ORIG_HEAD)"; else old="$(git rev-parse --verify --quiet 'HEAD^1')"; fi
 new="$(git rev-parse --verify --quiet HEAD)"
 [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] || exit 0
-DEPLOY="${AGENT_INFRA_DEPLOY:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/deploy}"
 # only the DEPLOYED code writes to the production database (never the checkout being merged, which may carry new migrations)
 [ -x "$DEPLOY/scripts/prod.sh" ] || exit 0
 "$DEPLOY/scripts/prod.sh" hub pipeline-refs merged --repo "$(git rev-parse --show-toplevel)" --range "$old..$new" 2>&1 | head -20 \

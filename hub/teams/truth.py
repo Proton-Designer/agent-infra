@@ -97,8 +97,10 @@ async def named(db: Database) -> tuple[set[str], str]:
     titles = await db.fetchall(
         "SELECT m.body AS note, NULL AS ref FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.team_id IS NOT NULL"
     )
-    shas: set[str] = set()
-    said = []
+    bound = await db.fetchall("SELECT branch, tip FROM card_branches WHERE task_id IS NOT NULL")
+    commits = await db.fetchall("SELECT sha FROM card_commits")
+    shas: set[str] = {r["sha"] for r in commits} | {r["tip"] for r in bound}
+    said = [r["branch"] for r in bound]
     for r in [*rows, *titles]:
         note, ref = str(r["note"] or ""), str(r["ref"] or "")
         shas.update(hygiene.shas_in(note, ref))
@@ -144,7 +146,28 @@ def _groups(log_: str) -> list[tuple[str, list[tuple[str, str]]]]:
     return out[::-1]
 
 
-async def unlinked(repo: str, shas: set[str]) -> list[dict[str, str]]:
+async def _same_patch(repo: str, heads: list[str], patches: set[str]) -> set[str]:
+    """Those of `heads` whose change is one already seen on a bound branch (rebased or cherry-picked: new sha, same patch id)."""
+    if not patches or not heads:
+        return set()
+
+    def run() -> str:
+        shown = _git(repo, "show", "--format=%H", *heads)
+        if shown is None:
+            return ""
+        got = subprocess.run(
+            ["git", "-C", repo, "patch-id", "--stable"], input=shown, capture_output=True, text=True,
+            timeout=GIT_TIMEOUT_S, check=False,
+        )  # fmt: skip
+        return got.stdout
+
+    pairs = (line.split() for line in (await asyncio.to_thread(run)).splitlines())
+    return {p[1] for p in pairs if len(p) == 2 and p[0] in patches}
+
+
+async def unlinked(
+    repo: str, shas: set[str], patches: set[str] | None = None
+) -> list[dict[str, str]]:
     """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
     log_ = await git(
         repo, "log", "main", "--topo-order", f"--since={DAYS}.days", "--format=%H%x1f%P%x1f%B%x1e"
@@ -152,9 +175,15 @@ async def unlinked(repo: str, shas: set[str]) -> list[dict[str, str]]:
     if log_ is None:
         return []
     lengths = {len(s) for s in shas}
+    open_ = [
+        (head, group)
+        for head, group in _groups(log_)
+        if not any(_linked(body) or _is_named(h, shas, lengths) for h, body in group)
+    ]
+    seen = await _same_patch(repo, [h for _, g in open_ for h, _ in g][:200], patches or set())
     out = []
-    for head, group in _groups(log_):
-        if any(_linked(body) or _is_named(h, shas, lengths) for h, body in group):
+    for head, group in open_:
+        if any(h in seen for h, _ in group):
             continue
         subject = group[0][1].strip().split("\n")[0]
         who = AUTHOR.search(subject)
@@ -202,6 +231,26 @@ async def loose_branches(
 
 
 # ------------------------------------------------------------------------------------------------ moving and flagging
+async def _follow_rebases(db: Database, repo: str) -> None:
+    """A bound branch's tip as it is now (a rebase gives the same work new ids; a deleted branch keeps the last one seen)."""
+    listed = await git(
+        repo,
+        "for-each-ref",
+        "refs/heads",
+        "--no-merged=main",
+        "--format=%(refname:short) %(objectname)",
+    )
+    now_at = dict(line.rsplit(" ", 1) for line in (listed or "").splitlines())
+    for r in await db.fetchall("SELECT branch, tip FROM card_branches WHERE repo=?", (repo,)):
+        tip = now_at.get(r["branch"])
+        if tip and tip != r["tip"]:
+            async with db.write() as c:
+                await c.execute(
+                    "UPDATE card_branches SET tip=? WHERE repo=? AND branch=?",
+                    (tip, repo, r["branch"]),
+                )
+
+
 async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str]) -> list[str]:
     """Cards whose handed-in commits reached main (merged) or the deployed checkout (complete) since the last sweep. `seen` holds
     the heads that sweep saw and is updated. Only commits new since then count, as for the git hooks: a note that merely quotes
@@ -260,14 +309,17 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     moved: list[str] = []
     seen: dict[str, str] = (await _kept(db) or {}).get("heads", {})
     for repo in await repos(db):
+        await _follow_rebases(db, repo)
         moved += await _follow_git(db, state, repo, seen)
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived
     loose: list[dict[str, str]] = []
     outside: list[dict[str, str]] = []
+    rows = await db.fetchall("SELECT patch_id FROM card_commits WHERE patch_id != ''")
+    patches = {r["patch_id"] for r in rows}
     for repo in await repos(db):
-        outside += await unlinked(repo, shas)
+        outside += await unlinked(repo, shas, patches)
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
         "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "loose": loose,

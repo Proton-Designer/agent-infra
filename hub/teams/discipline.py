@@ -26,9 +26,8 @@ ESCALATE_S = 3600  # untracked this long: Home "Needs a look"
 OPEN_STATES = ("submitted", "working", "input_required", "review")
 TEAM_STATUSES = ("running", "paused")
 RULE = (
-    "RULE (hard, for leads and members): every piece of work is a pipeline task: short title (max 60 chars), the rest in details. add_pipeline_task before you start it "
-    "(assignee = you; it joins the team's active directive, pass directive_id if the team has several), move_task as it moves (in_progress, review, complete when merged/done), block_task when you wait on someone. "
-    "The hub checks this: active with no open task triggers a reminder and a warning on the team page."
+    "RULE (hard): every piece of work is a pipeline task (title max 60 chars): add_pipeline_task (assignee = you) before you start, "
+    "move_task as it moves, block_task when you wait. The hub checks this."
 )
 LEAD_RULE = (
     "LEAD RULE: when Ayman (verified owner message) tells your team in chat to pause or stop for now, call pause_team for YOUR team, and "

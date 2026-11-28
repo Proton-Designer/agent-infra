@@ -1204,10 +1204,19 @@ def _turn_save(sid: str, turn: dict[str, Any]) -> None:
         log(f"turn: {type(e).__name__}")
 
 
+def _commits_are_bound() -> bool:
+    """PIPELINE-TRUTH: the git hook bound a commit to a card here within a day, so the card follows by itself."""
+    base = Path(env("HUB_PIPELINE_STATE") or "~/.local/state/agent-hub").expanduser()
+    try:
+        return time.time() - (base / "pipeline-binding").stat().st_mtime < 86400
+    except OSError:
+        return False
+
+
 def turn_begins(sid: str, cwd: str) -> str:
     if not rules_on() or not rule_on(rules_cache(sid), "pipeline_hygiene", tools_tier=False):
         return ""
-    owed = _turn(sid).get("owed")
+    owed = _turn(sid).get("owed") and not _commits_are_bound()
     _turn_save(sid, {"head": _git_out(cwd, "rev-parse", "HEAD") if cwd else ""})
     return (
         "Pipeline reminder (rule pipeline_hygiene): your last turn made commits and updated no card. Update your pipeline task now "
