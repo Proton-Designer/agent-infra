@@ -87,7 +87,11 @@ def test_archive_is_idempotent_and_a_second_run_changes_nothing(rig):
     out = td.run("A2", rig.slug, rig.payload("A2"))
     assert out.ok, out
     assert sorted(p.name for p in rig.home.iterdir()) == before
-    assert len(archived_dirs(rig.home)) == 1
+    [kept] = archived_dirs(rig.home)
+    said = [
+        d for (r, step, st, d) in rig.hub.steps if r == "A2" and step == "charter" and st == "ok"
+    ]
+    assert said == [f"charter kept in {kept.name}"]  # a retry still names it for the team page
     assert td.run("A3", rig.slug).ok  # nothing at all left: still fine
     assert ("stop", "ok") in step_names(rig, "A3")
 
@@ -357,3 +361,10 @@ def test_member_state_reports_pass_the_hubs_validation_with_real_context_numbers
     ]
     got = {f["agent_id"]: f["ctx_pct"] for f in rig.hub.states[-1][2]}
     assert all(p is None or isinstance(p, int) for p in got.values())
+
+
+def test_the_newest_archive_folder_is_the_last(tmp_path):
+    for tail in ("20261124", "20261128-10", "20261128-2", "20261128"):
+        (tmp_path / (ARCHIVE_PREFIX + tail)).mkdir()
+    got = [p.name.removeprefix(ARCHIVE_PREFIX) for p in archived_dirs(tmp_path)]
+    assert got == ["20261124", "20261128", "20261128-2", "20261128-10"]

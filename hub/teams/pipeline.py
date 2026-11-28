@@ -360,6 +360,13 @@ async def move_task(
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
     if cur == stage:
+        if r["state"] in dtasks.NOTABLE and (note or "").strip():
+            await get_limits(state).guard_paused(db, ctx)
+            async with db.write() as c:
+                await dtasks.record_progress(
+                    c, task_id, ctx.agent_id, r["state"], note or "", now()
+                )
+            return await get_task(db, ctx, task_id)
         return _task_json(r)
     if cur == "blocked" and stage == "in_progress":
         return await unblock_task(db, state, ctx, task_id, note)
