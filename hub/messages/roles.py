@@ -68,6 +68,11 @@ def _owner_only(ctx: AuthContext) -> None:
 
 async def grant(db: Database, ctx: AuthContext, role: str, agent_id: str) -> None:
     _owner_only(ctx)
+    await grant_as(db, ctx.agent_id, role, agent_id)
+
+
+async def grant_as(db: Database, actor: str, role: str, agent_id: str) -> None:
+    """The grant itself, recorded as `actor`. NO authority check: only `grant` (Ayman) and the local admin CLI call it."""
     if not ROLE.match(role):
         raise HubError(422, "role: 2-32 of a-z, 0-9 and -")
     if agent_id in (OWNER, "system"):
@@ -77,19 +82,25 @@ async def grant(db: Database, ctx: AuthContext, role: str, agent_id: str) -> Non
         await c.execute("INSERT OR IGNORE INTO roles(name, created_at) VALUES (?,?)", (role, now()))
         await c.execute(
             "INSERT OR IGNORE INTO role_holders(role, agent_id, added_by, added_at) VALUES (?,?,?,?)",
-            (role, agent_id, ctx.agent_id, now()),
+            (role, agent_id, actor, now()),
         )
-        await audit(c, ctx.agent_id, "role.grant", agent_id, {"role": role})
+        await audit(c, actor, "role.grant", agent_id, {"role": role})
 
 
 async def remove(db: Database, ctx: AuthContext, role: str, agent_id: str) -> None:
     _owner_only(ctx)
+    await remove_as(db, ctx.agent_id, role, agent_id)
+
+
+async def remove_as(db: Database, actor: str, role: str, agent_id: str) -> bool:
+    """As `grant_as`. False: the agent did not hold the role, and nothing was written."""
     async with db.write() as c:
         cur = await c.execute(
             "DELETE FROM role_holders WHERE role=? AND agent_id=?", (role, agent_id)
         )
         if cur.rowcount:
-            await audit(c, ctx.agent_id, "role.remove", agent_id, {"role": role})
+            await audit(c, actor, "role.remove", agent_id, {"role": role})
+        return bool(cur.rowcount)
 
 
 async def roles_of(db: Database, agent_id: str) -> list[str]:
