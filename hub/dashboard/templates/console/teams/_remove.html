@@ -1,0 +1,18 @@
+{# Confirm sheet for Archive / Delete. Team names and paths are untrusted text: never mark them safe. #}
+<header class="dr-head"><h3>{{ "Delete" if delete else "Archive" }} {{ team.name }}?</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<form class="dr-body" data-remove action="/dashboard/agents/teams/{{ team.id }}/remove" data-qa="team-remove-form">
+<input type="hidden" name="kind" value="{{ 'delete' if delete else 'archive' }}"><input type="hidden" name="confirm" value="yes">
+{% if host_run %}<p>This will, on {{ team.host }}:</p>
+<ul>
+<li>stop the team;</li>
+<li>revoke the hub identities of its {{ team.members|length }} member{{ "" if team.members|length == 1 else "s" }};</li>
+<li>remove their Keychain items;</li>
+<li>keep the charter and history in <code>{{ team.home_dir }}/.agent-team.archived-&lt;date&gt;</code>;</li>
+{% if delete %}<li>move <code>{{ team.home_dir }}</code> to the Trash. It is never erased, and the move is refused if a repo in it has unsaved work or the hub did not create the folder.</li>{% endif %}
+</ul>
+<p class="muted">The hub then archives the team and its room.</p>
+{% else %}<p>Only the hub's records are archived (the team, its {{ team.members|length }} member{{ "" if team.members|length == 1 else "s" }} and its room). Nothing on {{ team.host }} is stopped, revoked or deleted, and <code>{{ team.home_dir }}</code> stays: the hub does not run this team.</p>{% endif %}
+{% if delete %}<label><span>Type <b>{{ team.name }}</b> to delete it</span><input type="text" name="typed" autocomplete="off" data-match="{{ team.name }}" data-qa="team-remove-typed"></label>{% endif %}
+<p class="err" role="alert" hidden></p>
+<div class="row"><button type="submit" class="t-btn {{ 'danger' if delete else 'primary' }}"{% if delete %} disabled{% endif %} data-qa="team-remove-go">{{ "Delete team" if delete else "Archive team" }}</button><button type="button" class="t-btn" data-close>Cancel</button></div>
+</form>

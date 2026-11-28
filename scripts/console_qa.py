@@ -306,8 +306,15 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
     # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
     db.execute(
-        f"INSERT INTO teams(id,name,host,created_at,updated_at) VALUES ('qa-team','QA team','mini',{now},{now})"
+        "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "
+        f"VALUES ('qa-team','QA team','mini','running','/tmp/qa-team',{now},{now})"
     )
+    # TEAM-CONTROLS: set up by a host as far as the hub knows, so it has Pause/Stop/Archive/Delete (no supervisor runs here)
+    for state in ("requested", "succeeded"):
+        db.execute(
+            "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) "
+            f"VALUES ('qa-create-{state}','qa-team','qa-create','create','_run','{state}','{{}}',{now})"
+        )
     for agent, role in (("cc-mini-dev", "lead"), ("cc-macbook-dev", "engineer")):
         db.execute(
             "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
@@ -764,6 +771,38 @@ def security_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return [step(p, "security-toggle", toggle, out)]
 
 
+def team_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """TEAM-CONTROLS on a throwaway team: the delete sheet (never confirmed), then Stop's pending state."""
+    page = base + "/dashboard/agents/teams/qa-team"
+
+    def delete_sheet() -> str:
+        p.goto(page, 0.8)
+        p.click(q("team-delete"))
+        appear(p, q("team-remove-typed"), "the delete sheet")
+        shut = f"document.querySelector({json.dumps(q('team-remove-go'))}).disabled"
+        if not p.js(shut):
+            raise QaError("delete is enabled before the name is typed")
+        p.type_text(q("team-remove-typed"), "QA tea")
+        if not p.js(shut):
+            raise QaError("delete is enabled by a partial name")
+        p.type_text(q("team-remove-typed"), "m")
+        until(p, f"!({shut})", "the button to open once the name is typed")
+        return "closed until the exact name is typed; not confirmed"
+
+    def stop_pending() -> str:
+        p.goto(page, 0.8)
+        p.click(q("team-stop", "qa-team"))
+        appear(p, q("team-pending"), "the pending state")
+        p.goto(page, 0.8)
+        appear(p, q("team-pending"), "the pending state after a reload")
+        return text_of(p, q("team-pending"))
+
+    return [
+        step(p, "team-delete-sheet", delete_sheet, out),
+        step(p, "team-stop-pending", stop_pending, out),
+    ]
+
+
 def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """R3: real clicks on the Rules screens (htmx under the console's CSP)."""
     agent = "cc-mini-dev"
@@ -914,6 +953,7 @@ def interact(
             *channel_steps(p, base, out, n),
             *agent_steps(p, base, out),
             *security_steps(p, base, out),
+            *team_steps(p, base, out),
             *rules_steps(p, base, out),
         ]
     finally:

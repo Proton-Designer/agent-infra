@@ -245,7 +245,7 @@ async def test_lifecycle_transitions_and_runs(hub):
     run = r.json()["run"]["id"]
     assert (
         await t.call("owner", "POST", "/v1/teams/kg2/start")
-    ).status_code == 202  # a second intent is allowed (stopped)
+    ).status_code == 202  # asking again is not an error: it is the same run (TEAM-CONTROLS)
     c = await t.call("director", "POST", f"/v1/provision-runs/{run}/claim")
     assert c.status_code == 200 and c.json()["state"] == "running"
     assert (
@@ -306,7 +306,9 @@ async def test_lifecycle_transitions_and_runs(hub):
     assert (await t.call("outsider", "GET", f"/v1/provision-runs/{run}")).status_code == 404
     assert (await t.call("e1", "GET", "/v1/provision-runs")).status_code == 403
     pend = (await t.call("director", "GET", "/v1/provision-runs?host=mini")).json()["runs"]
-    assert all(p["state"] == "requested" for p in pend) and pend  # the second start intent
+    assert (
+        pend == []
+    )  # one start, one run; the stop before it called off the waiting create (TEAM-CONTROLS)
     # pause/resume now legal
     assert (await t.call("lead", "POST", "/v1/teams/kg2/pause")).status_code == 202
 
