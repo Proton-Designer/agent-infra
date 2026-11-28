@@ -335,7 +335,8 @@ def test_every_ring_of_the_owner_goes_through_the_dispatcher():
 
     calls, later = at("await self._note("), at("await self._later(")
     assert len(calls) == 3, "a new ring path: gate it with _owner_may (or the release) and count it"
-    assert len(later) == 2 and len(at("await self._hold(")) == 2, "a new kept wake: see below"
+    # 3 holds: _later, busy, and _keep_waiting (an already gated wake going back to wait; no new ring)
+    assert len(later) == 2 and len(at("await self._hold(")) == 3, "a new kept wake: see below"
     on_message, owner_watch, release = calls
     # the room loop: ONE gate, ahead of both ways it can ring him in that pass (kept for later, or now)
     gate = src.index('m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row)')

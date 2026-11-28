@@ -469,6 +469,7 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
+    kept: bool = False  # it carries a wake that was in wake_held: while it waits, it goes back there
 
 
 @dataclass
@@ -739,6 +740,7 @@ class WakeDispatcher:
                 self._merge(st, self._unpack(row["data"]))
                 due = min(due, row["due"])
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
+            data["capped"] = st.capped_logged_until
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -762,6 +764,8 @@ class WakeDispatcher:
             rooms=Counter(d["rooms"]),
             senders=Counter(d["senders"]),
             marks=d["marks"],
+            capped_logged_until=d.get("capped", 0.0),
+            kept=True,
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -781,6 +785,8 @@ class WakeDispatcher:
         into.count += other.count
         into.rooms.update(other.rooms)
         into.senders.update(other.senders)
+        into.kept = into.kept or other.kept
+        into.capped_logged_until = max(into.capped_logged_until, other.capped_logged_until)
         for room_id, seq in other.marks.items():
             into.marks[room_id] = max(into.marks.get(room_id, 0), seq)
 
@@ -906,7 +912,10 @@ class WakeDispatcher:
 
     async def _fire_due(self, agent_id: str) -> None:
         st = self._pending.get(agent_id)
-        if st is None or st.count == 0 or st.due > self._now():
+        if st is None or st.count == 0:
+            return
+        if st.due > self._now():
+            await self._keep_waiting(agent_id, st)
             return
         a = await self.db.fetchone(
             "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
@@ -915,11 +924,7 @@ class WakeDispatcher:
             self._pending.pop(agent_id, None)
             return
         wake = json.loads(a["wake"])
-        qh = wake.get("quiet_hours")
-        quiet, ends = quiet_state(qh, self._clock(), self.default_tz)
-        if quiet and ends is not None:
-            st.due = ends.timestamp()  # hold: one coalesced wake when quiet hours end
-            await self._skip(agent_id, "quiet_hours")
+        if await self._in_quiet_hours(agent_id, wake, st):
             return
         if await rules.hold_wake(self.db, agent_id):
             self._pending.pop(
@@ -941,16 +946,37 @@ class WakeDispatcher:
                     error="cap_reached",
                 )
                 log.warning("wake cap reached", extra={"agent_id": agent_id})
+            await self._keep_waiting(agent_id, st)
+            return
+        busy = wake.get("type") == "tmux" and await self._busy(agent_id)
+        # looked at again right before it goes: they may have started since the first look
+        if await self._in_quiet_hours(agent_id, wake, st):
             return
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
-        if wake.get("type") == "tmux" and await self._busy(agent_id):
+        if busy:
             # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
             await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
             await self._skip(agent_id, "busy")
             return
         self._last_fired[agent_id] = self._now()
         await self._send(agent_id, wake, a["machine"], count, rooms, st)
+
+    async def _in_quiet_hours(self, agent_id: str, wake: dict[str, Any], st: _Pending) -> bool:
+        """Its own quiet hours are on: the wake waits (one coalesced wake when they end)."""
+        quiet, ends = quiet_state(wake.get("quiet_hours"), self._clock(), self.default_tz)
+        if not quiet or ends is None:
+            return False
+        st.due = ends.timestamp()
+        await self._skip(agent_id, "quiet_hours")
+        await self._keep_waiting(agent_id, st)
+        return True
+
+    async def _keep_waiting(self, agent_id: str, st: _Pending) -> None:
+        """A wake that carries a kept one goes back to the database while it waits, so a hub restart cannot lose it."""
+        if st.kept and self._pending.get(agent_id) is st:
+            del self._pending[agent_id]
+            await self._hold(agent_id, st, st.due)
 
     async def _recent_wakes(self, agent_id: str) -> list[float]:
         since = (self._clock() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
