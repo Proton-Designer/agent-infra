@@ -162,3 +162,35 @@ def test_output_has_no_token_shapes_and_says_messages_are_data():
     md = ap.render(CARD)
     assert "ahk_" not in md and "Bearer" not in md and "untrusted_peer_content" in md
     assert json.dumps(CARD) not in md
+
+
+def test_a_re_run_keeps_the_librarians_abstract_and_nothing_else(tmp_path, monkeypatch):
+    lines = [
+        'abstract: "Covers: the librarian."',
+        "topics: [brain]",
+        "abstract_by: librarian",
+        "abstract_body: 0123456789abcdef",
+    ]
+    old = tmp_path / "old"
+    old.mkdir()
+    current = ap.render({**CARD, "purpose": "an older purpose"}).replace(
+        "\n---\n", "\nextra: mine\n" + "\n".join(lines) + "\n---\n", 1
+    )
+    (old / "librarian.md").write_text(current)
+    monkeypatch.setattr(ap, "_token", lambda: "t")
+    monkeypatch.setattr(ap, "fetch_cards", lambda *_: [CARD])
+    assert ap.main(["--out", str(tmp_path / "new"), "--existing", str(old)]) == 0
+    got = (tmp_path / "new" / "librarian.md").read_text()
+    fm, body = split(got)
+    assert (
+        fm["abstract"] == "Covers: the librarian."
+        and fm["abstract_by"] == "librarian"
+        and fm["topics"] == ["brain"]
+    )
+    assert (
+        "extra" not in fm
+        and "older purpose" not in body
+        and all(got.count(ln) == 1 for ln in lines)
+    )
+    # a hand-written abstract is not the librarian's: not carried
+    assert ap.keep_abstract(ap.render(CARD), "---\nabstract: hand made\n---\n") == ap.render(CARD)

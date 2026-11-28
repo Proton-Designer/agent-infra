@@ -6,7 +6,8 @@ owner, machine, purpose, last seen) + docs/hub-agent-guide.md for the prose (wha
 who runs it), kept in KNOWLEDGE below. Re-runnable: the output is deterministic for the same passport, so the upload (done through the
 Google Drive connector, create_file / update_file; this script never talks to Drive) can be repeated.
 
-  scripts/agent_portfolios.py --out DIR [--base-url http://127.0.0.1:8700] [--only ID ...] [--list]
+  scripts/agent_portfolios.py --out DIR [--base-url http://127.0.0.1:8700] [--only ID ...] [--list] [--existing DIR]
+Before updating a note that exists in Drive, download it into --existing, or the upload drops the librarian's abstract.
 Token: env HUB_ADMIN_TOKEN, else the Keychain item `agent-infra-hub-admin` (account ayman). Never printed. Read-only against the hub.
 Excluded: humans/system/subagents, lead-overnight (the lead's operator id), cc-*, val-*, rt-*, redteam and plumbing identities (brain-svc, console-brain, selftest, launcher-*,
 node-*, hub-node*), revoked agents. Nothing here writes to Atlas/Business or Atlas/Deen: the notes go in `_Agents` only."""
@@ -269,6 +270,22 @@ def render(card: dict[str, Any]) -> str:
 
 
 # ------------------------------------------------------------------ hub access
+_OURS = re.compile(r"(?i)^(abstract|topics|abstract_by|abstract_body)[ \t]*:")
+_BY = re.compile(r"(?im)^abstract_by[ \t]*:[ \t]*[\"']?librarian[\"']?[ \t]*$")
+_HEADER = re.compile(r"\A\ufeff?---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
+def keep_abstract(note: str, current: str) -> str:
+    """The librarian writes abstract/topics into the Drive note's header (BRAIN_ABSTRACT) and an upload replaces the whole note:
+    carry those lines, and only those, from the note as it is now into the new header."""
+    theirs, ours = _HEADER.match(current), _HEADER.match(note)
+    if not theirs or not ours or not _BY.search(theirs[1]):
+        return note
+    kept = [ln.rstrip("\r") for ln in theirs[1].split("\n") if _OURS.match(ln)]
+    end = ours.end(1)
+    return note[:end] + "\n" + "\n".join(kept) + note[end:]
+
+
 def _token() -> str:
     tok = os.environ.get("HUB_ADMIN_TOKEN", "").strip()
     if tok:
@@ -304,6 +321,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base-url", default=os.environ.get("HUB_URL", "http://127.0.0.1:8700"))
     ap.add_argument("--out", type=Path, default=Path("agent-portfolios"))
     ap.add_argument("--only", nargs="*")
+    ap.add_argument(
+        "--existing",
+        type=Path,
+        help="folder with the notes as they are in Drive now (<agent-id>.md): their abstract/topics header lines are kept",
+    )
     ap.add_argument("--list", action="store_true", help="only print which agents would get a note")
     a = ap.parse_args(argv)
     token = _token()
@@ -322,8 +344,17 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(c["agent_id"] for c in cards))
         return 0
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.existing is None:
+        print(
+            "note: without --existing, uploading over a note in Drive drops the librarian's abstract",
+            file=sys.stderr,
+        )
     for c in cards:
-        (a.out / f"{c['agent_id']}.md").write_text(render(c), encoding="utf-8")
+        note = render(c)
+        old = a.existing / f"{c['agent_id']}.md" if a.existing else None
+        if old is not None and old.is_file():
+            note = keep_abstract(note, old.read_text(encoding="utf-8"))
+        (a.out / f"{c['agent_id']}.md").write_text(note, encoding="utf-8")
         print(f"wrote {a.out / (c['agent_id'] + '.md')}")
     return 0
 

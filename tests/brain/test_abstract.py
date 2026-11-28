@@ -8,12 +8,14 @@ from typing import Any
 import pytest
 
 from brain import search, v2
+from brain.config import BrainSettings
 from brain.docs import normalize_export
 from brain.drive import FakeDrive
 from brain.embed import embed_text
 from brain.graph import note_properties
 from brain.indexer import Indexer
 from brain.mcp.access import from_introspection
+from brain.mcp.config import BrainMcpSettings
 from brain.mcp.reader import Neo4jReader
 from brain.model import DriveFile
 from brain.parser import parse_note
@@ -127,14 +129,42 @@ async def test_the_corpus_asks_for_them_only_when_on_and_through_the_scope_filte
         {"agent_id": "x", "tier": "external", "scopes": ["brain:read:build"]}
     )
     assert access is not None
-    await Spy(None, abstract=False).corpus(access)  # type: ignore[arg-type]
-    await Spy(None, abstract=True).corpus(access)  # type: ignore[arg-type]
+    await Spy(None, abstract_text=False).corpus(access)  # type: ignore[arg-type]
+    await Spy(None, abstract_text=True).corpus(access)  # type: ignore[arg-type]
     off, on = (q.text if hasattr(q, "text") else str(q) for q in asked)
     assert "abstract" not in off and "n.abstract AS abstract, n.topics AS topics" in on
     # the same visibility condition in both: a Deen or other-domain note is not listed, with or without the fields
     assert (
         on.replace(", n.abstract AS abstract, n.topics AS topics", "") == off and "SEE(" not in on
     )
+
+
+async def test_the_text_flag_is_its_own_and_off_search_is_exactly_v2(monkeypatch):
+    """ABSTRACT-SPLIT: BRAIN_ABSTRACT (indexer, vectors) no longer turns on BM25; only BRAIN_ABSTRACT_TEXT does."""
+    monkeypatch.setenv("BRAIN_ABSTRACT", "1")
+    monkeypatch.delenv("BRAIN_ABSTRACT_TEXT", raising=False)
+    assert BrainMcpSettings(_env_file=None).abstract_text is False  # type: ignore[call-arg]
+    assert BrainSettings(_env_file=None).abstract is True  # type: ignore[call-arg] - the indexer still keeps and embeds them
+    monkeypatch.setenv("BRAIN_ABSTRACT_TEXT", "1")
+    assert BrainMcpSettings(_env_file=None).abstract_text is True  # type: ignore[call-arg]
+
+    class Notes:
+        """A reader as the service builds one: the graph holds abstracts; the corpus carries them only with the text flag."""
+
+        def __init__(self, abstract_text: bool) -> None:
+            self.abstract_text = abstract_text
+
+        async def corpus(self, access: Any) -> list[dict[str, Any]]:
+            drop = () if self.abstract_text else ("abstract", "topics")
+            return [{k: v for k, v in r.items() if k not in drop} for r in CORPUS]
+
+    access = from_introspection({"agent_id": "x", "tier": "owner", "scopes": ["brain:read"]})
+    assert access is not None
+    plain = [{k: v for k, v in r.items() if k not in ("abstract", "topics")} for r in CORPUS]
+    for query in ("zebra", "quokka", "migration decided"):
+        off = await search.ranking_for(Notes(False), access)
+        assert off.bm25(query) == search.Ranking(plain).bm25(query)
+    assert (await search.ranking_for(Notes(True), access)).bm25("migration") == ["a"]
 
 
 async def brain(drive: FakeDrive, root: str, state: IndexerState, on: bool):
