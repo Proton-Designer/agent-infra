@@ -363,7 +363,9 @@ async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
     await say("urgent", NOON)
     assert posts == [] and await kept() == 1
     clock[0] = NOON + timedelta(seconds=90)
-    await d.tick()  # the kept one goes; the night's release ring now waits out the min interval, kept as well
+    await (
+        d.tick()
+    )  # the kept one goes; the night's release ring now waits out the min interval, kept as well
     assert await kept() == 1 and len(posts) == 1
     clock[0] += timedelta(seconds=15)
     await d.tick()
