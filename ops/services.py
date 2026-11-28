@@ -54,7 +54,7 @@ NODE_SQL = (
     " JOIN presence p ON p.agent_id=a.id WHERE a.id LIKE 'node-%' AND a.revoked_at IS NULL"
 )
 LIBRARIAN_SQL = (  # the Brain librarian's fixed hub identity (TASK-097) and its presence
-    "SELECT a.id AS id, p.status AS status, p.heartbeat_at AS heartbeat_at FROM agents a"
+    "SELECT a.id AS id, a.wake AS wake, p.status AS status, p.heartbeat_at AS heartbeat_at FROM agents a"
     " LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id='librarian' AND a.revoked_at IS NULL"
 )
 WAKE_SQL = (
@@ -177,6 +177,19 @@ def _old_wake(at: datetime | None, now: datetime) -> bool:
     return at is not None and (now - at).total_seconds() > WAKE_OLD_S
 
 
+def _idle_since_start(agent: dict[str, Any], started: datetime | None) -> bool:
+    """THIS session took the identity (the hub heard it since the session was made, and it was not signed off) and can be
+    woken. A session that failed to (folder trust, a refused or held identity) has only an older heartbeat."""
+    beat = parse_ts(agent.get("heartbeat_at"))
+    try:
+        kind = json.loads(agent.get("wake") or "{}").get("type")
+    except (ValueError, AttributeError):
+        return False
+    return bool(
+        agent.get("status") == "offline" and kind == "tmux" and beat and started and beat >= started
+    )
+
+
 def librarian_row(
     installed: bool,
     loaded: str | None,
@@ -185,9 +198,11 @@ def librarian_row(
     db_ok: bool,
     tmux_up: bool | None,
     now: datetime,
+    started: datetime | None = None,
 ) -> Row:
     """The Brain librarian (TASK-097): LaunchAgent (the 60 s watchdog) + tmux session `librarian` + hub agent `librarian`.
-    `agent` = {status, heartbeat_at} | None (no such agent); `tmux_up` None = not checked (the console never runs tmux).
+    `agent` = {status, heartbeat_at, wake} | None (no such agent); `tmux_up` None = not checked (the console never runs tmux);
+    `started` = when that tmux session was made.
     OFF until installed; a missing session or presence is WARN (the watchdog restarts it), a missing LaunchAgent DOWN."""
     name = "librarian"
     live = bool(agent and agent.get("status") not in (None, "offline", "away"))
@@ -217,6 +232,13 @@ def librarian_row(
             "tmux session `librarian` is not running; the watchdog starts it within ~60 s",
         )
     seen = age(parse_ts(agent.get("heartbeat_at")), now)
+    if not live and tmux_up and _idle_since_start(agent, started):
+        # nothing heartbeats for a session that waits at its prompt: presence goes offline although all is well
+        return Row(
+            name,
+            OK,
+            f"tmux session up; idle (seen {seen}), woken through tmux when a message arrives",
+        )
     if not live:
         return Row(
             name,
@@ -462,6 +484,17 @@ def librarian_tmux_up(run: Runner | None) -> bool | None:
     return rc == 0
 
 
+def librarian_tmux_started(run: Runner | None) -> datetime | None:
+    """When the tmux session `librarian` was made; None = cannot be told."""
+    tmux = shutil.which("tmux")
+    if run is None or not tmux:
+        return None
+    rc, out = run([tmux, "display-message", "-p", "-t", "=librarian:", "#{session_created}"], 3)
+    return (
+        datetime.fromtimestamp(int(out.strip()), UTC) if rc == 0 and out.strip().isdigit() else None
+    )
+
+
 def _ro(db_path: Path) -> sqlite3.Connection | None:
     try:
         c = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
@@ -509,6 +542,7 @@ def gather(
             conn.close()
     if not db_ok:
         nodes = None
+    lib_up = librarian_tmux_up(run) if installed(lay, "librarian") else None
     return [
         node_row(installed(lay, "hub-node"), ld("hub-node"), known, nodes, wake, now),
         worker_row(
@@ -531,7 +565,8 @@ def gather(
             known,
             lib_agent,
             db_ok and lib_ok,
-            librarian_tmux_up(run) if installed(lay, "librarian") else None,
+            lib_up,
             now,
+            started=librarian_tmux_started(run) if lib_up else None,
         ),
     ]

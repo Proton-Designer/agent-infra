@@ -504,6 +504,38 @@ def test_librarian_row_states():
     )  # no tmux asked: still fine
 
 
+def test_an_idle_librarian_is_ok_only_if_this_session_took_the_identity():
+    """prod.sh status said WARN "presence offline" for a librarian that was up and working: nothing heartbeats while it idles."""
+    wake = '{"type": "tmux", "target": {"session_id": "x"}}'
+    idle = {"status": "offline", "heartbeat_at": iso(hrs(3)), "wake": wake}
+    since = NOW - timedelta(hours=3, seconds=2)
+
+    def row(agent: dict = idle, up: bool | None = True, started: datetime | None = since):
+        return sv.librarian_row(True, "running", True, agent, True, up, NOW, started=started)
+
+    assert row().state == "ok" and "idle" in row().detail and "woken through tmux" in row().detail
+    # heard only BEFORE this session was made: it never took the identity (trust prompt, held or refused)
+    assert row(started=NOW - timedelta(hours=1)).state == "warn"
+    assert row(started=None).state == "warn"
+    assert row(up=None).state == "warn"  # tmux not asked: nothing new is claimed
+    assert row({**idle, "status": "away"}).state == "warn"  # signed off
+    for no_wake in (None, "", "null", "not json", '{"type": "none"}'):
+        assert row({**idle, "wake": no_wake}).state == "warn", no_wake
+
+
+def test_the_session_start_time_comes_from_tmux(monkeypatch):
+    monkeypatch.setattr(sv.shutil, "which", lambda n: "/usr/bin/tmux")
+    calls = []
+
+    def run(argv, timeout):
+        calls.append(argv)
+        return 0, "1795866213\n"
+
+    got = sv.librarian_tmux_started(run)
+    assert got is not None and int(got.timestamp()) == 1795866213 and "=librarian:" in calls[0]
+    assert sv.librarian_tmux_started(lambda a, t: (1, "no session")) is None
+
+
 def test_librarian_tmux_probe_uses_the_exact_session_name(monkeypatch):
     calls = []
 
