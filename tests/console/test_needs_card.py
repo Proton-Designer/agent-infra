@@ -148,8 +148,10 @@ async def test_snooze_hides_a_task_row_until_its_time(hub):
     await setup(hub)
     mid = await card_task(hub, "Later", reason="please")
     c = await login(hub)
-    stamp = await seen(c, mid)  # once: a snoozed row is no longer shown
+    stamp = await seen(c, mid)
     for until in ("1h", "tonight", "morning", "nextweek"):
+        async with hub.db.write() as db:  # shown again: only a row on the page has buttons
+            await db.execute("DELETE FROM ui_acks")
         r = await c.post(
             "/dashboard/home/snooze",
             data={"key": f"task:{mid}", "until": until, "seen": stamp},
@@ -390,3 +392,100 @@ async def test_the_nav_badges_come_with_the_card_after_a_button(hub):
         ("0", True),
     ]  # gone, and still there to count again
     assert [b[2] for b in badges((await c.get("/dashboard")).text)] == [True, True]
+
+
+async def test_done_on_an_agents_task_leaves_the_notice_naming_it_where_it_was(hub):
+    """QA: Done on mini-worker's row also made its "token rotation due" row vanish (it moved with the agent's other items)."""
+    await setup(hub)
+    await hub.make("mini-worker")
+    mid = await card_task(
+        hub, "Loose chore", reason="sign up", team=None, who="mini-worker", poster="mini-worker"
+    )
+    await add_message(
+        hub, "system", room="room-ops", kind="system",
+        body="Token rotation due: the hub token of agent 'mini-worker' is 95 days old (limit 90).",
+    )  # fmt: skip
+
+    async def card() -> tuple[set[str], int]:
+        d = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+        return {r["title"] for r in d["rows"]}, d["system"]
+
+    before = await card()
+    assert before == ({"Loose chore"}, 1)
+    c = await login(hub)
+    data = {"task_id": mid, "action": "done", "seen": await seen(c, mid)}
+    assert (await c.post(ACT, data=data, headers=HX)).status_code == 200
+    assert await card() == (set(), 1)  # only the item he acted on is gone
+    assert await hub.db.fetchone("SELECT 1 FROM ui_acks WHERE kind='ops_alert'") is None
+
+
+async def stamped(c, key: str) -> str:
+    """The stamp the page's Done form for `key` carries ("" when there is none)."""
+    html = (await c.get("/dashboard/fragments/home")).text
+    m = re.search(
+        rf'name="key" value="{key}">(?:<input type="hidden" name="until" value="\w+">)?<input type="hidden" name="seen" value="([0-9a-f]+)"',
+        html,
+    )
+    return m.group(1) if m else ""
+
+
+async def test_an_agent_card_is_cleared_only_as_it_was_shown(hub):
+    """Swap probe: a message that arrives after the page was drawn must not be marked read by that page's Done or put away by its Snooze."""
+    await setup(hub)
+    await dm(hub, "solo", 1, make=False)
+    c = await login(hub)
+    old = await stamped(c, "agent:solo")
+    await add_message(hub, "solo", room="dm:ayman:solo", body="a second one he has not seen")
+    unread = "SELECT last_read_seq FROM members WHERE agent_id='ayman'"
+    before = await hub.db.fetchall(unread)
+    for path, data in (("done", {}), ("snooze", {"until": "tonight"})):
+        for stamp in (old, ""):
+            r = await c.post(
+                f"/dashboard/home/{path}",
+                data={"key": "agent:solo", "seen": stamp, **data},
+                headers=HX,
+            )
+            assert (
+                r.status_code == 409
+                and "changed since you saw it" in r.text
+                and "a second one" in r.text
+            ), path
+    assert (
+        await hub.db.fetchall(unread) == before
+        and await hub.db.fetchone("SELECT 1 FROM ui_acks") is None
+    )
+    r = await c.post(
+        "/dashboard/home/done",
+        data={"key": "agent:solo", "seen": await stamped(c, "agent:solo")},
+        headers=HX,
+    )
+    assert r.status_code == 200 and 'value="agent:solo"' not in r.text
+
+
+async def test_each_notice_can_be_read_and_cleared_on_home_by_itself(hub):
+    await setup(hub)
+    await hub.make("mini-worker")
+    first, _ = await add_message(
+        hub,
+        "system",
+        room="room-ops",
+        kind="system",
+        body="Token rotation due: the hub token of agent 'mini-worker' is 95 days old.",
+    )
+    second, _ = await add_message(
+        hub, "system", room="room-ops", kind="system", body="the disk is <nearly> full"
+    )
+    c = await login(hub)
+    html = (await c.get("/dashboard/fragments/home")).text
+    assert (
+        "Token rotation due: the hub token of agent" in html
+        and "the disk is &lt;nearly&gt; full" in html
+    )
+    assert "2 notices" in html
+    data = {"key": f"ops:{first}", "seen": await stamped(c, f"ops:{first}")}
+    assert (
+        await c.post("/dashboard/home/done", data={**data, "key": f"ops:{second}"}, headers=HX)
+    ).status_code == 409
+    r = await c.post("/dashboard/home/done", data=data, headers=HX)
+    assert r.status_code == 200 and "Token rotation due" not in r.text and "the disk is" in r.text
+    assert '<details class="ny-notes" data-qa="ny-notes" open>' in r.text

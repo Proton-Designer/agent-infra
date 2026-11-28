@@ -1,7 +1,8 @@
 """Home briefing (TASK-171, server half): the Needs-you AGGREGATOR and the deterministic briefing text. Contract: wip/contract-171.md.
 
-Read-mostly SQL over data the hub already has. One card per AGENT: its input_required tasks, owner blockers, unread DMs to the owner and
-the #ops notices that name it merge into `agent:<id>`; hub-level things (paused, OAuth, DoD, ring) stay separate small cards. Test and system
+Read-mostly SQL over data the hub already has. One card per AGENT: its input_required tasks, owner blockers and unread DMs to the owner
+merge into `agent:<id>`; each #ops notice (even one that names an agent) and hub-level things (paused, OAuth, DoD, ring) stay separate
+small cards, so that acting on one item never touches another. Test and system
 traffic is hidden and only counted. Snooze/done live in ui_acks (kinds needs_snooze: acked_at = the time it returns; needs_done: acked_at =
 when, the card returns on newer activity). No model call: every sentence is fixed text filled with real numbers. Titles, summaries and
 names are peer content: plain text here, autoescaped by the page, hidden characters revealed."""
@@ -139,7 +140,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 "key": f"agent:{agent}", "kind": "agent", "agent": agent, "name": friendly_name(agent, i),
                 "team": {"id": t["id"], "name": t["name"]} if t else None,
                 "count": 0, "since": None, "latest_at": None, "summary": "", "asks": [],
-                "parts": [], "href": "/dashboard/work", "_dm_room": None, "_dm_top": 0, "_ops": [],
+                "parts": [], "href": "/dashboard/work", "_dm_room": None, "dm_top": 0, "_ops": [],
             },
         )  # fmt: skip
 
@@ -216,7 +217,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         add(c, "dm", _text(newest["body"] if newest else ""), r["room"], r["last"], r["n"])
         if r["first"] and (not c["since"] or r["first"] < c["since"]):
             c["since"] = r["first"]
-        c["_dm_room"], c["_dm_top"] = r["room"], max(c["_dm_top"], r["top"])
+        c["_dm_room"], c["dm_top"] = r["room"], max(c["dm_top"], r["top"])
         c["href"] = f"/dashboard/channels/{r['room']}"
     # TASK-232: a permission prompt nobody has answered (from the hooks' own report; gone as soon as the session works again)
     for who, since_at in await hook_presence.long_waits(db):
@@ -232,11 +233,11 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             what = f"{n} messages" if n > 1 else "a message"
             text = f"Has not read {what} from {item['sender_id']} for {minutes} min"
             add(card(who), "unread", text, item["sender_id"], item["since"])
-    # 4. #ops notices: system chatter is hidden, a notice that names an agent joins its card, the rest are small cards
+    # 4. #ops notices: system chatter is hidden; each of the rest is its own small card, also when it names an agent: merged into
+    # the agent's card it moved or vanished with whatever was done to that agent's other items
     acked = await _acked(db, owner, "ops_alert")
     since = _iso(now - timedelta(hours=OPS_HOURS))
     standalone: list[dict[str, Any]] = []
-    known = sorted((a for a in info if not is_test(a, info[a]["revoked"])), key=len, reverse=True)
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
         " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold')"
@@ -252,27 +253,14 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         if TEST_TEXT.search(body):
             hide("ops", "test", 1, r["created_at"], _text(body, 80))
             continue
-        named = next(
-            (
-                a
-                for a in known
-                if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(a)}(?![A-Za-z0-9_-])", body)
-            ),
-            None,
-        )
-        if named and f"agent:{named}" in cards:
-            c = cards[f"agent:{named}"]
-            add(c, "notice", _text(body), r["id"], r["created_at"])
-            c["_ops"].append(r["id"])
-        else:
-            standalone.append(
-                {
-                    "key": f"ops:{r['id']}", "kind": "ops", "agent": None, "team": None, "count": 1,
-                    "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
-                    "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
-                    "href": "", "_ops": [r["id"]],
-                }
-            )  # fmt: skip
+        standalone.append(
+            {
+                "key": f"ops:{r['id']}", "kind": "ops", "agent": None, "team": None, "count": 1,
+                "since": r["created_at"], "latest_at": r["created_at"], "summary": _text(body),
+                "asks": [], "parts": [{"type": "notice", "text": _text(body), "ref": r["id"]}],
+                "href": "", "_ops": [r["id"]], "body": _text(body, 900),
+            }
+        )  # fmt: skip
     # TASK-241: questions waiting for one tap (shown from the ask's own row; the options are exactly what an answer carries)
     for q in await ask_owner.open_asks(db, now):
         who = q["asker_id"]
@@ -423,7 +411,7 @@ async def build(
     system, health = bar["system"], bar["system"]["problems"]
     from hub.console import needs_card
 
-    card = await needs_card.build(db, app_state, owner, now)
+    card = await needs_card.build(db, app_state, owner, now, gathered=(items, snoozed))
     needs = {
         "items": items,
         "card": card,
@@ -879,36 +867,30 @@ async def snooze(
     return when
 
 
-async def done(db: Database, ctx: AuthContext, key: str, now: datetime | None = None) -> None:
-    """Hide the card until NEWER activity, mark that agent's DMs read (the owner's cursor only) and its #ops notices seen."""
+async def done(
+    db: Database, ctx: AuthContext, key: str, now: datetime | None = None, shown: dict[str, Any] | None = None
+) -> None:  # fmt: skip
+    """Hide the card until NEWER activity and mark that agent's DMs read (the owner's cursor only). An `ops:` key marks that one
+    notice seen; an agent's card never does. `shown` = the card as the page showed it: nothing newer than that is touched."""
     if ctx.tier != "owner":
         raise HubError(403, "only the owner can mark items done")
     _check_key(key)
-    stamp = _iso(now or datetime.now(UTC))
+    stamp = (shown or {}).get("latest_at") or _iso(now or datetime.now(UTC))
+    top = shown.get("dm_top", 0) if shown else 2**62
     await _put(db, ctx, DONE, key, stamp)
     owner = ctx.agent_id
     if key.startswith("agent:"):
         agent = key[6:]
         rows = await db.fetchall(
             "SELECT mb.room_id AS room, MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
-            " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id=? WHERE mb.agent_id=? GROUP BY mb.room_id",
-            (agent, owner),
-        )
-        like = "%" + agent.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        notices = await db.fetchall(
-            "SELECT id FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system' AND body LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT 50",
-            (like,),
+            " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.seq <= ? AND m.sender_id=? WHERE mb.agent_id=? GROUP BY mb.room_id",
+            (top, agent, owner),
         )
         async with db.write() as c:
             for r in rows:
                 await c.execute(
                     "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE room_id=? AND agent_id=?",
                     (r["top"], r["room"], owner),
-                )
-            for n in notices:
-                await c.execute(
-                    "INSERT INTO ui_acks(owner_id, kind, ref, acked_at) VALUES (?,?,?,?) ON CONFLICT(owner_id, kind, ref) DO UPDATE SET acked_at=excluded.acked_at",
-                    (owner, "ops_alert", n["id"], stamp),
                 )
     elif key.startswith("ops:"):
         await _put(db, ctx, "ops_alert", key[4:], stamp)

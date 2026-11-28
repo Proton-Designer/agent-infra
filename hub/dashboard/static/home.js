@@ -52,7 +52,7 @@
   /* a timed or pushed refresh would drop what he is typing in an open row: it waits until the row is closed */
   doc.addEventListener("htmx:beforeRequest", function (e) {
     var el = e.target;
-    if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open]")) e.preventDefault();
+    if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open], .ny-notes[open]")) e.preventDefault();
   });
   doc.addEventListener("htmx:beforeSwap", function (e) { /* "this changed since you saw it" comes as 409 with the card as it is now */
     var x = e.detail.xhr, to = e.detail.target;
@@ -60,7 +60,7 @@
   });
   doc.addEventListener("htmx:beforeSwap", function (e) { /* one already on its way when he opened the row */
     var el = e.detail && e.detail.requestConfig && e.detail.requestConfig.elt;
-    if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open]")) e.detail.shouldSwap = false;
+    if (el && el.id === "hm-cards-region" && el.querySelector(".ny-it[open], .ny-notes[open]")) e.detail.shouldSwap = false;
   });
   doc.addEventListener("htmx:afterSettle", apply);
   apply();

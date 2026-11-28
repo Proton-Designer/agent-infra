@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -226,7 +227,13 @@ async def test_a_late_tap_is_recorded_and_ayman_is_told_it_was_not_sent(on):
     [m] = await inbox(on, token)
     assert m["from"]["id"] == "system"  # the asker hears only the default
     assert await on.db.fetchone("SELECT 1 FROM audit_log WHERE action='owner.answer_late'")
-    r = await c.post("/dashboard/home/done", data={"key": f"ask:{got['ask_id']}"}, headers=HX)
+    seen = re.search(
+        rf'name="key" value="ask:{got["ask_id"]}"><input type="hidden" name="seen" value="([0-9a-f]+)"',
+        r.text,
+    )
+    assert seen
+    data = {"key": f"ask:{got['ask_id']}", "seen": seen[1]}
+    r = await c.post("/dashboard/home/done", data=data, headers=HX)
     assert r.status_code == 200 and "Too late" not in r.text
 
 

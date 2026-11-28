@@ -1001,7 +1001,23 @@ def needs_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         finally:
             p.size(1440, 900, False)
 
+    def notice_done() -> str:
+        p.goto(base + "/dashboard", 1.2)
+        appear(p, q("ny-notes-open"), "the notices under the system line")
+        p.click(q("ny-notes-open"))
+        said = text_of(p, q("ny-notes-open"))
+        if out is not None:
+            p.shot(out / "needs-notices.png")
+        p.click(q("ny-notice-done"))
+        until(
+            p,
+            f"(document.querySelector({json.dumps(q('ny-notes-open'))})||{{}}).textContent !== {json.dumps(said)}",
+            "one notice less",
+        )
+        return f"{said} -> {text_of(p, q('ny-notes-open'))}"
+
     return [
+        step(p, "needs-notice-done", notice_done, out),
         step(p, "needs-done", open_and_done, out),
         step(p, "needs-phone", phone, out, shoot=False),
     ]

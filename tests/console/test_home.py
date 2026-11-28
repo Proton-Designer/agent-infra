@@ -44,7 +44,7 @@ async def waiting_task(hub, agent: str, title="Which approach?", asks=None) -> s
     return mid
 
 
-async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hub):
+async def test_one_card_per_agent_merges_task_and_dms_and_a_notice_naming_it_stays_its_own(hub):
     await hub.make("lead-a")
     await waiting_task(hub, "lead-a", "Pick the sender name", asks=["Option A", "Option B"])
     await dm(hub, "lead-a", 3, make=False)
@@ -52,13 +52,11 @@ async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hu
         hub, "system", room="room-ops", kind="system", body="lead-a is blocked: needs a decision"
     )
     d = await build(hub)
-    (it,) = d["needs"]["items"]
+    (it,) = (x for x in d["needs"]["items"] if x["kind"] != "ops")
+    (notice,) = (x for x in d["needs"]["items"] if x["kind"] == "ops")
     assert it["key"] == "agent:lead-a" and it["kind"] == "agent" and it["agent"] == "lead-a"
-    assert it["count"] == 5 and {p["type"] for p in it["parts"]} == {
-        "task",
-        "dm",
-        "notice",
-    }  # 1 task + 3 DMs + 1 notice, ONE card
+    assert it["count"] == 4 and {p["type"] for p in it["parts"]} == {"task", "dm"}  # ONE card
+    assert notice["key"].startswith("ops:") and notice["count"] == 1
     assert it["asks"] == ["Option A", "Option B"] and it["actions"]["snooze"] == [
         "tonight",
         "tomorrow",
@@ -67,10 +65,7 @@ async def test_one_card_per_agent_merges_task_dms_and_the_matching_ops_notice(hu
         it["href"].startswith("/dashboard/channels/dm:")
         and "waiting for your answer" in it["title"]
     )
-    assert (
-        d["briefing"]["headline"] == "One thing needs you. Everything else is running."
-        and d["briefing"]["tone"] == "attention"
-    )
+    assert d["briefing"]["tone"] == "attention"
 
 
 async def test_test_revoked_archived_and_system_traffic_is_hidden_but_counted(hub):
@@ -167,15 +162,17 @@ async def dm_more(hub, room: str, sender: str) -> None:
         )
 
 
-async def test_done_acks_the_ops_notices_that_name_the_agent_and_validates_keys_and_owner(hub):
+async def test_done_on_an_agent_leaves_the_notices_naming_it_and_validates_keys_and_owner(hub):
     await hub.make("lead-d")
     nid, _ = await add_message(
         hub, "system", room="room-ops", kind="system", body="lead-d hit a limit"
     )
     await dm(hub, "lead-d", 1, make=False)
     await home.done(hub.db, owner(), "agent:lead-d", now=NOW)
-    ack = await hub.db.fetchone("SELECT 1 FROM ui_acks WHERE kind='ops_alert' AND ref=?", (nid,))
-    assert ack is not None
+    sql = "SELECT 1 FROM ui_acks WHERE kind='ops_alert' AND ref=?"
+    assert await hub.db.fetchone(sql, (nid,)) is None  # not the item he acted on
+    await home.done(hub.db, owner(), f"ops:{nid}", now=NOW)
+    assert await hub.db.fetchone(sql, (nid,)) is not None
     from hub.rooms.errors import HubError
 
     for bad in ("", "agent:", "agent:a b", "x", "ops:short"):
@@ -269,22 +266,83 @@ async def test_json_routes_are_owner_only_csrf_protected_and_snooze_then_done_wo
     c = await login(hub)
     r = await c.get("/dashboard/api/home")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    assert [i["key"] for i in r.json()["needs"]["items"]] == ["agent:lead-e"]
+    (item,) = r.json()["needs"]["items"]
+    assert item["key"] == "agent:lead-e"
+    mine = {"key": item["key"], "seen": item["stamp"]}
     assert (
-        await c.post("/dashboard/api/home/snooze", data={"key": "agent:lead-e", "until": "tonight"})
+        await c.post("/dashboard/api/home/snooze", data={**mine, "until": "tonight"})
     ).status_code in (400, 403)  # no HX header
-    s = await c.post(
-        "/dashboard/api/home/snooze", headers=HX, json={"key": "agent:lead-e", "until": "tonight"}
-    )
+    for stamp in ({}, {"seen": "0" * 64}):  # nothing happens without the stamp of what was shown
+        for path in ("snooze", "done"):
+            no = await c.post(
+                f"/dashboard/api/home/{path}", headers=HX, json={"key": item["key"], "until": "tonight", **stamp}
+            )  # fmt: skip
+            assert no.status_code == 409 and no.json()["ok"] is False, path
+    bad = await c.post("/dashboard/api/home/snooze", headers=HX, data={**mine, "until": "never"})
+    assert bad.status_code == 422 and bad.json()["ok"] is False
+    s = await c.post("/dashboard/api/home/snooze", headers=HX, json={**mine, "until": "tonight"})
     assert s.status_code == 200 and s.json()["ok"] is True
     assert (await c.get("/dashboard/api/home")).json()["needs"]["snoozed"] == 1
-    bad = await c.post(
-        "/dashboard/api/home/snooze", headers=HX, data={"key": "agent:lead-e", "until": "never"}
-    )
-    assert bad.status_code == 422 and bad.json()["ok"] is False
-    d = await c.post("/dashboard/api/home/done", headers=HX, data={"key": "agent:lead-e"})
+    async with hub.db.write() as db:  # shown again
+        await db.execute("DELETE FROM ui_acks")
+    d = await c.post("/dashboard/api/home/done", headers=HX, data=mine)
     assert d.status_code == 200
     assert (await c.get("/dashboard/api/home?hidden=1")).status_code == 200
+
+
+async def test_the_api_refuses_a_stamp_from_before_the_item_changed(hub):
+    """Swap probe on the JSON surface; a notice is named the same way."""
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("lead-e")
+    await dm(hub, "lead-e", 1, make=False)
+    nid, _ = await add_message(
+        hub, "system", room="room-ops", kind="system", body="the disk is nearly full"
+    )
+    c = await login(hub)
+
+    async def stamps() -> dict[str, str]:
+        needs = (await c.get("/dashboard/api/home")).json()["needs"]
+        return {i["key"]: i["stamp"] for i in needs["items"]}
+
+    old = await stamps()
+    await add_message(hub, "lead-e", room="dm:ayman:lead-e", body="and one more thing")
+    unread = (
+        "SELECT last_read_seq FROM members WHERE agent_id='ayman' AND room_id='dm:ayman:lead-e'"
+    )
+    before = await hub.db.fetchone(unread)
+    r = await c.post(
+        "/dashboard/api/home/done",
+        headers=HX,
+        data={"key": "agent:lead-e", "seen": old["agent:lead-e"]},
+    )
+    assert r.status_code == 409 and "changed since you saw it" in r.json()["error"]
+    assert await hub.db.fetchone("SELECT 1 FROM ui_acks") is None
+    assert tuple(await hub.db.fetchone(unread)) == tuple(before)
+    key = f"ops:{nid}"
+    assert (
+        await c.post("/dashboard/api/home/done", headers=HX, data={"key": key, "seen": old[key]})
+    ).status_code == 200
+    assert key not in await stamps() and "agent:lead-e" in await stamps()
+
+
+async def test_the_items_and_their_stamps_come_from_one_look(hub, monkeypatch):
+    """An item clearing between two gathers was a 500; one changing got a stamp newer than the text beside it."""
+    hub.app.state.console_probe = fake_probe()
+    await hub.make("lead-e")
+    await dm(hub, "lead-e", 1, make=False)
+    c = await login(hub)
+    real, calls = home._needs_items, []
+
+    async def gone_after_the_first(*a):
+        calls.append(1)
+        return await real(*a) if len(calls) == 1 else ([], 0, {})
+
+    monkeypatch.setattr(home, "_needs_items", gone_after_the_first)
+    r = await c.get("/dashboard/api/home")
+    assert r.status_code == 200
+    needs = r.json()["needs"]
+    assert [i["key"] for i in needs["items"]] == ["agent:lead-e"] and needs["items"][0]["stamp"]
+    assert [b["key"] for b in needs["card"]["bound"]] == ["agent:lead-e"]
 
 
 async def test_peer_text_stays_plain_and_hidden_characters_are_revealed(hub):
