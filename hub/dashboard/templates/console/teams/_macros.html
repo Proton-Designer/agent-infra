@@ -8,11 +8,15 @@
 {% macro ctxlabel(p, v=None) -%}{% if v %}{{ v.label }}{% if v.stale %} · {{ v.age_s // 60 }} min ago{% endif %}{% elif p is none %}unknown{% else %}{{ p }}%{% endif %}{%- endmacro %}
 {% macro skel(kind="cards", n=3) -%}<div class="t-skel k-{{ kind }}" aria-hidden="true">{% for i in range(n) %}<div class="sk-card"><i class="sk l1"></i><i class="sk l2"></i><i class="sk l3"></i></div>{% endfor %}</div><span class="sr">Loading…</span>{%- endmacro %}
 
-{% macro status_help() -%}<details class="t-card t-help"><summary>What the statuses mean</summary><dl class="t-pol">
-<div><dt>Provisioning</dt><dd>Being set up: identities, charter and sessions are being created.</dd></div>
-<div><dt>Working</dt><dd>Running, and at least one member is busy right now.</dd></div>
-<div><dt>Idle</dt><dd>Running, but every member is idle: nobody is working. This is what a team looks like after you told it to stop in chat, if it did not pause itself.</dd></div>
-<div><dt>Paused</dt><dd>Members checkpointed and stopped. Shows why: you or the team lead paused it (stays paused until resumed), or the usage limit (resumes by itself at the time shown).</dd></div>
-<div><dt>Stopped</dt><dd>Sessions are shut down. Start brings every member back where it left off.</dd></div>
-<div><dt>Failed</dt><dd>Setup or a lifecycle step failed; the team page shows the step.</dd></div>
-<div><dt>Archived</dt><dd>Kept for the record; nothing runs.</dd></div></dl></details>{%- endmacro %}
+{# Ayman 2026-11-28 (option A): the status guide is one quiet line of the same chips the team cards use; each chip explains itself on hover,
+   focus or tap. Replaces the full-width "What the statuses mean" card. #}
+{% set STATUS_HELP = [
+  ("provisioning", "Provisioning", "Being set up: identities, charter and sessions are being created."),
+  ("working", "Working", "Running, and at least one member is busy right now."),
+  ("idle", "Idle", "Running, but nobody is working right now (also what a team looks like after you told it to stop in chat, if it did not pause itself)."),
+  ("paused", "Paused", "Checkpointed and stopped by you, the lead, or the usage limit (that one resumes by itself at the time shown)."),
+  ("stopped", "Stopped", "Sessions are shut down. Start brings every member back where it left off."),
+  ("failed", "Failed", "Setup or a lifecycle step failed; the team page shows the step."),
+  ("archived", "Archived", "Kept for the record; nothing runs."),
+] %}
+{% macro status_help() -%}<div class="t-legend" role="list" aria-label="What the statuses mean"><span class="muted lbl">Status</span>{% for key, label, tip in STATUS_HELP %}<span class="t-tip" role="listitem"><button type="button" class="t-pill p-{{ key }}" aria-describedby="t-tip-{{ key }}">{{ label }}</button><span class="bubble" role="tooltip" id="t-tip-{{ key }}">{{ tip }}</span></span>{% endfor %}</div>{%- endmacro %}
