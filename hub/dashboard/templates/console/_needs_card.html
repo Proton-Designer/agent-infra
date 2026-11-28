@@ -47,5 +47,7 @@
 {% if h.needs.setup %}<a class="hm-note" href="{{ h.needs.setup.href }}">Setup: {{ h.needs.setup.steps_left }} step{{ "s" if h.needs.setup.steps_left != 1 }} left</a>{% endif %}
 </div>
 {% set sysn = card.system + h.system.problems|length %}
-{% if sysn %}<div class="ny-sys" id="system"><span class="dot" aria-hidden="true"></span><span>{{ sysn }} system item{{ "s need" if sysn != 1 else " needs" }} a look</span><a href="/dashboard/security" data-ny-system>View</a></div>{% endif %}
+{# a paused hub is said by name and View goes to the Resume button (no data-ny-system: that would only open the status pill) #}
+{% set paused = h.needs["items"]|selectattr("kind", "equalto", "paused")|list %}
+{% if sysn %}<div class="ny-sys" id="system"><span class="dot" aria-hidden="true"></span><span>{% if paused %}<b>The hub is paused</b> · {% endif %}{{ sysn }} system item{{ "s need" if sysn != 1 else " needs" }} a look</span>{% if paused %}<a href="/dashboard/security#pause-tile">View</a>{% else %}<a href="/dashboard/security" data-ny-system>View</a>{% endif %}</div>{% endif %}
 </section>
