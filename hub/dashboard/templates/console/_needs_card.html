@@ -3,25 +3,25 @@
 <section class="hm-card hm-needs" id="needs" aria-label="Needs you" data-qa="needs-card">
 <div class="ny-head"><h2 class="hm-label">NEEDS YOU</h2>{% if card.count %}<span class="ny-count">{{ card.count }}</span>{% endif %}
 {% if card.count > 1 %}<span class="ny-sort" role="group" aria-label="Sort"><button type="button" data-ny-sort="team" aria-pressed="true">By team</button><button type="button" data-ny-sort="oldest" aria-pressed="false">Oldest</button></span>{% endif %}</div>
-{% if sent %}<div class="ny-sent" role="status">{{ sent }}</div>{% endif %}
+{% if sent %}<div class="ny-sent" role="status" data-qa="ny-sent">{{ sent }}</div>{% endif %}
 {% if error %}<div class="ny-sent err" role="alert">{{ error }}</div>{% endif %}
 <div class="ny-groups">
 {% for g in card.groups %}<div class="ny-group">
 <div class="ny-team"><span class="ny-dot c-{{ g.team.color if g.team else 'none' }}" aria-hidden="true"></span><b>{{ g.name }}</b><span>{{ g.rows|length }} waiting{% if g.goal %} · {{ g.goal }}{% endif %}</span></div>
-{% for r in g.rows %}<details class="ny-it hm-row" name="ny" data-key="{{ r.key }}" data-since="{{ r.since or '' }}">
-<summary><span class="ny-kind k-{{ r.kind }}">{{ r.tag }}</span><span class="ny-title">{{ r.title }}</span><span class="ny-why">{{ r.why }}</span><span class="ny-age">{{ r.age }}</span></summary>
+{% for r in g.rows %}<details class="ny-it hm-row" name="ny" data-key="{{ r.key }}" data-since="{{ r.since or '' }}" data-qa="ny-row">
+<summary data-qa="ny-open" data-qa-id="{{ r.kind }}"><span class="ny-kind k-{{ r.kind }}">{{ r.tag }}</span><span class="ny-title">{{ r.title }}</span><span class="ny-why">{{ r.why }}</span><span class="ny-age">{{ r.age }}</span></summary>
 <div class="ny-det">
 <div class="ny-ctx">{% if r.team %}<span><b>{{ r.team.name }}</b></span>{% endif %}{% if r.goal %}<span>{{ r.goal }}</span>{% endif %}{% if r.from_name and r.type != "ask" %}<span>from <b>{{ r.from_name }}</b></span>{% endif %}<span>waiting {{ r.age }}</span></div>
 {% if r.message %}<div class="ny-msg">{{ r.message }}</div>{% endif %}
 {% if r.type == "task" %}
 <form class="ny-act" hx-post="/dashboard/home/needs/act" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML" hx-disabled-elt="find button">
 <input type="hidden" name="task_id" value="{{ r.task_id }}">
-{% if r.kind == "answer" and r.asks %}<div class="ny-qf">{% for a in r.asks %}<label for="a{{ loop.index }}-{{ r.task_id }}">{{ a }}</label><input id="a{{ loop.index }}-{{ r.task_id }}" name="a{{ loop.index }}" maxlength="400">{% endfor %}</div>{% endif %}
+{% if r.kind == "answer" and r.asks %}<div class="ny-qf">{% for a in r.asks %}<label for="a{{ loop.index }}-{{ r.task_id }}">{{ a }}</label><input id="a{{ loop.index }}-{{ r.task_id }}" name="a{{ loop.index }}" maxlength="400" data-qa="ny-ask">{% endfor %}</div>{% endif %}
 <textarea name="note" maxlength="2000" aria-label="{{ 'Your answer' if r.kind == 'answer' else 'Optional note' }}" placeholder="{{ 'Your answer' if r.kind == 'answer' and not r.asks else 'Optional note' }}"></textarea>
 <div class="ny-btns">
 {% if r.kind == "review" %}<button type="submit" name="action" value="approve" class="ny-btn ok">Approve</button><button type="submit" name="action" value="changes" class="ny-btn bad">Request changes</button>
 {% elif r.kind == "answer" %}<button type="submit" name="action" value="answer" class="ny-btn">Send answers</button>
-{% else %}<button type="submit" name="action" value="done" class="ny-btn">Done</button>{% endif %}
+{% else %}<button type="submit" name="action" value="done" class="ny-btn" data-qa="ny-done">Done</button>{% endif %}
 </div></form>
 {% elif r.type == "ask" %}
 {% if r.ask.late %}<div class="hm-sub hm-late" role="status">{{ r.ask.late }}</div>
