@@ -1,30 +1,60 @@
-/* R8: the layer tree. The Agents list stays closed until this viewer opens it, and it can be filtered. htmx replaces the
-   whole editor after a change, so the state is put back after every swap. Without this script the lists still open. */
+/* The Rules scope bar: chips open menus (a button, so Enter and Space work), Escape or a click outside closes them, a team in
+   the Teams menu shows its roles and members, and the Agents menu can be filtered. Delegated from the document: htmx replaces
+   the whole editor after a change. */
 (function () {
   "use strict";
-  var KEY = "rules.agents.open";
-  function box() { return document.querySelector(".r-agents"); }
-  function stored() { try { return window.localStorage.getItem(KEY) === "1"; } catch (e) { return false; } }
-  function store(open) { try { window.localStorage.setItem(KEY, open ? "1" : "0"); } catch (e) { /* not kept */ } }
-  // only ever opens: the server opens it itself when the selected agent is nowhere else in the tree
-  function restore() { var d = box(); if (d && stored()) d.open = true; }
+  function chips() { return document.querySelectorAll(".r-chip[aria-controls]"); }
+  function set(chip, open) {
+    var menu = document.getElementById(chip.getAttribute("aria-controls"));
+    chip.setAttribute("aria-expanded", open ? "true" : "false");
+    if (menu) menu.hidden = !open;
+  }
+  function closeAll(keep) { Array.prototype.forEach.call(chips(), function (c) { if (c !== keep) set(c, false); }); }
+  function showTeam(button) {
+    var menu = button.closest(".r-menu");
+    Array.prototype.forEach.call(menu.querySelectorAll(".r-teambtn"), function (b) {
+      b.classList.toggle("on", b === button);
+      b.setAttribute("aria-expanded", b === button ? "true" : "false");
+    });
+    Array.prototype.forEach.call(menu.querySelectorAll(".r-pane"), function (p) {
+      p.hidden = p.getAttribute("data-pane") !== button.getAttribute("data-team");
+    });
+  }
   function filter(input) {
-    var d = input.closest(".r-agents"), want = input.value.trim().toLowerCase(), shown = 0;
-    Array.prototype.forEach.call(d.querySelectorAll("a[data-layer]"), function (a) {
+    var col = input.closest(".r-col"), want = input.value.trim().toLowerCase(), shown = 0;
+    Array.prototype.forEach.call(col.querySelectorAll("a[data-layer]"), function (a) {
       var hit = (a.textContent + " " + a.getAttribute("data-layer").slice(6)).toLowerCase().indexOf(want) >= 0;
       a.hidden = !hit;
       if (hit) shown += 1;
     });
-    d.querySelector(".r-none").hidden = shown > 0;
+    col.querySelector(".r-none").hidden = shown > 0;
   }
+  function closest(target, selector) { return target.closest ? target.closest(selector) : null; }
+  document.addEventListener("click", function (e) {
+    var chip = closest(e.target, ".r-chip[aria-controls]"), team = closest(e.target, ".r-teambtn");
+    if (chip) {
+      var open = chip.getAttribute("aria-expanded") !== "true";
+      closeAll(chip);
+      set(chip, open);
+    } else if (team) {
+      showTeam(team);
+    } else if (!closest(e.target, ".r-menu")) {
+      closeAll(null);
+    }
+  });
+  document.addEventListener("mouseover", function (e) {
+    var team = closest(e.target, ".r-teambtn");
+    if (team) showTeam(team);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var chip = document.querySelector('.r-chip[aria-expanded="true"]');
+    if (!chip) return;
+    e.preventDefault();
+    set(chip, false);
+    chip.focus();
+  });
   document.addEventListener("input", function (e) {
     if (e.target.classList && e.target.classList.contains("r-filter")) filter(e.target);
   });
-  // the viewer's own click or key press, not the `toggle` event (that also fires for a list the server rendered open)
-  document.addEventListener("click", function (e) {
-    var s = e.target.closest ? e.target.closest(".r-agents > summary") : null;
-    if (s) store(!s.parentNode.open); // saved at once: this runs before the browser flips it, and a reload may follow
-  });
-  document.addEventListener("htmx:afterSettle", restore);
-  restore();
 })();

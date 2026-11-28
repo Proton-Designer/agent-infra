@@ -3,12 +3,14 @@ removing a rule says how many agents it reaches before anything is written."""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from hub.agents import service
+from hub.agents.label import short_labels
 from hub.console import rules as view
 from tests.console.rules_fake import Fake, rule
 from tests.console.test_console import HX, client, login
@@ -398,31 +400,119 @@ def part_of(page: str, start: str, end: str) -> str:
     return cut[: cut.index(end)]
 
 
-async def test_a_team_opens_to_its_roles_and_members_and_the_agent_list_starts_closed(hub, fake):
+def menu(page: str, key: str) -> str:
+    """One chip's menu: from its opening tag to the next chip (or the "Editing:" line)."""
+    cut = page[page.index(f'data-qa="rules-menu" data-qa-id="{key}"') :]
+    ends = [cut.find(m) for m in ('<div class="r-pick">', 'data-qa="rules-trail"')]
+    return cut[: min(e for e in ends if e >= 0)]
+
+
+def chip_of(page: str, key: str) -> str:
+    start = page.rindex("<", 0, page.index(f'data-qa="rules-chip" data-qa-id="{key}"'))
+    end = page.find('<div class="r-menu', start) if key != "all" else page.index("</a>", start)
+    return page[start:end]
+
+
+async def test_the_scope_bar_offers_every_layer_in_its_menu_with_rule_counts(hub, fake):
     await team(hub)
-    fake.rulesets[0]["rules"].append(
-        rule("r9", "base", "compact_at_pct", 30, "team_role", "alpha:lead")
-    )
+    fake.rulesets[0]["rules"] += [
+        rule("r8", "base", "compact_at_pct", 30, "team_role", "alpha:lead"),
+        rule("r9", "base", "compact_at_pct", 35, "agent", "gone-1"),  # a rule whose agent is gone
+    ]
     c = await login(hub)
     page = (await c.get("/dashboard/rules/base")).text
-    tree = part_of(page, 'data-qa="rules-tree"', "</nav>")
-    alpha = part_of(tree, 'data-qa="rules-team" data-qa-id="alpha"', "</details>")
-    assert "every member: w1<" in alpha and '<span class="badge">2</span></summary>' in alpha
+    bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
+    assert 'data-qa="rules-tree"' not in page
+    held = fake.rulesets[0]["rules"]
+    for key, kinds in (
+        ("all", {"all"}),
+        ("platforms", {"platform"}),
+        ("teams", {"team", "team_role"}),
+        ("roles", {"role"}),
+        ("agents", {"agent"}),
+    ):
+        n = sum(r["scope_kind"] in kinds for r in held)
+        badge = re.search(r'class="badge">(\d+)<', chip_of(bar, key))
+        assert (int(badge[1]) if badge else 0) == n, key
+    teams = menu(bar, "teams")
     for layer in ("team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer", "agent:w1"):
-        assert f'data-layer="{layer}"' in alpha, layer
-    assert 'data-layer="agent:w2"' not in alpha  # not a member
-    assert "Roles (all teams)" in tree and 'data-layer="role:engineer"' in tree
-    agents = part_of(tree, 'data-qa="rules-agents"', "</details>")
-    assert 'data-qa="rules-agents-filter"' in agents and 'data-layer="agent:w2"' in agents
-    assert '<details class="r-agents" data-qa="rules-agents">' in tree and " open>" not in tree
-    assert '<script src="/dashboard/static/rules.js"></script>' in page
+        assert f'data-layer="{layer}"' in teams, layer
+    assert 'data-layer="agent:w2"' not in teams  # not a member
+    leads = part_of(teams, 'data-layer="team_role:alpha:lead"', "</a>")
+    assert "<span>Leads</span>" in leads and '<span class="badge">1</span>' in leads
+    assert "Roles (all teams)" in menu(bar, "roles")
+    assert 'data-layer="role:engineer"' in menu(bar, "roles")
+    agents = menu(bar, "agents")
+    assert 'data-qa="rules-agents-filter"' in agents
+    # agents in no team first, then the gone one that still has a rule, then members with their team beside them
+    order = [agents.index(f'data-layer="agent:{a}"') for a in ("w2", "gone-1", "w1")]
+    assert order == sorted(order)
+    assert 'w1 <small class="muted">Alpha team</small>' in agents
+    assert bar.count('aria-expanded="false" aria-controls=') == 4  # chips are buttons, menus closed
+    assert " hidden>" in teams[: teams.index("<h5>")]
     assert (await c.get("/dashboard/static/rules.js")).status_code == 200
-    # a selected team role or member opens its team; an agent in no team opens the full list
-    lead = (await c.get("/dashboard/rules/base?layer=team_role:alpha:lead")).text
-    assert 'data-qa-id="alpha" open>' in lead and 'data-qa="rules-agents">' in lead
-    assert (
-        'data-qa="rules-agents" open>' in (await c.get("/dashboard/rules/base?layer=agent:w2")).text
+
+
+async def test_the_selected_layer_comes_from_the_url_and_marks_its_chip_and_trail(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    for layer, chip, trail in (
+        ("all", "all", ["Everyone"]),
+        ("platform:claude_code", "platforms", ["Platforms", "Claude Code"]),
+        ("team:alpha", "teams", ["Teams", "Alpha team", "Whole team"]),
+        ("team_role:alpha:lead", "teams", ["Teams", "Alpha team", "Leads"]),
+        ("role:engineer", "roles", ["Roles (all teams)", "engineer"]),
+        ("agent:w1", "teams", ["Teams", "Alpha team", "w1"]),
+        ("agent:w2", "agents", ["Agents", "w2"]),
+    ):
+        page = (await c.get("/dashboard/rules/base", params={"layer": layer})).text
+        bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
+        marked = re.findall(r'class="r-chip on"[^>]*data-qa-id="(\w+)"', bar)
+        assert marked == [chip], layer
+        said = re.sub(
+            r"<[^>]+>", "", part_of(bar, 'data-qa="rules-trail">', "</p>").split(">", 1)[1]
+        )
+        assert [x.strip() for x in said.removeprefix("Editing:").split("›")] == trail, layer
+        current = re.findall(r'aria-current="true"[^>]*data-layer="([^"]+)"', bar)
+        assert current and set(current) == {layer}, layer
+        assert f'name="layer" value="{layer}"' in page  # every form writes the same layer back
+
+
+async def test_names_stand_alone_and_the_id_is_in_the_hover_title(hub, fake):
+    await team(hub)
+    async with hub.app.state.db.write() as w:
+        await w.execute("UPDATE agents SET display_name='Engineer 1 (Alpha team)' WHERE id='w1'")
+        await w.execute("UPDATE agents SET display_name='w1' WHERE id='w2'")  # poses as w1
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
+    mine = part_of(menu(bar, "teams"), 'data-layer="agent:w1"', "</a>")
+    assert "<span>Engineer 1</span>" in mine and "(w1)" not in mine
+    assert 'title="w1" data-layer="agent:w1"' in bar
+    assert 'data-qa="rules-layer-title" title="w1">Engineer 1 <' in page
+    assert ">Applies to Engineer 1 only.</p>" in page
+    assert "<span>w1 (w2)</span>" in menu(bar, "agents")  # never a bare name that is another's id
+
+
+def test_short_labels_drop_the_team_suffix_but_never_mislead():
+    got = short_labels(
+        {
+            "t-eng1": ("Engineer 1 (Agent Hub)", ["Agent Hub"]),
+            "o-eng1": ("Engineer 1 (Other)", ["Other"]),
+            "lead": ("Lead (Claude Code, Mini)", []),
+            "x-jar": ("Jarvis", []),
+            "jarvis": ("Jarvis", []),
+            "x-lead": ("Lead", []),
+            "twin-a": ("Reviewer (Agent Hub)", ["Agent Hub"]),
+            "twin-b": ("Reviewer (Agent Hub)", ["Agent Hub"]),
+            "bare": (None, []),
+        }
     )
+    assert got["t-eng1"] == got["o-eng1"] == "Engineer 1"  # their teams tell them apart
+    assert got["lead"] == "Lead Claude Code, Mini" and got["bare"] == "bare"
+    assert got["x-jar"] == "Jarvis (x-jar)" and got["jarvis"] == "Jarvis"
+    assert got["x-lead"] == "Lead (x-lead)"
+    assert got["twin-a"].endswith("(twin-a)") and got["twin-b"].endswith("(twin-b)")
 
 
 async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
@@ -430,7 +520,7 @@ async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
     c = await login(hub)
     for layer, said in (
         ("team:alpha", "to Alpha team<"),
-        ("team_role:alpha:lead", "to Alpha team · leads<"),
+        ("team_role:alpha:lead", "to Alpha team · Leads<"),
         ("role:engineer", "to role engineer in all teams<"),
         ("agent:w1", "to w1<"),
         ("all", "to Everyone<"),
@@ -443,32 +533,28 @@ async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
     await team(hub)
     c = await login(hub)
     for layer, said in (
-        ("all", "Every agent: w1, w2"),
-        ("platform:claude_code", "Every agent on Claude Code: w1, w2"),
-        ("platform:gemini", "Every agent on Gemini: no agent today"),
-        ("team:alpha", "Every member of Alpha team: w1"),
-        ("team_role:alpha:engineer", "Only agents who are an engineer in Alpha team: w1"),
-        ("team_role:alpha:lead", "Only agents who are a lead in Alpha team: no agent today"),
-        ("role:engineer", "Every agent with the role engineer, in any team: w1"),
-        ("agent:w2", "Only this agent: w2"),
+        ("all", "Applies to every agent (2)."),
+        ("platform:claude_code", "Applies to every agent on Claude Code (2)."),
+        ("platform:gemini", "Applies to every agent on Gemini (none today)."),
+        ("team:alpha", "Applies to every member of Alpha team (1)."),
+        ("team_role:alpha:engineer", "Applies to the engineers of Alpha team only (1)."),
+        ("team_role:alpha:lead", "Applies to the leads of Alpha team only (none today)."),
+        ("role:engineer", "Applies to every agent with the role engineer, in any team (1)."),
+        ("agent:w2", "Applies to w2 only."),
     ):
         page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
         assert f">{said}</p>" in page, layer
 
 
-def test_a_team_is_never_called_team_twice():
+def test_a_team_goes_by_its_name_alone():
     who = {
-        "teams": {"a": "agent-hub", "q": "QA team", "t": "Tiger Team"},
+        "teams": {"a": "Agent Hub", "q": "QA team"},
         "archived": {"o": "Old team (archived)"},
     }
-    assert view.scope_label("team_role", "a:lead", who) == "team agent-hub · leads"
-    assert view.scope_label("team_role", "q:engineer", who) == "QA team · engineers"
-    assert (
-        view.add_to("team", "t", who) == "Tiger Team"
-        and view.add_to("team", "o", who) == "Old team (archived)"
-    )
-    assert view.add_to("team", "a", who) == "team agent-hub"
-    assert view.names_line([str(i) for i in range(14)]).endswith("11 and 2 more")
+    assert view.scope_label("team_role", "a:lead", who) == "Agent Hub · Leads"
+    assert view.scope_label("team_role", "q:engineer", who) == "QA team · Engineers"
+    assert view.add_to("team", "a", who) == "Agent Hub"
+    assert view.add_to("team", "o", who) == "Old team (archived)"
 
 
 async def test_a_rule_for_one_teams_leads_says_whom_it_reaches_then_writes_that_scope(hub, fake):
@@ -487,13 +573,13 @@ async def test_a_rule_for_one_teams_leads_says_whom_it_reaches_then_writes_that_
     )
     landing = (await c.get("/dashboard/rules")).text
     exceptions = part_of(landing, 'aria-label="Exceptions"', "</section>")
-    assert "Alpha team · leads" in exceptions
+    assert "Alpha team · Leads" in exceptions
     r = await c.post(
         "/dashboard/rules-do/base/rule-remove",
         data={"layer": "team_role:alpha:lead", "rule_id": "r9"},
         headers=HX,
     )
-    assert "Alpha team · leads" in r.text and "Affects 1 agent" in r.text
+    assert "Alpha team · Leads" in r.text and "Affects 1 agent" in r.text
 
 
 async def test_floors_lock_reach_and_an_archived_target(hub, fake):
