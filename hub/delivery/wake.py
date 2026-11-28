@@ -39,7 +39,7 @@ import re
 import socket
 import subprocess
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -472,6 +472,8 @@ class _Pending:
     )  # room id -> newest triggering seq (lapse detection)
     kept: bool = False  # it carried a wake from wake_held: while it waits, it goes back there
     seqs: list[int] = field(default_factory=list)  # the newest messages it is about (TASK-244)
+    # TASK-244: it carries a release ring. Its items already count as pushed, so it waits in wake_held and goes whatever is read
+    release: bool = False
 
 
 @dataclass
@@ -667,7 +669,9 @@ class WakeDispatcher:
 
     async def _release_held(self) -> None:
         """Quiet hours are over: one ring for everything that waited."""
-        if not await attention.release(self.db, self._clock()):
+        now = self._clock()
+        covers = await attention.queued_due(self.db, now)
+        if not await attention.release(self.db, now):
             return
         a = await self.db.fetchone(
             "SELECT wake, machine, revoked_at FROM agents WHERE id=?", (OWNER_ID,)
@@ -676,7 +680,7 @@ class WakeDispatcher:
             return
         wake = json.loads(a["wake"])
         if wake.get("type") in WAKE_TYPES and wake.get("type") not in NOOP_TYPES:
-            await self._note(OWNER_ID, attention.RELEASE_LABEL, wake, a["machine"])
+            await self._note(OWNER_ID, attention.RELEASE_LABEL, wake, a["machine"], covers=covers)
 
     async def _ops_budget(self, agent_id: str) -> bool:
         """At most OPS_PINGS_PER_HOUR #ops-triggered rings per hour; the first refusal in a window
@@ -703,10 +707,16 @@ class WakeDispatcher:
         sender: str | None = None,
         room_id: str | None = None,
         seq: int | None = None,
+        covers: Sequence[int] = (),  # TASK-244: the queued messages a release ring is for
     ) -> None:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
         self._count(st, label, sender, room_id, seq)
+        st.seqs = [*st.seqs, *covers][-MAX_SEQS:]
+        if (
+            covers
+        ):  # kept: while it waits (own quiet hours, min interval) a restart must not lose it
+            st.release = st.kept = True
         if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
@@ -743,6 +753,7 @@ class WakeDispatcher:
                 due = min(due, row["due"])
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
             data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
+            data["release"] = st.release
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -769,6 +780,7 @@ class WakeDispatcher:
             capped_logged_until=d.get("capped", 0.0),
             kept=True,
             seqs=d.get("seqs", []),
+            release=d.get("release", False),
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -789,6 +801,7 @@ class WakeDispatcher:
         into.rooms.update(other.rooms)
         into.senders.update(other.senders)
         into.kept = into.kept or other.kept
+        into.release = into.release or other.release
         into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
         into.capped_logged_until = max(into.capped_logged_until, other.capped_logged_until)
         for room_id, seq in other.marks.items():
@@ -806,7 +819,7 @@ class WakeDispatcher:
                 (room_id, agent_id),
             )
             unread = unread or (m is not None and m["last_read_seq"] < seq)
-        if not unread:
+        if not (unread or st.release):
             return
         a = await self.db.fetchone(
             "SELECT a.wake, a.revoked_at, a.expires_at, p.connected FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
@@ -819,7 +832,7 @@ class WakeDispatcher:
             or (a["expires_at"] and a["expires_at"] <= utc_now())
         ):
             return
-        if self.notifier.is_listening(agent_id) or a["connected"]:
+        if not st.release and (self.notifier.is_listening(agent_id) or a["connected"]):
             await self._skip(agent_id, "listening")
             return
         pending = self._pending.setdefault(agent_id, _Pending())
@@ -989,7 +1002,7 @@ class WakeDispatcher:
         if self._pending.get(OWNER_ID) is st:
             if st.seqs or until is None:
                 del self._pending[OWNER_ID]  # queued: the end of the quiet hours rings once for it
-            else:  # no message to queue (the release ring itself, held up): it waits here
+            else:  # no message to queue (a wake kept by an older hub): it waits here
                 st.due = until.timestamp()
                 await self._keep_waiting(OWNER_ID, st)
         return True

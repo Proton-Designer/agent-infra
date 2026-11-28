@@ -336,7 +336,7 @@ async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
     )
     for r in rows:
         if r["source"] == HUB or (
-            r["cls"] == QUESTION and r["deadline"] and _t(r["deadline"]) <= until
+            r["cls"] == QUESTION and r["deadline"] and quiet_until(_t(r["deadline"])) == until
         ):
             return False
     async with db.write() as c:
@@ -346,6 +346,15 @@ async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
                 (_iso(now), _iso(until), r["seq"]),
             )
     return True
+
+
+async def queued_due(db: Database, now: datetime) -> list[int]:
+    """The messages the next `release` at `now` covers: its ring carries them, so one held up can queue them again."""
+    rows = await db.fetchall(
+        "SELECT seq FROM attention_items WHERE state='queued' AND due_at <= ? ORDER BY seq",
+        (_iso(now),),
+    )
+    return [r["seq"] for r in rows]
 
 
 async def release(db: Database, now: datetime | None = None) -> bool:

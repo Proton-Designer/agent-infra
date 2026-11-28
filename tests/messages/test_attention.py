@@ -198,6 +198,128 @@ async def test_a_kept_wake_asks_his_quiet_hours_again_when_it_goes(on, source, r
     assert len(posts) == 1
 
 
+@pytest.mark.parametrize("then", ["restart", "a newer message", "nothing"])
+async def test_a_release_ring_still_waiting_at_the_next_quiet_start_carries_over(on, then):
+    """The morning ring waits out the min interval into the next night: its items queue again, whatever happens then."""
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 86400,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    clock = [NIGHT]
+
+    def dispatcher() -> WakeDispatcher:
+        return WakeDispatcher(
+            on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            clock=lambda: clock[0], default_tz="UTC", policy=POLICY, resolver=public_dns,
+        )  # fmt: skip
+
+    async def say(d: WakeDispatcher, subject: str, source: str, **more) -> None:
+        async with on.db.write() as c:
+            more.setdefault("cls", attention.INTERRUPT)
+            seq = await system_posts.dispatch_owner(
+                c, "a line", {"alert": "x"}, subject=subject, source=source, **more
+            )
+        assert seq is not None
+        await d.on_message(seq)
+
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+    d = dispatcher()
+    noon = attention._iso(
+        MORNING + timedelta(hours=5)
+    )  # gone by before the next night: no reason to ring in it
+    await say(d, "at night", "w1", cls=attention.QUESTION, deadline=noon)  # queued
+    clock[0] = NIGHT + timedelta(hours=4, minutes=59, seconds=30)  # 06:59:30
+    await say(d, "hub alarm", attention.HUB)  # rings: the next ring is a day away at the earliest
+    clock[0] = MORNING
+    await d.tick()  # released, and waiting out the interval
+    assert len(posts) == 1 and await states(on) == ["pushed", "pushed"]
+    if then == "a newer message":
+        clock[0] = MORNING + timedelta(hours=15)  # 22:01, before the next quiet hours
+        await say(d, "evening", "w2")
+    clock[0] = NIGHT + timedelta(days=1, hours=4, minutes=59, seconds=40)  # due, in the next night
+    await d.tick()
+    assert len(posts) == 1 and (await states(on))[0] == "queued", await states(on)
+    if then == "restart":
+        d = dispatcher()
+    clock[0] = MORNING + timedelta(days=1)
+    await d.tick()
+    await d.tick()
+    assert len(posts) == 2 and "queued" not in await states(on)
+
+
+@pytest.mark.parametrize(
+    "cause,meanwhile",
+    [("own quiet hours", "restart"), ("min interval", "restart"), ("min interval", "restart, he is connected"),
+     ("own quiet hours", "a newer message he reads")],
+)  # fmt: skip
+async def test_a_release_ring_that_waits_before_its_first_send_is_not_lost(
+    on, monkeypatch, cause, meanwhile
+):
+    """eng1's probe: the items already count as pushed, so the waiting ring must not live in memory only."""
+    posts: list[httpx.Request] = []
+
+    def handler(req):
+        posts.append(req)
+        return httpx.Response(200)
+
+    wake = {
+        "type": "ntfy",
+        "min_interval_s": 600,
+        "target": {"url": "https://ntfy.example.com/hub-ayman"},
+    }
+    if cause == "own quiet hours":
+        wake["quiet_hours"] = {"start": "23:00", "end": "08:00", "tz": "America/Chicago"}
+    clock = [NIGHT]
+
+    def dispatcher() -> WakeDispatcher:
+        return WakeDispatcher(
+            on.db, on.app.state.notifier, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            clock=lambda: clock[0], default_tz="UTC", policy=POLICY, resolver=public_dns,
+        )  # fmt: skip
+
+    async def say(d: WakeDispatcher, subject: str, source: str) -> int:
+        async with on.db.write() as c:
+            seq = await system_posts.dispatch_owner(
+                c, "a line", {"alert": "x"}, cls=attention.INTERRUPT, subject=subject, source=source
+            )
+        assert seq is not None
+        await d.on_message(seq)
+        return seq
+
+    async with on.db.write() as c:
+        await c.execute("UPDATE agents SET wake=? WHERE id='ayman'", (json.dumps(wake),))
+    d = dispatcher()
+    await say(d, "at night", "w1")  # queued
+    before = 0
+    if cause == "min interval":
+        clock[0] = NIGHT + timedelta(hours=4, minutes=59, seconds=30)  # 06:59:30
+        await say(d, "hub alarm", attention.HUB)
+        before = 1
+    clock[0] = MORNING
+    await d.tick()  # released, and not sent yet
+    assert len(posts) == before and "queued" not in await states(on)
+    if meanwhile == "a newer message he reads":
+        seq = await say(d, "later", "w2")
+        async with on.db.write() as c:
+            await c.execute("UPDATE members SET last_read_seq=? WHERE agent_id='ayman'", (seq,))
+    else:
+        d = dispatcher()  # the hub restarts
+    if meanwhile == "restart, he is connected":
+        monkeypatch.setattr(on.app.state.notifier, "is_listening", lambda agent: True)
+    clock[0] = MORNING + timedelta(hours=1, minutes=1)  # 08:02
+    await d.tick()
+    await d.tick()
+    assert len(posts) == before + 1
+
+
 async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
     """WAKE-LIBRARIAN keeps the wake of a recently seen member: for him only what the dispatcher let through."""
     posts: list[httpx.Request] = []
@@ -241,8 +363,13 @@ async def test_a_wake_kept_for_later_is_gated_like_any_other_ring(on):
     await say("urgent", NOON)
     assert posts == [] and await kept() == 1
     clock[0] = NOON + timedelta(seconds=90)
+    await (
+        d.tick()
+    )  # the kept one goes; the night's release ring now waits out the min interval, kept as well
+    assert await kept() == 1 and len(posts) == 1
+    clock[0] += timedelta(seconds=15)
     await d.tick()
-    assert await kept() == 0 and len(posts) >= 1
+    assert await kept() == 0 and len(posts) == 2
     assert await rules.is_quiet(on.db, "ayman") is False  # so wake_unread is never asked for him
 
 
