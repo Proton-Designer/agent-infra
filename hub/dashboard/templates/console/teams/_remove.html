@@ -11,6 +11,7 @@
 {% if delete %}<li>move <code>{{ team.home_dir }}</code> to the Trash. It is never erased, and the move is refused if a repo in it has unsaved work or the hub did not create the folder.</li>{% endif %}
 </ul>
 <p class="muted">The hub then archives the team and its room.</p>
+{% elif hosted %}<p>The hub archives the team and its room. Its host stops and revokes the agents added from this page ({{ hosted|join(", ") }}). The team's own sessions keep running, and <code>{{ team.home_dir }}</code> stays.</p>
 {% else %}<p>Only the hub's records are archived (the team, its {{ team.members|length }} member{{ "" if team.members|length == 1 else "s" }} and its room). Nothing on {{ team.host }} is stopped, revoked or deleted, and <code>{{ team.home_dir }}</code> stays: the hub does not run this team.</p>{% endif %}
 {% if delete %}<label><span>Type <b>{{ team.name }}</b> to delete it</span><input type="text" name="typed" autocomplete="off" data-match="{{ team.name }}" data-qa="team-remove-typed"></label>{% endif %}
 <p class="err" role="alert" hidden></p>

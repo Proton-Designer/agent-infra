@@ -307,3 +307,9 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 details[data-remember] > summary { cursor:pointer; list-style:none; gap:10px; align-items:center; flex-wrap:wrap; }
 details[data-remember] > summary::-webkit-details-marker { display:none; }
 details[data-remember] .fold-hint::before { content:"Show"; } details[data-remember][open] .fold-hint::before { content:"Hide"; }
+/* TEAM-MEMBERS-UI: the node's "⋯" button and its menu */
+.t-more { position:absolute; top:2px; right:2px; width:24px; height:22px; min-height:0; padding:0; border:0; border-radius:6px; background:transparent; color:var(--muted); font-weight:700; line-height:1; cursor:pointer; box-shadow:none; }
+.t-more:hover, .t-more:focus-visible { background:var(--s3); color:var(--fg); } .t-map .tt-node > .row:first-child { padding-right:22px; }
+.t-menu { position:absolute; z-index:60; display:flex; flex-direction:column; min-width:170px; padding:4px; background:var(--t-card); border:1px solid var(--t-line); border-radius:10px; box-shadow:var(--t-up); }
+.t-menu button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; padding:7px 10px; border:0; border-radius:7px; background:transparent; color:var(--fg); font-size:13.5px; cursor:pointer; box-shadow:none; min-height:0; }
+.t-menu button:hover:not(:disabled), .t-menu button:focus-visible { background:var(--s2); } .t-menu button:disabled { color:var(--muted); cursor:default; } .t-menu small { font-size:11px; color:var(--muted); }

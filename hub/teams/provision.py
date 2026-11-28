@@ -423,7 +423,8 @@ async def finish_run(
     if run["state"] != "running":
         raise HubError(409, f"run is {run['state']}")
     await _claimer_check(db, ctx, run, run_id)
-    if team_status is None:
+    # an edit that failed (one added member did not start, say) is reported on the run: the team itself runs as it did
+    if team_status is None and not (result == "failed" and run["action"] == "edit"):
         team_status = "failed" if result == "failed" else DEFAULT_STATUS.get(run["action"])
     ts = now()
     archives = run["action"] in ("archive", "delete") and result == "succeeded"

@@ -123,6 +123,9 @@ class Member:
     no_subagents: bool | None = (
         None  # what the hub's rules say for this member; None (an older hub) = the team policy
     )
+    managed: bool = (
+        False  # adopted teams: added from the console, so the host starts, stops and revokes it
+    )
 
     @property
     def is_lead(self) -> bool:
@@ -150,6 +153,10 @@ class TeamSpec:
     @property
     def adopted(self) -> bool:
         return self.mode == "adopted"
+
+    def observed(self, m: Member) -> bool:
+        """Is this member one the host only watches (an adopted team's own), never starting, stopping or revoking it?"""
+        return self.adopted and not m.managed
 
     @property
     def lead(self) -> Member:
@@ -295,7 +302,10 @@ def parse_spec(
             except ValueError as e:
                 raise SpecError(f"members[{i}].session_id is not a uuid") from e
         window = re.sub(r"[^a-z0-9-]", "-", f"{role_key}-{pos}".lower())
-        if mode == "adopted":
+        managed = mode == "adopted" and m.get("managed") is True
+        if managed:  # its id as the window name: never one of the team's own windows, which opening it would replace
+            window = re.sub(r"[^a-z0-9-]", "-", aid)[-40:]
+        elif mode == "adopted":
             window = _text(m, "window", 40, True)
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", window):
                 raise SpecError(
@@ -312,10 +322,14 @@ def parse_spec(
                 pos,
                 sid or session_uuid(slug, aid),
                 window,
-                bool(m.get("existing")),
+                bool(m.get("existing")) and not managed,
                 m.get("no_subagents") if isinstance(m.get("no_subagents"), bool) else None,
+                managed,
             )
         )
+    taken = [m.window for m in members if not m.managed]
+    if clash := next((m for m in members if m.managed and m.window in taken), None):
+        raise SpecError(f"{clash.agent_id}: its window name is one of the team's own")
     roots_ = [m for m in members if m.parent is None]
     if len(roots_) != 1:
         raise SpecError(f"the hierarchy needs exactly one root (the lead), found {len(roots_)}")
@@ -436,6 +450,7 @@ def spec_dict_from_hub(
                 "session_id": m.get("session_id") or "",
                 "window": str(m.get("tmux_target") or "").partition(":")[2],
                 "existing": bool(m.get("agent_ready")),
+                "managed": bool(m.get("managed")),
                 "no_subagents": m.get("no_subagents"),
             }
         )
@@ -483,6 +498,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
                 "session_id": m.session_id,
                 "window": m.window,
                 "existing": m.existing,
+                "managed": m.managed,
                 "no_subagents": m.no_subagents,
             }
             for m in spec.members
