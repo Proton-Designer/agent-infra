@@ -8,8 +8,11 @@ Ayman sets a rule once and it holds for every agent it covers, through every com
   **mode**: it adds to or overrides Default while it is on. Deleting a mode deletes its rules and schedules too.
 - **Active now.** Which mode is on, for whom (everyone or one team) and until when. **Switch to…** turns a mode on by hand,
   **Back to default** turns it off. The top bar shows a pill while any mode is on.
-- **Edit** a preset to set rules per layer: Everyone, a platform, a team, a role or one agent. A rule can be limited to a repo or
-  a machine. "Effective for <agent>" shows what one agent is under right now and where each rule comes from.
+- **Edit** a preset to set rules per layer: Everyone, a platform, a team, one role in one team, a role in all teams, or one
+  agent. A rule can be limited to a repo or a machine. "Effective for <agent>" shows what one agent is under right now and where each rule comes from.
+- **Team roles.** Open a team to set a rule for its leads or its engineers only (shown as "team agent-hub · leads"). It follows
+  the member's role in that team. **Roles you give in the Agents drawer also count**, for the "Roles (all teams)" layer only,
+  not for one team's role.
 - **Locked floors** and **Exceptions** (rules for one role or agent) are listed on the first page.
 - **Agents → Details → Rules** shows one agent's rules, and whether it has loaded the current ones.
 - Every change first says how many agents are affected, and nothing is written until you confirm: adding, changing or removing a
@@ -17,7 +20,7 @@ Ayman sets a rule once and it holds for every agent it covers, through every com
   what starts or stops.
 
 ## Which value wins
-1. The most specific rule: agent, then role, team, platform, everyone.
+1. The most specific rule: agent, then one team's role, role (all teams), team, platform, everyone.
 2. At the same level, a mode beats Default; of two modes, the one switched on last; still equal, the stricter value.
 3. A **locked** rule is a floor. Nothing can make the result looser than the strictest locked value, not even a more specific
    rule or a mode. A mode can make it stricter. A lock inside a mode counts only while that mode is on.
