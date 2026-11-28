@@ -456,7 +456,7 @@ class DbTeams(td.TeamsSource):
         except HubError:
             return None
         rows = await self.db.fetchall(
-            "SELECT at, detail FROM audit_log WHERE target=? AND action='task.stage' ORDER BY at, id",
+            "SELECT at, detail FROM audit_log WHERE target=? AND action IN ('task.stage','task.note') ORDER BY at, id",
             (task_id,),
         )
         events = []

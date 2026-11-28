@@ -10,8 +10,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from hub.auth.deps import AuthContext
+from hub.delivery import tasks as dtasks
+from hub.limits import get_limits
+from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.rules import service as rules
+from hub.teams import pipeline
+from tests.console.test_console import login
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -432,3 +440,104 @@ async def test_a_merge_message_names_its_card_with_a_trailer(hub, tmp_path):
     out = await run_cli(hub, repo, "merged", old, new)
     assert f"1 card(s) moved {named}" in out
     assert [await state_of(hub, named), await state_of(hub, quiet)] == ["review", "submitted"]
+
+
+async def test_a_progress_note_keeps_a_long_card_fresh_and_rings_nobody(hub):
+    """SMALL-3: same state with a note is news on the card, not a state change; without a note it is refused as before."""
+    t = await make_team(hub)
+    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
+    tid, rev = await card(t, "long job"), await card(t, "handed in", to="review")
+    old = (datetime.now(UTC) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+
+    async def age() -> None:
+        async with hub.db.write() as c:
+            await c.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (old, tid))
+            await c.execute(
+                "INSERT OR REPLACE INTO audit_log(id, at, agent_id, action) VALUES ('act1', ?, ?, 'message.send')",
+                (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
+            )
+
+    async def counts() -> tuple[int, str]:
+        n = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+        u = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+        return n["n"], u["updated_at"]
+
+    await age()
+    before = (await counts())[0]
+    for who, body in (("e1", {"state": "working"}), ("e1", {"state": "working", "note": "  "})):
+        assert (await t.call(who, "PUT", f"/v1/tasks/{tid}", json=body)).status_code == 409
+    not_theirs = await t.call(
+        "e2", "PUT", f"/v1/tasks/{tid}", json={"state": "working", "note": "me"}
+    )
+    assert not_theirs.status_code in (403, 404)
+    assert (await counts())[1] == old
+    r = await t.call(
+        "e1", "PUT", f"/v1/tasks/{tid}", json={"state": "working", "note": "half done"}
+    )
+    assert r.status_code == 200 and r.json()["noted"], r.text
+    n, at = await counts()
+    assert n == before and at > old and await state_of(hub, tid) == "working"
+    assert await hygiene.sweep(hub.db, hub.app.state) == []
+    # the same through the board's move: same stage with a note records it; without one nothing happens
+    await age()
+    r = await t.call("e1", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and (await counts())[1] == old
+    r = await t.call(
+        "e1", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": "in_progress", "note": "tests next"}
+    )
+    assert r.status_code == 200 and r.json()["stage"] == "in_progress", r.text
+    n, at = await counts()
+    assert n == before and at > old
+    r = await t.call(
+        "e1", "PUT", f"/v1/tasks/{rev}/stage", json={"stage": "review", "note": "waiting on eng1"}
+    )
+    assert (
+        r.status_code == 200
+        and await state_of(hub, rev) == "review"
+        and (await counts())[0] == before
+    )
+    login_page = await login(hub)
+    popup = (await login_page.get(f"/dashboard/work/tasks/{tid}")).text
+    assert "tests next" in popup, popup[:300]
+
+
+async def test_a_callers_check_runs_before_a_progress_note(hub):
+    """needs-you's precondition holds for the note path too: refused means nothing is recorded and the clock stands."""
+    t = await make_team(hub)
+    tid = await card(t, "bound")
+    before = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+
+    async def refuse(c: Any) -> None:
+        raise HubError(409, "changed since you saw it")
+
+    ctx = AuthContext(
+        agent_id=E1, kind="claude_code", tier="local", lifecycle="permanent", parent_id=None,
+        scopes=frozenset({"hub:tasks", "hub:read", "hub:send"}), token_id="t",
+    )  # fmt: skip
+    state = hub.app.state
+    for go in (
+        lambda: dtasks.update_task(
+            hub.db, ctx, tid, "working", "n", None, get_limits(state), state.notifier, check=refuse
+        ),
+        lambda: pipeline.move_task(hub.db, state, ctx, tid, "in_progress", "n", check=refuse),
+    ):
+        with pytest.raises(HubError, match="changed since"):
+            await go()
+    after = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    assert after["updated_at"] == before["updated_at"]
+    assert await hub.db.fetchone("SELECT 1 FROM audit_log WHERE action='task.note'") is None
+
+
+async def test_a_move_with_a_note_that_is_not_text_is_refused_not_a_crash(hub):
+    """The REST body is free JSON: a number, list or object as `note` is 422 and records nothing, same stage or not."""
+    t = await make_team(hub)
+    tid = await card(t, "long job")
+    before = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    for stage in ("in_progress", "review"):
+        for note in (5, ["a"], {"a": 1}, True, 0):
+            r = await t.call(
+                "e1", "PUT", f"/v1/tasks/{tid}/stage", json={"stage": stage, "note": note}
+            )
+            assert r.status_code == 422, (stage, note, r.status_code, r.text)
+    after = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    assert after["updated_at"] == before["updated_at"] and await state_of(hub, tid) == "working"

@@ -931,7 +931,8 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
 
 @tool(
     "Update a task I'm assigned: state working|input_required|review|completed|failed|canceled, "
-    "optional note and result_ref (a brain pointer or URL, never content). The poster may "
+    "optional note and result_ref (a brain pointer or URL, never content). Same state with a note "
+    "records progress (no notice). The poster may "
     "cancel an unclaimed task. This is how work is reported (review or completed), not a plain send. "
     "Illegal transitions return 409."
 )

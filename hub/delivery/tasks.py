@@ -159,6 +159,29 @@ async def claim_task(
 # a precondition a caller adds to a task write: runs on the open transaction's connection, raises to refuse
 Check = Callable[[Any], Awaitable[None]]
 
+# a task in one of these can take a progress note without changing state
+NOTABLE = ("working", "input_required", "review")
+
+
+async def record_progress(
+    c: aiosqlite.Connection,
+    message_id: str,
+    actor: str,
+    state: str,
+    note: str,
+    ts: str,
+    result_ref: str | None = None,
+) -> None:
+    """A progress note on an open task: kept on the card and it counts as news for the staleness clock. Nothing changes state,
+    so no task_update is posted and nobody is rung."""
+    res = await c.execute(
+        "UPDATE tasks SET updated_at=?, result_ref=COALESCE(?, result_ref) WHERE message_id=? AND state=?",
+        (ts, result_ref, message_id, state),
+    )
+    if res.rowcount != 1:
+        raise _err(409, "bad_transition", "task state changed; retry")
+    await audit(c, actor, "task.note", message_id, {"state": state, "note": note})
+
 
 async def update_task(
     db: Database,
@@ -196,6 +219,9 @@ async def update_task(
         is_poster_cancel = row["sender_id"] == ctx.agent_id and state == "canceled"
         if not (is_admin or is_assignee or is_poster_cancel):
             raise _err(403, "forbidden", "only the assignee (or the poster, to cancel) may update")
+        if state == row["state"] and state in NOTABLE and (note or "").strip():
+            await record_progress(c, message_id, ctx.agent_id, state, note or "", ts, result_ref)
+            return {"message_id": message_id, "state": state, "noted": True}
         if state not in TRANSITIONS[row["state"]]:
             raise _err(409, "bad_transition", f"cannot go from {row['state']} to {state}")
         async with c.execute(

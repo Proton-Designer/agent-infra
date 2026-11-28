@@ -360,6 +360,8 @@ async def move_task(
 ) -> dict[str, Any]:
     if stage not in cm.STAGES:
         raise HubError(422, f"stage one of {cm.STAGES}")
+    if note is not None and not isinstance(note, str):  # the REST body is free JSON
+        raise HubError(422, "note must be text")
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
     if not await _can_move(db, ctx, team, r):
@@ -370,6 +372,15 @@ async def move_task(
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
     if cur == stage:
+        if r["state"] in dtasks.NOTABLE and (note or "").strip():
+            await get_limits(state).guard_paused(db, ctx)
+            async with db.write() as c:
+                if check:
+                    await check(c)
+                await dtasks.record_progress(
+                    c, task_id, ctx.agent_id, r["state"], note or "", now()
+                )
+            return await get_task(db, ctx, task_id)
         return _task_json(r)
     if cur == "blocked" and stage == "in_progress":
         return await unblock_task(db, state, ctx, task_id, note, check=check)

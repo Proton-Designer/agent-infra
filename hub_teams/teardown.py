@@ -36,7 +36,13 @@ STEPS = ("stop", "revoke", "keychain", "charter", "delete", "supervisor")
 
 
 def archived_dirs(home: Path) -> list[Path]:
-    return sorted(p for p in home.glob(ARCHIVE_PREFIX + "*") if p.is_dir())
+    """Oldest first: by date, then the -n of a second archive on that day (-10 after -2)."""
+
+    def when(p: Path) -> tuple[str, int]:
+        date, _, n = p.name.removeprefix(ARCHIVE_PREFIX).partition("-")
+        return date, int(n) if n.isdigit() else 0
+
+    return sorted((p for p in home.glob(ARCHIVE_PREFIX + "*") if p.is_dir()), key=when)
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -166,8 +172,8 @@ class Teardown:
                 dest = home / f"{ARCHIVE_PREFIX}{self.today()}-{n}"
             src.rename(dest)
             note = f"charter kept in {dest.name}"
-        elif archived_dirs(home):
-            note = "charter already archived"
+        elif kept := archived_dirs(home):  # a retried run: name the folder, the team page shows it
+            note = f"charter kept in {kept[-1].name}"
         else:
             note = "no charter directory"
         if charter.remove_managed_block(home / "CLAUDE.md"):
