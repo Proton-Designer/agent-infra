@@ -469,7 +469,9 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
-    kept: bool = False  # it carries a wake that was in wake_held: while it waits, it goes back there
+    kept: bool = (
+        False  # it carries a wake that was in wake_held: while it waits, it goes back there
+    )
 
 
 @dataclass

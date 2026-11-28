@@ -49,14 +49,14 @@ def covers(server: Any, env: Mapping[str, str]) -> bool:
     args = [str(a) for a in server.get("args") or []]
     if "hub_channel" not in args:
         return False
-    for flag in ("--directory", "--project"):  # a checkout that is gone starts nothing
-        if flag in args:
-            at = args.index(flag) + 1
-            if (
-                at >= len(args)
-                or not (Path(_expand(args[at], env)) / "hub_channel" / "__main__.py").is_file()
-            ):
-                return False
+    for at, arg in enumerate(args):  # a checkout that is gone starts nothing
+        flag, joined, path = arg.partition("=")
+        if flag not in ("--directory", "--project"):
+            continue
+        if not joined:
+            path = args[at + 1] if at + 1 < len(args) else ""
+        if not path or not (Path(_expand(path, env)) / "hub_channel" / "__main__.py").is_file():
+            return False
     theirs = {k: _expand(v, env) for k, v in (server.get("env") or {}).items()}
     merged = {**env, **theirs}  # what that process would see
     if not _same_url(merged.get("HUB_URL") or DEFAULT_URL, env.get("HUB_URL") or DEFAULT_URL):
@@ -94,8 +94,11 @@ def config_files(command: str) -> list[Path]:
 def _is_claude(command: str) -> bool:
     words = command.split()
     first = words[0] if words else ""
+    # a false yes only ends the walk earlier, and the plugin keeps its tools: loose matching is the safe side
     return (
-        Path(first).name == "claude" or "/claude/versions/" in first or "claude-code/cli" in command
+        Path(first).name == "claude"
+        or "/claude/versions/" in first
+        or any(sdk in command for sdk in ("claude-code/cli", "claude-agent-sdk/cli"))
     )
 
 

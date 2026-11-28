@@ -86,6 +86,28 @@ def test_where_it_looks(tmp_path):
     assert standdown.other_server({**ENV, "HOME": str(tmp_path)}, pid=10, parents=broken) == ""
 
 
+def test_an_agent_sdk_claude_inside_a_claude_ends_the_walk_too(tmp_path):
+    f = tmp_path / "outer.json"
+    f.write_text(json.dumps({"mcpServers": {"hub": MEMBER}}))
+    inner = "node /p/node_modules/@anthropic-ai/claude-agent-sdk/cli.js --output-format stream-json"
+    chain = {
+        10: (9, "uv run python -m hub_channel"),
+        9: (8, inner),
+        8: (1, f"claude --mcp-config {f}"),
+    }
+    assert chain_of(tmp_path, chain) == ""
+
+
+@pytest.mark.parametrize("flag", ["--directory", "--project"])
+def test_a_checkout_named_with_an_equals_sign_is_looked_for_too(tmp_path, flag):
+    def server(path):
+        return {**MEMBER, "args": ["run", f"{flag}={path}", "python", "-m", "hub_channel"]}
+
+    assert found(tmp_path, server(REPO)) == "--mcp-config"
+    assert found(tmp_path, server(tmp_path / "gone")) == ""
+    assert found(tmp_path, server("")) == ""
+
+
 def chain_of(tmp_path, chain: dict, env: dict | None = None) -> str:
     return standdown.other_server(
         {**ENV, "HOME": str(tmp_path), **(env or {})}, pid=10, parents=lambda p: chain[p]
