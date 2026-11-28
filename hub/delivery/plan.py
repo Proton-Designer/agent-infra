@@ -1,0 +1,233 @@
+"""PLAN-METER: what the plan (not one agent) has left. Fed by the official `rate_limits` numbers of the Claude Code status line
+that the plugin and team hosts already post (hub/delivery/quota.py, only with HUB_QUOTA_AWARE=1).
+
+With no reading newer than STALE_S, or only windows that have reset, it is UNKNOWN, never "plenty". Use only rises
+inside a window, and an idle session keeps posting old figures: of the readings of the latest open window, the highest
+speaks, whichever session sent it and whenever. Weekly pace = used % of the week over
+elapsed % of the week. States:
+  EXHAUSTED  week >= 95 % or 5-hour >= 95 %
+  CONSERVE   5-hour >= 80 %, or the week is at or ahead of even pace (only once PACE_MIN_USED % is used: on the first day a few
+             percent is many times "pace" and says nothing)
+  NORMAL     otherwise
+  UNKNOWN    no fresh 5-hour figure"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+
+from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.db.conn import Database
+from hub.messages import system_posts
+from hub.rooms.errors import HubError
+
+STALE_S = 300
+KEEP_DAYS = 30
+BUCKET_S = 300
+WEEK_S = 7 * 86400
+PACE_MIN_USED = 10.0
+FIVE_CONSERVE, FIVE_EXHAUSTED, WEEK_EXHAUSTED = 80.0, 95.0, 95.0
+CALM_S = 1800  # an easing is only said once the louder state is this old: no line per wobble around a threshold
+DEFAULT_ACCOUNT = "main"
+SAME_WINDOW_S = 120  # sessions of one account name the same reset a little differently
+_READINGS = (
+    "SELECT five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
+    " WHERE account=?"
+)
+UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
+RANK = {NORMAL: 0, CONSERVE: 1, EXHAUSTED: 2}
+SPARK_W, SPARK_H = 120, 28
+
+router = APIRouter(tags=["presence"])
+
+
+def _iso(d: datetime) -> str:
+    return d.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _t(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def window(
+    rows: list[Any], pct: str, resets: str, now: datetime
+) -> tuple[float | None, str | None]:
+    """(highest %, reset time) of the latest window still open among `rows`. A figure without a reset time counts only
+    while fresh."""
+    ts, fresh = _iso(now), _iso(now - timedelta(seconds=STALE_S))
+    have = [r for r in rows if r[pct] is not None]
+    open_ = [r for r in have if r[resets] is not None and r[resets] > ts]
+    latest = max((r[resets] for r in open_), default=None)
+    if latest is not None:
+        floor = _iso(_t(latest) - timedelta(seconds=SAME_WINDOW_S))
+        open_ = [r for r in open_ if r[resets] >= floor]
+    undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
+    return max((r[pct] for r in open_ + undated), default=None), latest
+
+
+async def record_series(c: Any, row: dict[str, Any], account: str, now: datetime) -> None:
+    """Inside the transaction that stores the reading (`row` as hub.delivery.quota.record builds it). A point holds the
+    account's figures (see `window`), not the one session's."""
+    if now - _t(row["c"]) > timedelta(seconds=STALE_S):
+        return  # an old file read again: not a point of the series
+    rows = await (await c.execute(_READINGS, (account,))).fetchall()
+    five, _ = window(rows, "five_hour_pct", "five_hour_resets_at", now)
+    week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
+    bucket = _iso(datetime.fromtimestamp(_t(row["c"]).timestamp() // BUCKET_S * BUCKET_S, UTC))
+    await c.execute(
+        "INSERT INTO plan_readings(account, bucket, at, five_hour_pct, seven_day_pct, seven_day_resets_at)"
+        " VALUES (?,?,?,?,?,?) ON CONFLICT(account, bucket) DO UPDATE SET at=excluded.at,"
+        " five_hour_pct=excluded.five_hour_pct, seven_day_pct=excluded.seven_day_pct,"
+        " seven_day_resets_at=excluded.seven_day_resets_at WHERE excluded.at >= plan_readings.at",
+        (account, bucket, row["c"], five, week if week_resets else None, week_resets),
+    )
+    await c.execute(
+        "DELETE FROM plan_readings WHERE at < ?", (_iso(now - timedelta(days=KEEP_DAYS)),)
+    )
+
+
+def judge(
+    five: float | None, week: float | None, week_resets_at: str | None, now: datetime
+) -> dict[str, Any]:
+    """State and pace from figures already known to be fresh and inside their windows."""
+    elapsed = ratio = ahead = None
+    if week is not None and week_resets_at:
+        left = (_t(week_resets_at) - now).total_seconds()
+        elapsed = min(100.0, max(0.0, (WEEK_S - left) / WEEK_S * 100))
+        if elapsed > 0:
+            ratio = week / elapsed
+            ahead = week - elapsed
+    if five is None:
+        state = UNKNOWN
+    elif five >= FIVE_EXHAUSTED or (week or 0) >= WEEK_EXHAUSTED:
+        state = EXHAUSTED
+    elif five >= FIVE_CONSERVE or (
+        ratio is not None and ratio >= 1.0 and (week or 0) >= PACE_MIN_USED
+    ):
+        state = CONSERVE
+    else:
+        state = NORMAL
+    return {
+        "state": state,
+        "elapsed_pct": None if elapsed is None else round(elapsed, 1),
+        "pace_ratio": None if ratio is None else round(ratio, 2),
+        "ahead_points": None if ahead is None else round(ahead),
+    }
+
+
+async def usage(
+    db: Database, account: str = DEFAULT_ACCOUNT, now: datetime | None = None
+) -> dict[str, Any]:
+    """The account's figures, judged. Figures that cannot be trusted are None."""
+    now = now or datetime.now(UTC)
+    rows = await db.fetchall(_READINGS, (account,))
+    newest = max((r["captured_at"] for r in rows), default=None)
+    age = None if newest is None else max(0, int((now - _t(newest)).total_seconds()))
+    five = week = None
+    five_resets = week_resets = None
+    if age is not None and age <= STALE_S:
+        five, five_resets = window(rows, "five_hour_pct", "five_hour_resets_at", now)
+        week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
+        if week_resets is None:
+            week = None  # a week without its reset time has no pace
+    said = judge(five, week, week_resets if week is not None else None, now)
+    return {
+        "account": account,
+        "state": said["state"],
+        "five_hour": None if five is None else {"used_pct": five, "resets_at": five_resets},
+        "seven_day": None
+        if week is None
+        else {
+            "used_pct": week,
+            "resets_at": week_resets,
+            "elapsed_pct": said["elapsed_pct"],
+            "pace_ratio": said["pace_ratio"],
+            "ahead_points": said["ahead_points"],
+        },
+        "captured_at": newest,
+        "age_s": age,
+    }
+
+
+async def accounts(db: Database) -> list[str]:
+    rows = await db.fetchall("SELECT DISTINCT account FROM agent_usage ORDER BY account")
+    return [r["account"] for r in rows]
+
+
+async def account_of(db: Database, agent_id: str) -> str | None:
+    r = await db.fetchone("SELECT account FROM agent_usage WHERE agent_id=?", (agent_id,))
+    return None if r is None else r["account"]
+
+
+async def saving(db: Database, agent_id: str, now: datetime | None = None) -> bool:
+    """Is the agent's plan in CONSERVE or worse? False for an agent that never reported usage, and when UNKNOWN."""
+    account = await account_of(db, agent_id)
+    if account is None:
+        return False
+    return (await usage(db, account, now))["state"] in (CONSERVE, EXHAUSTED)
+
+
+async def sparkline(db: Database, account: str, week_resets_at: str) -> str:
+    """The week so far as SVG polyline points: x = place in the 7-day window, y = % used (0 at the bottom)."""
+    start = _t(week_resets_at) - timedelta(seconds=WEEK_S)
+    rows = await db.fetchall(
+        "SELECT at, seven_day_pct FROM plan_readings WHERE account=? AND seven_day_pct IS NOT NULL AND at >= ?"
+        " ORDER BY at",
+        (account, _iso(start)),
+    )
+    points = [
+        f"{min(SPARK_W, (_t(r['at']) - start).total_seconds() / WEEK_S * SPARK_W):.1f},"
+        f"{SPARK_H - min(100.0, r['seven_day_pct']) / 100 * SPARK_H:.1f}"
+        for r in rows
+    ]
+    return " ".join(points[:: max(1, len(points) // 240)])
+
+
+async def watch(db: Database, notifier: Any, now: datetime | None = None) -> list[tuple[str, str]]:
+    """Say a change of state once, as one fixed line in #ops. UNKNOWN says nothing and forgets nothing."""
+    now = now or datetime.now(UTC)
+    said: list[tuple[str, str]] = []
+    for account in await accounts(db):
+        state = (await usage(db, account, now))["state"]
+        if state == UNKNOWN:
+            continue
+        was = await db.fetchone(
+            "SELECT state, changed_at FROM plan_state WHERE account=?", (account,)
+        )
+        if was is not None and was["state"] == state:
+            continue
+        if (
+            was is not None
+            and RANK[state] < RANK[was["state"]]
+            and now - _t(was["changed_at"]) < timedelta(seconds=CALM_S)
+        ):
+            continue
+        seq = None
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO plan_state(account, state, changed_at) VALUES (?,?,?)"
+                " ON CONFLICT(account) DO UPDATE SET state=excluded.state, changed_at=excluded.changed_at",
+                (account, state, _iso(now)),
+            )
+            if was is not None or state != NORMAL:  # the first NORMAL is not news
+                seq = await system_posts.insert_shared(c, f"plan_{state.lower()}")
+                said.append((account, state))
+        if seq is not None and notifier is not None:
+            await system_posts.published(notifier, system_posts.OPS_ROOM, seq)
+    return said
+
+
+@router.get("/v1/plan/usage")
+async def plan_usage(
+    request: Request,
+    account: str = DEFAULT_ACCOUNT,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.tier not in ("owner", "local"):
+        raise HubError(403, "plan usage is for the owner's own agents")
+    if not request.app.state.settings.quota_aware:
+        return {"enabled": False}
+    return {"enabled": True, **await usage(db, account[:40])}

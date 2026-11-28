@@ -2234,6 +2234,17 @@ def usage_reading(session_id: str) -> dict[str, Any] | None:
     return None if out["five_hour_pct"] is None or out["captured_at"] is None else out
 
 
+def account_label() -> str:
+    """PLAN-METER: which plan this session's figures belong to: HUB_ACCOUNT, else the name of its CLAUDE_CONFIG_DIR, else
+    "main". A folder name only, never an address or an id."""
+    named = env("HUB_ACCOUNT")
+    if not named:
+        config = env("CLAUDE_CONFIG_DIR").rstrip("/")
+        if config and Path(config).expanduser() != Path.home() / ".claude":
+            named = Path(config).name.lstrip(".")
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", named)[:40] or "main"
+
+
 def report_usage(event: str, data: dict[str, Any]) -> None:
     """TASK-237: at most once a minute; silent when there is nothing to read or the hub has the feature off."""
     sid = safe_session_id(data.get("session_id"))
@@ -2245,6 +2256,10 @@ def report_usage(event: str, data: dict[str, Any]) -> None:
         if time.time() - float(at or 0) < (BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
             return
         reading = usage_reading(sid)
+        if (
+            reading and account_label() != "main"
+        ):  # left out for "main": an older hub refuses fields it does not know
+            reading = {**reading, "account": account_label()}
         token = session_token(sid) if reading else None
         if not token:
             return

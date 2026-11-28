@@ -43,6 +43,9 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "public_exposure_recovered",
         "email_bridge_auth",
         "slack_ring_expired",
+        "plan_normal",
+        "plan_conserve",
+        "plan_exhausted",
     }
     for text in system_posts.SHARED_TEXT.values():
         assert "{" not in text and len(text) <= 300

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
+from hub.delivery import plan
 from hub.messages import system_posts
 
 log = logging.getLogger("hub.quota")
@@ -78,6 +79,8 @@ class Reading(BaseModel):
     seven_day_pct: Annotated[float, Field(ge=0, le=1000)] | None = None
     seven_day_resets_at: float | None = None
     captured_at: float
+    # PLAN-METER: a label for the plan the figures belong to (the client's config folder name); absent = "main"
+    account: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")] | None = None
 
 
 async def record(db: Database, agent_id: str, r: Reading, now: datetime | None = None) -> None:
@@ -89,15 +92,17 @@ async def record(db: Database, agent_id: str, r: Reading, now: datetime | None =
         "s": r.seven_day_pct,
         "sr": _at(r.seven_day_resets_at, now + timedelta(days=7)),
         "c": _at(r.captured_at, now) or _iso(now - timedelta(days=1)),
+        "acc": r.account or plan.DEFAULT_ACCOUNT,
     }
     async with db.write() as c:
         await c.execute(
             "INSERT INTO agent_usage(agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at,"
-            " captured_at) VALUES (:a, :f, :fr, :s, :sr, :c) ON CONFLICT(agent_id) DO UPDATE SET five_hour_pct=:f,"
-            " five_hour_resets_at=:fr, seven_day_pct=:s, seven_day_resets_at=:sr, captured_at=:c"
+            " captured_at, account) VALUES (:a, :f, :fr, :s, :sr, :c, :acc) ON CONFLICT(agent_id) DO UPDATE SET five_hour_pct=:f,"
+            " five_hour_resets_at=:fr, seven_day_pct=:s, seven_day_resets_at=:sr, captured_at=:c, account=:acc"
             " WHERE :c >= agent_usage.captured_at",  # an older reading never replaces a newer one
             row,
         )
+        await plan.record_series(c, row, row["acc"], now)
 
 
 @router.post("/v1/agents/me/usage")
@@ -130,12 +135,15 @@ async def current(db: Database, now: datetime | None = None) -> dict[str, float]
 
 
 async def lite(db: Database, agent_id: str, now: datetime | None = None) -> bool:
+    """Header-only delivery: the agent's own window is nearly full, or (PLAN-METER) its plan is in CONSERVE or worse."""
     if agent_id == OWNER:
         return False
     row = await db.fetchone(
         _CURRENT + " AND agent_id=?", (*_fresh_args(now or datetime.now(UTC)), agent_id)
     )
-    return row is not None and row["five_hour_pct"] >= LITE_PCT
+    if row is not None and row["five_hour_pct"] >= LITE_PCT:
+        return True
+    return await plan.saving(db, agent_id, now)
 
 
 # ------------------------------------------------------------------------------------------------ holding
@@ -264,6 +272,7 @@ async def switch_off(db: Database, notifier: Any) -> None:
     """At start with the feature off: nothing from an earlier run stays held or shown."""
     async with db.write() as c:
         await c.execute("DELETE FROM agent_usage")
+        await c.execute("DELETE FROM plan_state")
     while await release(db, notifier, everything=True):
         pass
 
@@ -272,6 +281,7 @@ async def loop(db: Database, notifier: Any) -> None:
     while True:
         try:
             await release(db, notifier)
+            await plan.watch(db, notifier)
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("quota release failed")
         await asyncio.sleep(LOOP_S)

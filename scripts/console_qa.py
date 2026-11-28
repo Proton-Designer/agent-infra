@@ -60,8 +60,8 @@ def q(name: str, key: str | None = None) -> str:
 
 # (name, path, selectors that must exist, seeded data that must appear [lower-cased]: never the console's own wording)
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards")), ()),
-    ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
+    ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter")), ()),
+    ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev"), q("plan-meter")), ("cc-mini-dev",)),
     ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
@@ -196,7 +196,7 @@ def start_hub(tmp: Path, db: Path, port: int) -> subprocess.Popen[bytes]:
     log = open(tmp / "hub.log", "wb")  # noqa: SIM115 - closed with the process
     return subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", HUB_SNIPPET, str(port), str(tmp)], cwd=REPO, stdout=log, stderr=log,
-        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db), "HUB_ROLES": "1"}),  # the drawer's Roles card
+        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db), "HUB_ROLES": "1", "HUB_QUOTA_AWARE": "1"}),  # the drawer's Roles card, the plan meter
     )  # fmt: skip
 
 
@@ -304,6 +304,19 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
         db.commit()
         if gid:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
+    # PLAN-METER: a fresh reading (22 % of the 5 h, 60 % of a week that is half gone) and a few days of points
+    in_secs = "strftime('%Y-%m-%dT%H:%M:%fZ','now',?)"
+    db.execute(
+        "INSERT INTO agent_usage(agent_id,five_hour_pct,five_hour_resets_at,seven_day_pct,seven_day_resets_at,captured_at)"
+        f" VALUES ('cc-mini-dev',22,{in_secs},60,{in_secs},{now})",
+        ("+3 hours", "+84 hours"),
+    )
+    for hours, used in ((-80, 4), (-70, 12), (-52, 22), (-40, 30), (-28, 41), (-14, 50), (-1, 60)):
+        db.execute(
+            "INSERT INTO plan_readings(account,bucket,at,five_hour_pct,seven_day_pct)"
+            f" VALUES ('main',{in_secs},{in_secs},20,?)",
+            (f"{hours} hours", f"{hours} hours", used),
+        )
     # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
     db.execute(
         "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "

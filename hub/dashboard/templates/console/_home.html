@@ -12,6 +12,7 @@
 <a class="hm-tile system{% if t.system.n %} hot{% endif %}" href="{{ t.system.href }}"><span class="hm-tl">SYSTEM</span><b class="hm-tn">{{ t.system.n }}</b><span class="hm-ts">{{ t.system.sub }}</span></a>
 </div>
 {% if h.attention %}<div class="hm-note hm-att">Pushes today: {{ h.attention.pushes }} of {{ h.attention.budget }}{% if h.attention.quiet %} · quiet hours on{% endif %}{% if h.attention.held %} · {{ h.attention.held }} more held{% endif %}</div>{% endif %}
+{% with plan = h.plan %}{% include "console/_plan_meter.html" %}{% endwith %}
 <div class="hm-grid">
 {% include "console/_needs_card.html" %}
 <div class="hm-right">
