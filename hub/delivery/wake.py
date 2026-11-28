@@ -472,6 +472,8 @@ class _Pending:
     )  # room id -> newest triggering seq (lapse detection)
     kept: bool = False  # it carried a wake from wake_held: while it waits, it goes back there
     seqs: list[int] = field(default_factory=list)  # the newest messages it is about (TASK-244)
+    # TASK-244: it carries a release ring. Its items already count as pushed, so it waits in wake_held and goes whatever is read
+    release: bool = False
 
 
 @dataclass
@@ -711,6 +713,10 @@ class WakeDispatcher:
         first = st.count == 0
         self._count(st, label, sender, room_id, seq)
         st.seqs = [*st.seqs, *covers][-MAX_SEQS:]
+        if (
+            covers
+        ):  # kept: while it waits (own quiet hours, min interval) a restart must not lose it
+            st.release = st.kept = True
         if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
@@ -747,6 +753,7 @@ class WakeDispatcher:
                 due = min(due, row["due"])
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
             data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
+            data["release"] = st.release
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -773,6 +780,7 @@ class WakeDispatcher:
             capped_logged_until=d.get("capped", 0.0),
             kept=True,
             seqs=d.get("seqs", []),
+            release=d.get("release", False),
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -793,6 +801,7 @@ class WakeDispatcher:
         into.rooms.update(other.rooms)
         into.senders.update(other.senders)
         into.kept = into.kept or other.kept
+        into.release = into.release or other.release
         into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
         into.capped_logged_until = max(into.capped_logged_until, other.capped_logged_until)
         for room_id, seq in other.marks.items():
@@ -810,7 +819,7 @@ class WakeDispatcher:
                 (room_id, agent_id),
             )
             unread = unread or (m is not None and m["last_read_seq"] < seq)
-        if not unread:
+        if not (unread or st.release):
             return
         a = await self.db.fetchone(
             "SELECT a.wake, a.revoked_at, a.expires_at, p.connected FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
@@ -823,7 +832,7 @@ class WakeDispatcher:
             or (a["expires_at"] and a["expires_at"] <= utc_now())
         ):
             return
-        if self.notifier.is_listening(agent_id) or a["connected"]:
+        if not st.release and (self.notifier.is_listening(agent_id) or a["connected"]):
             await self._skip(agent_id, "listening")
             return
         pending = self._pending.setdefault(agent_id, _Pending())
