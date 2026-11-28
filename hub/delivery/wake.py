@@ -53,7 +53,7 @@ from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import notices, quota
+from hub.delivery import hook_presence, notices, quota
 from hub.delivery.notify import Notifier
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
@@ -105,6 +105,7 @@ MAX_TARGET_BYTES = 2048
 SUPPRESSED = (
     "suppressed"  # wake_log type of rows that record a skipped wake (not counted by the cap)
 )
+BUSY_RECHECK_S = 15.0  # how often a wake held for a working session looks whether it is idle now
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
     ("listening", "not sent: it has a live connection that receives the message"),
@@ -114,6 +115,7 @@ SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake lea
     ("quota", "held: waiting on the usage limit"),
     ("notify_off", "not sent: notifications are off for this room"),
     ("bad_wake", "not sent: its wake setting cannot be read"),
+    ("busy", "held: it is working or at a prompt; wakes when idle if still unread"),
 )
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -505,9 +507,6 @@ class WakeDispatcher:
         self._gh_token = gh_token
         self.max_per_hour = max_per_hour
         self._pending: dict[str, _Pending] = {}
-        self._seen: dict[
-            str, _Pending
-        ] = {}  # only a heartbeat said "listening": look again at `due`
         self._skip_logged: dict[tuple[str, str], float] = {}
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
@@ -705,7 +704,7 @@ class WakeDispatcher:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
         self._count(st, label, sender, room_id, seq)
-        if held := self._seen.pop(agent_id, None):  # this wake covers what was held back
+        if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
             interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
@@ -725,11 +724,57 @@ class WakeDispatcher:
         await self._log(agent_id, SUPPRESSED, dict(SKIPPED)[code], ok=False, error=code)
 
     async def _later(self, agent_id: str, label: str, sender: str, room_id: str, seq: int) -> None:
-        st = self._seen.setdefault(agent_id, _Pending())
-        if st.count == 0:
-            st.due = self._now() + LIVE_GRACE_S
+        st = _Pending()
         self._count(st, label, sender, room_id, seq)
+        await self._hold(agent_id, st, self._now() + LIVE_GRACE_S)
         await self._skip(agent_id, "recently_seen")
+
+    async def _hold(self, agent_id: str, st: _Pending, due: float) -> None:
+        """Keep a wake for later in the database (table wake_held), so a hub restart does not lose it."""
+        async with self.db.write() as c:
+            row = await (
+                await c.execute("SELECT due, data FROM wake_held WHERE agent_id=?", (agent_id,))
+            ).fetchone()
+            if row is not None:
+                self._merge(st, self._unpack(row["data"]))
+                due = min(due, row["due"])
+            data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
+            await c.execute(
+                "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
+                (agent_id, due, json.dumps(data)),
+            )
+
+    async def _take(self, agent_id: str) -> _Pending | None:
+        if await self.db.fetchone("SELECT 1 FROM wake_held WHERE agent_id=?", (agent_id,)) is None:
+            return None
+        async with self.db.write() as c:
+            row = await (
+                await c.execute("SELECT data FROM wake_held WHERE agent_id=?", (agent_id,))
+            ).fetchone()
+            await c.execute("DELETE FROM wake_held WHERE agent_id=?", (agent_id,))
+        return None if row is None else self._unpack(row["data"])
+
+    @staticmethod
+    def _unpack(data: str) -> _Pending:
+        d = json.loads(data)
+        return _Pending(
+            count=d["count"],
+            rooms=Counter(d["rooms"]),
+            senders=Counter(d["senders"]),
+            marks=d["marks"],
+        )
+
+    async def _busy(self, agent_id: str) -> bool:
+        """Its hooks say it is working, or waiting at a permission prompt (TASK-232). No word from the hooks: not busy."""
+        row = await self.db.fetchone(
+            "SELECT state, at FROM agent_beacons WHERE agent_id=?", (agent_id,)
+        )
+        if row is None or row["state"] not in ("working", "blocked_permission"):
+            return False
+        age = self._now() - datetime.fromisoformat(row["at"].replace("Z", "+00:00")).timestamp()
+        return age < (
+            hook_presence.STALE_S if row["state"] == "working" else hook_presence.BLOCKED_MAX_S
+        )
 
     @staticmethod
     def _merge(into: _Pending, other: _Pending) -> None:
@@ -741,8 +786,10 @@ class WakeDispatcher:
 
     async def _look_again(self, agent_id: str) -> None:
         """The wake held back for a recently seen agent: sent now if a message it was for is still unread."""
-        st = self._seen.pop(agent_id)
-        unread = False
+        st = await self._take(agent_id)
+        if st is None:
+            return
+        unread = not st.marks
         for room_id, seq in st.marks.items():
             m = await self.db.fetchone(
                 "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
@@ -752,10 +799,15 @@ class WakeDispatcher:
         if not unread:
             return
         a = await self.db.fetchone(
-            "SELECT a.wake, a.revoked_at, p.connected FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
+            "SELECT a.wake, a.revoked_at, a.expires_at, p.connected FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
             (agent_id,),
         )
-        if a is None or a["revoked_at"] or not a["wake"]:
+        if (
+            a is None
+            or a["revoked_at"]
+            or not a["wake"]
+            or (a["expires_at"] and a["expires_at"] <= utc_now())
+        ):
             return
         if self.notifier.is_listening(agent_id) or a["connected"]:
             await self._skip(agent_id, "listening")
@@ -836,8 +888,8 @@ class WakeDispatcher:
         now = self._now()
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             await self._fire_due(agent_id)
-        for agent_id in [a for a, st in self._seen.items() if st.due <= now]:
-            await self._look_again(agent_id)
+        for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
+            await self._look_again(row["agent_id"])
         try:
             await self._check_lapses()
         except Exception:
@@ -892,6 +944,11 @@ class WakeDispatcher:
             return
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
+        if wake.get("type") == "tmux" and await self._busy(agent_id):
+            # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
+            await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
+            await self._skip(agent_id, "busy")
+            return
         self._last_fired[agent_id] = self._now()
         await self._send(agent_id, wake, a["machine"], count, rooms, st)
 

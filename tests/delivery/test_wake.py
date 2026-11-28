@@ -278,6 +278,69 @@ async def test_every_reason_for_no_wake_is_logged_for_a_dm(rig):
     assert await rig.log("carl") == []
 
 
+def restarted(rig):
+    """The hub restarts: a new dispatcher with nothing in memory over the same database."""
+    return WakeDispatcher(
+        rig.hub.db, type(rig.hub.app.state.notifier)(), http=rig.d._http, clock=rig.clock, default_tz="UTC",
+        policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
+
+
+async def test_a_held_wake_survives_a_hub_restart(rig):
+    await rig.agent("bob")
+    room = await rig.dm("sender", "bob")
+    await seen(rig, "bob")
+    await rig.say("sender", room)
+    rig.clock.advance(80)
+    await restarted(rig).tick()
+    assert len(rig.posts) == 1
+    await restarted(rig).tick()
+    assert len(rig.posts) == 1  # once
+
+
+async def beacon(rig, agent, state):
+    at = rig.clock().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO agent_beacons(agent_id, state, at, since) VALUES (?,?,?,?)",
+            (agent, state, at, at),
+        )
+
+
+TMUX = {"type": "tmux", "target": {"session_id": SESSION}}
+
+
+@pytest.mark.parametrize("state", ["working", "blocked_permission"])
+async def test_a_working_session_is_never_typed_into_and_is_rung_when_idle(rig, state):
+    await rig.agent("bob", TMUX, machine="mini")
+    room = await rig.dm("sender", "bob")
+    await beacon(rig, "bob", state)
+    await rig.say("sender", room)
+    await rig.say("sender", room)
+    assert [r["error"] for r in await rig.log("bob")] == ["busy"]  # no attempt, one reason
+    rig.clock.advance(60)
+    await beacon(rig, "bob", state)
+    await rig.d.tick()
+    assert [r["error"] for r in await rig.log("bob")] == ["busy"]
+    fresh = restarted(rig)  # and a restart while it works loses nothing
+    await beacon(rig, "bob", "idle")
+    rig.clock.advance(20)
+    await fresh.tick()
+    tried = [r for r in await rig.log("bob") if r["type"] == "tmux"]
+    assert len(tried) == 1 and tried[0]["reason"] == "2 new direct messages"
+
+
+async def test_without_a_busy_or_idle_word_a_tmux_wake_goes_out_as_before(rig):
+    await rig.agent("bob", TMUX, machine="mini")
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    assert [r["type"] for r in await rig.log("bob")] == ["tmux"]
+    await rig.agent("carl", TMUX, machine="mini")
+    await beacon(rig, "carl", "working")
+    rig.clock.advance(700)  # a "working" word this old proves nothing
+    await rig.say("sender", await rig.dm("sender", "carl"))
+    assert [r["type"] for r in await rig.log("carl")] == ["tmux"]
+
+
 # ---------------------------------------------------------------- coalescing and caps
 async def test_wakes_coalesce_within_min_interval_then_one_summary(rig):
     await rig.agent("bob")
