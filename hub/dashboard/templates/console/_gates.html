@@ -1,0 +1,16 @@
+{# EVIDENCE-GATES: one row per gate, its mode for everyone, and the agents that differ. #}
+<section class="wide rules gates t-card" id="gates" data-qa="gates">
+<h2>Gates <span class="muted">checks on what agents claim. Observe only records what would have been blocked.</span></h2>
+{% if gd.error %}<p class="err" role="alert">{{ gd.error }}</p>{% endif %}
+<ul class="g-list">{% for g in gd.gates %}<li data-qa="gate" data-qa-id="{{ g.gate }}">
+<div class="g-what"><b>{{ g.title }}</b><span class="muted">{{ g.gate }} · last 24 h: {{ g.counts.get('would_block', 0) }} would block, {{ g.counts.get('blocked', 0) }} blocked, {{ g.counts.get('escaped', 0) }} let through</span></div>
+<form class="inline g-mode" hx-post="/dashboard/gates/mode" hx-target="#gates" hx-swap="outerHTML"><input type="hidden" name="gate" value="{{ g.gate }}"><select name="mode" aria-label="Mode of {{ g.gate }} for everyone">{% for m in gd.modes %}<option value="{{ m }}"{% if m == g.mode %} selected{% endif %}>{{ m }}</option>{% endfor %}</select><button type="submit" data-qa="gate-save">Save</button></form>
+{% for a in g.agents %}<form class="inline g-over" hx-post="/dashboard/gates/mode" hx-target="#gates" hx-swap="outerHTML"><input type="hidden" name="gate" value="{{ g.gate }}"><input type="hidden" name="agent" value="{{ a.agent }}"><input type="hidden" name="mode" value="inherit"><span class="badge">{{ a.agent }}: {{ a.mode }}</span><button type="submit" class="ghost" aria-label="Remove the exception for {{ a.agent }}">Remove</button></form>{% endfor %}
+</li>{% endfor %}</ul>
+<details><summary data-qa="gate-add">Set one agent differently</summary>
+<form class="row" hx-post="/dashboard/gates/mode" hx-target="#gates" hx-swap="outerHTML">
+<select name="gate" aria-label="Gate">{% for g in gd.gates %}<option value="{{ g.gate }}">{{ g.gate }}</option>{% endfor %}</select>
+<select name="agent" aria-label="Agent">{% for a in gd.agents %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select>
+<select name="mode" aria-label="Mode">{% for m in gd.modes %}<option value="{{ m }}"{% if m == "observe" %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>
+<button type="submit">Set</button></form></details>
+</section>

@@ -3,4 +3,5 @@
 {% block content %}
 <link rel="stylesheet" href="/dashboard/static/rules.css">
 {% include "console/_rules_home.html" %}
+{% if gd %}{% include "console/_gates.html" %}{% endif %}
 {% endblock %}
