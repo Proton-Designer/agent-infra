@@ -138,3 +138,16 @@ async def test_directives_page_tasks_heading_pipeline_first_and_card_rows(hub):
         in css
     )
     assert ".seg label > span { display:block;" in css
+
+
+async def test_the_paused_alerts_open_the_security_pause_card(hub):
+    """eng2 review: the alert pointed at the removed sidebar button, so "Open" did nothing."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await c.post("/dashboard/pause", headers=HX)
+    for path in ("/dashboard/fragments/home", "/dashboard/fragments/needs"):
+        frag = (await c.get(path)).text
+        assert "The hub is paused" in frag, path
+        assert 'href="/dashboard/security#pause-tile"' in frag and 'href="#pause"' not in frag, path
+    security = (await c.get("/dashboard/security")).text
+    assert 'id="pause-tile"' in security and "Resume sends" in security

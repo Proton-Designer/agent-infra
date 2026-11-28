@@ -285,7 +285,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
                 "kind": "paused",
                 "text": "The hub is paused: only ayman can send.",
                 "ref": None,
-                "href": "#pause",
+                "href": "/dashboard/security#pause-tile",  # the one pause control
             }
         )
     if s.public_oauth_enabled:
