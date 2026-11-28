@@ -378,7 +378,8 @@ async def move_task(
             raise HubError(422, "reviewer goes with stage review")
         await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
     if cur == stage:
-        if reviewer:
+        if reviewer and not await reviews.pending(db, task_id, reviewer):  # asked once is asked
+            await get_limits(state).guard_paused(db, ctx)
             await _ask_review(db, state, ctx, team, r, reviewer)
         if r["state"] in dtasks.NOTABLE and (note or "").strip():
             await get_limits(state).guard_paused(db, ctx)

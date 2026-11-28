@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hub.rules import hygiene
 from hub.teams import discipline, truth
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, branch_with, card, git, merge, repo, setup, state_of  # noqa: F401
@@ -90,3 +91,45 @@ async def test_off_without_the_flag(hub, repo, monkeypatch):
     assert (await stage(team, task, "review", reviewer=LEAD)).status_code == 404
     assert (await say(team, task, "lead", "APPROVE")).status_code == 404
     assert (await stage(team, task, "review")).status_code == 200
+
+
+async def test_a_deploy_that_names_the_card_still_waits_for_the_verdict(hub, repo, monkeypatch):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Named by hand", "in_progress")
+    await stage(team, task, "review", reviewer=LEAD)
+    other = "/somewhere/else"
+
+    async def git_says(event: str) -> None:
+        await hygiene.apply_refs(hub.db, None, event, "a" * 40, [f"ship {task}"], other)
+
+    await git_says("deployed")
+    assert await state_of(hub, task) == "review"  # pending, found by id from another repository
+    assert (await say(team, task, "lead", "CHANGES")).status_code == 200
+    await git_says("deployed")
+    await git_says("merged")
+    assert await state_of(hub, task) == "working"
+    row = await hub.db.fetchone("SELECT verdict FROM card_reviews WHERE task_id=?", (task,))
+    assert row["verdict"] == "CHANGES"
+    await stage(team, task, "review")
+    monkeypatch.setattr(truth, "ON", False)  # switched off later: the card can still be answered
+    assert (await say(team, task, "lead", "APPROVE")).status_code == 200
+    await git_says("deployed")
+    assert await state_of(hub, task) == "completed"
+
+
+async def test_a_commit_after_approve_needs_a_new_verdict(hub, repo):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "More work", "in_progress")
+    body = {"repo": str(repo), "branch": "engineer-1-more", "sha": "a" * 40}
+    await team.call("e1", "POST", "/v1/pipeline/branch", json=body)
+    await stage(team, task, "review", reviewer=LEAD)
+    await say(team, task, "lead", "APPROVE")
+
+    async def verdict() -> str | None:
+        r = await hub.db.fetchone("SELECT verdict FROM card_reviews WHERE task_id=?", (task,))
+        return r["verdict"]
+
+    await team.call("e1", "POST", "/v1/pipeline/branch", json=body)  # the same commit replayed
+    assert await verdict() == "APPROVE"
+    await team.call("e1", "POST", "/v1/pipeline/branch", json={**body, "sha": "b" * 40})
+    assert await verdict() is None

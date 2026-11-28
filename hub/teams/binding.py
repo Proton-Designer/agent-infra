@@ -63,6 +63,11 @@ async def _keep(
             (repo, branch, task_id, agent_id, sha, ts),
         )
         if task_id:
+            await c.execute(  # work committed after a verdict is not what was judged
+                "UPDATE card_reviews SET verdict=NULL, verdict_by=NULL, verdict_at=NULL WHERE task_id=? AND verdict='APPROVE'"
+                " AND NOT EXISTS (SELECT 1 FROM card_commits WHERE sha=?)",
+                (task_id, sha),
+            )
             await c.execute(
                 "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
                 (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),

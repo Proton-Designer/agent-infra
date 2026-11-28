@@ -34,6 +34,17 @@ async def check_reviewer(db: Database, team_id: str, assignee: str | None, revie
         raise HubError(422, "the reviewer must be an active member of the card's team")
 
 
+async def pending(db: Database, task_id: str, reviewer: str) -> bool:
+    """This reviewer has already been asked and has not answered."""
+    return (
+        await db.fetchone(
+            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=? AND verdict IS NULL",
+            (task_id, reviewer),
+        )
+        is not None
+    )
+
+
 async def request(db: Database, actor: str, task_id: str, reviewer: str) -> None:
     async with db.write() as c:
         await c.execute(
@@ -66,7 +77,9 @@ async def verdict(
 ) -> dict[str, Any]:
     from hub.teams import pipeline
 
-    on()
+    row = await db.fetchone("SELECT reviewer_id FROM card_reviews WHERE task_id=?", (task_id,))
+    if row is None:
+        on()  # with the flag off, a card that was already asked for can still be answered: git holds it until then
     value = (value or "").strip().upper()
     if value not in VERDICTS:
         raise HubError(422, f"verdict one of {VERDICTS}")
@@ -77,7 +90,6 @@ async def verdict(
     cm.need_tasks(ctx)
     if r["assignee_id"] == ctx.agent_id:
         raise HubError(403, "you cannot give the verdict on your own card")
-    row = await db.fetchone("SELECT reviewer_id FROM card_reviews WHERE task_id=?", (task_id,))
     if not (
         (row is not None and row["reviewer_id"] == ctx.agent_id)
         or cm.sees_all(ctx)

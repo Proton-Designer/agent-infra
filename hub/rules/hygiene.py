@@ -221,14 +221,15 @@ async def apply_refs(
     reviewed = _reviewed(list(waiting.values()), reached or set())
     chosen |= {i: waiting[i] for i in reviewed}
     # PIPELINE-TRUTH C: a card with a reviewer is completed only after APPROVE; approved work already deployed is finished
-    verdicts = await _verdicts(db, list(waiting))
-    held = {i for i, v in verdicts.items() if v != "APPROVE"}
     if event == "deployed":
-        for card_id, shas in (
-            await _handed_in(db, [waiting[i] for i in verdicts if i not in held])
-        ).items():
+        approved = [
+            waiting[i] for i, v in (await _verdicts(db, list(waiting))).items() if v == "APPROVE"
+        ]
+        for card_id, shas in (await _handed_in(db, approved)).items():
             if _landed(shas, reached or set(), reached or set()):
                 chosen[card_id] = waiting[card_id]
+    # every chosen card, however it was found (hand-in, id, trailer, title): one in another repository or state is held too
+    verdicts = await _verdicts(db, list(chosen))
     for card in chosen.values():
         done = "completed" if card["id"] in reviewed else new
         if card["blocked"]:
@@ -236,9 +237,15 @@ async def apply_refs(
             continue
         if not await _follows_rule(db, card["assignee_id"]):
             continue
-        if done == "completed" and card["id"] in held:
-            out.skipped.append(f"{card['id']}: waiting for its reviewer")
-            continue
+        if card["id"] in verdicts and verdicts[card["id"]] != "APPROVE":
+            if (
+                verdicts[card["id"]] == "CHANGES"
+            ):  # git moves it nowhere: its assignee hands it in again
+                out.skipped.append(f"{card['id']}: changes asked")
+                continue
+            if done == "completed":
+                out.skipped.append(f"{card['id']}: waiting for its reviewer")
+                continue
         if card["state"] == done:
             # a repeating sweep (remark=False) says "merged" once per card, not again for every new head of main
             if (
