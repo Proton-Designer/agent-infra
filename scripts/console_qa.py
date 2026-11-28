@@ -67,7 +67,7 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
     ("brain", "/dashboard/brain", (q("brain"),), ()),
     ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-tree"), q("rules-effective-row"), q("rules-add")), ()),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-tree"), q("rules-effective-row"), q("rules-add"), q("rules-team", "qa-team"), q("rules-agents-filter")), ()),
     ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
@@ -303,6 +303,17 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
         db.commit()
         if gid:
             c.put(f"/v1/goals/{gid}/tasks/{mid}", headers=hdr(owner)).raise_for_status()
+    # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
+    db.execute(
+        f"INSERT INTO teams(id,name,host,created_at,updated_at) VALUES ('qa-team','QA team','mini',{now},{now})"
+    )
+    for agent, role in (("cc-mini-dev", "lead"), ("cc-macbook-dev", "engineer")):
+        db.execute(
+            "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
+            f"VALUES ('qa-team',?,?,?,'m',{now})",
+            (agent, role.title(), role),
+        )
+    db.commit()
     db.close()
     # R3: a mode switched on by hand (the top-bar pill), one exception and one violation
     c.post(
@@ -753,6 +764,56 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         appear(p, q("rule", "report_max_lines"), "the new rule")
         return reach
 
+    def agents_list() -> str:
+        is_open = f"!!(document.querySelector({json.dumps(q('rules-agents'))})||{{}}).open"
+        shown = (
+            f"[...document.querySelectorAll({json.dumps(q('rules-agents') + ' ' + q('rules-layer'))})]"
+            ".filter(a => !a.hidden).length"
+        )
+        editor = base + "/dashboard/rules/default"
+        p.goto(editor, 0.6)
+        p.js("localStorage.removeItem('rules.agents.open')")
+        p.goto(editor, 0.6)
+        if p.js(is_open):
+            raise QaError("the agent list is open before anyone opened it")
+        p.click(q("rules-agents-toggle"))
+        until(p, is_open, "the agent list to open")
+        every = p.js(shown)
+        p.type_text(q("rules-agents-filter"), "worker")
+        until(p, f"{shown} === 1", "the filter to leave one agent")
+        p.goto(editor, 0.6)
+        until(p, is_open, "the list to stay open after a reload")
+        p.click(q("rules-agents-toggle"))
+        until(p, f"!({is_open})", "the list to close")
+        p.goto(editor, 0.6)
+        if p.js(is_open):
+            raise QaError("the list opened again after it was closed")
+        return f"{every} agents; filtered to 1; open state kept"
+
+    def team_leads_rule() -> str:
+        leads = q("rules-layer", "team_role:qa-team:lead")
+        p.goto(base + "/dashboard/rules/default", 0.6)
+        p.click(q("rules-team-toggle", "qa-team"))
+        p.click(leads)
+        until(
+            p,
+            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('leads')",
+            "the heading to name the leads",
+        )
+        p.type_text(q("rule-key"), "compact_at_pct")
+        p.click(q("rules-layer-title"))
+        until(
+            p,
+            f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
+            "the number control",
+        )
+        p.click(q("rule-add"))
+        appear(p, q("rules-confirm"), "the affects-N confirm")
+        reach = text_of(p, q("rules-reach"))
+        p.click(q("rules-confirm-yes"))
+        appear(p, q("rule", "compact_at_pct"), "the leads' rule")
+        return f"{text_of(p, q('rules-add-title'))}: {reach}"
+
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
         appear(p, q("agent-details", agent), "the agent card")
@@ -775,6 +836,8 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     return [
         step(p, "rules-add-rule", add_rule, out),
+        step(p, "rules-agents-list", agents_list, out),
+        step(p, "rules-team-leads-rule", team_leads_rule, out),
         step(p, "rules-agent-drawer-tab", drawer_tab, out),
         step(p, "rules-back-to-default", back_to_default, out),
     ]

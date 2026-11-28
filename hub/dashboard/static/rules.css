@@ -47,6 +47,20 @@
 .r-tree a { display:flex; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:var(--r-sm); color:var(--fg); overflow-wrap:anywhere; }
 .r-tree a:hover { background:var(--s2); text-decoration:none; }
 .r-tree a.on { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.r-tree details > summary { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:var(--r-sm); list-style:none; overflow-wrap:anywhere; }
+.r-tree details > summary::-webkit-details-marker { display:none; }
+.r-tree details > summary::before { content:"▸"; color:var(--muted); flex:none; }
+.r-tree details[open] > summary::before { content:"▾"; }
+.r-tree details > summary:hover { background:var(--s2); }
+.r-tree details > summary > span:first-of-type { flex:1; min-width:0; }
+.r-sub { display:flex; flex-direction:column; gap:2px; margin-left:10px; padding-left:8px; border-left:1px solid var(--line); }
+.r-sub h5 { margin:6px 8px 0; font-size:11px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+.r-agents { margin-top:10px; }
+.r-agents > summary { font-weight:600; }
+.r-tree a[hidden] { display:none; }
+.r-tree .r-filter { width:100%; min-width:0; margin:4px 0; }
+.r-tree .r-none { margin:4px 8px; }
+.r-tree > * { flex:none; }
 .r-days { display:flex; flex-wrap:wrap; gap:6px; flex-basis:100%; border:0; margin:0; padding:0; }
 .r-days legend { font-size:12px; color:var(--muted); padding:0; margin-bottom:4px; }
 .r-days label { flex:0 0 auto; position:relative; color:var(--fg); }

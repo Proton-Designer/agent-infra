@@ -86,7 +86,7 @@ async def rules_page(request: Request) -> Response:
 async def editor_page(
     request: Request,
     ruleset_id: str,
-    layer: str = Query(default="all", max_length=80),
+    layer: str = Query(default="all", max_length=160),
     agent: str = Query(default="", max_length=64),
 ) -> Response:
     got = await _owner_or_redirect(request)
@@ -249,7 +249,7 @@ async def value_field(
 async def save_rule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=160),
     rule_id: str = Form(default="", max_length=64),
     rule_key: str = Form(default="", max_length=80),
     custom_name: str = Form(default="", max_length=60),
@@ -320,7 +320,7 @@ async def save_rule(
 async def remove_rule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=160),
     rule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
@@ -356,7 +356,7 @@ async def remove_rule(
 async def save_schedule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=160),
     schedule_id: str = Form(default="", max_length=64),
     days: list[str] = Form(default=[]),
     start: str = Form(default="", max_length=5),
@@ -415,7 +415,7 @@ async def save_schedule(
 async def remove_schedule(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=160),
     schedule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
@@ -447,7 +447,7 @@ async def remove_schedule(
 async def save_preset(
     request: Request,
     ruleset_id: str,
-    layer: str = Form(default="", max_length=80),
+    layer: str = Form(default="", max_length=160),
     name: str = Form(default="", max_length=60),
     description: str = Form(default="", max_length=300),
     ctx: AuthContext = Depends(auth.owner),

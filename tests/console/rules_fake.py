@@ -81,7 +81,7 @@ class Fake:
         if path == "/preview":
             return {**copy.deepcopy(self.preview), "agent": query["agent"]}
         if path == "/affects":
-            reach = ["w1"] if body["scope_kind"] in ("team", "agent") else ["w1", "w2"]
+            reach = ["w1"] if body["scope_kind"] in ("team", "team_role", "agent") else ["w1", "w2"]
             return {"count": len(reach), "agents": reach}
         if path == "/preview-switch":
             under = ["w1"] if body["target"] != "all" else ["w1", "w2"]
