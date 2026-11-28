@@ -77,7 +77,7 @@
 .rules [hidden] { display:none !important; }
 .r-layer { display:flex; flex-direction:column; gap:2px; min-width:0; }
 .r-eyebrow { margin:0; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
-.rules .r-layer-name { margin:0; font-size:22px; font-weight:700; letter-spacing:-.01em; overflow-wrap:anywhere; }
+.rules .r-layer-name { align-self:flex-start; margin:0; font-size:22px; font-weight:700; letter-spacing:-.01em; overflow-wrap:anywhere; }
 .r-layer .r-who { margin:0; font-size:13px; }
 .r-listcard { padding:0; }
 .r-list { display:flex; flex-direction:column; }

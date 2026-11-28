@@ -6,6 +6,7 @@ Names, notes and violation details are untrusted text: Jinja autoescapes them an
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -419,6 +420,13 @@ def until_of(raw: str, now: datetime | None = None) -> str | None:
 def slug(name: str) -> str:
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:40].strip("-")
+
+
+def fallback_slug(name: str) -> str:
+    """For a reminder typed in a script with no ASCII letters (Hindi, Urdu): stable per wording. No letters at all: ""."""
+    if not any(c.isalnum() for c in name):
+        return ""
+    return "reminder-" + hashlib.sha256(name.strip().encode()).hexdigest()[:8]
 
 
 def parse_value(key: str, raw: str, cat: Mapping[str, Any]) -> Any:

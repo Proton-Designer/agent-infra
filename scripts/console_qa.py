@@ -68,7 +68,7 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
     ("brain", "/dashboard/brain", (q("brain"),), ()),
     ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-bar"), q("rules-effective-row"), q("rules-add"), q("rules-trail"), q("rules-chip", "teams")), ()),
+    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-bar"), q("rules-inherited-row"), q("rules-add"), q("rules-trail"), q("rules-chip", "teams")), ()),
     ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
@@ -836,10 +836,17 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """R3: real clicks on the Rules screens (htmx under the console's CSP)."""
     agent = "cc-mini-dev"
 
+    def pick_rule(key: str) -> None:
+        """Open the composer, search the catalog and take the option; the value control then loads."""
+        p.click(q("rules-add") + " > summary")
+        appear(p, q("rule-search"), "the add-rule search")
+        p.type_text(q("rule-search"), key.split("_")[0])
+        appear(p, q("rule-option", key), "the rule among the options")
+        p.click(q("rule-option", key))
+
     def add_rule() -> str:
         p.goto(base + f"/dashboard/rules/default?layer=agent:{agent}", 0.6)
-        p.type_text(q("rule-key"), "report_max_lines")
-        p.click(q("rules-layer-title"))  # leaving the box fires `change`: the value control loads
+        pick_rule("report_max_lines")
         until(
             p,
             f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
@@ -911,11 +918,10 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         appear(p, q("rules-who"), "the line saying who it is about")
         until(
             p,
-            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).innerText?.includes('Leads')",
+            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).textContent?.includes('Leads')",
             "the heading to name the leads",
         )
-        p.type_text(q("rule-key"), "compact_at_pct")
-        p.click(q("rules-layer-title"))
+        pick_rule("compact_at_pct")
         until(
             p,
             f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
@@ -926,7 +932,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         reach = text_of(p, q("rules-reach"))
         p.click(q("rules-confirm-yes"))
         appear(p, q("rule", "compact_at_pct"), "the leads' rule")
-        return f"{text_of(p, q('rules-add-title'))}: {reach}; {text_of(p, q('rules-who'))}"
+        return f"{text_of(p, q('rules-layer-title'))}: {reach}; {text_of(p, q('rules-who'))}"
 
     def drawer_overview() -> str:
         p.goto(base + "/dashboard/agents", 0.6)

@@ -772,6 +772,16 @@ async def test_a_custom_reminder_is_added_through_the_same_form(hub, fake):
     assert fake.writes()[-1][2]["value"] == "Lint first, then test."
 
 
+async def test_a_reminder_in_another_script_gets_a_generated_name(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    words = "पहले जाँच करो"
+    sent = {"layer": "all", "custom_name": words, "value": words, "confirm": "yes"}
+    await c.post("/dashboard/rules-do/base/rule", data=sent, headers=HX)
+    assert re.fullmatch(r"custom:reminder-[0-9a-f]{8}", fake.writes()[-1][2]["rule_key"])
+    assert fake.writes()[-1][2]["value"] == words
+
+
 async def test_removing_a_rule_is_confirmed_in_its_own_row(hub, fake):
     await team(hub)
     c = await login(hub)

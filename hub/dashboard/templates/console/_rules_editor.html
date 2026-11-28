@@ -85,7 +85,7 @@
 <label class="r-searchbox" hidden>Rule<input type="search" class="r-search" data-qa="rule-search" maxlength="200" autocomplete="off" placeholder="Search rules, or type a reminder" aria-controls="r-options" aria-expanded="false"></label>
 <datalist id="r-catalog">{% for c in catalog %}<option value="{{ c.key }}">{{ c.title }}</option>{% endfor %}</datalist>
 <div class="r-combo-list" id="r-options" role="group" aria-label="Matching rules" hidden>
-{% for c in catalog if c.key not in taken %}<button type="button" class="r-opt" data-key="{{ c.key }}" data-title="{{ c.title }}" data-find="{{ c.title }} {{ c.description }}"><span>{{ c.title }}</span><small>{{ c.description }}</small></button>{% endfor %}
+{% for c in catalog if c.key not in taken %}<button type="button" class="r-opt" data-qa="rule-option" data-qa-id="{{ c.key }}" data-key="{{ c.key }}" data-title="{{ c.title }}" data-find="{{ c.title }} {{ c.description }}"><span>{{ c.title }}</span><small>{{ c.description }}</small></button>{% endfor %}
 <button type="button" class="r-opt r-opt-custom" data-qa="rule-custom" hidden><span></span><small>Free text the agent is told (a reminder, not enforced)</small></button>
 </div>
 </div>

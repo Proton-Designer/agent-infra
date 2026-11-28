@@ -271,7 +271,7 @@ async def save_rule(
         cat = view.titles(await view.catalog(request))
         key = rule_key.strip()
         if custom_name.strip():
-            slug = view.slug(custom_name)
+            slug = view.slug(custom_name) or view.fallback_slug(custom_name)
             if not slug:
                 raise view.ApiError(422, "Give the custom rule a name with letters or numbers.")
             key = f"custom:{slug}"
