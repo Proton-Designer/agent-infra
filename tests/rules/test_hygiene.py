@@ -10,8 +10,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from hub.auth.deps import AuthContext
+from hub.delivery import tasks as dtasks
+from hub.limits import get_limits
+from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.rules import service as rules
+from hub.teams import pipeline
 from tests.console.test_console import login
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
@@ -492,3 +499,30 @@ async def test_a_progress_note_keeps_a_long_card_fresh_and_rings_nobody(hub):
     login_page = await login(hub)
     popup = (await login_page.get(f"/dashboard/work/tasks/{tid}")).text
     assert "tests next" in popup, popup[:300]
+
+
+async def test_a_callers_check_runs_before_a_progress_note(hub):
+    """needs-you's precondition holds for the note path too: refused means nothing is recorded and the clock stands."""
+    t = await make_team(hub)
+    tid = await card(t, "bound")
+    before = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+
+    async def refuse(c: Any) -> None:
+        raise HubError(409, "changed since you saw it")
+
+    ctx = AuthContext(
+        agent_id=E1, kind="claude_code", tier="local", lifecycle="permanent", parent_id=None,
+        scopes=frozenset({"hub:tasks", "hub:read", "hub:send"}), token_id="t",
+    )  # fmt: skip
+    state = hub.app.state
+    for go in (
+        lambda: dtasks.update_task(
+            hub.db, ctx, tid, "working", "n", None, get_limits(state), state.notifier, check=refuse
+        ),
+        lambda: pipeline.move_task(hub.db, state, ctx, tid, "in_progress", "n", check=refuse),
+    ):
+        with pytest.raises(HubError, match="changed since"):
+            await go()
+    after = await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (tid,))
+    assert after["updated_at"] == before["updated_at"]
+    assert await hub.db.fetchone("SELECT 1 FROM audit_log WHERE action='task.note'") is None

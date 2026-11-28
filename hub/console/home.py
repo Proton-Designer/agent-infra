@@ -392,8 +392,10 @@ async def _needs_items(
 
 
 async def needs_count(db: Database, app_state: Any, owner: str) -> int:
-    """How many Needs-you cards are open: the one number behind the Home tile and the nav badge."""
-    return len((await _needs_items(db, app_state, owner, datetime.now(UTC)))[0])
+    """How many Needs-you rows are open: the one number behind the Home tile, the card and the nav badge."""
+    from hub.console import needs_card
+
+    return (await needs_card.build(db, app_state, owner, datetime.now(UTC)))["count"]
 
 
 # ---------------------------------------------------------------------------------------------- the build
@@ -419,8 +421,12 @@ async def build(
     pass_n = await _librarian_passes(db, now, zone)
     bar = await svc.status_bar(db, app_state, owner)
     system, health = bar["system"], bar["system"]["problems"]
+    from hub.console import needs_card
+
+    card = await needs_card.build(db, app_state, owner, now)
     needs = {
         "items": items,
+        "card": card,
         "hidden": {
             "count": hid["test"] + hid["system"], "test": hid["test"], "system": hid["system"],
             "items": hid["items"][:60] if include_hidden else [],
@@ -429,7 +435,7 @@ async def build(
         "setup": {"steps_left": left, "href": "/dashboard/setup"} if left else None,
     }  # fmt: skip
     return {
-        "greeting": greeting(local), "tiles": tiles(items, teams, online, system), "system": system, "done_today": done_today,
+        "greeting": greeting(local), "tiles": tiles(card["rows"], teams, online, system), "system": system, "done_today": done_today,
         "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local.hour % 12 or 12}:{local:%M} {local:%p}",
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
@@ -642,6 +648,15 @@ HEALTH_WORDS = {
     "tailscaled": ("Tailscale needs a look", "Tailscale is down"),
 }  # fmt: skip
 DOD_WORDS = "a definition-of-done check is failing"
+# the node row warns for more than a failed wake: (how its detail reads, the words for that state)
+NODE_WARNINGS = (
+    ("restarting", "the agent launcher on the Mac Mini is restarting"),
+    ("hub db unreadable", "the agent launcher on the Mac Mini could not be checked"),
+    (
+        "last wake got no result",
+        "the agent launcher on the Mac Mini sent a wake that got no result",
+    ),
+)
 
 
 async def _health(db: Database, app_state: Any, owner: str) -> list[dict[str, Any]]:
@@ -730,6 +745,9 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
         else:
             words = HEALTH_WORDS.get(it["key"])
             text = words[it["state"] == svc.BAD] if words else "a background service needs a look"
+            if it["key"] == "hub-node" and it["state"] == svc.WARN:
+                tip = it.get("tip") or ""
+                text = next((said for mark, said in NODE_WARNINGS if mark in tip), text)
         problems.append(
             {"key": it["key"], "label": it["label"], "state": it["state"], "text": text, "title": PANEL.get(it["key"], ("", it["label"]))[1],
              "href": it.get("href") or HEALTH_HREF, "action": "Fix" if it["key"] in ("slack", "email", "exposure") else "View"}
@@ -813,13 +831,20 @@ def _until(kind: str, now: datetime, zone: ZoneInfo) -> datetime:
         return t if t > local + timedelta(minutes=30) else local + timedelta(hours=3)
     if kind == "tomorrow":
         return (local + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
-    raise HubError(422, "until must be tonight or tomorrow")
+    if kind == "1h":
+        return now + timedelta(hours=1)
+    if kind == "morning":  # tomorrow 9:00
+        return (local + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    if kind == "nextweek":  # next Monday 9:00
+        monday = local + timedelta(days=7 - local.weekday())
+        return monday.replace(hour=9, minute=0, second=0, microsecond=0)
+    raise HubError(422, "until must be 1h, tonight, tomorrow, morning or nextweek")
 
 
 def _check_key(key: str) -> None:
     if not (
         re.fullmatch(
-            r"(agent:[A-Za-z0-9._-]{1,64}|(ops|ask):[A-Za-z0-9]{10,40}|paused|oauth|dod|ring)",
+            r"(agent:[A-Za-z0-9._-]{1,64}|(ops|ask|task):[A-Za-z0-9]{10,40}|paused|oauth|dod|ring|directive[A-Za-z0-9:._-]{0,64})",
             key or "",
         )
     ):

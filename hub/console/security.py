@@ -351,10 +351,11 @@ def access_rows(
         })  # fmt: skip
     for row in rows:
         if newer := (stale or {}).get(row["id"]):
-            row["flag"] = row["flag"] or "stale wake"
+            # a hint only: an agent writes its own wake, so it can make another row look stale
+            row["flag"] = row["flag"] or "stale wake?"
             row["detail"] = (
-                f"Its wake points at a session now registered as {clean(newer, 64)}, so rings are refused. "
-                f"Clear it: hub agent wake {clean(row['id'], 64)} --clear"
+                f"Advisory (agents report their own wake): its wake points at a session now registered as {clean(newer, 64)}, "
+                f"so rings are refused. Check which session is real, then clear it: hub agent wake {clean(row['id'], 64)} --clear"
             )
     rows.sort(key=lambda r: (0 if r["flag"] else 1, 1 if r["service"] else 0))
     return rows

@@ -55,7 +55,8 @@ def test_the_stale_wake_is_noted_and_cleared_by_the_owner_cli(tmp_path):
         [{"id": "lead", "name": "Lead", "kind": "claude_code", "tier": "local", "age": "1 d", "used": "never",
           "expires": "never", "flag": ""}], [], {"lead": "cc-new"},
     )  # fmt: skip
-    assert rows[0]["flag"] == "stale wake" and "hub agent wake lead --clear" in rows[0]["detail"]
+    assert rows[0]["flag"] == "stale wake?" and "hub agent wake lead --clear" in rows[0]["detail"]
+    assert rows[0]["detail"].startswith("Advisory") and "which session is real" in rows[0]["detail"]
     run = CliRunner().invoke
     assert run(cli.app, ["agent", "wake", "lead", "--db", path]).exit_code == 2  # nothing asked
     assert run(cli.app, ["agent", "wake", "nobody", "--clear", "--db", path]).exit_code == 2

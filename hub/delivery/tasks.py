@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiosqlite
@@ -155,6 +156,9 @@ async def claim_task(
     return out
 
 
+# a precondition a caller adds to a task write: runs on the open transaction's connection, raises to refuse
+Check = Callable[[Any], Awaitable[None]]
+
 # a task in one of these can take a progress note without changing state
 NOTABLE = ("working", "input_required", "review")
 
@@ -188,13 +192,18 @@ async def update_task(
     result_ref: str | None,
     limits: Limits,
     notifier: Notifier,
+    *,
+    check: Check | None = None,
 ) -> dict[str, Any]:
-    """Assignee moves the task along; the poster may cancel; admins may do either."""
+    """Assignee moves the task along; the poster may cancel; admins may do either. `check` runs first inside the write
+    transaction and raises to refuse (a precondition nothing can slip past)."""
     if state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
     await _guard(db, ctx, message_id, limits)
     ts = now()
     async with db.write() as c:
+        if check:
+            await check(c)
         async with c.execute(
             "SELECT t.state, t.assignee_id, m.sender_id FROM tasks t"
             " JOIN messages m ON m.id = t.message_id"

@@ -207,7 +207,7 @@ async def agent_cards(
     wakes = await _by_agent(
         db,
         "SELECT w.agent_id, w.type, w.ok, w.at, w.error FROM wake_log w WHERE w.at = ("
-        " SELECT MAX(at) FROM wake_log x WHERE x.agent_id = w.agent_id)",
+        " SELECT MAX(at) FROM wake_log x WHERE x.agent_id = w.agent_id AND x.type != 'suppressed') AND w.type != 'suppressed'",
     )
     chans = await _by_agent(
         db,
@@ -421,7 +421,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         (agent_id, agent_id, f'%"{agent_id}"%', DRAWER_ROWS),
     )
     wake = await db.fetchall(
-        "SELECT type, ok, at, error FROM wake_log WHERE agent_id = ? ORDER BY at DESC LIMIT ?",
+        "SELECT type, ok, at, error, reason FROM wake_log WHERE agent_id = ? ORDER BY at DESC LIMIT ?",
         (agent_id, DRAWER_ROWS),
     )
     aud = await db.fetchall(
@@ -459,7 +459,8 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "protected": agent_id in agents.PROTECTED_IDS,
         "sent": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "text": trunc(r["body"], SNIPPET)} for r in sent],
         "received": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "who": r["who"], "text": trunc(r["body"], SNIPPET)} for r in got],
-        "wake_log": [{"ago": ago(r["at"], now), "type": trunc(r["type"], 20), "ok": bool(r["ok"]), "error": trunc(r["error"], 60)} for r in wake],
+        "wake_log": [{"ago": ago(r["at"], now), "type": trunc(r["type"], 20), "ok": bool(r["ok"]), "error": trunc(r["error"], 60),
+                     "why": trunc(r["reason"], 90) if r["type"] == "suppressed" else ""} for r in wake],
         "audit": [{"ago": ago(r["at"], now), "action": trunc(r["action"], 40), "target": trunc(r["target"], 40)} for r in aud],
     }  # fmt: skip
 

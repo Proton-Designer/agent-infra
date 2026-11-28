@@ -79,7 +79,7 @@ def subagents_denied(spec: TeamSpec, m: Member) -> bool:
     return spec.policies.no_subagents if m.no_subagents is None else m.no_subagents
 
 
-def render_settings(spec: TeamSpec, m: Member) -> dict:
+def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
     if subagents_denied(spec, m):
@@ -104,7 +104,8 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                     ]
                 }
             ],
-            # member-*: the peek (counts only, the hub decides): how a member without the channel hears that messages wait
+            # member-*: the peek (counts only, the hub decides): how a member without the channel hears that messages wait.
+            # With the channel on, messages are pushed: no Stop hook of ours beside it (it nudged three times), prompt peek stays
             "UserPromptSubmit": [
                 {
                     "hooks": [
@@ -113,7 +114,9 @@ def render_settings(spec: TeamSpec, m: Member) -> dict:
                     ]
                 }
             ],
-            "Stop": [
+            "Stop": []
+            if dev_channel
+            else [
                 {
                     "hooks": [
                         {"type": "command", "command": f"{rules} member-stop", "timeout": 5},
@@ -279,7 +282,9 @@ def write_member_files(
 ) -> Path:
     md = member_dir(spec, m)
     md.mkdir(parents=True, exist_ok=True)
-    (md / "settings.json").write_text(json.dumps(render_settings(spec, m), indent=1) + "\n")
+    (md / "settings.json").write_text(
+        json.dumps(render_settings(spec, m, dev_channel), indent=1) + "\n"
+    )
     (md / "mcp.json").write_text(
         json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
     )

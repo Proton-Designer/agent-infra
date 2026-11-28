@@ -10,6 +10,8 @@ import pytest
 
 from hub.auth.deps import AuthContext
 from hub.console import home
+from hub.console import service as console_service
+from ops import services as sv
 from tests.console.test_calm import dm, unread
 from tests.console.test_console import HX, client, fake_probe, login
 from tests.delivery.conftest import add_message
@@ -367,3 +369,28 @@ def test_a_warning_never_reads_as_down():
         "the agent launcher on the Mac Mini had a failed wake",
         "the agent launcher on the Mac Mini is down",
     )
+
+
+async def test_each_state_of_the_node_row_is_worded_for_what_it_is():
+    """REVIEW-NITS: "restarting" and "db unreadable" are not a failed wake."""
+    now = datetime.now(UTC)
+    here = [{"id": "hub-node-mini", "connected": 1, "heartbeat_at": None}]
+    at = (now - timedelta(minutes=5)).isoformat()
+    for row, said in (
+        (sv.restarting("hub-node", "waiting"), "is restarting"),
+        (sv.node_row(True, None, False, None, None, now), "could not be checked"),
+        (
+            sv.node_row(
+                True, None, False, here, {"ok": 0, "error": sv.WAKE_PENDING, "at": at}, now
+            ),
+            "got no result",
+        ),
+        (
+            sv.node_row(True, None, False, here, {"ok": 0, "error": "timeout", "at": at}, now),
+            "had a failed wake",
+        ),
+    ):
+        assert row is not None and row.state == sv.WARN, said
+        panel = await home.system_panel(None, None, console_service._service_items([row]))  # type: ignore[arg-type]
+        (only,) = panel["problems"]
+        assert said in only["text"] and ": " not in only["text"], (row.detail, only["text"])

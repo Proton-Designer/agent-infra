@@ -418,6 +418,9 @@ async def test_the_scope_bar_offers_every_layer_in_its_menu_with_rule_counts(hub
     fake.rulesets[0]["rules"] += [
         rule("r8", "base", "compact_at_pct", 30, "team_role", "alpha:lead"),
         rule("r9", "base", "compact_at_pct", 35, "agent", "gone-1"),  # a rule whose agent is gone
+        rule(
+            "r10", "base", "compact_at_pct", 40, "agent", "w1"
+        ),  # a member's own: under Teams and under Agents
     ]
     c = await login(hub)
     page = (await c.get("/dashboard/rules/base")).text
@@ -431,10 +434,18 @@ async def test_the_scope_bar_offers_every_layer_in_its_menu_with_rule_counts(hub
         ("roles", {"role"}),
         ("agents", {"agent"}),
     ):
-        n = sum(r["scope_kind"] in kinds for r in held)
+        n = sum(
+            r["scope_kind"] in kinds or (key == "teams" and r.get("scope_id") == "w1") for r in held
+        )
         badge = re.search(r'class="badge">(\d+)<', chip_of(bar, key))
         assert (int(badge[1]) if badge else 0) == n, key
+    assert "also counted under Agents" in chip_of(bar, "teams").split(">")[0]
+    assert "also counted under Teams" in chip_of(bar, "agents").split(">")[0]
     teams = menu(bar, "teams")
+    own = sum(r["scope_kind"] in ("team", "team_role") or r.get("scope_id") == "w1" for r in held)
+    assert f'<span class="badge">{own}</span>' in part_of(
+        teams, 'data-qa="rules-team-pick" data-qa-id="alpha"', "</button>"
+    )
     for layer in ("team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer", "agent:w1"):
         assert f'data-layer="{layer}"' in teams, layer
     assert 'data-layer="agent:w2"' not in teams  # not a member
@@ -513,6 +524,11 @@ def test_short_labels_drop_the_team_suffix_but_never_mislead():
     assert got["x-jar"] == "Jarvis (x-jar)" and got["jarvis"] == "Jarvis"
     assert got["x-lead"] == "Lead (x-lead)"
     assert got["twin-a"].endswith("(twin-a)") and got["twin-b"].endswith("(twin-b)")
+    # in no team but reading like a member: it must not pass for one; the member keeps the bare name
+    got = short_labels(
+        {"m": ("Engineer 1 (Alpha)", ["Alpha"]), "cc-x": ("Engineer 1", []), "solo": ("Helper", [])}
+    )
+    assert got == {"m": "Engineer 1", "cc-x": "Engineer 1 (cc-x)", "solo": "Helper"}
 
 
 async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
@@ -544,16 +560,32 @@ async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
     ):
         page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
         assert f">{said}</p>" in page, layer
+    # an expired agent is named as such and counted nowhere
+    async with hub.app.state.db.write() as w:
+        await w.execute("UPDATE agents SET expires_at='2000-01-01T00:00:00Z' WHERE id='w1'")
+    for layer, said in (
+        ("all", "Applies to every agent (1)."),
+        ("team:alpha", "Applies to every member of Alpha team (none today)."),
+        ("team_role:alpha:engineer", "Applies to the engineers of Alpha team only (none today)."),
+        (
+            "role:engineer",
+            "Applies to every agent with the role engineer, in any team (none today).",
+        ),
+        ("agent:w1", "Applies to w1 only (expired, so none today)."),
+    ):
+        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
+        assert f">{said}</p>" in page, layer
 
 
 def test_a_team_goes_by_its_name_alone():
     who = {
-        "teams": {"a": "Agent Hub", "q": "QA team"},
+        "teams": {"a": "Agent Hub", "q": "QA team", "x": "Team Rocket"},
         "archived": {"o": "Old team (archived)"},
     }
     assert view.scope_label("team_role", "a:lead", who) == "Agent Hub · Leads"
     assert view.scope_label("team_role", "q:engineer", who) == "QA team · Engineers"
     assert view.add_to("team", "a", who) == "Agent Hub"
+    assert view.add_to("team", "x", who) == "Team Rocket"  # R8: never "team Team Rocket"
     assert view.add_to("team", "o", who) == "Old team (archived)"
 
 

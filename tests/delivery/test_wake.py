@@ -199,7 +199,10 @@ async def test_a_listening_agent_is_not_woken(rig, how):
         waiter = asyncio.create_task(n.wait("bob", 10**9, 5))
         await asyncio.sleep(0.05)
     await rig.say("sender", room)
-    assert rig.posts == [] and await rig.log() == []
+    # not woken now, and never silently: the log says why
+    assert rig.posts == [] and [(r["type"], r["error"]) for r in await rig.log()] == [
+        (SUPPRESSED, "recently_seen" if how == "heartbeat" else "listening")
+    ]
     if sub:
         n.unsubscribe(sub)
     if waiter:
@@ -211,6 +214,131 @@ async def test_a_listening_agent_is_not_woken(rig, how):
         )
     await rig.say("sender", room)
     assert len(rig.posts) == 1
+
+
+# ---------------------------------------------------------------- WAKE-LIBRARIAN: wake it, or say why not
+async def seen(rig, agent, seconds_ago=30):
+    beat = (rig.clock() - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE presence SET connected=0, heartbeat_at=? WHERE agent_id=?", (beat, agent)
+        )
+
+
+async def test_a_dm_to_an_agent_seen_seconds_ago_wakes_it_later_if_still_unread(rig):
+    await rig.agent("bob")  # the incident: restarted 59 s before the DM, nothing listening
+    room = await rig.dm("sender", "bob")
+    await seen(rig, "bob")
+    await rig.say("sender", room)
+    await rig.say("sender", room)
+    assert rig.posts == [] and [r["error"] for r in await rig.log()] == ["recently_seen"]
+    rig.clock.advance(60)
+    await rig.d.tick()
+    assert rig.posts == []  # not yet
+    rig.clock.advance(20)
+    await seen(rig, "bob", 1)  # still heartbeating (working): that is not having read it
+    await rig.d.tick()
+    assert len(rig.posts) == 1
+    rig.clock.advance(300)
+    await rig.d.tick()
+    assert len(rig.posts) == 1  # once
+
+
+async def test_a_message_read_in_the_meantime_brings_no_wake(rig):
+    await rig.agent("bob")
+    room = await rig.dm("sender", "bob")
+    await seen(rig, "bob")
+    seq = await rig.say("sender", room)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE members SET last_read_seq=? WHERE room_id=? AND agent_id='bob'", (seq, room)
+        )
+    rig.clock.advance(80)
+    await rig.d.tick()
+    assert rig.posts == [] and [r["error"] for r in await rig.log()] == ["recently_seen"]
+
+
+async def test_every_reason_for_no_wake_is_logged_for_a_dm(rig):
+    await rig.agent("bob")
+    room = await rig.dm("sender", "bob")
+    await rig.set_notify(room, "bob", "none")
+    await rig.say("sender", room)
+    await rig.say("sender", room)  # one row per reason in ten minutes
+    assert [(r["type"], r["error"], r["ok"]) for r in await rig.log("bob")] == [
+        (SUPPRESSED, "notify_off", 0)
+    ]
+    await rig.set_notify(room, "bob", "all")
+    await rig.set_wake(
+        "bob", {**NTFY, "quiet_hours": {"start": "11:00", "end": "13:00", "tz": "UTC"}}
+    )
+    await rig.say("sender", room)
+    assert rig.posts == [] and (await rig.log("bob"))[-1]["error"] == "quiet_hours"
+    await rig.agent("carl", wake=None)  # no wake configured: nothing to say
+    await rig.say("sender", await rig.dm("sender", "carl"))
+    assert await rig.log("carl") == []
+
+
+def restarted(rig):
+    """The hub restarts: a new dispatcher with nothing in memory over the same database."""
+    return WakeDispatcher(
+        rig.hub.db, type(rig.hub.app.state.notifier)(), http=rig.d._http, clock=rig.clock, default_tz="UTC",
+        policy=POLICY, resolver=public_dns,
+    )  # fmt: skip
+
+
+async def test_a_held_wake_survives_a_hub_restart(rig):
+    await rig.agent("bob")
+    room = await rig.dm("sender", "bob")
+    await seen(rig, "bob")
+    await rig.say("sender", room)
+    rig.clock.advance(80)
+    await restarted(rig).tick()
+    assert len(rig.posts) == 1
+    await restarted(rig).tick()
+    assert len(rig.posts) == 1  # once
+
+
+async def beacon(rig, agent, state):
+    at = rig.clock().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO agent_beacons(agent_id, state, at, since) VALUES (?,?,?,?)",
+            (agent, state, at, at),
+        )
+
+
+TMUX = {"type": "tmux", "target": {"session_id": SESSION}}
+
+
+@pytest.mark.parametrize("state", ["working", "blocked_permission"])
+async def test_a_working_session_is_never_typed_into_and_is_rung_when_idle(rig, state):
+    await rig.agent("bob", TMUX, machine="mini")
+    room = await rig.dm("sender", "bob")
+    await beacon(rig, "bob", state)
+    await rig.say("sender", room)
+    await rig.say("sender", room)
+    assert [r["error"] for r in await rig.log("bob")] == ["busy"]  # no attempt, one reason
+    rig.clock.advance(60)
+    await beacon(rig, "bob", state)
+    await rig.d.tick()
+    assert [r["error"] for r in await rig.log("bob")] == ["busy"]
+    fresh = restarted(rig)  # and a restart while it works loses nothing
+    await beacon(rig, "bob", "idle")
+    rig.clock.advance(20)
+    await fresh.tick()
+    tried = [r for r in await rig.log("bob") if r["type"] == "tmux"]
+    assert len(tried) == 1 and tried[0]["reason"] == "2 new direct messages"
+
+
+async def test_without_a_busy_or_idle_word_a_tmux_wake_goes_out_as_before(rig):
+    await rig.agent("bob", TMUX, machine="mini")
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    assert [r["type"] for r in await rig.log("bob")] == ["tmux"]
+    await rig.agent("carl", TMUX, machine="mini")
+    await beacon(rig, "carl", "working")
+    rig.clock.advance(700)  # a "working" word this old proves nothing
+    await rig.say("sender", await rig.dm("sender", "carl"))
+    assert [r["type"] for r in await rig.log("carl")] == ["tmux"]
 
 
 # ---------------------------------------------------------------- coalescing and caps
@@ -328,7 +456,9 @@ async def test_quiet_hours_hold_wakes_then_send_one_coalesced_wake_at_the_end(ri
         await rig.say("sender", room)
     rig.clock.advance(3 * 3600)
     await rig.d.tick()
-    assert rig.posts == [] and await rig.log("bob") == []  # silent all night
+    assert rig.posts == [] and [r["error"] for r in await rig.log("bob")] == [
+        "quiet_hours"
+    ]  # no wake all night, one reason
     rig.clock.t = datetime(2026, 11, 23, 7, 0, 1, tzinfo=UTC)
     await rig.d.tick()
     assert [body(p) for p in rig.posts] == ["3 new direct messages"]
