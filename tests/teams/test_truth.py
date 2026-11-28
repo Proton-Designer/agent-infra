@@ -104,6 +104,10 @@ async def test_a_handed_in_card_follows_its_commit_to_main_and_the_deploy(
     task = await card(hub, team, "Build X", "review", f"engineer-1-x @{tip[:10]}")
     snap = await truth.sweep(hub.db, None)
     assert snap["moved"] == [] and await state_of(hub, task) == "review"
+    deploy = tmp_path / "deploy"
+    git(tmp_path, "clone", "-q", str(repo), str(deploy))
+    monkeypatch.setattr(truth, "DEPLOY_DIR", deploy)
+    await truth.sweep(hub.db, None)  # the deployed checkout as it is before the work
     merge(repo, "engineer-1-x", "Merge X")
     await truth.sweep(hub.db, None)
     commit(repo, "later", "later\n\ncard: none (x)")
@@ -112,11 +116,26 @@ async def test_a_handed_in_card_follows_its_commit_to_main_and_the_deploy(
         "SELECT 1 FROM messages WHERE sender_id='system' AND json_extract(data,'$.note') LIKE 'merged %'"
     )
     assert len(notes) == 1 and await state_of(hub, task) == "review"
+    git(deploy, "pull", "-q")
+    snap = await truth.sweep(hub.db, None)
+    assert snap["moved"] == [task] and await state_of(hub, task) == "completed"
+
+
+async def test_quoting_work_that_is_already_there_moves_nothing(hub, repo, tmp_path, monkeypatch):
+    team = await setup(hub, repo)
+    tip = branch_with(repo, "engineer-2-y", "y")
+    merge(repo, "engineer-2-y", "Merge Y")
     deploy = tmp_path / "deploy"
     git(tmp_path, "clone", "-q", str(repo), str(deploy))
     monkeypatch.setattr(truth, "DEPLOY_DIR", deploy)
-    snap = await truth.sweep(hub.db, None)
-    assert snap["moved"] == [task] and await state_of(hub, task) == "completed"
+    note = f"CHANGES on engineer-2-y @{tip[:10]}, my fix is not written yet"
+    first = await card(hub, team, "Fix what Y broke", "review", note)
+    assert (await truth.sweep(hub.db, None))["moved"] == []  # first sight of the repository
+    second = await card(hub, team, "Fix it again", "review", note)
+    commit(repo, "more", "more\n\ncard: none (x)")
+    git(deploy, "pull", "-q")
+    assert (await truth.sweep(hub.db, None))["moved"] == []
+    assert [await state_of(hub, t) for t in (first, second)] == ["review", "review"]
 
 
 async def test_work_on_main_that_no_card_names_is_listed_once_per_merge(hub, repo):
@@ -171,6 +190,13 @@ async def test_a_quiet_card_goes_stale_and_the_owner_closes_or_parks_it(hub, rep
     assert sorted(x["id"] for x in snap["stale"]) == sorted([one, two])
     line = (await digest.build(hub.db))["text"]
     assert "pipeline: 0 unlinked commits, 2 stale cards, cards moved by code 0 / by hand" in line
+    async with (
+        hub.db.write() as c
+    ):  # a blocker that appeared after the list was drawn, whatever the card's state says
+        await c.execute("UPDATE task_blockers SET task_id=? WHERE task_id=?", (two, three))
+    assert not await truth.settle(hub.db, None, "ayman", two, "close")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE task_blockers SET task_id=? WHERE task_id=?", (three, two))
     c_ = await login(hub)
     assert (
         'hx-get="/dashboard/fragments/work/teams/kg2/truth"'

@@ -308,7 +308,7 @@ Gates: `proof_done`, `claims`, `directive_fields`, `admissions`, `review_rerun`.
 
 Every 10 minutes the hub reads git (read-only, 10 s timeout, any failure skips that part) in each running team's folder and in `HUB_PIPELINE_REPOS`:
 
-- a card handed in as `branch @sha` is marked merged when that commit is on `main`, and completed when it is in the deployed checkout (team repositories only);
+- a card handed in as `branch @sha` is marked merged when that commit reaches `main`, and completed when it reaches the deployed checkout (team repositories only; only commits new since the last sweep count, so quoting older work moves nothing; a card handed in after its work landed is left for the stale list);
 - work on `main` in the last 7 days that no card names is listed as **unlinked** (a merge counts as one piece; `card: <id>` or `card: none (<reason>)` in a message links it);
 - a member's branch (`<member>-…`) with a commit in the last day that no card names makes that member untracked, even with other open cards;
 - an open, unblocked card unchanged for 24 h while its assignee is active is **stale**: the team page offers Close or Park (back to backlog).

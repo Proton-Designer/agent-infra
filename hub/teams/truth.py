@@ -27,6 +27,7 @@ from hub.db.util import now
 from hub.delivery import receipts
 from hub.delivery import tasks as dtasks
 from hub.rules import hygiene
+from hub.teams import common as cm
 
 log = logging.getLogger("hub.truth")
 ON = False
@@ -201,8 +202,10 @@ async def loose_branches(
 
 
 # ------------------------------------------------------------------------------------------------ moving and flagging
-async def _follow_git(db: Database, state: Any, repo: str) -> list[str]:
-    """Cards whose handed-in commits are on main (merged) or in the deployed checkout (complete)."""
+async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str]) -> list[str]:
+    """Cards whose handed-in commits reached main (merged) or the deployed checkout (complete) since the last sweep. `seen` holds
+    the heads that sweep saw and is updated. Only commits new since then count, as for the git hooks: a note that merely quotes
+    older work moves nothing. A repository seen for the first time has nothing new."""
     moved: list[str] = []
     heads = [("merged", repo, "main")]
     if DEPLOY_DIR is not None and _checkouts([str(DEPLOY_DIR)]):
@@ -213,10 +216,17 @@ async def _follow_git(db: Database, state: Any, repo: str) -> list[str]:
         if not head or await git(repo, "cat-file", "-e", f"{head}^{{commit}}") is None:
             continue
         reached = set((await git(repo, "rev-list", "--max-count=3000", head) or "").split())
+        key = f"{event}:{repo}"
+        last = seen.get(key)
+        new: str | None = ""
+        if last and last != head:
+            new = await git(repo, "rev-list", "--max-count=3000", f"{last}..{head}")
         done = await hygiene.apply_refs(
-            db, state, event, head, [], repo, fresh=reached, reached=reached, remark=False
-        )
+            db, state, event, head, [], repo, fresh=set((new or "").split()), reached=reached,
+            remark=False,
+        )  # fmt: skip
         moved += done.moved
+        seen[key] = head
     return moved
 
 
@@ -248,8 +258,9 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     at = at or datetime.now(UTC)
     began = time.monotonic()
     moved: list[str] = []
+    seen: dict[str, str] = (await _kept(db) or {}).get("heads", {})
     for repo in await repos(db):
-        moved += await _follow_git(db, state, repo)
+        moved += await _follow_git(db, state, repo, seen)
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived
@@ -260,7 +271,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
         "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "loose": loose,
-        "stale": (await stale(db, at))[:MAX_LISTED], "moved": moved, "ms": int((time.monotonic() - began) * 1000),
+        "stale": (await stale(db, at))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
     async with db.write() as c:
         await c.execute(
@@ -276,8 +287,10 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
 
 
 async def snapshot(db: Database) -> dict[str, Any] | None:
-    if not ON:
-        return None
+    return await _kept(db) if ON else None
+
+
+async def _kept(db: Database) -> dict[str, Any] | None:
     r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,))
     return json.loads(r["value"]) if r else None
 
@@ -304,10 +317,14 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
     new = {"close": "completed", "park": "submitted"}[action]
     note = "closed as stale" if action == "close" else "parked as stale"
     async with db.write() as c:
-        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (task_id,)) as cur:
+        async with c.execute(
+            "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+            " WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
+            (task_id,),
+        ) as cur:
             row = await cur.fetchone()
         if row is None or row["state"] not in OPEN_STATES:
-            return False
+            return False  # gone, moved on, or blocked since the list was drawn
         await c.execute(
             "UPDATE tasks SET state=?, updated_at=?, claimed_at=CASE WHEN ?='submitted' THEN NULL ELSE claimed_at END"
             " WHERE message_id=?",
@@ -328,6 +345,13 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
             )
     if state is not None:
         await dtasks._announce(db, state.notifier, actor, posted)  # noqa: SLF001
+        stage = "complete" if new == "completed" else "backlog"
+        await cm.emit(
+            state, db, "task.stage",
+            {"task_id": task_id, "team_id": row["team_id"], "stage": stage, "from_stage": None,
+             "assignee_id": row["assignee_id"]},
+            row["team_id"],
+        )  # fmt: skip
     return True
 
 
