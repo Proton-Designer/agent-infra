@@ -1,7 +1,8 @@
 {# R3: the Rules tab of one agent's drawer. #}
-<div class="drawer-body" id="drawer-body">
+<div class="drawer-body agent-dr" id="drawer-body">
 <link rel="stylesheet" href="/dashboard/static/rules.css">
-<header class="drawer-head dr-head"><h3 id="tp-title">{{ e.name if e else agent_id }} <span class="muted">{{ agent_id }}</span></h3><span class="drawer-tools"><button type="button" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML" title="Refresh">Refresh</button> <button class="close drawer-x" type="button" data-close="drawer" data-tp-close title="Close (Esc)" aria-label="Close details">&times;</button></span></header>
+{% set refresh = "/dashboard/agents/" ~ (agent_id|urlencode) ~ "/rules" %}
+{% include "console/_drawer_head.html" %}
 <div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="false" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Overview</button><button type="button" role="tab" aria-selected="true" class="on">Rules</button></div>
 <div class="dr-body tp-body rules">
 {% if why %}<p class="muted" role="alert">{{ why }}</p>{% elif e %}

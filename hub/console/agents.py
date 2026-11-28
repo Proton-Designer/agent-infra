@@ -16,7 +16,8 @@ from typing import Any
 from hub.agents import passport as passports
 from hub.agents import service as agents
 from hub.agents import services
-from hub.agents.label import owner_label, plain, shown_id
+from hub.agents.label import owner_label, plain, short_labels, shown_id
+from hub.console.rooms_view import KIND_LABEL
 from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
@@ -367,6 +368,41 @@ async def service_rows(db: Database, now: datetime | None = None) -> list[dict[s
     ]
 
 
+def _card_of(cards: dict[str, Any], agent_id: str) -> dict[str, Any] | None:
+    return next(
+        (
+            c
+            for d in cards["devices"]
+            for k in ("agents", "sessions", "services")
+            for c in d[k]
+            if c["id"] == agent_id
+        ),
+        None,
+    )
+
+
+def _head(a: dict[str, Any], card: dict[str, Any] | None, team: str) -> dict[str, Any]:
+    """The drawer's header: the name, then the id (always: a name is self-chosen), what it is and where it runs."""
+    device = device_of(a)
+    line = [a["id"], KIND_LABEL.get(a["kind"]) or a["kind"].replace("_", " ")]
+    return {
+        "name": short_labels({a["id"]: (a.get("display_name"), [team] if team else [])})[a["id"]],
+        "line": line + ([] if device == "Other" else [device]),
+        "status": (card or {}).get("status", ""),
+        "state": (card or {}).get("reach") or (card or {}).get("status", ""),
+    }
+
+
+async def header(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any] | None:
+    """The same header for the drawer's other tab."""
+    a = await agents.get_agent(db, agent_id)
+    if a is None:
+        return None
+    cards = await agent_cards(db, now or datetime.now(UTC), keep_services=True)
+    mine = (await memberships(db)).get(agent_id)
+    return _head(a, _card_of(cards, agent_id), mine["team"] if mine else "")
+
+
 async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any] | None:
     """Recent traffic, wake log and audit of one agent (owner-only; every page view of it is audited by the router)."""
     now = now or datetime.now(UTC)
@@ -393,17 +429,9 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         (agent_id, agent_id, DRAWER_ROWS),
     )
     cards = await agent_cards(db, now, keep_services=True)
-    card = next(
-        (
-            c
-            for d in cards["devices"]
-            for k in ("agents", "sessions", "services")
-            for c in d[k]
-            if c["id"] == agent_id
-        ),
-        None,
-    )
+    card = _card_of(cards, agent_id)
     teams = await memberships(db)
+    head = _head(a, card, teams[agent_id]["team"] if agent_id in teams else "")
     team = None
     if agent_id in teams:
         t = teams[agent_id]
@@ -421,9 +449,10 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "card": card,
         "team": team,
         "device": device_of(a),
+        "head": head,
         "via": (await oauth_identity.labels(db)).get(agent_id),  # TASK-222
         "pp": await passports.passport(db, agent_id),
-        "name": plain(a.get("display_name") or agent_id, 40) or agent_id,
+        "name": head["name"],
         "kind": a["kind"],
         "tier": a["trust_tier"],
         "lifecycle": a["lifecycle"],

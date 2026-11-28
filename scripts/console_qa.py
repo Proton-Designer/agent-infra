@@ -62,6 +62,7 @@ def q(name: str, key: str | None = None) -> str:
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards")), ()),
     ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
+    ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
@@ -195,7 +196,7 @@ def start_hub(tmp: Path, db: Path, port: int) -> subprocess.Popen[bytes]:
     log = open(tmp / "hub.log", "wb")  # noqa: SIM115 - closed with the process
     return subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", HUB_SNIPPET, str(port), str(tmp)], cwd=REPO, stdout=log, stderr=log,
-        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db)}),
+        env=clean_env({"PYTHONPATH": str(REPO), "HUB_DB_PATH": str(db), "HUB_ROLES": "1"}),  # the drawer's Roles card
     )  # fmt: skip
 
 
@@ -312,6 +313,18 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
             f"VALUES ('qa-team',?,?,?,'m',{now})",
             (agent, role.title(), role),
+        )
+    # UI-POLISH: two of the goals are directives, so Work > Directives shows its cards (one with progress, one without tasks)
+    db.execute(
+        "UPDATE goals SET definition_of_done='merged', team_id='qa-team' WHERE id IN (?,?)",
+        (g1, g2),
+    )
+    # UI-POLISH: held roles (chips in the drawer) and one it could be given (a suggestion)
+    for role, agent in (("reviewer", "cc-mini-dev"), ("scribe", "mini-worker")):
+        db.execute(f"INSERT OR IGNORE INTO roles(name, created_at) VALUES (?,{now})", (role,))
+        db.execute(
+            f"INSERT INTO role_holders(role,agent_id,added_by,added_at) VALUES (?,?,'ayman',{now})",
+            (role, agent),
         )
     db.commit()
     db.close()
@@ -641,6 +654,13 @@ def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
 
     def loose_open_then_done() -> str:
         p.goto(base + "/dashboard/work", 0.6)
+        appear(p, q("loose-view-list"), "the view switch")
+        if (
+            p.js(f"document.querySelector({json.dumps(q('loose'))}).getAttribute('data-view')")
+            != "board"
+        ):
+            raise QaError("Pipeline is not the default view")
+        p.click(q("loose-view-list"))
         appear(p, q("loose-task"), "loose tasks")
         if "Write the runbook" in text_of(p, q("loose")):
             raise QaError("a completed task is shown before the finished ones are opened")
@@ -650,7 +670,7 @@ def work_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
             f"document.querySelector({json.dumps(q('loose'))}).innerText.includes('Write the runbook')",
             "finished tasks",
         )
-        return "open tasks by default; the Done toggle adds the finished ones"
+        return "Pipeline by default; in List, open tasks and a Done toggle for the finished ones"
 
     return [step(p, "work-loose-tasks", loose_open_then_done, out)]
 
@@ -840,6 +860,16 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         appear(p, q("rule", "compact_at_pct"), "the leads' rule")
         return f"{text_of(p, q('rules-add-title'))}: {reach}; {text_of(p, q('rules-who'))}"
 
+    def drawer_overview() -> str:
+        p.goto(base + "/dashboard/agents", 0.6)
+        appear(p, q("agent-details", agent), "the agent card")
+        p.click(q("agent-details", agent))
+        appear(p, q("drawer-tab-rules"), "the drawer")
+        count = p.js("document.querySelectorAll('.agent-dr .dc').length")
+        appear(p, q("drawer-roles"), "the Roles card")
+        p.js(f"document.querySelector({json.dumps(q('drawer-roles'))}).scrollIntoView()")
+        return f"{count} section cards; roles card shown"
+
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
         appear(p, q("agent-details", agent), "the agent card")
@@ -864,6 +894,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         step(p, "rules-add-rule", add_rule, out),
         step(p, "rules-scope-menus", scope_menus, out),
         step(p, "rules-team-leads-rule", team_leads_rule, out),
+        step(p, "agent-drawer", drawer_overview, out),
         step(p, "rules-agent-drawer-tab", drawer_tab, out),
         step(p, "rules-back-to-default", back_to_default, out),
     ]

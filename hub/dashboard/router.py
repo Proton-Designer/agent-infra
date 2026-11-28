@@ -309,12 +309,8 @@ async def rooms_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
 async def _set_pause(request: Request, ctx: AuthContext, paused: bool) -> HTMLResponse:
     auth.check_csrf(request)
     await Limits.set_paused(get_db(request), ctx.agent_id, paused)  # audits admin.pause/resume
-    if (
-        request.headers.get("hx-target") == "pause-tile"
-    ):  # the Security page's big switch: it also refreshes the sidebar's button
-        return render(
-            request, "console/_sec_pause.html", paused=await _paused(request), oob_pause=True
-        )
+    if request.headers.get("hx-target") == "pause-tile":  # the Security page's big switch
+        return render(request, "console/_sec_pause.html", paused=await _paused(request))
     return render(request, "_pause.html", paused=await _paused(request))
 
 

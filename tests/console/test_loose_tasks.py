@@ -1,4 +1,4 @@
-"""TASK-162: the old Work board is retired (redirects), and tasks that belong to no team show as "Loose tasks" on Directives."""
+"""TASK-162: the old Work board is retired (redirects), and tasks that belong to no team show as "Tasks" on Directives."""
 
 from __future__ import annotations
 
@@ -296,7 +296,7 @@ async def test_the_page_wires_the_client_side_switch_and_keeps_filters_on_live_r
     c = await login(hub)
     h = (await c.get("/dashboard/work")).text
     assert "/dashboard/static/loose.js" in h
-    assert 'id="loose"' in h and 'data-view="list"' in h and 'hx-include="#loose .t-loosef"' in h
+    assert 'id="loose"' in h and 'data-view="board"' in h and 'hx-include="#loose .t-loosef"' in h
     js = (await c.get("/dashboard/static/loose.js")).text
     assert "localStorage" in js and "try" in js and "data-view" in js
     css = (await c.get("/dashboard/static/teams.css")).text
