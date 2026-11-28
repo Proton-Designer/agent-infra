@@ -12,6 +12,7 @@ Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, 
 - update_note, edit_note and set_frontmatter refuse when the file changed since `expected_modified_time` (no lost edits);
 - edit_note / set_frontmatter work SERVER-side on the full stored text (no 60 KB cap): the caller sends only the change, never the note (TASK-167);
 - every write appends one JSON line to ~/Library/Logs/agent-infra/brain-write.log (BRAIN_WRITE_LOG overrides);
+- its BRAIN_* settings come from the services' prod.env (load_settings); the process environment wins;
 - BRAIN_WRITE_GUARDS=1 (TASK-245, off by default) adds the refusals of brain/write_guard.py to every write path;
 - with that or BRAIN_PROPOSALS=1, no write changes who can see a note (private, domain) unless Ayman accepted the proposal."""
 
@@ -23,7 +24,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -38,6 +39,8 @@ from brain.write_docs import (
     plan_edit,
     plan_frontmatter,
 )
+from ops.config import ConfigError, load_prod_env
+from ops.paths import layout
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 ATLAS_ID = "1g7thiA4_L57wihCfJalOiy2d9MY1WArz"  # the Brain folder (Atlas); BRAIN_WRITE_ROOT_ID overrides (tests, a moved brain)
@@ -922,7 +925,29 @@ def _proposals_db() -> str | None:
     return proposals.proposals_path(state or ".")
 
 
+def load_settings(env: MutableMapping[str, str] = os.environ) -> list[str]:
+    """The writer's BRAIN_* settings from the prod.env the services use, so a setting lives in one place. Read, never sourced;
+    only BRAIN_* keys are taken; what the process already has wins. The state path is the services' own, so `proposals.db` is the
+    same file. Returns the names it set."""
+    lay = layout(dict(env))
+    site = {k: v for k, v in load_prod_env(lay.prod_env).items() if k.startswith("BRAIN_")}
+    if site:
+        site["BRAIN_STATE_PATH"] = str(
+            lay.indexer_db
+        )  # fixed wiring, as for the services: prod.env cannot move it
+    added = [k for k in site if k not in env]
+    for k in added:
+        env[k] = site[k]
+    return added
+
+
 def main() -> None:
+    try:
+        load_settings()
+    except (
+        ConfigError
+    ) as e:  # a file that cannot be trusted: no writing with whatever guards happen to be left
+        raise SystemExit(f"brain_write not started: {e}") from None
     root = os.environ.get("BRAIN_WRITE_ROOT_ID") or ATLAS_ID
     key = os.environ.get("BRAIN_WRITE_KEY_FILE") or KEY_FILE
     build_server(

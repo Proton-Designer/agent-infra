@@ -18,9 +18,10 @@ scripts/prod.sh status                 # every line must be ok
 - **Agents ("relaunch").** An agent session reads its tool list, server instructions and its own environment when it starts. Where a
   setting adds a tool or changes what a hook does, running sessions pick it up only after they are restarted (team members through
   the team host or their `launch.sh`; cloud connectors on their next connection).
-- **The librarian's writer** (`brain_write`) is not a prod service and does not read `prod.env`. Settings marked **W** must also go
-  into an `"env"` block of the `brain_write` server in `~/.agent-infra/librarian/.mcp.json`, then restart the librarian session.
-  `integrations/launchd/install-librarian.sh` re-renders that file from the template: add the block again after running it.
+- **The librarian's writer** (`brain_write`) is not a prod service, but it reads the `BRAIN_*` lines of the same `prod.env` when it
+  starts (its own environment wins). Settings marked **W** go into `prod.env` like the others; then restart the librarian session
+  (`scripts/librarian.sh stop`; the watchdog starts it again). No `"env"` block in `.mcp.json` is needed. A `prod.env` the writer
+  cannot read safely, or with a bad line, stops it from starting.
 
 Shell shorthand used below (never type a token into a file or a command line that is logged):
 ```
@@ -43,7 +44,7 @@ auth() { curl -sS -H "Authorization: Bearer $OWNER_TOKEN" "$@"; }
 | 1.3 | `HUB_HANDOFFS=1` | `write_handoff` / `handoff` tools and the plugin's compaction and resume pointers | plugin | hub; relaunch agents | an agent's tool list shows `write_handoff` | |
 | 1.4 | `HUB_LEDGER=1` | Decision ledger per task (`ledger_add`, `ledger_read`) and the Stop hook's reminder of OPEN lines | plugin | hub; relaunch agents | `ledger_add` is listed; the task's page shows the line | |
 | 1.5 | `HUB_ASK_OWNER=1` | `ask_owner`: a question with fixed answers, a default and a deadline | a wake for you (ntfy) to be told | hub; relaunch agents | have one agent ask a test question; it shows on Home; the default applies at the deadline | open questions still resolve after switching off |
-| 1.6 | `BRAIN_WRITE_GUARDS=1` **W** | Extra refusals on every Brain write (broken header, dropped `.md`, cut read, whole rewrite, secrets, hidden characters) | none | librarian session | `scripts/prod.sh brain doctor` lists refusals by reason once one happens (needs 3.4) | remove from the env block |
+| 1.6 | `BRAIN_WRITE_GUARDS=1` **W** | Extra refusals on every Brain write (broken header, dropped `.md`, cut read, whole rewrite, secrets, hidden characters) | none | librarian session | `scripts/prod.sh brain doctor` lists refusals by reason once one happens (needs 3.4) | remove from `prod.env`, restart the librarian |
 
 ## 2. Comms v2
 
@@ -77,7 +78,7 @@ auth() { curl -sS -H "Authorization: Bearer $OWNER_TOKEN" "$@"; }
 | 3.6 | `BRAIN_INDEX_NOTE=1` | `brain_index` tool; with the same variable in an agent's environment (plus `BRAIN_URL`) it is added at session start | none | brain-mcp; relaunch agents that should get it | `brain_index` is listed | |
 | 3.7 | `BRAIN_ADMIN_VIEWS=1` | The console's Brain tab reads health, findings, usage and eval | hub already points at brain-mcp | brain-mcp | the Brain tab shows health rows | |
 | 3.8 | `BRAIN_SEARCH=hybrid` (`BRAIN_EMBEDDINGS=ollama` optional) | The v2 ranking | run the eval first and compare: `python -m brain.eval run --config v1 --compare v2 ...` | brain-mcp (and indexer for embeddings) | the eval gate passes; `brain doctor` search-then-read rate | `v1` |
-| 3.9 | `BRAIN_PROPOSALS=1` **W** | `propose_edit` / `list_proposals`; one writer applies them | 3.1. Writer env also needs `BRAIN_PROPOSALS_DB` = `.../agent-infra/indexer/proposals.db` (the same file the services use) | brain-mcp, brain-indexer, librarian session | the console Brain tab lists a test proposal; the librarian applies it | pending proposals stay in the file |
+| 3.9 | `BRAIN_PROPOSALS=1` **W** | `propose_edit` / `list_proposals`; one writer applies them | 3.1. The writer uses the services' `proposals.db` by itself | brain-mcp, brain-indexer, librarian session | the console Brain tab lists a test proposal; the librarian applies it | pending proposals stay in the file |
 | 3.10 | `BRAIN_ACE=1` **W** | `add_bullets`: playbook notes only grow | 3.9 | brain-mcp, librarian session | propose one bullet on a `type: playbook` note and have it applied | |
 | 3.11 | `BRAIN_LINK_SUGGEST=1` **W** | Deterministic link suggestions as proposals | 3.1, 3.9 | librarian session | `scripts/prod.sh brain link-suggest` prints ids and counts; `--propose` stores them | |
 | 3.12 | restricted-domain filtering | Always on since W2-5: there is nothing to switch | | | | |
