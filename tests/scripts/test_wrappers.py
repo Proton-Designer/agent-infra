@@ -49,6 +49,8 @@ OTHER = {
     "drill-restart.sh",
     "prod.sh",
     "selftest.sh",
+    "setup-claude-mcp.sh",  # no --help, and it changes account settings: tests/scripts/test_setup_claude_mcp.py
+    "setup-macbook.sh",  # needs a Keychain, launchd and a hub: tests/scripts/test_setup_macbook.py runs it against fakes
     "redteam-due.sh",  # runs uv run python scripts/redteam_due.py; tested in test_redteam_due.py + test_selftest.py
     "tailscale-expose.sh",
     "team-task.sh",  # TASK-188: needs a hub and the caller's token; tests/scripts/test_team_task.py runs it against a fake hub
