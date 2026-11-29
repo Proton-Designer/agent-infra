@@ -145,6 +145,26 @@ def wrap(**fields: Any) -> dict[str, Any]:
     return {"trust": TRUST, "note": NOTE, **fields}
 
 
+def stale_note(rows: list[dict[str, Any]]) -> dict[str, str]:
+    return {"stale_note": budget.STALE_NOTE} if any(r.get("stale") for r in rows) else {}
+
+
+def listed(state: Any, rows: list[dict[str, Any]], offset: int, **extra: Any) -> dict[str, Any]:
+    """A list answer: where this hub caps output, one short row per note, a page at a time."""
+    if state.budgets:
+        rows, more = budget.search(rows, offset, budget.LIST_TOKENS, budget.LIST_KEYS)
+        if more:
+            extra["more"] = more
+    else:
+        rows = rows[offset:]
+    return wrap(results=rows, **stale_note(rows), **extra)
+
+
+Offset = Annotated[
+    int, Field(ge=0, le=MAX_LIMIT, description="next page, where this hub caps output")
+]
+
+
 async def _must_see(state: Any, access: Access, drive_id: str) -> dict[str, Any]:
     ptr = await state.reader.pointer(access, drive_id)
     if ptr is None:  # unknown and invisible look the same
@@ -156,7 +176,8 @@ async def _must_see(state: Any, access: Access, drive_id: str) -> dict[str, Any]
     "Search notes: full-text over title, summary, aliases and tags, fused with embedding similarity "
     "(reciprocal rank fusion) when embeddings are enabled. Returns pointers {drive_id, title, type, "
     "summary, tags, path, web_url, modified_time, domain} plus score. mode hybrid (default) falls back "
-    "to text when embeddings are off or unavailable; vector needs them. Only notes in your permitted domains."
+    "to text when embeddings are off or unavailable; vector needs them. Only notes in your permitted domains. `domain` "
+    "(e.g. business/mhb) keeps one area or project."
 )
 async def search_notes(
     ctx: Context,
@@ -165,17 +186,17 @@ async def search_notes(
     type: Annotated[str | None, Field(description=NOTE_TYPES_HINT)] = None,  # noqa: A002
     tags: Annotated[list[str] | None, Field(max_length=10)] = None,
     mode: Annotated[str, Field(description="hybrid|text|vector")] = "hybrid",
-    offset: Annotated[
-        int, Field(ge=0, le=MAX_LIMIT, description="next page, where this hub caps output")
-    ] = 0,
+    offset: Offset = 0,
     budget_tokens: Annotated[int, Field(ge=100, le=4000)] = budget.SEARCH_TOKENS,
+    domain: Annotated[str | None, Field(max_length=130)] = None,
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
     if mode not in ("hybrid", "text", "vector"):
         raise BrainError(422, "mode must be hybrid, text or vector")
     if mode == "vector" and not state.reader.vector_enabled:
         raise BrainError(422, "vector search is not enabled (BRAIN_EMBEDDINGS is off); use text")
-    limit = MAX_LIMIT if state.budgets else k
+    within = index_note.normalize_domain(domain)
+    limit = MAX_LIMIT if state.budgets or within else k
     kind, wanted = type.casefold() if type else None, [t.casefold() for t in tags or []]
     try:
         if state.search == "hybrid" and mode != "vector":  # TASK-219; vector-only stays as it was
@@ -192,12 +213,19 @@ async def search_notes(
     restricted_found.set(
         any(restricted(r.get("domain")) for r in rows)
     )  # before paging: the usage log must know
+    if within:
+        rows = [
+            r
+            for r in rows
+            if f"{r.get('domain') or ''}/".casefold().startswith(f"{within}/".casefold())
+        ]
+        rows = rows if state.budgets else rows[:k]
     if (
         state.budgets
     ):  # the rows are already only what this caller may see, so "N more" counts nothing hidden
         hits, more = budget.search(rows, offset, budget_tokens)
-        return wrap(results=hits, **({"more": more} if more else {}))
-    return wrap(results=rows)
+        return wrap(results=hits, **stale_note(hits), **({"more": more} if more else {}))
+    return wrap(results=rows, **stale_note(rows))
 
 
 @tool(
@@ -243,11 +271,14 @@ async def neighbors(
 
 @tool("Notes that link to this note (any link or relation), newest first.")
 async def backlinks(
-    ctx: Context, drive_id: str, limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20
+    ctx: Context,
+    drive_id: str,
+    limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
+    offset: Offset = 0,
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
     await _must_see(state, access, drive_id)
-    return wrap(results=await state.reader.backlinks(access, drive_id, limit))
+    return listed(state, await state.reader.backlinks(access, drive_id, limit), offset)
 
 
 @tool("Shortest path between two notes through notes you may see (max_depth 1-6, default 4).")
@@ -271,12 +302,13 @@ async def list_notes(
     folder: Annotated[str | None, Field(max_length=300)] = None,
     modified_since: str | None = None,
     limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
+    offset: Offset = 0,
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
     rows = await state.reader.list_notes(
         access, type.casefold() if type else None, tag, folder, modified_since, limit
     )
-    return wrap(results=rows)
+    return listed(state, rows, offset)
 
 
 @tool("Tags with note counts (most used first), within your permitted domains.")
@@ -312,7 +344,10 @@ def normalize_since(since: str | None) -> str | None:
 
 @tool("Notes modified after `since` (ISO time), newest first.")
 async def recent_changes(
-    ctx: Context, since: str | None = None, limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20
+    ctx: Context,
+    since: str | None = None,
+    limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
+    offset: Offset = 0,
 ) -> dict[str, Any]:
     access, state = ctx_parts(ctx)
     results = await state.reader.recent(access, normalize_since(since), limit)
@@ -328,7 +363,7 @@ async def recent_changes(
                 "domains_searched; changes in other folders (including system folders such as _Agents) "
                 "are not shown to you."
             )
-    return wrap(results=results, **extra)
+    return listed(state, results, offset, **extra)
 
 
 @tool("Dangling wikilinks: names that are linked but have no note yet, with who links to them.")
@@ -516,6 +551,7 @@ async def read_note(
         ),
         content=body,
         truncated=truncated,
+        **({"stale": True, "stale_note": budget.STALE_NOTE} if ptr.get("stale") else {}),
         **extra,
     )
 

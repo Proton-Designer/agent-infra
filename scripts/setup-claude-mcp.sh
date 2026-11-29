@@ -5,6 +5,7 @@
 # Each server signs in via OAuth on first use (/mcp in a Claude Code session); no secrets here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scripts/claude-retention.sh
 add() { # name url
   if claude mcp get "$1" >/dev/null 2>&1; then echo "ok      $1 (already registered)"; else
     claude mcp add --transport http --scope local "$1" "$2" && echo "added   $1 -> $2"; fi

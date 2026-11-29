@@ -72,6 +72,24 @@ async def test_search_is_domain_scoped_ranks_superseded_last(seeded: Neo4jReader
     assert await seeded.search(PUB, 'acme" OR domain:personal ) (', 20, None, []) is not None
 
 
+async def test_stale_flags_what_is_due_for_review(g: Neo4jGraph, seeded: Neo4jReader):  # noqa: F811
+    await rows(
+        g,
+        "MATCH (n:Note {drive_id: 'b1'}) SET n.review_after = '2020-01-01', n.volatility = 'slow'",
+    )
+    await rows(
+        g,
+        "MATCH (n:Note {drive_id: 'b2'}) SET n.review_after = '2020-01-01', n.volatility = 'stable'",
+    )
+    await rows(g, "MATCH (n:Note {drive_id: 'b3'}) SET n.status = 'needs-verification'")
+    await rows(g, "MATCH (n:Note {drive_id: 'b4'}) SET n.review_after = '2999-01-01'")
+    flags = {
+        r["drive_id"]: r["stale"]
+        for r in await seeded.list_notes(LOCAL, None, None, None, None, 50)
+    }
+    assert [flags[i] for i in ("b1", "b2", "b3", "b4", "x1")] == [True, False, True, False, False]
+
+
 async def test_pointer_find_and_hidden_looks_missing(seeded: Neo4jReader):
     acme = await seeded.pointer(PUB, "b1")
     assert acme is not None and acme["title"] == "Acme"

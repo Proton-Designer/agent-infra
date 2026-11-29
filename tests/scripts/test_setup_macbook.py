@@ -102,6 +102,7 @@ class Rig:
             "LAUNCHD_POLL_S": "0", "LAUNCHD_VERIFY_S": "0", "LAUNCHD_GONE_S": "2", **kw,
         }  # fmt: skip
         e.pop("HUB_MACHINE", None)
+        e.pop("CLAUDE_CONFIG_DIR", None)  # never the real account's settings
         e.update({k: v for k, v in kw.items()})
         return e
 
