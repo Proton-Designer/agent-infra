@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     # NATIVE-FIRST: the PreCompact hook also asks the summary to keep the directive ids, open owner questions and the last
     # failing command
     compact_keep: bool = False
-    # NATIVE-FIRST P3: a permission prompt waits this many minutes for Ayman's answer on his phone; no answer = denied
+    # NATIVE-FIRST P3: a permission prompt waits this many minutes for Ayman's answer on his phone (no answer: terminal at the desk, denied when away)
     # (0 = off; needs HUB_ASK_OWNER=1)
     permission_ask_min: int = Field(default=0, ge=0, le=5)
     # NATIVE-FIRST P4: serve the hub procedures as MCP skills (names and descriptions only until one is used)

@@ -245,7 +245,7 @@ async def late_taps(db: Database, now: datetime | None = None) -> list[dict[str,
         if r["reply_message_id"] == "hook":
             text = (
                 f"Expired: nothing was allowed. Your tap “{r['late_choice']}” came after the session stopped waiting;"
-                " with no answer in time the session was told no."
+                " it asks at its terminal, or was told no if nobody was at the desk."
             )
         out.append({**dict(r), "text": text})
     return out

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import re
 from pathlib import Path
@@ -26,6 +27,13 @@ def test_only_reading_and_everyday_coordination_is_allowed():
                 "update_directive", "decide_report", "answer_directive", "post_task", "register_self"}  # fmt: skip
     assert not managing & set(pa.HUB_ROUTINE)
     assert "propose_edit" not in pa.BRAIN_READ
+    for name in (
+        *pa.HUB_READ,
+        *pa.HUB_ROUTINE,
+    ):  # nothing listed takes a local file (upload_attachment reads any: never here)
+        params = inspect.signature(tools.REGISTRY[name].fn).parameters
+        assert not {"path", "file", "file_path", "source"} & set(params), name
+    assert "upload_attachment" not in {*pa.HUB_READ, *pa.HUB_ROUTINE}
     for rule in pa.rules():
         assert "*" not in rule and (rule.startswith("mcp__") or rule in pa.SHELL), (
             rule
