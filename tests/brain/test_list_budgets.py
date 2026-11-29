@@ -21,7 +21,7 @@ def test_list_rows_are_short_and_paged():
     hits, more = budget.search(rows, 0, budget.LIST_TOKENS, budget.LIST_KEYS)
     assert estimate_tokens(hits) <= budget.LIST_TOKENS + 50
     assert more == f"{100 - len(hits)} more; call with offset={len(hits)}"
-    assert len(hits[0]["summary"]) == 200 and "tags" not in hits[0] and hits[0]["web_url"]
+    assert len(hits[0]["summary"]) == 200 and hits[0]["tags"] == ["x"] and hits[0]["web_url"]
     assert hits[0]["stale"] is True and "stale" not in hits[1]
 
 

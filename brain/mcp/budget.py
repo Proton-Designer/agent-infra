@@ -30,8 +30,15 @@ HIT_KEYS = (
     "supersedes",
     "stale",
 )
-# a listed note also says where and when (the console links it by web_url)
-LIST_KEYS = (*(k for k in HIT_KEYS if k != "score"), "path", "modified_time", "web_url", "relation")
+# a listed note also says where and when (the console links it by web_url) and its tags (the librarian sorts by them)
+LIST_KEYS = (
+    *(k for k in HIT_KEYS if k != "score"),
+    "path",
+    "modified_time",
+    "web_url",
+    "relation",
+    "tags",
+)
 STALE_NOTE = "stale = past its review date or marked needs-verification: open the source if this does not answer it"
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
