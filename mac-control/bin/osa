@@ -73,15 +73,36 @@ def tell_owner(app: str, why: str) -> bool:
     return True
 
 
+def reads_stdin(argv: list[str]) -> bool:
+    """osascript reads its script from stdin only with no -e and no script file: reading an open pipe otherwise would hang."""
+    at = 0
+    while at < len(argv):
+        arg = argv[at]
+        if arg == "-e":
+            return False
+        if arg in ("-l", "-s"):
+            at += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            at += 1
+            continue
+        return arg == "-"
+    return True
+
+
 def main(argv: list[str]) -> int:
-    script = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    script = ""
+    if reads_stdin(argv) and sys.stdin is not None and not sys.stdin.isatty():
+        script = sys.stdin.read()
     try:
         limit = float(os.environ.get("OSA_TIMEOUT_S", "30"))
     except ValueError:
         limit = 30.0
     binary = os.environ.get("OSA_BINARY", "/usr/bin/osascript")
     try:
-        done = subprocess.run([binary, *argv], input=script, capture_output=True, text=True, timeout=limit, check=False)
+        done = subprocess.run(
+            [binary, *argv], input=script, capture_output=True, text=True, timeout=limit, check=False
+        )
     except subprocess.TimeoutExpired:
         why, code, out, err = f"macOS did not answer in {limit:.0f} s (a dialog may be waiting)", NEEDS, "", ""
     else:

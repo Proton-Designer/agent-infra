@@ -155,3 +155,15 @@ def test_the_build_asks_for_the_identity_instead_of_making_one(tmp_path):
         and "add-trusted-cert" not in text
         and "security import" not in text
     )
+
+
+def test_an_open_pipe_on_stdin_is_not_waited_for_when_the_script_is_given(tmp_path, server):
+    p = subprocess.Popen(
+        [sys.executable, str(ROOT / "bin" / "osa"), *SCRIPT],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env={"PATH": os.environ["PATH"], "OSA_BINARY": str(fake_osascript(tmp_path, "echo ok\n")), "HUB_URL": server},
+    )  # fmt: skip
+    try:
+        assert p.wait(timeout=10) == 0  # nobody ever closes the pipe
+    finally:
+        p.kill()
