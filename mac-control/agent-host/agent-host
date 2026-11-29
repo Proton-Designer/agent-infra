@@ -6,4 +6,8 @@ set -euo pipefail
 app="${AGENT_HOST_APP:-$HOME/Applications/AgentHost.app}"
 [ -x "$app/Contents/MacOS/AgentHost" ] || { echo "no $app: run mac-control/agent-host/build.sh first" >&2; exit 3; }
 tmux="$(command -v tmux)" || { echo "tmux not found" >&2; exit 3; }
+# an app starts in "/": a new session starts where this was called from unless it says otherwise
+if [ "${1:-}" = new-session ] || [ "${1:-}" = new ]; then
+  case " $* " in *" -c "*) ;; *) set -- "$@" ; verb="$1"; shift; set -- "$verb" -c "$PWD" "$@" ;; esac
+fi
 exec open -g -n -a "$app" --args "$tmux" "$@"

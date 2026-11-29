@@ -167,3 +167,39 @@ def test_an_open_pipe_on_stdin_is_not_waited_for_when_the_script_is_given(tmp_pa
         assert p.wait(timeout=10) == 0  # nobody ever closes the pipe
     finally:
         p.kill()
+
+
+def test_a_script_on_a_pipe_that_never_closes_gives_up_in_time(tmp_path, server):
+    p = subprocess.Popen(
+        [sys.executable, str(ROOT / "bin" / "osa")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env={"PATH": os.environ["PATH"], "OSA_BINARY": str(fake_osascript(tmp_path, "echo ok\n")), "HUB_URL": server,
+             "OSA_TIMEOUT_S": "1"},
+    )  # fmt: skip
+    try:
+        assert p.wait(timeout=10) == 2
+    finally:
+        p.kill()
+
+
+def test_a_new_session_from_the_host_starts_where_it_was_called_from(tmp_path):
+    app = tmp_path / "AgentHost.app" / "Contents" / "MacOS"
+    app.mkdir(parents=True)
+    (app / "AgentHost").write_text("#!/bin/sh\n")
+    (app / "AgentHost").chmod(0o755)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for name, body in (("open", 'echo "$@"\n'), ("tmux", "exit 0\n")):
+        (bin_ / name).write_text("#!/bin/sh\n" + body)
+        (bin_ / name).chmod(0o755)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "AGENT_HOST_APP": str(tmp_path / "AgentHost.app")}
+
+    def call(*args: str) -> str:
+        return subprocess.run(
+            ["bash", str(ROOT / "agent-host" / "agent-host"), *args],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.strip()  # fmt: skip
+
+    assert call("new-session", "-d", "-s", "x").endswith(f"new-session -c {tmp_path} -d -s x")
+    assert call("new-session", "-c", "/tmp", "-s", "y").endswith("new-session -c /tmp -s y")
+    assert call("list-sessions").endswith("list-sessions")

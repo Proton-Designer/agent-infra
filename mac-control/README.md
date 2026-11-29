@@ -90,6 +90,8 @@ macOS ties an Automation grant to the signature of the app that is *responsible*
 | `scripts/permissions-warmup --grant` | raises each dialog; at the desk, by Ayman (refused without a terminal and a typed `yes`) |
 | `bin/osa` | `osascript` for agents: a missing grant or no answer in 30 s exits 77 and sends Ayman one note per app per day (it shows under Needs you) |
 
+AgentHost runs whatever program it is given (it has no allowlist), so anything able to launch it acts with its grants: for the next security run.
+
 **Ayman, once, at the desk** (nothing here is done by an agent):
 1. Keychain Access > Certificate Assistant > Create a Certificate: name `AgentHost Local Signing`, Self Signed Root, Code Signing.
 2. `mac-control/agent-host/build.sh`
