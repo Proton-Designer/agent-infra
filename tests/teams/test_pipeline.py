@@ -540,6 +540,32 @@ async def test_owner_or_lead_moving_an_unassigned_task_assigns_it(hub):
     ).status_code == 404
 
 
+async def test_a_stage_move_that_assigns_a_card_rings_and_a_plain_start_does_not(hub):
+    from hub.delivery import notices
+
+    t = await make_team(hub)
+    lead_id = (await t.call("owner", "GET", "/v1/teams/kg2")).json()["lead_agent_id"]
+
+    async def rung(task_id: str) -> set[str]:
+        row = await hub.db.fetchone(
+            "SELECT seq FROM messages WHERE kind='task_update'"
+            " AND json_extract(data,'$.task')=? ORDER BY seq DESC LIMIT 1",
+            (task_id,),
+        )
+        return await notices.audience(hub.db, row["seq"])
+
+    # the owner moves an unassigned card: the lead it now belongs to is told
+    k = (await add(t))["id"]
+    r = await t.call("owner", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200, r.text
+    assert lead_id in await rung(k)
+    # an assignee starting their own card is progress: nobody
+    mine = (await add(t, assignee="kg2-engineer-1"))["id"]
+    r = await t.call("e1", "PUT", f"/v1/tasks/{mine}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200, r.text
+    assert await rung(mine) == set()
+
+
 async def test_owner_moving_an_unassigned_task_on_a_team_without_a_lead_is_409(hub):
     t = await make_team(hub)
     k = (await add(t))["id"]
