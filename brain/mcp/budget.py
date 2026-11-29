@@ -13,6 +13,7 @@ SEARCH_TOKENS = 600
 NEIGHBOR_TOKENS = 400
 READ_TOKENS = 1500
 READ_CHARS = READ_TOKENS * 4
+LIST_TOKENS = 2000  # a page of list_notes / recent_changes / backlinks: about 20 rows
 PREVIEW_WORDS = 150
 MAX_HEADINGS = 40
 HEADING_CHARS = 1200  # of READ_CHARS: the heading list is part of the cap, not on top of it
@@ -27,21 +28,26 @@ HIT_KEYS = (
     "superseded",
     "superseded_by",
     "supersedes",
+    "stale",
 )
+# a listed note also says where and when (the console links it by web_url)
+LIST_KEYS = (*(k for k in HIT_KEYS if k != "score"), "path", "modified_time", "web_url", "relation")
+STALE_NOTE = "stale = past its review date or marked needs-verification: open the source if this does not answer it"
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 def search(
-    rows: list[dict[str, Any]], offset: int, budget: int = SEARCH_TOKENS
+    rows: list[dict[str, Any]],
+    offset: int,
+    budget: int = SEARCH_TOKENS,
+    keys: tuple[str, ...] = HIT_KEYS,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """(hits that fit from `offset`, the "N more" line). At least one hit when any is left."""
     hits: list[dict[str, Any]] = []
     used = 0
     for row in rows[offset:]:
-        hit: dict[str, Any] = {
-            k: row.get(k) for k in HIT_KEYS if row.get(k) not in (None, False, "")
-        }
+        hit: dict[str, Any] = {k: row.get(k) for k in keys if row.get(k) not in (None, False, "")}
         summary, score = hit.get("summary"), hit.get("score")
         if isinstance(summary, str):
             hit["summary"] = summary[:200]

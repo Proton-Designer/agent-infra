@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -29,6 +30,7 @@ FAIL_TTL_S = 15.0
 CALL_TIMEOUT_S = 8.0
 RECENT, UNRESOLVED = 10, 10
 SEARCH_K = 10
+_DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,200}")
 SearchFetch = Callable[[str], Awaitable[dict[str, Any]]]
 DRIVE_HOSTS = ("drive.google.com", "docs.google.com")
 Fetch = Callable[
@@ -131,7 +133,7 @@ def shape_search(raw: dict[str, Any]) -> list[dict[str, Any]]:
             "id": r["drive_id"] if isinstance(r.get("drive_id"), str) and len(r["drive_id"]) <= 200 else None,
             "title": clean(r.get("title"), 90), "type": clean(r.get("type"), 20), "domain": clean(r.get("domain"), 30),
             "when": ago(r["modified_time"]) if isinstance(r.get("modified_time"), str) else "",
-            "link": _drive_link(r.get("web_url")),
+            "link": _drive_link(r.get("web_url")) or _file_link(r.get("drive_id")),
         }
         for r in ((raw.get("results") or [])[:SEARCH_K])
         if isinstance(r, dict)
@@ -151,6 +153,13 @@ def _drive_link(url: Any) -> str | None:
         if u.scheme == "https" and (u.hostname or "") in DRIVE_HOSTS and len(url) < 300
         else None
     )
+
+
+def _file_link(drive_id: Any) -> str | None:
+    """A capped search hit (BRAIN_BUDGETS) has no web_url: Drive opens any file by its id."""
+    if not isinstance(drive_id, str) or not _DRIVE_ID.fullmatch(drive_id):
+        return None
+    return f"https://drive.google.com/open?id={drive_id}"
 
 
 def shape(raw: dict[str, Any]) -> dict[str, Any]:

@@ -38,7 +38,7 @@ _LUCENE_SPECIAL = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
 
 def pointer_cols(alias: str = "n") -> str:
     """The pointer columns for a :Note alias, plus `superseded` (status superseded, or an
-    outgoing SUPERSEDED_BY edge). Alias is a fixed identifier chosen here, never user input."""
+    outgoing SUPERSEDED_BY edge) and `stale` (needs verification, or a non-stable note past its review_after day). Alias is a fixed identifier chosen here, never user input."""
     return (
         f"{alias}.drive_id AS drive_id, {alias}.title AS title, {alias}.type AS type, "
         f"{alias}.summary AS summary, {alias}.tags AS tags, {alias}.path AS path, "
@@ -46,7 +46,9 @@ def pointer_cols(alias: str = "n") -> str:
         f"{alias}.domain AS domain, {alias}.status AS status, "
         f"(coalesce({alias}.status = 'superseded', false) "
         f"OR EXISTS {{ ({alias})-[:{c.rel('SUPERSEDED_BY')}]->() }}) "
-        "AS superseded"
+        "AS superseded, "
+        f"(coalesce({alias}.status = 'needs-verification', false) OR coalesce({alias}.review_after < toString(date()) "
+        f"AND coalesce({alias}.volatility, '') <> 'stable', false)) AS stale"
     )
 
 

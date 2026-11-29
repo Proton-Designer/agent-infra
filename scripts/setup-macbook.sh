@@ -137,5 +137,8 @@ elif have_key agent-hub-launcher; then
   unset tok; echo "added   brain -> $BRAIN_URL"
 else echo "skipped brain (no launcher token yet; rerun after step 2)"; fi
 
+say "transcript retention"
+if [ "$DRY" = 1 ]; then "$REPO/scripts/claude-retention.sh" --dry-run; else "$REPO/scripts/claude-retention.sh"; fi
+
 echo
 echo "Done. Open a NEW terminal (so ~/.zshenv applies), run 'claude', then follow docs/runbooks/macbook.md."
