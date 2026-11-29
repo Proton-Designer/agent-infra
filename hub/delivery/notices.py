@@ -42,13 +42,26 @@ def _said_to(me: str) -> str:
     )
 
 
+def _told_by_dm(me: str) -> str:
+    """A block is one event: whoever the hub DID DM "Blocked: ... is blocked on you" (the agent named, or the lead of the team
+    named) is not also pushed its task_update. Only the DM's existence counts: when it could not be sent (pause, budget), the update
+    is what tells them."""
+    return (
+        "(COALESCE(json_extract(m.data,'$.state'),'')='input_required'"
+        " AND COALESCE(json_extract(m.data,'$.note'),'') LIKE 'blocked on %'"
+        " AND EXISTS (SELECT 1 FROM members bm JOIN rooms br ON br.id=bm.room_id AND br.kind='dm'"
+        f" JOIN messages bd ON bd.room_id=br.id WHERE bm.agent_id={me} AND bd.seq > m.seq AND bd.sender_id=m.sender_id"
+        " AND json_extract(bd.data,'$.kind')='task_blocked' AND json_extract(bd.data,'$.task_id')=json_extract(m.data,'$.task')))"
+    )
+
+
 _FOR_LEAD = "COALESCE(json_extract(m.data,'$.state'),'') IN ('review','input_required','failed')"
 
 
 def rings_sql(me: str) -> str:
     """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. A task_update and a self-posted team card are filtered; anything else may."""
     return (  # one parenthesised condition: callers append it with AND
-        f"(NOT {_OWN_CARD} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
+        f"(NOT {_OWN_CARD} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND NOT {_told_by_dm(me)} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
         f" ON nr.id=nt.message_id WHERE nt.message_id=json_extract(m.data,'$.task')"
         f" AND (nt.assignee_id={me} OR nr.sender_id={me}))"
         f" OR ({_FOR_LEAD} AND EXISTS (SELECT 1 FROM tasks lt JOIN teams tm ON tm.id=lt.team_id"

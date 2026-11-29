@@ -45,3 +45,17 @@ async def test_peek_says_quiet_under_the_rule_except_for_ayman(hub):  # noqa: F8
     await dm(hub.admin)  # Ayman's own words get through
     got = await peek()
     assert got["from_ayman"] == 1 and got["quiet"] == 0
+
+
+@pytest.mark.asyncio
+async def test_what_peek_is_told_was_shown_comes_back_as_a_stub(hub):  # noqa: F811
+    """NOTICE-NOISE-2: the hooks pass the pushed ids to peek; the agent's next unread read does not repeat their text."""
+    token = await hub.make("w1")
+    other = await hub.make("w2")
+    body = "pushed already " * 10
+    r = await hub.client.post("/v1/dm/w1/messages", headers=hub.h(other), json={"body": body})
+    assert r.status_code < 300, r.text
+    mid = r.json()["id"]
+    await hub.client.get(f"/v1/inbox/peek?shown={mid}", headers=hub.h(token))
+    [got] = (await hub.client.get("/v1/inbox", headers=hub.h(token))).json()["messages"]
+    assert got["id"] == mid and got["content"].startswith("[already pushed")

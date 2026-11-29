@@ -26,7 +26,9 @@ FULL_SQL = (
     " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
     " OR json_extract(m.data,'$.to')=:me"
     f" OR {directive_sql()}"  # from the hub's delivery table, never from data
-    " OR EXISTS (SELECT 1 FROM messages p WHERE p.id IN (m.thread_root, m.caused_by) AND p.sender_id=:me)"
+    # a new task's caused_by is its lineage (service._lineage: the loop breaker's bookkeeping), not a reply to anyone
+    " OR EXISTS (SELECT 1 FROM messages p WHERE p.sender_id=:me AND (p.id=m.thread_root"
+    " OR (p.id=m.caused_by AND m.kind NOT IN ('task','handoff'))))"
     " OR EXISTS (SELECT 1 FROM messages mine WHERE mine.thread_root=m.thread_root AND mine.sender_id=:me)"  # I replied in it
     " OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.thread_root AND t.assignee_id=:me))"
 )
