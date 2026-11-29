@@ -124,6 +124,19 @@ def card(
     raise typer.Exit(hub_card.main([op, value]))
 
 
+@app.command("dispatch")
+def dispatch(
+    assignee: str = typer.Argument(..., help="the member to give it to"),
+    title: str = typer.Argument(..., help="short title (max 60)"),
+    spec: str = typer.Option(..., help="path of the spec file"),
+    team: str = typer.Option("", help="team id (needed when you are in more than one)"),
+) -> None:
+    """PIPELINE-TRUTH E: dispatch = card. Creates the card and wakes the assignee, as this session's own agent."""
+    from hub_teams.assets import hub_card
+
+    raise typer.Exit(hub_card.dispatch(assignee, title, spec, team))
+
+
 @app.command("pipeline-refs")
 def pipeline_refs(
     event: str = typer.Argument(..., help="merged | deployed"),

@@ -28,7 +28,7 @@ from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_va
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import truth
+from hub.teams import pipeline, truth
 from hub.teams.api import read_upload
 from hub.teams.service import (
     MAX_MEMBERS,
@@ -690,10 +690,29 @@ async def task_popup(
     task_id: str, request: Request, tid: str = "", ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """The task detail popup (TASK-195): a server-rendered partial loaded into a centered <dialog>."""
-    t = await source(request, ctx).task(_ok(task_id))
+    src = source(request, ctx)
+    t = await src.task(_ok(task_id))
     if t is None or (tid and t.get("team_id") not in (None, tid)):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
-    return render(request, "console/teams/_task_popup.html", t=t, td=td)
+    team = (
+        await src.team(t["team_id"]) if t.get("team_id") and t.get("stage") != "complete" else None
+    )
+    return render(request, "console/teams/_task_popup.html", t=t, td=td, team=team)
+
+
+@router.post("/work/tasks/{task_id}/reassign")
+async def task_reassign(
+    task_id: str,
+    request: Request,
+    assignee: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    try:
+        await pipeline.reassign(get_db(request), request.app.state, ctx, _ok(task_id), assignee)
+    except HubError as e:
+        return _err(str(e.detail), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
 @router.post("/work/directive-files", response_class=HTMLResponse)
