@@ -53,6 +53,7 @@ async def _record_update(
     state: str,
     note: str | None,
     result_ref: str | None,
+    assigned: bool = False,  # the card got its assignee with this update: it rings even though the state is progress
 ) -> dict[str, Any]:
     """Post a `task_update` message into the task's room (same transaction as the state change)."""
     async with c.execute(
@@ -64,6 +65,8 @@ async def _record_update(
     assert t is not None
     body = f"task {state}" + (f": {note}" if note else "")
     data = {"task": message_id, "state": state, "note": note, "result_ref": result_ref}
+    if assigned:
+        data["assigned"] = True
     cur2 = await c.execute(
         "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, created_at,"
         " expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -146,7 +149,9 @@ async def claim_task(
         if won.rowcount != 1:
             raise _err(409, "already_claimed", f"task is {row['state']}")
         await audit(c, ctx.agent_id, "task.claim", message_id)
-        posted = await _record_update(c, message_id, ctx.agent_id, "working", None, None)
+        posted = await _record_update(
+            c, message_id, ctx.agent_id, "working", None, None, assigned=row["assignee_id"] is None
+        )
     await _announce(db, notifier, ctx.agent_id, posted)
     out = {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
     from hub.teams import ledger  # lazy: the team rules read the delivery modules

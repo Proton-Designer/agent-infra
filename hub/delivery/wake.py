@@ -556,8 +556,12 @@ class WakeDispatcher:
         held = await quota.held(self.db, seq)  # TASK-237: no wake for what waits
         dm = row["rkind"] == "dm"
         if (
-            row["kind"] == "task_update"
-        ):  # only its assignee and poster; routine system moves ring nobody
+            row["kind"]
+            in (
+                "task_update",
+                "task",
+            )
+        ):  # notices.rings_sql: routine and progress updates, and self-posted team cards, ring nobody
             may = await notices.audience(self.db, seq)
             members = [m for m in members if m["agent_id"] in may]
         for m in members:
