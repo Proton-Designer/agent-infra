@@ -26,6 +26,11 @@ from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_fr
 from hub_teams.teardown import Teardown
 from hub_teams.tmuxio import SHELLS, Tmux
 
+ADOPTED_CHECKPOINT = (
+    "Checkpoint before compaction: write your current task and stage, commits, uncommitted files, exact next step and decisions to "
+    "{plan} with the Write tool, then end your turn. Start nothing else."
+)
+ADOPTED_OP_MAX_S = 1800  # a checkpoint that could never be followed up (someone kept typing) is dropped, not left to block the others
 CHECKPOINT = (
     "Checkpoint: save your work now. Update RESUME_PLAN-{agent}.md (current task and stage, commits, uncommitted files, exact next step, "
     "decisions, assumptions) and your LANE file, commit anything finished, then stop at the next safe boundary and end your turn."
@@ -102,6 +107,12 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
+        self._compact_at: dict[
+            str, dict[str, int]
+        ] = {}  # COMPACT-ENFORCE: team -> member -> threshold, from the hub
+        self._net_written: dict[
+            str, dict[str, int]
+        ] = {}  # ... the thresholds the launch files were last written with
         self.procs = procs
         self._live: dict[
             str, dict[str, bool]
@@ -901,6 +912,8 @@ class TeamSupervisor:
             self.check_identity(spec, status, now)
             self.check_dialogs(spec, now)
             self.observe(spec, status, now)
+            if status == "running" and not self._held(spec):
+                self.compact_adopted(spec, now)
             self.ring_doorbells(spec, status, self.reg.memory(spec.slug))
             return
         self.check_identity(spec, status, now)
@@ -1039,6 +1052,90 @@ class TeamSupervisor:
             self.log("crashloop_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
         self.log("member_crashloop", team=spec.slug, member=m.agent_id, crashes_10min=crashes)
 
+    def _free_to_type(self, spec: TeamSpec, m: Member) -> bool:
+        """An adopted pane may be someone's chat (Ayman types to the lead): only a waiting one with NOTHING typed, no dialog, and
+        still the same a moment later."""
+        first = self._pane(spec, m)
+        if (
+            policies.pane_busy(first)
+            or policies.pane_compacting(first)
+            or dialogs.showing_dialog(first)
+        ):
+            return False
+        if not identity.input_is_empty(self._styled(spec, m)):
+            return False
+        time.sleep(DOORBELL_SETTLE_S)
+        return self._pane(spec, m) == first and identity.input_is_empty(self._styled(spec, m))
+
+    def compact_adopted(self, spec: TeamSpec, now: float) -> None:
+        """COMPACT-ENFORCE: an adopted team is compacted too, at each member's `compact_at_pct` (from the hub), by the managed
+        team's own decision and state machine. The team's compaction policy `off` opts it out. Never /clear, never while anything
+        is typed, and a member whose context is unknown is left alone."""
+        limits = self._compact_at.get(spec.slug) or {}
+        if limits and limits != self._net_written.get(spec.slug) and spec.team_dir.is_dir():
+            for m in (
+                spec.members
+            ):  # the native net in each launch script takes effect at that member's next start
+                self.launcher.write_files(spec, m)
+            self._net_written[spec.slug] = dict(limits)
+        mem = self.reg.memory(spec.slug)
+        ops = mem.setdefault("ops", {})
+        compacting_now = any(op.get("phase") for op in ops.values())
+        for m in spec.members:
+            if not self._adopted_alive(spec, m):
+                continue
+            op = ops.get(m.agent_id)
+            limit = limits.get(m.agent_id)
+            if not op and not isinstance(limit, int):
+                continue
+            pane = self._pane(spec, m)
+            busy = policies.pane_busy(pane) or policies.pane_compacting(pane)
+            pct = self._pct(m, pane, spec)
+            if op:
+                if now - op.get("since", now) > ADOPTED_OP_MAX_S:
+                    ops.pop(m.agent_id)
+                    mem.setdefault("last_compaction", {})[m.agent_id] = now
+                    continue
+                if op["phase"] == "checkpoint" and not self._free_to_type(spec, m):
+                    continue
+                self._advance_op(spec, m, op, mem, pct, busy, now)
+                if m.agent_id not in mem["ops"] and not busy:
+                    # compacted (or given up): a session that ended its turn for it is told to go on
+                    if self._free_to_type(spec, m):
+                        self._tell(spec, m, RESUME_TEXT)
+                continue
+            assert limit is not None
+            if pct is None:
+                continue
+            pol = replace(
+                spec.policies,
+                compaction_lead_pct=limit,
+                compaction_members_pct=limit,
+                compaction_mode="compact",
+            )
+            last = float(mem.get("last_compaction", {}).get(m.agent_id, 0))
+            dec = policies.compaction_decision(m, pct, not busy, pol, now, last, compacting_now)
+            if dec.kind == "none" or not self._free_to_type(spec, m):
+                continue
+            ops[m.agent_id] = {
+                "phase": "checkpoint",
+                "mode": dec.kind,
+                "since": now,
+                "pct": pct,
+                "reason": dec.reason,
+            }
+            plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
+            self._tell(spec, m, ADOPTED_CHECKPOINT.replace("{plan}", str(plan)))
+            compacting_now = True
+            self.log(
+                "compaction_started",
+                team=spec.slug,
+                member=m.agent_id,
+                mode=dec.kind,
+                reason=dec.reason,
+            )
+        self.reg.save_memory(spec.slug, mem)
+
     # ------------------------------------------------------------------ compaction state machine (never blocks the loop)
     def _advance_op(
         self,
@@ -1164,6 +1261,14 @@ class TeamSupervisor:
             self.launcher.dev_channel = out.get("team_dev_channel") is True
             self.launcher.pipeline_truth = out.get("pipeline_truth") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
+            got = out.get("compact_at")
+            limits = (
+                {str(a): v for a, v in got.items() if isinstance(v, int)}
+                if isinstance(got, dict)
+                else {}
+            )
+            self._compact_at[spec.slug] = limits
+            self.launcher.compact_at.update(limits)
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list

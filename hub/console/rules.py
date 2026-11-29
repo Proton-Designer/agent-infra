@@ -42,9 +42,10 @@ SCOPE_NAMES = {
     "agent": "Agent",
 }
 ENFORCEMENT = {
-    "tools": ("Tools", "The agent's tools refuse it"),
-    "hub": ("Hub", "The hub enforces it"),
-    "reminder": ("Reminder", "The agent is told; nothing blocks it"),
+    "tools": ("Enforced by hub", "The hub's hooks refuse it at the agent's tools"),
+    "hub": ("Enforced by hub", "The hub itself applies it"),
+    "net": ("Safety net", "The agent is told, and the hub acts or flags when it is missed"),
+    "reminder": ("Reminder only", "The agent is told; nothing blocks it"),
     "na": ("n/a", "Does not apply on this platform"),
 }
 OWNER_NOTE = (

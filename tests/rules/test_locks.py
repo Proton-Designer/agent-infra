@@ -132,6 +132,20 @@ async def test_an_unlocked_team_row_is_not_turned_into_a_floor_by_the_team_setti
         assert (mine["value"], mine["locked"]) == (False, False)
 
 
+def test_no_rule_that_is_only_text_looks_enforced():
+    from hub.console.rules import ENFORCEMENT
+    from hub.rules.catalog import CATALOG
+
+    assert {ENFORCEMENT[e][0] for e in ("tools", "hub")} == {"Enforced by hub"}
+    assert ENFORCEMENT["net"][0] == "Safety net" and ENFORCEMENT["reminder"][0] == "Reminder only"
+    for entry in CATALOG.values():
+        assert set(entry.enforced) <= set(ENFORCEMENT), entry.key
+    for key in ("commit_identity", "owner_notify", "report_max_lines", "no_questions_to_owner"):
+        assert CATALOG[key].enforcement()["claude_code"] == "reminder", key
+    for key in ("compact_at_pct", "pipeline_hygiene", "max_tasks_in_flight"):
+        assert CATALOG[key].enforcement()["claude_code"] == "net", key
+
+
 async def test_the_hash_covers_how_a_rule_is_enforced(tmp_path, monkeypatch):
     import dataclasses
 
@@ -144,7 +158,7 @@ async def test_the_hash_covers_how_a_rule_is_enforced(tmp_path, monkeypatch):
             CATALOG, "no_subagents", dataclasses.replace(entry, enforced=("reminder",) * 5)
         )
         assert (await service.resolve_agent(db, ENG))["hash"] != before["hash"]
-        assert CATALOG["compact_at_pct"].enforcement()["claude_code"] == "reminder"
+        assert CATALOG["compact_at_pct"].enforcement()["claude_code"] == "net"
 
 
 async def test_one_agent_that_cannot_be_resolved_does_not_silence_the_others(tmp_path, monkeypatch):

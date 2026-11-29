@@ -318,7 +318,7 @@ async def test_agent_drawer_has_a_rules_tab_with_drift_and_override(hub, fake):
     drawer = (await c.get("/dashboard/agents/w1/drawer")).text
     assert 'hx-get="/dashboard/agents/w1/rules"' in drawer
     tab = (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
-    for part in ("Out of date", "bbbbbbbb", "aaaaaaaa", "No subagents", "Tools", "Override for", "Open in Rules",
+    for part in ("Out of date", "bbbbbbbb", "aaaaaaaa", "No subagents", "Enforced by hub", "Override for", "Open in Rules",
                  "/dashboard/rules/base?layer=agent%3Aw1"):  # fmt: skip
         assert part in tab, part
     fake.preview["loaded_hash"] = fake.preview["hash"]
