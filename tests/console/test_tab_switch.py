@@ -130,4 +130,4 @@ def test_polls_swap_only_what_changed_in_a_browser() -> None:
     if not b:
         pytest.skip("no Chromium-family browser installed")
     res = run_page(b, Path(__file__).parent / "js" / "poll_test.html")
-    assert res["n"] >= 16 and res["fails"] == [], res
+    assert res["n"] >= 17 and res["fails"] == [], res

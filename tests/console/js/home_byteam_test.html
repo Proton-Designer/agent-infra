@@ -1,0 +1,59 @@
+<!doctype html><meta charset="utf-8"><title>home sort buttons against the real poll handling</title>
+<pre id="out">PENDING</pre>
+<div id="hm-cards-region" hx-get="/home" hx-trigger="refresh, every 1s" hx-select="#needs" hx-swap="innerHTML"></div>
+<script>
+// the real htmx, os.js and home.js; only the server is pretended, and it answers the same card every time
+var ROW = function (n, since) { return '<details class="ny-it" data-since="' + since + '" id="r' + n + '"><summary>' + n + '</summary></details>'; };
+var CARD = '<section class="hm-needs" id="needs"><div class="ny-head"><button data-ny-sort="team" aria-pressed="true">By team</button><button data-ny-sort="oldest" aria-pressed="false">Oldest</button></div>'
+  + '<div class="ny-groups">' + ROW("new", "2026-11-02") + ROW("old", "2026-11-01") + '</div><div class="ny-flat"></div></section>';
+window.XMLHttpRequest = function () {
+  var x = this;
+  x.upload = { addEventListener: function () {} };
+  x.addEventListener = function () {};
+  x.open = function (verb, path) { x.responseURL = path; };
+  x.setRequestHeader = x.overrideMimeType = x.abort = function () {};
+  x.getAllResponseHeaders = function () { return ""; };
+  x.getResponseHeader = function () { return null; };
+  x.send = function () { setTimeout(function () { x.status = 200; x.response = x.responseText = CARD; x.onload(); }, 5); };
+};
+try { localStorage.setItem("needsSort", "team"); } catch (e) {}
+document.getElementById("hm-cards-region").innerHTML = CARD;
+</script>
+<script src="../../../hub/dashboard/static/htmx.min.js"></script>
+<script src="../../../hub/dashboard/static/os.js"></script>
+<script src="../../../hub/dashboard/static/home.js"></script>
+<script>
+(function () {
+  var fails = [], n = 0, seen = [];
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function rows(where) { return [].map.call(document.querySelectorAll("#needs " + where + " .ny-it"), function (r) { return r.id; }).join(); }
+  function answered() { var at = seen.length; return new Promise(function (r) { (function look() { if (seen.length > at) setTimeout(r, 80); else setTimeout(look, 10); })(); }); }
+  function press(sort) { document.querySelector('[data-ny-sort="' + sort + '"]').click(); }
+  document.addEventListener("htmx:beforeSwap", function (e) { var d = e.detail; setTimeout(function () { seen.push(d.shouldSwap); }, 0); });
+  (async function () {
+    try {
+      await answered(); await answered();
+      ok(seen[seen.length - 1] === false, "a timed poll that brings the same card swaps nothing");
+      press("oldest");
+      ok(rows(".ny-flat") === "rold,rnew", "Oldest: one list, oldest first");
+      await answered();
+      ok(rows(".ny-flat") === "rold,rnew", "still Oldest after a poll");
+      press("team");
+      await answered();
+      ok(rows(".ny-groups") === "rnew,rold" && rows(".ny-flat") === "", "By team brings the groups back though the card did not change");
+      ok(!document.getElementById("needs").classList.contains("oldest"), "and leaves the oldest view");
+      press("oldest");
+      ok(rows(".ny-flat") === "rold,rnew", "Oldest again");
+      // another request into the same part of the page (a "show hidden" button) must not leave the poll thinking nothing changed
+      press("team"); await answered(); await answered();
+      var before = document.getElementById("needs");
+      htmx.ajax("GET", "/home?hidden=1", { target: "#needs", swap: "outerHTML", select: "#needs" });
+      await answered(); before = document.getElementById("needs");
+      await answered();
+      ok(document.getElementById("needs") !== before, "the next poll draws its own view again");
+    } catch (e) { fails.push(String(e && e.stack || e)); }
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  })();
+})();
+</script>

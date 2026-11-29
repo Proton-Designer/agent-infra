@@ -270,13 +270,15 @@
   });
 })();
 
-/* CONSOLE-TAB-GLITCH: a poll that brings what is already shown swaps nothing; a [data-steady] region whose shape is unchanged gets
+/* CONSOLE-TAB-GLITCH: a timed poll that brings what is already shown swaps nothing (a request someone asked for always swaps); a [data-steady] region whose shape is unchanged gets
    only its changed text and attributes written, so an opened fold, the focus and the scroll position stay. And a tapped tab answers
    at once on iOS (:active needs a touch listener). */
 (function () {
   "use strict";
   var doc = document, byId = {}, byNode = new WeakMap();
   doc.addEventListener("touchstart", function () {}, { passive: true });
+  // the timer's own request carries no event; a button, `htmx.trigger(…, "refresh")` or a pushed refresh does
+  function timed(c) { return !!c && c.verb === "get" && !c.triggeringEvent && /\bevery /.test(c.elt.getAttribute("hx-trigger") || ""); }
   function keep(t, v) { if (t.id) byId[t.id] = v; else byNode.set(t, v); }
   function shaped(a, b) {  // same nodes in the same order (a live region's own text is the viewer's, left alone)
     if (a.nodeName !== b.nodeName) return false;
@@ -295,7 +297,8 @@
   }
   doc.body.addEventListener("htmx:beforeRequest", function (e) {
     var c = e.detail.requestConfig;
-    if (c && c.verb !== "get") { byId = {}; byNode = new WeakMap(); }  // an action may change what any region shows
+    // anything but a timer may change what a region shows (an action, a "show hidden", a sort button): forget what was last seen
+    if (c && !timed(c)) { byId = {}; byNode = new WeakMap(); }
   });
   doc.body.addEventListener("htmx:beforeSwap", function (e) {
     var d = e.detail, c = d.requestConfig, t = d.target;
@@ -305,9 +308,9 @@
       var all = doc.createElement("template"); all.innerHTML = shown;
       var part = all.content.querySelector(sel); if (part) shown = part.outerHTML;
     }
-    var now = c.path + "\n" + shown, poll = /\bevery /.test(c.elt.getAttribute("hx-trigger") || "");
+    var now = c.path + "\n" + shown, poll = timed(c);
     var before = t.id ? byId[t.id] : byNode.get(t);
-    keep(t, now);  // every GET into a region counts, so a different one (a filter, "show hidden") is never mistaken for no change
+    keep(t, now);
     if (!poll) return;
     if (before === now) { d.shouldSwap = false; return; }
     if (!t.hasAttribute("data-steady")) return;

@@ -15,3 +15,11 @@ def test_the_oldest_sort_survives_a_refresh() -> None:
         pytest.skip("no Chromium-family browser installed")
     res = run_page(b, Path(__file__).parent / "js" / "home_sort_test.html")
     assert res["n"] == 15 and res["fails"] == [], res
+
+
+def test_both_sort_buttons_work_with_unchanged_polls() -> None:
+    b = find_browser()
+    if not b:
+        pytest.skip("no Chromium-family browser installed")
+    res = run_page(b, Path(__file__).parent / "js" / "home_byteam_test.html")
+    assert res["n"] == 7 and res["fails"] == [], res

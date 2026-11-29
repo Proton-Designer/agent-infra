@@ -13,7 +13,7 @@
   function swaps(id, body, opts) {
     opts = opts || {};
     var t = document.getElementById(id), elt = opts.elt || t;
-    var d = { shouldSwap: true, target: t, serverResponse: body, requestConfig: { verb: "get", path: opts.path || "/p/" + id, elt: elt } };
+    var d = { shouldSwap: true, target: t, serverResponse: body, requestConfig: { verb: "get", path: opts.path || "/p/" + id, elt: elt, triggeringEvent: opts.event } };
     t.dispatchEvent(new CustomEvent("htmx:beforeSwap", { bubbles: true, detail: d }));
     return d.shouldSwap;
   }
@@ -22,6 +22,7 @@
     ok(swaps("list", "<p>a</p>"), "the first poll swaps");
     ok(!swaps("list", "<p>a</p>"), "the same answer again swaps nothing");
     ok(swaps("list", "<p>b</p>"), "a new answer swaps");
+    ok(swaps("list", "<p>b</p>", { event: new Event("refresh") }), "a refresh someone asked for swaps even when nothing changed");
     act();
     ok(swaps("list", "<p>b</p>"), "after an action the region is drawn again");
     var button = document.createElement("button");
