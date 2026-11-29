@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""osascript that never hangs on a missing macOS permission. Same arguments as osascript (and stdin).
+
+On "not authorized" (-1743, -1744), "not allowed assistive access", or no answer within OSA_TIMEOUT_S (30), it exits 77 and tells
+Ayman ONCE (a hub DM, so it is on Home under "Needs you"; at most one per target app per day). Standard library only."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+NEEDS = 77
+AGAIN_S = 86400
+BLOCKED = re.compile(
+    r"-174[34]\b|not authori[sz]ed to send apple events|not allowed (to send keystrokes|assistive access)|-25211\b", re.I
+)
+APP = re.compile(r'application(?:\s+id)?\s+"([A-Za-z0-9 ._-]{1,60})"')
+
+
+def state_file() -> Path:
+    base = os.environ.get("HUB_PIPELINE_STATE") or "~/.local/state/agent-hub"
+    return Path(base).expanduser() / "mac-permission.json"
+
+
+def target(args: list[str], script: str) -> str:
+    found = APP.search("\n".join([*args, script]))
+    return found[1] if found else "an app"
+
+
+def tell_owner(app: str, why: str) -> bool:
+    """True when a message was sent now. Quiet when already said today, or without a token (the caller still gets 77)."""
+    path = state_file()
+    try:
+        said = json.loads(path.read_text())
+    except (OSError, ValueError):
+        said = {}
+    if time.time() - float(said.get(app, 0)) < AGAIN_S:
+        return False
+    token = os.environ.get("HUB_TOKEN", "").strip()
+    url = os.environ.get("HUB_URL", "http://127.0.0.1:8700").rstrip("/")
+    parts = urllib.parse.urlsplit(url)
+    if not token or (parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost", "::1")):
+        return False
+    who = os.environ.get("AGENT_TEAM_AGENT", "an agent")
+    text = (
+        f"Needs a macOS permission: {who} wants to control {app} and {why}. At the Mac (or Screen Sharing), allow it for the "
+        "agent host in System Settings > Privacy & Security > Automation, or run permissions-warmup --grant."
+    )
+    owner = os.environ.get("HUB_OWNER_ID", "ayman")
+    req = urllib.request.Request(
+        f"{url}/v1/dm/{urllib.parse.quote(owner)}/messages",
+        json.dumps({"body": text, "data": {"kind": "mac_permission", "app": app}}).encode(),
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+            if r.status >= 300:
+                return False
+    except OSError:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**said, app: time.time()}))
+    except OSError:
+        pass
+    return True
+
+
+def main(argv: list[str]) -> int:
+    script = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    try:
+        limit = float(os.environ.get("OSA_TIMEOUT_S", "30"))
+    except ValueError:
+        limit = 30.0
+    binary = os.environ.get("OSA_BINARY", "/usr/bin/osascript")
+    try:
+        done = subprocess.run([binary, *argv], input=script, capture_output=True, text=True, timeout=limit, check=False)
+    except subprocess.TimeoutExpired:
+        why, code, out, err = f"macOS did not answer in {limit:.0f} s (a dialog may be waiting)", NEEDS, "", ""
+    else:
+        out, err, code = done.stdout, done.stderr, done.returncode
+        if code == 0 or not BLOCKED.search(err):
+            sys.stdout.write(out)
+            sys.stderr.write(err)
+            return code
+        why, code = "macOS has not allowed it", NEEDS
+    app = target(argv, script)
+    told = tell_owner(app, why)
+    sys.stderr.write(err)
+    print(f"osa: needs a macOS permission for {app}: {why}{' (Ayman told)' if told else ''}", file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

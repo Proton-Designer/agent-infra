@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Start a tmux session from AgentHost, so what runs in it asks macOS as AgentHost:
+#   mac-control/agent-host/agent-host new-session -d -s agent-infra
+# Only a NEW tmux server gets this: sessions of a server that is already running keep their old host.
+set -euo pipefail
+app="${AGENT_HOST_APP:-$HOME/Applications/AgentHost.app}"
+[ -x "$app/Contents/MacOS/AgentHost" ] || { echo "no $app: run mac-control/agent-host/build.sh first" >&2; exit 3; }
+tmux="$(command -v tmux)" || { echo "tmux not found" >&2; exit 3; }
+exec open -g -n -a "$app" --args "$tmux" "$@"

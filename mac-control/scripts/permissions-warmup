@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""macOS permissions of whatever hosts this process (AgentHost, a terminal, tmux): Automation per app, and Accessibility.
+
+    permissions-warmup --check      says granted / denied / not asked per app. Never shows a prompt, sends nothing.
+    permissions-warmup --grant      asks macOS for each one, so a dialog appears: AT THE DESK ONLY, by Ayman, who clicks. Refused
+                                    without a terminal and a typed "yes", so no agent can raise dialogs on an empty screen.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import subprocess
+import sys
+from collections.abc import Callable
+
+APPS = (
+    ("Finder", "com.apple.finder"), ("System Events", "com.apple.systemevents"), ("Microsoft Edge", "com.microsoft.edgemac"),
+    ("Safari", "com.apple.Safari"), ("Notes", "com.apple.Notes"), ("Calendar", "com.apple.iCal"),
+    ("Reminders", "com.apple.reminders"), ("Mail", "com.apple.mail"), ("Messages", "com.apple.MobileSMS"),
+    ("Music", "com.apple.Music"), ("Terminal", "com.apple.Terminal"), ("Ghostty", "com.mitchellh.ghostty"),
+)
+STATES = {0: "granted", -1743: "denied", -1744: "not asked", -600: "not running (not checked)", -1728: "not installed"}
+FRAMEWORKS = "/System/Library/Frameworks/"
+
+
+class AEDesc(ctypes.Structure):
+    _pack_ = 2  # the Apple Event headers use 2-byte alignment
+    _fields_ = [("type", ctypes.c_uint32), ("handle", ctypes.c_void_p)]
+
+
+def four(code: str) -> int:
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+def automation(bundle_id: str, ask: bool) -> int:
+    """OSStatus of AEDeterminePermissionToAutomateTarget. With ask=False macOS never shows anything."""
+    ae = ctypes.CDLL(FRAMEWORKS + "CoreServices.framework/CoreServices")
+    desc, data = AEDesc(), bundle_id.encode()
+    err = ae.AECreateDesc(ctypes.c_uint32(four("bund")), data, ctypes.c_long(len(data)), ctypes.byref(desc))
+    if err:
+        return err
+    fn = ae.AEDeterminePermissionToAutomateTarget
+    fn.restype = ctypes.c_int32
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_bool]
+    try:
+        return fn(ctypes.byref(desc), four("****"), four("****"), ask)
+    finally:
+        ae.AEDisposeDesc(ctypes.byref(desc))
+
+
+def accessibility() -> bool:
+    ax = ctypes.CDLL(FRAMEWORKS + "ApplicationServices.framework/ApplicationServices")
+    ax.AXIsProcessTrusted.restype = ctypes.c_bool
+    return bool(ax.AXIsProcessTrusted())
+
+
+def report(probe: Callable[[str, bool], int], trusted: Callable[[], bool], ask: bool) -> list[str]:
+    lines = []
+    for name, bundle in APPS:
+        code = probe(bundle, ask)
+        lines.append(f"{name:<16} {STATES.get(code, f'unknown ({code})')}")
+    lines.append(f"{'Accessibility':<16} {'granted' if trusted() else 'not granted'}")
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    if sys.platform != "darwin":
+        print("macOS only", file=sys.stderr)
+        return 2
+    if argv == ["--check"]:
+        print("\n".join(report(automation, accessibility, False)))
+        return 0
+    if argv == ["--grant"]:
+        if not sys.stdin.isatty():
+            print("NEEDS USER: run `permissions-warmup --grant` yourself, in a terminal, at the desk.", file=sys.stderr)
+            return 3
+        if input("macOS will show one dialog per app. Are you at this Mac's screen? Type yes: ").strip() != "yes":
+            return 3
+        for _, bundle in APPS:  # a dialog can only be asked about a running app
+            subprocess.run(["open", "-g", "-j", "-b", bundle], capture_output=True, check=False)
+        print("\n".join(report(automation, accessibility, True)))
+        if not accessibility():
+            print("Accessibility: System Settings > Privacy & Security > Accessibility, switch the host app on.")
+        return 0
+    print("usage: permissions-warmup --check | --grant", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

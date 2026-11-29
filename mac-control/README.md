@@ -77,6 +77,27 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.trycua.cua-driver.pl
 cua-driver status    # shows the active permission mode
 ```
 
+## Grants for agents that script apps (added 2026-11-28)
+
+macOS ties an Automation grant to the signature of the app that is *responsible* for the process. Agent sessions run inside Homebrew `tmux`, which is ad-hoc signed, so every upgrade looked like a new app and every grant was asked again. No MDM, so nothing can be granted by profile: only a person's click grants.
+
+| Piece | What it does |
+|---|---|
+| `agent-host/build.sh` | builds `~/Applications/AgentHost.app` (bundle id `local.agent-infra.agent-host`) and signs it with the local identity `AgentHost Local Signing` |
+| `agent-host/agent-host <tmux args>` | starts a tmux session from AgentHost, which stays running while that tmux server has sessions |
+| `agent-host/sign-tmux.sh` | fallback if macOS still asks as `tmux`: signs the installed tmux with the same identity (rerun after `brew upgrade tmux`; `brew pin tmux` is on) |
+| `scripts/permissions-warmup --check` | granted / denied / not asked per app, and Accessibility, for the host it runs under; never prompts |
+| `scripts/permissions-warmup --grant` | raises each dialog; at the desk, by Ayman (refused without a terminal and a typed `yes`) |
+| `bin/osa` | `osascript` for agents: a missing grant or no answer in 30 s exits 77 and sends Ayman one note per app per day (it shows under Needs you) |
+
+**Ayman, once, at the desk** (nothing here is done by an agent):
+1. Keychain Access > Certificate Assistant > Create a Certificate: name `AgentHost Local Signing`, Self Signed Root, Code Signing.
+2. `mac-control/agent-host/build.sh`
+3. Quit the tmux servers to be moved, then start them again through `mac-control/agent-host/agent-host new-session -d -s <name> ...`. A server already running keeps its old host.
+4. In one of those sessions, from the desk: `mac-control/scripts/permissions-warmup --grant`, and click Allow. Then `--check`.
+
+**Not yet verified:** whether macOS attributes a tmux server started this way to AgentHost (that is what the dialogs in step 4 will name). If they say `tmux`, run `agent-host/sign-tmux.sh` and restart the servers.
+
 ## Layers on top of Cua (added 2026-11-21)
 
 | Layer | What it gives agents | How |
