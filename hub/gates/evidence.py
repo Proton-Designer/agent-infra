@@ -171,18 +171,14 @@ def done_when(text: str) -> str:
     return _plain(m[1]) if m else ""
 
 
-async def proof(db: Database, task_id: str) -> str:
-    """ "" when the card may be Done on the evidence, else what is missing (the gate's own words, never message text)."""
+async def proof(db: Database, task_id: str, mover: str = "") -> str:
+    """ "" when `mover` may move the card to Done on the evidence, else what is missing (the gate's own words, never message text)."""
     if await db.fetchone(
         "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data,'$.task')=?"
         " AND (json_extract(data,'$.note') LIKE 'merged %' OR json_extract(data,'$.note') LIKE 'deployed %')",
         (task_id,),
     ):
         return ""
-    from hub.teams import truth  # lazy: the team modules read the gates
-
-    if any(d["ready"] for d in await truth.deliverables(db, task_id)):
-        return ""  # a card whose work is a file (`deliverable:`), in review, and the file is there
     t = await db.fetchone(
         "SELECT t.assignee_id, t.claimed_at, m.created_at, m.body, g.definition_of_done AS dod, g.details AS gd"
         " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN goals g ON g.id=t.goal_id WHERE t.message_id=?",
@@ -190,6 +186,13 @@ async def proof(db: Database, task_id: str) -> str:
     )
     if t is None:
         return ""
+    from hub.teams import truth  # lazy: the team modules read the gates
+
+    if any(d["ready"] for d in await truth.deliverables(db, task_id)):
+        # a file proves nothing by existing (its assignee named it): it counts only when someone else ACCEPTS it
+        if mover and mover != t["assignee_id"]:
+            return ""
+        return "a deliverable is done when the lead or Ayman accepts it, not by its own assignee"
     wanted = done_when(t["body"] or "") or done_when(f"{t['dod'] or ''}\n{t['gd'] or ''}")
     if not wanted:
         return (
@@ -215,7 +218,7 @@ async def proof(db: Database, task_id: str) -> str:
 
 async def on_complete(db: Database, notifier: Any, agent_id: str, task_id: str) -> None:
     """An agent (never the owner) moves a card to Done. Raises (422) where the gate refuses."""
-    if not gates.ON or not (lacking := await proof(db, task_id)):
+    if not gates.ON or not (lacking := await proof(db, task_id, agent_id)):
         return
     verdict = await gates.check(db, notifier, "proof_done", agent_id, lacking, task_id=task_id)
     if verdict.blocked:

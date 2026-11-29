@@ -249,4 +249,8 @@ async def test_a_deliverable_card_in_review_with_its_file_needs_no_other_evidenc
     await t.call("e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "review"})
     assert await evidence.proof(hub.db, task)  # no file yet
     (tmp_path / "design.md").write_text("x")
-    assert await evidence.proof(hub.db, task) == ""
+    assert "accepts it" in await evidence.proof(hub.db, task, E1)  # never on its own say-so
+    assert await evidence.proof(hub.db, task, "kg2-lead-1") == ""
+    await gates.set_mode(hub.db, "ayman", "proof_done", "enforce")
+    assert (await done(t, task)).status_code == 422
+    assert (await done(t, task, who="lead")).status_code == 200
