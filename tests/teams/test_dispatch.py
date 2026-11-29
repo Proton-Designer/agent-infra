@@ -7,6 +7,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from hub.gates import directive_fields
 from hub_teams.assets import hub_card
 from tests.console.test_console import HX, login
 from tests.delivery.conftest import hub  # noqa: F401
@@ -88,15 +89,41 @@ def test_dispatch_creates_the_card_for_the_assignee(monkeypatch, capsys, tmp_pat
     monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("HUB_TOKEN", "t")
     spec = tmp_path / "SPEC.md"
-    spec.write_text("do it")
+    spec.write_text(
+        "# Build\n- done_when: tests pass\n  may_touch: hub/x\nreturn_format: branch @sha\n"
+    )
     try:
         assert hub_card.main(["dispatch", E2, "Build the thing", "--spec", str(spec)]) == 0
     finally:
         server.shutdown()
-    assert capsys.readouterr().out.strip() == "CARD1"
+    said = capsys.readouterr()
+    assert said.out.strip() == "CARD1" and said.err == ""
+    details = f"Spec: {spec}\ndone_when: tests pass\nmay_touch: hub/x\nreturn_format: branch @sha"
     assert Hub.seen[-1] == (
         "POST",
         "/v1/teams/kg2/tasks",
-        {"title": "Build the thing", "details": f"Spec: {spec}", "assignee": E2},
+        {"title": "Build the thing", "details": details, "assignee": E2},
     )
+    assert directive_fields.missing(details) == []  # enforce mode would take it
     assert hub_card.main(["dispatch", E2, "no spec"]) == 2
+
+
+def test_dispatch_takes_the_fields_from_options_and_makes_nothing_up(monkeypatch, capsys, tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("HUB_TOKEN", "t")
+    spec = tmp_path / "SPEC.md"
+    spec.write_text("done_when: from the file\n")
+    base = ["dispatch", E2, "T", "--spec", str(spec), "--team", "kg2"]
+    try:
+        assert hub_card.main([*base, "--done-when", "given wins", "--may-touch", "a b"]) == 0
+        sent = Hub.seen[-1][2]["details"]
+        err = capsys.readouterr().err
+        assert hub_card.main([*base, "--nonsense", "x"]) == 2
+    finally:
+        server.shutdown()
+    assert (
+        "done_when: given wins" in sent and "may_touch: a b" in sent and "return_format" not in sent
+    )
+    assert "no return_format" in err
