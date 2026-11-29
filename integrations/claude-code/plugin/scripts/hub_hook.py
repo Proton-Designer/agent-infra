@@ -1159,7 +1159,7 @@ def cmd_member_prompt(data: dict[str, Any]) -> int:
     token = _rules_token(sid) if sid else None
     if sid:  # a new turn resets the doorbell's rewake cap, as the plugin's prompt-submit does
         (state_dir() / f"{sid}.rewakes").unlink(missing_ok=True)
-    if token and (peek := peek_line(token)) and peek[1]:
+    if token and (peek := peek_line(token, shown_ids(data))) and peek[1]:
         print(peek[1])
     return 0
 
@@ -1398,16 +1398,17 @@ def cmd_member_stop(data: dict[str, Any]) -> int:
     if line := admission_line(data, token) or claim_line(data, token):
         print(json.dumps({"decision": "block", "reason": line}))
         return 0
-    if not (peek := peek_line(token)) or peek[2]:
+    if not (peek := peek_line(token, shown_ids(data))) or peek[2]:
         return 0
-    n, line, _ = peek
+    n, line, _, top = peek
     mark = state_dir() / f"{sid}.peek"
     before = _read_count(mark)
     try:
         write_private(mark, str(n))
     except OSError:
         return 0
-    if n > before:
+    if n > before and not (top and top <= announced(sid)):
+        announce(sid, top)
         print(json.dumps({"decision": "block", "reason": line}))
     return 0
 
@@ -1718,25 +1719,96 @@ def brain_index_brief(token: str, source: str) -> str:
     return ("\n" + text[:40_000]) if text else ""
 
 
-def peek_line(token: str) -> tuple[int, str, bool] | None:
-    """TASK-228: (how many need me, the one line to show: "" when nothing does, quiet: do not continue a turn). Counts only. None: the peek hook is off, or the
+SHOWN_TAIL_BYTES = 4_000_000
+SHOWN_MAX = 100
+PUSH_SETTLE_S = 3.0
+# the header line of a pushed block, in either shape (hub_channel/push.py compact_text and compact.py): never a quoted "| " line
+_SHOWN_HEAD = re.compile(r"^(?:\[hub\] .*\bmsg |#\d+ .*\bid:)([0-9A-Z]{26})\b", re.M)
+
+
+def nudge_line(n: int, owner: int = 0) -> str:
+    """The one text that says messages wait, whichever hook says it."""
+    return (
+        f"hub: {n} for you" + (f" ({owner} from Ayman)" if owner > 0 else "") + " - call read_inbox"
+    )
+
+
+def _channel_text(entry: Any) -> str:
+    """The text of a hub channel event the session displayed: delivered while idle (a user entry) or mid-turn (a queued
+    command), both stamped origin.kind=channel by Claude Code. "" for anything else, whatever the text claims."""
+    if not isinstance(entry, dict):
+        return ""
+    if entry.get("type") == "user":
+        origin, text = entry.get("origin"), (entry.get("message") or {}).get("content")
+    elif entry.get("type") == "attachment":
+        att = entry.get("attachment") or {}
+        origin, text = att.get("origin"), att.get("prompt")
+    else:
+        return ""
+    if not isinstance(origin, dict) or origin.get("kind") != "channel":
+        return ""
+    return text if str(origin.get("server", "")).endswith("hub") and isinstance(text, str) else ""
+
+
+def shown_ids(data: dict[str, Any]) -> list[str]:
+    """NOTICE-NOISE: ids of the hub messages this session already displayed (channel push), from the tail of its transcript
+    and the prompt itself. Unreadable or another format: none, so the nudges behave as before."""
+    texts: list[str] = []
+    try:
+        if path := data.get("transcript_path"):
+            with open(str(path), "rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - SHOWN_TAIL_BYTES))
+                for raw in f:
+                    if b'"channel"' in raw:
+                        try:
+                            texts.append(_channel_text(json.loads(raw)))
+                        except (ValueError, AttributeError):
+                            continue  # a cut first line, or not an entry
+    except OSError as e:
+        log(f"shown: {type(e).__name__}")
+    prompt = str(data.get("prompt") or "")
+    if prompt.startswith("<channel source="):
+        texts.append(prompt)
+    return list(dict.fromkeys(i for t in texts for i in _SHOWN_HEAD.findall(t)))[-SHOWN_MAX:]
+
+
+def _announced_path(sid: str) -> Path:
+    return state_dir() / f"{sid}.announced"
+
+
+def announce(sid: str | None, seq: int) -> None:
+    """The newest message seq a nudge has spoken for: shared by the Stop and doorbell hooks, so one message does not force two turns."""
+    if sid and seq > _read_count(_announced_path(sid)):
+        try:
+            write_private(_announced_path(sid), str(seq))
+        except OSError:
+            pass
+
+
+def announced(sid: str | None) -> int:
+    return _read_count(_announced_path(sid)) if sid else 0
+
+
+def peek_line(token: str, shown: list[str] | None = None) -> tuple[int, str, bool, int] | None:
+    """TASK-228: (how many need me, the one line to show: "" when nothing does, quiet: do not continue a turn, the newest seq
+    among them or 0). Counts only; `shown` ids are not counted. None: the peek hook is off, or the
     hub cannot say. The hub decides (`hook` in the answer, its HUB_PEEK_HOOK); HUB_PEEK_HOOK=1 or 0 here overrides it."""
     local = env("HUB_PEEK_HOOK")
     if local == "0":
         return None
     try:
-        got = call("GET", "/v1/inbox/peek", token, None, 2.0) or {}
+        query = f"?shown={','.join(shown)}" if shown else ""
+        got = call("GET", "/v1/inbox/peek" + query, token, None, 2.0) or {}
         if local != "1" and not got.get("hook"):
             return None
         n, owner = int(got.get("for_me") or 0), int(got.get("from_ayman") or 0)
-        quiet = bool(got.get("quiet"))
+        quiet, top = bool(got.get("quiet")), int(got.get("top") or 0)
     except (HubError, ValueError, TypeError, AttributeError) as e:
         log(f"peek: {type(e).__name__}")
         return None
     if n <= 0:
-        return 0, "", quiet
-    line = f"hub: {n} for you" + (f" ({owner} from Ayman)" if owner > 0 else "")
-    return n, line + " - call read_inbox", quiet
+        return 0, "", quiet, 0
+    return n, nudge_line(n, owner), quiet, top
 
 
 def _peeked_path() -> Path:
@@ -2076,7 +2148,7 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
     except (HubError, OSError) as e:
         log(f"prompt-submit: {type(e).__name__}")
     # a hub that just failed is not asked again: this hook has 5 s for everything
-    if up and (peek := peek_line(token)) and peek[1]:
+    if up and (peek := peek_line(token, shown_ids(data))) and peek[1]:
         print(peek[1])  # UserPromptSubmit: stdout becomes context; nothing printed = nothing spent
     if hint := cards_prompt(token, data):
         print(hint)
@@ -2140,15 +2212,17 @@ def cmd_stop(data: dict[str, Any]) -> int:
         log(f"stop: {e.status}")
     reasons: list[str] = []
     # quiet (rule "No wakes"): no block, whatever HUB_PEEK_HOOK says here; the count is left alone, so it is said afterwards
-    if up and (peek := peek_line(token)) and not peek[2]:
-        n, line, _ = peek
+    if up and (peek := peek_line(token, shown_ids(data))) and not peek[2]:
+        n, line, _, top = peek
+        sid = safe_session_id(data.get("session_id"))
         # only when MORE is waiting than last time, and never while already continuing from a Stop hook: it cannot loop
         before = _read_count(_peeked_path())
         try:
             write_private(_peeked_path(), str(n))
         except OSError:
             return 0
-        if n > before:
+        if n > before and not (top and top <= announced(sid)):
+            announce(sid, top)
             reasons.append(line)
     if not data.get("stop_hook_active"):
         turn_ends(data)
@@ -2209,6 +2283,7 @@ def wait_for_messages(
     since: int | None = None,
     since_cb: Callable[[int], None] | None = None,
     hold: Callable[[list[Any]], bool] | None = None,
+    fresh: Callable[[list[Any]], list[Any]] | None = None,
 ) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
@@ -2240,6 +2315,10 @@ def wait_for_messages(
             nxt = (res or {}).get("next_since")
             if isinstance(nxt, int):
                 cursor = nxt
+            if n and fresh is not None:
+                n = len(
+                    fresh(found)
+                )  # none left: all displayed or announced already, wait past them
             if n:
                 if cursor is not None and since_cb is not None:
                     since_cb(cursor)
@@ -2336,6 +2415,13 @@ def watch_parent(lock: Path, poll_s: float = 1.0) -> threading.Thread | None:
     return th
 
 
+def _settle_s() -> float:
+    try:
+        return min(30.0, max(0.0, float(env("HUB_PUSH_SETTLE_S", str(PUSH_SETTLE_S)))))
+    except ValueError:
+        return PUSH_SETTLE_S
+
+
 def cmd_doorbell(data: dict[str, Any]) -> int:
     """asyncRewake: exit 2 wakes Claude with stderr as a system reminder. Counts only (ADR 0008).
     Skipped in non-interactive runs (`claude -p`, SDK): see non_interactive()."""
@@ -2382,6 +2468,20 @@ def ring_when_messages(
     if not take_lock(lock):
         return 0  # one doorbell per Claude process is enough
     watch_parent(lock, poll_s)
+    spoken: list[int] = []
+
+    def unannounced(found: list[Any]) -> list[Any]:
+        if data.get("transcript_path"):
+            time.sleep(
+                _settle_s()
+            )  # let the channel push land in the transcript, and the Stop hook say its line
+        shown, said = set(shown_ids(data)), announced(sid)
+        out = [
+            m for m in found if m.get("id") not in shown and int(m.get("seq") or said + 1) > said
+        ]
+        spoken.extend(int(m.get("seq") or 0) for m in out)
+        return out
+
     try:
         raw = read_private(since)
         cursor = int(raw) if raw and raw.isdigit() else None
@@ -2391,6 +2491,7 @@ def ring_when_messages(
             cursor,
             lambda c: write_private(since, str(c)),
             lambda found: quiet_hold(sid, token, found),
+            unannounced,
         )
     except HubError:
         return 0  # token revoked or session gone
@@ -2400,7 +2501,8 @@ def ring_when_messages(
     if not n:
         return 0
     write_private(count_file, str(_read_count(count_file) + 1))
-    print(f"You have {n} hub messages; read them with read_inbox", file=sys.stderr)
+    announce(sid, max(spoken, default=0))
+    print(nudge_line(n), file=sys.stderr)
     return 2
 
 
@@ -2429,7 +2531,7 @@ def cmd_wait(argv: list[str]) -> int:
         return 1
     if not n:
         return 0
-    print(f"You have {n} hub messages; read them with read_inbox", file=sys.stderr)
+    print(nudge_line(n), file=sys.stderr)
     return 2
 
 

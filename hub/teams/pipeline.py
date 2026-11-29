@@ -344,7 +344,10 @@ async def _set_state(
             {"from": cur_state, "to": new, "note": note}
             | ({"assigned_to": assignee, "rule": rule} if rule else {}),
         )
-        posted = await dtasks._record_update(c, r["message_id"], ctx.agent_id, new, note, None)
+        posted = await dtasks._record_update(
+            c, r["message_id"], ctx.agent_id, new, note, None,
+            assigned=claim and r["assignee_id"] is None,  # the move gave the card away: that is not mere progress
+        )  # fmt: skip
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
 
 

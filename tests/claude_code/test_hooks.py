@@ -192,10 +192,7 @@ async def test_doorbell_rings_with_a_count_only_and_respects_stop_hook_active(tm
         t0 = asyncio.get_event_loop().time()
         await hub.dm("bob", agent_id, body)
         out, err = await asyncio.wait_for(proc.communicate(), 10)
-        assert (
-            proc.returncode == 2
-            and err.decode().strip() == "You have 1 hub messages; read them with read_inbox"
-        )
+        assert proc.returncode == 2 and err.decode().strip() == "hub: 1 for you - call read_inbox"
         assert body not in err.decode() + out.decode() and asyncio.get_event_loop().time() - t0 < 5
         # stop_hook_active after 8 consecutive rings: no more wakes until a human prompt resets it
         (e.dir / "pid-4242.rewakes").write_text("8")
@@ -352,7 +349,7 @@ async def test_hub_wait_helper_exit_codes(tmp_path):
         code, out, err = await run("--timeout", "5")
         assert (
             code == 2
-            and err.strip() == "You have 1 hub messages; read them with read_inbox"
+            and err.strip() == "hub: 1 for you - call read_inbox"
             and "ping" not in out + err
         )
         assert (await run("--timeout", "x"))[0] == 64
@@ -420,7 +417,7 @@ async def test_doorbell_ignores_old_unread_and_rings_once_for_new(tmp_path):
         await asyncio.sleep(1.5)
         await hub.dm("bob", agent_id, "new")
         _, err = await asyncio.wait_for(proc.communicate(), 10)
-        assert proc.returncode == 2 and "1 hub messages" in err.decode()
+        assert proc.returncode == 2 and "hub: 1 for you" in err.decode()
         code, _, err = await e.run(  # the same message must not ring again
             "doorbell", {"session_id": "sess-aaa"}, env=e.env(HUB_DOORBELL_MAX_S="2")
         )
@@ -1089,9 +1086,7 @@ async def test_an_idle_provisioned_member_is_rewoken_by_its_own_doorbell(tmp_pat
         ) = (
             await ring()
         )  # the held message (and the rules-change notices) ring now: a count, no text
-        assert code == 2 and re.fullmatch(
-            r"You have [1-9]\d* hub messages; read them with read_inbox", said
-        )
+        assert code == 2 and re.fullmatch(r"hub: [1-9]\d* for you - call read_inbox", said)
         assert (await ring())[0] == 0  # the cursor moved: not rung again for the same
         (e.dir / "m1.rewakes").write_text("8")
         await hub.dm("bob", "tt-lead-1", "again")
@@ -1599,3 +1594,98 @@ async def test_only_his_own_tap_answers_a_permission_prompt(
             (row["id"],),
         )
         assert sent is None
+
+
+def _displayed(path: Path, envs: list[dict[str, Any]]) -> None:
+    """A transcript holding these messages as Claude Code records channel pushes: the first delivered while idle (a user
+    entry), the rest mid-turn (a queued command), one block per shape the channel can send (full and compact)."""
+    from hub_channel import compact
+    from hub_channel.push import compact_text
+
+    lines = []
+    for i, env in enumerate(envs):
+        block = compact_text(env) if i % 2 == 0 else compact.block(env, "someone-else")
+        text = f'<channel source="hub" trust="untrusted_peer_content">\n{block}\n</channel>'
+        origin = {"kind": "channel", "server": "hub"}
+        if i % 2 == 0:
+            entry = {"type": "user", "origin": origin, "message": {"role": "user", "content": text}}
+        else:
+            att = {"type": "queued_command", "origin": origin, "prompt": text}
+            entry = {"type": "attachment", "attachment": att}
+        lines.append(json.dumps(entry))
+    path.write_text("\n".join(lines) + "\n")
+
+
+async def _unread(hub: HubFixture, agent_id: str) -> list[dict[str, Any]]:
+    from hub.delivery.inbox import fetch_inbox
+
+    return await fetch_inbox(hub.db, agent_id, since=None, room=None, mentions_only=True, limit=50)
+
+
+async def test_a_message_the_channel_displayed_is_never_nudged_again(tmp_path):
+    """NOTICE-NOISE: pushed = seen for the Stop, UserPromptSubmit and doorbell nudges, plugin and member hooks; it stays unread."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(
+            HUB_TOKEN=member.token,
+            AGENT_TEAM_AGENT="tt-lead-1",
+            HUB_DOORBELL_MAX_S="2",
+            HUB_PUSH_SETTLE_S="0",
+        )
+        await hub.agent("bob")
+        hub.app.state.settings.peek_hook = True
+        await hub.dm("bob", "tt-lead-1", "first")
+        await hub.dm("bob", "tt-lead-1", "second")
+        transcript = tmp_path / "t.jsonl"
+        _displayed(transcript, await _unread(hub, "tt-lead-1"))
+        seen = {"session_id": "m1", "transcript_path": str(transcript)}
+
+        async def said(cmd: str, payload: dict[str, Any]) -> tuple[int | None, str]:
+            code, out, err = await e.run(cmd, payload, env=env)
+            return code, (out + err).strip()
+
+        assert await said("member-prompt", {**seen, "prompt": "go"}) == (0, "")
+        assert await said("member-stop", seen) == (0, "")
+        assert await said("member-doorbell", seen) == (0, "")
+        assert len(await _unread(hub, "tt-lead-1")) == 2  # not marked read: read_inbox has them
+        # the control: the same inbox with nothing displayed is nudged
+        line = "hub: 2 for you - call read_inbox"
+        assert await said("member-prompt", {"session_id": "m2", "prompt": "go"}) == (0, line)
+        # a prompt that IS the push counts as displayed too
+        pushed = json.loads(transcript.read_text().splitlines()[0])["message"]["content"]
+        assert await said("member-prompt", {"session_id": "m3", "prompt": pushed}) == (
+            0,
+            "hub: 1 for you - call read_inbox",
+        )
+        # something new that was not displayed is nudged, and only it is counted
+        (e.dir / "m1.since").unlink(missing_ok=True)
+        await hub.dm("bob", "tt-lead-1", "third")
+        code, line = await said("member-stop", seen)
+        assert json.loads(line) == {
+            "decision": "block",
+            "reason": "hub: 1 for you - call read_inbox",
+        }
+
+
+async def test_one_message_is_nudged_once_across_the_stop_hook_and_the_doorbell(tmp_path):
+    """NOTICE-NOISE: whichever hook speaks first, the other stays quiet for that message."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(HUB_TOKEN=member.token, AGENT_TEAM_AGENT="tt-lead-1", HUB_DOORBELL_MAX_S="2")
+        await hub.agent("bob")
+        hub.app.state.settings.peek_hook = True
+        await hub.dm("bob", "tt-lead-1", "one")
+        stop = {"session_id": "m1"}
+        assert "hub: 1 for you" in (await e.run("member-stop", stop, env=env))[1]
+        assert (await e.run("member-doorbell", stop, env=env))[::2] == (0, "")
+        # the other order: the doorbell rings first, then the Stop hook does not repeat it
+        await hub.dm("bob", "tt-lead-1", "two")
+        code, _, err = await e.run("member-doorbell", stop, env=env)
+        assert code == 2 and "for you - call read_inbox" in err
+        assert (await e.run("member-stop", stop, env=env))[1] == ""

@@ -3,7 +3,9 @@
 A task_update is a room message, so everyone there can read it. It is rung, pushed or put in front of a turn only for the task's
 assignee and its poster, plus the lead of the task's team when it needs a lead (review, blocked = input_required, failed: most team
 cards are posted by the engineer who holds them), never for whoever made it (every caller already leaves a sender out), and for
-nobody at all when it is the hub's own routine pipeline move (a commit reached main, a deploy completed the card)."""
+nobody at all when it is the hub's own routine pipeline move (a commit reached main, a deploy completed the card) or mere progress
+(state working or submitted with the assignee unchanged: NOTICE-NOISE), except that a note someone else puts on a card still reaches
+its assignee."""
 
 from __future__ import annotations
 
@@ -17,17 +19,40 @@ _ROUTINE = (
 )
 
 
+_PROGRESS = (
+    "(COALESCE(json_extract(m.data,'$.state'),'') IN ('working','submitted')"
+    " AND COALESCE(json_extract(m.data,'$.assigned'),0)=0"  # someone took the card
+    " AND COALESCE(json_extract(m.data,'$.note'),'') NOT LIKE 'reassigned from %')"
+)
+
+# a team card posted by its own assignee is bookkeeping: nobody is waiting for it (the lead hears it when it needs a lead)
+_OWN_CARD = (
+    "(m.kind='task' AND EXISTS (SELECT 1 FROM tasks oc WHERE oc.message_id=m.id"
+    " AND oc.team_id IS NOT NULL AND oc.assignee_id=m.sender_id))"
+)
+
+
+def _said_to(me: str) -> str:
+    """The one progress update that rings: words someone else put on MY card (Ayman's console answer, a card sent back with a
+    note). My own note rings nobody, as the sender is never in an audience."""
+    return (
+        "(m.sender_id != 'system' AND COALESCE(json_extract(m.data,'$.note'),'') != ''"
+        " AND EXISTS (SELECT 1 FROM tasks st WHERE st.message_id=json_extract(m.data,'$.task')"
+        f" AND st.assignee_id={me}))"
+    )
+
+
 _FOR_LEAD = "COALESCE(json_extract(m.data,'$.state'),'') IN ('review','input_required','failed')"
 
 
 def rings_sql(me: str) -> str:
-    """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. Anything but a task_update may."""
-    return (
-        f"(m.kind != 'task_update' OR (NOT {_ROUTINE} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
+    """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. A task_update and a self-posted team card are filtered; anything else may."""
+    return (  # one parenthesised condition: callers append it with AND
+        f"(NOT {_OWN_CARD} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
         f" ON nr.id=nt.message_id WHERE nt.message_id=json_extract(m.data,'$.task')"
         f" AND (nt.assignee_id={me} OR nr.sender_id={me}))"
         f" OR ({_FOR_LEAD} AND EXISTS (SELECT 1 FROM tasks lt JOIN teams tm ON tm.id=lt.team_id"
-        f" WHERE lt.message_id=json_extract(m.data,'$.task') AND tm.lead_agent_id={me})))))"
+        f" WHERE lt.message_id=json_extract(m.data,'$.task') AND tm.lead_agent_id={me}))))))"
     )
 
 
@@ -55,7 +80,7 @@ def slim_data(kind: str, body: str, thread_root: str | None, data: Any) -> Any:
     note are the body ("task <state>: <note>"), so they are not sent twice. Anything unexpected is left exactly as it is."""
     if kind != "task_update" or not isinstance(data, dict):
         return data
-    if set(data) - {"task", "state", "note", "result_ref"}:
+    if set(data) - {"task", "state", "note", "result_ref", "assigned"}:
         return data
     note = data.get("note")
     if body != f"task {data.get('state')}" + (f": {note}" if note else ""):

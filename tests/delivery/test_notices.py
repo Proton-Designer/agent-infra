@@ -85,14 +85,14 @@ async def test_a_blocked_update_reaches_the_poster_only(rig):  # noqa: F811
 
 async def test_the_other_states_reach_assignee_and_poster_but_never_the_actor(rig):  # noqa: F811
     tid = await team(rig)
-    for state in ("review", "failed", "canceled", "completed", "working"):
+    for state in ("review", "failed", "canceled", "completed", "input_required"):
         assert (await update(rig, tid, "eng", state))[1] == {"lead"}, state
         assert (await update(rig, tid, "lead", state))[1] == {"eng"}, state
         assert (await update(rig, tid, "bystander", state))[1] == {"lead", "eng"}, state
     # the hub's own move that is not routine (a card sent back) still reaches them
     assert (await update(rig, tid, "system", "review", "no commit named"))[1] == {"lead", "eng"}
     assert (
-        await notices.rings(rig.hub.db, (await update(rig, tid, "lead", "working"))[0], "bystander")
+        await notices.rings(rig.hub.db, (await update(rig, tid, "lead", "review"))[0], "bystander")
         is False
     )
 
@@ -150,8 +150,67 @@ async def test_the_team_lead_hears_what_needs_a_lead_even_on_a_self_posted_card(
         assert (await update(rig, tid, "lead", state))[1] == {"eng"}, state  # never the actor
     assert rig.posts and await rig.log("lead") and not await rig.log("bystander")
     assert len(await seen_by(rig, "lead", mentions_only=True)) == 3  # the channel push
-    for state in ("working", "completed", "canceled"):  # nothing for a lead to do
+    for state in ("completed", "canceled"):  # nothing for a lead to do
         assert (await update(rig, tid, "eng", state))[1] == set(), state
     for state, note in (("review", "merged abc1234"), ("completed", "deployed abc1234")):
         assert (await update(rig, tid, "system", state, note))[1] == set(), note
     assert (await update(rig, tid, "system", "review", "sent back"))[1] == {"eng", "lead"}
+
+
+async def test_a_working_or_submitted_update_reaches_nobody_unless_the_assignee_changed(rig):  # noqa: F811
+    tid = await team(rig)
+    for state, note, actors in (
+        ("working", None, ("eng", "lead", "bystander", "system")),
+        ("submitted", None, ("eng", "lead", "bystander", "system")),
+        ("working", "halfway", ("eng", "system")),  # the assignee's own progress, and the hub's
+    ):
+        for actor in actors:
+            seq, live = await update(rig, tid, actor, state, note)
+            assert live == set() == await notices.audience(rig.hub.db, seq), (state, actor)
+    assert rig.posts == []  # no wake
+    for who in PEOPLE:
+        assert await seen_by(rig, who, mentions_only=True) == []  # channel push, doorbells
+        assert (await peek_counts(rig.hub.db, who))["for_me"] == 0
+    assert len(await seen_by(rig, "bystander")) == 8  # the room copy stays readable (own excluded)
+    # words someone else puts on the card reach its assignee, not the poster
+    for actor in ("lead", "bystander"):
+        assert (await update(rig, tid, actor, "working", "rename it"))[1] == ({"eng"} - {actor})
+    seq, live = await update(rig, tid, "bystander", "working", "reassigned from eng to eng")
+    assert live == {"lead", "eng"}
+    async with rig.hub.db.write() as c:
+        posted = await dtasks._record_update(c, tid, "eng", "working", None, None, assigned=True)
+    assert await notices.audience(rig.hub.db, posted["seq"]) == {"lead"}
+
+
+async def test_a_team_card_posted_by_its_own_assignee_rings_nobody_until_it_needs_the_lead(rig):  # noqa: F811
+    await team(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, lead_agent_id, created_at, updated_at)"
+            " VALUES ('tt','TT','mini','running','lead','x','x')"
+        )
+
+    async def card(poster, assignee):
+        tid, seq = await add_message(rig.hub, poster, kind="task", task=True)
+        async with rig.hub.db.write() as c:
+            await c.execute(
+                "UPDATE tasks SET team_id='tt', assignee_id=? WHERE message_id=?", (assignee, tid)
+            )
+        await rig.d.on_message(seq)
+        return tid, seq
+
+    async def cards_for(who):
+        got = await fetch_inbox(
+            rig.hub.db, who, since=None, room=None, mentions_only=True, limit=50
+        )
+        return [m["id"] for m in got if m["kind"] == "task"]
+
+    mine, seq = await card("eng", "eng")
+    assert rig.posts == [] and await notices.audience(rig.hub.db, seq) == set()
+    for who in ("lead", "bystander"):
+        assert mine not in await cards_for(who)  # no channel push, no doorbell
+    # it needs the lead: the lead hears that, the bystander still does not
+    assert (await update(rig, mine, "eng", "input_required", "which port?"))[1] == {"lead"}
+    # the control: a card handed to someone else rings as before
+    theirs, seq = await card("lead", "eng")
+    assert "eng" in await notices.audience(rig.hub.db, seq) and theirs in await cards_for("eng")
