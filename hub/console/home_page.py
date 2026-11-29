@@ -86,10 +86,8 @@ async def home_fragment(
     return await _home_cards(request, ctx, hidden=bool(hidden))
 
 
-async def _home_cards(
-    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = "", status: int = 200,
-    notes_open: bool = False,
-) -> HTMLResponse:  # fmt: skip
+async def home_data(request: Request, ctx: AuthContext, *, hidden: bool = False) -> dict[str, Any]:
+    """What the Home page and its refresh fragment both draw."""
     data = await home.build(get_db(request), request.app.state, ctx, include_hidden=hidden)
     key = request.cookies.get(auth.COOKIE, "")
     card = data["needs"]["card"]
@@ -97,6 +95,14 @@ async def _home_cards(
         row["stamp"] = needs_card.stamp(
             key, row["seen"]
         )  # what this page showed him; his buttons send it back
+    return data
+
+
+async def _home_cards(
+    request: Request, ctx: AuthContext, *, hidden: bool = False, sent: str = "", error: str = "", status: int = 200,
+    notes_open: bool = False,
+) -> HTMLResponse:  # fmt: skip
+    data = await home_data(request, ctx, hidden=hidden)
     page = render(
         request, "console/_home.html", h=data, show_hidden=hidden, sent=sent, error=error, notes_open=notes_open
     )  # fmt: skip

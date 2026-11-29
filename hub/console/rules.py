@@ -1043,6 +1043,14 @@ async def preset_removal(request: Request, db: Database, ruleset_id: str) -> dic
     }
 
 
+async def pill_rows(request: Request, db: Database) -> list[dict[str, Any]]:
+    """`pill` for a page's own header: an unreachable rules API draws nothing, never a broken page."""
+    try:
+        return await pill(request, db)
+    except ApiError:
+        return []
+
+
 async def pill(request: Request, db: Database) -> list[dict[str, Any]]:
     activations = list((await api(request, "GET", "/activations")).get("activations") or [])
     if not activations:

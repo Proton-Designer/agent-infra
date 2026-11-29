@@ -4,7 +4,9 @@
 .hm-top { display:flex; align-items:center; gap:20px; } .hm-hello { flex:none; }
 .hm-brief { display:flex; flex-direction:column; gap:2px; } .hm-date { font-size:13px; color:var(--muted); }
 .hm-brief h1 { margin:0; font-size:24px; line-height:1.25; font-weight:700; letter-spacing:-.01em; }
-.hm-cmd { display:block; flex:1; min-width:0; } .hm-cmd .cmp { border-radius:12px; padding:4px 6px 4px 12px; } .hm-cmd textarea { font-size:14px; }
+.hm-cmd { display:block; flex:1; min-width:0; }
+/* before composer.js has wrapped the textarea the form already has the bar's one-row shape, so nothing below it moves */
+.hm-cmd:has(> textarea) { display:flex; align-items:center; gap:6px; } .hm-cmd > textarea { flex:1; min-width:0; resize:none; } .hm-cmd .cmp { border-radius:12px; padding:4px 6px 4px 12px; } .hm-cmd textarea { font-size:14px; }
 #hm-reply:empty { display:none; }
 .hm-reply { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:baseline; border:1px solid var(--line2); border-radius:12px; padding:10px 14px; background:var(--s1); font-size:13px; margin-top:-6px; }
 .hm-reply.err { color:var(--bad); font-weight:600; } .hm-rtxt { overflow-wrap:anywhere; flex:1 1 280px; min-width:0; }

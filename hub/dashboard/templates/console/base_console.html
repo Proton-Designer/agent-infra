@@ -14,11 +14,12 @@
 <link rel="icon" href="/os/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/os/icon-180.png">
 <title>{% block title %}Agent Hub{% endblock %}</title>
-<script src="/dashboard/static/os-theme.js"></script>
-<link rel="stylesheet" href="/dashboard/static/os.css">
-<link rel="stylesheet" href="/dashboard/static/composer.css">
-<link rel="stylesheet" href="/dashboard/static/chat.css">
-<link rel="stylesheet" href="/dashboard/static/machines.css">
+<script src="{{ asset('os-theme.js') }}"></script>
+<link rel="stylesheet" href="{{ asset('os.css') }}">
+<link rel="stylesheet" href="{{ asset('composer.css') }}">
+<link rel="stylesheet" href="{{ asset('chat.css') }}">
+<link rel="stylesheet" href="{{ asset('machines.css') }}">
+{% block styles %}{% endblock %}
 </head>
 <body>
 {% include "console/_os_icons.html" %}
@@ -40,7 +41,7 @@
 <header class="top">
 <h1>{% for key, label, href, icon in nav %}{% if key == active %}{{ label }}{% endif %}{% endfor %}</h1>
 <button type="button" class="cmdk hide-m" data-act="palette" aria-label="Open the command palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search <span class="kbd">⌘K</span></button>
-<div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="load, every 30s, rules-changed from:body" hx-swap="innerHTML"></div>
+<div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="{% if mode_rows is undefined %}load, {% endif %}every 30s, rules-changed from:body" hx-swap="innerHTML">{% with rows = mode_rows|default([]) %}{% include "console/_rules_pill.html" %}{% endwith %}</div>
 <div class="status" id="statusbar" data-qa="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "console/_statusbar.html" %}
 </div>
@@ -64,14 +65,14 @@
 </div>
 <aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
-<script src="/dashboard/static/htmx.min.js"></script>
-<script src="/dashboard/static/fmt.js"></script>
-<script src="/dashboard/static/os.js"></script>
-<script src="/dashboard/static/mentions.js"></script>
-<script src="/dashboard/static/composer.js"></script>
-<script src="/dashboard/static/chat.js"></script>
-<script src="/dashboard/static/receipts.js"></script>
-<script src="/dashboard/static/machines.js"></script>
+<script src="{{ asset('htmx.min.js') }}"></script>
+<script src="{{ asset('fmt.js') }}"></script>
+<script src="{{ asset('os.js') }}"></script>
+<script src="{{ asset('mentions.js') }}"></script>
+<script src="{{ asset('composer.js') }}"></script>
+<script src="{{ asset('chat.js') }}"></script>
+<script src="{{ asset('receipts.js') }}"></script>
+<script src="{{ asset('machines.js') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -6,12 +6,10 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
-from starlette.responses import Response
+from starlette.middleware.gzip import GZipMiddleware
 
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
@@ -38,6 +36,7 @@ from hub.console.rules_router import router as console_rules_router
 from hub.console.setup_router import router as console_setup_router
 from hub.console.teams_router import router as console_teams_router
 from hub.console.work_router import router as console_work_router
+from hub.dashboard.assets import ConsoleStatic
 from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
@@ -95,16 +94,6 @@ def librarian_gate_of(settings: Settings) -> Gate | None:
         Path(settings.librarian_gate_log).expanduser(),
         settings.librarian_usage_stale_s,
     )
-
-
-class Revalidated(StaticFiles):
-    """The console's scripts and styles, asked about on every use (a cheap 304 while unchanged). Without a Cache-Control a browser
-    keeps an old stylesheet for hours after a deploy and draws the new page's markup with it."""
-
-    def file_response(self, *args: Any, **kwargs: Any) -> Response:
-        got = super().file_response(*args, **kwargs)
-        got.headers["Cache-Control"] = "no-cache"
-        return got
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -356,7 +345,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(os_router)
     app.mount(
         "/dashboard/static",
-        Revalidated(directory=DASHBOARD_DIR / "static"),
+        GZipMiddleware(ConsoleStatic(directory=DASHBOARD_DIR / "static"), minimum_size=1024),
         name="dashboard-static",
     )
     personas.configure(

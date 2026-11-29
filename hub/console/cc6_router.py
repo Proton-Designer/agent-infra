@@ -16,6 +16,7 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
 from hub.console import brain, dod, security, service
 from hub.console import confirm as step2
+from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import _oauth_view, _owner_or_redirect, _paused, render
 
@@ -28,7 +29,12 @@ router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=Fals
 
 async def _chrome(request: Request, ctx: AuthContext, active: str) -> dict:
     bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
-    return {"bar": bar, "paused": bar["paused"], "active": active}
+    return {
+        "bar": bar,
+        "paused": bar["paused"],
+        "mode_rows": await pill_rows(request, get_db(request)),
+        "active": active,
+    }
 
 
 async def _librarian(db: Any) -> dict | None:

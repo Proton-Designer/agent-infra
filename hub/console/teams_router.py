@@ -23,6 +23,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import loose, service, team_messages
 from hub.console import teams_data as td
+from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
 from hub.gates import directive_fields
@@ -66,7 +67,13 @@ def _ok(v: str) -> str:
 
 async def chrome(request: Request, ctx: AuthContext, active: str) -> dict[str, Any]:
     bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
-    return {"bar": bar, "paused": bar["paused"], "active": active, "src": source(request, ctx)}
+    return {
+        "bar": bar,
+        "paused": bar["paused"],
+        "mode_rows": await pill_rows(request, get_db(request)),
+        "active": active,
+        "src": source(request, ctx),
+    }
 
 
 def _err(msg: str, status: int = 422) -> HTMLResponse:
@@ -557,6 +564,7 @@ async def directives_page(request: Request) -> Response:
         request,
         "console/teams/directives.html",
         teams=await src.teams(),
+        rows=await src.directives(status="active", team="", agent="", q=""),
         assignable=await src.assignable(),
         **await chrome(request, got, "work"),
     )

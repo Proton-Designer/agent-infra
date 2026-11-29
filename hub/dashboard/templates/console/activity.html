@@ -1,5 +1,6 @@
 {% extends "console/base_console.html" %}
 {% block title %}Activity · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}">{% endblock %}
 {% block content %}
 <section class="wide bare"><h2 class="hm-back"><a href="/dashboard">← Home</a> · All activity</h2></section>
 {% set n_online = view.online|length %}{% set n_needs = view.needs|length %}{% set n_goals = view.goals|length %}
@@ -33,4 +34,4 @@
 </ul>
 </section>
 {% endblock %}
-{% block scripts %}<link rel="stylesheet" href="/dashboard/static/teams.css"><script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script>{% endblock %}

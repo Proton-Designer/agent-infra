@@ -1,7 +1,7 @@
 {% extends "console/base_console.html" %}
 {% block title %}New DM · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('rooms-list.css') }}">{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/dashboard/static/rooms-list.css">
 <section class="wide rl rl-picker" id="picker">
 <div class="rl-top"><h2><a href="/dashboard/channels">Chat</a> / New DM</h2></div>
 <input type="search" id="rl-filter" class="rl-filter" placeholder="Who? Type a name, alias or kind…" autocomplete="off" autofocus aria-label="Filter agents">
@@ -11,4 +11,4 @@
 <p class="empty rl-none" hidden>Nothing matches that.</p>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/dashboard/static/rooms-list.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('rooms-list.js') }}"></script>{% endblock %}
