@@ -307,7 +307,9 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-legend .lbl { margin-right:2px; }
 /* phone: a legend tooltip hangs from the legend's own left edge, so its (hidden) bubble never widens the page */
 @media (max-width:600px) { .t-legend { position:relative; } .t-legend .t-tip { position:static; } .t-legend .t-tip .bubble { left:0; transform:none; } }
-@media (max-width:600px) { .needrow { flex-wrap:wrap; } .needrow > * { min-width:0; overflow-wrap:anywhere; } }
+/* the team Needs-you card shares its class name with the status bar's pill (os.css .needs): give the card its block layout back */
+section.t-card.needs { display:block; white-space:normal; border-radius:12px; }
+.needrow > * { min-width:0; overflow-wrap:anywhere; }
 .t-tip { position:relative; display:inline-flex; }
 .t-tip > button.t-pill { border:0; font:inherit; font-size:12px; font-weight:600; cursor:help; }
 .t-tip > button.t-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
