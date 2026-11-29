@@ -201,6 +201,7 @@ async def apply_refs(
     fresh: set[str] | None = None,
     reached: set[str] | None = None,
     remark: bool = True,
+    any_team: bool = False,
 ) -> Applied:
     """Move the open cards that the commits name (`subjects`, full `messages` for trailers) or that name one of the commits
     themselves: `fresh` is what just reached main or went live, `reached` everything the new head contains. `state` (the running
@@ -212,8 +213,11 @@ async def apply_refs(
     chosen = {c["id"]: c for c in _match(cards, subjects, repo)}
     trailed = trailer_ids(messages or [])
     chosen |= {c["id"]: c for c in cards if c["id"] in trailed}
+    # any_team: a repository with a live branch is no team's folder, and its cards are those whose commits are in it
     waiting = {
-        c["id"]: c for c in cards if c["state"] == "review" and _is_repo(c["home_dir"], repo)
+        c["id"]: c
+        for c in cards
+        if c["state"] == "review" and (any_team or _is_repo(c["home_dir"], repo))
     }
     for card_id, shas in (await _handed_in(db, list(waiting.values()))).items():
         if fresh and _landed(shas, fresh, reached or fresh):
