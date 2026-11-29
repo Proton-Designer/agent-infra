@@ -303,9 +303,11 @@ def tiles(
 
 # the same session registered under another agent id leaves the older agent's wake pointing at it: hub_node refuses every such
 # ring (`agent_mismatch`), silently. The newest registration is the session's agent; the others are said here.
+# "Newest" is the order the audit rows were WRITTEN (rowid: the log is append-only, one writer), not their `at`: that has
+# millisecond steps, and two registrations in one millisecond tied, which named the OLDER agent as the newer one.
 _SESSION_WAKES = (
     "SELECT a.id AS id, json_extract(a.wake,'$.target.session_id') AS sid,"
-    " (SELECT MAX(l.at) FROM audit_log l WHERE l.action='agent.wake' AND l.target=a.id) AS at"
+    " (SELECT MAX(l.rowid) FROM audit_log l WHERE l.action='agent.wake' AND l.target=a.id) AS written"
     " FROM agents a WHERE json_valid(a.wake) AND json_extract(a.wake,'$.type') IN ('resume','tmux')"
     " AND json_extract(a.wake,'$.target.session_id') IS NOT NULL"
 )
@@ -318,10 +320,10 @@ async def stale_wakes(db: Database) -> dict[str, str]:
     revoked = {
         r["id"] for r in await db.fetchall("SELECT id FROM agents WHERE revoked_at IS NOT NULL")
     }
-    newest: dict[str, tuple[str, str]] = {}
+    newest: dict[str, tuple[int, str]] = {}
     for r in rows:
-        if r["at"] and r["at"] > newest.get(r["sid"], ("", ""))[0]:
-            newest[r["sid"]] = (r["at"], r["id"])
+        if r["written"] and r["written"] > newest.get(r["sid"], (0, ""))[0]:
+            newest[r["sid"]] = (r["written"], r["id"])
     return {
         r["id"]: newest[r["sid"]][1]
         for r in rows
