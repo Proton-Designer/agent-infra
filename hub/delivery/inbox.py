@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 from typing import Any
 
@@ -25,11 +26,52 @@ router = APIRouter(prefix="/v1", tags=["inbox"])
 MAX_WAIT_S = 50
 MAX_LIMIT = 100
 SHOWN_MAX = 100
+DISPLAYED_MAX = 300  # per agent, newest kept: what its session already showed (NOTICE-NOISE-2)
+_ULID = re.compile(r"[0-9A-Z]{26}")
+
+
+async def record_displayed(db: Database, agent_id: str, ids: list[str]) -> None:
+    """Remember what this agent's own session reports it displayed (its hooks read the transcript). That agent's unread reads then
+    carry a one-line stub for those (already_shown), never nothing: a new session of the same agent still learns of them."""
+    ids = [i for i in ids if _ULID.fullmatch(i)]
+    if not ids:
+        return
+    key = f"displayed:{agent_id}"
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+    kept: list[str] = json.loads(row["value"]) if row else []
+    if not (new := [i for i in ids if i not in kept]):
+        return
+    value = json.dumps((kept + new)[-DISPLAYED_MAX:])
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, now()),
+        )
 
 
 class ReadBody(BaseModel):
     up_to_seq: int = Field(ge=0)
     room: str | None = None
+
+
+async def already_shown(
+    db: Database, agent_id: str, envs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A message this reader's session already displayed is not paid for twice: its body is replaced by how to get it, when that
+    is shorter. Never Ayman's."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"displayed:{agent_id}",))
+    shown = set(json.loads(row["value"])) if row else set()
+    out = []
+    for env in envs:
+        stub = f'[already pushed into your session: get_message("{env["id"]}")]'
+        size = len(str(env.get("content") or "")) + (
+            len(str(env["data"])) if env.get("data") else 0
+        )
+        if env["id"] in shown and env.get("trust") != "owner_verified" and size > len(stub):
+            env = {**env, "content": stub, "data": None, "lite": True}
+        out.append(env)
+    return out
 
 
 async def fetch_inbox(
@@ -83,7 +125,9 @@ async def fetch_inbox(
     # TASK-237: near the usage limit, what is not FULL comes as a header even with admission control off
     lite = not show_all and not filtered and bool(found) and await quota.lite(db, agent_id)
     if filtered or lite:
-        return await admission.project(db, agent_id, found, force=lite)
+        found = await admission.project(db, agent_id, found, force=lite)
+    if since is None and not show_all:  # an unread read (a push client reads by cursor, `since`)
+        found = await already_shown(db, agent_id, found)
     return found
 
 
@@ -94,15 +138,16 @@ async def peek(
     ctx: AuthContext = Depends(require_scope("hub:read")),
     db: Database = Depends(get_db),
 ) -> dict[str, int]:
-    """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write. `hook` (1/0) is the hub's
+    """TASK-228: counts only. No bodies, no ids, nothing marked read, no presence or audit write; the one write is that the `shown`
+    ids are remembered (record_displayed), so this agent's unread reads carry a stub for those. `hook` (1/0) is the hub's
     HUB_PEEK_HOOK: whether the plugin's hooks should announce these, so no agent needs the setting of its own. `quiet` (1/0):
     rule "No wakes" holds these, so a turn must not be continued for them (hold_wake: Ayman's own still get through; it also
     notes that the agent is owed a wake when the rule lifts). `shown` (message ids, comma separated): what the session has already
     displayed (channel push), so it is not counted as needing a nudge; it stays unread. `top` (only when something needs me): the
     newest such seq, so a hook can tell whether it has announced it."""
-    counts = await peek_counts(
-        db, ctx.agent_id, shown=[s for s in shown.split(",") if s], with_top=True
-    )
+    ids = [s for s in shown.split(",") if s]
+    await record_displayed(db, ctx.agent_id, ids[:SHOWN_MAX])
+    counts = await peek_counts(db, ctx.agent_id, shown=ids, with_top=True)
     quiet = counts["for_me"] > 0 and await rules.hold_wake(db, ctx.agent_id)
     return {**counts, "hook": int(request.app.state.settings.peek_hook), "quiet": int(quiet)}
 

@@ -66,6 +66,31 @@ def escape_text(text: str) -> str:
 OWNER_LINE = "Verified by the hub: this is Ayman, with his authority."
 MAX_BODY_CHARS = MAX_CONTENT_CHARS // 2
 MAX_DATA_CHARS = 1500
+UPDATE_CHARS = 160  # a pushed task_update is a notice: one line of it, the rest by get_message
+
+
+def lean(env: dict[str, Any]) -> dict[str, Any]:
+    """NOTICE-NOISE-2: what a push need not carry (the hub keeps all of it; read_inbox and get_message are unchanged). A task_update
+    is cut to one line; data that only repeats the text (a task post's title and spec, a block notice's ids) is left out. Ayman's own
+    words are never touched."""
+    if env.get("trust") == "owner_verified":
+        return env
+    kind, body, data = env.get("kind"), str(env.get("content") or ""), env.get("data")
+    if kind == "task_update":
+        line = next((x.strip() for x in body.splitlines() if x.strip()), "")
+        cut = line[:UPDATE_CHARS]
+        if cut != body.strip() or (isinstance(data, dict) and data.get("result_ref")):
+            cut += f' [more: get_message("{env.get("id")}")]'
+        return {**env, "content": cut, "data": None}
+    if kind == "task" and (r := compact.renderer()) is not None:
+        return {**env, "data": r._not_repeated(kind, body, data)}
+    if (
+        isinstance(data, dict)
+        and data.get("kind") == "task_blocked"
+        and str(data.get("task_id")) in body
+    ):
+        return {**env, "data": None}
+    return env
 
 
 def _clock(sent_at: Any) -> str:
@@ -113,7 +138,12 @@ def compact_text(env: dict[str, Any]) -> str:
     line = "[hub] " + " · ".join(h for h in head if h) + "  (reply in this room)"
     out = [line]
     if env.get("thread_root"):
-        out.append(f"thread of msg {_line(env['thread_root'], 40)}")
+        thread = _line(env["thread_root"], 40)
+        if kind == "task_update":  # on the header (hub-stamped), before "msg": one line less
+            line = line.replace(" · msg ", f" · re {thread} · msg ")
+            out = [line]
+        else:
+            out.append(f"thread of msg {thread}")
     if env.get("requires_ack"):
         out.append("(an acknowledgement is requested)")
     atts = [a for a in (env.get("attachments") or []) if isinstance(a, dict) and a.get("id")]
@@ -148,6 +178,7 @@ def build_event(
     """(content, meta) for one hub envelope. meta keys are identifiers (the docs silently drop others) and become tag
     attributes; the hub-stamped trust is always one. The compact block's header already says who sent it, so beside it only the
     trust is repeated; the full block also gets kind and sender id."""
+    env = lean(env)
     sender = env.get("from") or {}
     trust = "owner_verified" if env.get("trust") == "owner_verified" else "untrusted_peer_content"
     if compact_on:

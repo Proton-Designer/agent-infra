@@ -4,9 +4,9 @@ same thing twice."""
 from __future__ import annotations
 
 import hub.mcp.compact as hub_compact
-from hub.delivery import notices
+from hub.delivery import admission, notices
 from hub.delivery import tasks as dtasks
-from hub.delivery.inbox import fetch_inbox, peek_counts
+from hub.delivery.inbox import fetch_inbox, peek_counts, record_displayed
 from hub_channel.push import compact_text
 from tests.delivery.conftest import add_message
 from tests.delivery.test_wake import NTFY, rig  # noqa: F401  (the dispatcher fixture)
@@ -214,3 +214,47 @@ async def test_a_team_card_posted_by_its_own_assignee_rings_nobody_until_it_need
     # the control: a card handed to someone else rings as before
     theirs, seq = await card("lead", "eng")
     assert "eng" in await notices.audience(rig.hub.db, seq) and theirs in await cards_for("eng")
+
+
+async def test_a_new_tasks_lineage_is_not_a_reply_but_a_real_reply_still_is(rig):  # noqa: F811
+    """NOTICE-NOISE-2: a new card's caused_by (loop-breaker lineage) pointed at the lead's card, so it reached the lead whole."""
+    await team(rig)
+    parent, _ = await add_message(rig.hub, "lead", kind="task", task=True)
+    long = "spec line\n" * 60
+
+    async def child(kind):
+        mid, seq = await add_message(
+            rig.hub, "bystander", body=long, kind=kind, task=kind == "task"
+        )
+        async with rig.hub.db.write() as c:
+            await c.execute("UPDATE messages SET caused_by=? WHERE id=?", (parent, mid))
+        [env] = [
+            m
+            for m in await fetch_inbox(
+                rig.hub.db, "lead", since=seq - 1, room=None, mentions_only=False, limit=5
+            )
+        ]
+        return (await admission.project(rig.hub.db, "lead", [env], force=True))[0]
+
+    assert (await child("task")).get("lite") is True
+    assert (await child("text")).get("lite") is None  # control: an answer to my message is whole
+
+
+async def test_what_the_session_displayed_comes_back_as_a_stub(rig):  # noqa: F811
+    await team(rig)
+
+    async def bodies(who="lead", **how):
+        how = {"since": None, "room": None, "mentions_only": False, "limit": 50, **how}
+        return {m["id"]: m["content"] for m in await fetch_inbox(rig.hub.db, who, **how)}
+
+    long = "a long pushed note " * 10
+    shown, seq = await add_message(rig.hub, "eng", body=long)
+    other, _ = await add_message(rig.hub, "eng", body=long)
+    owner, _ = await add_message(rig.hub, "ayman", body=long)
+    await record_displayed(rig.hub.db, "lead", [shown, owner, "not an id"])
+    got = await bodies()
+    assert got[shown] == f'[already pushed into your session: get_message("{shown}")]'
+    assert got[other] == long and got[owner] == long  # his own is always whole
+    assert (await bodies(show_all=True))[shown] == long
+    assert (await bodies(since=seq - 1))[shown] == long  # a push client reads by cursor
+    assert (await bodies("bystander"))[shown] == long  # another reader is not affected

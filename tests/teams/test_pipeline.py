@@ -594,3 +594,25 @@ def test_quiet_hours_none_is_start_equals_end_and_never_quiet():
     assert pipeline._in_quiet_hours(
         {}, "UTC", datetime(2026, 11, 24, 3, 0, tzinfo=UTC)
     )  # the default window still applies
+
+
+async def test_a_block_is_one_push_the_dm_not_also_the_task_update(hub):
+    """NOTICE-NOISE-2: whoever the hub DMs about a block is not also pushed the card's task_update."""
+    from hub.delivery import notices
+
+    t = await make_team(hub)
+    lead_id = (await t.call("owner", "GET", "/v1/teams/kg2")).json()["lead_agent_id"]
+    k = (await add(t, assignee="kg2-engineer-1"))["id"]
+    await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    r = await t.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{k}/block",
+        json={"on_kind": "agent", "on_id": lead_id, "reason": "need the deploy"},
+    )
+    assert r.status_code == 200 and r.json()["notified"] == [f"dm:{lead_id}"], r.text
+    row = await hub.db.fetchone(
+        "SELECT seq FROM messages WHERE kind='task_update' ORDER BY seq DESC LIMIT 1"
+    )
+    assert lead_id not in await notices.audience(hub.db, row["seq"])
+    assert len(await dms(hub, lead_id, "task_blocked")) == 1  # the one that is left
