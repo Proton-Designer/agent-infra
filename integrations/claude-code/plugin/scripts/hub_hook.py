@@ -1325,6 +1325,8 @@ def job_rows(sid: str) -> list[dict[str, Any]]:
 
 
 def record_evidence(data: dict[str, Any], failed: bool) -> None:
+    if env("HUB_EVIDENCE_HOOK") == "0":  # as HUB_PEEK_HOOK: switched off on this machine
+        return
     try:
         sid = safe_session_id(data.get("session_id"))
         token = _rules_token(sid) if sid else None
