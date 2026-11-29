@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
-from hub.teams import binding, truth
+from hub.teams import binding, blocking, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -67,3 +67,30 @@ async def history(
         raise HTTPException(409, detail={"code": "conflict", "message": "the team has no folder"})
     await truth.mark_history(db, ctx.agent_id, repo)
     return {"repo": repo}
+
+
+class Check(BaseModel):
+    point: Literal["commit", "merge"]
+    repo: str = Field(max_length=400)
+    branch: str = Field(max_length=120)
+    cards: list[str] = Field(default_factory=list, max_length=10)
+    none: bool = False
+    merged: list[str] = Field(default_factory=list, max_length=blocking.MAX_MERGED)
+
+
+@router.post("/v1/pipeline/check")
+async def check(
+    body: Check,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """PIPELINE-TRUTH F: the commit-msg hook asks before git commits. The gate's mode decides; off or observe never blocks."""
+    notifier = request.app.state.notifier
+    if cm.is_owner(ctx):
+        return {"block": False, "line": ""}
+    if body.point == "merge":
+        return await blocking.merge(db, notifier, ctx.agent_id, body.cards, body.none, body.merged)
+    return await blocking.commit(
+        db, notifier, ctx.agent_id, body.repo, body.branch, body.cards, body.none
+    )

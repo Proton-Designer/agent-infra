@@ -201,12 +201,13 @@ async def mark_history(db: Database, actor: str, repo: str) -> None:
 
 
 async def unlinked(
-    repo: str, shas: set[str], patches: set[str] | None = None, since: str = ""
+    repo: str, shas: set[str], patches: set[str] | None = None, since: str = "", span: str = ""
 ) -> list[dict[str, str]]:
     """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
-    log_ = await git(
-        repo, "log", "main", "--topo-order", f"--since={DAYS}.days", "--format=%H%x1f%P%x1f%B%x1e"
-    )
+    which = (
+        (span,) if span else ("main", f"--since={DAYS}.days")
+    )  # a deploy asks about its own range
+    log_ = await git(repo, "log", *which, "--topo-order", "--format=%H%x1f%P%x1f%B%x1e")
     if log_ is None:
         return []
     lengths = {len(s) for s in shas}
@@ -397,6 +398,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     outside: list[dict[str, str]] = []
     rows = await db.fetchall("SELECT patch_id FROM card_commits WHERE patch_id != ''")
     patches = {r["patch_id"] for r in rows}
+    waived = 0  # `card: none (..)` on main in the last day: the way round, counted
     marks = await _since(db)
     if "" not in marks:  # the first run: what is already there is history
         marks[""] = _iso(at)
@@ -408,9 +410,11 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
         by_repo[name] = by_repo.get(name, 0) + len(found)
         outside += found
+        bodies = await git(repo, "log", "main", "--since=1.day", "--format=%B%x1e") or ""
+        waived += sum(1 for body in bodies.split("\x1e") if NO_CARD.search(body))
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
-        "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo,
+        "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo, "waived": waived,
         "loose": loose,
         "stale": (await stale(db, at))[:MAX_LISTED], "deliverables": (await deliverables(db))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
@@ -446,6 +450,7 @@ async def digest_line(db: Database, since: str) -> str:
     return (
         f"pipeline: {snap['unlinked_n']} unlinked commits, {len(snap['stale'])} stale cards,"
         f" cards moved by code {code} / by hand {hand}"
+        + (f", {snap['waived']} commits waved through (card: none)" if snap.get("waived") else "")
     )
 
 

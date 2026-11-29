@@ -598,6 +598,18 @@ async def verdict(
     )
 
 
+@router.post("/v1/tasks/{task_id}/reassign")
+async def reassign(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Lead or owner: give an open card to another member."""
+    return await pipeline.reassign(db, _st(request), ctx, task_id, str(body.get("assignee") or ""))
+
+
 @router.post("/v1/tasks/{task_id}/block")
 async def block_task(
     task_id: str,

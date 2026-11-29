@@ -30,6 +30,10 @@ GATES = {
     "directive_fields": "A directive says when it is done, what it may touch and what to return",
     "admissions": "A final message does not admit skipping, mocking or disabling a check",
     "review_rerun": "A review names the commands the reviewer re-ran, with their results",
+    # PIPELINE-TRUTH F (also need HUB_PIPELINE_TRUTH)
+    "card_commit": "A commit on a branch can be tied to a card",
+    "card_merge": "A merge to main carries a card that is in review with APPROVE",
+    "card_deploy": "A deploy carries no commit that no card names",
 }
 
 

@@ -55,6 +55,17 @@
     nodeMenu.style.left = Math.max(8, Math.min(r.right - w, doc.documentElement.clientWidth - w - 8)) + window.scrollX + "px";
     var first = $("button:not([disabled])", nodeMenu); if (first) first.focus();
   }
+  // PIPELINE-TRUTH E: the task popup's Reassign; the page is drawn again with the new owner
+  doc.addEventListener("submit", function (e) {
+    var form = e.target.closest ? e.target.closest("form[data-reassign]") : null;
+    if (!form) return;
+    e.preventDefault();
+    var err = $(".err", form); err.hidden = true;
+    post(form.getAttribute("action"), new FormData(form)).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
+      if (!x[0]) { err.textContent = errText(x[1]); err.hidden = false; return; }
+      location.reload();
+    }).catch(function () { err.textContent = "The request did not reach the hub. Try again."; err.hidden = false; });
+  });
   doc.addEventListener("submit", function (e) {
     var form = e.target.closest ? e.target.closest("form[data-member]") : null;
     if (!form) return;

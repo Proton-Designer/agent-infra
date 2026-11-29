@@ -4,6 +4,8 @@
     hub-card hook               (the post-commit git hook: silent unless this branch has no card)
     hub-card new "title"        create a card for you and bind this branch to it
     hub-card bind <card id>     bind this branch to a card you have
+    hub-card dispatch <assignee> "title" --spec <path> [--team <id>]   (lead) a card for them, which wakes them
+    hub-card reassign <card id> <assignee>                             (lead, owner)
 
 Identity is this session's own hub token (HUB_TOKEN or HUB_TOKEN_FILE); without one the hook does nothing. The hook never fails or
 holds up git: a hub that is down or slow costs at most a second, and the commit is kept in a spool file (no token in it) that the next
@@ -81,13 +83,19 @@ def here() -> dict[str, Any] | None:
 
 
 def post(body: dict[str, Any], tok: str, timeout: float) -> tuple[int, dict[str, Any]]:
-    """(status, answer); status 0 = the hub could not be reached."""
-    url = os.environ.get("HUB_URL", "http://127.0.0.1:8700").rstrip("/") + "/v1/pipeline/branch"
+    return call("/v1/pipeline/branch", body, tok, timeout)
+
+
+def call(
+    path: str, body: dict[str, Any] | None, tok: str, timeout: float
+) -> tuple[int, dict[str, Any]]:
+    """POST `body` (GET without one). (status, answer); status 0 = the hub could not be reached."""
+    url = os.environ.get("HUB_URL", "http://127.0.0.1:8700").rstrip("/") + path
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
         return 400, {}  # a token never travels in the clear
     req = urllib.request.Request(
-        url, json.dumps(body).encode(),
+        url, None if body is None else json.dumps(body).encode(),
         {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
     )  # fmt: skip
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -195,7 +203,93 @@ def command(op: str, arg: str) -> int:
     return 1
 
 
+def check(message_file: str) -> int:
+    """The commit-msg hook: 3 = the hub says stop (and why); anything else lets git go on, also when the hub is unreachable."""
+    tok = token()
+    at = here() if tok else None
+    if at is None:
+        return 0
+    try:
+        message = "\n".join(
+            x
+            for x in Path(message_file).read_text(errors="replace").splitlines()
+            if not x.startswith("#")
+        )
+    except OSError:
+        return 0
+    merged: list[str] = []
+    if git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"):
+        if at["branch"] not in ("main", "master"):
+            return 0  # main merged INTO a branch is not a merge to main
+        merged = git("rev-list", "--max-count=50", "HEAD..MERGE_HEAD").split()
+    elif at["branch"] in ("main", "master"):
+        return 0
+    body = {
+        "point": "merge" if merged else "commit", "repo": at["repo"], "branch": at["branch"],
+        "cards": cards_in(message), "none": bool(NO_CARD.search(message)), "merged": merged,
+    }  # fmt: skip
+    status, got = call("/v1/pipeline/check", body, tok, HOOK_TIMEOUT_S)
+    if status != 200:
+        return 0
+    if line := str(got.get("line") or ""):
+        print(line, file=sys.stderr)
+    return 3 if got.get("block") else 0
+
+
+def _failed(status: int, got: dict[str, Any]) -> int:
+    why = got.get("detail") or got.get("message") or ("hub unreachable" if status == 0 else status)
+    print(f"hub-card: {why}", file=sys.stderr)
+    return 1
+
+
+def dispatch(assignee: str, title: str, spec: str, team: str = "") -> int:
+    """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    if not team:
+        status, got = call("/v1/agents/me/pipeline-brief", None, tok, CLI_TIMEOUT_S)
+        if status != 200:
+            return _failed(status, got)
+        teams = [t["team"] for t in got.get("teams", [])]
+        if len(teams) != 1:
+            print(
+                f"hub-card: say which team with --team ({', '.join(teams) or 'you are in none'})",
+                file=sys.stderr,
+            )
+            return 1
+        team = teams[0]
+    if not Path(spec).expanduser().is_file():
+        print(f"hub-card: warning: no file at {spec} here", file=sys.stderr)
+    body = {"title": title, "details": f"Spec: {spec}", "assignee": assignee}
+    status, got = call(f"/v1/teams/{urllib.parse.quote(team)}/tasks", body, tok, CLI_TIMEOUT_S)
+    if status not in (200, 201):
+        return _failed(status, got)
+    print(got.get("id", "ok"))
+    return 0
+
+
+def reassign(card: str, assignee: str) -> int:
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    status, got = call(
+        f"/v1/tasks/{urllib.parse.quote(card)}/reassign", {"assignee": assignee}, tok, CLI_TIMEOUT_S
+    )
+    if status != 200:
+        return _failed(status, got)
+    print("ok")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "check":
+        try:
+            return check(argv[1])
+        except Exception:  # noqa: BLE001  a hook never gets in git's way by failing
+            return 0
     if argv == ["hook"]:
         try:
             return hook()
@@ -203,7 +297,19 @@ def main(argv: list[str]) -> int:
             return 0
     if len(argv) == 2 and argv[0] in ("new", "bind"):
         return command(argv[0], argv[1])
-    print('usage: hub-card new "title" | hub-card bind <card id>', file=sys.stderr)
+    if (
+        len(argv) in (5, 7)
+        and argv[0] == "dispatch"
+        and argv[3] == "--spec"
+        and (len(argv) == 5 or argv[5] == "--team")
+    ):
+        return dispatch(argv[1], argv[2], argv[4], argv[6] if len(argv) == 7 else "")
+    if len(argv) == 3 and argv[0] == "reassign":
+        return reassign(argv[1], argv[2])
+    print(
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] | reassign <card id> <assignee>',
+        file=sys.stderr,
+    )
     return 2
 
 

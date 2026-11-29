@@ -7,6 +7,15 @@
 set -u
 kind="$(basename "$0")"
 DEPLOY="${AGENT_INFRA_DEPLOY:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/deploy}"
+if [ "$kind" = commit-msg ]; then
+  # PIPELINE-TRUTH F: stop only when the hub says so (exit 3); anything else, a missing tool included, lets git go on
+  [ -n "${HUB_TOKEN:-}${HUB_TOKEN_FILE:-}" ] || exit 0
+  card="$(command -v hub-card || printf '%s' "$DEPLOY/hub_teams/assets/hub_card.py")"
+  [ -f "$card" ] || exit 0
+  python3 "$card" check "$1"
+  [ "$?" -eq 3 ] && exit 1
+  exit 0
+fi
 if [ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" != main ]; then
   # PIPELINE-TRUTH: a member's commit on a branch binds that branch to its card (only in a session that has a hub token)
   [ "$kind" = post-commit ] && [ -n "${HUB_TOKEN:-}${HUB_TOKEN_FILE:-}" ] || exit 0

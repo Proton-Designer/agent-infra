@@ -469,6 +469,55 @@ async def _ask_review(
     )  # fmt: skip
 
 
+async def reassign(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, assignee: str
+) -> dict[str, Any]:
+    """PIPELINE-TRUTH E: the lead or the owner gives an open card to another member. Its stage and blockers stay."""
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(403, "only the team lead or the owner reassigns a card")
+    if not await cm.member_of(db, team["id"], assignee):
+        raise HubError(422, "assignee must be an active team member")
+    old = r["assignee_id"]
+    if r["state"] not in ("submitted", "working", "input_required", "review"):
+        raise HubError(409, "that card is finished")
+    if old == assignee:
+        return _task_json(r)
+    await get_limits(state).guard_paused(db, ctx)
+    ts = now()
+    note = f"reassigned from {old or 'nobody'} to {assignee}"
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE tasks SET assignee_id=?, claimed_at=CASE WHEN state='submitted' THEN NULL ELSE ? END, updated_at=?"
+            " WHERE message_id=? AND state=? AND assignee_id IS ?",
+            (assignee, ts, ts, task_id, r["state"], old),
+        )
+        if cur.rowcount != 1:
+            raise HubError(409, "the card changed meanwhile; look again")
+        # nobody reviews their own card
+        await c.execute(
+            "DELETE FROM card_reviews WHERE task_id=? AND reviewer_id=?", (task_id, assignee)
+        )
+        await audit(c, ctx.agent_id, "task.reassign", task_id, {"from": old, "to": assignee})
+        posted = await dtasks._record_update(c, task_id, ctx.agent_id, r["state"], note, None)  # noqa: SLF001
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    title = _task_json(r, lite=True)["title"]
+    data = {"kind": "task_reassigned", "task_id": task_id, "team_id": team["id"]}
+    stage = stage_of(r["state"], r["on_kind"] is not None)
+    await _dm(db, state, ctx, assignee, f"Yours now ({stage}): {title} (task {task_id})", data)
+    if old and old != ctx.agent_id:
+        await _dm(
+            db, state, ctx, old, f"No longer yours, now {assignee}: {title} (task {task_id})", data
+        )
+    await cm.emit(
+        state, db, "task.stage",
+        {"task_id": task_id, "team_id": team["id"], "stage": stage, "from_stage": stage, "assignee_id": assignee},
+        team["id"],
+    )  # fmt: skip
+    return await get_task(db, ctx, task_id)
+
+
 # --------------------------------------------------------------------------------------- blockers
 async def _dm(
     db: Database, state: Any, ctx: AuthContext, to: str, text: str, data: dict[str, Any]
