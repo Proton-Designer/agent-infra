@@ -43,6 +43,7 @@ SINCE_KEY = (
 MAX_LISTED = 50
 GIT_TIMEOUT_S = 10
 OPEN_STATES = ("working", "review")
+DELIVERABLE = re.compile(r"^[ \t]*deliverable[ \t]*:[ \t]*`?([^\n`]{1,300}?)`?[ \t]*$", re.I | re.M)
 NO_CARD = re.compile(r"^[ \t]*card[ \t]*:[ \t]*none\b[ \t]*\(", re.I | re.M)
 AUTHOR = re.compile(r"\(\s*((?:eng\d+|lead))\b|^Merge branch '((?:eng\d+|lead))-", re.I)
 
@@ -343,6 +344,44 @@ async def stale(db: Database, at: datetime) -> list[dict[str, str]]:
     return out
 
 
+def _exists(home: str, path: str) -> bool:
+    """Is `path` (relative to the team's folder, or absolute) a file INSIDE that folder? Existence only: nothing is read."""
+    try:
+        root = Path(home).resolve()
+        full = (root / path).resolve()
+        return full.is_relative_to(root) and full.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+async def deliverables(db: Database, task_id: str | None = None) -> list[dict[str, Any]]:
+    """Cards in review whose work is a file, not commits (`deliverable: <path>` in the card or in its assignee's hand-in):
+    ready to accept when the file is there. Nothing completes by itself: the lead or the owner accepts."""
+    rows = await db.fetchall(
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id, m.body, g.home_dir FROM tasks t JOIN messages m ON m.id=t.message_id"
+        " JOIN teams g ON g.id=t.team_id WHERE t.state='review' AND g.status IN ('running','paused') AND g.home_dir IS NOT NULL"
+        " AND (? IS NULL OR t.message_id=?)",
+        (task_id, task_id),
+    )
+    out = []
+    for r in rows:
+        notes = await db.fetchall(
+            "SELECT json_extract(data,'$.note') AS note FROM messages WHERE kind='task_update' AND sender_id=?"
+            " AND json_extract(data,'$.task')=? AND json_extract(data,'$.state')='review' ORDER BY rowid",
+            (r["assignee_id"], r["id"]),
+        )
+        # the newest hand-in that names one wins over the card's own text
+        named_in = [DELIVERABLE.findall(str(x["note"] or "")) for x in notes]
+        found = next(
+            (n for n in reversed(named_in) if n), DELIVERABLE.findall(str(r["body"] or ""))
+        )
+        if found:
+            path = found[-1].strip()
+            ready = await asyncio.to_thread(_exists, r["home_dir"], path)
+            out.append({"id": r["id"], "team": r["team_id"], "path": path, "ready": ready})
+    return out
+
+
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
     at = at or datetime.now(UTC)
     began = time.monotonic()
@@ -373,7 +412,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     snap = {
         "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo,
         "loose": loose,
-        "stale": (await stale(db, at))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
+        "stale": (await stale(db, at))[:MAX_LISTED], "deliverables": (await deliverables(db))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
     async with db.write() as c:
         await _put(c, STATE_KEY, snap)
@@ -411,9 +450,16 @@ async def digest_line(db: Database, since: str) -> str:
 
 
 async def settle(db: Database, state: Any, actor: str, task_id: str, action: str) -> bool:
-    """The owner's Close or Park of a stale card. Close completes it; Park puts it back in the backlog."""
-    new = {"close": "completed", "park": "submitted"}[action]
-    note = "closed as stale" if action == "close" else "parked as stale"
+    """The owner's Close or Park of a stale card (Close completes it; Park puts it back in the backlog), or Accept of a
+    deliverable that is there."""
+    new = {"close": "completed", "park": "submitted", "accept": "completed"}[action]
+    note = {
+        "close": "closed as stale",
+        "park": "parked as stale",
+        "accept": "deliverable accepted",
+    }[action]
+    if action == "accept" and not any(d["ready"] for d in await deliverables(db, task_id)):
+        return False  # not in review, or the file is not there (any more)
     async with db.write() as c:
         async with c.execute(
             "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"
@@ -437,7 +483,8 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
             kept = await cur.fetchone()
         if kept:
             snap = json.loads(kept["value"])
-            snap["stale"] = [x for x in snap["stale"] if x["id"] != task_id]
+            for listed in ("stale", "deliverables"):
+                snap[listed] = [x for x in snap.get(listed, []) if x["id"] != task_id]
             await c.execute(
                 "UPDATE hub_state SET value=? WHERE key=?", (json.dumps(snap), STATE_KEY)
             )

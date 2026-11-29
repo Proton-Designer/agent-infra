@@ -268,3 +268,24 @@ async def test_old_commits_are_history_the_panel_is_one_fold_and_can_be_marked(h
     assert (await team.call("lead", "POST", "/v1/teams/kg2/pipeline-history")).status_code == 200
     dated(repo, "newer", (datetime.now(UTC) + timedelta(seconds=60)).isoformat())
     assert [u["subject"] for u in (await truth.sweep(hub.db, None))["unlinked"]] == ["newer"]
+
+
+async def test_a_deliverable_card_is_accepted_only_when_its_file_is_there(hub, repo, tmp_path):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Design X", "review", "done\ndeliverable: `audit/design.md`")
+    out = await card(hub, team, "Escape", "review", "deliverable: ../outside.md")
+    (tmp_path / "outside.md").write_text("x")
+    snap = await truth.sweep(hub.db, None)
+    assert {(d["id"], d["ready"]) for d in snap["deliverables"]} == {(task, False), (out, False)}
+    assert not await truth.settle(hub.db, None, "ayman", task, "accept")
+    (repo / "audit").mkdir()
+    (repo / "audit" / "design.md").write_text("the design")
+    await truth.sweep(hub.db, None)
+    assert await state_of(hub, task) == "review"  # never by itself
+    c_ = await login(hub)
+    url = "/dashboard/fragments/work/teams/kg2/truth"
+    panel = (await c_.get(url)).text
+    assert "2 deliverables" in panel and panel.count(">Accept<") == 1 and "file not there" in panel
+    r = await c_.post(f"/dashboard/work/teams/kg2/truth/{task}/accept", headers=HX)
+    assert r.status_code == 200 and await state_of(hub, task) == "completed"
+    assert "Design X" not in r.text

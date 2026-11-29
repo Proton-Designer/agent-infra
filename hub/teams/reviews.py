@@ -35,10 +35,10 @@ async def check_reviewer(db: Database, team_id: str, assignee: str | None, revie
 
 
 async def pending(db: Database, task_id: str, reviewer: str) -> bool:
-    """This reviewer has already been asked and has not answered."""
+    """This reviewer has already been asked and has not answered (an APPROVE that new work cleared was answered: ask again)."""
     return (
         await db.fetchone(
-            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=? AND verdict IS NULL",
+            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=? AND verdict IS NULL AND requested_at != ''",
             (task_id, reviewer),
         )
         is not None

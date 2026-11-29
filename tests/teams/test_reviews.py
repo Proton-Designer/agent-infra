@@ -133,3 +133,8 @@ async def test_a_commit_after_approve_needs_a_new_verdict(hub, repo):
     assert await verdict() == "APPROVE"
     await team.call("e1", "POST", "/v1/pipeline/branch", json={**body, "sha": "b" * 40})
     assert await verdict() is None
+    asks = "SELECT COUNT(*) AS n FROM messages WHERE json_extract(data,'$.kind')='task_review'"
+    before = (await hub.db.fetchone(asks))["n"]
+    await stage(team, task, "review", reviewer=LEAD)  # told again: the approval is gone
+    await stage(team, task, "review", reviewer=LEAD)  # asked once is asked
+    assert (await hub.db.fetchone(asks))["n"] == before + 1

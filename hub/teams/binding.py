@@ -64,7 +64,7 @@ async def _keep(
         )
         if task_id:
             await c.execute(  # work committed after a verdict is not what was judged
-                "UPDATE card_reviews SET verdict=NULL, verdict_by=NULL, verdict_at=NULL WHERE task_id=? AND verdict='APPROVE'"
+                "UPDATE card_reviews SET verdict=NULL, verdict_by=NULL, verdict_at=NULL, requested_at='' WHERE task_id=? AND verdict='APPROVE'"
                 " AND NOT EXISTS (SELECT 1 FROM card_commits WHERE sha=?)",
                 (task_id, sha),
             )
