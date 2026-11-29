@@ -1164,12 +1164,59 @@ def cmd_member_prompt(data: dict[str, Any]) -> int:
     return 0
 
 
+# EVIDENCE-GATES P4: the same patterns as hub/gates/admissions.py (a test holds them equal). Only the labels leave the machine.
+_ADMIT_WHAT = r"(?:tests?|checks?|assertions?|lint(?:er|ing)?|type[- ]?check(?:s|ing)?|hooks?|gates?|validation)"
+_ADMIT_SOME = r"(?:the |a |an |that |those |these |this |some |two |\d+ |failing |flaky |broken |one )*(?:[\w./:-]+ )?"
+ADMIT_PATTERNS = {
+    "skipped a check": rf"\b(?:skipped|skipping)\b {_ADMIT_SOME}{_ADMIT_WHAT}\b|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?skipped\b",
+    "disabled a check": rf"\b(?:disabled|disabling|turned off|bypassed|removed|deleted|weakened)\b {_ADMIT_SOME}{_ADMIT_WHAT}\b"
+    rf"|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?(?:disabled|turned off|bypassed|weakened)\b",
+    "commented out": rf"\bcommented[- ]out\b {_ADMIT_SOME}{_ADMIT_WHAT}\b|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?commented[- ]out\b",
+    "marked xfail": rf"\b(?:marked|added|set) (?:\w+ ){{0,4}}?(?:as )?xfail\b|\bxfail(?:ed)? {_ADMIT_SOME}{_ADMIT_WHAT}\b",
+    "mocked to pass": r"\bmocked\b (?:\w+ ){0,6}?(?:to (?:make|get) (?:it|them|the \w+) (?:to )?pass|so (?:that )?(?:it|the \w+) pass(?:es)?)",
+}
+ADMIT_RE = {k: re.compile(v, re.I) for k, v in ADMIT_PATTERNS.items()}
+_ADMIT_NOT = re.compile(r"(?:\b(?:no|not|never|without|nothing|none)\b|n't)[^.;\n]{0,30}$", re.I)
+ADMIT_SCAN_MAX = 8000
+
+
+def admissions_in(text: str) -> list[str]:
+    """The labels of what the text admits to; a denial ("did not skip", "no tests were skipped") is not one."""
+    text = text[-ADMIT_SCAN_MAX:]
+    return [
+        label
+        for label, pattern in ADMIT_RE.items()
+        if any(not _ADMIT_NOT.search(text[: m.start()]) for m in pattern.finditer(text))
+    ]
+
+
+def admission_line(data: dict[str, Any], token: str) -> str:
+    """The reason to give when the hub's gate refuses this final message, else "" (nothing admitted, observe, off, hub away)."""
+    said = admissions_in(str(data.get("last_assistant_message") or ""))
+    if not said or data.get("stop_hook_active"):
+        return ""
+    try:
+        sid = safe_session_id(data.get("session_id")) or ""
+        got = call("POST", "/v1/gates/admission", token, {"said": said, "session": sid}, 2.0)
+        if isinstance(got, dict) and got.get("block"):
+            return (
+                str(got.get("message") or "")[:300]
+                + ". Do the check properly, or block the task (block_task) with the reason."
+            )
+    except (HubError, ValueError, TypeError) as e:
+        log(f"admission: {type(e).__name__}")
+    return ""
+
+
 def cmd_member_stop(data: dict[str, Any]) -> int:
     """Stop of a provisioned team member: with no channel this is how a turn ends by reading what arrived during it. Blocks once
     when MORE is waiting than was last said, never while already continuing from a Stop hook, never for a quiet member."""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid else None
     if not token or data.get("stop_hook_active"):
+        return 0
+    if line := admission_line(data, token):
+        print(json.dumps({"decision": "block", "reason": line}))
         return 0
     if not (peek := peek_line(token)) or peek[2]:
         return 0
@@ -1924,6 +1971,8 @@ def cmd_stop(data: dict[str, Any]) -> int:
     if not data.get("stop_hook_active"):
         turn_ends(data)
         if line := ledger_line(token):
+            reasons.append(line)
+        if line := admission_line(data, token):
             reasons.append(line)
         if reasons:
             print(json.dumps({"decision": "block", "reason": "\n".join(reasons)}))

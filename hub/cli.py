@@ -50,6 +50,9 @@ app.add_typer(persona_app, name="persona")
 gate_app = typer.Typer(help="Evidence gates (HUB_EVIDENCE_GATES)", no_args_is_help=True)
 app.add_typer(gate_app, name="gate")
 
+rule_app = typer.Typer(help="Rules (reminders every agent is given)", no_args_is_help=True)
+app.add_typer(rule_app, name="rule")
+
 DbOption = typer.Option(None, "--db", help="SQLite path (default: HUB_DB_PATH)")
 
 
@@ -499,6 +502,43 @@ def gate_set(
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(2) from e
     typer.echo(f"{gate}: {mode} for {agent or 'everyone'}")
+
+
+@rule_app.command("add")
+def rule_add(
+    name: str = typer.Argument(..., help="short name, a-z 0-9 -"),
+    text: str = typer.Argument(..., help="the line agents are told (at most 500 characters)"),
+    ruleset: str = typer.Option("default", help="the ruleset"),
+    team: str = typer.Option("", help="only this team (default: everyone)"),
+    agent: str = typer.Option("", help="only this agent"),
+    locked: bool = typer.Option(False, help="lower layers cannot override it"),
+    db: str | None = DbOption,
+) -> None:
+    """Add a custom reminder rule, for Everyone unless a team or an agent is named."""
+    from hub.rooms.errors import HubError
+    from hub.rules import service as rules_service
+
+    if team and agent:
+        typer.echo("error: --team or --agent, not both", err=True)
+        raise typer.Exit(2)
+    kind, sid = ("agent", agent) if agent else ("team", team) if team else ("all", "")
+    body = {
+        "scope_kind": kind,
+        "scope_id": sid,
+        "rule_key": f"custom:{name}",
+        "value": text,
+        "locked": locked,
+    }
+
+    async def fn(d: Database) -> dict[str, Any]:
+        return await rules_service.add_rule(d, "system-cli", ruleset, body)
+
+    try:
+        made = _run(db, fn)
+    except HubError as e:
+        typer.echo(f"error: {e.detail}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"rule {made['id']}: custom:{name} for {sid or 'everyone'}")
 
 
 def _connector_origin() -> str:

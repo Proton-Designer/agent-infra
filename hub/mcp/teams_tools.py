@@ -356,6 +356,8 @@ async def add_pipeline_task(
     }
     if t.get("directive_note"):
         out["directive_note"] = t["directive_note"]  # why it is not linked, and what to do
+    if t.get("warning"):
+        out["warning"] = t["warning"]
     return out
 
 
@@ -385,7 +387,7 @@ async def move_task(
 
 
 @tool(
-    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line).',
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
     public=False,
 )
 async def block_task(

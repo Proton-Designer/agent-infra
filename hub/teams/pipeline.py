@@ -14,6 +14,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
+from hub.gates import admissions, directive_fields
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
@@ -242,6 +243,10 @@ async def add_task(
         directive_id is None
     ):  # TASK-193: a task with no directive joins the team's one (see auto_directive)
         directive_id, link_note = await auto_directive(db, team["id"], assignee)
+    # EVIDENCE-GATES P3: a card of a directive handed to someone else is a send; one's own bookkeeping card is not
+    warning = ""
+    if directive_id and assignee and assignee != ctx.agent_id and not cm.is_owner(ctx):
+        warning = await directive_fields.check(db, state.notifier, ctx.agent_id, details)
     ts = now()
     async with (
         db.write() as c
@@ -280,6 +285,8 @@ async def add_task(
     out = await get_task(db, ctx, sent["id"])
     if link_note:
         out["directive_note"] = link_note
+    if warning:
+        out["warning"] = warning
     return out
 
 
@@ -373,6 +380,8 @@ async def move_task(
     if stage == "blocked":
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
+    if note and stage in ("review", "complete") and r["assignee_id"] == ctx.agent_id:
+        await admissions.on_note(db, state.notifier, ctx.agent_id, task_id, note)  # P4
     if reviewer:  # PIPELINE-TRUTH C: refused before anything moves
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
