@@ -237,3 +237,16 @@ def test_a_background_job_leaves_its_true_exit_for_the_session(tmp_path, monkeyp
     long = h.evidence_command("pytest " + "-k a " * 300 + "\n|| true")
     assert long.endswith(evidence.CUT) and not evidence.ran(long, "pytest")
     assert h.evidence_command("make check\necho done") == "make check ; echo done"
+
+
+async def test_a_deliverable_card_in_review_with_its_file_needs_no_other_evidence(hub, tmp_path):
+    t = await make_team(hub)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE teams SET status='running', home_dir=? WHERE id='kg2'", (str(tmp_path),)
+        )
+    task = await started(t, "design", "deliverable: design.md")
+    await t.call("e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "review"})
+    assert await evidence.proof(hub.db, task)  # no file yet
+    (tmp_path / "design.md").write_text("x")
+    assert await evidence.proof(hub.db, task) == ""

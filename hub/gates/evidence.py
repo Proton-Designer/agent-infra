@@ -179,6 +179,10 @@ async def proof(db: Database, task_id: str) -> str:
         (task_id,),
     ):
         return ""
+    from hub.teams import truth  # lazy: the team modules read the gates
+
+    if any(d["ready"] for d in await truth.deliverables(db, task_id)):
+        return ""  # a card whose work is a file (`deliverable:`), in review, and the file is there
     t = await db.fetchone(
         "SELECT t.assignee_id, t.claimed_at, m.created_at, m.body, g.definition_of_done AS dod, g.details AS gd"
         " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN goals g ON g.id=t.goal_id WHERE t.message_id=?",
