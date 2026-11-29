@@ -1,9 +1,7 @@
 {% extends "console/base_console.html" %}
 {% block title %}Security · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('agents.css') }}"><link rel="stylesheet" href="{{ asset('cc6.css') }}"><link rel="stylesheet" href="{{ asset('security.css') }}">{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/dashboard/static/agents.css">
-<link rel="stylesheet" href="/dashboard/static/cc6.css">
-<link rel="stylesheet" href="/dashboard/static/security.css">
 <header class="wide sec-hero"><div><div class="eyebrow">SECURITY</div><h2>Who can do what, and is everything safe</h2><p class="muted">Access, connections, kill switches, health checks and the audit trail. Tokens are never shown here, only their age.</p></div></header>
 
 <div class="wide sec-tiles" role="list" aria-label="Status">
@@ -64,5 +62,5 @@
 {% include "console/_audit.html" %}
 </section>
 <aside id="drawer" data-agent-host class="drawer" aria-live="polite"></aside>
-<script src="/dashboard/static/agents.js"></script>
+<script src="{{ asset('agents.js') }}"></script>
 {% endblock %}

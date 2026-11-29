@@ -1,0 +1,27 @@
+{# the status board: part of the Home page itself and of the refresh fragment #}
+<div id="hm-cards" class="hm-cards" data-qa="home-cards">
+{% set t = h.tiles %}
+<div class="hm-tiles">
+<a class="hm-tile t-needs{% if t.needs.n %} hot{% endif %}" href="{{ t.needs.href }}"><span class="hm-tl">NEEDS YOU</span><b class="hm-tn">{{ t.needs.n }}</b><span class="hm-ts">{{ t.needs.sub }}</span></a>
+<a class="hm-tile{% if t.teams.bad %} hot{% endif %}" href="{{ t.teams.href }}"><span class="hm-tl">TEAMS</span><b class="hm-tn">{{ t.teams.n }}</b><span class="hm-ts">{{ t.teams.sub }}</span></a>
+<a class="hm-tile" href="{{ t.agents.href }}"><span class="hm-tl">AGENTS</span><b class="hm-tn">{{ t.agents.n }}</b><span class="hm-ts">{{ t.agents.sub }}</span></a>
+<a class="hm-tile system{% if t.system.n %} hot{% endif %}" href="{{ t.system.href }}"><span class="hm-tl">SYSTEM</span><b class="hm-tn">{{ t.system.n }}</b><span class="hm-ts">{{ t.system.sub }}</span></a>
+</div>
+{% if h.attention %}<div class="hm-note hm-att">Pushes today: {{ h.attention.pushes }} of {{ h.attention.budget }}{% if h.attention.quiet %} · quiet hours on{% endif %}{% if h.attention.held %} · {{ h.attention.held }} more held{% endif %}</div>{% endif %}
+{% with plan = h.plan %}{% include "console/_plan_meter.html" %}{% endwith %}
+<div class="hm-grid">
+{% include "console/_needs_card.html" %}
+<div class="hm-right">
+{% set compact = h.teams|length > 3 %}
+{% for tm in h.teams %}{% if compact %}
+<div class="hm-card hm-tcompact"><a class="hm-tname" href="{{ tm.href }}">{{ tm.name }}</a><span class="hm-chip s-{{ tm.status }}">{{ tm.status }}</span>{% if tm.directive %}<progress class="hm-bar sm" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ (tm.directive.done ~ " of " ~ tm.directive.total) if tm.directive.total else "no tasks yet" }}</span>{% endif %}</div>
+{% else %}
+<div class="hm-card hm-team"><div class="hm-trow"><a class="hm-tname" href="{{ tm.href }}">{{ tm.name }}</a><span class="hm-chip s-{{ tm.status }}">{{ tm.status }}</span></div>
+{% if tm.directive %}<div class="hm-prog"><progress class="hm-bar" value="{{ tm.directive.done }}" max="{{ tm.directive.total or 1 }}" aria-label="{{ tm.directive.title }}"></progress><span class="hm-sub">{{ (tm.directive.done ~ " of " ~ tm.directive.total) if tm.directive.total else "no tasks yet" }}</span></div><div class="hm-sub">{{ tm.directive.title }} · {{ tm.online }} of {{ tm.members }} online</div>{% else %}<div class="hm-sub">No active directive · {{ tm.online }} of {{ tm.members }} online</div>{% endif %}
+{% if tm.latest %}<div class="hm-said"><b>Lead · {{ tm.latest.at|t12 }}</b> {{ tm.latest.text }}</div>{% endif %}</div>
+{% endif %}{% else %}<div class="hm-card"><div class="hm-title">No teams yet</div><a class="hm-link acc" href="/dashboard/agents">+ New team</a></div>{% endfor %}
+<div class="hm-card hm-done"><h2 class="hm-label">DONE TODAY</h2>
+<div class="hm-chips">{% for d in h.done_today %}<a class="hm-chip" href="/dashboard/work">{{ d.title }}</a>{% else %}<span class="hm-sub">Nothing finished yet today.</span>{% endfor %}<a class="hm-all" href="/dashboard/activity">All activity</a></div></div>
+</div>
+</div>
+</div>

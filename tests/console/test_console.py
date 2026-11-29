@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 
 import httpx
 import pytest
 
-from hub.console import service
+from hub.console import home, needs_card, service
+from hub.dashboard import auth
 from tests.delivery.conftest import add_message
 
 pytestmark = pytest.mark.asyncio
@@ -171,7 +173,34 @@ async def test_no_secrets_on_any_console_page(hub):
     blob = "".join([(await c.get(p)).text for p in pages])
     for bad in (hub.admin, "token_hash", "ahk_", "xoxc-", "xoxd-", "sha256", "Bearer "):
         assert bad not in blob, bad
-    assert not re.search(r"\b[0-9a-f]{64}\b", blob)  # no token hashes
+    # CONSOLE-TAB-GLITCH: Home now carries its cards, and with them the form stamps. Only the exact stamps this page should
+    # hold (recomputed from this session's cookie and what the card shows) are set aside; any other 64-hex value still fails.
+    stamps = await expected_stamps(hub, c)
+    assert stamps and all(s in blob for s in stamps)
+    assert not hex64(blob, stamps)  # no token hashes
+    # positive control: a real token hash in the very fields that carry stamps is still caught
+    row = await hub.db.fetchone("SELECT hash FROM tokens LIMIT 1")
+    for leaked in (row["hash"], hashlib.sha256(hub.admin.encode()).hexdigest()):
+        for field in (
+            f'name="seen" value="{leaked}"',
+            f'name="item" value="health:backup|{leaked}"',
+        ):
+            assert hex64(f'{blob}<input type="hidden" {field}>', stamps) == [leaked], field
+
+
+def hex64(blob: str, expected: set[str]) -> list[str]:
+    """Every 64-hex value in the text that is not one of the expected form stamps."""
+    for value in expected:
+        blob = blob.replace(value, "")
+    return re.findall(r"\b[0-9a-f]{64}\b", blob)
+
+
+async def expected_stamps(hub, c: httpx.AsyncClient) -> set[str]:
+    data = await home.build(hub.db, hub.app.state, await _owner_ctx(hub), include_hidden=False)
+    card = data["needs"]["card"]
+    key = c.cookies[auth.COOKIE]
+    rows = [*card["rows"], *card["notices"], *card["system_items"]]
+    return {needs_card.stamp(key, r["seen"]) for r in rows}
 
 
 async def test_online_strip_shows_presence_and_goals_progress(hub):

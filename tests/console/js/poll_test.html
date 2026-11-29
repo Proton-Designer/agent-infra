@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>poll swap tests</title>
+<pre id="out">PENDING</pre>
+<div id="grid" data-steady hx-trigger="every 5s"><p class="n">2 of 5 online</p><details class="s"><summary>1 session</summary><span class="seen">seen 3 s</span></details><span class="res" aria-live="polite"></span></div>
+<div id="list" hx-trigger="every 10s, refresh"></div>
+<div id="brief" hx-trigger="every 30s" hx-select="#b"></div>
+<script src="../../../hub/dashboard/static/os.js"></script>
+<script>
+(function () {
+  var fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function $(s) { return document.querySelector(s); }
+  // what htmx hands its listeners: true = htmx goes on to swap
+  function swaps(id, body, opts) {
+    opts = opts || {};
+    var t = document.getElementById(id), elt = opts.elt || t;
+    var d = { shouldSwap: true, target: t, serverResponse: body, requestConfig: { verb: "get", path: opts.path || "/p/" + id, elt: elt, triggeringEvent: opts.event } };
+    t.dispatchEvent(new CustomEvent("htmx:beforeSwap", { bubbles: true, detail: d }));
+    return d.shouldSwap;
+  }
+  function act() { document.body.dispatchEvent(new CustomEvent("htmx:beforeRequest", { bubbles: true, detail: { requestConfig: { verb: "post" } } })); }
+  try {
+    ok(swaps("list", "<p>a</p>"), "the first poll swaps");
+    ok(!swaps("list", "<p>a</p>"), "the same answer again swaps nothing");
+    ok(swaps("list", "<p>b</p>"), "a new answer swaps");
+    ok(swaps("list", "<p>b</p>", { event: new Event("refresh") }), "a refresh someone asked for swaps even when nothing changed");
+    act();
+    ok(swaps("list", "<p>b</p>"), "after an action the region is drawn again");
+    var button = document.createElement("button");
+    ok(swaps("list", "<p>hidden</p>", { elt: button, path: "/p/list?hidden=1" }), "a button's request always swaps");
+    ok(swaps("list", "<p>b</p>"), "after another view was shown, the poll brings its own back");
+
+    ok(swaps("brief", "<h1 id='b'>hello</h1><i>3 s ago</i>"), "first");
+    ok(!swaps("brief", "<h1 id='b'>hello</h1><i>9 s ago</i>"), "only the part the region takes counts");
+    ok(swaps("brief", "<h1 id='b'>bye</h1><i>9 s ago</i>"), "that part changed");
+
+    var grid = $("#grid"), fold = $("#grid details"), seen = $("#grid .seen"), patched = 0;
+    document.body.addEventListener("hub:patched", function () { patched += 1; });
+    fold.open = true; fold.hidden = false; $("#grid .res").textContent = "sent";
+    var next = '<div id="grid" data-steady hx-trigger="every 5s"><p class="n">3 of 5 online</p><details class="s"><summary>1 session</summary><span class="seen">seen 8 s</span></details><span class="res" aria-live="polite"></span></div>';
+    ok(!swaps("grid", next), "same shape: patched, not swapped");
+    ok($("#grid") === grid && $("#grid details") === fold && $("#grid .seen") === seen, "the elements stay");
+    ok(fold.open, "an opened fold stays open");
+    ok(seen.textContent === "seen 8 s" && $("#grid .n").textContent === "3 of 5 online", "the new text is written");
+    ok($("#grid .res").textContent === "sent", "a live region's line is left to the viewer");
+    ok(patched === 1, "listeners are told");
+    ok(swaps("grid", next.replace("</details>", "<b>new card</b></details>")), "another shape swaps as before");
+  } catch (e) { fails.push(String(e && e.stack || e)); }
+  document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+})();
+</script>

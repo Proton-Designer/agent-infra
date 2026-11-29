@@ -26,7 +26,12 @@ router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=Fals
 
 async def _chrome(request: Request, ctx: AuthContext) -> dict[str, Any]:
     bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
-    return {"bar": bar, "paused": bar["paused"], "active": "rules"}
+    return {
+        "bar": bar,
+        "paused": bar["paused"],
+        "mode_rows": await view.pill_rows(request, get_db(request)),
+        "active": "rules",
+    }
 
 
 async def _landing(request: Request, note: str = "", bad: bool = False) -> dict[str, Any]:
@@ -103,11 +108,9 @@ async def editor_page(
 
 @router.get("/fragments/rules-pill", response_class=HTMLResponse)
 async def pill(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    try:
-        rows = await view.pill(request, get_db(request))
-    except view.ApiError:
-        rows = []
-    return render(request, "console/_rules_pill.html", rows=rows)
+    return render(
+        request, "console/_rules_pill.html", rows=await view.pill_rows(request, get_db(request))
+    )
 
 
 # ---------------------------------------------------------------------------------------------- switching

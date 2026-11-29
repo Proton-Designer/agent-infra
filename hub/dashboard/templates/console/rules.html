@@ -1,7 +1,7 @@
 {% extends "console/base_console.html" %}
 {% block title %}Rules · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('rules.css') }}">{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/dashboard/static/rules.css">
 {% include "console/_rules_home.html" %}
 {% if gd %}{% include "console/_gates.html" %}{% endif %}
 {% endblock %}

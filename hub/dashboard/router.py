@@ -28,6 +28,7 @@ from hub.auth.limiter import client_ip
 from hub.console import timefmt
 from hub.console.text import reveal
 from hub.dashboard import auth
+from hub.dashboard.assets import asset
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import receipts
@@ -47,6 +48,7 @@ templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on 
 templates.env.filters.update(
     {"t12": timefmt.t12, "d12": timefmt.d12, "w12": timefmt.w12, "ctime": timefmt.ctime}
 )  # TASK-172: 12-hour local times
+templates.env.globals["asset"] = asset
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
 RECENT = 30

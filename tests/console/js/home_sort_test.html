@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>home sort tests</title>
+<pre id="out">PENDING</pre>
+<div id="region"></div>
+<script src="../../../hub/dashboard/static/htmx.min.js"></script>
+<script>
+// the needs card as the hub sends it: always "by team", whatever the viewer chose
+var ROW = function (n, since) { return '<details class="ny-it" data-since="' + since + '" id="r' + n + '"><summary>' + n + '</summary></details>'; };
+var CARD = '<section class="hm-needs" id="needs"><div class="ny-head"><button data-ny-sort="team" aria-pressed="true">By team</button><button data-ny-sort="oldest" aria-pressed="false">Oldest</button></div>'
+  + '<div class="ny-groups">' + ROW("new", "2026-11-02") + ROW("old", "2026-11-01") + '</div><div class="ny-flat"></div></section>';
+try { localStorage.setItem("needsSort", "oldest"); } catch (e) {}
+document.getElementById("region").innerHTML = CARD;
+</script>
+<script src="../../../hub/dashboard/static/home.js"></script>
+<script>
+(function () {
+  var fails = [], n = 0;
+  function ok(c, msg) { n += 1; if (!c) fails.push(msg); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function sorted(when) {
+    var card = document.getElementById("needs");
+    ok(card.classList.contains("oldest"), when + ": the card is in the oldest view");
+    ok([].map.call(card.querySelectorAll(".ny-flat .ny-it"), function (r) { return r.id; }).join() === "rold,rnew", when + ": oldest first");
+    ok(card.querySelector('[data-ny-sort="oldest"]').getAttribute("aria-pressed") === "true", when + ": the button shows it");
+  }
+  function swap(neighbour) {
+    htmx.swap(document.getElementById("region"), CARD, { swapStyle: "innerHTML", settleDelay: 20 });  // what an htmx request uses
+    // another region of the page settles in the moment between this card's swap and its own settle
+    if (neighbour) document.body.dispatchEvent(new CustomEvent("htmx:afterSettle", { bubbles: true }));
+    return wait(200);
+  }
+  (async function () {
+    try {
+      sorted("on load");
+      await swap(false); sorted("after a refresh");
+      await swap(true); sorted("after a refresh with another region settling");
+      await swap(true); sorted("and the next one");
+      htmx.swap(document.getElementById("needs"), CARD, { swapStyle: "outerHTML", settleDelay: 20 });  // a button on the card
+      document.body.dispatchEvent(new CustomEvent("htmx:afterSettle", { bubbles: true }));
+      await wait(200); sorted("after an action's swap");
+    } catch (e) { fails.push(String(e && e.stack || e)); }
+    document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+  })();
+})();
+</script>

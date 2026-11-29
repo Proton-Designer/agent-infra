@@ -56,8 +56,11 @@ async def test_agents_tab_teams_grid_hierarchy_and_everyone(hub):
         and "+ New team" in page
         and 'id="teams-region"' in page
         and "Everyone" in page
-        and "t-skel" in page
-    )  # header, lazy region + skeleton
+        and all(
+            n in page
+            for n in ("Knowledge Graph 2.0", "Jarvis Voice", "Agent Hub Platform", "Research Desk")
+        )
+    )  # header, and (CONSOLE-TAB-GLITCH) the teams grid comes with the page
     grid = (await c.get("/dashboard/fragments/teams-grid")).text
     for name in ("Knowledge Graph 2.0", "Jarvis Voice", "Agent Hub Platform", "Research Desk"):
         assert name in grid

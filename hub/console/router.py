@@ -3,6 +3,7 @@ mounted on the PRIVATE app only (hub/app.py), never on the public one."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -13,6 +14,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import channels, chat, machines, service
+from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -21,6 +23,7 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
 
 
@@ -28,7 +31,12 @@ async def _chrome(
     request: Request, ctx: AuthContext, active: str = "overview", needs: list | None = None
 ) -> dict:
     bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id, needs)
-    return {"bar": bar, "paused": bar["paused"], "active": active}
+    return {
+        "bar": bar,
+        "paused": bar["paused"],
+        "mode_rows": await pill_rows(request, get_db(request)),
+        "active": active,
+    }
 
 
 @router.get("", response_class=HTMLResponse)
@@ -39,13 +47,25 @@ async def overview_page(request: Request) -> Response:
     db = get_db(request)
     async with db.write() as c:
         await audit(c, got.agent_id, "dashboard.view", "overview", {"ip": client_ip(request)})
-    from hub.console.home_page import _mentionable
+    from hub.console.home_page import _mentionable, home_data, latest_reply
 
+    chrome = await _chrome(request, got, "overview")
+    try:  # the page carries its first content; if building it fails, the page still opens and the regions fetch it themselves
+        h = await home_data(request, got)
+        reply = await latest_reply(db, got.agent_id)
+        chrome["bar"]["needs"] = h["needs"]["card"][
+            "count"
+        ]  # the nav badge says what the card says
+    except Exception:
+        log.exception("home: first content not rendered")
+        h, reply = None, None
     return render(
         request,
         "console/overview.html",
         mentionable=await _mentionable(db),
-        **await _chrome(request, got, "overview"),
+        h=h,
+        reply=reply,
+        **chrome,
     )
 
 

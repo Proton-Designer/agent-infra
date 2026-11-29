@@ -24,7 +24,11 @@
   --ok-soft:rgba(18,161,80,.1); --warn-soft:rgba(183,110,0,.1); --bad-soft:rgba(217,45,63,.1);
   --shadow:0 1px 2px rgba(20,24,40,.08),0 8px 24px rgba(20,24,40,.08); --shadow-lg:0 24px 64px rgba(20,24,40,.25); color-scheme:light; } }
 * { box-sizing:border-box; }
-html { -webkit-text-size-adjust:100%; }
+html { -webkit-text-size-adjust:100%; background:var(--bg); }
+/* a tab switch is a full page load: the old page stays up until the new one can be drawn, then fades over (no blank in between) */
+@view-transition { navigation:auto; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration:.14s; }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation:none; } }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 var(--font); -webkit-font-smoothing:antialiased; min-height:100dvh; }
 a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
 code, .mono { font-family:var(--mono); font-size:12.5px; background:var(--s2); border:1px solid var(--line); border-radius:6px; padding:1px 5px; }
@@ -188,6 +192,7 @@ input.pin { text-align:center; font-size:28px; letter-spacing:.45em; padding:14p
   .top { padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px; min-height:52px; flex-wrap:wrap; } .status { flex-basis:100%; order:3; justify-content:flex-start; } .top .cmdk, .top .hide-m { display:none; }
   .tabbar { display:flex; position:fixed; left:10px; right:10px; bottom:calc(8px + env(safe-area-inset-bottom,0px)); height:var(--tab); z-index:50; background:color-mix(in srgb,var(--s1) 88%,transparent); -webkit-backdrop-filter:saturate(1.6) blur(18px); backdrop-filter:saturate(1.6) blur(18px); border:1px solid var(--line2); border-radius:20px; box-shadow:var(--shadow-lg); padding:4px; gap:2px; }
   .tabbar a, .tabbar button { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; border:0; background:none; color:var(--muted); font-size:10.5px; font-weight:550; min-height:44px; padding:0; border-radius:16px; text-decoration:none; position:relative; }
+  .tabbar a:active { background:var(--s3); }
   .tabbar .ic { width:22px; height:22px; } .tabbar a.on { color:var(--accent); background:var(--accent-soft); } .tabbar .badge-n { position:absolute; top:2px; right:calc(50% - 22px); background:var(--bad); color:#fff; border-radius:9px; font-size:10px; padding:0 5px; line-height:16px; }
   .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; } .kpi .n { font-size:26px; } .status { flex-wrap:nowrap; } .pause button { white-space:nowrap; min-height:36px; padding:0 10px; font-size:12.5px; } .top h1 { flex:1; } .grid { grid-template-columns:minmax(0,1fr); }
   .page > section { padding:14px; border-radius:var(--r); } button, .btn { min-height:44px; } input, select, textarea { font-size:16px; min-height:44px; } form.inline { width:100%; } form.inline input, form.inline select { flex:1; width:100%; }

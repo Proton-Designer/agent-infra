@@ -1,8 +1,8 @@
 {% extends "console/base_console.html" %}
 {% from "console/teams/_macros.html" import pill, skel, stack, status_help %}
 {% block title %}{{ team.name }} · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}">{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/dashboard/static/teams.css">
 <div class="t-page t-gapped c-{{ team.color }}">
 <nav class="t-crumb"><a href="/dashboard/agents">Agents</a> › {{ team.name }}</nav>
 <section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% include "console/teams/_controls.html" %}</div>
@@ -16,4 +16,4 @@
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 <div data-ctx-team="{{ team.id }}" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="/dashboard/static/teams_tree.js"></script><script src="/dashboard/static/teams.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script>{% endblock %}

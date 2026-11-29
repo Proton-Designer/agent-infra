@@ -61,7 +61,7 @@ async def test_home_page_shell_has_the_command_bar_live_regions_and_no_old_clutt
         'id="hm-reply"',
         "home.css",
         "home.js",
-        "aria-busy",
+        'id="hm-cards"',  # CONSOLE-TAB-GLITCH: the cards come with the page (the skeleton is only the build-failure fallback)
     ):
         assert needle in html, needle
     assert (

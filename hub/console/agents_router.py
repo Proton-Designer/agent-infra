@@ -19,6 +19,7 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
 from hub.console import home, plan_meter, register, service
+from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -37,7 +38,12 @@ def _id(agent_id: str) -> str:
 
 async def _chrome(request: Request, ctx: AuthContext) -> dict:
     bar = await service.status_bar(get_db(request), request.app.state, ctx.agent_id)
-    return {"bar": bar, "paused": bar["paused"], "active": "agents"}
+    return {
+        "bar": bar,
+        "paused": bar["paused"],
+        "mode_rows": await pill_rows(request, get_db(request)),
+        "active": "agents",
+    }
 
 
 async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLResponse:
@@ -64,6 +70,7 @@ async def agents_page(request: Request) -> Response:
         "console/agents.html",
         cards=await view.agent_cards(db),
         src=source(request, got),
+        teams=await source(request, got).teams() if source(request, got).available else [],
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         chat=await _personas_data(request),
         plan=await plan_meter.meters(db, request.app.state, home._zone(request.app.state)),

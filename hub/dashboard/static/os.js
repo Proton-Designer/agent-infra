@@ -239,6 +239,7 @@
   }
   var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); }
   doc.body.addEventListener("htmx:afterSwap", applyAgentFilter);
+  doc.body.addEventListener("hub:patched", applyAgentFilter);
 })();
 // agent details drawer: Esc or a click outside it closes it
 (function () {
@@ -266,5 +267,57 @@
   doc.addEventListener("keydown", function (e) {
     var d = doc.querySelector(".sys-pill[open]");
     if (e.key === "Escape" && d) d.removeAttribute("open");
+  });
+})();
+
+/* CONSOLE-TAB-GLITCH: a timed poll that brings what is already shown swaps nothing (a request someone asked for always swaps); a [data-steady] region whose shape is unchanged gets
+   only its changed text and attributes written, so an opened fold, the focus and the scroll position stay. And a tapped tab answers
+   at once on iOS (:active needs a touch listener). */
+(function () {
+  "use strict";
+  var doc = document, byId = {}, byNode = new WeakMap();
+  doc.addEventListener("touchstart", function () {}, { passive: true });
+  // the timer's own request carries no event; a button, `htmx.trigger(…, "refresh")` or a pushed refresh does
+  function timed(c) { return !!c && c.verb === "get" && !c.triggeringEvent && /\bevery /.test(c.elt.getAttribute("hx-trigger") || ""); }
+  function keep(t, v) { if (t.id) byId[t.id] = v; else byNode.set(t, v); }
+  function shaped(a, b) {  // same nodes in the same order (a live region's own text is the viewer's, left alone)
+    if (a.nodeName !== b.nodeName) return false;
+    if (a.nodeType !== 1 || a.hasAttribute("aria-live")) return true;
+    if (a.childNodes.length !== b.childNodes.length) return false;
+    for (var i = 0; i < a.childNodes.length; i++) if (!shaped(a.childNodes[i], b.childNodes[i])) return false;
+    return true;
+  }
+  var VIEWER = { open: 1, hidden: 1 };  // set on this page, never by the poll
+  function patch(a, b) {
+    if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+    Array.prototype.slice.call(a.attributes).forEach(function (x) { if (!VIEWER[x.name] && !b.hasAttribute(x.name)) a.removeAttribute(x.name); });
+    Array.prototype.slice.call(b.attributes).forEach(function (x) { if (!VIEWER[x.name] && a.getAttribute(x.name) !== x.value) a.setAttribute(x.name, x.value); });
+    if (a.hasAttribute("aria-live")) return;
+    for (var i = 0; i < a.childNodes.length; i++) patch(a.childNodes[i], b.childNodes[i]);
+  }
+  doc.body.addEventListener("htmx:beforeRequest", function (e) {
+    var c = e.detail.requestConfig;
+    // anything but a timer may change what a region shows (an action, a "show hidden", a sort button): forget what was last seen
+    if (c && !timed(c)) { byId = {}; byNode = new WeakMap(); }
+  });
+  doc.body.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail, c = d.requestConfig, t = d.target;
+    if (!d.shouldSwap || !c || c.verb !== "get" || !t) return;
+    var sel = c.elt.getAttribute("hx-select"), shown = d.serverResponse;
+    if (sel) {  // only the part this region takes counts: the rest of the answer may change without changing it
+      var all = doc.createElement("template"); all.innerHTML = shown;
+      var part = all.content.querySelector(sel); if (part) shown = part.outerHTML;
+    }
+    var now = c.path + "\n" + shown, poll = timed(c);
+    var before = t.id ? byId[t.id] : byNode.get(t);
+    keep(t, now);
+    if (!poll) return;
+    if (before === now) { d.shouldSwap = false; return; }
+    if (!t.hasAttribute("data-steady")) return;
+    var box = doc.createElement("template"); box.innerHTML = d.serverResponse.trim();
+    var next = box.content.firstElementChild;
+    if (!next || !shaped(t, next)) return;
+    patch(t, next); d.shouldSwap = false;
+    doc.body.dispatchEvent(new CustomEvent("hub:patched"));
   });
 })();

@@ -32,10 +32,11 @@
     card.querySelectorAll("[data-ny-sort]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.nySort === mode)); });
     if (!flat || mode !== "oldest") return;
     var rows = Array.prototype.slice.call(card.querySelectorAll(".ny-groups .ny-it"));
-    if (!rows.length) return;
     rows.sort(function (a, b) { return (a.dataset.since || "9").localeCompare(b.dataset.since || "9"); });
     rows.forEach(function (r) { flat.appendChild(r); });
-    card.classList.add("oldest");
+    /* said again even when the rows are already moved: another region's settle can run this before htmx puts back the new card's
+       own class (it settles `class` a moment after the swap), which would wipe the view while the rows stay moved */
+    if (flat.querySelector(".ny-it")) card.classList.add("oldest");
   }
   doc.addEventListener("click", function (e) {
     var s = e.target.closest && e.target.closest("[data-ny-sort]");
