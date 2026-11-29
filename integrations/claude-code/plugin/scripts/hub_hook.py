@@ -2701,8 +2701,13 @@ def permission_decision(answer: str, command: str, exact: bool) -> dict[str, Any
     return None
 
 
+PERMISSION_TIMEOUT = "No answer from Ayman in time: not allowed. Do it another way that needs no permission, or stop and report BLOCKED."
+
+
 def cmd_permission_ask(data: dict[str, Any]) -> int:
-    """PermissionRequest: wait for his tap, at most as long as the hub says. Any failure, silence or default: print nothing."""
+    """PermissionRequest: wait for his tap, at most as long as the hub says. No answer in that time is a NO (PERMISSION-PROMPTS:
+    never an allow, and he is away, so a terminal prompt would just sit there). A failure to ask or to read (hub away, question
+    limit) prints nothing: Claude Code's own prompt appears, as does his "Ask at the terminal"."""
     sid = safe_session_id(data.get("session_id"))
     tool = str(data.get("tool_name") or "")
     shown = permission_request(tool, data.get("tool_input"), str(data.get("cwd") or ""))
@@ -2732,9 +2737,10 @@ def cmd_permission_ask(data: dict[str, Any]) -> int:
     except (HubError, ValueError, TypeError, AttributeError) as e:
         log(f"permission ask: {type(e).__name__}")
         return 0
-    if got.get("answered_by") != "ayman":
-        return 0
-    decision = permission_decision(str(got.get("answer") or ""), command, exact)
+    if got.get("answered_by") == "ayman":
+        decision = permission_decision(str(got.get("answer") or ""), command, exact)
+    else:  # the wait ran out (here, or the hub's own deadline applied its default)
+        decision = {"behavior": "deny", "message": PERMISSION_TIMEOUT}
     if decision:
         print(
             json.dumps(

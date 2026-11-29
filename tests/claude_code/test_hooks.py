@@ -1576,8 +1576,9 @@ async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatc
         assert code == 0
         if by_owner:
             assert json.loads(out)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
-        else:
-            assert out == ""
+        else:  # PERMISSION-PROMPTS (Ayman): no answer in time is a no, never an allow and never a prompt left sitting
+            said = json.loads(out)["hookSpecificOutput"]["decision"]
+            assert said["behavior"] == "deny" and "report BLOCKED" in said["message"]
         # nobody is messaged about it: an allowance exists only for the request that asked
         sent = await hub.db.fetchone(
             "SELECT 1 FROM messages WHERE json_extract(data,'$.ask_id')=? AND json_extract(data,'$.kind')='answer'",
