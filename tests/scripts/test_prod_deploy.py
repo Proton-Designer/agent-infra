@@ -281,3 +281,19 @@ def test_the_path_rewrite_leaves_sibling_paths_alone(rig):
     assert rig.run("deploy", rig.a).returncode == 0
     assert other.read_text() == f"<plist><dict><key>a</key><string>{wt}</string></dict></plist>"
     assert rig.verbs().count("bootstrap") == before + 3  # the three services only
+
+
+def test_a_deploy_asks_the_pipeline_gate_about_its_range(rig):
+    (rig.data / "hub").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    (rig.data / "hub").chmod(0o700)
+    (rig.data / "hub" / "hub.db").write_text("")
+    assert rig.run("deploy", rig.a).returncode == 0
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr  # the check ran and said nothing
+    asked = [
+        x
+        for x in (rig.tmp / "uvlog").read_text().splitlines()
+        if "-m hub pipeline-check-deploy" in x
+    ]
+    assert len(asked) == 1 and asked[0].endswith(f"--range {rig.a}..{rig.b}")

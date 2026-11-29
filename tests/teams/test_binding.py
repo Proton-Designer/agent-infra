@@ -205,6 +205,9 @@ def test_the_git_hook_tells_the_hub_spools_when_it_is_down_and_never_fails_git(t
         Fake.answer = {"task_id": None, "line": "no card for branch engineer-1-h: run hub-card"}
         up = work("two", HUB_URL=f"http://127.0.0.1:{server.server_port}")
         assert up.returncode == 0 and "no card for branch" in up.stderr
+        Fake.seen[:] = [
+            x for x in Fake.seen if "op" in x[1]
+        ]  # the commit-msg check is its own call
         assert [b["branch"] for _, b in Fake.seen] == [
             "engineer-1-h"
         ] * 2  # this one, then the spooled one

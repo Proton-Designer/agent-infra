@@ -184,6 +184,12 @@ case "$cmd" in
     mentions_main() { grep -Eq -e "$MAIN_RE" "$1"; }
     repoint_main() { sed -E "s|$MAIN_RE|$DEPLOY_REP\\2|g" "$1"; }
     prev=""; [ -e "$DEPLOY/.git" ] && prev="$(git -C "$DEPLOY" rev-parse HEAD)"
+    # PIPELINE-TRUTH F: the deployed code is asked about the range; only its explicit refusal (3) stops, anything else goes on
+    if [ "$dry" = 0 ] && [ -n "$prev" ] && [ "$prev" != "$want" ] && [ -x "$DEPLOY/scripts/prod.sh" ] && [ -f "$DATA/hub/hub.db" ] \
+      && git -C "$REPO" merge-base --is-ancestor "$prev" "$want" 2>/dev/null; then
+      gate_rc=0; "$DEPLOY/scripts/prod.sh" hub pipeline-check-deploy --repo "$MAIN" --range "$prev..$want" || gate_rc=$?
+      [ "$gate_rc" != 3 ] || die "deploy refused: commits no card names (add a card, or the gate's mode is in console > Rules > Gates)"
+    fi
     [ "$prev" != "$want" ] || echo ">> ${want:0:7} is already deployed; re-running the switch (renders plists, restarts, health-checks)"
     EXTRAS=(team-supervisor librarian hub-node selftest)
     if [ "$dry" = 1 ]; then

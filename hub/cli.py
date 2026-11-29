@@ -137,6 +137,35 @@ def dispatch(
     raise typer.Exit(hub_card.dispatch(assignee, title, spec, team))
 
 
+@app.command("pipeline-check-deploy")
+def pipeline_check_deploy(
+    repo: str = typer.Option(..., help="the git checkout the commits are in"),
+    rev_range: str = typer.Option(..., "--range", help="<old sha>..<new sha>"),
+    db: str | None = DbOption,
+) -> None:
+    """PIPELINE-TRUTH F (`prod.sh deploy`): exit 3 when the gate refuses a range with unlinked commits (it prints them)."""
+    from hub.gates import service as gates
+    from hub.teams import blocking, truth
+
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}\.\.[0-9a-fA-F]{7,40}", rev_range):
+        typer.echo("error: --range is <sha>..<sha>", err=True)
+        raise typer.Exit(1)
+    settings = get_settings()
+    truth.ON, gates.ON = settings.pipeline_truth, settings.evidence_gates
+
+    async def go(d: Database) -> dict[str, Any]:
+        owner = await d.fetchone(
+            "SELECT id FROM agents WHERE trust_tier='owner' AND revoked_at IS NULL ORDER BY id != 'ayman', created_at LIMIT 1"
+        )
+        return await blocking.deploy(d, None, owner["id"] if owner else "ayman", repo, rev_range)
+
+    got = _run(db, go)
+    if got["line"]:
+        typer.echo(f"pipeline: {got['line']}")
+    if got["block"]:
+        raise typer.Exit(3)
+
+
 @app.command("pipeline-refs")
 def pipeline_refs(
     event: str = typer.Argument(..., help="merged | deployed"),

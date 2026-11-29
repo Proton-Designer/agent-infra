@@ -203,6 +203,39 @@ def command(op: str, arg: str) -> int:
     return 1
 
 
+def check(message_file: str) -> int:
+    """The commit-msg hook: 3 = the hub says stop (and why); anything else lets git go on, also when the hub is unreachable."""
+    tok = token()
+    at = here() if tok else None
+    if at is None:
+        return 0
+    try:
+        message = "\n".join(
+            x
+            for x in Path(message_file).read_text(errors="replace").splitlines()
+            if not x.startswith("#")
+        )
+    except OSError:
+        return 0
+    merged: list[str] = []
+    if git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"):
+        if at["branch"] not in ("main", "master"):
+            return 0  # main merged INTO a branch is not a merge to main
+        merged = git("rev-list", "--max-count=50", "HEAD..MERGE_HEAD").split()
+    elif at["branch"] in ("main", "master"):
+        return 0
+    body = {
+        "point": "merge" if merged else "commit", "repo": at["repo"], "branch": at["branch"],
+        "cards": cards_in(message), "none": bool(NO_CARD.search(message)), "merged": merged,
+    }  # fmt: skip
+    status, got = call("/v1/pipeline/check", body, tok, HOOK_TIMEOUT_S)
+    if status != 200:
+        return 0
+    if line := str(got.get("line") or ""):
+        print(line, file=sys.stderr)
+    return 3 if got.get("block") else 0
+
+
 def _failed(status: int, got: dict[str, Any]) -> int:
     why = got.get("detail") or got.get("message") or ("hub unreachable" if status == 0 else status)
     print(f"hub-card: {why}", file=sys.stderr)
@@ -252,6 +285,11 @@ def reassign(card: str, assignee: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "check":
+        try:
+            return check(argv[1])
+        except Exception:  # noqa: BLE001  a hook never gets in git's way by failing
+            return 0
     if argv == ["hook"]:
         try:
             return hook()
