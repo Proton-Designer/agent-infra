@@ -551,6 +551,7 @@ async def directives_page(request: Request) -> Response:
         return got
     ctx = got
     src = source(request, ctx)
+    await loose.visit(get_db(request), ctx.agent_id)  # NEW-SINCE: before its stacks are fetched
     return render(
         request,
         "console/teams/directives.html",
@@ -600,6 +601,7 @@ async def loose_tasks_fragment(
         view=view,
         team=team,
         fold=fold != "0",
+        since=await loose.new_since(get_db(request), ctx.agent_id),
     )
     return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
 

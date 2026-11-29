@@ -49,6 +49,7 @@ DONE_FETCH = 2000  # finished tasks read for the Done count and list; open tasks
 DONE_SHOWN = 100
 STALE_S = 24 * 3600  # "untouched 24 h+": what the board folds away
 COLUMN_SHOWN = 30  # cards drawn per column, per stack and per stale fold; the list has everything
+VISIT_GAP_S = 600  # a page load this long after the last one is a new visit
 DONE_CARDS = 3  # the board's Done column: the latest few and the counts; the list has the rest
 FOLDS = (
     "backlog",
@@ -195,6 +196,31 @@ def column(cards: list[dict[str, Any]], stage: str, cutoff: str, fold: bool) -> 
             "more": sum(len(i["cards"]) for i in items[COLUMN_SHOWN:])}  # fmt: skip
 
 
+async def visit(db: Database, who: str, at: datetime | None = None) -> None:
+    """The Tasks page was loaded. A load VISIT_GAP_S or more after the one before starts a new visit: "new" is then measured from
+    that earlier load. Reloads and live refreshes keep the same starting point."""
+    at = at or datetime.now(UTC)
+    gap = at - timedelta(seconds=VISIT_GAP_S)
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO page_visits(agent_id, page, seen_at) VALUES (?, 'tasks', ?)"
+            " ON CONFLICT(agent_id, page) DO UPDATE SET"
+            " since=CASE WHEN seen_at <= ? THEN seen_at ELSE since END, seen_at=excluded.seen_at",
+            (who, _stamp(at), _stamp(gap)),
+        )
+
+
+async def new_since(db: Database, who: str) -> str:
+    """ "" until there has been an earlier visit: nothing is then marked."""
+    r = await db.fetchone("SELECT since FROM page_visits WHERE agent_id=? AND page='tasks'", (who,))
+    return (r["since"] or "") if r else ""
+
+
+def _stamp(at: datetime) -> str:
+    """As tasks.updated_at is stored."""
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 async def loose_tasks(
     db: Database,
     *,
@@ -203,6 +229,7 @@ async def loose_tasks(
     view: str = "list",
     team: str = "",
     fold: bool = True,
+    since: str = "",
 ) -> dict[str, Any]:
     """Everything the Tasks section needs: the team chips with their open counts, per-stage counts (test tasks excluded unless
     shown), the open rows (newest first, filtered by `stage` when it is one of the stages), the folded Done rows, the board's columns,
@@ -226,6 +253,8 @@ async def loose_tasks(
     ] + [(NO_TEAM, "No team", "slate")]
     team = team if team in {t[0] for t in teams} else ""
     every = [_row(r) for r in rows]
+    for c in every:  # "new": moved, noted or created since the visit before this one
+        c["new"] = bool(since) and c["updated_at"] > since
     shown = [c for c in every if show_tests or not c["test"]]
     team_chips = [
         {"id": tid, "name": name, "color": color,
@@ -240,15 +269,10 @@ async def loose_tasks(
     stage = stage if stage in LABEL else ""
     open_rows = [c for c in cards if c["stage"] in OPEN_STAGES and stage in ("", c["stage"])]
     done = [c for c in cards if c["stage"] == "complete"]
-    cutoff = (
-        (datetime.now(UTC) - timedelta(seconds=STALE_S))
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
-    today = (  # since local midnight, as stored (UTC)
+    cutoff = _stamp(datetime.now(UTC) - timedelta(seconds=STALE_S))
+    today = _stamp(  # since local midnight, as stored (UTC)
         datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-        .astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    )  # fmt: skip
+    )
     on_board = open_rows if stage != "complete" else []
     on_board = on_board + (done[:DONE_SHOWN] if stage in ("", "complete") else [])
     return {
