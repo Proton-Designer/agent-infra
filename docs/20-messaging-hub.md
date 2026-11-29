@@ -320,6 +320,8 @@ Gates: `proof_done`, `claims`, `directive_fields`, `admissions`, `review_rerun`.
 
 An agent's team card moves to Done on evidence: git marked it merged or deployed, or the card's (else its directive's) `done_when:` command was run by the assignee since the claim, last exited 0, and no file in that tree was edited afterwards. Otherwise `proof_done` says what is missing (observe: allowed and recorded). Ayman's own move needs none; cards git completes by itself are not asked. A final message that says tests pass, committed or deployed while this session's ledger shows the last test run failed, a dirty tree, or a failed deploy is the `claims` gate's business; no evidence either way contradicts nothing.
 
+**Reviewers re-run** (`review_rerun`). A verdict given on a card carries one line `ran: <command> => <exit code>` per check the reviewer re-ran; each must be in the reviewer's own ledger, with that result, since the work was handed in. The ask says so when the gates are on. A missing or unmatched line: observe records the verdict and returns a `warning`; enforce refuses it. Ayman's own verdict needs none. Review files outside the hub are not checked.
+
 ## 15. Pipeline truth (HUB_PIPELINE_TRUTH=1, off by default)
 
 Every 10 minutes the hub reads git (read-only, 10 s timeout, any failure skips that part) in each running team's folder and in `HUB_PIPELINE_REPOS`:

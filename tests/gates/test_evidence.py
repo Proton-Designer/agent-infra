@@ -160,3 +160,39 @@ def test_the_hook_prints_nothing_spools_when_the_hub_is_away_and_replays(
     assert "hunter2" not in json.dumps(sent) and sent[0]["repo"].endswith("repo")
     assert (tmp_path / "state" / "evidence-spool.jsonl").read_text() == ""
     assert capsys.readouterr().out == ""
+
+
+async def test_a_verdict_names_re_runs_that_are_in_the_reviewer_s_own_ledger(hub, monkeypatch):
+    from hub.teams import truth
+
+    t = await make_team(hub)
+    monkeypatch.setattr(truth, "ON", True)
+    lead = "kg2-lead-1"
+    task = await started(t, "to review")
+    r = await t.call(
+        "e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "review", "reviewer": lead}
+    )
+    assert r.status_code == 200, r.text
+    asked = await hub.db.fetchone(
+        "SELECT body FROM messages WHERE json_extract(data,'$.kind')='task_review'"
+    )
+    assert "ran: <command>" in asked["body"]
+    await gates.set_mode(hub.db, "ayman", "review_rerun", "enforce")
+
+    async def say(note):
+        return await t.call(
+            "lead", "POST", f"/v1/tasks/{task}/verdict", json={"verdict": "APPROVE", "note": note}
+        )
+
+    r = await say("looks right")
+    assert r.status_code == 422 and "names no re-run" in r.text, r.text
+    note = "ran: pytest tests/x -q => exit 0"
+    assert "not in the reviewer's ledger" in await evidence.rerun(hub.db, lead, task, note)
+    await report(t, row("pytest tests/x -q", 0))  # the assignee's own run counts for nothing
+    assert await evidence.rerun(hub.db, lead, task, note)
+    r = await t.call(
+        "lead", "POST", "/v1/evidence", json={"rows": [row("cd /w && pytest tests/x -q", 0)]}
+    )
+    assert r.status_code == 200, r.text
+    r = await say(note)
+    assert r.status_code == 200 and "warning" not in r.json(), r.text

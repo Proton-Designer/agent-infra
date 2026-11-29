@@ -13,6 +13,8 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
+from hub.gates import evidence
+from hub.gates import service as gates
 from hub.limits import get_limits
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
@@ -60,7 +62,7 @@ def ask_line(task_id: str, title: str) -> str:
     return (
         f"Review card {task_id}: {title}\nVerdict on that card: update_task(message_id, verdict=APPROVE|CHANGES, "
         "note=what you re-ran). No review card of your own."
-    )
+    ) + (f" In the note, {evidence.RAN_HOW}." if gates.ON else "")
 
 
 async def waiting(db: Database, agent_id: str) -> list[Any]:
@@ -97,6 +99,9 @@ async def verdict(
     ):
         raise HubError(403, "only the card's reviewer, the team lead or the owner gives a verdict")
     await get_limits(state).guard_paused(db, ctx)
+    warning = ""
+    if not cm.is_owner(ctx):  # EVIDENCE-GATES P5: refused before anything is written
+        warning = await evidence.on_verdict(db, state.notifier, ctx.agent_id, task_id, note)
     ts = now()
     new = "working" if value == "CHANGES" else "review"
     said = f"{value}: {note}"[:2000]
@@ -133,4 +138,5 @@ async def verdict(
              "assignee_id": r["assignee_id"]},
             team["id"],
         )  # fmt: skip
-    return {"message_id": task_id, "verdict": value, "state": new}
+    out = {"message_id": task_id, "verdict": value, "state": new}
+    return {**out, "warning": warning} if warning else out

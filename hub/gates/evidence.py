@@ -24,6 +24,11 @@ TESTS = re.compile(
 )
 DEPLOY = re.compile(r"prod\.sh\s+deploy(?!\s+--dry-run)")
 CLAIMS = ("tests pass", "committed", "deployed")
+RAN_HOW = "one line `ran: <command> => <exit code>` per check you re-ran"
+_RAN = re.compile(
+    r"^[ \t]*[-*]?[ \t]*ran[ \t]*:[ \t]*(.+?)[ \t]*(?:=>|->|→)[ \t]*(?:exit[ \t]*)?(\d+)\b",
+    re.M | re.I,
+)
 _AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z")
 
 
@@ -163,3 +168,33 @@ async def on_claims(
     return await gates.check(
         db, notifier, "claims", agent_id, "it says " + "; ".join(wrong), session=session
     )
+
+
+async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
+    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is missing."""
+    named = [(_plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
+    if not named:
+        return "the verdict names no re-run"
+    r = await db.fetchone(
+        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t UNION ALL"
+        " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
+        {"t": task_id},
+    )
+    rows = await db.fetchall(
+        "SELECT cmd, exit_code FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ?",
+        (reviewer_id, (r["at"] if r else None) or ""),
+    )
+    for command, code in named:
+        if not any(x["exit_code"] == code and ran(x["cmd"], command) for x in rows):
+            return "a re-run it names is not in the reviewer's ledger with that result since the hand-in"
+    return ""
+
+
+async def on_verdict(db: Database, notifier: Any, reviewer_id: str, task_id: str, note: str) -> str:
+    """ "" or the warning to hand back. Raises (422) where the `review_rerun` gate refuses."""
+    if not gates.ON or not (lacking := await rerun(db, reviewer_id, task_id, note)):
+        return ""
+    verdict = await gates.check(db, notifier, "review_rerun", reviewer_id, lacking, task_id=task_id)
+    if verdict.blocked:
+        raise HubError(422, f"{verdict.message}. Add {RAN_HOW}, run in your own session.")
+    return f"{verdict.message}. Add {RAN_HOW}." if verdict.message else ""
