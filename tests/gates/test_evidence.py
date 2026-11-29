@@ -73,8 +73,12 @@ def test_a_done_when_command_must_be_run_not_mentioned():
         "pytest tests/x &",
         "pytest tests/x " + evidence.CUT,
         "sh -c 'pytest tests/x | tail'",
+        "pytest tests/x --collect-only",
     ):
         assert not evidence.ran(no, "pytest tests/x"), no
+    assert not evidence.ran("make check -n", "make check") and evidence.ran(
+        "make check V=1", "make check"
+    )
     assert evidence.ran("make lint && make test", "make lint && make test")
     assert not evidence.ran("make lint && make test || true", "make lint && make test")
 

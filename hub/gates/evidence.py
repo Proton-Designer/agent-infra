@@ -122,7 +122,15 @@ def _unwrap(words: list[str]) -> list[str]:
     return w
 
 
+# arguments after the named command that make it list or print instead of run
+_NO_RUN = {"--collect-only", "--co", "--dry-run", "--help", "--version"}
+_MAKE_NO_RUN = {"-n", "--just-print", "--recon", "-q", "--question", "-t", "--touch"}
 _OPS = ("&&", "||", ";", "|", "&", "|&", ";;")
+
+
+def _runs(program: str, extra: list[str]) -> bool:
+    quiet = _NO_RUN | (_MAKE_NO_RUN if program == "make" else set())
+    return not quiet.intersection(extra)
 
 
 def ran(command: str, wanted: str) -> bool:
@@ -151,6 +159,7 @@ def ran(command: str, wanted: str) -> bool:
     keeps = {"&&", "|"} if "pipefail" in words else {"&&"}
     return any(
         _unwrap(part)[: len(want)] == want
+        and _runs(want[0], _unwrap(part)[len(want) :])
         and "||" not in ops[:i]
         and all(op in keeps for op in ops[i:])
         for i, part in enumerate(parts)
