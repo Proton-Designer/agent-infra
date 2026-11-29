@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,10 +19,12 @@ from hub.rooms.errors import HubError
 
 KEEP_DAYS = 14
 ROWS_MAX = 50
-CMD_MAX = 300
+CMD_MAX = 1000
+CUT = "\u2026"  # ends a command too long to keep whole: it then proves nothing
 TESTS = re.compile(
     r"(?:^|[\s/])(?:pytest|make (?:check|test)|npm (?:run )?test|go test|cargo test)\b"
 )
+COMMIT = re.compile(r"\bgit\b[^;|&]*\bcommit\b")
 DEPLOY = re.compile(r"prod\.sh\s+deploy(?!\s+--dry-run)")
 CLAIMS = ("tests pass", "committed", "deployed")
 RAN_HOW = "one line `ran: <command> => <exit code>` per check you re-ran"
@@ -49,7 +52,7 @@ async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
             agent_id,
             str(r.get("session") or "")[:100],
             kind,
-            " ".join(str(r.get("cmd") or "").split())[:CMD_MAX],
+            _capped(" ".join(str(r.get("cmd") or "").split())),
             code if type(code) is int else None,
             str(r.get("repo") or "")[:300],
             str(r.get("head") or "")[:40],
@@ -70,16 +73,87 @@ async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
     return len(kept)
 
 
+def _capped(line: str) -> str:
+    return line if len(line) <= CMD_MAX else line[: CMD_MAX - 1] + CUT
+
+
 def _plain(command: str) -> str:
-    return " ".join(command.replace("`", "").replace('"', "'").split())
+    return " ".join(command.replace("`", "").split())
+
+
+def _tokens(command: str) -> list[str]:
+    """Shell words, operators apart, quotes honoured; [] when it cannot be read."""
+    lex = shlex.shlex(_plain(command), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex)
+    except ValueError:
+        return []
+
+
+def _unwrap(words: list[str]) -> list[str]:
+    """The command inside the wrappers our own rules ask for: agent-job, uv run, env, nice, timeout, `python -m`."""
+    w = list(words)
+    while w:
+        head = w[0].rsplit("/", 1)[-1]
+        if re.fullmatch(r"\w+=.*", w[0]) or head in ("time", "heavy.sh", "env"):
+            w = w[1:]
+        elif head == "agent-job" and len(w) > 2:
+            w = w[2:]  # the lane
+            if w[:1] == ["--what"]:
+                w = w[2:]
+            if w[:1] == ["--"]:
+                w = w[1:]
+        elif head == "uv" and w[1:2] == ["run"]:
+            w = w[2:]
+            while w and w[0].startswith("-"):
+                w = w[1:]
+        elif w[0] == "-u" or (head in ("nice",) and w[1:2] == ["-n"]):
+            w = w[2:] if w[0] == "-u" else w[3:]
+        elif head == "nice" or (head == "timeout" and len(w) > 2):
+            w = w[1:] if head == "nice" else w[2:]
+        elif head == "perl" and w[1:2] == ["-e"] and "exec @ARGV" in " ".join(w[2:3]):
+            w = w[3:]
+        elif head.startswith("python") and w[1:2] == ["-m"] and len(w) > 2:
+            w = w[2:]
+        else:
+            return [head, *w[1:]]
+    return w
+
+
+_OPS = ("&&", "||", ";", "|", "&", "|&", ";;")
 
 
 def ran(command: str, wanted: str) -> bool:
-    """Does the command run `wanted`: it starts one of its parts (`cd x && wanted`), not merely mentions it."""
-    parts = re.split(r"&&|\|\||[;|]", _plain(command))
-    return (
-        any(p.strip() == wanted or p.strip().startswith(wanted + " ") for p in parts)
-        or _plain(command) == wanted
+    """Did the command run `wanted` AND is its exit status the command's: nothing after it can swallow a failure (`| tail`,
+    `; echo`, `|| true`, `&`), nothing before can have skipped it (`||`). A cut command proves nothing."""
+    if command.endswith(CUT):
+        return False
+    words, want = _tokens(command), _tokens(wanted)
+    if not want:
+        return False
+    if any(t in _OPS for t in want):  # several steps named: the command must end with exactly them
+        n = len(words) - len(want)
+        return n >= 0 and words[n:] == want and (n == 0 or words[n - 1] == "&&")
+    want = _unwrap(want)
+    parts: list[list[str]] = [[]]
+    ops: list[str] = []
+    for t in words:
+        if t in _OPS:
+            ops.append(t)
+            parts.append([])
+        else:
+            parts[-1].append(t)
+    while parts and not parts[-1] and ops and ops[-1] == ";":  # a trailing ";" runs nothing
+        parts.pop()
+        ops.pop()
+    keeps = {"&&", "|"} if "pipefail" in words else {"&&"}
+    return any(
+        _unwrap(part)[: len(want)] == want
+        and "||" not in ops[:i]
+        and all(op in keeps for op in ops[i:])
+        for i, part in enumerate(parts)
     )
 
 
@@ -109,7 +183,8 @@ async def proof(db: Database, task_id: str) -> str:
             "no evidence: the work is not merged or deployed, and the card has no done_when command"
         )
     rows = await db.fetchall(
-        "SELECT cmd, exit_code, repo, at FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at DESC",
+        "SELECT cmd, exit_code, repo, at FROM evidence WHERE agent_id=? AND kind='cmd' AND exit_code IS NOT NULL"
+        " AND at >= ? ORDER BY at DESC",
         (t["assignee_id"], t["claimed_at"] or t["created_at"]),
     )
     last = next((r for r in rows if ran(r["cmd"], wanted)), None)
@@ -142,7 +217,7 @@ async def contradicted(db: Database, agent_id: str, session: str, claimed: list[
     if not session:
         return []
     rows = await db.fetchall(
-        "SELECT kind, cmd, exit_code, dirty FROM evidence WHERE agent_id=? AND session=? ORDER BY at DESC LIMIT 500",
+        "SELECT kind, cmd, exit_code FROM evidence WHERE agent_id=? AND session=? ORDER BY at DESC LIMIT 500",
         (agent_id, session),
     )
     out = []
@@ -150,8 +225,10 @@ async def contradicted(db: Database, agent_id: str, session: str, claimed: list[
         last = next((r for r in rows if r["kind"] == "cmd" and TESTS.search(r["cmd"])), None)
         if last is not None and last["exit_code"] not in (0, None):
             out.append("tests pass, but the last test run failed")
-    if "committed" in claimed and rows and rows[0]["dirty"]:
-        out.append("committed, but the tree has uncommitted changes")
+    if "committed" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and COMMIT.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("committed, but the last commit command failed")
     if "deployed" in claimed:
         last = next((r for r in rows if r["kind"] == "cmd" and DEPLOY.search(r["cmd"])), None)
         if last is not None and last["exit_code"] not in (0, None):

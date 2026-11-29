@@ -12,4 +12,5 @@ CREATE TABLE evidence (
   at        TEXT NOT NULL
 );
 CREATE INDEX evidence_agent ON evidence(agent_id, at);
+CREATE INDEX evidence_old ON evidence(at);
 CREATE INDEX evidence_session ON evidence(agent_id, session, at);

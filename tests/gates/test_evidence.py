@@ -54,9 +54,29 @@ async def report(t, *rows):
 
 
 def test_a_done_when_command_must_be_run_not_mentioned():
-    assert evidence.ran("cd /r && pytest tests/x -q | tail", "pytest tests/x")
-    for no in ("echo pytest tests/x", "grep 'pytest tests/x' log", "pytest tests/xy"):
+    for yes in (
+        "cd /r && pytest tests/x -q",
+        "pytest tests/x > log 2>&1",
+        "set -o pipefail ; pytest tests/x | tail",
+        "agent-job test -- env -u NEO4J_TEST_URI A=1 nice -n 10 perl -e 'alarm 9; exec @ARGV' /v/bin/python -m pytest tests/x",
+        "/r/.agent-team/bin/agent-job test -- uv run pytest tests/x && echo ok",
+    ):
+        assert evidence.ran(yes, "pytest tests/x"), yes
+    for no in (
+        "echo pytest tests/x",
+        "grep 'pytest tests/x' log",
+        "pytest tests/xy",
+        "pytest tests/x | tail -5",
+        "pytest tests/x ; echo done",
+        "pytest tests/x || true",
+        "true || pytest tests/x",
+        "pytest tests/x &",
+        "pytest tests/x " + evidence.CUT,
+        "sh -c 'pytest tests/x | tail'",
+    ):
         assert not evidence.ran(no, "pytest tests/x"), no
+    assert evidence.ran("make lint && make test", "make lint && make test")
+    assert not evidence.ran("make lint && make test || true", "make lint && make test")
 
 
 async def test_done_needs_evidence_observed_then_enforced(hub):
@@ -98,10 +118,10 @@ async def test_a_claim_the_session_s_own_ledger_denies(hub):
         return r.json()
 
     assert (await say())["block"] is False  # nothing known: nothing contradicted
-    await report(t, row("pytest -q", 1, ago=20), row("git status", 0, dirty=True, ago=5))
+    await report(t, row("pytest -q", 1, ago=20), row("git commit -qm x -- a", 1, ago=5))
     assert await evidence.contradicted(hub.db, E1, "s1", body["claims"]) == [
         "tests pass, but the last test run failed",
-        "committed, but the tree has uncommitted changes",
+        "committed, but the last commit command failed",
     ]
     assert (await say())["block"] is False  # observe
     await gates.set_mode(hub.db, "ayman", "claims", "enforce")
@@ -196,3 +216,20 @@ async def test_a_verdict_names_re_runs_that_are_in_the_reviewer_s_own_ledger(hub
     assert r.status_code == 200, r.text
     r = await say(note)
     assert r.status_code == 200 and "warning" not in r.json(), r.text
+
+
+def test_a_background_job_leaves_its_true_exit_for_the_session(tmp_path, monkeypatch):
+    from hub_teams import jobs
+
+    h = hook()
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(state))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    jobs._leave_result(["make", "check"], 2, 1_700_000_000.0)
+    got = h.job_rows("s1")
+    assert [(r["cmd"], r["exit"], r["session"]) for r in got] == [("make check", 2, "s1")]
+    assert got[0]["at"].startswith("2023-11-14T") and h.job_rows("s1") == []  # taken once
+    long = h.evidence_command("pytest " + "-k a " * 300 + "\n|| true")
+    assert long.endswith(evidence.CUT) and not evidence.ran(long, "pytest")
+    assert h.evidence_command("make check\necho done") == "make check ; echo done"

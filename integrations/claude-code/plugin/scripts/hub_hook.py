@@ -1232,15 +1232,13 @@ EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 EVIDENCE_OFF_S = 3600
 EVIDENCE_SPOOL_MAX = 200
 EVIDENCE_BATCH = 50
+EVIDENCE_CMD_MAX = 1000
 _CLAIM_LEAD = r"(?:^|[.!;:\n]\s*|\b(?:I|we)(?:'ve|\s+have)?\s+|\band\s+)"
 CLAIM_PATTERNS = {
     "tests pass": r"\btests?\b[^.;\n]{0,40}\b(?:pass(?:es|ed)?|are green|all green)\b",
     "committed": _CLAIM_LEAD + r"committed\b",
     "deployed": _CLAIM_LEAD + r"deployed\b",
 }
-_CLAIM_DENIED = re.compile(
-    r"\b(?:not|never|no longer|fail\w*)\b|n't", re.I
-)  # inside the claim itself
 _CLAIM_DENIED = re.compile(
     r"\b(?:not|never|no longer|fail\w*)\b|n't", re.I
 )  # inside the claim itself
@@ -1271,7 +1269,7 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
     command = ""
     if tool == "Bash":
         kind = "cmd"
-        command = shown_command(str(given.get("command") or ""))
+        command = evidence_command(str(given.get("command") or ""))
         if not given.get("run_in_background"):  # else: not finished, so unknown
             found = re.search(r"[Ee]xit (?:code|status) (\d+)", str(data.get("error") or ""))
             code = (int(found[1]) if found else 1) if failed else 0
@@ -1281,21 +1279,49 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
         cwd = os.path.dirname(path) or cwd
     else:
         return None
+    sid = safe_session_id(data.get("session_id")) or ""
+    return _row(sid, kind, command, code, cwd, time.time())
+
+
+def evidence_command(command: str) -> str:
+    """The command as the ledger keeps it: line breaks stay separators, credentials masked, a cut one marked."""
+    command = re.sub(r"\n\s*", " ; ", command.replace("\\\n", " ").strip())
+    return shown_command(command, EVIDENCE_CMD_MAX)
+
+
+def _row(
+    sid: str, kind: str, command: str, code: int | None, cwd: str, when: float
+) -> dict[str, Any]:
     repo = _git_out(cwd, "rev-parse", "--show-toplevel") if cwd else ""
-    head = _git_out(cwd, "rev-parse", "HEAD") if repo else ""
-    dirty = bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no"))
-    now = time.time()
-    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int((now % 1) * 1000):03d}Z"
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{int((when % 1) * 1000):03d}Z"
     return {
-        "session": safe_session_id(data.get("session_id")) or "",
+        "session": sid,
         "kind": kind,
         "cmd": command,
         "exit": code,
         "repo": repo,
-        "head": head,
-        "dirty": dirty,
+        "head": _git_out(cwd, "rev-parse", "HEAD") if repo else "",
+        "dirty": bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no")),
         "at": at,
     }
+
+
+def job_rows(sid: str) -> list[dict[str, Any]]:
+    """What agent-job left behind for this session: the true exit of a run that PostToolUse cannot see (in the background).
+    Dated at its start: a file edited while it ran is edited after it."""
+    path = state_dir() / f"jobs-{sid}.jsonl"
+    if not path.exists():
+        return []
+    taken = path.with_name(path.name + ".taken")
+    os.replace(path, taken)
+    text = taken.read_text()
+    taken.unlink()
+    out = []
+    for line in text.splitlines()[-EVIDENCE_BATCH:]:
+        j = json.loads(line)
+        command = evidence_command(str(j["cmd"]))
+        out.append(_row(sid, "cmd", command, int(j["exit"]), str(j["cwd"]), float(j["started"])))
+    return out
 
 
 def record_evidence(data: dict[str, Any], failed: bool) -> None:
@@ -1305,23 +1331,26 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
         off = state_dir() / "evidence.off"
         if not token or (off.exists() and time.time() - off.stat().st_mtime < EVIDENCE_OFF_S):
             return
-        row = evidence_row(data, failed)
-        if row is None:
+        new = job_rows(sid or "")
+        if data.get("hook_event_name") != "PreToolUse" and (row := evidence_row(data, failed)):
+            new.append(row)
+        if not new:
             return
         who = hashlib.sha256(token.encode()).hexdigest()[
             :16
         ]  # whose row, without keeping the token
         spool = state_dir() / "evidence-spool.jsonl"
         kept = [json.loads(x) for x in (read_private(spool) or "").splitlines() if x]
-        mine = [e["row"] for e in kept if e.get("who") == who][-(EVIDENCE_BATCH - 1) :]
+        mine = [e["row"] for e in kept if e.get("who") == who]
+        rows = [*mine, *new][-EVIDENCE_BATCH:]
         left = [e for e in kept if e.get("who") != who]
         try:
-            call("POST", "/v1/evidence", token, {"rows": [*mine, row]}, 1.0)
+            call("POST", "/v1/evidence", token, {"rows": rows}, 1.0)
         except HubError as e:
             if e.status in (404, 405):
                 write_private(off, "")
             elif e.status == 0 or e.status >= 500:
-                left += [{"who": who, "row": r} for r in [*mine, row]]
+                left += [{"who": who, "row": r} for r in rows]
         if kept or left:
             write_private(spool, "".join(json.dumps(e) + "\n" for e in left[-EVIDENCE_SPOOL_MAX:]))
     except (
@@ -1337,6 +1366,7 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
 
 def claim_line(data: dict[str, Any], token: str) -> str:
     """The reason to give when the hub's gate says this final message claims what its own ledger denies, else ""."""
+    record_evidence({**data, "hook_event_name": "PreToolUse"}, False)  # finished jobs first
     claimed = claims_in(str(data.get("last_assistant_message") or ""))
     sid = safe_session_id(data.get("session_id")) or ""
     if not claimed or not sid or data.get("stop_hook_active"):
@@ -1746,13 +1776,14 @@ def _failed_path() -> Path:
     return state_dir() / f"pid-{claude_pid()}.failed"
 
 
-def shown_command(command: str) -> str:
+def shown_command(command: str, limit: int = FAILED_MAX) -> str:
     """One line of a command with what looks like a credential masked; a long path is not one."""
     line = " ".join(command.split())
     for pattern, keep in SECRET_SHAPES:
         line = pattern.sub(keep, line)
     line = SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", line)
-    return line.replace('"', "'")[:FAILED_MAX]
+    line = line.replace('"', "'")
+    return line if len(line) <= limit else line[: limit - 1] + "\u2026"  # said to be cut
 
 
 def note_command(data: dict[str, Any], failed: bool) -> None:
@@ -2717,6 +2748,10 @@ def cmd_beacon_only(data: dict[str, Any]) -> int:
 
 def cmd_tool(data: dict[str, Any]) -> int:
     turn_card_touched(data)  # PreToolUse/PostToolUse: main() sends the beacon
+    if data.get("hook_event_name") == "PreToolUse":
+        record_evidence(
+            data, False
+        )  # only what finished jobs left: before a tool asks the hub about them
     if data.get("hook_event_name") == "PostToolUse":
         note_command(data, False)
         record_evidence(data, False)
