@@ -133,11 +133,19 @@ def dispatch(
     title: str = typer.Argument(..., help="short title (max 60)"),
     spec: str = typer.Option(..., help="path of the spec file"),
     team: str = typer.Option("", help="team id (needed when you are in more than one)"),
+    done_when: str = typer.Option(
+        "", help="command or checkable condition (default: that line of the spec)"
+    ),
+    may_touch: str = typer.Option("", help="paths it may change (default: that line of the spec)"),
+    return_format: str = typer.Option(
+        "", help="what to send back (default: that line of the spec)"
+    ),
 ) -> None:
     """PIPELINE-TRUTH E: dispatch = card. Creates the card and wakes the assignee, as this session's own agent."""
     from hub_teams.assets import hub_card
 
-    raise typer.Exit(hub_card.dispatch(assignee, title, spec, team))
+    given = {"done_when": done_when, "may_touch": may_touch, "return_format": return_format}
+    raise typer.Exit(hub_card.dispatch(assignee, title, spec, team, given))
 
 
 @app.command("pipeline-check-deploy")

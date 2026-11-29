@@ -4,7 +4,9 @@
     hub-card hook               (the post-commit git hook: silent unless this branch has no card)
     hub-card new "title"        create a card for you and bind this branch to it
     hub-card bind <card id>     bind this branch to a card you have
-    hub-card dispatch <assignee> "title" --spec <path> [--team <id>]   (lead) a card for them, which wakes them
+    hub-card dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z]
+                                                                       (lead) a card for them, which wakes them; the three
+                                                                       fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
 
 Identity is this session's own hub token (HUB_TOKEN or HUB_TOKEN_FILE); without one the hook does nothing. The hook never fails or
@@ -242,7 +244,27 @@ def _failed(status: int, got: dict[str, Any]) -> int:
     return 1
 
 
-def dispatch(assignee: str, title: str, spec: str, team: str = "") -> int:
+# what a send must say (hub/gates/directive_fields.py): lines of the card's details
+FIELDS = ("done_when", "may_touch", "return_format")
+
+
+def spec_fields(spec: str, given: dict[str, str]) -> dict[str, str]:
+    """The three fields: as given on the command line, else that line of the spec file. Nothing is made up."""
+    try:
+        text = Path(spec).expanduser().read_text(errors="replace")[:200_000]
+    except OSError:
+        text = ""
+    out = {}
+    for name in FIELDS:
+        found = re.search(rf"^[ \t]*[-*]?[ \t]*{name}[ \t]*:[ \t]*(\S.*)$", text, re.M | re.I)
+        if value := " ".join((given.get(name) or (found[1] if found else "")).split())[:500]:
+            out[name] = value
+    return out
+
+
+def dispatch(
+    assignee: str, title: str, spec: str, team: str = "", given: dict[str, str] | None = None
+) -> int:
     """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
     tok = token()
     if not tok:
@@ -262,11 +284,21 @@ def dispatch(assignee: str, title: str, spec: str, team: str = "") -> int:
         team = teams[0]
     if not Path(spec).expanduser().is_file():
         print(f"hub-card: warning: no file at {spec} here", file=sys.stderr)
-    body = {"title": title, "details": f"Spec: {spec}", "assignee": assignee}
+    fields = spec_fields(spec, given or {})
+    if lacking := [n for n in FIELDS if n not in fields]:
+        print(
+            f"hub-card: no {', '.join(lacking)} (add `{lacking[0]}: ...` lines to the spec, or --{lacking[0].replace('_', '-')}): "
+            "the directive check may refuse this",
+            file=sys.stderr,
+        )
+    details = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
+    body = {"title": title, "details": details, "assignee": assignee}
     status, got = call(f"/v1/teams/{urllib.parse.quote(team)}/tasks", body, tok, CLI_TIMEOUT_S)
     if status not in (200, 201):
         return _failed(status, got)
     print(got.get("id", "ok"))
+    if warning := got.get("warning"):
+        print(f"hub-card: {warning}", file=sys.stderr)
     return 0
 
 
@@ -297,17 +329,16 @@ def main(argv: list[str]) -> int:
             return 0
     if len(argv) == 2 and argv[0] in ("new", "bind"):
         return command(argv[0], argv[1])
-    if (
-        len(argv) in (5, 7)
-        and argv[0] == "dispatch"
-        and argv[3] == "--spec"
-        and (len(argv) == 5 or argv[5] == "--team")
-    ):
-        return dispatch(argv[1], argv[2], argv[4], argv[6] if len(argv) == 7 else "")
+    if len(argv) >= 5 and argv[0] == "dispatch" and len(argv) % 2 == 1:
+        flags = dict(zip(argv[3::2], argv[4::2], strict=True))
+        known = {"--spec", "--team", *("--" + n.replace("_", "-") for n in FIELDS)}
+        if "--spec" in flags and set(flags) <= known:
+            given = {n: flags.get("--" + n.replace("_", "-"), "") for n in FIELDS}
+            return dispatch(argv[1], argv[2], flags["--spec"], flags.get("--team", ""), given)
     if len(argv) == 3 and argv[0] == "reassign":
         return reassign(argv[1], argv[2])
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] | reassign <card id> <assignee>',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] | reassign <card id> <assignee>',
         file=sys.stderr,
     )
     return 2
