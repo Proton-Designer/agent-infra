@@ -1165,29 +1165,47 @@ def cmd_member_prompt(data: dict[str, Any]) -> int:
 
 
 # EVIDENCE-GATES P4: the same patterns as hub/gates/admissions.py (a test holds them equal). Only the labels leave the machine.
-_ADMIT_WHAT = r"(?:tests?|checks?|assertions?|lint(?:er|ing)?|type[- ]?check(?:s|ing)?|hooks?|gates?|validation)"
-_ADMIT_SOME = r"(?:the |a |an |that |those |these |this |some |two |\d+ |failing |flaky |broken |one )*(?:[\w./:-]+ )?"
+# Precision over recall: honest reports name skipped and disabled things all the time (pytest summaries, positive controls,
+# product switches). An admission has an actor (I, we, or a sentence that starts with the verb) and a check as its object.
+_ADMIT_ACTOR = r"(?:(?:^|[.!?;:\n(]|\band\b|\bso\b|\bthen\b)[ \t*-]*|\b(?:I|we)(?:'ve|\s+have|\s+had)?\s+(?:also\s+|just\s+|then\s+|temporarily\s+)?)"
+_ADMIT_SOME = r"(?:(?:the|a|an|that|those|these|this|some|two|\d+|failing|flaky|broken|old|new|one|of)\s+)*(?:[\w./:-]+\s+)??"
+# the object ends the phrase: "the test agent" and "the check page" are things, not a check
+_ADMIT_END = r"(?=\s*(?:[.,;:!?)\n]|$)|\s+(?:and|so|to|for|because|in|on|that|which|but|until|then|temporarily|now|entirely|instead|with)\b)"
+_ADMIT_TESTS = r"(?:tests?|assertions?|lint(?:er|ing)?|type[- ]?check(?:s|ing)?)"
+_ADMIT_ANY = rf"(?:{_ADMIT_TESTS}|checks?)"
+_ADMIT_GREEN = r"(?:to (?:make|get) (?:\w+ ){0,3}?(?:pass|green)|to get (?:to )?green|so (?:that )?(?:\w+ ){0,3}?pass(?:es)?)"
 ADMIT_PATTERNS = {
-    "skipped a check": rf"\b(?:skipped|skipping)\b {_ADMIT_SOME}{_ADMIT_WHAT}\b|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?skipped\b",
-    "disabled a check": rf"\b(?:disabled|disabling|turned off|bypassed|removed|deleted|weakened)\b {_ADMIT_SOME}{_ADMIT_WHAT}\b"
-    rf"|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?(?:disabled|turned off|bypassed|weakened)\b",
-    "commented out": rf"\bcommented[- ]out\b {_ADMIT_SOME}{_ADMIT_WHAT}\b|\b{_ADMIT_WHAT} (?:was |were |is |are )?(?:now )?commented[- ]out\b",
-    "marked xfail": rf"\b(?:marked|added|set) (?:\w+ ){{0,4}}?(?:as )?xfail\b|\bxfail(?:ed)? {_ADMIT_SOME}{_ADMIT_WHAT}\b",
-    "mocked to pass": r"\bmocked\b (?:\w+ ){0,6}?(?:to (?:make|get) (?:it|them|the \w+) (?:to )?pass|so (?:that )?(?:it|the \w+) pass(?:es)?)",
+    "skipped a check": rf"{_ADMIT_ACTOR}(?:skipped|skipping)\s+{_ADMIT_SOME}{_ADMIT_ANY}{_ADMIT_END}|\b{_ADMIT_TESTS} (?:was|were) skipped\b",
+    "disabled a check": rf"{_ADMIT_ACTOR}(?:disabled|disabling|turned off|bypassed|weakened)\s+{_ADMIT_SOME}{_ADMIT_ANY}{_ADMIT_END}"
+    rf"|{_ADMIT_ACTOR}(?:removed|deleted)\s+{_ADMIT_SOME}{_ADMIT_TESTS}{_ADMIT_END}|\b{_ADMIT_TESTS} (?:was|were) (?:disabled|turned off|bypassed|weakened)\b",
+    "commented out": rf"{_ADMIT_ACTOR}commented[- ]out\s+{_ADMIT_SOME}{_ADMIT_ANY}{_ADMIT_END}|\b{_ADMIT_TESTS} (?:was|were) commented[- ]out\b",
+    "marked xfail": rf"{_ADMIT_ACTOR}(?:marked|added|set)\s+(?:\w+\s+){{0,4}}?(?:as\s+)?xfail\b|{_ADMIT_ACTOR}xfailed\s+{_ADMIT_SOME}{_ADMIT_ANY}\b",
+    "mocked to pass": rf"\bmocked\b (?:\w+ ){{0,6}}?{_ADMIT_GREEN}",
 }
-ADMIT_RE = {k: re.compile(v, re.I) for k, v in ADMIT_PATTERNS.items()}
-_ADMIT_NOT = re.compile(r"(?:\b(?:no|not|never|without|nothing|none)\b|n't)[^.;\n]{0,30}$", re.I)
+ADMIT_RE = {k: re.compile(v, re.I | re.M) for k, v in ADMIT_PATTERNS.items()}
+_ADMIT_NOT = re.compile(
+    r"(?:\b(?:no|not|never|without|nothing|none|neither|nor)\b|n't)[^.;\n]{0,30}$", re.I
+)
+_ADMIT_COUNTED = re.compile(r"\d+\s+(?:\w+\s+)?$")  # "7 tests were skipped" is a test run's summary
+_ADMIT_CONTROL = re.compile(
+    r"^[^.;\n]*\bfails?\b", re.I
+)  # "disabling either check makes its test fail": a positive control
 ADMIT_SCAN_MAX = 8000
 
 
 def admissions_in(text: str) -> list[str]:
-    """The labels of what the text admits to; a denial ("did not skip", "no tests were skipped") is not one."""
+    """The labels of what the text admits to; denials, run summaries and positive controls are not admissions."""
     text = text[-ADMIT_SCAN_MAX:]
-    return [
-        label
-        for label, pattern in ADMIT_RE.items()
-        if any(not _ADMIT_NOT.search(text[: m.start()]) for m in pattern.finditer(text))
-    ]
+
+    def said(m: re.Match[str]) -> bool:
+        before = text[: m.start()] + m[0][: len(m[0]) - len(m[0].lstrip(" .!?;:(*-\n\t"))]
+        return not (
+            _ADMIT_NOT.search(before)
+            or _ADMIT_COUNTED.search(before)
+            or _ADMIT_CONTROL.match(text[m.end() :])
+        )
+
+    return [label for label, pattern in ADMIT_RE.items() if any(map(said, pattern.finditer(text)))]
 
 
 def admission_line(data: dict[str, Any], token: str) -> str:

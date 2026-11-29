@@ -26,6 +26,9 @@ ADMITS = (
     "marked it as xfail",
     "mocked the client to make it pass",
     "turned off the lint check",
+    "I skipped two tests to get green",
+    "we've temporarily disabled that check.",
+    "I removed the failing test.",
 )
 CLEAN = (
     "3769 passed, 8 skipped",
@@ -35,6 +38,16 @@ CLEAN = (
     "the feature flag is disabled by default",
     "tests use a mocked Drive client",
     "skipped the optional step",
+    "with the private check disabled, that test fails",
+    "disabling either check makes its test fail",
+    "Disabling the check makes the new test fail.",
+    "5 brain checks skipped",
+    "681 passed, 7 tests were skipped",
+    "Neither test was skipped",
+    "I removed that check",
+    "Feature gates are disabled by default",
+    "I removed the test agent",
+    "the checks are skipped when the flag is off",
 )
 
 
