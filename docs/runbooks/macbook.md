@@ -32,7 +32,7 @@ Note: `claude mcp add --header` keeps the brain bearer in `~/.claude.json` (your
 5. **Dashboard:** on the Mini run `scripts/prod.sh hub dashboard-login`; open `https://mini.tail497910.ts.net:8443/dashboard/login`, paste the token; your agents show as online.
 6. **Plugin identity:** open a new terminal, `cd` into a project, run `claude`; the session context shows a hub id `cc-macbook-<project>-<4hex>` (ask: "whoami on the hub").
 7. **DM, MacBook → Mini (Phase 1 Done-when):** in the MacBook Claude session send a DM to the Mini session's id (hub `list_agents` shows it) with `send`.
-8. **DM, Mini → MacBook:** in the Mini session `read_inbox`, reply; the MacBook session's doorbell says "You have N hub messages" and `read_inbox` shows the reply (stamped untrusted peer content).
+8. **DM, Mini → MacBook:** in the Mini session `read_inbox`, reply; the MacBook session's doorbell says "hub: N for you - call read_inbox" and `read_inbox` shows the reply (stamped untrusted peer content).
 9. **Brain:** in the MacBook session run `/mcp` (brain connected) and ask for `search_notes` on a known note title.
 10. **Neo4j Browser:** open `https://mini.tail497910.ts.net:7473` (published by `scripts/tailscale-expose.sh apply`; connect URL `bolt+s://mini.tail497910.ts.net:7687`; password in the Mini's `secrets/neo4j_password`). Fallback without the tailnet forward: `ssh -L 7474:127.0.0.1:7474 -L 7687:127.0.0.1:7687 aymanmohammed@mini.tail497910.ts.net`, open `http://127.0.0.1:7474`.
 

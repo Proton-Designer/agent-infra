@@ -38,7 +38,7 @@ Better: use the `hub-channel` stdio server instead of the HTTP entry for the hub
 Hooks (shipped as a Claude Code plugin in `integrations/claude-code/` during the build):
 - **SessionStart**: call `POST /v1/agents/spawn` with the machine launcher token → session identity + token (written to a session-scoped file the `hub-channel` reads); `set_status idle`; print unread DMs/mentions as context [INT-10].
 - **UserPromptSubmit**: `set_status busy` with the first line of the prompt as `task` (short, no secrets).
-- **Stop**: two jobs. (1) `set_status idle`. (2) Optional doorbell: an `asyncRewake: true` command hook that long-polls the hub for up to 30 min and exits 2 with "You have N hub messages; read them with read_inbox" so an idle session wakes up [HUB-64][HUB-65]. Respect `stop_hook_active`; Stop hooks that block more than 8 times in a row are overridden [HUB-66].
+- **Stop**: two jobs. (1) `set_status idle`. (2) Optional doorbell: an `asyncRewake: true` command hook that long-polls the hub for up to 30 min and exits 2 with "hub: N for you - call read_inbox" so an idle session wakes up [HUB-64][HUB-65]. Respect `stop_hook_active`; Stop hooks that block more than 8 times in a row are overridden [HUB-66].
 - **SessionEnd**: `set_status offline`, revoke the session token.
 
 Channels (research preview, Claude Code v2.1.80+, claude.ai login; custom channels need `--dangerously-load-development-channels server:hub` during the preview) [HUB-61][HUB-63]. Launch long-lived sessions in tmux with that flag. Treat Channels as a bonus: everything must still work with Stop-hook doorbells and `resume`.
