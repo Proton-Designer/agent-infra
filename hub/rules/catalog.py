@@ -20,7 +20,9 @@ class Entry:
     default: Any
     stricter: Any  # "true" | "lower" | "higher" | [loosest, ..., strictest] | None
     say: Any  # bool: {True: line, False: line}; int: template with {value}; enum: {choice: line}
-    enforced: tuple[str, str, str, str, str]  # per PLATFORMS: tools | hub | reminder | na
+    enforced: tuple[
+        str, str, str, str, str
+    ]  # per PLATFORMS: tools | hub | net (acted on afterwards) | reminder | na
     choices: tuple[str, ...] = ()
     min: int | None = None
     max: int | None = None
@@ -45,6 +47,13 @@ class Entry:
 
 _REMIND = ("reminder", "reminder", "reminder", "reminder", "reminder")
 _HUB = ("hub", "hub", "hub", "hub", "hub")
+_NET = (
+    "net",
+    "net",
+    "net",
+    "net",
+    "net",
+)  # the hub moves, flags or compacts afterwards: nothing is refused up front
 _CC_TOOLS = ("tools", "reminder", "reminder", "reminder", "reminder")
 
 
@@ -69,7 +78,7 @@ CATALOG: dict[str, Entry] = {
             "Cards are updated when work starts, merges, deploys or blocks. The hub also moves them from git and deploys.",
             "Keep your task card current: update it when you start, finish, merge, deploy or are blocked.",
             "Task card updates are not required.",
-            _HUB,
+            _NET,
         ),
         Entry(
             "compact_at_pct",
@@ -79,7 +88,7 @@ CATALOG: dict[str, Entry] = {
             55,
             "lower",
             "Compact your context when it reaches {value}%.",
-            ("reminder", "na", "na", "reminder", "reminder"),
+            ("net", "na", "na", "reminder", "reminder"),
             min=20,
             max=95,
         ),
@@ -138,7 +147,7 @@ CATALOG: dict[str, Entry] = {
             1,
             "lower",
             "Have at most {value} task(s) in flight at once.",
-            _HUB,
+            _NET,
             min=1,
             max=50,
         ),

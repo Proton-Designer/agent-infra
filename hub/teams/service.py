@@ -1208,6 +1208,22 @@ async def report_member_state(
         out["pipeline_truth"] = True
     if state.settings.team_autocompact_pct:
         out["team_autocompact_pct"] = state.settings.team_autocompact_pct
+    # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
+    out["compact_at"] = await _compact_at(db, sorted(active))
+    return out
+
+
+async def _compact_at(db: Database, agents_: list[str]) -> dict[str, int]:
+    from hub.rules import service as rules
+
+    out: dict[str, int] = {}
+    for agent_id in agents_:
+        try:
+            value = await rules.value(db, agent_id, "compact_at_pct")
+        except Exception:  # noqa: BLE001  one agent the rules cannot resolve never loses the report
+            continue
+        if isinstance(value, int):
+            out[agent_id] = value
     return out
 
 

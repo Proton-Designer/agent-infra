@@ -27,6 +27,7 @@
 .badge.r-lock { background:var(--warn-soft); color:var(--warn); }
 .badge.r-enf.tools { background:var(--ok-soft); color:var(--ok); }
 .badge.r-enf.hub { background:var(--accent-soft); color:var(--accent); }
+.badge.r-enf.net { background:var(--warn-soft, var(--s3)); color:var(--warn); }
 .badge.r-enf.reminder { background:var(--s3); color:var(--fg); }
 .badge.r-enf.na { background:transparent; color:var(--muted); }
 .r-chips { display:flex; flex-wrap:wrap; gap:6px; list-style:none; margin:0; padding:0; }
