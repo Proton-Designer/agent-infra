@@ -35,6 +35,9 @@ def env(tmp_path):
         "AGENT_TEAM_AGENT": "eng",
     }
     e.pop(jobs.HELD, None)  # this suite itself usually runs inside a job
+    e.pop(
+        "CLAUDE_CODE_SESSION_ID", None
+    )  # and often inside Claude Code: leave no results in the real session folder
     procs: list[subprocess.Popen] = []
 
     def start(*args: str, who: str = "eng") -> subprocess.Popen:

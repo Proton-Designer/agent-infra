@@ -1,0 +1,293 @@
+"""EVIDENCE-GATES P2: the ledger of what an agent's tools reported, and what it proves.
+
+The rows come from the session's own hooks (no tokens: nothing is printed). Two questions are asked of them:
+`proof` (may this card be Done?) and `contradicted` (does a final message claim what the ledger shows otherwise?). Both only
+find out; the gates `proof_done` and `claims` decide what follows (observe: recorded)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shlex
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.db.conn import Database
+from hub.gates import service as gates
+from hub.rooms.errors import HubError
+
+KEEP_DAYS = 14
+ROWS_MAX = 50
+CMD_MAX = 1000
+CUT = "\u2026"  # ends a command too long to keep whole: it then proves nothing
+TESTS = re.compile(
+    r"(?:^|[\s/])(?:pytest|make (?:check|test)|npm (?:run )?test|go test|cargo test)\b"
+)
+COMMIT = re.compile(r"\bgit\b[^;|&]*\bcommit\b")
+DEPLOY = re.compile(r"prod\.sh\s+deploy(?!\s+--dry-run)")
+CLAIMS = ("tests pass", "committed", "deployed")
+RAN_HOW = "one line `ran: <command> => <exit code>` per check you re-ran"
+_RAN = re.compile(
+    r"^[ \t]*[-*]?[ \t]*ran[ \t]*:[ \t]*(.+?)[ \t]*(?:=>|->|→)[ \t]*(?:exit[ \t]*)?(\d+)\b",
+    re.M | re.I,
+)
+_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z")
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
+    """Keep what the agent's hooks report about itself. Replaying a row changes nothing."""
+    now = datetime.now(UTC)
+    kept = []
+    for r in rows[:ROWS_MAX]:
+        at, kind = str(r.get("at") or ""), str(r.get("kind") or "")
+        if kind not in ("cmd", "edit") or not _AT.fullmatch(at):
+            continue
+        code = r.get("exit")
+        row = [
+            agent_id,
+            str(r.get("session") or "")[:100],
+            kind,
+            _capped(" ".join(str(r.get("cmd") or "").split())),
+            code if type(code) is int else None,
+            str(r.get("repo") or "")[:300],
+            str(r.get("head") or "")[:40],
+            int(bool(r.get("dirty"))),
+            min(at, _iso(now)),  # a clock ahead of the hub's proves nothing about later
+        ]
+        key = hashlib.sha256(json.dumps([*row[:-1], at]).encode()).hexdigest()[:32]
+        kept.append((key, *row))
+    async with db.write() as c:
+        await c.executemany(
+            "INSERT INTO evidence(id, agent_id, session, kind, cmd, exit_code, repo, head, dirty, at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+            kept,
+        )
+        await c.execute(
+            "DELETE FROM evidence WHERE at < ?", (_iso(now - timedelta(days=KEEP_DAYS)),)
+        )
+    return len(kept)
+
+
+def _capped(line: str) -> str:
+    return line if len(line) <= CMD_MAX else line[: CMD_MAX - 1] + CUT
+
+
+def _plain(command: str) -> str:
+    return " ".join(command.replace("`", "").split())
+
+
+def _tokens(command: str) -> list[str]:
+    """Shell words, operators apart, quotes honoured; [] when it cannot be read."""
+    lex = shlex.shlex(_plain(command), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex)
+    except ValueError:
+        return []
+
+
+def _unwrap(words: list[str]) -> list[str]:
+    """The command inside the wrappers our own rules ask for: agent-job, uv run, env, nice, timeout, `python -m`."""
+    w = list(words)
+    while w:
+        head = w[0].rsplit("/", 1)[-1]
+        if re.fullmatch(r"\w+=.*", w[0]) or head in ("time", "heavy.sh", "env"):
+            w = w[1:]
+        elif head == "agent-job" and len(w) > 2:
+            w = w[2:]  # the lane
+            if w[:1] == ["--what"]:
+                w = w[2:]
+            if w[:1] == ["--"]:
+                w = w[1:]
+        elif head == "uv" and w[1:2] == ["run"]:
+            w = w[2:]
+            while w and w[0].startswith("-"):
+                w = w[1:]
+        elif w[0] == "-u" or (head in ("nice",) and w[1:2] == ["-n"]):
+            w = w[2:] if w[0] == "-u" else w[3:]
+        elif head == "nice" or (head == "timeout" and len(w) > 2):
+            w = w[1:] if head == "nice" else w[2:]
+        elif head == "perl" and w[1:2] == ["-e"] and "exec @ARGV" in " ".join(w[2:3]):
+            w = w[3:]
+        elif head.startswith("python") and w[1:2] == ["-m"] and len(w) > 2:
+            w = w[2:]
+        else:
+            return [head, *w[1:]]
+    return w
+
+
+# arguments after the named command that make it list or print instead of run
+_NO_RUN = {"--collect-only", "--co", "--dry-run", "--help", "--version"}
+_MAKE_NO_RUN = {"-n", "--just-print", "--recon", "-q", "--question", "-t", "--touch"}
+_OPS = ("&&", "||", ";", "|", "&", "|&", ";;")
+
+
+def _runs(program: str, extra: list[str]) -> bool:
+    quiet = _NO_RUN | (_MAKE_NO_RUN if program == "make" else set())
+    return not quiet.intersection(extra)
+
+
+def ran(command: str, wanted: str) -> bool:
+    """Did the command run `wanted` AND is its exit status the command's: nothing after it can swallow a failure (`| tail`,
+    `; echo`, `|| true`, `&`), nothing before can have skipped it (`||`). A cut command proves nothing."""
+    if command.endswith(CUT):
+        return False
+    words, want = _tokens(command), _tokens(wanted)
+    if not want:
+        return False
+    if any(t in _OPS for t in want):  # several steps named: the command must end with exactly them
+        n = len(words) - len(want)
+        return n >= 0 and words[n:] == want and (n == 0 or words[n - 1] == "&&")
+    want = _unwrap(want)
+    parts: list[list[str]] = [[]]
+    ops: list[str] = []
+    for t in words:
+        if t in _OPS:
+            ops.append(t)
+            parts.append([])
+        else:
+            parts[-1].append(t)
+    while parts and not parts[-1] and ops and ops[-1] == ";":  # a trailing ";" runs nothing
+        parts.pop()
+        ops.pop()
+    keeps = {"&&", "|"} if "pipefail" in words else {"&&"}
+    return any(
+        _unwrap(part)[: len(want)] == want
+        and _runs(want[0], _unwrap(part)[len(want) :])
+        and "||" not in ops[:i]
+        and all(op in keeps for op in ops[i:])
+        for i, part in enumerate(parts)
+    )
+
+
+def done_when(text: str) -> str:
+    m = re.search(r"^[ \t]*[-*]?[ \t]*done_when[ \t]*:[ \t]*(.+)$", text, re.M | re.I)
+    return _plain(m[1]) if m else ""
+
+
+async def proof(db: Database, task_id: str, mover: str = "") -> str:
+    """ "" when `mover` may move the card to Done on the evidence, else what is missing (the gate's own words, never message text)."""
+    if await db.fetchone(
+        "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data,'$.task')=?"
+        " AND (json_extract(data,'$.note') LIKE 'merged %' OR json_extract(data,'$.note') LIKE 'deployed %')",
+        (task_id,),
+    ):
+        return ""
+    t = await db.fetchone(
+        "SELECT t.assignee_id, t.claimed_at, m.created_at, m.body, g.definition_of_done AS dod, g.details AS gd"
+        " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN goals g ON g.id=t.goal_id WHERE t.message_id=?",
+        (task_id,),
+    )
+    if t is None:
+        return ""
+    from hub.teams import truth  # lazy: the team modules read the gates
+
+    if any(d["ready"] for d in await truth.deliverables(db, task_id)):
+        # a file proves nothing by existing (its assignee named it): it counts only when someone else ACCEPTS it
+        if mover and mover != t["assignee_id"]:
+            return ""
+        return "a deliverable is done when the lead or Ayman accepts it, not by its own assignee"
+    wanted = done_when(t["body"] or "") or done_when(f"{t['dod'] or ''}\n{t['gd'] or ''}")
+    if not wanted:
+        return (
+            "no evidence: the work is not merged or deployed, and the card has no done_when command"
+        )
+    rows = await db.fetchall(
+        "SELECT cmd, exit_code, repo, at FROM evidence WHERE agent_id=? AND kind='cmd' AND exit_code IS NOT NULL"
+        " AND at >= ? ORDER BY at DESC",
+        (t["assignee_id"], t["claimed_at"] or t["created_at"]),
+    )
+    last = next((r for r in rows if ran(r["cmd"], wanted)), None)
+    if last is None:
+        return "no evidence: not merged or deployed, and its done_when command has not been run (in the foreground)"
+    if last["exit_code"] != 0:
+        return "no evidence: the last run of its done_when command did not exit 0"
+    if await db.fetchone(
+        "SELECT 1 FROM evidence WHERE agent_id=? AND kind='edit' AND repo=? AND at > ?",
+        (t["assignee_id"], last["repo"], last["at"]),
+    ):
+        return "no evidence: files changed after the last passing run of its done_when command"
+    return ""
+
+
+async def on_complete(db: Database, notifier: Any, agent_id: str, task_id: str) -> None:
+    """An agent (never the owner) moves a card to Done. Raises (422) where the gate refuses."""
+    if not gates.ON or not (lacking := await proof(db, task_id, agent_id)):
+        return
+    verdict = await gates.check(db, notifier, "proof_done", agent_id, lacking, task_id=task_id)
+    if verdict.blocked:
+        raise HubError(
+            422,
+            f"{verdict.message}. Merge it, run the done_when command and let it pass, or report the task blocked.",
+        )
+
+
+async def contradicted(db: Database, agent_id: str, session: str, claimed: list[str]) -> list[str]:
+    """Of the claims, those this session's own ledger shows otherwise. No evidence either way contradicts nothing."""
+    if not session:
+        return []
+    rows = await db.fetchall(
+        "SELECT kind, cmd, exit_code FROM evidence WHERE agent_id=? AND session=? ORDER BY at DESC LIMIT 500",
+        (agent_id, session),
+    )
+    out = []
+    if "tests pass" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and TESTS.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("tests pass, but the last test run failed")
+    if "committed" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and COMMIT.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("committed, but the last commit command failed")
+    if "deployed" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and DEPLOY.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("deployed, but the last deploy command failed")
+    return out
+
+
+async def on_claims(
+    db: Database, notifier: Any, agent_id: str, session: str, claimed: list[str]
+) -> gates.Verdict:
+    wrong = await contradicted(db, agent_id, session, claimed) if gates.ON else []
+    if not wrong:
+        return gates.Verdict(False, "off")
+    return await gates.check(
+        db, notifier, "claims", agent_id, "it says " + "; ".join(wrong), session=session
+    )
+
+
+async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
+    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is missing."""
+    named = [(_plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
+    if not named:
+        return "the verdict names no re-run"
+    r = await db.fetchone(
+        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t UNION ALL"
+        " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
+        {"t": task_id},
+    )
+    rows = await db.fetchall(
+        "SELECT cmd, exit_code FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ?",
+        (reviewer_id, (r["at"] if r else None) or ""),
+    )
+    for command, code in named:
+        if not any(x["exit_code"] == code and ran(x["cmd"], command) for x in rows):
+            return "a re-run it names is not in the reviewer's ledger with that result since the hand-in"
+    return ""
+
+
+async def on_verdict(db: Database, notifier: Any, reviewer_id: str, task_id: str, note: str) -> str:
+    """ "" or the warning to hand back. Raises (422) where the `review_rerun` gate refuses."""
+    if not gates.ON or not (lacking := await rerun(db, reviewer_id, task_id, note)):
+        return ""
+    verdict = await gates.check(db, notifier, "review_rerun", reviewer_id, lacking, task_id=task_id)
+    if verdict.blocked:
+        raise HubError(422, f"{verdict.message}. Add {RAN_HOW}, run in your own session.")
+    return f"{verdict.message}. Add {RAN_HOW}." if verdict.message else ""

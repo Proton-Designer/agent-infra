@@ -56,6 +56,7 @@ from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.delivery.wake import WakeDispatcher, WakePolicy
 from hub.gates import service as gates
+from hub.gates.api import evidence_router
 from hub.gates.api import router as gates_router
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
@@ -317,6 +318,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     gates.configure(settings.evidence_gates)
     app.include_router(binding_router)  # PIPELINE-TRUTH: 404 unless HUB_PIPELINE_TRUTH=1
     app.include_router(gates_router)  # EVIDENCE-GATES: 404 unless HUB_EVIDENCE_GATES=1
+    app.include_router(evidence_router)
     app.include_router(console_gates_router)
     app.include_router(rooms_router, prefix="/v1")
     app.include_router(messages_router, prefix="/v1")

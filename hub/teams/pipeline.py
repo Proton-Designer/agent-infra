@@ -14,7 +14,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
-from hub.gates import admissions, directive_fields
+from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
@@ -425,6 +425,8 @@ async def move_task(
     elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
+        if not cm.is_owner(ctx):  # EVIDENCE-GATES P2: Ayman's own word is evidence enough
+            await evidence.on_complete(db, state.notifier, ctx.agent_id, task_id)
         await _set_state(db, state, ctx, r, "completed", note, check=check)
     elif (cur, stage) == ("review", "in_progress"):
         await _set_state(db, state, ctx, r, "working", note, check=check)

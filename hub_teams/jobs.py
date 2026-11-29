@@ -24,6 +24,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -248,6 +249,30 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
+def _leave_result(command: list[str], rc: int, started: float) -> None:
+    """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
+    exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
+        return
+    try:
+        folder = Path(
+            os.environ.get("HUB_SESSION_DIR") or "~/.local/state/agent-hub/sessions"
+        ).expanduser()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entry = {
+            "cmd": shlex.join(command)[:4000],
+            "exit": rc,
+            "cwd": os.getcwd(),
+            "started": started,
+        }
+        fd = os.open(folder / f"jobs-{sid}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
 def run(lane: str, command: list[str], what: str = "") -> int:
     slot = LANES[lane]
     held = _held()
@@ -302,7 +327,9 @@ def run(lane: str, command: list[str], what: str = "") -> int:
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
         rc = child.wait()
-        return 128 - rc if rc < 0 else rc
+        rc = 128 - rc if rc < 0 else rc
+        _leave_result(command, rc, started)
+        return rc
     except KeyboardInterrupt:
         return 130
     finally:
