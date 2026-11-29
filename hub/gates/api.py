@@ -10,10 +10,11 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.db.conn import Database
-from hub.gates import admissions
+from hub.gates import admissions, evidence
 from hub.gates import service as gates
 
 router = APIRouter(prefix="/v1/gates", tags=["gates"])
+evidence_router = APIRouter(tags=["gates"])
 
 
 class Mode(BaseModel):
@@ -48,6 +49,39 @@ async def admission(
     """The plugin's Stop hook: this session's final message admits to something (`admissions.PATTERNS` labels)."""
     verdict = await admissions.check(
         db, request.app.state.notifier, ctx.agent_id, body.said, session=body.session
+    )
+    return {"block": verdict.blocked, "message": verdict.message if verdict.blocked else ""}
+
+
+class Rows(BaseModel):
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=evidence.ROWS_MAX)
+
+
+@evidence_router.post("/v1/evidence", dependencies=[Depends(_on)])
+async def record(
+    body: Rows,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """The session's hooks: what this agent ran and changed. Only ever about itself (the token says who)."""
+    return {"kept": await evidence.add(db, ctx.agent_id, body.rows)}
+
+
+class Claimed(BaseModel):
+    claims: list[str] = Field(min_length=1, max_length=5)
+    session: str = Field(max_length=100)
+
+
+@router.post("/claims", dependencies=[Depends(_on)])
+async def claims(
+    body: Claimed,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """The plugin's Stop hook: the final message claims these; does this session's ledger say otherwise?"""
+    verdict = await evidence.on_claims(
+        db, request.app.state.notifier, ctx.agent_id, body.session, body.claims
     )
     return {"block": verdict.blocked, "message": verdict.message if verdict.blocked else ""}
 

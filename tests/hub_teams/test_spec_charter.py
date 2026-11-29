@@ -291,6 +291,8 @@ def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
         assert (
             cfg["cleanupPeriodDays"] == 365
         )  # never the 30-day default over everyone's transcripts
+        for event in ("PostToolUse", "PostToolUseFailure"):  # EVIDENCE-GATES P2
+            assert "member-evidence" in cfg["hooks"][event][0]["hooks"][0]["command"]
         for event, command in (("UserPromptSubmit", "member-prompt"), ("Stop", "member-stop")):
             assert f"hub_hook.py {command}" in json.dumps(cfg["hooks"][event]).replace("'", "")
         bell = cfg["hooks"]["Stop"][0]["hooks"][1]

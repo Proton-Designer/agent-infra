@@ -1226,6 +1226,136 @@ def admission_line(data: dict[str, Any], token: str) -> str:
     return ""
 
 
+# EVIDENCE-GATES P2: what this session ran and changed goes to the hub's ledger. Nothing is ever printed (no tokens); a hub
+# without the ledger is asked again in an hour; a hub that is away costs a second at most and the row is kept for the next time.
+EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+EVIDENCE_OFF_S = 3600
+EVIDENCE_SPOOL_MAX = 200
+EVIDENCE_BATCH = 50
+_CLAIM_LEAD = r"(?:^|[.!;:\n]\s*|\b(?:I|we)(?:'ve|\s+have)?\s+|\band\s+)"
+CLAIM_PATTERNS = {
+    "tests pass": r"\btests?\b[^.;\n]{0,40}\b(?:pass(?:es|ed)?|are green|all green)\b",
+    "committed": _CLAIM_LEAD + r"committed\b",
+    "deployed": _CLAIM_LEAD + r"deployed\b",
+}
+_CLAIM_DENIED = re.compile(
+    r"\b(?:not|never|no longer|fail\w*)\b|n't", re.I
+)  # inside the claim itself
+_CLAIM_DENIED = re.compile(
+    r"\b(?:not|never|no longer|fail\w*)\b|n't", re.I
+)  # inside the claim itself
+_CLAIM_NOT = re.compile(
+    r"(?:\b(?:no|not|never|nothing|neither|nor|until|once|when|if|after|before)\b|n't)[^.;\n]{0,40}$",
+    re.I,
+)
+
+
+def claims_in(text: str) -> list[str]:
+    text = text[-8000:]
+    return [
+        label
+        for label, pattern in CLAIM_PATTERNS.items()
+        if any(
+            not (_CLAIM_NOT.search(text[: m.start()]) or _CLAIM_DENIED.search(m[0]))
+            for m in re.finditer(pattern, text, re.I | re.M)
+        )
+    ]
+
+
+def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
+    tool, given = data.get("tool_name"), data.get("tool_input")
+    if not isinstance(given, dict) or data.get("is_interrupt"):
+        return None
+    cwd = str(data.get("cwd") or "")
+    code: int | None = None
+    command = ""
+    if tool == "Bash":
+        kind = "cmd"
+        command = shown_command(str(given.get("command") or ""))
+        if not given.get("run_in_background"):  # else: not finished, so unknown
+            found = re.search(r"[Ee]xit (?:code|status) (\d+)", str(data.get("error") or ""))
+            code = (int(found[1]) if found else 1) if failed else 0
+    elif tool in EDIT_TOOLS and not failed:
+        kind = "edit"
+        path = str(given.get("file_path") or given.get("notebook_path") or "")
+        cwd = os.path.dirname(path) or cwd
+    else:
+        return None
+    repo = _git_out(cwd, "rev-parse", "--show-toplevel") if cwd else ""
+    head = _git_out(cwd, "rev-parse", "HEAD") if repo else ""
+    dirty = bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no"))
+    now = time.time()
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int((now % 1) * 1000):03d}Z"
+    return {
+        "session": safe_session_id(data.get("session_id")) or "",
+        "kind": kind,
+        "cmd": command,
+        "exit": code,
+        "repo": repo,
+        "head": head,
+        "dirty": dirty,
+        "at": at,
+    }
+
+
+def record_evidence(data: dict[str, Any], failed: bool) -> None:
+    try:
+        sid = safe_session_id(data.get("session_id"))
+        token = _rules_token(sid) if sid else None
+        off = state_dir() / "evidence.off"
+        if not token or (off.exists() and time.time() - off.stat().st_mtime < EVIDENCE_OFF_S):
+            return
+        row = evidence_row(data, failed)
+        if row is None:
+            return
+        who = hashlib.sha256(token.encode()).hexdigest()[
+            :16
+        ]  # whose row, without keeping the token
+        spool = state_dir() / "evidence-spool.jsonl"
+        kept = [json.loads(x) for x in (read_private(spool) or "").splitlines() if x]
+        mine = [e["row"] for e in kept if e.get("who") == who][-(EVIDENCE_BATCH - 1) :]
+        left = [e for e in kept if e.get("who") != who]
+        try:
+            call("POST", "/v1/evidence", token, {"rows": [*mine, row]}, 1.0)
+        except HubError as e:
+            if e.status in (404, 405):
+                write_private(off, "")
+            elif e.status == 0 or e.status >= 500:
+                left += [{"who": who, "row": r} for r in [*mine, row]]
+        if kept or left:
+            write_private(spool, "".join(json.dumps(e) + "\n" for e in left[-EVIDENCE_SPOOL_MAX:]))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        subprocess.SubprocessError,
+    ) as e:
+        log(f"evidence: {type(e).__name__}")
+
+
+def claim_line(data: dict[str, Any], token: str) -> str:
+    """The reason to give when the hub's gate says this final message claims what its own ledger denies, else ""."""
+    claimed = claims_in(str(data.get("last_assistant_message") or ""))
+    sid = safe_session_id(data.get("session_id")) or ""
+    if not claimed or not sid or data.get("stop_hook_active"):
+        return ""
+    try:
+        got = call("POST", "/v1/gates/claims", token, {"claims": claimed, "session": sid}, 2.0)
+        if isinstance(got, dict) and got.get("block"):
+            return str(got.get("message") or "")[:300] + ". Check it, and say what is true."
+    except (HubError, ValueError, TypeError) as e:
+        log(f"claims: {type(e).__name__}")
+    return ""
+
+
+def cmd_member_evidence(data: dict[str, Any]) -> int:
+    """PostToolUse and PostToolUseFailure of a provisioned team member."""
+    record_evidence(data, data.get("hook_event_name") == "PostToolUseFailure")
+    return 0
+
+
 def cmd_member_stop(data: dict[str, Any]) -> int:
     """Stop of a provisioned team member: with no channel this is how a turn ends by reading what arrived during it. Blocks once
     when MORE is waiting than was last said, never while already continuing from a Stop hook, never for a quiet member."""
@@ -1233,7 +1363,7 @@ def cmd_member_stop(data: dict[str, Any]) -> int:
     token = _rules_token(sid) if sid else None
     if not token or data.get("stop_hook_active"):
         return 0
-    if line := admission_line(data, token):
+    if line := admission_line(data, token) or claim_line(data, token):
         print(json.dumps({"decision": "block", "reason": line}))
         return 0
     if not (peek := peek_line(token)) or peek[2]:
@@ -1848,6 +1978,7 @@ def struggle(data: dict[str, Any], state: dict[str, Any]) -> tuple[str, str] | N
 
 def cmd_tool_failed(data: dict[str, Any]) -> int:
     note_command(data, True)
+    record_evidence(data, True)
     if not cards_on():
         return 0
     state = _card_state()
@@ -1991,6 +2122,8 @@ def cmd_stop(data: dict[str, Any]) -> int:
         if line := ledger_line(token):
             reasons.append(line)
         if line := admission_line(data, token):
+            reasons.append(line)
+        if line := claim_line(data, token):
             reasons.append(line)
         if reasons:
             print(json.dumps({"decision": "block", "reason": "\n".join(reasons)}))
@@ -2586,11 +2719,13 @@ def cmd_tool(data: dict[str, Any]) -> int:
     turn_card_touched(data)  # PreToolUse/PostToolUse: main() sends the beacon
     if data.get("hook_event_name") == "PostToolUse":
         note_command(data, False)
+        record_evidence(data, False)
     return 0
 
 
 COMMANDS = {
     "tool": cmd_tool,
+    "member-evidence": cmd_member_evidence,
     "rules-gate": cmd_rules_gate,
     "rules-start": cmd_rules_start,
     "rules-prompt": cmd_rules_prompt,

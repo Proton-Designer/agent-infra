@@ -1,0 +1,165 @@
+"""EVIDENCE-GATES P2: the ledger of what an agent's tools reported, and what it proves.
+
+The rows come from the session's own hooks (no tokens: nothing is printed). Two questions are asked of them:
+`proof` (may this card be Done?) and `contradicted` (does a final message claim what the ledger shows otherwise?). Both only
+find out; the gates `proof_done` and `claims` decide what follows (observe: recorded)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.db.conn import Database
+from hub.gates import service as gates
+from hub.rooms.errors import HubError
+
+KEEP_DAYS = 14
+ROWS_MAX = 50
+CMD_MAX = 300
+TESTS = re.compile(
+    r"(?:^|[\s/])(?:pytest|make (?:check|test)|npm (?:run )?test|go test|cargo test)\b"
+)
+DEPLOY = re.compile(r"prod\.sh\s+deploy(?!\s+--dry-run)")
+CLAIMS = ("tests pass", "committed", "deployed")
+_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z")
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
+    """Keep what the agent's hooks report about itself. Replaying a row changes nothing."""
+    now = datetime.now(UTC)
+    kept = []
+    for r in rows[:ROWS_MAX]:
+        at, kind = str(r.get("at") or ""), str(r.get("kind") or "")
+        if kind not in ("cmd", "edit") or not _AT.fullmatch(at):
+            continue
+        code = r.get("exit")
+        row = [
+            agent_id,
+            str(r.get("session") or "")[:100],
+            kind,
+            " ".join(str(r.get("cmd") or "").split())[:CMD_MAX],
+            code if type(code) is int else None,
+            str(r.get("repo") or "")[:300],
+            str(r.get("head") or "")[:40],
+            int(bool(r.get("dirty"))),
+            min(at, _iso(now)),  # a clock ahead of the hub's proves nothing about later
+        ]
+        key = hashlib.sha256(json.dumps([*row[:-1], at]).encode()).hexdigest()[:32]
+        kept.append((key, *row))
+    async with db.write() as c:
+        await c.executemany(
+            "INSERT INTO evidence(id, agent_id, session, kind, cmd, exit_code, repo, head, dirty, at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+            kept,
+        )
+        await c.execute(
+            "DELETE FROM evidence WHERE at < ?", (_iso(now - timedelta(days=KEEP_DAYS)),)
+        )
+    return len(kept)
+
+
+def _plain(command: str) -> str:
+    return " ".join(command.replace("`", "").replace('"', "'").split())
+
+
+def ran(command: str, wanted: str) -> bool:
+    """Does the command run `wanted`: it starts one of its parts (`cd x && wanted`), not merely mentions it."""
+    parts = re.split(r"&&|\|\||[;|]", _plain(command))
+    return (
+        any(p.strip() == wanted or p.strip().startswith(wanted + " ") for p in parts)
+        or _plain(command) == wanted
+    )
+
+
+def done_when(text: str) -> str:
+    m = re.search(r"^[ \t]*[-*]?[ \t]*done_when[ \t]*:[ \t]*(.+)$", text, re.M | re.I)
+    return _plain(m[1]) if m else ""
+
+
+async def proof(db: Database, task_id: str) -> str:
+    """ "" when the card may be Done on the evidence, else what is missing (the gate's own words, never message text)."""
+    if await db.fetchone(
+        "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data,'$.task')=?"
+        " AND (json_extract(data,'$.note') LIKE 'merged %' OR json_extract(data,'$.note') LIKE 'deployed %')",
+        (task_id,),
+    ):
+        return ""
+    t = await db.fetchone(
+        "SELECT t.assignee_id, t.claimed_at, m.created_at, m.body, g.definition_of_done AS dod, g.details AS gd"
+        " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN goals g ON g.id=t.goal_id WHERE t.message_id=?",
+        (task_id,),
+    )
+    if t is None:
+        return ""
+    wanted = done_when(t["body"] or "") or done_when(f"{t['dod'] or ''}\n{t['gd'] or ''}")
+    if not wanted:
+        return (
+            "no evidence: the work is not merged or deployed, and the card has no done_when command"
+        )
+    rows = await db.fetchall(
+        "SELECT cmd, exit_code, repo, at FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at DESC",
+        (t["assignee_id"], t["claimed_at"] or t["created_at"]),
+    )
+    last = next((r for r in rows if ran(r["cmd"], wanted)), None)
+    if last is None:
+        return "no evidence: not merged or deployed, and its done_when command has not been run (in the foreground)"
+    if last["exit_code"] != 0:
+        return "no evidence: the last run of its done_when command did not exit 0"
+    if await db.fetchone(
+        "SELECT 1 FROM evidence WHERE agent_id=? AND kind='edit' AND repo=? AND at > ?",
+        (t["assignee_id"], last["repo"], last["at"]),
+    ):
+        return "no evidence: files changed after the last passing run of its done_when command"
+    return ""
+
+
+async def on_complete(db: Database, notifier: Any, agent_id: str, task_id: str) -> None:
+    """An agent (never the owner) moves a card to Done. Raises (422) where the gate refuses."""
+    if not gates.ON or not (lacking := await proof(db, task_id)):
+        return
+    verdict = await gates.check(db, notifier, "proof_done", agent_id, lacking, task_id=task_id)
+    if verdict.blocked:
+        raise HubError(
+            422,
+            f"{verdict.message}. Merge it, run the done_when command and let it pass, or report the task blocked.",
+        )
+
+
+async def contradicted(db: Database, agent_id: str, session: str, claimed: list[str]) -> list[str]:
+    """Of the claims, those this session's own ledger shows otherwise. No evidence either way contradicts nothing."""
+    if not session:
+        return []
+    rows = await db.fetchall(
+        "SELECT kind, cmd, exit_code, dirty FROM evidence WHERE agent_id=? AND session=? ORDER BY at DESC LIMIT 500",
+        (agent_id, session),
+    )
+    out = []
+    if "tests pass" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and TESTS.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("tests pass, but the last test run failed")
+    if "committed" in claimed and rows and rows[0]["dirty"]:
+        out.append("committed, but the tree has uncommitted changes")
+    if "deployed" in claimed:
+        last = next((r for r in rows if r["kind"] == "cmd" and DEPLOY.search(r["cmd"])), None)
+        if last is not None and last["exit_code"] not in (0, None):
+            out.append("deployed, but the last deploy command failed")
+    return out
+
+
+async def on_claims(
+    db: Database, notifier: Any, agent_id: str, session: str, claimed: list[str]
+) -> gates.Verdict:
+    wrong = await contradicted(db, agent_id, session, claimed) if gates.ON else []
+    if not wrong:
+        return gates.Verdict(False, "off")
+    return await gates.check(
+        db, notifier, "claims", agent_id, "it says " + "; ".join(wrong), session=session
+    )

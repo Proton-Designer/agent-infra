@@ -1,0 +1,162 @@
+# ruff: noqa: F811
+# pyright: reportOptionalSubscript=false
+"""EVIDENCE-GATES P2: the ledger the hooks fill, proof before Done, and claims the ledger denies."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub.gates import evidence
+from hub.gates import service as gates
+from tests.gates.test_fields_and_admissions import hook
+from tests.teams.conftest import hub, make_team  # noqa: F401
+from tests.teams.test_task193 import add
+
+pytestmark = pytest.mark.asyncio
+E1 = "kg2-engineer-1"
+
+
+@pytest.fixture(autouse=True)
+def switched_on(hub, monkeypatch):  # after the app: creating it reads the flag
+    monkeypatch.setattr(gates, "ON", True)
+
+
+def row(cmd="", code=0, *, kind="cmd", ago=0, dirty=False, session="s1"):
+    at = datetime.now(UTC) - timedelta(seconds=ago)
+    return {
+        "session": session, "kind": kind, "cmd": cmd, "exit": code, "repo": "/r", "head": "a" * 40,
+        "dirty": dirty, "at": at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    }  # fmt: skip
+
+
+async def started(t, title, details=""):
+    task = (await add(t, title, who="e1", assignee=E1, details=details))["id"]
+    await t.call("e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "in_progress"})
+    async with t.hub.db.write() as c:  # the work below happens after the claim
+        await c.execute(
+            "UPDATE tasks SET claimed_at='2020-01-01T00:00:00.000Z' WHERE message_id=?", (task,)
+        )
+    return task
+
+
+async def done(t, task, who="e1"):
+    return await t.call(who, "PUT", f"/v1/tasks/{task}/stage", json={"stage": "complete"})
+
+
+async def report(t, *rows):
+    r = await t.call("e1", "POST", "/v1/evidence", json={"rows": list(rows)})
+    assert r.status_code == 200, r.text
+    return r.json()["kept"]
+
+
+def test_a_done_when_command_must_be_run_not_mentioned():
+    assert evidence.ran("cd /r && pytest tests/x -q | tail", "pytest tests/x")
+    for no in ("echo pytest tests/x", "grep 'pytest tests/x' log", "pytest tests/xy"):
+        assert not evidence.ran(no, "pytest tests/x"), no
+
+
+async def test_done_needs_evidence_observed_then_enforced(hub):
+    t = await make_team(hub)
+    bare = await started(t, "no check named")
+    assert (await done(t, bare)).status_code == 200  # observe: allowed, recorded
+    got = await hub.db.fetchone("SELECT reason, outcome FROM gate_events WHERE gate='proof_done'")
+    assert got["outcome"] == "would_block" and "no done_when" in got["reason"]
+    await gates.set_mode(hub.db, "ayman", "proof_done", "enforce")
+    task = await started(t, "checked work", "done_when: `pytest tests/x`")
+    r = await done(t, task)
+    assert r.status_code == 422 and "has not been run" in r.text, r.text
+    await report(t, row("pytest tests/x -q", 1, ago=60))
+    assert "did not exit 0" in await evidence.proof(hub.db, task)
+    assert await report(t, row("cd /r && pytest tests/x", 0, ago=30), row(kind="edit", ago=10)) == 2
+    assert "files changed after" in await evidence.proof(hub.db, task)
+    await report(t, row("pytest tests/x", 0))
+    assert await evidence.proof(hub.db, task) == ""
+    assert (await done(t, task)).status_code == 200
+    merged = await started(t, "merged work")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (merged,))
+    from hub.delivery import tasks as dtasks
+
+    async with hub.db.write() as c:
+        await dtasks._record_update(c, merged, "system", "review", "merged abc1234", None)
+    assert (await done(t, merged)).status_code == 200
+    other = await started(t, "owner's word")
+    assert (await done(t, other, who="owner")).status_code == 200
+
+
+async def test_a_claim_the_session_s_own_ledger_denies(hub):
+    t = await make_team(hub)
+    body = {"claims": ["tests pass", "committed"], "session": "s1"}
+
+    async def say():
+        r = await t.call("e1", "POST", "/v1/gates/claims", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert (await say())["block"] is False  # nothing known: nothing contradicted
+    await report(t, row("pytest -q", 1, ago=20), row("git status", 0, dirty=True, ago=5))
+    assert await evidence.contradicted(hub.db, E1, "s1", body["claims"]) == [
+        "tests pass, but the last test run failed",
+        "committed, but the tree has uncommitted changes",
+    ]
+    assert (await say())["block"] is False  # observe
+    await gates.set_mode(hub.db, "ayman", "claims", "enforce")
+    assert (await say())["block"] is True
+    await report(t, row("pytest -q", 0), row("git commit -qm x -- a", 0))
+    assert (await say())["block"] is False
+
+
+def test_claims_are_read_from_plain_statements_only():
+    h = hook()
+    assert h.claims_in("All 12 tests pass. Committed as abc. I deployed it.") == [
+        "tests pass",
+        "committed",
+        "deployed",
+    ]
+    for text in (
+        "the tests do not pass yet",
+        "not committed",
+        "merge it once deployed",
+        "no deploy",
+    ):
+        assert h.claims_in(text) == [], text
+
+
+def test_the_hook_prints_nothing_spools_when_the_hub_is_away_and_replays(
+    tmp_path, monkeypatch, capsys
+):
+    h = hook()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("HUB_TOKEN", "tok-abc")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", E1)
+    (tmp_path / "state").mkdir(mode=0o700)
+    sent: list[dict] = []
+    away = [True]
+
+    def call(method, path, token, body=None, timeout=4.0):
+        if away[0]:
+            raise h.HubError(0, "down")
+        sent.extend(body["rows"])
+
+    monkeypatch.setattr(h, "call", call)
+    data = {
+        "session_id": "s1", "tool_name": "Bash", "cwd": str(repo),
+        "tool_input": {"command": "curl -u me:hunter2 https://x && pytest"},
+    }  # fmt: skip
+    h.record_evidence({**data, "error": "Exit code 2"}, True)
+    away[0] = False
+    h.record_evidence(data, False)
+    h.record_evidence(
+        {**data, "tool_input": {"command": "sleep 9", "run_in_background": True}}, False
+    )
+    assert [r["exit"] for r in sent] == [2, 0, None]
+    assert "hunter2" not in json.dumps(sent) and sent[0]["repo"].endswith("repo")
+    assert (tmp_path / "state" / "evidence-spool.jsonl").read_text() == ""
+    assert capsys.readouterr().out == ""

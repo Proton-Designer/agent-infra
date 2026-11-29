@@ -146,6 +146,18 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
                     ]
                 }
             ],
+            # EVIDENCE-GATES P2: what the member ran and changed, for the hub's ledger (prints nothing)
+            **{
+                event: [
+                    {
+                        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+                        "hooks": [
+                            {"type": "command", "command": f"{rules} member-evidence", "timeout": 5}
+                        ],
+                    }
+                ]
+                for event in ("PostToolUse", "PostToolUseFailure")
+            },
             "PreToolUse": [
                 {
                     "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
