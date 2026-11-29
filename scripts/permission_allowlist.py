@@ -39,7 +39,8 @@ BRAIN_READ = (
 ).split()
 HUB_SERVERS = ("hub", "plugin_agent-hub_hub", "claude_ai_Agent_Hub")
 BRAIN_SERVERS = ("brain", "claude_ai_Agent_Brain")
-SHELL = ("Bash(claude --version)", "Bash(git --version)", "Bash(cmp:*)")
+# exact commands only, no arguments: even a harmless-looking reader takes a path (`cmp -l secret /dev/zero` prints its bytes)
+SHELL = ("Bash(claude --version)", "Bash(git --version)")
 
 
 def rules() -> list[str]:
@@ -102,12 +103,7 @@ def covered(tool: str, given: dict) -> bool:
     if tool != "Bash":
         return tool in rules()
     command = str(given.get("command") or "").strip()
-    if re.search(r"[;&|<>`$\n]", command):  # a compound command is never matched by these
-        return False
-    return any(
-        command == r[5:-1] or (r.endswith(":*)") and (command + " ").startswith(r[5:-3] + " "))
-        for r in SHELL
-    )
+    return f"Bash({command})" in SHELL
 
 
 def report(days: int = 45, projects: Path | None = None) -> str:

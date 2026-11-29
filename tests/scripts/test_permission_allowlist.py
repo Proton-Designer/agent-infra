@@ -27,7 +27,9 @@ def test_only_reading_and_everyday_coordination_is_allowed():
     assert not managing & set(pa.HUB_ROUTINE)
     assert "propose_edit" not in pa.BRAIN_READ
     for rule in pa.rules():
-        assert rule.startswith("mcp__") and "*" not in rule or rule in pa.SHELL, rule
+        assert "*" not in rule and (rule.startswith("mcp__") or rule in pa.SHELL), (
+            rule
+        )  # nothing takes arguments
         assert not re.search(
             r"Bash\((sh|bash|zsh|python|uv|npm|npx|make|node|curl|wget|ssh|rm|git push|docker|security)\b",
             rule,
@@ -68,13 +70,13 @@ def test_report_counts_prompts_before_and_after(tmp_path):
     d = tmp_path / "-Users-x-proj"
     d.mkdir()
     (d / "a.jsonl").write_text("\n".join([
-        turn("default", "mcp__hub__send"), turn("default", "Bash", command="ls -la"), turn("default", "Bash", command="cmp a b"),
-        turn("default", "Bash", command="cmp a b && rm -rf x"), turn("default", "Bash", command="npm run build"),
+        turn("default", "mcp__hub__send"), turn("default", "Bash", command="ls -la"), turn("default", "Bash", command="claude --version"),
+        turn("default", "Bash", command="claude --version && rm -rf x"), turn("default", "Bash", command="npm run build"),
         turn("bypassPermissions", "Bash", command="npm run build"), turn("default", "Read", file_path="/x"),
     ]))  # fmt: skip
     out = pa.report(projects=tmp_path)
     assert (
         "4 before, 2 with this list" in out
         and "still asks: Bash npm x1" in out
-        and "still asks: Bash cmp x1" in out
+        and "still asks: Bash claude x1" in out
     )
