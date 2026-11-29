@@ -192,14 +192,19 @@ def test_a_new_session_from_the_host_starts_where_it_was_called_from(tmp_path):
     for name, body in (("open", 'echo "$@"\n'), ("tmux", "exit 0\n")):
         (bin_ / name).write_text("#!/bin/sh\n" + body)
         (bin_ / name).chmod(0o755)
-    env = {"PATH": f"{bin_}:/usr/bin:/bin", "AGENT_HOST_APP": str(tmp_path / "AgentHost.app")}
+    env = {
+        "PATH": f"{bin_}:/usr/bin:/bin",
+        "AGENT_HOST_APP": str(tmp_path / "AgentHost.app"),
+        "HOME": "/home/me",
+    }
 
-    def call(*args: str) -> str:
+    def call(*args: str, cwd: str = str(tmp_path)) -> str:
         return subprocess.run(
             ["bash", str(ROOT / "agent-host" / "agent-host"), *args],
-            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10, check=True,
+            cwd=cwd, env=env, capture_output=True, text=True, timeout=10, check=True,
         ).stdout.strip()  # fmt: skip
 
     assert call("new-session", "-d", "-s", "x").endswith(f"new-session -c {tmp_path} -d -s x")
     assert call("new-session", "-c", "/tmp", "-s", "y").endswith("new-session -c /tmp -s y")
+    assert call("new", "-s", "z", cwd="/").endswith("new -c /home/me -s z")
     assert call("list-sessions").endswith("list-sessions")
