@@ -95,7 +95,10 @@ async def merge(
     verdict = await gates.check(
         db, notifier, "card_merge", agent_id, why[0], session=(shas[0] if shas else ""),
     )  # fmt: skip
-    return _said(verdict, f"Ask for the review on the card (move_task reviewer), {WAY_OUT}")
+    return _said(
+        verdict,
+        f"`git merge --abort`, ask for the review on the card (move_task reviewer), {WAY_OUT}",
+    )
 
 
 async def deploy(db: Database, notifier: Any, actor: str, repo: str, span: str) -> dict[str, Any]:
