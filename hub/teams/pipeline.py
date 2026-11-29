@@ -771,8 +771,10 @@ async def block_task(
             f"blocked on {on_id}: {reason.strip()}",
             None,
         )
-    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
-    sent = await notify_blocker(db, state, ctx, bid)
+    try:  # the DM first: the update is not pushed to whoever it reached (notices._told_by_dm)
+        sent = await notify_blocker(db, state, ctx, bid)
+    finally:
+        await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
     await cm.emit(
         state,
         db,

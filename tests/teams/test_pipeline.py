@@ -596,23 +596,53 @@ def test_quiet_hours_none_is_start_equals_end_and_never_quiet():
     )  # the default window still applies
 
 
-async def test_a_block_is_one_push_the_dm_not_also_the_task_update(hub):
-    """NOTICE-NOISE-2: whoever the hub DMs about a block is not also pushed the card's task_update."""
+@pytest.mark.parametrize("dm_sent", [True, False])
+async def test_a_block_reaches_its_target_exactly_once(hub, monkeypatch, dm_sent):
+    """NOTICE-NOISE-2: the DM, and then not the task_update as well; when the DM cannot be sent, the update."""
     from hub.delivery import notices
+    from hub.delivery import tasks as dtasks
+    from hub.teams import pipeline
 
     t = await make_team(hub)
     lead_id = (await t.call("owner", "GET", "/v1/teams/kg2")).json()["lead_agent_id"]
     k = (await add(t, assignee="kg2-engineer-1"))["id"]
     await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+
+    async def newest() -> int:
+        row = await hub.db.fetchone(
+            "SELECT seq FROM messages WHERE kind='task_update' ORDER BY seq DESC LIMIT 1"
+        )
+        return row["seq"]
+
+    if not dm_sent:
+
+        async def no_dm(*a, **kw):
+            return False
+
+        monkeypatch.setattr(pipeline, "_dm", no_dm)
+    at_announce: list[set[str]] = []
+    announce = dtasks._announce
+
+    async def spy(db, notifier, actor, posted):
+        at_announce.append(await notices.audience(db, posted["seq"]))
+        await announce(db, notifier, actor, posted)
+
+    monkeypatch.setattr(dtasks, "_announce", spy)
     r = await t.call(
         "e1",
         "POST",
         f"/v1/tasks/{k}/block",
         json={"on_kind": "agent", "on_id": lead_id, "reason": "need the deploy"},
     )
-    assert r.status_code == 200 and r.json()["notified"] == [f"dm:{lead_id}"], r.text
-    row = await hub.db.fetchone(
-        "SELECT seq FROM messages WHERE kind='task_update' ORDER BY seq DESC LIMIT 1"
-    )
-    assert lead_id not in await notices.audience(hub.db, row["seq"])
-    assert len(await dms(hub, lead_id, "task_blocked")) == 1  # the one that is left
+    assert r.status_code == 200, r.text
+    assert len(await dms(hub, lead_id, "task_blocked")) == int(dm_sent)
+    # already so when the update is announced, so no push client sees both
+    assert [lead_id in who for who in at_announce] == [not dm_sent]
+    assert (lead_id in await notices.audience(hub.db, await newest())) is not dm_sent
+    # another state whose note merely starts the same way is never withheld
+    for state in ("failed", "canceled"):
+        async with hub.db.write() as c:
+            await dtasks._record_update(
+                c, k, "kg2-engineer-1", state, "blocked on x, dropped", None
+            )
+        assert lead_id in await notices.audience(hub.db, await newest()), state

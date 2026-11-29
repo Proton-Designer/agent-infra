@@ -43,14 +43,15 @@ def _said_to(me: str) -> str:
 
 
 def _told_by_dm(me: str) -> str:
-    """A block is one event: whoever the hub DMs "Blocked: ... is blocked on you" (the agent named, or the lead of the team named)
-    is not also pushed its task_update. The blocker row is written in the update's own transaction, just before it."""
+    """A block is one event: whoever the hub DID DM "Blocked: ... is blocked on you" (the agent named, or the lead of the team
+    named) is not also pushed its task_update. Only the DM's existence counts: when it could not be sent (pause, budget), the update
+    is what tells them."""
     return (
-        "(COALESCE(json_extract(m.data,'$.note'),'') LIKE 'blocked on %'"
-        " AND EXISTS (SELECT 1 FROM task_blockers bl WHERE bl.task_id=json_extract(m.data,'$.task')"
-        " AND bl.created_at <= m.created_at AND (bl.resolved_at IS NULL OR bl.resolved_at >= m.created_at)"
-        f" AND ((bl.on_kind='agent' AND bl.on_id={me}) OR (bl.on_kind='team' AND EXISTS"
-        f" (SELECT 1 FROM teams bt WHERE bt.id=bl.on_id AND bt.lead_agent_id={me})))))"
+        "(COALESCE(json_extract(m.data,'$.state'),'')='input_required'"
+        " AND COALESCE(json_extract(m.data,'$.note'),'') LIKE 'blocked on %'"
+        " AND EXISTS (SELECT 1 FROM members bm JOIN rooms br ON br.id=bm.room_id AND br.kind='dm'"
+        f" JOIN messages bd ON bd.room_id=br.id WHERE bm.agent_id={me} AND bd.seq > m.seq AND bd.sender_id=m.sender_id"
+        " AND json_extract(bd.data,'$.kind')='task_blocked' AND json_extract(bd.data,'$.task_id')=json_extract(m.data,'$.task')))"
     )
 
 
