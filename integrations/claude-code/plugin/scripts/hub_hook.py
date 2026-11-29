@@ -2701,8 +2701,31 @@ def permission_decision(answer: str, command: str, exact: bool) -> dict[str, Any
     return None
 
 
+PERMISSION_TIMEOUT = "No answer from Ayman in time: not allowed. Do it another way that needs no permission, or stop and report BLOCKED."
+
+
+AWAY_AFTER_S = 300  # no keyboard or mouse for this long: he is not at the desk (as Jarvis's "away")
+
+
+def owner_away() -> bool:
+    """macOS's own idle time (ioreg HIDIdleTime, nanoseconds). Unknown (not a Mac, no answer) is NOT away: ask, do not deny."""
+    try:
+        got = subprocess.run(
+            [env("HUB_IOREG", "/usr/sbin/ioreg"), "-c", "IOHIDSystem", "-d", "4"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        found = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', got.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(found) and int(found[1]) / 1e9 >= AWAY_AFTER_S
+
+
 def cmd_permission_ask(data: dict[str, Any]) -> int:
-    """PermissionRequest: wait for his tap, at most as long as the hub says. Any failure, silence or default: print nothing."""
+    """PermissionRequest: the phone first, waiting at most as long as the hub says. With no answer there: at his desk, Claude
+    Code's own prompt appears; away, it is a NO (a prompt would only sit there). Never an allow. A failure to ask or to read (hub
+    away, question limit) and his "Ask at the terminal" also leave Claude Code's own prompt."""
     sid = safe_session_id(data.get("session_id"))
     tool = str(data.get("tool_name") or "")
     shown = permission_request(tool, data.get("tool_input"), str(data.get("cwd") or ""))
@@ -2732,9 +2755,12 @@ def cmd_permission_ask(data: dict[str, Any]) -> int:
     except (HubError, ValueError, TypeError, AttributeError) as e:
         log(f"permission ask: {type(e).__name__}")
         return 0
-    if got.get("answered_by") != "ayman":
-        return 0
-    decision = permission_decision(str(got.get("answer") or ""), command, exact)
+    if got.get("answered_by") == "ayman":
+        decision = permission_decision(str(got.get("answer") or ""), command, exact)
+    elif owner_away():  # the wait ran out (here, or the hub's own deadline applied its default)
+        decision = {"behavior": "deny", "message": PERMISSION_TIMEOUT}
+    else:
+        decision = None
     if decision:
         print(
             json.dumps(

@@ -139,6 +139,8 @@ else echo "skipped brain (no launcher token yet; rerun after step 2)"; fi
 
 say "transcript retention"
 if [ "$DRY" = 1 ]; then "$REPO/scripts/claude-retention.sh" --dry-run; else "$REPO/scripts/claude-retention.sh"; fi
+say "permission allow list"
+if [ "$DRY" = 1 ]; then python3 "$REPO/scripts/permission_allowlist.py" --install --dry-run; else python3 "$REPO/scripts/permission_allowlist.py" --install; fi
 
 echo
 echo "Done. Open a NEW terminal (so ~/.zshenv applies), run 'claude', then follow docs/runbooks/macbook.md."

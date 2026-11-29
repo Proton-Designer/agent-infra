@@ -1541,8 +1541,19 @@ def test_a_permission_request_is_offered_only_whole_and_always_only_when_exact()
         assert hook.permission_decision(answer, "x", exact) is None, answer
 
 
-@pytest.mark.parametrize("by_owner", [True, False])
-async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatch, by_owner):
+def fake_ioreg(tmp_path: Path, idle_s: int | None) -> str:
+    """ioreg as the hook reads it; idle_s None = a machine that says nothing."""
+    f = tmp_path / "ioreg"
+    line = "" if idle_s is None else f'      "HIDIdleTime" = {idle_s * 10**9}'
+    f.write_text(f"#!/bin/sh\ncat <<'X'\n{line}\nX\n")
+    f.chmod(0o755)
+    return str(f)
+
+
+@pytest.mark.parametrize("by_owner,idle_s", [(True, 900), (False, 900), (False, 20), (False, None)])
+async def test_only_his_own_tap_answers_a_permission_prompt(
+    tmp_path, monkeypatch, by_owner, idle_s
+):
     from hub.auth import scopes as sc
     from hub.auth.deps import AuthContext
     from hub.teams import ask_owner
@@ -1558,7 +1569,8 @@ async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatc
             "cwd": "/work/app",
             "tool_input": {"command": "npm run build"},
         }
-        waiting = asyncio.create_task(e.run("permission-ask", data, wait_s=60))
+        env = e.env(HUB_IOREG=fake_ioreg(tmp_path, idle_s))
+        waiting = asyncio.create_task(e.run("permission-ask", data, env=env, wait_s=60))
         row = None
         for _ in range(100):
             row = await hub.db.fetchone("SELECT * FROM owner_asks WHERE asker_id=?", (agent_id,))
@@ -1576,7 +1588,10 @@ async def test_only_his_own_tap_answers_a_permission_prompt(tmp_path, monkeypatc
         assert code == 0
         if by_owner:
             assert json.loads(out)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
-        else:
+        elif idle_s == 900:  # PERMISSION-PROMPTS: away and no answer is a no, never an allow
+            said = json.loads(out)["hookSpecificOutput"]["decision"]
+            assert said["behavior"] == "deny" and "report BLOCKED" in said["message"]
+        else:  # at the desk (or unknown): Claude Code's own prompt appears
             assert out == ""
         # nobody is messaged about it: an allowance exists only for the request that asked
         sent = await hub.db.fetchone(
