@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.db.conn import Database
+from hub.gates import admissions
 from hub.gates import service as gates
 
 router = APIRouter(prefix="/v1/gates", tags=["gates"])
@@ -30,6 +31,25 @@ def _on() -> None:
 def since(hours: int) -> str:
     at = datetime.now(UTC) - timedelta(hours=hours)
     return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Said(BaseModel):
+    said: list[str] = Field(min_length=1, max_length=10)  # labels only, never the message
+    session: str = Field(default="", max_length=100)
+
+
+@router.post("/admission", dependencies=[Depends(_on)])
+async def admission(
+    body: Said,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """The plugin's Stop hook: this session's final message admits to something (`admissions.PATTERNS` labels)."""
+    verdict = await admissions.check(
+        db, request.app.state.notifier, ctx.agent_id, body.said, session=body.session
+    )
+    return {"block": verdict.blocked, "message": verdict.message if verdict.blocked else ""}
 
 
 @router.get("", dependencies=[Depends(_on)])

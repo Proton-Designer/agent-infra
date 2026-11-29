@@ -25,6 +25,7 @@ from hub.console import loose, service, team_messages
 from hub.console import teams_data as td
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+from hub.gates import directive_fields
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
@@ -643,6 +644,9 @@ async def create_directive(
     done: str = Form("", max_length=4000),
     due: str = Form("", max_length=10),
     details: str = Form("", max_length=8000),
+    done_when: str = Form("", max_length=1000),
+    may_touch: str = Form("", max_length=1000),
+    return_format: str = Form("", max_length=1000),
     assignees: list[str] = Form(default=[]),
     past_ok: str = Form("", max_length=3),
     file_ids: list[str] = Form(default=[]),
@@ -652,6 +656,8 @@ async def create_directive(
     src = source(request, ctx)
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)
+    fields = directive_fields.compose(done_when, may_touch, return_format)  # EVIDENCE-GATES P3
+    details = "\n\n".join(x for x in (details.strip(), fields) if x)
     try:
         d = await src.create_directive(
             past_ok=past_ok == "yes",

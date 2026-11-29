@@ -13,6 +13,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.gates import directive_fields
 from hub.messages import roles
 from hub.rooms.errors import HubError
 from hub.teams import assignable, delivery, directive_files, reports
@@ -287,6 +288,10 @@ async def create_directive(
     routed: list[tuple[str, str | None, str]] = []
     team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
+    warning = ""
+    if not cm.is_owner(ctx):  # EVIDENCE-GATES P3: refused before anything is written
+        text = f"{definition_of_done}\n{details or ''}"
+        warning = await directive_fields.check(db, state.notifier, ctx.agent_id, text)
     for picked in routed:  # only now is it really theirs
         await roles.took(db, ctx, picked)
     if rank is None:
@@ -317,7 +322,8 @@ async def create_directive(
     await cm.emit(
         state, db, "directive.updated", {"directive_id": gid, "team_id": team_id}, team_id
     )
-    return await get_directive(db, ctx, gid)
+    out = await get_directive(db, ctx, gid)
+    return {**out, "warning": warning} if warning else out
 
 
 async def update_directive(

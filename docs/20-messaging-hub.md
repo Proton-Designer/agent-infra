@@ -312,6 +312,10 @@ Records (`gate_events`) hold the gate, agent, scope, task id, outcome and the ga
 
 Gates: `proof_done`, `claims`, `directive_fields`, `admissions`, `review_rerun`.
 
+**A send says when it is done** (`directive_fields`). A directive, and a pipeline card of a directive given to someone else, carry the lines `done_when:` (a command or checkable condition), `may_touch:` (paths) and `return_format:` in their text; `ruled_out:`, `refs:` and `allowed_outcome:` are optional (blocked is always an allowed outcome). No tool has a new parameter. A missing line: observe sends it and returns a `warning`; enforce answers 422 and writes nothing. One's own card and anything Ayman sends is not checked; the console's New Directive form has the three boxes.
+
+**Blocked is OK** (`admissions`). The honest exit is `block_task` with the reason. A zero-LLM scan looks for an agent saying it skipped, disabled, commented out, xfailed or mocked its way around a check, in the assignee's hand-in note (review or done) and, through the plugin's Stop hook, in a session's final message (only the labels leave the machine, never the text; members on the dev channel have no Stop hook and are not scanned). Denials ("no tests were skipped") do not count. A match is recorded, Ayman gets one report line per task, and in enforce the hand-in is refused or the turn continues with the reason. The Everyone rule itself is a custom reminder, set once on the hub's machine: `hub rule add blocked-is-ok "If the task cannot be done honestly, stop and report BLOCKED with the reason. Never weaken, skip or rewrite tests or checks to get green."`
+
 ## 15. Pipeline truth (HUB_PIPELINE_TRUTH=1, off by default)
 
 Every 10 minutes the hub reads git (read-only, 10 s timeout, any failure skips that part) in each running team's folder and in `HUB_PIPELINE_REPOS`:

@@ -200,6 +200,14 @@ async def update_task(
     if state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
     await _guard(db, ctx, message_id, limits)
+    if note and state in ("review", "completed"):  # EVIDENCE-GATES P4: the assignee's hand-in note
+        mine = await db.fetchone(
+            "SELECT 1 FROM tasks WHERE message_id=? AND assignee_id=?", (message_id, ctx.agent_id)
+        )
+        if mine:
+            from hub.gates import admissions  # lazy: the gates post through the message service
+
+            await admissions.on_note(db, notifier, ctx.agent_id, message_id, note)
     ts = now()
     async with db.write() as c:
         if check:
