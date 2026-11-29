@@ -2,6 +2,8 @@
 
 Every EVERY_S, per repository the hub knows (running teams' folders and HUB_PIPELINE_REPOS):
   merged / deployed  cards handed in as `branch @sha` follow it onto main, and into the deployed checkout (hub/rules/hygiene.py)
+  live branches      a repository named `path:branch` has no deploy: reaching that branch completes its cards
+  already live       a card still in review whose commits are all live is flagged, however it got there
   unlinked           work on main that no card names (a merge counts as one piece of work)
   loose branches     a member's branch ahead of main with a fresh commit that no card names: that member is untracked
   stale              a card unchanged for a day while its assignee works on something else
@@ -32,6 +34,9 @@ from hub.teams import common as cm
 log = logging.getLogger("hub.truth")
 ON = False
 EXTRA_REPOS: tuple[str, ...] = ()
+LIVE: dict[
+    str, str
+] = {}  # repository path -> its live branch (`path:branch` in HUB_PIPELINE_REPOS)
 DEPLOY_DIR: Path | None = None
 EVERY_S = 600
 DAYS = 7
@@ -54,9 +59,18 @@ def deploy_dir_of(db_path: str) -> Path:
 
 
 def configure(on: bool, extra: str = "", deploy_dir: Path | None = None) -> None:
-    global ON, EXTRA_REPOS, DEPLOY_DIR
+    global ON, EXTRA_REPOS, DEPLOY_DIR, LIVE
     ON = on
-    EXTRA_REPOS = tuple(p.strip() for p in extra.split(",") if p.strip())
+    paths, live = [], {}
+    for entry in (p.strip() for p in extra.split(",")):
+        path, sep, branch = entry.rpartition(":")
+        if not sep:
+            path, branch = entry, ""
+        if path:
+            paths.append(path)
+            if re.fullmatch(r"[A-Za-z0-9._/-]{1,80}", branch):
+                live[os.path.realpath(os.path.expanduser(path))] = branch
+    EXTRA_REPOS, LIVE = tuple(paths), live
     DEPLOY_DIR = deploy_dir
 
 
@@ -84,6 +98,15 @@ async def repos(db: Database) -> list[str]:
         "SELECT home_dir FROM teams WHERE status IN ('running','paused') AND home_dir IS NOT NULL"
     )
     return _checkouts([r["home_dir"] for r in rows] + list(EXTRA_REPOS))
+
+
+def live_branch(repo: str) -> str | None:
+    return LIVE.get(os.path.realpath(repo))
+
+
+def trunk(repo: str) -> str:
+    """The branch work lands on: the repository's live branch, else main."""
+    return live_branch(repo) or "main"
 
 
 def _checkouts(paths: list[str]) -> list[str]:
@@ -205,7 +228,7 @@ async def unlinked(
 ) -> list[dict[str, str]]:
     """Work on main in the last DAYS that no card names: one entry per direct commit or per merge."""
     which = (
-        (span,) if span else ("main", f"--since={DAYS}.days")
+        (span,) if span else (trunk(repo), f"--since={DAYS}.days")
     )  # a deploy asks about its own range
     log_ = await git(repo, "log", *which, "--topo-order", "--format=%H%x1f%P%x1f%B%x1e")
     if log_ is None:
@@ -220,7 +243,7 @@ async def unlinked(
         at = datetime.fromisoformat(since.replace("Z", "+00:00")).strftime(
             "%Y-%m-%dT%H:%M:%S+00:00"
         )
-        recent = set((await git(repo, "rev-list", f"--since={at}", "main") or "").split())
+        recent = set((await git(repo, "rev-list", f"--since={at}", trunk(repo)) or "").split())
         open_ = [(head, group) for head, group in open_ if head in recent]
     seen = await _same_patch(repo, [h for _, g in open_ for h, _ in g][:200], patches or set())
     out = []
@@ -244,7 +267,7 @@ async def loose_branches(
         repo,
         "for-each-ref",
         "refs/heads",
-        "--no-merged=main",
+        f"--no-merged={trunk(repo)}",
         "--format=%(refname:short) %(objectname) %(committerdate:unix)",
     )
     if not listed:
@@ -263,7 +286,7 @@ async def loose_branches(
         )
         if member is None or at.timestamp() - float(when) > STALE_H * 3600:
             continue
-        own = await git(repo, "rev-list", "--max-count=100", f"main..{tip}") or ""
+        own = await git(repo, "rev-list", "--max-count=100", f"{trunk(repo)}..{tip}") or ""
         if re.search(rf"(?<![\w-]){re.escape(branch)}(?![\w-])", said) or any(
             _is_named(c, shas, {len(s) for s in shas}) for c in own.split()
         ):
@@ -279,7 +302,7 @@ async def _follow_rebases(db: Database, repo: str) -> None:
         repo,
         "for-each-ref",
         "refs/heads",
-        "--no-merged=main",
+        f"--no-merged={trunk(repo)}",
         "--format=%(refname:short) %(objectname)",
     )
     now_at = dict(line.rsplit(" ", 1) for line in (listed or "").splitlines())
@@ -298,8 +321,10 @@ async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str])
     the heads that sweep saw and is updated. Only commits new since then count, as for the git hooks: a note that merely quotes
     older work moves nothing. A repository seen for the first time has nothing new."""
     moved: list[str] = []
-    heads = [("merged", repo, "main")]
-    if DEPLOY_DIR is not None and _checkouts([str(DEPLOY_DIR)]):
+    live = live_branch(repo)
+    # a live branch is the end of the road: what reaches it (merge or fast-forward) is complete
+    heads = [("deployed", repo, live)] if live else [("merged", repo, "main")]
+    if not live and DEPLOY_DIR is not None and _checkouts([str(DEPLOY_DIR)]):
         heads.append(("deployed", str(DEPLOY_DIR), "HEAD"))
     for event, where, ref in heads:
         head = (await git(where, "rev-parse", ref) or "").strip()
@@ -314,7 +339,7 @@ async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str])
             new = await git(repo, "rev-list", "--max-count=3000", f"{last}..{head}")
         done = await hygiene.apply_refs(
             db, state, event, head, [], repo, fresh=set((new or "").split()), reached=reached,
-            remark=False,
+            remark=False, any_team=bool(live),
         )  # fmt: skip
         moved += done.moved
         seen[key] = head
@@ -383,6 +408,43 @@ async def deliverables(db: Database, task_id: str | None = None) -> list[dict[st
     return out
 
 
+async def _live_head(repo: str) -> str:
+    """The commit that is live for `repo`: its live branch, else the deployed checkout when that is a checkout of it, else main."""
+    if live := live_branch(repo):
+        return (await git(repo, "rev-parse", live) or "").strip()
+    if DEPLOY_DIR is not None and _checkouts([str(DEPLOY_DIR)]):
+        head = (await git(str(DEPLOY_DIR), "rev-parse", "HEAD") or "").strip()
+        if head and await git(repo, "cat-file", "-e", f"{head}^{{commit}}") is not None:
+            return head
+    return (await git(repo, "rev-parse", "main") or "").strip()
+
+
+async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]:
+    """Cards still in review whose every handed-in (or bound) commit is already live, whenever it got there. Flagged, never
+    moved: the owner closes them. Not one whose reviewer asked for changes."""
+    cards = await db.fetchall(
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id FROM tasks t JOIN teams g ON g.id=t.team_id"
+        " LEFT JOIN card_reviews v ON v.task_id=t.message_id"
+        " WHERE t.state='review' AND g.status IN ('running','paused') AND COALESCE(v.verdict,'') != 'CHANGES'"
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+    )
+    handed = await hygiene._handed_in(db, list(cards))  # noqa: SLF001
+    heads = [(repo, head) for repo in watched if (head := await _live_head(repo))]
+    out = []
+    for card in cards:
+        shas = handed.get(card["id"]) or []
+        for repo, head in heads:
+            if shas and all(
+                [
+                    await git(repo, "merge-base", "--is-ancestor", s, head) is not None
+                    for s in shas[:10]
+                ]
+            ):
+                out.append({"id": card["id"], "team": card["team_id"], "repo": Path(repo).name})
+                break
+    return out
+
+
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
     at = at or datetime.now(UTC)
     began = time.monotonic()
@@ -410,13 +472,13 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
         by_repo[name] = by_repo.get(name, 0) + len(found)
         outside += found
-        bodies = await git(repo, "log", "main", "--since=1.day", "--format=%B%x1e") or ""
+        bodies = await git(repo, "log", trunk(repo), "--since=1.day", "--format=%B%x1e") or ""
         waived += sum(1 for body in bodies.split("\x1e") if NO_CARD.search(body))
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
         "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo, "waived": waived,
         "loose": loose,
-        "stale": (await stale(db, at))[:MAX_LISTED], "deliverables": (await deliverables(db))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
+        "stale": (await stale(db, at))[:MAX_LISTED], "deliverables": (await deliverables(db))[:MAX_LISTED], "landed": (await already_live(db, await repos(db)))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
     async with db.write() as c:
         await _put(c, STATE_KEY, snap)
@@ -450,6 +512,7 @@ async def digest_line(db: Database, since: str) -> str:
     return (
         f"pipeline: {snap['unlinked_n']} unlinked commits, {len(snap['stale'])} stale cards,"
         f" cards moved by code {code} / by hand {hand}"
+        + (f", {len(snap['landed'])} live but still in review" if snap.get("landed") else "")
         + (f", {snap['waived']} commits waved through (card: none)" if snap.get("waived") else "")
     )
 
@@ -488,7 +551,7 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
             kept = await cur.fetchone()
         if kept:
             snap = json.loads(kept["value"])
-            for listed in ("stale", "deliverables"):
+            for listed in ("stale", "deliverables", "landed"):
                 snap[listed] = [x for x in snap.get(listed, []) if x["id"] != task_id]
             await c.execute(
                 "UPDATE hub_state SET value=? WHERE key=?", (json.dumps(snap), STATE_KEY)

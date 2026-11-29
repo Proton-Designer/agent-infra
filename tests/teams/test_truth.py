@@ -289,3 +289,35 @@ async def test_a_deliverable_card_is_accepted_only_when_its_file_is_there(hub, r
     r = await c_.post(f"/dashboard/work/teams/kg2/truth/{task}/accept", headers=HX)
     assert r.status_code == 200 and await state_of(hub, task) == "completed"
     assert "Design X" not in r.text
+
+
+async def test_a_live_branch_completes_cards_and_what_is_already_live_is_flagged(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    other = tmp_path / "jarvis"
+    other.mkdir()
+    git(other, "init", "-qb", "v2")
+    commit(other, "base", "base\n\ncard: none (seed)")
+    truth.configure(True, f"{other}:v2")
+    assert truth.trunk(str(other)) == "v2" and truth.EXTRA_REPOS == (str(other),)
+    git(other, "switch", "-qc", "eng2-instant")
+    tip = commit(other, "fast")
+    git(other, "switch", "-q", "v2")
+    task = await card(hub, team, "Jarvis work", "review", f"eng2-instant @{tip[:10]}")
+    snap = await truth.sweep(hub.db, None)
+    assert snap["moved"] == [] and snap["landed"] == []
+    git(other, "merge", "-q", "--ff-only", "eng2-instant")  # no merge commit: still live
+    snap = await truth.sweep(hub.db, None)
+    assert snap["moved"] == [task] and await state_of(hub, task) == "completed"
+    # handed in after it was already live: flagged, not moved
+    late = await card(hub, team, "Handed in late", "review", f"eng2-instant @{tip[:10]}")
+    snap = await truth.sweep(hub.db, None)
+    assert await state_of(hub, late) == "review"
+    assert [(c["id"], c["repo"]) for c in snap["landed"]] == [(late, "jarvis")]
+    assert "1 live but still in review" in await truth.digest_line(hub.db, "2000-01-01")
+    c_ = await login(hub)
+    panel = (await c_.get("/dashboard/fragments/work/teams/kg2/truth")).text
+    assert "Handed in late" in panel and 'data-qa="truth-landed"' in panel
+    r = await c_.post(f"/dashboard/work/teams/kg2/truth/{late}/close", headers=HX)
+    assert await state_of(hub, late) == "completed" and "Handed in late" not in r.text

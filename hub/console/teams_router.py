@@ -831,6 +831,11 @@ async def _truth_view(request: Request, tid: str) -> Response:
             {**c, "title": titles.get(c["id"], c["id"])} for c in snap["stale"] if c["team"] == tid
         ],
         "loose": [b for b in snap["loose"] if b["team"] == tid],
+        "landed": [
+            {**c, "title": titles.get(c["id"], c["id"])}
+            for c in snap.get("landed", [])
+            if c["team"] == tid
+        ],
         "deliverables": [
             {**d, "title": titles.get(d["id"], d["id"])}
             for d in snap.get("deliverables", [])
@@ -839,7 +844,13 @@ async def _truth_view(request: Request, tid: str) -> Response:
         "unlinked": [u for u in snap["unlinked"] if u["repo"] == repo],
     }
     mine["unlinked_n"] = snap.get("unlinked_by_repo", {}).get(repo, len(mine["unlinked"]))
-    if not (mine["stale"] or mine["loose"] or mine["unlinked_n"] or mine["deliverables"]):
+    if not (
+        mine["stale"]
+        or mine["loose"]
+        or mine["unlinked_n"]
+        or mine["deliverables"]
+        or mine["landed"]
+    ):
         return HTMLResponse("")  # everything is linked: no panel at all
     return render(request, "console/teams/_truth.html", t=mine, team_id=tid)
 

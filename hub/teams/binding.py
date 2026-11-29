@@ -17,7 +17,7 @@ from hub.db.util import now
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.teams import common as cm
-from hub.teams import pipeline
+from hub.teams import pipeline, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
@@ -102,7 +102,7 @@ async def commit(
 ) -> dict[str, Any]:
     repo = _check(repo, branch, sha)
     quiet: dict[str, Any] = {"task_id": None, "line": ""}
-    if branch in BASES or none or cm.is_owner(ctx):
+    if branch in BASES or branch == truth.LIVE.get(repo) or none or cm.is_owner(ctx):
         return quiet
     me = ctx.agent_id
     if not await db.fetchone(
