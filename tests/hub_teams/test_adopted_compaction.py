@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -109,3 +110,43 @@ def test_an_adopted_launch_script_carries_the_native_net_above_the_rule(team):
     rig.sup.compact_adopted(spec, rig.now)
     script = (launcher.member_dir(spec, member) / "launch.sh").read_text()
     assert "export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60" in script
+
+
+def test_the_resume_waits_for_a_free_pane_and_is_not_lost(team):
+    rig, spec = team
+    rig.now = time.time()
+    plan = spec.team_dir / f"RESUME_PLAN-{E1}.md"
+    os.utime(plan, (rig.now - 600, rig.now - 600))
+    rig.tmux.win["eng1"] = pane(73)
+    rig.sup.compact_adopted(spec, rig.now)
+    plan.write_text("state")
+    rig.sup.compact_adopted(spec, rig.now + 10)  # /compact
+    rig.tmux.win["eng1"] = pane(9, typed="Ayman is writing")
+    rig.sup.compact_adopted(spec, rig.now + 40)  # done, but the pane is not free
+    assert len(typed(rig)) == 2
+    rig.sup.compact_adopted(spec, rig.now + 50)
+    assert len(typed(rig)) == 2
+    rig.tmux.win["eng1"] = pane(9)
+    rig.sup.compact_adopted(spec, rig.now + 60)
+    assert typed(rig)[-1][1].startswith("Resume:")
+    rig.sup.compact_adopted(spec, rig.now + 70)
+    assert len(typed(rig)) == 3
+
+
+def test_a_dropped_checkpoint_still_resumes_and_a_paused_hosted_member_is_left_alone(team):
+    rig, spec = team
+    rig.tmux.win["eng1"] = pane(73)
+    rig.sup.compact_adopted(spec, rig.now)  # checkpoint, never answered
+    rig.sup.compact_adopted(spec, rig.now + supervisor.ADOPTED_OP_MAX_S + 5)
+    rig.sup.compact_adopted(spec, rig.now + supervisor.ADOPTED_OP_MAX_S + 15)
+    assert typed(rig)[-1][1].startswith("Resume:")
+    hosted = replace(
+        spec, members=tuple(replace(m, managed=m.agent_id == E2) for m in spec.members)
+    )
+    mem = rig.sup.reg.memory(spec.slug)
+    mem["hosted_paused"] = {"reason": "usage"}
+    rig.sup.reg.save_memory(spec.slug, mem)
+    rig.tmux.win["eng2"], rig.tmux.win["eng1"] = pane(80), pane(12)
+    before = len(typed(rig))
+    rig.sup.compact_adopted(hosted, rig.now + 5000)
+    assert len(typed(rig)) == before

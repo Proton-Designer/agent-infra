@@ -30,6 +30,7 @@ ADOPTED_CHECKPOINT = (
     "Checkpoint before compaction: write your current task and stage, commits, uncommitted files, exact next step and decisions to "
     "{plan} with the Write tool, then end your turn. Start nothing else."
 )
+RESUME_GIVE_UP_S = 4 * 3600  # a pane that never became free in this long: said in the log
 ADOPTED_OP_MAX_S = 1800  # a checkpoint that could never be followed up (someone kept typing) is dropped, not left to block the others
 CHECKPOINT = (
     "Checkpoint: save your work now. Update RESUME_PLAN-{agent}.md (current task and stage, commits, uncommitted files, exact next step, "
@@ -1081,8 +1082,24 @@ class TeamSupervisor:
         mem = self.reg.memory(spec.slug)
         ops = mem.setdefault("ops", {})
         compacting_now = any(op.get("phase") for op in ops.values())
+        owed: dict[str, float] = mem.setdefault(
+            "resume_owed", {}
+        )  # ended its turn for a compaction: still to be told to go on
         for m in spec.members:
             if not self._adopted_alive(spec, m):
+                continue
+            if m.managed and mem.get("hosted_paused"):
+                continue  # under a usage pause: neither compacted nor told to go on until it lifts
+            if m.agent_id in owed:
+                shown = self._pane(spec, m)
+                if policies.pane_busy(shown) and not policies.pane_compacting(shown):
+                    owed.pop(m.agent_id)  # someone else set it going
+                elif now - owed[m.agent_id] > RESUME_GIVE_UP_S:
+                    owed.pop(m.agent_id)
+                    self.log("resume_not_typed", team=spec.slug, member=m.agent_id)
+                elif self._free_to_type(spec, m):
+                    self._tell(spec, m, RESUME_TEXT)
+                    owed.pop(m.agent_id)
                 continue
             op = ops.get(m.agent_id)
             limit = limits.get(m.agent_id)
@@ -1095,14 +1112,17 @@ class TeamSupervisor:
                 if now - op.get("since", now) > ADOPTED_OP_MAX_S:
                     ops.pop(m.agent_id)
                     mem.setdefault("last_compaction", {})[m.agent_id] = now
+                    owed[m.agent_id] = now
                     continue
                 if op["phase"] == "checkpoint" and not self._free_to_type(spec, m):
                     continue
                 self._advance_op(spec, m, op, mem, pct, busy, now)
-                if m.agent_id not in mem["ops"] and not busy:
-                    # compacted (or given up): a session that ended its turn for it is told to go on
-                    if self._free_to_type(spec, m):
+                if m.agent_id not in mem["ops"]:
+                    # compacted (or given up): a session that ended its turn for it is told to go on, now or when its pane is free
+                    if not busy and self._free_to_type(spec, m):
                         self._tell(spec, m, RESUME_TEXT)
+                    else:
+                        owed[m.agent_id] = now
                 continue
             assert limit is not None
             if pct is None:
