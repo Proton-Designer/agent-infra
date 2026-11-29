@@ -3,8 +3,11 @@ list's team column, the drawer for a team's task."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
+from hub.console import loose
 from tests.console.test_console import fake_probe, login
 from tests.console.test_loose_tasks import frag
 from tests.console.test_teams_db import make_team
@@ -139,10 +142,37 @@ async def test_blocked_cards_never_stack_or_fold_and_say_who_they_wait_on(hub):
     assert "needs you" in old and col.count("needs you") == 1
 
 
-async def test_done_shows_the_latest_three_and_the_counts_never_a_stale_fold(hub):
+def pin_the_page_clock(monkeypatch, wall: str) -> datetime:
+    """The page's "now" becomes today at this local wall time."""
+    h, m, s = (int(x) for x in wall.split(":"))
+    at = datetime.now().replace(hour=h, minute=m, second=s, microsecond=0).astimezone()
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+    monkeypatch.setattr(loose, "datetime", Pinned)
+    return at
+
+
+# "done today" counts since LOCAL midnight: cards dated "a few minutes ago" by the database's clock were yesterday's whenever
+# the test ran just after (or across) midnight. The page's clock is pinned and the cards are dated between that midnight and it.
+@pytest.mark.parametrize("wall", ["00:00:01", "12:00:00", "23:59:59"])
+async def test_done_shows_the_latest_three_and_the_counts_never_a_stale_fold(
+    hub, monkeypatch, wall
+):
     c, t = await seed(hub)
+    now = pin_the_page_clock(monkeypatch, wall)
+    midnight = now.replace(hour=0, minute=0, second=0)
     async with hub.db.write() as db:
         await db.execute("UPDATE tasks SET state='completed' WHERE message_id<>?", (t["gone"],))
+        for i, key in enumerate(("c", "b", "a", "solo"), 1):  # the seed's order: solo is the newest
+            at = (midnight + (now - midnight) * i / 4).astimezone(UTC)
+            await db.execute(
+                "UPDATE tasks SET updated_at=? WHERE message_id=?",
+                (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), t[key]),
+            )
     col = column_of(await frag(c), "complete")
     assert col.count("<article ") == 3 and "lfold" not in col and "lstack" not in col
     assert "4 done today · 5 in all" in col and "card old" not in col
