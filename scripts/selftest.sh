@@ -72,5 +72,13 @@ post() {
   # shellcheck disable=SC2086
   if [ -n "$POST" ]; then $POST "$1"; else uv run --frozen --no-dev python "$HERE/selftest_post.py" "$1"; fi
 }
+# SCRIPTS P0: yesterday's cost per card, once a night (measuring only; never a check, never fails the self-test). COST="" off.
+cost() {
+  if [ -n "${COST-}" ]; then "$COST"; return; fi
+  local db="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/hub/hub.db"
+  [ -f "$db" ] || return 0
+  (cd "$HERE/.." && uv run --frozen --no-dev python -m hub.cli cost --collect --days 2 --db "$db")
+}
+if [ "${COST-unset}" != "" ]; then cost || echo "selftest: cost collection failed (not a check)" >&2; fi
 post "$RESULTS" || { echo "selftest: could not post the summary to #ops" >&2; exit 1; }
 exit "$bad"
