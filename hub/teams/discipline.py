@@ -5,8 +5,8 @@ Everything is hub-side, so it applies to every team (any harness, any age) and n
   brief(agent)   a short block pulled live at SessionStart (startup, clear, compact): the agent's teams, and of the pipeline only where
                  the board disagrees with git (PIPELINE-DERIVE: normally nothing).
   scan()/sweep() a member ACTIVE in the last ACTIVE_S (a message, a reaction, a non-polling tool call, a busy heartbeat) with NO open
-                 pipeline task assigned is "untracked": one content-free reminder DM from `system` (at most one per NUDGE_EVERY_S), a
-                 warning on the team page, and "Needs a look" on Home once it lasts ESCALATE_S.
+                 pipeline task assigned is "untracked": no message; a line in its session-start block, a warning on the team page, and
+                 "Needs a look" on Home once it lasts ESCALATE_S.
 No message text is read: only ids, states, task titles the agent itself wrote, and times."""
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from hub.teams import reviews, truth
 from hub_teams.jobs import NEVER_BLOCK, USE_LANES
 
 ACTIVE_S = 20 * 60  # "active": a sign of work in the last 20 minutes
-NUDGE_EVERY_S = 2 * 3600  # one reminder DM per member per 2 hours
 WRAPUP_S = 120  # activity this soon after the member's newest task update is the wrap-up of that task (its own audit row, the report), not new work
 ESCALATE_S = 3600  # untracked this long: Home "Needs a look"
 OPEN_STATES = ("submitted", "working", "input_required", "review")
@@ -30,14 +29,6 @@ LEAD_RULE = (
     "LEAD RULE: when Ayman (verified owner message) tells your team in chat to pause or stop for now, call pause_team for YOUR team, and "
     "resume_team when he says to continue; do not just go idle, the team card would still read Running."
 )
-REMINDER = (
-    "Pipeline reminder: you look active but have no open pipeline task in your team. Add one for what you are doing "
-    "(add_pipeline_task, assignee = you) and move it as it moves. Nothing else is asked."
-)
-# PIPELINE-TRUTH: a loose branch is its own fact (the member may well have open cards), said once per branch
-LOOSE_REMINDER = "Pipeline reminder: your branch {branch} is on no card. Run `hub-card bind <id>` on it, or name the branch in your card note."
-
-
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]")
 
 
@@ -96,10 +87,17 @@ HANDOFF_RULE = (  # TASK-233
 
 
 async def mismatches(db: Database, agent_id: str) -> list[str]:
-    """What the last truth sweep found wrong about this agent's work, if it still holds (its card is still open)."""
+    """Where this agent's board is wrong now: it worked with no card open, and what the last truth sweep found (if it still holds)."""
+    out = []
+    if await db.fetchone(
+        "SELECT 1 FROM pipeline_untracked WHERE agent_id=?", (agent_id,)
+    ) and not await _has_open_task(db, agent_id):
+        out.append(
+            "| you worked with no pipeline card of yours open (add_pipeline_task, assignee = you)"
+        )
     snap = await truth.snapshot(db)
     if not snap:
-        return []
+        return out
     mine = {
         r["id"]: r["state"]
         for r in await db.fetchall(
@@ -107,7 +105,7 @@ async def mismatches(db: Database, agent_id: str) -> list[str]:
             (agent_id, *OPEN_STATES),
         )
     }
-    out = [
+    out += [
         f"| branch {clean(x['branch'], 80)} is on no card (`hub-card bind <id>`)"
         for x in snap.get("loose", [])
         if x["agent"] == agent_id
@@ -209,84 +207,24 @@ async def scan(db: Database, at: datetime | None = None) -> list[tuple[str, str]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[str]:
-    """One pass: record who is untracked, clear who is not, send the (rate-limited) reminder. Returns the agents reminded."""
+    """One pass: record who is untracked, clear who is not. Nobody is messaged (a reminder costs a turn): the member reads it in
+    its session-start block, the owner on the team page and Home. Returns the agents newly recorded."""
     at = at or datetime.now(UTC)
-    ts, stamp = at.timestamp(), at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    stamp = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     now_set = set(await scan(db, at))
     known = {
-        (r["team_id"], r["agent_id"]): r
-        for r in await db.fetchall("SELECT * FROM pipeline_untracked")
+        (r["team_id"], r["agent_id"])
+        for r in await db.fetchall("SELECT team_id, agent_id FROM pipeline_untracked")
     }
     async with db.write() as c:
-        for key in set(known) - now_set:
+        for key in known - now_set:
             await c.execute("DELETE FROM pipeline_untracked WHERE team_id=? AND agent_id=?", key)
-        for key in now_set - set(known):
+        for key in now_set - known:
             await c.execute(
                 "INSERT OR IGNORE INTO pipeline_untracked(team_id, agent_id, since) VALUES (?,?,?)",
                 (*key, stamp),
             )
-    reminded: list[str] = []
-    snap = await truth.snapshot(db)
-    loose = {(x["team"], x["agent"]): x["branch"] for x in (snap or {}).get("loose", [])}
-    for team_id, agent_id in sorted(now_set):
-        branch = loose.get((team_id, agent_id))
-        if branch and await _told_branch(db, branch):
-            continue
-        row = known.get((team_id, agent_id))
-        last = _t(row["last_nudge_at"]) if row else 0.0
-        if ts - last < NUDGE_EVERY_S or await _paused(db):
-            continue
-        if await _remind(db, state, agent_id, team_id, branch):
-            async with db.write() as c:
-                await c.execute(
-                    "UPDATE pipeline_untracked SET last_nudge_at=? WHERE team_id=? AND agent_id=?",
-                    (stamp, team_id, agent_id),
-                )
-            reminded.append(agent_id)
-    return reminded
-
-
-async def _paused(db: Database) -> bool:
-    from hub.limits import Limits
-
-    return await Limits.is_paused(db)
-
-
-async def _told_branch(db: Database, branch: str) -> bool:
-    return (
-        await db.fetchone(
-            "SELECT 1 FROM messages WHERE sender_id='system' AND json_extract(data,'$.kind')='pipeline_reminder'"
-            " AND json_extract(data,'$.branch')=?",
-            (branch,),
-        )
-        is not None
-    )
-
-
-async def _remind(
-    db: Database, state: Any, agent_id: str, team_id: str, branch: str | None = None
-) -> bool:
-    """The one content-free reminder DM from `system`. Never raises (a failed send is retried by the next sweep)."""
-    from hub.auth import scopes as sc
-    from hub.auth.deps import AuthContext
-    from hub.limits import get_limits
-    from hub.messages import service as messages
-
-    system = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
-    try:
-        sent = await messages.send_dm(
-            db,
-            system,
-            agent_id,
-            LOOSE_REMINDER.format(branch=clean(branch, 80)) if branch else REMINDER,
-            data={"kind": "pipeline_reminder", "team_id": team_id}
-            | ({"branch": branch} if branch else {}),
-            limits=get_limits(state),
-        )
-        await messages.notify_committed(state, db, sent, "system")
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    return sorted(agent for _, agent in now_set - known)
 
 
 async def untracked_since(db: Database, team_id: str | None = None) -> dict[tuple[str, str], str]:

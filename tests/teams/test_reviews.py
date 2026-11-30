@@ -362,3 +362,16 @@ async def test_what_derive_is_told_about_a_cards_review(hub, repo):
     assert await approval.review(hub.db, task) == (True, None)
     assert (await give(team, task, "lead", "CHANGES")).status_code == 200
     assert await approval.review(hub.db, task) == (True, "CHANGES")
+
+
+async def test_no_git_runs_in_a_repository_the_hub_does_not_know(hub, repo, monkeypatch, caplog):
+    _, task, tip = await approved_branch(hub, repo)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET home_dir='/nowhere' WHERE id='kg2'")
+    ran: list[tuple[str, ...]] = []
+    monkeypatch.setattr(approval, "_git", lambda *a: ran.append(a) or "")
+    assert not await approval.stands(hub.db, task)  # cannot be checked: not covered
+    assert await approval.current_tip(hub.db, task) == tip  # the last tip it was told
+    assert ran == [] and "not known to the hub" in caplog.text
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "review"

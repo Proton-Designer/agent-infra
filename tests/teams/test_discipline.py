@@ -79,51 +79,25 @@ async def test_active_member_without_a_task_is_untracked_then_tracked(hub):
     assert await discipline.scan(hub.db) == []
 
 
-async def test_sweep_reminds_once_per_two_hours_content_free_and_clears(hub):
+async def test_the_sweep_records_the_untracked_member_messages_nobody_and_clears(hub):
     t = await make_team(hub)
     await running(hub)
     await say(t, text="SECRET-PLAN do the thing")
-    sent = await discipline.sweep(hub.db, hub.app.state)
-    assert sent == [E1]
-    rem = await reminders(hub, E1)
-    assert (
-        len(rem) == 1
-        and rem[0]["body"] == discipline.REMINDER
-        and "SECRET-PLAN" not in rem[0]["body"]
-    )  # content-free
-    assert await discipline.sweep(hub.db, hub.app.state) == []  # rate-limited
-    assert len(await reminders(hub, E1)) == 1
-    async with (
-        hub.db.write() as c
-    ):  # the last reminder was 2 h 1 min ago: the member may be reminded again
-        await c.execute(
-            "UPDATE pipeline_untracked SET last_nudge_at=?",
-            (
-                (datetime.now(UTC) - timedelta(hours=2, minutes=1))
-                .isoformat()
-                .replace("+00:00", "Z"),
-            ),
-        )
     assert await discipline.sweep(hub.db, hub.app.state) == [E1]
-    assert len(await reminders(hub, E1)) == 2
-    # tracked again: the warning row is cleared and no further reminder is sent
-    await t.call(
-        "e1", "POST", "/v1/teams/kg2/tasks", json={"title": "Wire the API", "assignee": E1}
-    )
-    assert await discipline.sweep(hub.db, hub.app.state) == []
-    assert await discipline.untracked_since(hub.db) == {}
-
-
-async def test_no_reminder_while_the_hub_is_paused(hub):
-    from hub.limits import Limits
-
-    t = await make_team(hub)
-    await running(hub)
-    await say(t)
-    await Limits.set_paused(hub.db, "ayman", True)
-    assert await discipline.sweep(hub.db, hub.app.state) == []
-    assert await reminders(hub, E1) == []
-    assert await discipline.untracked_since(hub.db)  # still recorded for the warning
+    assert await reminders(hub, E1) == []  # a reminder costs a turn: none is sent
+    assert await discipline.sweep(hub.db, hub.app.state) == []  # recorded once
+    brief = (await t.call("e1", "GET", "/v1/agents/me/pipeline-brief")).json()["text"]
+    assert "no pipeline card of yours open" in brief
+    other = (await t.call("e2", "GET", "/v1/agents/me/pipeline-brief")).json()["text"]
+    assert "no pipeline card" not in other
+    r = await t.call("lead", "POST", "/v1/teams/kg2/tasks", json={"title": "now", "assignee": E1})
+    assert r.status_code == 201, r.text
+    brief = (await t.call("e1", "GET", "/v1/agents/me/pipeline-brief")).json()["text"]
+    assert "no pipeline card" not in brief  # said only while it is true, before the next sweep too
+    await discipline.sweep(
+        hub.db, hub.app.state
+    )  # the lead, who just worked with no card, is another matter
+    assert ("kg2", E1) not in await discipline.untracked_since(hub.db)
 
 
 async def test_needs_a_look_only_after_an_hour_and_member_fields(hub):
