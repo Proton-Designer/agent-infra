@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
+from hub.limits import get_limits
 from hub.rooms.errors import HubError
-from hub.teams import binding, blocking, coverage, pipeline, truth
+from hub.teams import binding, blocking, coverage, pipeline, reviews, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -130,6 +131,33 @@ class Dispatch(BaseModel):
     title: str = Field(default="", max_length=60)
     details: str = Field(default="", max_length=15000)
     team: str = Field(default="", max_length=80)
+    review: bool = False  # the send asks the member to review card_id
+
+
+async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> dict[str, Any]:
+    """`--review`: the member is named the card's reviewer, whatever its stage. The card is not moved or reassigned."""
+    if not body.card_id:
+        raise HubError(422, "a review is of a card: give its id")
+    card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
+    await cm.need_manage(db, ctx, team)
+    member = await _member(db, team["id"], body.to)
+    if member is None:
+        raise HubError(422, f"no one member of {team['id']} is called {body.to}")
+    await reviews.check_reviewer(db, team["id"], card["assignee_id"], member)  # never its own
+    stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
+    line = f"{member} is its reviewer"
+    if not await reviews.pending(db, body.card_id, member):  # asked once is asked
+        await get_limits(state).guard_paused(db, ctx)
+        await pipeline._ask_review(db, state, ctx, team, card, member)  # noqa: SLF001
+        line = f"{member} is named its reviewer"
+    if stage != "review":
+        line = f"{line}; the card is {stage}, a verdict is recorded once it is in review"
+    return {
+        "task_id": body.card_id,
+        "stage": stage,
+        "assignee_id": card["assignee_id"],
+        "line": line,
+    }
 
 
 async def _member(db: Database, team_id: str, name: str) -> str | None:
@@ -159,6 +187,8 @@ async def dispatch(
         raise HubError(422, "give a card id or a title for a new card, not both")
     state = request.app.state
     line = ""
+    if body.review:
+        return await _ask(db, state, ctx, body)
     if body.card_id:
         card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
         await cm.need_manage(db, ctx, team)

@@ -378,7 +378,8 @@ def sent(to: str, flags: dict[str, str]) -> int:
         return NOT_ASKED
     body = {
         "to": to,
-        "card_id": flags.get("--card", ""),
+        "card_id": flags.get("--card", "") or flags.get("--review", ""),
+        **({"review": True} if "--review" in flags else {}),
         "title": flags.get("--new", ""),
         "team": flags.get("--team", ""),
     }
@@ -484,14 +485,14 @@ def main(argv: list[str]) -> int:
         return reassign(argv[1], argv[2])
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2], strict=True))
-        if set(flags) <= {"--card", "--new", "--spec", "--team"} and ("--card" in flags) != (
-            "--new" in flags
+        if set(flags) <= {"--card", "--new", "--review", "--spec", "--team"} and (
+            len(set(flags) & {"--card", "--new", "--review"}) == 1
         ):
             return sent(argv[1], flags)
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

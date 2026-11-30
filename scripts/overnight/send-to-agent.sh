@@ -2,8 +2,10 @@
 # send-to-agent.sh — send a message to a tmux Claude Code pane and VERIFY it was submitted.
 #
 #
-# Usage: send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
-#        send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
+# Usage: send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
+#        send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
+# - EVERY REVIEW REQUEST uses --review <id>: the member is named that card's reviewer (any stage); the card is never
+#   reassigned or moved, and its assignee is refused.
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
 #   three is required. --card sent to another member than its assignee: a card in backlog or in
@@ -19,11 +21,12 @@
 #   '[Pasted text' / the message; if it does, it presses Enter again (up to 3 times).
 # Prints DELIVERED or STUCK (exit 0 / 3).
 set -u
-card=""; title=""; nocard=""; given=0; specfile=""
+card=""; title=""; nocard=""; given=0; specfile=""; flag="--card"
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --card) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--card needs an id" >&2; exit 2; }; card="$2"; given=$((given+1)); shift 2 ;;
+    --review) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--review needs a card id" >&2; exit 2; }; card="$2"; flag="--review"; given=$((given+1)); shift 2 ;;
     --new) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--new needs a title" >&2; exit 2; }; title="$2"; given=$((given+1)); shift 2 ;;
     --spec) [ $# -ge 2 ] && [ -r "$2" ] && [ -f "$2" ] || { echo "--spec needs a readable file" >&2; exit 2; }
       specfile="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
@@ -52,7 +55,7 @@ fi
 # which engineers rightly distrust), else /tmp/wip
 if [ -z "${SD:-}" ]; then SD=$(ls -td "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"/.claude/overnight/run-*/ 2>/dev/null | head -1); SD="${SD%/}"; fi
 if [ "$given" -ne 1 ]; then
-  echo "REFUSED: say what card this task is: --card <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
+  echo "REFUSED: say what card this task is: --card <id>, --review <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
 fi
 if [ -n "$specfile" ] && [ -z "$title" ]; then echo "REFUSED: --spec goes with --new" >&2; exit 5; fi
 dir="${3:-${SD:-/tmp}/wip}"
@@ -70,7 +73,7 @@ if [ -z "$nocard" ]; then
   member=$(tmux display-message -p -t "$target" '#W' 2>/dev/null); member="${member:-${target##*:}}"
   root=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); root="${root%/.git}"
   hubcard="${HUB_CARD:-$(command -v hub-card || echo "${root:-.}/.agent-team/bin/hub-card")}"
-  if [ -n "$card" ]; then what=(--card "$card"); else
+  if [ -n "$card" ]; then what=("$flag" "$card"); else
     what=(--new "$title")
     spec="${2#@}"; [[ "$2" == @* ]] || spec="${f:-}"
     spec="${specfile:-$spec}"

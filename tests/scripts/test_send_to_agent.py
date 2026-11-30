@@ -97,3 +97,11 @@ def test_a_spec_that_cannot_be_used_sends_nothing(tmp_path, args, code):
     (tmp_path / "spec.md").write_text("x")
     done, typed, asked = run(tmp_path, *args)
     assert done.returncode == code and typed == "" and asked == "", done
+
+
+def test_a_review_request_is_recorded_as_one(tmp_path):
+    done, typed, asked = run(tmp_path, "--review", "01CARD", "look at it")
+    assert done.returncode == 0, done.stderr
+    assert typed == "look at it (card 01CARD)\n" and asked == "sent eng2 --review 01CARD\n"
+    done, _, _ = run(tmp_path, "--review", "01CARD", "--no-card", "x")
+    assert done.returncode == 5

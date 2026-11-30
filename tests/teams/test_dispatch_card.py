@@ -140,3 +140,35 @@ def test_hub_card_sent_says_whether_the_message_may_go(monkeypatch, capsys, stat
     monkeypatch.setattr(hub_card, "call", lambda *a: (status, answer))
     assert hub_card.main(["sent", "engineer-1", "--card", "01CARD"]) == code
     assert capsys.readouterr().out.strip() == ("01CARD" if code == 0 else "")
+
+
+async def test_a_review_send_names_the_reviewer_at_any_stage_and_never_moves_the_card(hub, repo):
+    team = await setup(hub, repo)
+    for stage, state in (
+        ("backlog", "submitted"),
+        ("in_progress", "working"),
+        ("review", "review"),
+    ):
+        task = await card(hub, team, f"At {stage}", stage)
+        r = await send(team, to="engineer-2", card_id=task, review=True)
+        assert r.status_code == 200 and "reviewer" in r.json()["line"], r.text
+        assert (await who_has(hub, task), await state_of(hub, task)) == (E1, state)
+        assert await reviewer_of(hub, task) == (E2, None)
+        r = await send(team, to="engineer-2", card_id=task)  # a later plain send leaves it theirs
+        assert r.status_code == 200 and await who_has(hub, task) == E1, r.text
+    assert (await send(team, to="engineer-1", card_id=task, review=True)).status_code == 422
+    assert (await send(team, to="nobody", card_id=task, review=True)).status_code == 422
+    assert (await send(team, to="engineer-2", title="x", review=True)).status_code == 422
+    assert (await send(team, "e2", to="engineer-2", card_id=task, review=True)).status_code == 403
+    assert await reviewer_of(hub, task) == (E2, None)
+
+
+def test_hub_card_sent_passes_a_review_on(monkeypatch, capsys):
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    asked = []
+    monkeypatch.setattr(
+        hub_card, "call", lambda *a: asked.append(a[1]) or (200, {"task_id": "01CARD"})
+    )
+    assert hub_card.main(["sent", "engineer-2", "--review", "01CARD"]) == 0
+    assert asked[0]["review"] is True and asked[0]["card_id"] == "01CARD"
+    assert hub_card.main(["sent", "engineer-2", "--review", "01A", "--card", "01B"]) == 2
