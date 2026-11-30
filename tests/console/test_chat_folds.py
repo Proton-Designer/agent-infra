@@ -142,6 +142,45 @@ def drive(exe: str, base: str, token: str, said: Any) -> None:
         until(p, f"{IDS % 'a2a'}.includes('dm-ab')", "the retry's rows")
         p.js("localStorage.clear()")
 
+        # a search while a fold's rows are on their way says it is looking, never "nothing matches"; if they do not come it
+        # says so in the list, and trying again finds what is there
+        HOLD = "window.__real = window.fetch; window.__gos = []; window.fetch = (u, o) => new Promise((ok, no) => window.__gos.push([() => window.__real(u, o).then(ok, no), () => no(new Error('offline'))]))"  # fmt: skip
+        SEEN = "[...document.querySelectorAll('#rooms .rl-none, #rooms .rl-later')].filter(e => e.getClientRects().length).map(e => e.innerText.trim())"  # fmt: skip
+        FIND = "(() => { const q = document.getElementById('rl-filter'); q.value = '%s'; q.dispatchEvent(new Event('input', {bubbles: true})); })()"  # fmt: skip
+        chats()
+        p.js(HOLD)
+        p.js(FIND % "gamma")
+        assert p.js(SEEN) == ["Searching\u2026"]
+        p.js("window.__gos.splice(0).forEach(g => g[1]())")
+        until(p, f"{SEEN}.join().includes('could not be loaded')", "the failure shown")
+        assert p.js(SEEN) == [
+            "Some chats could not be loaded, so they were not searched. Try again"
+        ]
+        p.js(
+            "window.fetch = window.__real; document.querySelector('#rooms .rl-later button').click()"
+        )
+        until(p, "[...document.querySelectorAll('#rooms .rl-row:not([hidden])')].some(r => r.dataset.id === 'dm-cd')", "found on retry")  # fmt: skip
+        assert p.js(SEEN) == []
+        p.js(FIND % "no-such-chat")
+        assert p.js(SEEN) == ["Nothing matches that search."]
+        p.js("localStorage.clear()")
+
+        # "Done" before the rows arrive: nothing is ticked afterwards and the bulk bar stays away; likewise leaving select
+        # mode from the menu
+        for leave in ("rl-b-clear", "rl-select"):
+            chats()
+            p.js(HOLD)
+            p.js("document.getElementById('rl-select').click()")
+            p.js("document.querySelector('#rooms .rl-a2a .rl-selall').click()")
+            p.js(f"document.getElementById('{leave}').click()")
+            p.js("window.__gos.splice(0).forEach(g => g[0]())")
+            until(p, f"{IDS % 'a2a'}.length === 3", "the rows")
+            p.pump(0.3)
+            assert p.js("document.querySelectorAll('#rooms .rl-check:checked').length") == 0, leave
+            assert p.js("document.querySelector('#rooms .rl-a2a .rl-selall').checked") is False
+            assert p.js("document.getElementById('rl-bar').hidden") is True, leave
+            p.js("window.fetch = window.__real; localStorage.clear()")
+
         # "select all" on a closed fold selects its chats once they are here
         chats()
         p.js("document.querySelector('#rooms .rl-a2a .rl-selall').click()")

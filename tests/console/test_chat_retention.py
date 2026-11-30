@@ -376,7 +376,7 @@ async def test_page_has_collapsed_a2a_checkboxes_bar_and_the_dialog(hub):
     await retention.run(hub.db, "system", "ayman", ROOT)
     c = await login(hub)
     html = (await c.get("/dashboard/channels")).text
-    for fold in ("a2a", "archive"):  # a closed fold's rows are fetched when needed: they are part of the page
+    for fold in ("a2a", "archive"):  # a closed fold's rows: fetched when needed, part of the page
         html += (await c.get(f"/dashboard/chat/fold/{fold}")).text
     a2a = html[html.index('<details class="rl-sec rl-fold cfold rl-a2a"') :].split(">", 1)[0]
     assert "open" not in a2a.split()

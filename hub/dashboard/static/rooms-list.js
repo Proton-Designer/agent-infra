@@ -3,7 +3,7 @@
   var root = document.getElementById("rooms") || document.getElementById("picker");
   var box = document.getElementById("rl-filter");
   if (!root || !box) return;
-  var none = root.querySelector(".rl-none");
+  var none = root.querySelector(".rl-none"), later = root.querySelector(".rl-later");
   function rows() { return Array.prototype.slice.call(root.querySelectorAll(".rl-row")); }
   function visible() { return rows().filter(function (r) { return !r.hidden; }); }
   function select(row) {
@@ -16,6 +16,7 @@
     var ul = waiting(sec);
     if (!ul) return Promise.resolve(false);
     if (ul.__rows) return ul.__rows;
+    ul.__failed = false;
     var stop = window.AbortController ? new AbortController() : null;  // a request that never answers must not hold the bulk bar
     if (stop) setTimeout(function () { stop.abort(); }, 8000);
     ul.__rows = fetch(ul.getAttribute("data-lazy"), { credentials: "same-origin", headers: { "HX-Request": "true" }, signal: stop ? stop.signal : undefined }).then(function (r) {
@@ -30,13 +31,19 @@
       ul.dispatchEvent(new CustomEvent("rl:rows", { bubbles: true }));
       return true;
     }).catch(function () {
-      ul.__rows = null;
+      ul.__rows = null; ul.__failed = true;
+      note();
       var li = document.createElement("li"); li.className = "empty"; li.textContent = "Could not load these chats. Close the section and open it to try again.";
       ul.replaceChildren(li);
       return false;
     });
     return ul.__rows;
   }
+  // "Done" or leaving select mode drops the ticks still waiting for their rows: the box is unticked, so when they arrive
+  // nothing gets ticked
+  root.addEventListener("rl:cancel", function () {
+    root.querySelectorAll(".rl-selall").forEach(function (all) { if (waiting(all.closest(".rl-sec"))) all.checked = false; });
+  });
   var pending = 0;  // ticks waiting for rows: no bulk action meanwhile, or it would silently leave those chats out
   function busy(d) {
     pending += d;
@@ -54,13 +61,29 @@
       s.hidden = !any && !later && (q !== "" || !s.querySelector(".rl-row"));
       if (q && s.tagName === "DETAILS" && any) s.open = true;  // a match inside the Archive opens it
     });
-    if (none) none.hidden = visible().length > 0 || !q;
+    note();
     select(q ? visible()[0] : null);
+  }
+  // what a search has really covered: "nothing matches" only once every fold's rows are here; until then it says it is still
+  // looking, and when they could not be loaded it says so in the list (not inside the closed fold) with a way to try again
+  function note() {
+    var q = box.value.trim(), left = Array.prototype.slice.call(root.querySelectorAll("ul.rl-list[data-lazy]"));
+    var failed = left.some(function (u) { return u.__failed; });
+    if (none) none.hidden = !q || left.length > 0 || visible().length > 0;
+    if (!later) return;
+    later.hidden = !q || !left.length;
+    later.querySelector("span").textContent = failed ? "Some chats could not be loaded, so they were not searched." : "Searching\u2026";
+    later.querySelector("button").hidden = !failed;
+  }
+  function search() {
+    fillAll().then(function (got) { if (got.indexOf(true) >= 0) { apply(); refresh(); } else note(); });
+    note();
   }
   box.addEventListener("input", function () {
     apply();
-    if (box.value.trim() && root.querySelector("ul.rl-list[data-lazy]")) fillAll().then(function (got) { if (got.indexOf(true) >= 0) { apply(); refresh(); } });
+    if (box.value.trim() && root.querySelector("ul.rl-list[data-lazy]")) search();
   });
+  if (later) later.querySelector("button").addEventListener("click", search);
   document.addEventListener("keydown", function (e) {
     var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
     if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); box.focus(); return; }
@@ -123,7 +146,7 @@
     if (t.classList && (t.classList.contains("rl-check") || t.classList.contains("rl-selall"))) refresh();
   });
   var clear = document.getElementById("rl-b-clear");
-  if (clear) clear.addEventListener("click", function () { checks().forEach(function (c) { c.checked = false; }); refresh(); });
+  if (clear) clear.addEventListener("click", function () { root.dispatchEvent(new CustomEvent("rl:cancel")); checks().forEach(function (c) { c.checked = false; }); refresh(); });
   var dlg = document.getElementById("rl-dlg");
   function openDlg() { if (dlg && !dlg.open) { if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", ""); } }
   function closeDlg() { if (dlg && dlg.open) { if (dlg.close) dlg.close(); else dlg.removeAttribute("open"); } }
