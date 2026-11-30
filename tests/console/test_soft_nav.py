@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from tests.console.browser_page import find_browser
+from tests.console.browser_page import find_browser, run_page
 from tests.console.test_console import login
 from tests.delivery.conftest import add_message
 
@@ -130,6 +130,21 @@ def drive(exe: str, base: str, token: str, say: Any) -> None:
             assert counts[1] == counts[2], f"{label} piles up [streams, timers, window, document, body]: {counts}"  # fmt: skip
         assert p.js("document.querySelectorAll('link[rel=stylesheet][media=\"not all\"]').length") == 0  # fmt: skip
 
+        # a screen's scripts run before htmx asks for anything, as on a full load: the remembered team filter goes with the
+        # first request
+        tab(p, "Home", "/dashboard")
+        p.js("localStorage.setItem('loose.team', 'a-team'); performance.clearResourceTimings()")
+        tab(p, "Work", "/dashboard/work")
+        asked = p.js("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/loose-tasks'))")  # fmt: skip
+        assert asked and all("team=a-team" in x for x in asked), asked
+        p.js("localStorage.removeItem('loose.team')")
+
+        # the tab already showing, tapped again: no pile of history entries for Back to walk through
+        entries = p.js("history.length")
+        for _ in range(2):
+            tab(p, "Work", "/dashboard/work")
+        assert p.js("history.length") == entries
+
         # an htmx poller of the screen left stops with it
         tab(p, "Work", "/dashboard/work")
         p.js("""(() => { window.__polls = 0; document.body.addEventListener('htmx:beforeRequest', e => { if (e.detail.pathInfo.requestPath.endsWith('/online')) __polls++; });
@@ -205,6 +220,14 @@ async def test_tabs_swap_the_content_in_a_browser(live):
         ).result(10)
 
     await asyncio.to_thread(drive, exe, live.base, h.admin, say)
+
+
+def test_a_screen_script_can_take_its_own_listener_back():
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no Chromium-family browser installed")
+    res = run_page(exe, Path(__file__).parent / "js" / "nav_listeners_test.html")
+    assert res == {"n": 4, "fails": []}
 
 
 async def test_console_pages_go_out_compressed(hub):

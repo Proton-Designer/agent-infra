@@ -10,7 +10,7 @@
   var NativeES = win.EventSource, nativeInterval = win.setInterval, nativeClear = win.clearInterval, nativeFrame = win.requestAnimationFrame;
 
   // ---------------------------------------------------------------- what a screen owns
-  function record() { return { live: true, undo: [] }; }
+  function record() { return { live: true, undo: [], wrapped: new Map() }; }  // wrapped: the screen's own function -> what was really added
   var screen = record(), running = null;
   function fromScreenScript() {  // a script that stands after the marker is the page's own, not the shell's
     var s = doc.currentScript, mark = doc.getElementById("screen-scripts");
@@ -24,14 +24,22 @@
       try { return typeof fn === "function" ? fn.apply(this, arguments) : fn.handleEvent.apply(fn, arguments); } finally { running = before; }
     };
   }
+  var targets = 0;
   function scoped(target) {
-    var add = target.addEventListener;
+    var add = target.addEventListener, remove = target.removeEventListener, nth = ++targets;
+    function key(type, opts) { return nth + " " + type + " " + !!(opts && (opts === true || opts.capture)); }
     target.addEventListener = function (type, fn, opts) {
       var own = owner();
       if (!own || !fn) return add.call(target, type, fn, opts);
-      var w = within(own, fn);
+      var mine = own.wrapped.get(fn) || {}, k = key(type, opts);
+      var w = mine[k] || (mine[k] = within(own, fn));  // the same one again: added twice is still added once
+      own.wrapped.set(fn, mine);
       add.call(target, type, w, opts);
-      own.undo.push(function () { target.removeEventListener(type, w, opts); });
+      own.undo.push(function () { remove.call(target, type, w, opts); });
+    };
+    target.removeEventListener = function (type, fn, opts) {  // a screen takes its own listener back by its own function
+      var k = key(type, opts), found = [running, screen].map(function (own) { var m = own && own.wrapped.get(fn); return m && m[k]; });
+      return remove.call(target, type, found[0] || found[1] || fn, opts);
     };
   }
   [win, doc, doc.body, doc.documentElement].forEach(scoped);
@@ -168,9 +176,18 @@
     old.forEach(function (el) { el.remove(); });
     header(next);
     main.className = to.className;
+    // As on a full load, the screen's scripts run BEFORE htmx takes up the new content (its first requests may carry what a
+    // script just added, e.g. a remembered filter): hx-disable holds htmx off until they have.
+    main.setAttribute("hx-disable", "");
     win.htmx.swap(main, to.innerHTML, { swapStyle: "innerHTML", swapDelay: 0, settleDelay: 0 });
     doc.dispatchEvent(new CustomEvent("hub:enter"));
+    var shown = screen;
     scripts(next);
+    ready = ready.then(function () {
+      if (shown !== screen) return;
+      main.removeAttribute("hx-disable");
+      win.htmx.process(main);
+    });
   }
 
   // ---------------------------------------------------------------- going there
@@ -179,16 +196,18 @@
   function go(url, how) {  // how: "push" (a tap) or "pop" (back / forward; `y` is where the reader was)
     var mine = ++seq, pop = how !== "push";
     var y = pop && history.state && history.state.y || 0;
+    var again = url === location.pathname + location.search;  // the tab already showing: its entry is replaced, as a full load does
     if (!pop) history.replaceState({ hub: 1, y: win.scrollY }, "", location.href);
     return take(url).then(function (got) {
       if (mine !== seq) return;
       var at = new URL(got.url, location.href);
       var next = got.ok && at.pathname + at.search === url ? new DOMParser().parseFromString(got.text, "text/html") : null;
       if (!next || !next.querySelector("main.page") || !next.getElementById("screen-scripts") || next.querySelector('meta[name="own-load"]') || shellOf(next) !== shell) return full(got.url || url, pop);
-      return Promise.all([styles(next), ready]).then(function (both) {
+      var late = new Promise(function (_, no) { setTimeout(no, GIVE_UP_MS); });  // a stalled file: load the page whole instead
+      return Promise.race([Promise.all([styles(next), ready]), late]).then(function (both) {
         var sheets = both[0];
         if (mine !== seq) { sheets.forEach(function (el) { el.remove(); }); return; }
-        if (!pop) history.pushState({ hub: 1, y: 0 }, "", url);
+        if (!pop) history[again ? "replaceState" : "pushState"]({ hub: 1, y: 0 }, "", url);
         here = url;
         show(next, sheets);
         win.scrollTo(0, y);

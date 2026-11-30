@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="out">PENDING</pre>
+<script src="../../../hub/dashboard/static/nav.js"></script>
+<template id="screen-scripts"></template>
+<script>
+  // a script standing after the marker is the screen's own (nav.js wraps what it adds)
+  window.r = { n: 0, fails: [] };
+  function check(ok, what) { r.n++; if (!ok) r.fails.push(what); }
+  var count = 0;
+  function bump() { count++; }
+  function say() { document.body.dispatchEvent(new CustomEvent("ping", { bubbles: true })); }
+  document.body.addEventListener("ping", bump);
+  document.body.addEventListener("ping", bump);
+  say(); check(count === 1, "added twice is added once: " + count);
+  document.body.removeEventListener("ping", bump);
+  say(); check(count === 1, "removed by its own function: " + count);
+  var seen = 0;
+  document.addEventListener("ping", function once() { seen++; document.removeEventListener("ping", once); });
+  say(); say(); check(seen === 1, "a listener that removes itself runs once: " + seen);
+  var captured = 0;
+  function cap() { captured++; }
+  window.addEventListener("ping", cap, true);
+  window.removeEventListener("ping", cap, true);
+  say(); check(captured === 0, "capture listener removed: " + captured);
+  document.getElementById("out").textContent = JSON.stringify(r);
+</script>
