@@ -38,7 +38,6 @@ _READINGS = (
 )
 UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
 RANK = {NORMAL: 0, CONSERVE: 1, EXHAUSTED: 2}
-SPARK_W, SPARK_H = 120, 28
 
 router = APIRouter(tags=["presence"])
 
@@ -167,22 +166,6 @@ async def saving(db: Database, agent_id: str, now: datetime | None = None) -> bo
     if account is None:
         return False
     return (await usage(db, account, now))["state"] in (CONSERVE, EXHAUSTED)
-
-
-async def sparkline(db: Database, account: str, week_resets_at: str) -> str:
-    """The week so far as SVG polyline points: x = place in the 7-day window, y = % used (0 at the bottom)."""
-    start = _t(week_resets_at) - timedelta(seconds=WEEK_S)
-    rows = await db.fetchall(
-        "SELECT at, seven_day_pct FROM plan_readings WHERE account=? AND seven_day_pct IS NOT NULL AND at >= ?"
-        " ORDER BY at",
-        (account, _iso(start)),
-    )
-    points = [
-        f"{min(SPARK_W, (_t(r['at']) - start).total_seconds() / WEEK_S * SPARK_W):.1f},"
-        f"{SPARK_H - min(100.0, r['seven_day_pct']) / 100 * SPARK_H:.1f}"
-        for r in rows
-    ]
-    return " ".join(points[:: max(1, len(points) // 240)])
 
 
 async def watch(db: Database, notifier: Any, now: datetime | None = None) -> list[tuple[str, str]]:

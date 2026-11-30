@@ -1,12 +1,11 @@
 {% extends "console/base_console.html" %}
 {% block title %}Agents · Agent Hub{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{{ asset('agents.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('register.css') }}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('agents.css') }}"><link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('register.css') }}">{% endblock %}
 {% block content %}
 {% include "console/_icons.html" %}
 {% from "console/teams/_macros.html" import skel %}
 <header class="t-hero"><div><div class="eyebrow">TEAM</div><h2>Agents</h2><p class="muted">{% if src and src.available %}Teams of agents with a hierarchy, and everyone on the hub.{% else %}Everyone on the hub.{% endif %}</p></div>
 <div class="row"><button type="button" class="t-btn" data-drawer="/dashboard/agents/register">Register agent</button>{% if src and src.available %}<button type="button" class="t-btn primary" data-drawer="/dashboard/agents/teams/new">+ New team</button>{% endif %}</div></header>
-{% include "console/_plan_meter.html" %}
 {% if src and src.available %}<div class="hx-region" id="teams-region" hx-get="/dashboard/fragments/teams-grid" hx-trigger="refresh">{% include "console/teams/_grid.html" %}</div>
 {% endif %}
 <section class="wide" id="agents-top"><h2>{% if src and src.available %}Everyone{% else %}Agents{% endif %} <span class="muted">grouped by device · presence refreshes every 5 s</span></h2>
