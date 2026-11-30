@@ -31,21 +31,32 @@ USAGE = {
     "cache_read": "cache_read_input_tokens",
 }
 GAP_S = 600  # a longer silence between two calls is not time spent on the card
-SUBCOMMAND = {
-    "git",
-    "gh",
-    "make",
-    "uv",
-    "npm",
-    "docker",
-    "hub",
-    "hub-card",
-    "agent-job",
-    "tmux",
-    "launchctl",
+# A shell command becomes words from these lists only, so nothing a command carried (an argument, a path, a value) can be kept.
+PROGRAMS = frozenset(
+    "agent-job awk bash brew cat chmod claude cp curl cut date df diff docker du echo env find for gh git grep head hub hub-card"
+    " if jq kill launchctl ln ls lsof make mkdir mv node npm npx ollama open osascript pgrep plutil printf ps pyright pytest"
+    " python python3 rg rm ruff security sed sh shasum sleep sort source sqlite3 stat tail tar tee test tmux touch uniq unzip"
+    " uv wc while xargs zip zsh".split()
+)
+SUBCOMMANDS = {
+    name: frozenset(words.split())
+    for name, words in {
+        "agent-job": "test build deploy status",
+        "docker": "ps run exec logs compose build pull images inspect stop start restart rm",
+        "gh": "pr issue run api repo auth workflow release",
+        "git": "add apply bisect blame branch cat-file check-ignore checkout cherry-pick clone commit config describe diff fetch"
+        " for-each-ref grep init log ls-files ls-tree merge merge-base merge-tree mv patch-id pull push rebase reflog remote reset"
+        " restore rev-list rev-parse revert rm show stash status switch symbolic-ref tag worktree",
+        "hub": "agent card cost digest dispatch gate rule stats token",
+        "hub-card": "bind check dispatch hook new reassign sent verdict",
+        "launchctl": "bootout bootstrap kickstart list load print unload",
+        "make": "build check dev format lint test",
+        "npm": "build ci exec install run start test",
+        "tmux": "capture-pane display display-message kill-session list-panes list-sessions new-session send-keys split-window",
+        "uv": "add lock pip python remove run sync tool venv",
+    }.items()
 }
-WORD = re.compile(r"[A-Za-z0-9_.-]{1,30}")
-SUB = re.compile(r"[a-z][a-z-]{0,20}")
+MODULES = frozenset("hub.cli json.tool ops pip pyright pytest ruff venv".split())
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,120}")
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, session TEXT NOT NULL, agent TEXT NOT NULL, card TEXT NOT NULL,"
@@ -57,30 +68,29 @@ SCHEMA = (
 
 
 def shell_word(command: str) -> str:
-    """The command as at most two words that say what kind of thing it is, never an argument or a path."""
+    """What kind of command it is: a known program, with a known subcommand or module where it has one, else "other". Every word
+    of the answer comes from the lists above."""
     text = command.strip()
     while m := re.match(
         r"(?:cd|export)\s[^\n;&]*(?:&&|;|\n)\s*|[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|\S*)[\s;]+", text
     ):
+        if "=" in m.group(0) and ("$(" in m.group(0) or "`" in m.group(0)):
+            return "other"  # a value made by a command: where it ends is not guessed at
         text = text[m.end() :]
     words = text.split("\n", 1)[0].split()
-    if not words:
-        return "other"
-    first = words[0].rsplit("/", 1)[-1]
-    if not WORD.fullmatch(first):
+    first = words[0].rsplit("/", 1)[-1] if words else ""
+    if first not in PROGRAMS:
         return "other"
     if (
         first.startswith("python")
         and words[1:2] == ["-m"]
         and len(words) > 2
-        and SUB.fullmatch(words[2])
+        and words[2] in MODULES
     ):
         return f"python {words[2]}"
-    if first in SUBCOMMAND:
-        for w in words[1:4]:
-            if SUB.fullmatch(w):
-                return f"{first} {w}"
-    return first
+    known = SUBCOMMANDS.get(first, frozenset())
+    sub = next((w for w in words[1:4] if w in known), "")
+    return f"{first} {sub}" if sub else first
 
 
 def tool_word(name: str, given: Any) -> str:
@@ -324,7 +334,8 @@ def repeats(
     store: sqlite3.Connection, since: datetime, top: int = 20, lengths: range = range(3, 7)
 ) -> list[dict[str, Any]]:
     """Tool-call shapes (3 to 6 calls in a row) seen at least 3 times, in 2 or more sessions or days, ranked by the tokens of the
-    turns that made those calls (so frequency x tokens). A turn's tokens are shared among the calls it made."""
+    turns that made those calls (so frequency x tokens). A turn's tokens are shared among the calls it made. Ranked without cache
+    reads: with them the order is mostly how big the context was."""
     flows: dict[str, list[tuple[str, str, float, float]]] = defaultdict(list)
     for session, at, i, o, cw, cr, tools in store.execute(
         "SELECT session, at, input, output, cache_write, cache_read, tools FROM calls WHERE at >= ? ORDER BY session, at",
@@ -358,7 +369,7 @@ def repeats(
         for shape, g in found.items()
         if g["n"] >= 3 and (len(g["sessions"]) > 1 or len(g["days"]) > 1)
     ]
-    wanted.sort(key=lambda x: (-x[1]["tokens"], x[0]))
+    wanted.sort(key=lambda x: (-x[1]["fresh"], x[0]))
     chosen: list[dict[str, Any]] = []
     taken: list[tuple[str, ...]] = []
     for shape, g in wanted:
@@ -385,13 +396,13 @@ def repeats_table(rows: list[dict[str, Any]], days: int) -> str:
     lines = [
         f"# Repeated tool-call shapes, last {days} days (tokens are per week; no code is generated from this)",
         "",
-        "| # | shape | times | sessions | days | tokens/week | without cache reads |",
+        "| # | shape | times | sessions | days | tokens/week (ranked; no cache reads) | with cache reads |",
         "|---:|---|---:|---:|---:|---:|---:|",
     ]
     for i, r in enumerate(rows, 1):
         lines.append(
             f"| {i} | {' -> '.join(r['shape'])} | {r['count']} | {r['sessions']} | {r['days']}"
-            f" | {r['tokens'] * 7 // days} | {r['fresh'] * 7 // days} |"
+            f" | {r['fresh'] * 7 // days} | {r['tokens'] * 7 // days} |"
         )
     return "\n".join(lines) + "\n"
 

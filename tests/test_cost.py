@@ -139,6 +139,15 @@ def test_shell_words():
         "/usr/bin/sqlite3 -readonly db 'select 1'": "sqlite3",
         "git -C /secret/path log --oneline": "git log",
         "$(boom) now": "other",
+        "TOKEN=$(echo hunter2secret ) curl x": "other",
+        "TOKEN=`cat secretfile` curl x": "other",
+        "git -C clientfolder log": "git log",
+        "make -C secretproject check": "make check",
+        "npm -w internalpkg test": "npm test",
+        "docker -H prodhost ps": "docker ps",
+        "git clientfolder": "git",
+        "python -m secretmodule": "python",
+        "mysecrettool --go": "other",
         "": "other",
     }.items():
         assert cost.shell_word(command) == word, command
@@ -189,3 +198,64 @@ def test_the_wrap_up_just_after_a_hand_in_is_that_cards_work(tmp_path):
 
     board.working["team-eng2"] = [("2026-11-30T11:00:00.000Z", "2026-11-30T11:10:00.000Z", OTHER)]
     assert [at("11:09"), at("11:19"), at("11:21"), at("10:59")] == [OTHER, OTHER, "", ""]
+
+
+def test_every_word_of_a_shell_answer_comes_from_the_fixed_lists():
+    vocabulary = {
+        "other",
+        *cost.PROGRAMS,
+        *cost.MODULES,
+        *(w for s in cost.SUBCOMMANDS.values() for w in s),
+    }
+    for command in (
+        "TOKEN=abc hunter2 x", "export K=$(cat s) && curl u", "cd $(pwd) && git push hunter2", "uv add hunter2", "X='a b' hunter2",
+    ):  # fmt: skip
+        assert set(cost.shell_word(command).split()) <= vocabulary, command
+
+
+def test_seeded_secrets_and_paths_never_appear_in_the_store_or_the_tables(tmp_path):
+    seeded = [
+        "hunter2secret",
+        "clientfolder",
+        "secretproject",
+        "internalpkg",
+        "prodhost",
+        "customer-list",
+    ]
+    commands = (
+        "TOKEN=$(echo hunter2secret ) curl x",
+        "git -C clientfolder log",
+        "make -C secretproject check",
+        "npm -w internalpkg test",
+        "docker -H prodhost ps",
+        "/Users/x/clientfolder/bin/customer-list --all",
+        "cat /Users/x/clientfolder/customer-list",
+    )
+    db, root = hub_db(tmp_path / "hub.db"), tmp_path / "projects"
+    for s in ("s1", "s2"):
+        rows = [identity("team-eng2")]
+        for i in range(3):
+            rows += [
+                line(
+                    f"{s}-{i}-{j}",
+                    f"10:{i}{j}",
+                    ("Bash", {"command": c}),
+                    ("Read", {"file_path": c}),
+                    branch="clientfolder",
+                )
+                for j, c in enumerate(commands)
+            ]
+        transcript(root, s, *rows)
+    store = cost.open_store(tmp_path / "costs.db")
+    cost.collect(store, db, root, 7, NOW)
+    since = datetime(2026, 11, 24, tzinfo=UTC)
+    kept = "\n".join(
+        [
+            *store.iterdump(),
+            cost.cards_table(store, {}, since),
+            cost.repeats_table(cost.repeats(store, since), 7),
+        ]
+    )
+    assert "Bash:git log" in kept and "Bash:cat" in kept
+    for word in seeded:
+        assert word not in kept, word
