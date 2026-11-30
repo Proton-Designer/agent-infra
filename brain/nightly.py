@@ -28,7 +28,7 @@ IDS_IN_NOTICE = 10
 REBUILD_TRIES = 2  # a Mac that dozes mid-run leaves a Drive socket to time out: one more try
 CAFFEINATE = "/usr/bin/caffeinate"
 SLEPT_S = 30.0  # more sleep than this inside a run and its timeouts are the sleep's
-SLEEP_SHAPED = ("TimeoutError", "ConnectionError")  # what a socket does across a sleep
+SLEEP_SHAPED = (TimeoutError, ConnectionError)  # what a socket does across a sleep, subclasses too
 
 
 def slept_total() -> float:
@@ -137,6 +137,7 @@ async def run(
     """One night. Returns the stored row. A step that fails is recorded in the row (class name only); the others still run."""
     day, errors = now.date().isoformat(), []
     differences: int | None = None
+    unexplained = False  # a step failed in a way sleep does not explain
     notices: list[tuple[str, dict[str, float], list[str]]] = []
     if not can_tell:
         errors.append("notices:not_configured")
@@ -146,7 +147,7 @@ async def run(
             try:
                 built = await rebuild_diff.build_in_memory(drive, root_id, strict, abstract)
                 break
-            except (TimeoutError, ConnectionError) as e:
+            except SLEEP_SHAPED as e:
                 if attempt == REBUILD_TRIES:
                     raise
                 log.warning("rebuild_diff: %s, trying again", type(e).__name__)
@@ -156,10 +157,12 @@ async def run(
             notices.append(("rebuild_diff", {"value": len(lines)}, _ids(lines)))
     except Exception as e:  # noqa: BLE001
         errors.append(f"rebuild_diff:{type(e).__name__}")
+        unexplained = unexplained or not isinstance(e, SLEEP_SHAPED)
     try:
         await detectors.run(graph, state, detectors.ALL, now)
     except Exception as e:  # noqa: BLE001
         errors.append(f"detectors:{type(e).__name__}")
+        unexplained = unexplained or not isinstance(e, SLEEP_SHAPED)
     notes, edges = await graph.detector_view()
     row = {"day": day, **graph_numbers(notes, edges)}
     row["open_findings"] = findings.counts(state_path)
@@ -174,8 +177,7 @@ async def run(
     notices += [(kind, numbers, []) for kind, numbers in alarms(history, row)]
     if errors:  # a step that fails every night must not only sit in a log
         # timeouts in a night the Mac slept are told as sleep, under their own weekly key: they never use up "nightly_failed"
-        asleep = "slept_s" in row and all(e.rsplit(":", 1)[-1] in SLEEP_SHAPED for e in errors)
-        kind = "nightly_slept" if asleep else "nightly_failed"
+        kind = "nightly_slept" if "slept_s" in row and not unexplained else "nightly_failed"
         notices.append((kind, {"value": len(errors)}, []))
     for kind, numbers, ids in notices:
         if not await notify(kind, numbers, ids):
