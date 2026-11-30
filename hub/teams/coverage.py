@@ -1,0 +1,231 @@
+"""PIPELINE-DERIVE step 8: work lands on the board even when a machine was never set up for it.
+
+Hooks: a watched repository without the pipeline git hooks is listed (the digest and the team page say so); sessions report the
+repository they start in and install the hooks there if the hub watches it. A reported path is never read by the hub itself: git
+runs only in the teams' folders and HUB_PIPELINE_REPOS.
+
+No hook needed: with derive on, a commit on main that no card covers gets a card of its own, "Unlinked: <subject>", bound to that
+commit, so derive moves it like any other. It is given to the member whose branch was merged, else the one whose session made the
+commit, else nobody. Never by git author. Nobody is woken."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shlex
+from pathlib import Path
+from typing import Any
+
+from hub.auth import scopes as sc
+from hub.auth.deps import AuthContext
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.limits import Limits, get_limits
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
+from hub.teams import common as cm
+from hub.teams import derive, truth
+
+HOOKS = ("post-merge", "post-commit", "commit-msg")
+MARK = "installed by scripts/install-git-hooks.sh"
+MAX_NEW = 10  # per repository and pass
+# a reported path and branch end up in a command a person copies: nothing a shell or the setting's syntax would read otherwise
+PATH_OK = re.compile(r"/[A-Za-z0-9._+ /-]{1,399}")
+BRANCH_OK = re.compile(r"[A-Za-z0-9._/-]{1,80}")
+PROD_ENV = '"$HOME/Library/Application Support/agent-infra/prod.env"'
+SYSTEM = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
+
+
+def hooks_missing(repo: str) -> bool:
+    """Is any of the pipeline hooks not there? Files only: no git is run, nothing in them is executed."""
+    folder = Path(repo) / ".git" / "hooks"
+    for name in HOOKS:
+        try:
+            if MARK not in (folder / name).read_text(errors="replace")[:4000]:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+async def register(
+    db: Database, agent_id: str, repo: str, hooks: str, machine: str, branch: str = ""
+) -> dict[str, Any]:
+    """A session says which repository it started in and whether the hooks are there. `watched` tells it whether to install them."""
+    repo = repo.rstrip("/")
+    if not PATH_OK.fullmatch(repo) or hooks not in ("ok", "missing"):
+        raise HubError(422, "repo is an absolute path of plain characters; hooks is ok or missing")
+    branch = branch if BRANCH_OK.fullmatch(branch) else ""
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO pipeline_repos(repo, machine, branch, agent_id, hooks, at) VALUES (?,?,?,?,?,?)"
+            " ON CONFLICT(repo, machine) DO UPDATE SET branch=excluded.branch, agent_id=excluded.agent_id, hooks=excluded.hooks,"
+            " at=excluded.at",
+            (repo, machine[:64], branch, agent_id, hooks, now()),
+        )
+    return {
+        "watched": derive.ON and repo in await truth.repos(db)
+    }  # off: nothing is installed anywhere
+
+
+async def committed_by(db: Database, agent_id: str, sha: str) -> None:
+    """A commit made on main, as the git hook of that member's session reports it."""
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO commit_agents(sha, agent_id, at) VALUES (?,?,?) ON CONFLICT(sha) DO NOTHING",
+            (sha, agent_id, now()),
+        )
+
+
+def watch_command(repo: str, branch: str) -> str:
+    """The one line that adds `repo` to HUB_PIPELINE_REPOS (the last line of a key wins in prod.env), keeping what is there."""
+    entries = [e.strip() for e in truth.EXTRA_SETTING.split(",") if e.strip()]
+    value = ",".join([*entries, f"{repo}:{branch or 'main'}"])
+    return f"echo {shlex.quote('HUB_PIPELINE_REPOS=' + value)} >> {PROD_ENV} && scripts/prod.sh restart hub"
+
+
+async def report(db: Database) -> dict[str, list[str]]:
+    """{"missing": repositories lacking hooks, "unwatched": repositories sessions work in that the hub does not watch, "watch": how
+    to watch each of those that is on this machine}. Nothing while derive is off."""
+    if not derive.ON:
+        return {}
+    watched = await truth.repos(db)
+    rows = await db.fetchall(
+        "SELECT repo, machine, branch, hooks FROM pipeline_repos ORDER BY repo, machine"
+    )
+    missing = [Path(r).name for r in watched if hooks_missing(r)]
+    missing += [
+        f"{Path(r['repo']).name} ({r['machine'] or 'unknown machine'})"
+        for r in rows
+        if r["hooks"] == "missing" and r["repo"] not in watched
+    ]
+    unwatched = {r["repo"]: r for r in rows if r["repo"] not in watched}
+    watch = []
+    for repo, r in list(unwatched.items())[:3]:
+        here = await asyncio.to_thread(os.path.isdir, os.path.join(repo, ".git"))
+        watch.append(
+            watch_command(repo, r["branch"])
+            if here
+            else f"{repo} is on {r['machine'] or 'another machine'}"
+        )
+    return {"missing": missing[:20], "unwatched": list(unwatched)[:20], "watch": watch}
+
+
+async def _owner_of(db: Database, repo: str, head: str) -> tuple[str, list[str]]:
+    """(the member this piece of work is given to, or "", the commits it brought) for a first-parent commit of main."""
+    line = (await truth.git(repo, "rev-list", "--parents", "-n1", head) or "").split()
+    parents = line[1:]
+    brought = (
+        (
+            await truth.git(repo, "rev-list", "--max-count=100", f"{parents[0]}..{head}") or ""
+        ).split()
+        if parents
+        else [head]
+    )
+    tips = parents[1:2] + brought
+    for sha in (
+        tips
+    ):  # the branch that was merged (its tip is the second parent), then any bound commit in it
+        r = await db.fetchone(
+            "SELECT agent_id FROM card_branches WHERE tip=? ORDER BY updated_at DESC LIMIT 1",
+            (sha,),
+        )
+        if r and r["agent_id"] != "system":
+            return r["agent_id"], brought
+    for sha in [head, *brought]:  # the session that made the commit
+        r = await db.fetchone("SELECT agent_id FROM commit_agents WHERE sha=?", (sha,))
+        if r:
+            return r["agent_id"], brought
+    return "", brought
+
+
+async def _team(db: Database, repo: str, agent_id: str) -> Any:
+    teams = await db.fetchall(
+        "SELECT * FROM teams WHERE status IN ('running','paused') AND room_id IS NOT NULL ORDER BY id"
+    )
+    for t in teams:
+        if t["home_dir"] and os.path.realpath(os.path.expanduser(t["home_dir"])) == repo:  # noqa: ASYNC240
+            return t
+    for t in teams:  # a repository that is no team's folder: the team of whoever did the work
+        if agent_id and await cm.member_of(db, t["id"], agent_id):
+            return t
+    last = await db.fetchone(  # else the team whose cards were last bound there
+        "SELECT k.team_id FROM card_branches b JOIN tasks k ON k.message_id=b.task_id WHERE b.repo=? ORDER BY b.updated_at DESC LIMIT 1",
+        (repo,),
+    )
+    return next((t for t in teams if last and t["id"] == last["team_id"]), None)
+
+
+async def _add(
+    db: Database, state: Any, repo: str, head: str, title: str, details: str
+) -> str | None:
+    agent, _ = await _owner_of(db, repo, head)
+    team = await _team(db, repo, agent)
+    if team is None:
+        return None
+    if agent and not await cm.member_of(db, team["id"], agent):
+        agent = ""
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
+            (team["room_id"], SYSTEM.agent_id, now()),
+        )
+    # sent without a mention and without notify_committed: a card made by code wakes nobody
+    sent = await messages.send_message(
+        db, SYSTEM, team["room_id"], f"{title}\n\n{details}", data={"task": {"title": title, "spec": details, "inputs": []}},
+        kind="task", task=True, limits=get_limits(state) if state is not None else Limits(),
+    )  # fmt: skip
+    ts = now()
+    async with db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET team_id=?, title=?, assignee_id=? WHERE message_id=?",
+            (team["id"], title, agent or None, sent["id"]),
+        )
+        await c.execute(
+            "INSERT OR REPLACE INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (repo, f"unlinked-{head[:12]}", sent["id"], agent or "system", head, ts, head),
+        )
+        await audit(
+            c,
+            "system",
+            "task.add",
+            sent["id"],
+            {"team": team["id"], "assignee": agent or None, "unlinked": head[:12]},
+        )
+    return sent["id"]
+
+
+async def unlinked_cards(
+    db: Database, state: Any, repo: str, found: list[dict[str, str]]
+) -> list[str]:
+    """A card for each piece of work on main of `repo` that truth.unlinked() found. Returns the new card ids. Once a card names
+    the commit it is no longer found, so this repeats nothing."""
+    if await Limits.is_paused(db):
+        return []
+    made = []
+    for u in found[::-1][:MAX_NEW]:  # oldest first
+        head = (
+            await truth.git(repo, "rev-parse", "--verify", "--quiet", f"{u['sha']}^{{commit}}")
+            or ""
+        ).strip()
+        if not head or await db.fetchone(
+            "SELECT 1 FROM card_branches WHERE repo=? AND tip=? AND task_id IS NOT NULL",
+            (repo, head),
+        ):
+            continue
+        subject = " ".join("".join(ch if ch.isprintable() else " " for ch in u["subject"]).split())
+        title = f"Unlinked: {subject}"[:60].strip()
+        details = f"Commit {head[:12]} on main of {Path(repo).name} named no card. Made by the hub; it moves with that commit."
+        try:
+            card = await _add(db, state, repo, head, title, details)
+        except HubError:
+            cm.log.warning(
+                "unlinked card not made", extra={"repo": Path(repo).name, "sha": head[:12]}
+            )
+            continue
+        if card:
+            made.append(card)
+    return made

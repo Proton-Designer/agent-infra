@@ -165,9 +165,9 @@ def replay(tok: str) -> None:
 def hook() -> int:
     tok = token()
     at = here() if tok else None
-    if at is None or at["branch"] in ("main", "master"):
+    if at is None:
         return 0
-    message = git("log", "-1", "--format=%B")
+    message = git("log", "-1", "--format=%B")  # on main the hub only notes who made the commit
     patch = git("patch-id", "--stable", stdin=git("show", "--format=%H", "HEAD") + "\n").split()
     body = {
         **at, "op": "commit", "cards": cards_in(message), "none": bool(NO_CARD.search(message)),

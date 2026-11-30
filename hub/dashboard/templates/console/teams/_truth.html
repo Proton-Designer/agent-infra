@@ -2,6 +2,7 @@
 {% macro more(n) %}{% if n > 0 %}<li class="muted" data-qa="truth-more">+ {{ n }} more</li>{% endif %}{% endmacro %}
 <section class="t-card wide-card" data-qa="truth"><details data-remember="truth.{{ team_id }}" data-qa="truth-fold">
 <summary class="row"><b>Board vs git</b><span class="muted grow">checked {{ t.at|w12 }}
+{%- if t.hooks_missing %} · <span data-qa="truth-hooks">git hooks missing</span>{% endif %}
 {%- if t.landed %} · {{ t.landed|length }} live but still in review{% endif %}
 {%- if t.deliverables %} · {{ t.deliverables|length }} deliverable{{ "" if t.deliverables|length == 1 else "s" }}{% endif %}
 {%- if t.stale %} · {{ t.stale|length }} card{{ "" if t.stale|length == 1 else "s" }} unchanged for a day{% endif %}

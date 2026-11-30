@@ -1488,6 +1488,7 @@ def _own_start(
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
     rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest += coverage_brief(token)
     return identity_line(value, count, senders), rest
 
 
@@ -1610,6 +1611,7 @@ def _session_start(data: dict[str, Any], sid: str, who: dict[str, str]) -> tuple
     ctx = identity_line(str(agent_id), count, senders)
     # the rules go between: before the long parts, so they are never what a size limit cuts off
     rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest += coverage_brief(token)
     return ctx, rest
 
 
@@ -1623,6 +1625,64 @@ def pipeline_brief(token: str) -> str:
         why = f"hub status {e.status}" if isinstance(e, HubError) else type(e).__name__
         return f"\n(pipeline brief unavailable: {why}; call list_pipeline for your team yourself)"
     return ("\n" + text[:3000]) if text else ""
+
+
+GIT_HOOKS = ("post-merge", "post-commit", "commit-msg")
+GIT_HOOK_MARK = "installed by scripts/install-git-hooks.sh"
+
+
+def _git_hooks_there(repo: Path) -> bool:
+    for name in GIT_HOOKS:
+        try:
+            if (
+                GIT_HOOK_MARK
+                not in (repo / ".git" / "hooks" / name).read_text(errors="replace")[:4000]
+            ):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def coverage_brief(token: str) -> str:
+    """PIPELINE-DERIVE step 8: tell the hub which repository this session works in; when the hub watches it and the pipeline git
+    hooks are missing, install them ($HUB_REPO/scripts/install-git-hooks.sh; a hook that is not ours is left alone). One line only
+    when they are still missing. Never blocks or fails the session."""
+    try:
+        got = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )  # fmt: skip
+        common = Path(got.stdout.strip())
+        if got.returncode != 0 or common.name != ".git":
+            return ""
+        repo = Path(os.path.realpath(common.parent))
+        there = _git_hooks_there(repo)
+        head = subprocess.run(
+            ["git", "-C", str(repo), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )  # fmt: skip
+        body = {
+            "repo": str(repo), "hooks": "ok" if there else "missing", "machine": machine(),
+            "branch": head.stdout.strip()[:80],
+        }  # fmt: skip
+        watched = bool((call("POST", "/v1/pipeline/repo", token, body, 2.0) or {}).get("watched"))
+        script = (
+            Path(env("HUB_REPO") or "/nowhere").expanduser() / "scripts" / "install-git-hooks.sh"
+        )
+        if there or not watched:
+            return ""
+        if script.is_file():
+            subprocess.run(
+                ["bash", str(script), str(repo)], capture_output=True, timeout=10, check=False
+            )
+        if _git_hooks_there(repo):
+            call("POST", "/v1/pipeline/repo", token, {**body, "hooks": "ok"}, 2.0)
+            return ""
+        return f"\n(git hooks missing in {repo.name}: your commits there will not bind to cards; tell the lead)"
+    except Exception as e:  # noqa: BLE001  (never lose the rest of the SessionStart context)
+        log(f"session-start: pipeline repo not reported ({type(e).__name__})")
+        return ""
 
 
 def brain_index_brief(token: str, source: str) -> str:

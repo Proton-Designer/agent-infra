@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
-from hub.teams import binding, blocking, pipeline, truth
+from hub.teams import binding, blocking, coverage, pipeline, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -68,6 +68,27 @@ async def history(
         raise HTTPException(409, detail={"code": "conflict", "message": "the team has no folder"})
     await truth.mark_history(db, ctx.agent_id, repo)
     return {"repo": repo}
+
+
+class Repo(BaseModel):
+    repo: str = Field(max_length=400)
+    hooks: Literal["ok", "missing"]
+    machine: str = Field(default="", max_length=64)
+    branch: str = Field(default="", max_length=80)
+
+
+@router.post("/v1/pipeline/repo")
+async def register_repo(
+    body: Repo, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """PIPELINE-DERIVE step 8: a session's repository and whether the git hooks are there."""
+    if not truth.ON:
+        raise HTTPException(
+            404, detail={"code": "not_found", "message": "HUB_PIPELINE_TRUTH is off"}
+        )
+    return await coverage.register(
+        db, ctx.agent_id, body.repo, body.hooks, body.machine, body.branch
+    )
 
 
 class Check(BaseModel):
