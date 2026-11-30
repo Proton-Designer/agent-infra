@@ -21,6 +21,7 @@
   }
   function times() { $$(".ctime", list).forEach(function (t) { var s = nice(t.getAttribute("data-dt")); if (s) t.textContent = s; }); }
   times();
+  list.addEventListener("rl:rows", times);  // a fold's rows arrived (rooms-list.js)
 
   // ---------------------------------------------------------------- opening a conversation in place
   function mark(id) {

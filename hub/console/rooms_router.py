@@ -4,6 +4,8 @@ nothing is deleted. Audited with the owner as actor."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
@@ -58,6 +60,19 @@ async def unarchive_room(
 
 
 # ---------------------------------------------------------------- the Chat tab pane and pinning (TASK-191)
+@router.get("/chat/fold/{key}", response_class=HTMLResponse)
+async def chat_fold(
+    key: Literal["a2a", "archive"], request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The rows of one closed fold of the Chat list (the page leaves them out), as they are now."""
+    from hub.console import chat
+    from hub.dashboard.router import render as render_
+
+    view = await chat.chat_view(get_db(request), ctx.agent_id)
+    rows = next(f["rows"] for f in view["folds"] if f["key"] == key)
+    return render_(request, "console/_chat_fold.html", rows=rows, open="")
+
+
 @router.get("/chat/pane/{room_id}", response_class=HTMLResponse)
 async def chat_pane(
     room_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
