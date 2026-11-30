@@ -199,6 +199,7 @@ async def test_explicit_archive_and_unarchive_are_owner_only_audited_and_keep_th
     v = sections(await rooms_view.build(hub.db, "ayman"))
     assert {x["id"]: x["reason"] for x in v["archive"]["rows"]}["dm-duet"] == "archived by you"
     html = (await c.get("/dashboard/channels")).text
+    html += (await c.get("/dashboard/chat/fold/archive")).text  # the closed fold's rows
     assert "Archive" in html and 'hx-post="/dashboard/channels/dm-duet/unarchive"' in html
     # the room is only filed away in the console: the hub still accepts messages (this is not rooms.archived_at)
     assert (await hub.db.fetchone("SELECT archived_at FROM rooms WHERE id='dm-duet'"))[

@@ -21,6 +21,7 @@
   }
   function times() { $$(".ctime", list).forEach(function (t) { var s = nice(t.getAttribute("data-dt")); if (s) t.textContent = s; }); }
   times();
+  list.addEventListener("rl:rows", times);  // a fold's rows arrived (rooms-list.js)
 
   // ---------------------------------------------------------------- opening a conversation in place
   function mark(id) {
@@ -89,6 +90,7 @@
   }
   function setSelecting(on) {
     list.classList.toggle("selecting", on);
+    if (!on) list.dispatchEvent(new CustomEvent("rl:cancel"));  // rooms-list.js: ticks still waiting for rows are dropped
     if (!on) $$(".rl-check", list).forEach(function (c) { c.checked = false; });
     var ev = new Event("change", { bubbles: true }); var first = $(".rl-check", list); if (first && !on) first.dispatchEvent(ev);
     setTimeout(sync, 0);

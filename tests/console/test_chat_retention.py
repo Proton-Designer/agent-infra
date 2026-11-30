@@ -374,7 +374,10 @@ async def test_bulk_delete_is_two_step_enforced_by_the_server(hub):
 async def test_page_has_collapsed_a2a_checkboxes_bar_and_the_dialog(hub):
     await world(hub)
     await retention.run(hub.db, "system", "ayman", ROOT)
-    html = (await (await login(hub)).get("/dashboard/channels")).text
+    c = await login(hub)
+    html = (await c.get("/dashboard/channels")).text
+    for fold in ("a2a", "archive"):  # a closed fold's rows: fetched when needed, part of the page
+        html += (await c.get(f"/dashboard/chat/fold/{fold}")).text
     a2a = html[html.index('<details class="rl-sec rl-fold cfold rl-a2a"') :].split(">", 1)[0]
     assert "open" not in a2a.split()
     for needle in (
