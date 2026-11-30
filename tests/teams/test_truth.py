@@ -171,17 +171,10 @@ async def test_a_branch_no_card_names_makes_its_member_untracked_despite_an_open
         )
     assert ("kg2", E1) in await discipline.scan(hub.db, later)
     assert E1 in await discipline.sweep(hub.db, hub.app.state, later)
-    said = await hub.db.fetchone(
-        "SELECT body FROM messages WHERE json_extract(data,'$.branch')='engineer-1-side'"
-    )
-    assert said["body"].startswith("Pipeline reminder: your branch engineer-1-side is on no card")
-    much_later = later + timedelta(seconds=discipline.NUDGE_EVERY_S + 5)
-    async with hub.db.write() as c:
-        await c.execute(
-            "INSERT INTO audit_log(id, at, agent_id, action) VALUES ('probe2',?,?,'mcp.send')",
-            (truth._iso(much_later), E1),
-        )
-    assert E1 not in await discipline.sweep(hub.db, hub.app.state, much_later)  # once per branch
+    sent = "SELECT COUNT(*) AS n FROM messages WHERE sender_id='system' AND body LIKE '%engineer-1-side%'"
+    assert (await hub.db.fetchone(sent))["n"] == 0  # nobody is messaged
+    said = (await discipline.brief(hub.db, E1))["text"]
+    assert "branch engineer-1-side is on no card" in said
     await card(hub, team, "Side work", "review", "branch engineer-1-side")
     assert (await truth.sweep(hub.db, None))["loose"] == []
 
