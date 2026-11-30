@@ -42,7 +42,7 @@
     e.preventDefault(); root.setAttribute("data-view", "list");
     if (window.history && history.pushState) history.pushState({ chat: "list" }, "", "/dashboard/channels");
   });
-  window.addEventListener("popstate", function () { window.location.reload(); });
+  // back / forward are the shell's (nav.js): it draws the address that is shown
   var cp0 = $(".cp", pane); if (cp0) mark(cp0.getAttribute("data-room"));
 
   // ---------------------------------------------------------------- "+N" pinned tiles

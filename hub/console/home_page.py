@@ -13,6 +13,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import home, needs_card, service
+from hub.console.compress import Compressed
 from hub.console.home_cmd import CommandError, parse_command
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -21,7 +22,9 @@ from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import ask_owner
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 REPLY_MAX = 700
 REPLY_WINDOW_H = 12
 

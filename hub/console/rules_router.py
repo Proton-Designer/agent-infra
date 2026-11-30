@@ -18,10 +18,13 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
 from hub.console import gates_router, service
 from hub.console import rules as view
+from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 async def _chrome(request: Request, ctx: AuthContext) -> dict[str, Any]:

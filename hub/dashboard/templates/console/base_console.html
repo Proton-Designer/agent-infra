@@ -19,7 +19,11 @@
 <link rel="stylesheet" href="{{ asset('composer.css') }}">
 <link rel="stylesheet" href="{{ asset('chat.css') }}">
 <link rel="stylesheet" href="{{ asset('machines.css') }}">
+{# Brain has its own, looser content policy (its graph libraries style inline): it is always loaded whole, in and out #}
+{% if active == "brain" %}<meta name="own-load">{% endif %}
+<meta name="screen-styles">
 {% block styles %}{% endblock %}
+<meta name="screen-styles-end">
 </head>
 <body>
 {% include "console/_os_icons.html" %}
@@ -28,7 +32,7 @@
 <aside class="side">
 <div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
 <nav class="nav" aria-label="Main">
-{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" %}<b class="badge-n" id="nav-needs" title="needs you"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" %}<b class="badge-n" id="nav-needs" title="needs you"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 </nav>
 <div class="side-foot">
 <div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
@@ -50,13 +54,13 @@
 </div>
 </div>
 <nav class="tabbar" aria-label="Main">
-{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" %}<b class="badge-n" id="tab-needs"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
+{% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" %}<b class="badge-n" id="tab-needs"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 <button type="button" data-act="more"{% if active in ("rules","brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
 </nav>
 <div class="sheet-backdrop" data-act="sheet-close"></div>
 <div class="sheet" role="dialog" aria-label="More">
 <div class="grab"></div>
-{% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
+{% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
 <div class="machines in-sheet" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
 <a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
 <button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
@@ -66,6 +70,7 @@
 <aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
 <script src="{{ asset('htmx.min.js') }}"></script>
+<script src="{{ asset('nav.js') }}"></script>
 <script src="{{ asset('fmt.js') }}"></script>
 <script src="{{ asset('os.js') }}"></script>
 <script src="{{ asset('mentions.js') }}"></script>
@@ -73,6 +78,8 @@
 <script src="{{ asset('chat.js') }}"></script>
 <script src="{{ asset('receipts.js') }}"></script>
 <script src="{{ asset('machines.js') }}"></script>
+{# the other screens' own files: nav.js fetches them when the page is idle, so a first visit does not wait for them #}
+<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css rooms-list.css chat-split.css rules.css cc6.css security.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js loose.js team-messages.js rules.js".split() %}{{ asset(f) }} {% endfor %}"></template>
 {% block scripts %}{% endblock %}
 </body>
 </html>

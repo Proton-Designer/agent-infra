@@ -978,7 +978,9 @@
   ["pointerdown", "wheel", "touchstart"].forEach(function (ev) { el.canvas.addEventListener(ev, function () { S.userMoved = true; interactStart(); if (ev === "wheel") interactEnd(); }, { passive: true }); });
   ["pointerup", "pointercancel", "touchend"].forEach(function (ev) { window.addEventListener(ev, function () { if (S.interacting) interactEnd(); }, { passive: true }); });
   window.__bv = { turnView: turnView, panView: panView, resetView: resetView, resetFocus: resetFocus, panMode: panMode, state: S, select: select, fit: fit, setMode: setMode, applyDelta: applyDelta, toggle: function (id) { var n = S.byId[id]; if (n) toggle(n); }, clusters: clustersMode, zoomLevel: zoomLevel };  // for the QA scripts
+  // the shell is leaving this screen (nav.js): let go of the graph and its WebGL context
+  document.addEventListener("hub:leave", function () { if (S.view && S.view._destructor) { try { S.view._destructor(); } catch (e) { /* already gone */ } } S.view = null; });
   resizeOverlay(); requestAnimationFrame(frame); setInterval(status, 5000);
   $("bv-3d").setAttribute("aria-pressed", S.mode === "3d"); $("bv-2d").setAttribute("aria-pressed", S.mode === "2d");
-  load(false).then(function () { stream(); libFeed(); });
+  load(false).then(function () { if (!root.isConnected) return; stream(); libFeed(); });
 })();

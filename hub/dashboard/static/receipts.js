@@ -108,6 +108,7 @@
   setInterval(function () { feeds().forEach(function (ul) { if (ul.__live && !doc.hidden) refresh(ul); }); }, 60000);  // "working" fades after ~10 min of silence
   doc.addEventListener("visibilitychange", function () { if (!doc.hidden) all(100); });
   doc.addEventListener("DOMContentLoaded", scan);
+  doc.addEventListener("hub:enter", function () { if (es && es.readyState === 2) es = null; scan(); });  // nav.js closed the stream with the old screen
   if (doc.readyState !== "loading") scan();
   doc.body && doc.body.addEventListener("htmx:afterSwap", function () { setTimeout(scan, 50); });
   window.Receipts = { refresh: all, summary: summary };

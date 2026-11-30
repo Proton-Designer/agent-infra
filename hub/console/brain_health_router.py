@@ -8,11 +8,14 @@ from fastapi.responses import HTMLResponse
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext, get_db
 from hub.console import brain_health as bh
+from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import render
 from hub.db.audit import audit
 
-router = APIRouter(prefix="/dashboard/brain", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard/brain", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 @router.get("/health", response_class=HTMLResponse)

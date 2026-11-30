@@ -17,6 +17,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import brain, channels, service
 from hub.console.brain_graph import feed_of
+from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, render
 from hub.db.util import now
@@ -26,7 +27,9 @@ from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
 
-router = APIRouter(prefix="/dashboard/brain", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard/brain", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 LIBRARIAN = "librarian"
 NOSTORE = {"Cache-Control": "no-store"}
 

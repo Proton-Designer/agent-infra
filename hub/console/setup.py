@@ -22,6 +22,7 @@ from hub.db.conn import Database
 SEEN_DAYS = 7
 REMOTE_TTL_S = 120.0
 PROBE_TIMEOUT_S = 5.0  # each probe command
+PAGE_WAIT_S = 0.15  # how long the Setup page waits for the very first probe
 OVERALL_TIMEOUT_S = 8.0  # the whole probe, for an injected or misbehaving one
 COUNT_TTL_S = 30.0
 REPO = Path(__file__).resolve().parents[2]
@@ -210,9 +211,12 @@ async def _call_probe(fn: Any) -> dict[str, Any]:
     )  # an injected sync probe
 
 
-async def remote_state(app_state: Any) -> dict[str, Any]:
+async def remote_state(app_state: Any, wait: float | None = None) -> dict[str, Any]:
     """Cached for REMOTE_TTL_S and SINGLE-FLIGHT: concurrent page loads share one probe run, and a hung tailscale
-    costs a page at most OVERALL_TIMEOUT_S (then it shows "unknown"), never a stuck request."""
+    costs a caller at most OVERALL_TIMEOUT_S (then it shows "unknown"), never a stuck request.
+
+    With `wait` (the page: a tap on its tab) the caller is not held for the probe: the last answer comes back at once while
+    the next one runs behind it, and with none yet it waits that long at most."""
     st = getattr(app_state, "setup_remote_state", None)
     if st is None:
         st = app_state.setup_remote_state = {"at": None, "val": {}, "task": None}
@@ -231,14 +235,18 @@ async def remote_state(app_state: Any) -> dict[str, Any]:
             return val
 
         st["task"] = asyncio.ensure_future(refresh())
+    if wait is not None and st["at"] is not None:
+        return st["val"]  # the page asks again every 15 s
     try:
-        return await asyncio.wait_for(asyncio.shield(st["task"]), OVERALL_TIMEOUT_S + 1)
+        return await asyncio.wait_for(
+            asyncio.shield(st["task"]), OVERALL_TIMEOUT_S + 1 if wait is None else wait
+        )
     except Exception:
         return {}
 
 
-async def remote_section(app_state: Any) -> list[dict[str, Any]]:
-    r = await remote_state(app_state)
+async def remote_section(app_state: Any, wait: float | None = None) -> list[dict[str, Any]]:
+    r = await remote_state(app_state, wait)
     out = []
     for key, label, port in (
         ("ssh", "Remote login (ssh)", "ssh"),
@@ -274,14 +282,16 @@ async def remote_section(app_state: Any) -> list[dict[str, Any]]:
     return out
 
 
-async def setup_view(db: Database, app_state: Any, now: datetime | None = None) -> dict[str, Any]:
+async def setup_view(
+    db: Database, app_state: Any, now: datetime | None = None, wait: float | None = None
+) -> dict[str, Any]:
     sections = [
         {"title": "Cloud apps", "blurb": "Connect them to the public MCP endpoint; you approve each one on the Security page.",
          "items": await apps_section(db, app_state, now)},
         {"title": "MacBook", "blurb": "", "items": await macbook_section(db, now)},
         {"title": "Alerts", "blurb": "", "items": [await ntfy_section(db)]},
         {"title": "Remote login", "blurb": "Optional; checked from the Mini and cached for two minutes.",
-         "items": await remote_section(app_state)},
+         "items": await remote_section(app_state, wait)},
     ]  # fmt: skip
     items = [i for s in sections for i in s["items"]]
     left = sum(1 for i in items if i["counted"] and i["state"] == "todo")

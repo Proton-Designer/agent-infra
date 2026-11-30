@@ -9,10 +9,13 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import service, setup
+from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 @router.get("/setup", response_class=HTMLResponse)
@@ -27,7 +30,7 @@ async def setup_page(request: Request) -> Response:
     return render(
         request,
         "console/setup.html",
-        view=await setup.setup_view(db, request.app.state),
+        view=await setup.setup_view(db, request.app.state, wait=setup.PAGE_WAIT_S),
         bar=bar,
         paused=bar["paused"],
         active="setup",
@@ -39,5 +42,5 @@ async def setup_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
     return render(
         request,
         "console/_setup.html",
-        view=await setup.setup_view(get_db(request), request.app.state),
+        view=await setup.setup_view(get_db(request), request.app.state, wait=setup.PAGE_WAIT_S),
     )

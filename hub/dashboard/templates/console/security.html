@@ -62,5 +62,5 @@
 {% include "console/_audit.html" %}
 </section>
 <aside id="drawer" data-agent-host class="drawer" aria-live="polite"></aside>
-<script src="{{ asset('agents.js') }}"></script>
 {% endblock %}
+{% block scripts %}<script src="{{ asset('agents.js') }}"></script>{% endblock %}

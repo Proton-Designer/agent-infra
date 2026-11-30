@@ -23,6 +23,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import loose, service, team_messages
 from hub.console import teams_data as td
+from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
@@ -36,7 +37,9 @@ from hub.teams.service import (
     MAX_MEMBERS,
 )  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
 
-router = APIRouter(prefix="/dashboard", tags=["teams"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["teams"], include_in_schema=False, route_class=Compressed
+)
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 # hub_teams.teardown names it so (ARCHIVE_PREFIX + date, -n when taken)

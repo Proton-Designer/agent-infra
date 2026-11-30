@@ -16,6 +16,7 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
 from hub.console import brain, dod, security, service
 from hub.console import confirm as step2
+from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import _oauth_view, _owner_or_redirect, _paused, render
@@ -24,7 +25,9 @@ from hub.dashboard.router import _oauth_view, _owner_or_redirect, _paused, rende
 # policy blocks. Only STYLES are relaxed, and only on this page: scripts stay `self` (no inline, no eval), as do connections and frames.
 BRAIN_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'"
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 async def _chrome(request: Request, ctx: AuthContext, active: str) -> dict:
