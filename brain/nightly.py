@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
+import subprocess
+import sys
+import time
 from collections import Counter
 from typing import Any
 
@@ -21,6 +25,34 @@ DEAD_LIMIT = 5.0  # percent
 FINDINGS_LIMIT = 40
 TOKEN_WEEKS = 4  # weekly rises in a row
 IDS_IN_NOTICE = 10
+REBUILD_TRIES = 2  # a Mac that dozes mid-run leaves a Drive socket to time out: one more try
+CAFFEINATE = "/usr/bin/caffeinate"
+SLEPT_S = 30.0  # more sleep than this inside a run and its timeouts are the sleep's
+SLEEP_SHAPED = ("TimeoutError", "ConnectionError")  # what a socket does across a sleep
+
+
+def slept_total() -> float:
+    """Seconds this Mac has spent asleep since boot: the clock that counts sleep minus the one that does not (macOS). 0 elsewhere."""
+    raw, up = getattr(time, "CLOCK_MONOTONIC_RAW", None), getattr(time, "CLOCK_UPTIME_RAW", None)
+    if raw is None or up is None:
+        return 0.0
+    return time.clock_gettime(raw) - time.clock_gettime(up)
+
+
+def stay_awake() -> subprocess.Popen[bytes] | None:
+    """Keep the Mac from sleeping while this process lives (it runs in a 03:30 maintenance wake of a few seconds otherwise).
+    caffeinate ends by itself when we do (-w). None where there is no caffeinate."""
+    if sys.platform != "darwin" or not os.path.exists(CAFFEINATE):
+        return None
+    try:
+        return subprocess.Popen(  # noqa: S603 (fixed argv)
+            [CAFFEINATE, "-i", "-s", "-w", str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        log.warning("caffeinate did not start")
+        return None
 
 
 def _pct(part: int, whole: int) -> float:
@@ -100,13 +132,24 @@ async def run(
     usage_db: str,
     notify: Any,  # async (kind, numbers, ids) -> bool
     now: dt.datetime,
+    can_tell: bool = True,  # False: no hub is configured, so no notice can ever leave
 ) -> dict[str, Any]:
     """One night. Returns the stored row. A step that fails is recorded in the row (class name only); the others still run."""
     day, errors = now.date().isoformat(), []
     differences: int | None = None
     notices: list[tuple[str, dict[str, float], list[str]]] = []
+    if not can_tell:
+        errors.append("notices:not_configured")
+    asleep_before = slept_total()
     try:
-        built = await rebuild_diff.build_in_memory(drive, root_id, strict, abstract)
+        for attempt in range(1, REBUILD_TRIES + 1):
+            try:
+                built = await rebuild_diff.build_in_memory(drive, root_id, strict, abstract)
+                break
+            except (TimeoutError, ConnectionError) as e:
+                if attempt == REBUILD_TRIES:
+                    raise
+                log.warning("rebuild_diff: %s, trying again", type(e).__name__)
         lines = rebuild_diff.diff(await graph.snapshot(), built)
         differences = len(lines)
         if lines:
@@ -122,12 +165,18 @@ async def run(
     row["open_findings"] = findings.counts(state_path)
     row["tokens_per_call"] = doctor.report(usage_db, 1).get("tokens_per_call") or {}
     row["rebuild_differences"] = differences
+    if (slept := slept_total() - asleep_before) > SLEPT_S:  # said as sleep, never as an error
+        row["slept_s"] = int(slept)
+        log.warning("ran during sleep/DarkWake: the Mac slept %d s inside this run", slept)
     row["errors"] = errors
     history = [r for r in await state.scorecards(60) if r["day"] < day]
     await state.put_scorecard(day, row)
     notices += [(kind, numbers, []) for kind, numbers in alarms(history, row)]
     if errors:  # a step that fails every night must not only sit in a log
-        notices.append(("nightly_failed", {"value": len(errors)}, []))
+        # timeouts in a night the Mac slept are told as sleep, under their own weekly key: they never use up "nightly_failed"
+        asleep = "slept_s" in row and all(e.rsplit(":", 1)[-1] in SLEEP_SHAPED for e in errors)
+        kind = "nightly_slept" if asleep else "nightly_failed"
+        notices.append((kind, {"value": len(errors)}, []))
     for kind, numbers, ids in notices:
         if not await notify(kind, numbers, ids):
             log.warning("notice not delivered: %s", kind)  # tried again by the next night
@@ -144,9 +193,15 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
         else None
     )
 
+    if hub is None:
+        log.error(
+            "NO NOTICES CAN BE SENT: BRAIN_HUB_URL and BRAIN_HUB_TOKEN_FILE are not both set; Ayman will hear nothing"
+        )
+
     async def notify(kind: str, numbers: dict[str, float], ids: list[str]) -> bool:
         return hub is not None and await hub.notice(kind, numbers, ids)
 
+    awake = stay_awake()
     graph = state = None
     try:
         _indexer, graph, state, _events, drive = await build(settings)
@@ -161,6 +216,7 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
             usage_db=usage_db,
             notify=notify,
             now=now or dt.datetime.now().astimezone(),
+            can_tell=hub is not None,
         )
     except Exception:  # the whole night failed (no Drive, no graph): Ayman hears of that too
         await notify("nightly_failed", {"value": 1}, [])
@@ -172,3 +228,6 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
             await graph.close()
         if hub is not None:
             await hub.close()
+        if awake is not None:
+            awake.terminate()
+            awake.wait()

@@ -184,6 +184,7 @@ def nightly() -> None:
     typer.echo(
         f"nightly {row['day']}: {row['notes']} notes, {row['rebuild_differences']} rebuild differences, "
         f"errors: {', '.join(row['errors']) or 'none'}"
+        + (f", ran during sleep ({row['slept_s']} s)" if "slept_s" in row else "")
     )
     raise typer.Exit(1 if row["errors"] else 0)
 

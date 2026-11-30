@@ -66,7 +66,7 @@ class Rig:
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
             "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "REDTEAM_DUE": str(self.bin / "redteam_due"),
-            "SECURITY": str(self.bin / "security"), **env,
+            "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", **env,
         }  # fmt: skip
         e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
         e.pop("HUB_TOKEN_SELFTEST", None)
@@ -341,3 +341,62 @@ def test_an_existing_snapshot_directory_is_never_chmoded(rig):
     r = rig.run(AGENT_INFRA_DATA=str(rig.tmp / "shared"))
     assert r.returncode == 0, r.stdout + r.stderr
     assert (d / "last-dod.json").exists() and stat.S_IMODE(d.stat().st_mode) == 0o755
+
+
+def test_the_task_check_waits_for_a_restarting_hub_and_gives_up_in_time(monkeypatch):
+    spec = importlib.util.spec_from_file_location("st_task", ROOT / "scripts" / "selftest_task.py")
+    assert spec and spec.loader
+    task = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(task)
+    asked: list[str] = []
+    clock = [0.0]
+    down = [3]
+
+    class Ok:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(url, timeout):
+        asked.append(url)
+        if down[0]:
+            down[0] -= 1
+            raise OSError("refused")
+        return Ok()
+
+    def sleep(s):
+        clock[0] += s
+
+    monkeypatch.setattr(task.urllib.request, "urlopen", urlopen)
+    how = {"sleep": sleep, "clock": lambda: clock[0]}
+    assert task.wait_for_hub("http://127.0.0.1:1/mcp", 90, **how) is True
+    assert asked == ["http://127.0.0.1:1/healthz"] * 4
+    down[0] = 10**6
+    assert task.wait_for_hub("http://127.0.0.1:1/mcp", 10, **how) is False
+
+
+@pytest.mark.parametrize("failed, slept, said", [(True, 600, True), (True, 0, False), (False, 600, False)])  # fmt: skip
+def test_a_failure_during_sleep_is_said_to_be_one(rig, failed, slept, said):
+    probe = rig.tmp / "slept"  # first call 0, then `slept`
+    probe.write_text(
+        f"#!/bin/sh\nif [ -e {probe}.seen ]; then echo {slept}; else : > {probe}.seen; echo 0; fi\n"
+    )
+    probe.chmod(0o755)
+    if failed:
+        rig.fail("tsx")
+    r = rig.run(SLEPT=str(probe))
+    assert r.returncode == (1 if failed else 0), r.stdout + r.stderr
+    posted = rig.posted.read_text()
+    assert ("ran-during-sleep NOTE" in posted) is said
+    assert posted.count("FAIL") == int(failed)  # sleep is never one more failure
+
+
+def test_the_summary_says_sleep_without_counting_it():
+    results = "dod-check FAIL\nbackup-drill PASS\nran-during-sleep NOTE\n"
+    items = sp.parse_results(results)
+    assert items == [("dod-check", False), ("backup-drill", True)]
+    text = sp.compose(items, slept=True)
+    assert "FAIL (1/2)" in text and text.endswith(" · ran during sleep")
+    assert "sleep" not in sp.compose(items)

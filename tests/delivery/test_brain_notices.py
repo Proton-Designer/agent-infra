@@ -43,3 +43,18 @@ async def test_a_brain_notice_is_for_ayman_once_a_week_and_only_from_the_indexer
         assert [(r["room_id"], r["body"]) for r in rows] == [
             (system_posts.OWNER_ROOM, "Brain: dead links are at 7.5% (line: 5%). Ids: abc_1-2")
         ]
+
+
+async def test_a_slept_night_has_its_own_key_and_leaves_a_real_failure_to_be_told(tmp_path):
+    from hub.config import Settings
+    from hub.delivery.brain_notices import router
+
+    async with hub(tmp_path) as (c, db):
+        app = c._transport.app  # type: ignore[attr-defined]
+        app.include_router(router)
+        app.state.settings = Settings(_env_file=None, librarian_updates_sender="carol")  # type: ignore[call-arg]
+        for kind in ("nightly_slept", "nightly_failed"):
+            r = await c.post(
+                "/v1/brain/notices", json={"kind": kind, "value": 1}, headers=as_("carol")
+            )
+            assert r.json() == {"posted": True, "already_told": False}, (kind, r.text)

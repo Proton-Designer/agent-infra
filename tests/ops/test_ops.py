@@ -236,6 +236,19 @@ def test_service_wiring_cannot_be_overridden_and_binds_loopback(tmp_path):
     assert service_env("brain-indexer", lay, {})["BRAIN_HEALTHZ_HOST"] == "127.0.0.1"
 
 
+def test_the_brain_indexer_gets_its_hub_token_path_when_the_file_exists(tmp_path):
+    """SELFCHECKS: without it the nightly and the indexer could tell nobody anything. The path only, never the value."""
+    lay = lay_for(tmp_path)
+    site = {"BRAIN_HUB_TOKEN_FILE": "", "BRAIN_HUB_URL": ""}
+    assert service_env("brain-indexer", lay, site)["BRAIN_HUB_TOKEN_FILE"] == ""
+    tok = secret(lay.secrets / "brain_indexer_hub_token", "not-a-real-token")
+    env = service_env("brain-indexer", lay, site)
+    assert env["BRAIN_HUB_TOKEN_FILE"] == str(tok)
+    assert env["BRAIN_HUB_URL"] == "http://127.0.0.1:8700"
+    assert "not-a-real-token" not in env.values()
+    assert "BRAIN_HUB_TOKEN_FILE" not in service_env("hub", lay, {})
+
+
 def test_ops_run_dry_run_checks_then_prints_without_secrets(tmp_path, monkeypatch, capsys):
     lay = lay_for(tmp_path)
     monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))

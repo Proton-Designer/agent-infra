@@ -16,10 +16,35 @@ import json
 import os
 import secrets
 import sys
+import time
+import urllib.request
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 Call = Callable[[str, dict[str, Any]], Awaitable[Any]]
+
+
+HUB_WAIT_S = 90.0  # a deploy restarts the hub for about 20 s; a run that lands there waits instead of failing
+
+
+def wait_for_hub(
+    url: str,
+    wait_s: float = HUB_WAIT_S,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Wait until the hub answers /healthz (`url` is its /mcp). False after `wait_s`; the check then runs and fails as it would."""
+    health = url.removesuffix("/mcp") + "/healthz"
+    deadline = clock() + wait_s
+    while True:
+        try:
+            with urllib.request.urlopen(health, timeout=5):  # noqa: S310 (main() allows only https or loopback)
+                return True
+        except OSError:
+            if clock() >= deadline:
+                return False
+            sleep(2.0)
 
 
 async def _refused(call: Call, name: str, args: dict[str, Any]) -> bool:
@@ -130,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     with contextlib.suppress(KeyboardInterrupt):
+        wait_for_hub(a.url)
         return asyncio.run(main_async(a.url, token))
     return 2
 

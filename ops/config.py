@@ -206,6 +206,12 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
             "BRAIN_STATE_PATH": str(lay.indexer_db),
             "BRAIN_NEO4J_PASSWORD_FILE": str(sec / "neo4j_password"),
         }
+        hub_token = sec / "brain_indexer_hub_token"  # the PATH only: nothing here reads it
+        if hub_token.is_file():  # without it the indexer and the nightly can tell nobody anything
+            env |= {
+                "BRAIN_HUB_URL": "http://127.0.0.1:8700",
+                "BRAIN_HUB_TOKEN_FILE": str(hub_token),
+            }
     return env
 
 

@@ -23,13 +23,20 @@ TEXT = {
     "findings": "Brain: {value:g} open findings (line: 40).",
     "index_tokens": "Brain: the index has grown four weeks running ({was:g} to {value:g} tokens).",
     "nightly_failed": "Brain nightly failed ({value:g} step(s)). See brain-nightly.log on the Mini.",
+    "nightly_slept": "Brain nightly ran while the Mac slept: {value:g} step(s) did not finish. Not counted as a failure.",
 }
 DriveId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
 
 
 class Notice(BaseModel):
     kind: Literal[
-        "rebuild_diff", "orphans", "dead_links", "findings", "index_tokens", "nightly_failed"
+        "rebuild_diff",
+        "orphans",
+        "dead_links",
+        "findings",
+        "index_tokens",
+        "nightly_failed",
+        "nightly_slept",
     ]
     value: float = Field(ge=0, le=1e9)
     was: float = Field(default=0, ge=0, le=1e9)
