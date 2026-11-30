@@ -177,7 +177,8 @@ def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(
     (rig.data / "hub").mkdir(parents=True)
     rig.data.chmod(0o700)
     (rig.data / "hub").chmod(0o700)
-    (rig.data / "hub" / "hub.db").write_text("")  # `prod.sh hub` needs it; the fake uv never opens it
+    # `prod.sh hub` needs the file; the fake uv never opens it
+    (rig.data / "hub" / "hub.db").write_text("")
     assert rig.run("deploy", rig.a).returncode == 0
     (rig.tmp / "bad_sha").write_text(rig.b)  # brain-mcp... every service is unhealthy on B
     r = rig.run("deploy", rig.b)
