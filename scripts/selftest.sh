@@ -26,6 +26,15 @@ if [ -z "$TOKEN" ]; then
 fi
 export HUB_TOKEN_SELFTEST="$TOKEN"
 
+# A 04:30 run on a sleeping Mac gets a DarkWake of seconds: stay awake for as long as this script lives, and when something
+# failed and the Mac slept all the same, say so (CAFFEINATE="" switches the first off; SLEPT overrides the probe in tests).
+CAFFEINATE="${CAFFEINATE-/usr/bin/caffeinate}"
+if [ -n "$CAFFEINATE" ] && [ -x "$CAFFEINATE" ]; then "$CAFFEINATE" -i -s -w $$ >/dev/null 2>&1 </dev/null & fi
+slept() {  # seconds asleep since boot (macOS); 0 when it cannot be told
+  if [ -n "${SLEPT:-}" ]; then "$SLEPT"; return; fi
+  "${PYTHON3:-python3}" -c 'import time; print(int(time.clock_gettime(time.CLOCK_MONOTONIC_RAW) - time.clock_gettime(time.CLOCK_UPTIME_RAW)))' 2>/dev/null || echo 0
+}
+SLEPT_BEFORE="$(slept)"
 RESULTS="$(mktemp "${TMPDIR:-/tmp}/selftest.XXXXXX")"; trap 'rm -f "$RESULTS"' EXIT
 bad=0
 item() {  # item NAME cmd...  : run it, throw its output away, record NAME PASS|FAIL
@@ -54,6 +63,9 @@ dod_item
 item backup-drill "$DRILL_BACKUP" --yes
 item funnel-exposure "$TSX" check
 HUB_TOKEN_ADMIN="$TOKEN" item task-roundtrip "$TASKCHECK"   # the check reads the token from its environment
+if [ "$bad" != 0 ] && [ $(($(slept) - SLEPT_BEFORE)) -gt 30 ] 2>/dev/null; then
+  echo "ran-during-sleep FAIL" >>"$RESULTS"   # the FAILs above are probably the sleep's, not the checks'
+fi
 
 echo "selftest:" "$(tr '\n' ' ' <"$RESULTS")"   # names + PASS/FAIL only
 post() {

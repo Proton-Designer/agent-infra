@@ -115,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with contextlib.suppress(KeyboardInterrupt):
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from selftest_task import wait_for_hub
+
+            wait_for_hub(a.url)
             asyncio.run(post_live(a.url, token, text))
             print("selftest_post: posted to #ops")
             return 0

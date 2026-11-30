@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+import pytest
+
 from brain import nightly
 from brain.drive import FakeDrive
 from brain.indexer import Indexer
@@ -120,3 +122,95 @@ async def test_a_night_compares_records_one_row_and_tells_with_ids_only(tmp_path
     await state.reset()  # a rebuild keeps the history
     assert len(await state.scorecards(14)) == 1
     await state.close()
+
+
+async def _night(tmp_path, drive, root, notify, **how):
+    state = await IndexerState.open(str(tmp_path / "indexer.db"))
+    graph = FakeGraph()
+
+    async def snap():
+        return ({}, set())
+
+    graph.snapshot = snap  # type: ignore[attr-defined]
+    try:
+        return await nightly.run(drive=drive, graph=graph, state=state, root_id=root, strict=False,
+                                 state_path=str(tmp_path / "indexer.db"), usage_db=str(tmp_path / "no.db"),
+                                 notify=notify, now=NOW, **how)  # fmt: skip
+    finally:
+        await state.close()
+
+
+@pytest.mark.parametrize("timeouts, errors", [(1, []), (2, ["rebuild_diff:TimeoutError"])])
+async def test_a_rebuild_that_times_out_is_tried_once_more(tmp_path, monkeypatch, timeouts, errors):
+    left = [timeouts]
+    real = nightly.rebuild_diff.build_in_memory
+
+    async def flaky(*a):
+        if left[0]:
+            left[0] -= 1
+            raise TimeoutError
+        return await real(*a)
+
+    monkeypatch.setattr(nightly.rebuild_diff, "build_in_memory", flaky)
+    drive = FakeDrive()
+
+    async def notify(kind, numbers, ids):
+        return True
+
+    got = await _night(tmp_path, drive, drive.add_folder("Brain"), notify)
+    assert got["errors"] == errors
+
+
+async def test_a_night_with_no_hub_says_so_in_its_row(tmp_path):
+    drive = FakeDrive()
+
+    async def notify(kind, numbers, ids):
+        return False
+
+    root = drive.add_folder("Brain")
+    got = await _night(tmp_path, drive, root, notify, can_tell=False)
+    assert got["errors"] == ["notices:not_configured"]
+
+
+async def test_run_live_without_a_hub_logs_it_as_an_error_and_stays_awake(monkeypatch, caplog):
+    import brain.service
+    from brain.config import BrainSettings
+
+    async def no_build(settings):
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(brain.service, "build", no_build)
+    spawned: list = []
+
+    class Proc:
+        def __init__(self, argv, **kw):
+            spawned.append(argv)
+
+        def terminate(self):
+            spawned.append("terminated")
+
+        def wait(self):
+            pass
+
+    monkeypatch.setattr(nightly.subprocess, "Popen", Proc)
+    monkeypatch.setattr(nightly.sys, "platform", "darwin")
+    monkeypatch.setattr(nightly.os.path, "exists", lambda p: True)
+    with pytest.raises(RuntimeError):
+        await nightly.run_live(
+            BrainSettings(_env_file=None, hub_url="", hub_token_file=""), "no.db"  # type: ignore[call-arg]
+        )  # type: ignore[call-arg]
+    assert any(r.levelname == "ERROR" and "NO NOTICES" in r.message for r in caplog.records)
+    assert spawned[0][:4] == [nightly.CAFFEINATE, "-i", "-s", "-w"] and spawned[-1] == "terminated"
+
+
+@pytest.mark.parametrize("slept, errors", [(5.0, []), (900.0, ["ran_during_sleep"])])
+async def test_a_night_the_mac_slept_through_says_so(tmp_path, monkeypatch, slept, errors):
+    clock = iter([100.0, 100.0 + slept])
+    monkeypatch.setattr(nightly, "slept_total", lambda: next(clock))
+    drive = FakeDrive()
+
+    async def notify(kind, numbers, ids):
+        return True
+
+    got = await _night(tmp_path, drive, drive.add_folder("Brain"), notify)
+    assert got["errors"] == errors
