@@ -1,0 +1,21 @@
+name: standup
+description: >-
+  Use for a team status: done, doing, blocked and in review per agent, read from the pipeline, one line each.
+owner: agent-hub
+side_effect: read
+timeout_s: 60
+success_check: ok
+est_tokens_saved: 3000
+input:
+  type: object
+  additionalProperties: false
+  properties:
+    team: {type: string, maxLength: 80}
+    hours: {type: integer, minimum: 1, maximum: 168}
+output:
+  type: object
+  required: [ok, team, lines]
+  properties:
+    ok: {type: boolean}
+    team: {type: string}
+    lines: {type: array, items: {type: string}, maxItems: 60}
