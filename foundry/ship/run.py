@@ -4,10 +4,18 @@ check or deploy it stops and says what is on main and what is live. Nothing is r
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+# the check and the deploy get neither the runner's import path (the tests could import another checkout's code) nor the
+# caller's hub token and session; the merge keeps them, for its git hooks
+NOT_FOR_STEPS = (
+    "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "HUB_TOKEN", "HUB_TOKEN_FILE", "CLAUDE_CODE_SESSION_ID", "NEO4J_TEST_URI",
+    "FOUNDRY_SCRIPTS", "FOUNDRY_STATE",
+)  # fmt: skip
 
 
 class Stop(Exception):
@@ -31,9 +39,11 @@ def _job(repo: str, kind: str, command: list[str]) -> list[str]:
 
 
 def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
+    env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_STEPS}
+    env["JARVIS_MUTE"] = "1"
     with log.open("w") as out:
         return subprocess.run(
-            _job(repo, kind, command), cwd=repo, stdout=out, stderr=subprocess.STDOUT, check=False
+            _job(repo, kind, command), cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
         ).returncode == 0  # fmt: skip
 
 

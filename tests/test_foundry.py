@@ -212,6 +212,12 @@ def shippable(
     return repo, sha
 
 
+LEAD = {
+    "/v1/agents/me": {"agent_id": "kg-lead", "kind": "claude_code"},
+    "/v1/teams": {"teams": [{"id": "kg", "lead_agent_id": "kg-lead"}]},
+}
+
+
 def ship(repo: Path, sha: str, **more: Any) -> dict[str, Any]:
     foundry.approve("ship", "lead")
     return foundry.run(
@@ -219,7 +225,10 @@ def ship(repo: Path, sha: str, **more: Any) -> dict[str, Any]:
     )
 
 
-def test_ship_says_what_it_would_do_then_does_it_with_the_card_trailer(box, tmp_path, monkeypatch):
+def test_ship_says_what_it_would_do_then_does_it_with_the_card_trailer(
+    box, hub, tmp_path, monkeypatch
+):
+    hub.api = LEAD
     repo, sha = shippable(tmp_path, monkeypatch)
     before = git(repo, "rev-parse", "HEAD")
     got = ship(repo, sha)
@@ -237,7 +246,10 @@ def test_ship_says_what_it_would_do_then_does_it_with_the_card_trailer(box, tmp_
     assert "already on main" in ship(repo, sha, execute=True)["output"]["line"]
 
 
-def test_ship_stops_at_the_first_failure_and_says_where_things_stand(box, tmp_path, monkeypatch):
+def test_ship_stops_at_the_first_failure_and_says_where_things_stand(
+    box, hub, tmp_path, monkeypatch
+):
+    hub.api = LEAD
     repo, sha = shippable(tmp_path, monkeypatch, check="false")
     got = ship(repo, sha, execute=True)
     assert (
@@ -249,8 +261,9 @@ def test_ship_stops_at_the_first_failure_and_says_where_things_stand(box, tmp_pa
 
 
 def test_ship_aborts_a_conflicting_merge_and_refuses_a_dirty_or_other_branch(
-    box, tmp_path, monkeypatch
+    box, hub, tmp_path, monkeypatch
 ):
+    hub.api = LEAD
     repo, sha = shippable(tmp_path, monkeypatch)
     (repo / "work").write_text("other")
     git(repo, "add", "work")
@@ -264,3 +277,59 @@ def test_ship_aborts_a_conflicting_merge_and_refuses_a_dirty_or_other_branch(
     (repo / "work").write_text("other")
     git(repo, "switch", "-q", "work")
     assert "not on main" in ship(repo, sha, execute=True)["output"]["line"]
+
+
+def test_ship_check_and_deploy_get_no_token_session_or_import_path(box, hub, tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    for key in ("HUB_TOKEN_FILE", "CLAUDE_CODE_SESSION_ID", "NEO4J_TEST_URI"):
+        monkeypatch.setenv(key, "leak")
+    monkeypatch.delenv("JARVIS_MUTE", raising=False)
+    hub.api = LEAD
+    repo, sha = shippable(
+        tmp_path, monkeypatch, check=f"env > {seen}.check", deploy=f"env > {seen}.deploy"
+    )
+    assert ship(repo, sha, execute=True)["ok"]
+    for step in ("check", "deploy"):
+        env = dict(
+            line.split("=", 1)
+            for line in Path(f"{seen}.{step}").read_text().splitlines()
+            if "=" in line
+        )
+        assert env["JARVIS_MUTE"] == "1", step
+        assert not {
+            "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "HUB_TOKEN", "HUB_TOKEN_FILE", "CLAUDE_CODE_SESSION_ID",
+            "NEO4J_TEST_URI", "FOUNDRY_STATE",
+        } & set(env), step  # fmt: skip
+
+
+def test_only_a_lead_really_ships_while_the_dry_run_stays_open(box, hub, tmp_path, monkeypatch):
+    hub.api = {
+        "/v1/agents/me": {"agent_id": "kg-eng", "kind": "claude_code"},
+        "/v1/teams": LEAD["/v1/teams"],
+    }
+    repo, sha = shippable(tmp_path, monkeypatch)
+    before = git(repo, "rev-parse", "HEAD")
+    assert ship(repo, sha)["ok"]
+    assert log(tmp_path)[-1]["est_tokens_saved"] == 0  # a dry run saved nothing
+    with pytest.raises(foundry.Refused, match="only Ayman or a team lead"):
+        ship(repo, sha, execute=True)
+    assert git(repo, "rev-parse", "HEAD") == before and not (repo / "deployed").exists()
+
+
+@pytest.mark.parametrize("what", ["a symlinked file", "a symlinked folder", "a sourceless pyc"])
+def test_the_hash_cannot_be_walked_around(what, box, tmp_path):
+    folder = box / "standup"
+    foundry.approve("standup", "lead")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "helper.py").write_text("X = 1")
+    if what == "a sourceless pyc":
+        (folder / "helper.pyc").write_bytes(b"code")
+        with pytest.raises(foundry.Refused, match="not approved"):
+            foundry.run("standup", {})
+        return
+    target = outside if what == "a symlinked folder" else outside / "helper.py"
+    (folder / "helper").symlink_to(target)
+    for does in (lambda: foundry.run("standup", {}), lambda: foundry.approve("standup", "lead")):
+        with pytest.raises(foundry.Refused, match="symlink"):
+            does()

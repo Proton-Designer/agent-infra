@@ -8,6 +8,9 @@ input and output JSON schema, success_check = the output field that must be true
     foundry approve <name>                records the folder's content hash (Ayman or a team lead)
 
 A script runs only while its folder's hash is the approved one: change one byte and it is refused until approved again. The
+hash covers the script's own folder only (every file outside __pycache__; symlinks are refused), not foundry/, hubkit/ or the
+programs a script calls. A script that cannot be undone (side_effect irreversible) also needs Ayman or a team lead to RUN it;
+its dry run (an `execute` input that is not true) stays open. The
 approval file is a file on this machine, written by a command that checks who asks; it stops a script that changed from
 running unnoticed, it is not a wall against a process that sets out to forge it."""
 
@@ -26,6 +29,8 @@ from typing import Any
 
 import jsonschema
 import yaml
+
+from hubkit import Hub
 
 REPO = Path(__file__).resolve().parent.parent
 SIDE_EFFECTS = ("read", "local_write", "external_write", "irreversible")
@@ -68,14 +73,17 @@ def manifest(name: str) -> dict[str, Any]:
 
 
 def digest(name: str) -> str:
-    """sha256 of every file in the script's folder (names and bytes), bytecode apart."""
+    """sha256 of every file in the script's folder (names and bytes), __pycache__ apart. A symlink is refused: what it points
+    to could change without changing the hash."""
     folder = scripts_dir() / name
     h = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file() or p.is_symlink()):
+    for path in sorted(folder.rglob("*")):
         rel = path.relative_to(folder).as_posix()
-        if "__pycache__" in rel.split("/") or rel.endswith(".pyc"):
+        if path.is_symlink():
+            raise Refused(f"{name}: {rel} is a symlink; a script folder holds plain files only")
+        if not path.is_file() or "__pycache__" in rel.split("/"):
             continue
-        data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        data = path.read_bytes()
         h.update(f"{rel}\0{len(data)}\0".encode() + data)
     return h.hexdigest()
 
@@ -95,7 +103,9 @@ def may_approve(hub: Any) -> str:
         return me["agent_id"]
     if any(t.get("lead_agent_id") == me["agent_id"] for t in hub.teams()):
         return me["agent_id"]
-    raise Refused(f"only Ayman or a team lead approves a script; you are {me['agent_id']}")
+    raise Refused(
+        f"only Ayman or a team lead approves a script, or runs one that cannot be undone; you are {me['agent_id']}"
+    )
 
 
 def approve(name: str, by: str) -> str:
@@ -126,6 +136,10 @@ def run(name: str, given: dict[str, Any]) -> dict[str, Any]:
         raise Refused(
             f"{name} is not approved as it is now: a lead or Ayman runs `foundry approve {name}`"
         )
+    # an irreversible script is open to everyone only as a dry run: its `execute` input left out or false
+    dry = "execute" in spec["input"].get("properties", {}) and given.get("execute") is not True
+    if spec["side_effect"] == "irreversible" and not dry:
+        may_approve(Hub())
     started, code, ok, why = time.monotonic(), None, False, ""
     try:
         env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -136,7 +150,10 @@ def run(name: str, given: dict[str, Any]) -> dict[str, Any]:
                 timeout=float(spec.get("timeout_s", 60)), check=False,
             )  # fmt: skip
         except subprocess.TimeoutExpired:
-            raise Refused(f"{name}: no answer within {spec.get('timeout_s', 60)} s") from None
+            raise Refused(
+                f"{name}: no answer within {spec.get('timeout_s', 60)} s; the script was stopped, but anything it started may "
+                "still be running: look before running it again"
+            ) from None
         code = done.returncode
         if code:
             last = (done.stderr.strip().splitlines() or ["no message"])[-1]
@@ -157,7 +174,7 @@ def run(name: str, given: dict[str, Any]) -> dict[str, Any]:
         entry = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"), "script": name, "hash": value[:12],
             "seconds": round(time.monotonic() - started, 2), "exit": code, "ok": ok,
-            "est_tokens_saved": spec.get("est_tokens_saved", 0) if ok else 0, **({"why": why[:300]} if why else {}),
+            "est_tokens_saved": spec.get("est_tokens_saved", 0) if ok and not dry else 0, **({"why": why[:300]} if why else {}),
         }  # fmt: skip
         state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         with (state_dir() / "runs.jsonl").open("a") as log:
