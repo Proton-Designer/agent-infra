@@ -1,0 +1,25 @@
+name: ship
+description: >-
+  Lead only, to ship reviewed work: merge <sha> into main with its card trailer, run make check, deploy; stops at the first failure. execute false (the default) only says what it would do.
+owner: lead
+side_effect: irreversible
+timeout_s: 5400
+success_check: ok
+est_tokens_saved: 4000
+input:
+  type: object
+  additionalProperties: false
+  required: [repo, card, sha]
+  properties:
+    repo: {type: string, maxLength: 400}
+    card: {type: string, pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"}
+    sha: {type: string, pattern: "^[0-9a-f]{7,40}$"}
+    title: {type: string, maxLength: 200}
+    execute: {type: boolean}
+output:
+  type: object
+  required: [ok, line, steps]
+  properties:
+    ok: {type: boolean}
+    line: {type: string}
+    steps: {type: array, items: {type: string}}

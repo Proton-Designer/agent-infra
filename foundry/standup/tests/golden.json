@@ -1,0 +1,20 @@
+{
+ "input": {"hours": 24},
+ "api": {
+  "/v1/teams": {"teams": [{"id": "kg", "lead_agent_id": "kg-lead"}]},
+  "/v1/teams/kg/pipeline": {"counts": {}, "stages": {
+   "complete": [
+    {"assignee_id": "kg-eng", "title": "Fresh work", "updated_at": "2099-01-01T00:00:00.000Z", "outcome": "completed"},
+    {"assignee_id": "kg-eng", "title": "Old work", "updated_at": "2000-01-01T00:00:00.000Z", "outcome": "completed"},
+    {"assignee_id": "kg-eng", "title": "Dropped", "updated_at": "2099-01-01T00:00:00.000Z", "outcome": "canceled"}
+   ],
+   "in_progress": [{"assignee_id": "kg-lead", "title": "Merge\nqueue"}],
+   "blocked": [{"assignee_id": "kg-eng", "title": "Drill", "blocker": {"on_id": "ayman"}}],
+   "review": []
+  }}
+ },
+ "expect": {"ok": true, "team": "kg", "lines": [
+  "kg-eng: done 1 (Fresh work) | doing: - | blocked: Drill (on ayman) | review: -",
+  "kg-lead: done 0 (-) | doing: Merge queue | blocked: - | review: -"
+ ]}
+}
