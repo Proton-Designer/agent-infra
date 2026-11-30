@@ -183,7 +183,7 @@ async def dispatch(
                 await pipeline.move_task(db, state, ctx, task_id, "review", reviewer=member)
                 line = f"{member} is named its reviewer; it stays {who}'s"
         else:
-            if other and not reviewing and stage in ("backlog", "in_progress"):
+            if member and other and not reviewing and stage in ("backlog", "in_progress"):
                 await pipeline.reassign(db, state, ctx, task_id, member)
                 line = f"that card was {who or 'nobody'}'s: it is {member}'s now"
                 who = member
