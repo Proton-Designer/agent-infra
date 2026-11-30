@@ -40,6 +40,7 @@ async def test_a_merge_tied_to_no_card_is_refused_and_every_tie_lets_it_through(
     task = await card(hub, team, "Tied", "in_progress")
     got = await ask(team, repo)  # no gate is on: this is not a gate with modes
     assert got["block"] and "names no card" in got["line"] and "card: none" in got["line"], got
+    assert got["line"].index("add `card: <id>`") < got["line"].index("hub-card bind"), got
     assert (await ask(team, repo, cards=["0" * 26]))["block"]  # an id that is no card
     assert await refused(hub) == 2
     sha = await work(team, repo, "engineer-1-t", "t", task)
@@ -130,3 +131,29 @@ def test_a_hub_that_is_down_never_stops_a_merge_and_the_miss_is_logged(tmp_path)
     assert "merge not checked (hub unreachable)" in got.stderr
     log = (tmp_path / "state" / "pipeline-unchecked.log").read_text()
     assert "merge not checked" in log and str(r.resolve()) in log
+
+
+@pytest.mark.parametrize(("status", "logged"), [(401, True), (403, True), (404, False)])
+def test_a_hub_that_will_not_answer_passes_the_merge_and_says_so_unless_the_check_is_off(
+    tmp_path, status, logged
+):
+    class Hub(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        r, env = hook_repo(tmp_path, f"http://127.0.0.1:{server.server_port}")
+        got = merge_with(r, env)
+    finally:
+        server.shutdown()
+    assert got.returncode == 0, got.stderr
+    assert (tmp_path / "state" / "pipeline-unchecked.log").exists() is logged
+    assert (f"merge not checked (hub answered {status})" in got.stderr) is logged

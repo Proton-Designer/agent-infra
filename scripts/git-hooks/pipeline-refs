@@ -23,6 +23,11 @@ if [ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" != main ]; then
   [ -f "$card" ] && python3 "$card" hook
   exit 0
 fi
+# PIPELINE-DERIVE step 8: tell the hub which member's session made this commit on main (the git author is always the owner)
+if [ -n "${HUB_TOKEN:-}${HUB_TOKEN_FILE:-}" ]; then
+  card="$(command -v hub-card || printf '%s' "$DEPLOY/hub_teams/assets/hub_card.py")"
+  [ -f "$card" ] && python3 "$card" hook
+fi
 if [ "$kind" = post-merge ]; then old="$(git rev-parse --verify --quiet ORIG_HEAD)"; else old="$(git rev-parse --verify --quiet 'HEAD^1')"; fi
 new="$(git rev-parse --verify --quiet HEAD)"
 [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] || exit 0
