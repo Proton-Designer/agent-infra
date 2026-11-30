@@ -24,6 +24,19 @@ SUMMARY, FULL, NEVER = (
     "Don't ask again",
 )
 LOOK_BACK = 12  # lines above the options in which the dialog's title must be
+KIND_LOOK_BACK = 30  # lines above the key hint that say what kind of dialog it is
+QUESTION_ROWS = (
+    "Chat about this",
+    "Type something",
+    "Submit answers",
+)  # AskUserQuestion's own rows
+ASKS_PERMISSION = re.compile(r"(Do you want to|Allow) .*\?$")
+OPTION_YES = re.compile(r"(❯\s*)?1\.\s+Yes\b")
+# the titles of permission boxes: only one of THESE is ever repeated in a message, never a command or a path from the screen
+PERMISSION_TITLES = (
+    "Bash command", "Edit file", "Create file", "Write file", "Overwrite file", "Read file", "Fetch", "Web Search", "Tool use",
+    "Read outside the working directories",
+)  # fmt: skip
 
 
 def _lines(pane: str) -> list[str]:
@@ -87,6 +100,24 @@ def showing_dialog(pane: str) -> bool:
     return not any(f in x for x in tail for f in MODE_FOOTERS) and any(
         KEY_HINT.match(x) for x in tail
     )
+
+
+def dialog_kind(pane: str) -> tuple[str, str]:
+    """(kind, tool) of the dialog that ends the pane: "question" (Claude asked its person something), "permission" (a tool waits for
+    Allow or Deny; tool = the box's title, when it is a known one), "trust" (the folder question) or "other". Said, never answered:
+    nothing is pressed because of this. "" when no dialog shows."""
+    if not showing_dialog(pane):
+        return "", ""
+    lines = _lines(pane)[-KIND_LOOK_BACK:]
+    hint = next(x for x in reversed(lines[-3:]) if KEY_HINT.match(x))
+    if hint.startswith("Enter to select"):
+        if any(row in x for x in lines for row in QUESTION_ROWS):
+            return "question", ""
+    elif any(x.endswith("Yes, I trust this folder") for x in lines[-4:]):
+        return "trust", ""
+    elif any(ASKS_PERMISSION.match(x) for x in lines) and any(OPTION_YES.match(x) for x in lines):
+        return "permission", next((x for x in reversed(lines) if x in PERMISSION_TITLES), "")
+    return "other", ""
 
 
 def at_prompt(pane: str) -> bool:
