@@ -65,6 +65,19 @@ HOLD_FILE = (
 )
 
 
+def dialog_line(who: str, window: str, kind: str, tool: str, leads: bool) -> str:
+    """The one message about a member that waits at a dialog. A question is not a fault: it says so. `leads`: the member is the
+    team's lead, so the reader is the person the question was put to."""
+    if kind == "question":
+        if leads:
+            return f"{who} asked you a question and is waiting for your answer in tmux window {window} (or answer in chat)."
+        return f"{who} asked a question and is waiting for an answer in tmux window {window}."
+    if kind == "permission":
+        what = f" ({tool})" if tool else ""
+        return f"{who} is stuck at a permission prompt{what} in tmux window {window}. It needs Allow or Deny there."
+    return f"{who} has been waiting at a dialog for 2 minutes in tmux window {window}. It needs a keypress there."
+
+
 class TeamSupervisor:
     def __init__(
         self,
@@ -358,20 +371,33 @@ class TeamSupervisor:
             up = self.t.has_session(spec.tmux_session) and m.window in self.t.windows(
                 spec.tmux_session
             )
-            waiting = up and dialogs.showing_dialog(self._pane(spec, m))
+            pane = self._pane(spec, m) if up else ""
+            waiting = up and dialogs.showing_dialog(pane)
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
                 told.pop(m.agent_id, None)
                 continue
             if held < DIALOG_ALERT_S or told.get(m.agent_id):
                 continue
-            to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+            leads = m.agent_id == spec.lead.agent_id
+            to = "ayman" if leads else spec.lead.agent_id
+            kind, tool = dialogs.dialog_kind(pane)
             try:
                 self.api.send_dm(
                     to,
-                    f"{m.agent_id} ({m.role_title}) has been waiting at a dialog for 2 minutes in tmux window "
-                    f"{spec.tmux_session}:{m.window}. It needs a keypress there.",
-                    {"kind": "team_member_dialog", "team_id": spec.slug, "agent_id": m.agent_id},
+                    dialog_line(
+                        f"{m.agent_id} ({m.role_title})",
+                        f"{spec.tmux_session}:{m.window}",
+                        kind,
+                        tool,
+                        leads,
+                    ),
+                    {
+                        "kind": "team_member_dialog",
+                        "team_id": spec.slug,
+                        "agent_id": m.agent_id,
+                        "dialog": kind,
+                    },
                 )
             except ApiError as e:
                 self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
