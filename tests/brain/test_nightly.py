@@ -209,6 +209,8 @@ async def test_run_live_without_a_hub_logs_it_as_an_error_and_stays_awake(monkey
         (900.0, None, None),  # a clean night that slept is not a failed one, and tells nobody
         (5.0, TimeoutError, "nightly_failed"),
         (900.0, TimeoutError, "nightly_slept"),  # its own weekly key: a real failure keeps its
+        (900.0, ConnectionResetError, "nightly_slept"),  # a subclass of ConnectionError too
+        (900.0, BrokenPipeError, "nightly_slept"),
         (900.0, TypeError, "nightly_failed"),  # sleep does not explain this one
     ],
 )
