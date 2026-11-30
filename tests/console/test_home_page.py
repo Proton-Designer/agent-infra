@@ -82,7 +82,7 @@ async def test_fragments_render_the_briefing_cards_and_earlier_line_and_are_owne
     assert (
         "NEEDS YOU" in frag
         and "DONE TODAY" in frag
-        and "hm-tiles" in frag
+        and "hm-tiles" not in frag  # HOME-LAYOUT-A: the counts are pills in the top bar
         and 'href="/dashboard/activity"' in frag
         and "Earlier today" not in frag
     )
@@ -100,7 +100,8 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
     await dm(hub, "redteam", 5)  # test traffic: hidden, counted
     frag = (await c.get("/dashboard/fragments/home")).text
     assert (
-        frag.count('class="ny-it hm-row"') == 1 and 'class="hm-tn">1<' in frag
+        frag.count('class="ny-it hm-row"') == 1
+        and '<b id="pill-needs" hx-swap-oob="true">1<' in frag
     )  # tile and list agree: one item, once
     assert 'data-key="agent:real1-lead-1"' in frag
     assert (

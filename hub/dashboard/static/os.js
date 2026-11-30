@@ -264,7 +264,8 @@
   var doc = document;
   doc.body.addEventListener("htmx:beforeSwap", function (e) {
     var t = e.detail && e.detail.target;
-    if (t && t.id === "statusbar" && t.querySelector(".sys-pill[open]")) e.detail.shouldSwap = false;
+    // not while the panel is open, nor while a pill's explanation is being read: the swap would take it away
+    if (t && t.id === "statusbar" && t.querySelector(".sys-pill[open], .tp.open, .tp:focus-within, .tp:hover")) e.detail.shouldSwap = false;
   });
   doc.addEventListener("click", function (e) {
     var d = doc.querySelector(".sys-pill[open]");
@@ -326,5 +327,53 @@
     if (!next || !shaped(t, next)) return;
     patch(t, next); d.shouldSwap = false;
     doc.body.dispatchEvent(new CustomEvent("hub:patched"));
+  });
+})();
+
+/* HOME-LAYOUT-A: the count pills' explanations. Hover and keyboard focus are CSS; here: a tap on (i), a long press on the pill (which
+   then does not navigate), Escape. A plain tap or click on the pill still navigates. */
+(function () {
+  "use strict";
+  var doc = document, timer = 0, held = null, HOLD_MS = 500;
+  function pill(e) { return e.target && e.target.closest ? e.target.closest(".tp") : null; }
+  function close(except) {
+    Array.prototype.forEach.call(doc.querySelectorAll(".tp.open"), function (tp) {
+      if (tp !== except) { tp.classList.remove("open"); tp.querySelector(".pl-i").setAttribute("aria-expanded", "false"); }
+    });
+  }
+  function open(tp, on) {
+    close(tp);
+    tp.classList.toggle("open", on);
+    tp.classList.toggle("shut", !on);
+    tp.querySelector(".pl-i").setAttribute("aria-expanded", String(on));
+  }
+  doc.addEventListener("click", function (e) {  // capture: before the soft navigation sees the link
+    var tp = pill(e);
+    if (!tp) { close(); return; }
+    if (e.target.closest(".pl-i")) { e.preventDefault(); open(tp, !tp.classList.contains("open")); return; }
+    if (held === tp) e.preventDefault();  // the click that ends a long press
+    held = null;
+  }, true);
+  doc.addEventListener("touchstart", function (e) {
+    var tp = pill(e);
+    held = null;
+    clearTimeout(timer);
+    if (!tp || e.target.closest(".pl-i")) return;
+    timer = setTimeout(function () { held = tp; open(tp, true); }, HOLD_MS);
+  }, { passive: true, capture: true });
+  ["touchend", "touchmove", "touchcancel"].forEach(function (name) {
+    doc.addEventListener(name, function () { clearTimeout(timer); }, { passive: true, capture: true });
+  });
+  doc.addEventListener("contextmenu", function (e) { if (held && pill(e) === held) e.preventDefault(); });
+  doc.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    // only what is showing: another pill marked "shut" would stay silent the next time it is pointed at
+    Array.prototype.forEach.call(doc.querySelectorAll(".tp.open, .tp:hover, .tp:focus-within"), function (tp) { open(tp, false); });
+  });
+  ["focusout", "mouseout"].forEach(function (name) {  // gone from the pill: Escape's "shut" is over
+    doc.addEventListener(name, function (e) {
+      var tp = pill(e);
+      if (tp && !(e.relatedTarget && tp.contains(e.relatedTarget))) tp.classList.remove("shut");
+    });
   });
 })();

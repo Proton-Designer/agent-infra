@@ -13,7 +13,7 @@
 </form>
 </div>
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="{% if not h %}load, {% endif %}refresh, every 8s" hx-swap="innerHTML">{% if h %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
-<div id="hm-cards-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="{% if not h %}load, {% endif %}refresh, every 30s" hx-select="#hm-cards" hx-swap="innerHTML">{% if h %}{% with show_hidden = False, sent = "", error = "", notes_open = False %}{% include "console/_home_cards.html" %}{% endwith %}{% else %}<div class="hm-cards hm-skel" aria-busy="true"><div class="hm-tiles"><i class="sk tile"></i><i class="sk tile"></i><i class="sk tile"></i><i class="sk tile"></i></div>{{ skel("cards", 2) }}</div>{% endif %}</div>
+<div id="hm-cards-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="{% if not h %}load, {% endif %}refresh, every 30s" hx-select="#hm-cards" hx-swap="innerHTML">{% if h %}{% with show_hidden = False, sent = "", error = "", notes_open = False %}{% include "console/_home_cards.html" %}{% endwith %}{% else %}<div class="hm-cards hm-skel" aria-busy="true">{{ skel("cards", 2) }}</div>{% endif %}</div>
 <details class="hm-card hm-digestcard" id="hm-digest"><summary class="hm-label">STANDUP DIGEST</summary><div id="hm-digest-body" hx-get="/dashboard/fragments/digest" hx-trigger="toggle once from:#hm-digest, refresh"><p class="hm-sub">Loading…</p></div></details>
 </div>
 {% endblock %}

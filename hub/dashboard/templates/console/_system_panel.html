@@ -1,0 +1,9 @@
+{# the grouped system checks (TASK-178): in the top bar's hidden panel (Home's View) and on the Security page. `sy` = bar.system #}
+<h2 class="sys-h{{ ' warn' if sy.n }}">{% if sy.n %}System · {{ sy.n }} need{{ "" if sy.n != 1 else "s" }} a look{% else %}All systems OK{% endif %}</h2>
+{% if sy.problems %}<div class="sys-grp"><h2 class="sys-h warn">NEEDS A LOOK</h2>
+{% for p in sy.problems %}<div class="sys-prob"><span><b>{{ p.title }}</b> — {{ p.text }}</span><a href="{{ p.href }}">{{ p.action }}</a></div>{% endfor %}</div>{% endif %}
+<div class="sys-cols">
+{% for g in sy.groups %}<div class="sys-grp"><h2 class="sys-h">{{ g.title|upper }}</h2>
+{% for r in g.rows %}<div class="sys-row"{% if r.tip %} title="{{ r.tip }}"{% endif %}><span>{{ r.label }}</span><span class="sys-v {{ r.state }}">{{ r.text }}</span></div>{% endfor %}</div>{% endfor %}
+<div class="sys-grp"><h2 class="sys-h">AGENTS</h2>{% for i in bar["items"] if i.key == "online" %}<div class="sys-row"><span>Online now</span><span>{{ i.text }}</span></div>{% endfor %}<a href="/dashboard/agents">Open Agents</a></div>
+</div>
