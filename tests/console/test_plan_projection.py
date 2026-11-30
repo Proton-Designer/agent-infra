@@ -100,7 +100,9 @@ def test_the_meter_shows_the_line_and_no_sparkline(hot):
 
 def test_the_status_legend_folds_behind_a_key_at_phone_width_only():
     env = Environment(loader=FileSystemLoader(ROOT / "hub/dashboard/templates"), autoescape=True)
-    html = str(env.get_template("console/teams/_macros.html").module.status_help())
+    html = env.from_string(
+        '{% from "console/teams/_macros.html" import status_help %}{{ status_help() }}'
+    ).render()
     key = '<details class="t-key" id="t-key" hx-preserve="true" data-qa="status-key"><summary>Status key</summary></details><div class="t-legend"'
     assert html.startswith(
         key
