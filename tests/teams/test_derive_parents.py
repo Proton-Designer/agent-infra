@@ -179,3 +179,73 @@ def test_hub_card_puts_a_card_under_a_parent(monkeypatch):
         ("/v1/tasks/01CHILD/parent", {"parent_id": "01PARENT"}, "PUT"),
         ("/v1/tasks/01CHILD/parent", {"parent_id": None}, "PUT"),
     ]
+
+
+async def test_only_who_may_close_a_card_may_add_a_child_to_it(hub, repo):
+    team = await setup(hub, repo)
+    theirs = await card(hub, team, "Engineer one's job", "in_progress")
+
+    async def add(who: str, **body):
+        return await team.call(
+            who, "POST", "/v1/teams/kg2/tasks", json={"title": "Child", "parent_id": theirs, **body}
+        )
+
+    r = await add("e2", assignee="kg2-engineer-2")
+    assert r.status_code == 403, r.text
+    assert (await derive.parents(hub.db)) == set() and await state_of(hub, theirs) == "working"
+    assert (await add("e1")).status_code == 201
+    assert (await add("lead")).status_code == 201
+
+
+async def test_a_parent_with_unfinished_work_of_its_own_is_not_completed_by_its_children(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    parent = await card(hub, team, "Job with its own branch", "in_progress")
+    await work(team, repo, "engineer-1-own", "own", parent)
+    r = await team.call(
+        "lead",
+        "POST",
+        "/v1/teams/kg2/tasks",
+        json={"title": "Step", "assignee": E1, "parent_id": parent},
+    )
+    step = r.json()["id"]
+    for to in ("in_progress", "complete"):
+        assert (await move(team, step, to)).status_code == 200
+    assert await state_of(hub, parent) == "working"
+    merge(repo, "engineer-1-own", "Merge own")
+    deploy(repo, where)
+    await derive.run(hub.db)
+    assert await state_of(hub, parent) == "completed"
+    other = await card(hub, team, "Job that was sent back", "in_progress")
+    kid = (
+        await team.call(
+            "lead",
+            "POST",
+            "/v1/teams/kg2/tasks",
+            json={"title": "Its step", "assignee": E1, "parent_id": other},
+        )
+    ).json()["id"]
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at, verdict) VALUES (?,?,'t','CHANGES')",
+            (other, "kg2-engineer-2"),
+        )
+    for to in ("in_progress", "complete"):
+        assert (await move(team, kid, to)).status_code == 200
+    assert await state_of(hub, other) == "working"
+
+
+async def test_a_blocked_parent_is_unblocked_by_the_stage_route_too(hub, repo):
+    team = await setup(hub, repo)
+    parent, (one, _) = await family(hub, team)
+    assert (
+        await move(team, one, "in_progress")
+    ).status_code == 200  # a backlog card cannot be blocked
+    body = {"on_kind": "owner", "on_id": "ayman", "reason": "wait"}
+    assert (
+        await team.call("lead", "POST", f"/v1/tasks/{parent}/block", json=body)
+    ).status_code == 200
+    r = await move(team, parent, "in_progress", "lead")
+    assert r.status_code == 200, r.text
