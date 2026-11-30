@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
+from hub.limits import get_limits
 from hub.rooms.errors import HubError
-from hub.teams import binding, blocking, coverage, pipeline, truth
+from hub.teams import binding, blocking, coverage, pipeline, reviews, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -130,6 +131,33 @@ class Dispatch(BaseModel):
     title: str = Field(default="", max_length=60)
     details: str = Field(default="", max_length=15000)
     team: str = Field(default="", max_length=80)
+    review: bool = False  # the send asks the member to review card_id
+
+
+async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> dict[str, Any]:
+    """`--review`: the member is named the card's reviewer, whatever its stage. The card is not moved or reassigned."""
+    if not body.card_id:
+        raise HubError(422, "a review is of a card: give its id")
+    card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
+    await cm.need_manage(db, ctx, team)
+    member = await _member(db, team["id"], body.to)
+    if member is None:
+        raise HubError(422, f"no one member of {team['id']} is called {body.to}")
+    await reviews.check_reviewer(db, team["id"], card["assignee_id"], member)  # never its own
+    stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
+    line = f"{member} is its reviewer"
+    if not await reviews.pending(db, body.card_id, member):  # asked once is asked
+        await get_limits(state).guard_paused(db, ctx)
+        await pipeline._ask_review(db, state, ctx, team, card, member)  # noqa: SLF001
+        line = f"{member} is named its reviewer"
+    if stage != "review":
+        line = f"{line}; the card is {stage}, a verdict is recorded once it is in review"
+    return {
+        "task_id": body.card_id,
+        "stage": stage,
+        "assignee_id": card["assignee_id"],
+        "line": line,
+    }
 
 
 async def _member(db: Database, team_id: str, name: str) -> str | None:
@@ -150,7 +178,7 @@ async def dispatch(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    """PIPELINE-DERIVE step 3: a task typed into a member's pane is a card, in progress. Owner or the team's lead."""
+    """PIPELINE-DERIVE step 3: a task typed into a member's pane is a card of theirs, in progress. Owner or the team's lead."""
     if not truth.ON:
         raise HTTPException(
             404, detail={"code": "not_found", "message": "HUB_PIPELINE_TRUTH is off"}
@@ -159,26 +187,46 @@ async def dispatch(
         raise HubError(422, "give a card id or a title for a new card, not both")
     state = request.app.state
     line = ""
+    if body.review:
+        return await _ask(db, state, ctx, body)
     if body.card_id:
         card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
         await cm.need_manage(db, ctx, team)
         task_id, who = body.card_id, card["assignee_id"]
         stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
         member = await _member(db, team["id"], body.to)
-        if who is None and member and stage == "backlog":
-            await pipeline.reassign(db, state, ctx, task_id, member)
-            who = member
+        # a card still to be done goes with the work: sent to another member it becomes theirs. A card in review sent to
+        # another member asks for their review: they are named its reviewer and it stays its author's
+        named = await db.fetchone(
+            "SELECT reviewer_id, verdict FROM card_reviews WHERE task_id=? AND sha=''", (task_id,)
+        )
+        reviewing = bool(named and member and named["reviewer_id"] == member)
+        other = bool(member and member != who)
         if stage == "complete":
             line = "that card is complete: new commits on a branch bound to it reopen it"
-        elif stage == "blocked":
-            line = "that card is blocked and stays blocked"
-        elif (
-            member and who and member != who
-        ):  # a reviewer, a helper: the card stays its assignee's
-            line = f"that card is {who}'s; its stage is left as it is ({stage})"
-        elif stage == "backlog":
-            await pipeline.move_task(db, state, ctx, task_id, "in_progress")
-            stage = "in_progress"
+        elif member and other and stage == "review":
+            if reviewing:
+                line = f"{member} is its reviewer; it stays {who}'s"
+            elif named and named["verdict"]:  # naming another would wipe what was said
+                line = f"it already has {named['reviewer_id']}'s {named['verdict']}: nobody new is named; it stays {who}'s"
+            else:
+                await pipeline.move_task(db, state, ctx, task_id, "review", reviewer=member)
+                line = f"{member} is named its reviewer; it stays {who}'s"
+        else:
+            if member and other and not reviewing and stage in ("backlog", "in_progress"):
+                await pipeline.reassign(db, state, ctx, task_id, member)
+                line = f"that card was {who or 'nobody'}'s: it is {member}'s now"
+                who = member
+            if member and who and member != who:
+                line = (
+                    f"that card is {who}'s and stays so ({stage}); if the work moves to {member}: "
+                    f"hub-card reassign {task_id} {member}"
+                )
+            elif stage == "blocked":
+                line = "that card is blocked and stays blocked"
+            elif stage == "backlog":
+                await pipeline.move_task(db, state, ctx, task_id, "in_progress")
+                stage = "in_progress"
     else:
         led = [body.team] if body.team else [
             r["id"]
