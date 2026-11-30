@@ -136,6 +136,8 @@ async def rollup(db: Database, state: Any = None, task_id: str | None = None) ->
             to, why = "working", f"{done} of {len(states)} child cards complete"
         else:
             continue
+        if to == "completed" and (unfinished := await _own_unfinished(db, parent)):
+            to, why = "working", f"{why}, but {unfinished}"
         for card in await _cards(db, (*OPEN, "completed"), parent):
             if (
                 card.state != to
@@ -144,6 +146,23 @@ async def rollup(db: Database, state: Any = None, task_id: str | None = None) ->
             ):
                 moved.append(card.id)
     return moved
+
+
+async def _own_unfinished(db: Database, card_id: str) -> str:
+    """What keeps a parent open although its children are done: its own reviewer asked for changes, or work on a branch of its
+    own that is not in what is live ("" = nothing)."""
+    if (await _review(db, card_id)).verdict == "CHANGES":
+        return "changes were asked on this card"
+    r = await db.fetchone(
+        "SELECT repo, branch, tip, worked_tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (card_id,),
+    )
+    if r is None or r["worked_tip"] != r["tip"] or r["repo"] not in await truth.repos(db):
+        return ""
+    head = await heads(r["repo"])
+    if head is None or await landed(r["repo"], r["tip"], head.live or head.main):
+        return ""
+    return f"its own branch {r['branch']} is not in yet"
 
 
 async def covered(db: Database) -> set[str]:
