@@ -6,8 +6,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from hub.rules import hygiene
-from hub.teams import discipline, truth
+from hub.teams import approval, discipline, truth
+from hub_teams.assets import hub_card
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, branch_with, card, git, merge, repo, setup, state_of  # noqa: F401
 
@@ -78,7 +81,7 @@ async def test_changes_reopens_even_merged_work_and_a_new_hand_in_needs_a_new_ve
     assert await state_of(hub, task) == "working"
     assert (await say(team, task, "lead", "APPROVE")).status_code == 409  # not in review
     assert (await stage(team, task, "review", note=note)).status_code == 200  # same reviewer
-    row = await hub.db.fetchone("SELECT * FROM card_reviews WHERE task_id=?", (task,))
+    row = await hub.db.fetchone("SELECT * FROM card_reviews WHERE task_id=? AND sha=''", (task,))
     assert row["reviewer_id"] == LEAD and row["verdict"] is None
     await truth.sweep(hub.db, None)
     assert await state_of(hub, task) == "review"
@@ -108,7 +111,9 @@ async def test_a_deploy_that_names_the_card_still_waits_for_the_verdict(hub, rep
     await git_says("deployed")
     await git_says("merged")
     assert await state_of(hub, task) == "working"
-    row = await hub.db.fetchone("SELECT verdict FROM card_reviews WHERE task_id=?", (task,))
+    row = await hub.db.fetchone(
+        "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+    )
     assert row["verdict"] == "CHANGES"
     await stage(team, task, "review")
     monkeypatch.setattr(truth, "ON", False)  # switched off later: the card can still be answered
@@ -126,7 +131,9 @@ async def test_a_commit_after_approve_needs_a_new_verdict(hub, repo):
     await say(team, task, "lead", "APPROVE")
 
     async def verdict() -> str | None:
-        r = await hub.db.fetchone("SELECT verdict FROM card_reviews WHERE task_id=?", (task,))
+        r = await hub.db.fetchone(
+            "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+        )
         return r["verdict"]
 
     await team.call("e1", "POST", "/v1/pipeline/branch", json=body)  # the same commit replayed
@@ -138,3 +145,220 @@ async def test_a_commit_after_approve_needs_a_new_verdict(hub, repo):
     await stage(team, task, "review", reviewer=LEAD)  # told again: the approval is gone
     await stage(team, task, "review", reviewer=LEAD)  # asked once is asked
     assert (await hub.db.fetchone(asks))["n"] == before + 1
+
+
+# PIPELINE-DERIVE step 2: a verdict is about one commit, and only the named reviewer or the owner gives it
+OLD, NEW = "a" * 40, "b" * 40
+
+
+async def reviewed(hub, repo, reviewer: str | None = LEAD):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Per commit", "in_progress")
+    push = {"repo": str(repo), "branch": "engineer-1-v", "sha": OLD}
+    assert (await team.call("e1", "POST", "/v1/pipeline/branch", json=push)).status_code == 200
+    extra = {"reviewer": reviewer} if reviewer else {}
+    assert (await stage(team, task, "review", **extra)).status_code == 200
+
+    async def commit_again() -> None:
+        r = await team.call("e1", "POST", "/v1/pipeline/branch", json={**push, "sha": NEW})
+        assert r.status_code == 200, r.text
+
+    return team, task, commit_again
+
+
+async def rows(hub, task: str) -> dict[str, tuple[str | None, str | None]]:
+    got = await hub.db.fetchall(
+        "SELECT sha, verdict, verdict_by FROM card_reviews WHERE task_id=?", (task,)
+    )
+    return {r["sha"]: (r["verdict"], r["verdict_by"]) for r in got}
+
+
+async def give(team, task: str, who: str, value: str, **body: Any):
+    return await team.call(
+        who,
+        "POST",
+        f"/v1/tasks/{task}/verdict",
+        json={"verdict": value, "note": "reran the tests", **body},
+    )
+
+
+async def test_approve_of_an_old_commit_does_not_cover_the_new_tip(hub, repo):
+    team, task, commit_again = await reviewed(hub, repo)
+    await commit_again()
+    r = await give(team, task, "lead", "APPROVE", sha=OLD[:10])
+    assert r.status_code == 200 and "this verdict is about aaaaaaaaaaaa only" in r.json()["warning"]
+    got = await rows(hub, task)
+    assert got[OLD] == ("APPROVE", LEAD) and got[""] == (None, None)  # kept, and not the card's
+    await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, [f"ship {task}"], "/elsewhere")
+    assert await state_of(hub, task) == "review"  # not complete
+    r = await give(team, task, "lead", "APPROVE")  # no sha: the tip
+    assert r.json()["sha"] == NEW and "warning" not in r.json(), r.text
+    assert (await rows(hub, task))[""] == ("APPROVE", LEAD)
+
+
+async def test_changes_goes_back_to_in_progress_and_each_commit_keeps_its_verdict(hub, repo):
+    team, task, commit_again = await reviewed(hub, repo)
+    r = await give(team, task, "lead", "CHANGES")
+    assert r.json() == {"message_id": task, "verdict": "CHANGES", "state": "working", "sha": OLD}
+    assert await state_of(hub, task) == "working"
+    await commit_again()
+    assert (await stage(team, task, "review")).status_code == 200  # a new hand-in
+    got = await rows(hub, task)
+    assert got[OLD] == ("CHANGES", LEAD) and got[""] == (None, None)
+    assert (await give(team, task, "lead", "APPROVE", sha=NEW)).status_code == 200
+    got = await rows(hub, task)
+    assert got[OLD] == ("CHANGES", LEAD) and got[NEW] == ("APPROVE", LEAD)
+
+
+async def test_only_the_named_reviewer_or_the_owner_gives_a_verdict(hub, repo):
+    team, task, _ = await reviewed(hub, repo, reviewer="kg2-engineer-2")
+    assert (await give(team, task, "e1", "APPROVE")).status_code == 403  # the assignee
+    r = await give(team, task, "lead", "APPROVE")  # the lead, but not the named reviewer
+    assert r.status_code == 403 and "named reviewer" in r.text, r.text
+    assert (await give(team, task, "owner", "APPROVE")).status_code == 200
+    assert (await rows(hub, task))[""][0] == "APPROVE"
+
+
+async def test_no_reviewer_named_means_no_verdict_but_the_owners(hub, repo):
+    team, task, _ = await reviewed(hub, repo, reviewer=None)
+    assert (await give(team, task, "lead", "APPROVE")).status_code == 403
+    assert (await give(team, task, "owner", "APPROVE")).status_code == 200
+
+
+async def test_a_commit_named_in_the_note_is_the_one_judged(hub, repo):
+    team, task, commit_again = await reviewed(hub, repo)
+    await commit_again()
+    r = await team.call(
+        "lead",
+        "POST",
+        f"/v1/tasks/{task}/verdict",
+        json={"verdict": "APPROVE", "note": f"APPROVE x @{OLD[:9]} (off main @{NEW[:9]})"},
+    )
+    assert r.json()["sha"] == OLD, r.text
+
+
+@pytest.mark.parametrize(
+    ("text", "flag", "sent"),
+    [
+        ("# APPROVE eng1-x @abc1234 (off main @def5678)\nran: pytest -q => 0\n", "", "abc1234"),
+        ("off main@def5678, judged eng1-x@abc1234\n", "", "abc1234"),
+        ("no commit here", "fee1234", "fee1234"),
+    ],
+)
+def test_hub_card_verdict_sends_the_commit_judged(tmp_path, monkeypatch, text, flag, sent):
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    def call(path, body, tok, timeout):
+        asked.append((path, body))
+        return 200, {"verdict": "APPROVE", "sha": body["sha"], "state": "review"}
+
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", call)
+    review = tmp_path / "review.md"
+    review.write_text(text + "\n" + "x" * 5000 + "\nran: ruff check => 0\n")
+    argv = ["verdict", "01CARD", "APPROVE", str(review)] + (["--sha", flag] if flag else [])
+    assert hub_card.main(argv) == 0
+    path, body = asked[0]
+    assert path == "/v1/tasks/01CARD/verdict" and body["sha"] == sent
+    assert "ran: ruff check => 0" in body["note"] and len(body["note"]) <= 2000
+
+
+def test_hub_card_verdict_refuses_a_review_that_names_no_commit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", lambda *a: pytest.fail("nothing is sent"))
+    review = tmp_path / "review.md"
+    review.write_text("looks fine, off main @abc1234")
+    assert hub_card.main(["verdict", "01CARD", "APPROVE", str(review)]) == 1
+    assert "which commit" in capsys.readouterr().err
+
+
+# an APPROVE covers exactly the commit reviewed, also when the hub was never told about the newer one
+async def approved_branch(hub, repo):
+    """A bound, handed-in, approved card on a real branch: (team, card, the approved commit)."""
+    team = await setup(hub, repo)
+    tip = branch_with(repo, "engineer-1-a", "a")
+    task = await card(hub, team, "Approved work", "in_progress")
+    push = {"repo": str(repo), "branch": "engineer-1-a", "sha": tip}
+    assert (await team.call("e1", "POST", "/v1/pipeline/branch", json=push)).status_code == 200
+    r = await stage(team, task, "review", note=f"engineer-1-a @{tip[:10]}", reviewer=LEAD)
+    assert r.status_code == 200, r.text
+    assert (await give(team, task, "lead", "APPROVE", sha=tip)).status_code == 200
+    assert await approval.stands(hub.db, task)
+    return team, task, tip
+
+
+async def deploy_names(hub, task: str) -> None:
+    await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, [f"ship {task}"], "/elsewhere")
+
+
+def on_branch(repo: Path, *args: str) -> None:
+    git(repo, "switch", "-q", "engineer-1-a")
+    git(repo, *args)
+    git(repo, "switch", "-q", "main")
+
+
+@pytest.mark.parametrize("followed", [False, True])
+async def test_a_merge_commit_nobody_reported_is_not_covered(hub, repo, followed):
+    _, task, _ = await approved_branch(hub, repo)
+    branch_with(repo, "side", "unread")
+    on_branch(repo, "merge", "-q", "--no-ff", "-m", "bring side in", "side")
+    if followed:  # the sweep follows the tip; the approval row of the card stays APPROVE
+        await truth._follow_rebases(hub.db, str(repo))
+    assert not await approval.stands(hub.db, task)
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "review"
+
+
+async def test_a_rebase_needs_a_new_verdict_and_the_same_tree_does_not(hub, repo):
+    team, task, tip = await approved_branch(hub, repo)
+    on_branch(repo, "commit", "-q", "--amend", "-m", "reworded, same files")
+    assert await approval.stands(hub.db, task)
+    (repo / "m").write_text("main moved")
+    git(repo, "add", "m")
+    git(repo, "commit", "-qm", "main moves\n\ncard: none (seed)")
+    on_branch(repo, "rebase", "-q", "main")
+    assert not await approval.stands(hub.db, task)
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "review"
+    now = await approval.current_tip(hub.db, task)
+    assert now != tip
+    r = await give(team, task, "lead", "APPROVE", sha=now)  # the delta approve
+    assert r.status_code == 200 and "warning" not in r.json(), r.text
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "completed"
+
+
+async def test_the_merge_gate_and_a_deleted_branch(hub, repo):
+    _, task, tip = await approved_branch(hub, repo)
+    merge(repo, "engineer-1-a", "Merge A")
+    git(repo, "branch", "-qd", "engineer-1-a")
+    assert await approval.current_tip(hub.db, task) == tip  # the last tip seen
+    assert await approval.stands(hub.db, task)
+
+
+@pytest.mark.parametrize(
+    "text", ["APPROVE @abc1234\n## delta\nAPPROVE @def5678\n", "probe @1111111, judged @2222222"]
+)
+def test_hub_card_verdict_never_guesses_between_commits(tmp_path, monkeypatch, capsys, text):
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", lambda *a: pytest.fail("nothing is sent"))
+    review = tmp_path / "review.md"
+    review.write_text(text)
+    assert hub_card.main(["verdict", "01CARD", "APPROVE", str(review)]) == 1
+    assert "pass --sha" in capsys.readouterr().err
+
+
+async def test_what_derive_is_told_about_a_cards_review(hub, repo):
+    team, task, _ = await approved_branch(hub, repo)
+    assert await approval.review(hub.db, task) == (True, "APPROVE")
+    assert await approval.review(hub.db, "01NOPE") == (False, None)
+    on_branch(repo, "commit", "-q", "--allow-empty", "-m", "same tree")
+    assert await approval.review(hub.db, task) == (True, "APPROVE")
+    (repo / "z").write_text("z")
+    git(repo, "switch", "-q", "engineer-1-a")
+    git(repo, "add", "z")
+    git(repo, "commit", "-qm", "more")
+    git(repo, "switch", "-q", "main")
+    assert await approval.review(hub.db, task) == (True, None)
+    assert (await give(team, task, "lead", "CHANGES")).status_code == 200
+    assert await approval.review(hub.db, task) == (True, "CHANGES")

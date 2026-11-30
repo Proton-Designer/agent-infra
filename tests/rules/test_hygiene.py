@@ -136,29 +136,6 @@ async def test_a_review_card_completes_when_the_commit_it_names_is_in(hub):
     assert done.moved == [other]
 
 
-async def test_a_nudge_that_was_stored_is_never_sent_twice(hub, monkeypatch):
-    from hub.messages import service as messages
-
-    t = await make_team(hub)
-    await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
-    tid = await card(t, "long job")
-
-    async def broken(*a: Any, **kw: Any) -> None:
-        raise RuntimeError("push failed")
-
-    monkeypatch.setattr(messages, "notify_committed", broken)
-    async with hub.db.write() as c:
-        old = (datetime.now(UTC) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
-        await c.execute("UPDATE tasks SET updated_at=? WHERE message_id=?", (old, tid))
-        await c.execute(
-            "INSERT INTO audit_log(id, at, agent_id, action) VALUES ('act2', ?, ?, 'message.send')",
-            (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
-        )
-    await hygiene.sweep(hub.db, hub.app.state)
-    await hygiene.sweep(hub.db, hub.app.state)
-    assert await nudges(hub) == 1
-
-
 async def violations(hub: Any) -> list[tuple[str, str]]:
     rows = await hub.db.fetchall("SELECT agent_id, rule_key FROM rule_violations ORDER BY rowid")
     return [(r["agent_id"], r["rule_key"]) for r in rows]
@@ -171,7 +148,7 @@ async def nudges(hub: Any) -> int:
     return row["n"]
 
 
-async def test_a_stale_card_nudges_its_active_assignee_once(hub):
+async def test_a_stale_card_is_recorded_once_and_nobody_is_messaged(hub):
     t = await make_team(hub)
     await t.call("owner", "PATCH", "/v1/teams/kg2", json={"status": "running"})
     tid = await card(t, "long job")
@@ -189,7 +166,7 @@ async def test_a_stale_card_nudges_its_active_assignee_once(hub):
             (datetime.now(UTC).isoformat().replace("+00:00", "Z"), E1),
         )
     assert await hygiene.sweep(hub.db, state) == [E1]
-    assert await hygiene.sweep(hub.db, state) == [] and await nudges(hub) == 1
+    assert await hygiene.sweep(hub.db, state) == [] and await nudges(hub) == 0  # recorded, not sent
     assert await violations(hub) == [(E1, "pipeline_hygiene")]
 
 

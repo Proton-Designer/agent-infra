@@ -425,7 +425,7 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
     moved: the owner closes them. Not one whose reviewer asked for changes."""
     cards = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id FROM tasks t JOIN teams g ON g.id=t.team_id"
-        " LEFT JOIN card_reviews v ON v.task_id=t.message_id"
+        " LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
         " WHERE t.state='review' AND g.status IN ('running','paused') AND COALESCE(v.verdict,'') != 'CHANGES'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
     )
