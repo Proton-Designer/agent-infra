@@ -141,6 +141,24 @@ def escape(p):
     p.pump(0.1)
 
 
+def mouse(p, kind, x, y):
+    extra = {} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}
+    p.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, **extra)
+
+
+def press(p, x, y):
+    mouse(p, "mousePressed", x, y)
+    mouse(p, "mouseReleased", x, y)
+    p.pump(0.1)
+
+
+def refresh(p):
+    """What the bar's 15 s poll does (htmx.trigger(el, "every") does nothing: a check after it proves nothing)."""
+    p.js(
+        "htmx.ajax('GET', '/dashboard/fragments/statusbar', {target: '#statusbar', swap: 'innerHTML'})"
+    )
+
+
 def drive(exe, base, token):
     def pl(k):
         return f'[data-qa="pill"][data-qa-id="{k}"]'
@@ -189,6 +207,43 @@ def drive(exe, base, token):
         )  # one line
         assert p.js("!document.querySelector('.hm-tile')")
 
+        # narrow windows with a mouse: the explanation sits below its pill and the click on the pill still goes there
+        for width in (700, 390):
+            p.size(width, 800, False)
+            p.goto(base + "/dashboard", 1.2)
+            x, y = centre(p, pl("teams"))
+            mouse(p, "mouseMoved", x, y)
+            p.pump(0.2)
+            assert p.js(SHOWN % "teams")
+            gap = p.js(
+                "document.getElementById('tip-teams').getBoundingClientRect().top"
+                f" - document.querySelector('{pl('teams')}').closest('.tp').getBoundingClientRect().bottom"
+            )
+            assert gap >= 0, (width, gap)
+            press(p, x, y)
+            p.pump(1.0)
+            assert p.js("location.pathname") != "/dashboard", width
+
+        # (i) clicked twice closes: nothing comes back when the pointer leaves, and the bar goes on refreshing
+        p.size(1440, 900, False)
+        p.goto(base + "/dashboard", 1.2)
+        x, y = centre(p, i("needs"))
+        mouse(p, "mouseMoved", x, y)
+        press(p, x, y)
+        assert p.js(SHOWN % "needs")
+        press(p, x, y)
+        p.pump(0.2)
+        assert not p.js(SHOWN % "needs")
+        for where in ("over it", "away"):
+            if where == "away":
+                mouse(p, "mouseMoved", 5, 600)
+                p.pump(0.2)
+                assert not p.js(SHOWN % "needs")
+            p.js("document.querySelector('#statusbar .pills').dataset.old = '1'")
+            refresh(p)
+            p.pump(1.0)
+            assert p.js("!document.querySelector('#statusbar .pills').dataset.old"), where
+
         # phone, by touch
         p.size(390, 844, True)
         p.send("Emulation.setTouchEmulationEnabled", enabled=True)
@@ -212,14 +267,15 @@ def drive(exe, base, token):
         p.js(
             "window.__shift = 0; new PerformanceObserver(l => l.getEntries().forEach(e => __shift += e.value)).observe({type: 'layout-shift'})"
         )
-        p.js("htmx.trigger('#statusbar', 'every')")
-        p.pump(0.3)
-        assert p.js(SHOWN % "needs")
+        p.js("document.querySelector('#statusbar .pills').dataset.old = '1'")
+        refresh(p)
+        p.pump(1.0)
+        assert p.js(SHOWN % "needs") and p.js(
+            "!!document.querySelector('#statusbar .pills').dataset.old"
+        )
         touch(p, i("needs"))
         assert not p.js(SHOWN % "needs")
-        p.js(
-            "htmx.ajax('GET', '/dashboard/fragments/statusbar', {target: '#statusbar', swap: 'innerHTML'})"
-        )
+        refresh(p)
         p.pump(1.0)
         assert p.js("__shift") < 0.001, p.js("__shift")
         # a long press explains and does not navigate; a plain tap navigates

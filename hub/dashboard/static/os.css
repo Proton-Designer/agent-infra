@@ -293,7 +293,8 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 .tp > .pl { display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:0 2px 0 11px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
 .tp b { font-variant-numeric:tabular-nums; }
 .pl-i { border:0; background:none; color:inherit; opacity:.6; font:italic 600 12px/1 Georgia,serif; min-width:24px; min-height:30px; padding:0 8px 0 3px; cursor:help; border-radius:999px; }
-.tp-tip { display:none; position:absolute; top:calc(100% + 8px); right:0; z-index:61; width:250px; white-space:normal; text-align:left; background:var(--s1); color:var(--fg); border:1px solid var(--line2); border-radius:10px; box-shadow:var(--shadow); padding:8px 11px; font-size:12.5px; font-weight:500; line-height:1.45; }
+.tp-tip { display:none; position:absolute; top:calc(100% + 8px); right:0; z-index:61; width:250px; white-space:normal; text-align:left; background:var(--s1); color:var(--fg); border:1px solid var(--line2); border-radius:10px; box-shadow:var(--shadow); padding:8px 11px; font-size:12.5px; font-weight:500; line-height:1.45; pointer-events:none; } /* a tooltip never takes a click meant for what is under the pointer */
+.tp.open .tp-tip { pointer-events:auto; }
 .tp:focus-within .tp-tip, .tp.open .tp-tip { display:block; }
 @media (hover:hover) { .tp:hover .tp-tip { display:block; } }
 .tp.shut .tp-tip { display:none; }
@@ -302,6 +303,7 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 @media (max-width:760px) {
   .status .pills { flex:1; flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; scrollbar-width:none; }
   .status > .sys-pill { flex:none; } /* its summary is hidden: it must not take half the row (TASK-178 gave it flex:1) */
-  .tp-tip { position:fixed; top:auto; left:12px; right:12px; width:auto; margin-top:38px; }
+  /* flex-start: its "auto" top is the pill's top, so the margin puts it BELOW the pill (centred, it covered the pill) */
+  .tp-tip { position:fixed; top:auto; align-self:flex-start; left:12px; right:12px; width:auto; margin-top:38px; }
   .tp { position:static; }
 }

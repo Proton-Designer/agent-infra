@@ -265,7 +265,7 @@
   doc.body.addEventListener("htmx:beforeSwap", function (e) {
     var t = e.detail && e.detail.target;
     // not while the panel is open, nor while a pill's explanation is being read: the swap would take it away
-    if (t && t.id === "statusbar" && t.querySelector(".sys-pill[open], .tp.open, .tp:focus-within, .tp:hover")) e.detail.shouldSwap = false;
+    if (t && t.id === "statusbar" && t.querySelector(".sys-pill[open], .tp.open, .tp:focus-within, .tp:hover:not(.shut)")) e.detail.shouldSwap = false;
   });
   doc.addEventListener("click", function (e) {
     var d = doc.querySelector(".sys-pill[open]");
@@ -350,7 +350,14 @@
   doc.addEventListener("click", function (e) {  // capture: before the soft navigation sees the link
     var tp = pill(e);
     if (!tp) { close(); return; }
-    if (e.target.closest(".pl-i")) { e.preventDefault(); open(tp, !tp.classList.contains("open")); return; }
+    var info = e.target.closest(".pl-i");
+    if (info) {
+      var show = !tp.classList.contains("open");
+      e.preventDefault();
+      open(tp, show);
+      if (!show && e.detail) info.blur();  // closed by a tap or a click: no focus left behind to show it again (keys keep it)
+      return;
+    }
     if (held === tp) e.preventDefault();  // the click that ends a long press
     held = null;
   }, true);
@@ -370,10 +377,11 @@
     // only what is showing: another pill marked "shut" would stay silent the next time it is pointed at
     Array.prototype.forEach.call(doc.querySelectorAll(".tp.open, .tp:hover, .tp:focus-within"), function (tp) { open(tp, false); });
   });
-  ["focusout", "mouseout"].forEach(function (name) {  // gone from the pill: Escape's "shut" is over
+  ["focusout", "mouseout"].forEach(function (name) {  // gone from the pill, pointer AND focus: a "shut" is over
     doc.addEventListener(name, function (e) {
       var tp = pill(e);
-      if (tp && !(e.relatedTarget && tp.contains(e.relatedTarget))) tp.classList.remove("shut");
+      if (!tp || (e.relatedTarget && tp.contains(e.relatedTarget))) return;
+      if (name === "mouseout" ? !tp.contains(doc.activeElement) : !tp.matches(":hover")) tp.classList.remove("shut");
     });
   });
 })();
