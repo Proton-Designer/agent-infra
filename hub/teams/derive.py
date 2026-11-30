@@ -16,6 +16,7 @@ branch is not derived at all. A card it covers is written by nothing else here: 
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +31,7 @@ from hub.teams import approval, truth
 from hub.teams import common as cm
 
 ON = False
+STATE_KEY = "pipeline_derive"
 OPEN = ("submitted", "working", "input_required", "review")
 RANK = {"submitted": 0, "working": 1, "review": 2, "completed": 3}
 STAGE = {
@@ -353,7 +355,50 @@ async def run(
             move = await _reopened(db, card, watched)
             if move and not card.blocked and await _apply(db, state, move):
                 moved.append(card.id)
-    return moved + await rollup(db, state, task_id)
+    moved += await rollup(db, state, task_id)
+    if task_id is None:  # a whole pass: what the board's badges say
+        await _record(db, watched, after_deploy)
+    return moved
+
+
+async def _record(db: Database, watched: dict[str, Head], after_deploy: bool) -> None:
+    """Which cards were held against git just now, and where git disagrees with the board (a hand move, a rollback, work not
+    merged under a finished card). Held cards (blocked, changes asked) disagree on purpose and are not listed. Nothing is written
+    while a deploy is still being checked: what is live is not known then."""
+    deploy = truth.DEPLOY_DIR
+    if deploy is not None and not after_deploy and (deploy.parent / "deploy.lock").exists():
+        return
+    since = (
+        (datetime.now(UTC) - timedelta(days=truth.DAYS))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    above = await parents(db)
+    recent = {
+        r["message_id"]
+        for r in await db.fetchall("SELECT message_id FROM tasks WHERE updated_at >= ?", (since,))
+    }
+    checked, mismatch = [], {}
+    for card in await _cards(db, (*OPEN, "completed")):
+        if card.id in above or (card.state == "completed" and card.id not in recent):
+            continue
+        move = await derive(db, card, watched)
+        if move.to is None:
+            continue
+        checked.append(card.id)
+        if not move.held and move.to != card.state:
+            mismatch[card.id] = {"says": STAGE[move.to].replace("_", " "), "why": move.why[:200]}
+    at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    async with db.write() as c:
+        await truth._put(c, STATE_KEY, {"at": at, "checked": checked, "mismatch": mismatch})  # noqa: SLF001
+
+
+async def snapshot(db: Database) -> dict[str, Any]:
+    """The last whole pass ({} while derive is off or before the first)."""
+    if not ON:
+        return {}
+    r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,))
+    return json.loads(r["value"]) if r else {}
 
 
 async def replay(db: Database) -> list[tuple[Move, str]]:
