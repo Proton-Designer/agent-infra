@@ -269,7 +269,7 @@ async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
     if not named:
         return "the verdict names no re-run"
     r = await db.fetchone(
-        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t UNION ALL"
+        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
         " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
         {"t": task_id},
     )

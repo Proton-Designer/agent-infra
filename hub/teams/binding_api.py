@@ -11,7 +11,8 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
-from hub.teams import binding, blocking, truth
+from hub.rooms.errors import HubError
+from hub.teams import binding, blocking, pipeline, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -94,3 +95,84 @@ async def check(
     return await blocking.commit(
         db, notifier, ctx.agent_id, body.repo, body.branch, body.cards, body.none
     )
+
+
+class Dispatch(BaseModel):
+    to: str = Field(
+        min_length=1, max_length=80
+    )  # the member: agent id, or its window name ("eng2")
+    card_id: str = Field(default="", max_length=64)
+    title: str = Field(default="", max_length=60)
+    details: str = Field(default="", max_length=15000)
+    team: str = Field(default="", max_length=80)
+
+
+async def _member(db: Database, team_id: str, name: str) -> str | None:
+    rows = await db.fetchall(
+        "SELECT agent_id FROM team_members WHERE team_id=? AND removed_at IS NULL", (team_id,)
+    )
+    ids = [r["agent_id"] for r in rows]
+    if name in ids:
+        return name
+    short = [i for i in ids if i.removeprefix(f"{team_id}-") == name or i.endswith(f"-{name}")]
+    return short[0] if len(short) == 1 else None
+
+
+@router.post("/v1/pipeline/dispatch")
+async def dispatch(
+    body: Dispatch,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """PIPELINE-DERIVE step 3: a task typed into a member's pane is a card, in progress. Owner or the team's lead."""
+    if not truth.ON:
+        raise HTTPException(
+            404, detail={"code": "not_found", "message": "HUB_PIPELINE_TRUTH is off"}
+        )
+    if bool(body.card_id) == bool(body.title.strip()):
+        raise HubError(422, "give a card id or a title for a new card, not both")
+    state = request.app.state
+    line = ""
+    if body.card_id:
+        card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
+        await cm.need_manage(db, ctx, team)
+        task_id, who = body.card_id, card["assignee_id"]
+        stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
+        member = await _member(db, team["id"], body.to)
+        if who is None and member and stage == "backlog":
+            await pipeline.reassign(db, state, ctx, task_id, member)
+            who = member
+        if stage == "complete":
+            line = "that card is complete: new commits on a branch bound to it reopen it"
+        elif stage == "blocked":
+            line = "that card is blocked and stays blocked"
+        elif (
+            member and who and member != who
+        ):  # a reviewer, a helper: the card stays its assignee's
+            line = f"that card is {who}'s; its stage is left as it is ({stage})"
+        elif stage == "backlog":
+            await pipeline.move_task(db, state, ctx, task_id, "in_progress")
+            stage = "in_progress"
+    else:
+        led = [body.team] if body.team else [
+            r["id"]
+            for r in await db.fetchall(
+                "SELECT id FROM teams WHERE lead_agent_id=? AND status IN ('running','paused')",
+                (ctx.agent_id,),
+            )
+        ]  # fmt: skip
+        if len(led) != 1:
+            raise HubError(422, "say which team (--team): you do not lead exactly one")
+        team = await cm.visible_team(db, ctx, led[0])
+        await cm.need_manage(db, ctx, team)
+        who = await _member(db, team["id"], body.to)
+        if who is None:
+            raise HubError(422, f"no one member of {team['id']} is called {body.to}")
+        made = await pipeline.add_task(
+            db, state, ctx, team["id"], body.title, body.details, assignee=who
+        )
+        task_id, line = made["id"], str(made.get("warning") or "")
+        await pipeline.move_task(db, state, ctx, task_id, "in_progress")
+        stage = "in_progress"
+    return {"task_id": task_id, "stage": stage, "assignee_id": who, "line": line}

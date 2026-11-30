@@ -525,17 +525,17 @@ def nudges(c: Ctx, task: str) -> int:
 
 
 async def stale_verify(c: Ctx, ids: dict[str, str], task: str) -> None:
-    async def sent() -> int:
-        return nudges(c, task)
+    async def mine() -> list[Any]:
+        seen = (await c.call("ayman", "GET", f"/v1/rules/violations?agent={ids['eng']}")).json()[
+            "violations"
+        ]
+        return [v for v in seen if v["rule_key"] == "pipeline_hygiene" and task in v["detail"]]
 
-    got = await until(sent, 130)
+    await until(mine, 130)
     await asyncio.sleep(65)  # another sweep must not repeat it
-    seen = (await c.call("ayman", "GET", f"/v1/rules/violations?agent={ids['eng']}")).json()[
-        "violations"
-    ]
-    mine = [v for v in seen if v["rule_key"] == "pipeline_hygiene" and task in v["detail"]]
-    record("3 a stale card in progress gets exactly one reminder and one violation", got == 1 and nudges(c, task) == 1 and len(mine) == 1,
-           f"{task}: reminders {nudges(c, task)}, violations {len(mine)}")  # fmt: skip
+    got = await mine()
+    record("3 a stale card in progress is one violation and no message", len(got) == 1 and nudges(c, task) == 0,
+           f"{task}: messages {nudges(c, task)}, violations {len(got)}")  # fmt: skip
 
 
 async def run(a: argparse.Namespace) -> None:

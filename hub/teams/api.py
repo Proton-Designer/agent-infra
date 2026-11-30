@@ -594,7 +594,13 @@ async def verdict(
 ) -> dict[str, Any]:
     """PIPELINE-TRUTH C: APPROVE or CHANGES on a card in review (also update_task's `verdict`)."""
     return await reviews.verdict(
-        db, _st(request), ctx, task_id, str(body.get("verdict", "")), body.get("note")
+        db,
+        _st(request),
+        ctx,
+        task_id,
+        str(body.get("verdict", "")),
+        body.get("note"),
+        str(body.get("sha") or ""),
     )
 
 

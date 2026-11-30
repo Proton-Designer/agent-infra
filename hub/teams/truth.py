@@ -310,9 +310,10 @@ async def _follow_rebases(db: Database, repo: str) -> None:
         tip = now_at.get(r["branch"])
         if tip and tip != r["tip"]:
             async with db.write() as c:
-                await c.execute(
-                    "UPDATE card_branches SET tip=? WHERE repo=? AND branch=?",
-                    (tip, repo, r["branch"]),
+                await c.execute(  # a rebased branch keeps its work; one that had none still has none
+                    "UPDATE card_branches SET worked_tip=CASE WHEN worked_tip=tip THEN ? ELSE worked_tip END, tip=?"
+                    " WHERE repo=? AND branch=?",
+                    (tip, tip, repo, r["branch"]),
                 )
 
 
@@ -424,7 +425,7 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
     moved: the owner closes them. Not one whose reviewer asked for changes."""
     cards = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id FROM tasks t JOIN teams g ON g.id=t.team_id"
-        " LEFT JOIN card_reviews v ON v.task_id=t.message_id"
+        " LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
         " WHERE t.state='review' AND g.status IN ('running','paused') AND COALESCE(v.verdict,'') != 'CHANGES'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
     )
@@ -446,6 +447,8 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
+    from hub.teams import derive
+
     at = at or datetime.now(UTC)
     began = time.monotonic()
     moved: list[str] = []
@@ -453,6 +456,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     for repo in await repos(db):
         await _follow_rebases(db, repo)
         moved += await _follow_git(db, state, repo, seen)
+    moved += await derive.run(db, state)  # the backstop for a hook that did not run
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived

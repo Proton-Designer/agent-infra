@@ -74,11 +74,11 @@ async def test_mcp_tools_return_the_tool_error_for_a_long_title(env: Env):
 
 @with_env
 async def test_the_tool_descriptions_and_the_rule_say_short_title(env: Env):
-    from hub.teams.discipline import RULE
+    from hub_teams.charter import PIPELINE_RULE
 
     await setup(env)
     await boss(env)
-    assert "max 60 chars" in RULE
+    assert "max 60 chars" in PIPELINE_RULE
     async with env.session("boss") as s:
         tools = {x.name: x.description for x in (await s.list_tools()).tools}
     for name in ("add_pipeline_task", "create_directive", "post_task"):

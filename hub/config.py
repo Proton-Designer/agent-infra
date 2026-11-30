@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     evidence_gates: bool = False
     # PIPELINE-TRUTH: hold the pipeline against git every 10 minutes (read-only git in the teams' folders)
     pipeline_truth: bool = False
+    # PIPELINE-DERIVE: the hub moves cards itself from git (needs pipeline_truth)
+    pipeline_derive: bool = False
     pipeline_repos: str = (
         ""  # extra repositories to watch, comma-separated paths (team folders are watched anyway)
     )
