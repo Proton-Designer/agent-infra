@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -199,6 +200,18 @@ def command(op: str, arg: str) -> int:
     return 1
 
 
+def _unchecked(repo: str, head: str) -> None:
+    """Fail open, and say so: git is never held up by a hub that is down, and what went unchecked is written down."""
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} merge not checked (hub unreachable): {repo} {head[:12]}"
+    try:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        with open(state_dir() / "pipeline-unchecked.log", "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    print(f"pipeline: {line}", file=sys.stderr)
+
+
 def check(message_file: str) -> int:
     """The commit-msg hook: 3 = the hub says stop (and why); anything else lets git go on, also when the hub is unreachable."""
     tok = token()
@@ -214,18 +227,34 @@ def check(message_file: str) -> int:
     except OSError:
         return 0
     merged: list[str] = []
+    branches: list[str] = []
     if git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"):
         if at["branch"] not in ("main", "master"):
             return 0  # main merged INTO a branch is not a merge to main
         merged = git("rev-list", "--max-count=50", "HEAD..MERGE_HEAD").split()
+        # the branch being merged, by name: a rebased one has ids the hub has not seen
+        named = git(
+            "for-each-ref", "--points-at", "MERGE_HEAD", "--format=%(refname:short)", "refs/heads"
+        )
+        branches = [b for b in named.splitlines() if b not in ("main", "master")][:10]
     elif at["branch"] in ("main", "master"):
         return 0
     body = {
         "point": "merge" if merged else "commit", "repo": at["repo"], "branch": at["branch"],
         "cards": cards_in(message), "none": bool(NO_CARD.search(message)), "merged": merged,
+        **({"branches": branches} if branches else {}),
     }  # fmt: skip
     status, got = call("/v1/pipeline/check", body, tok, HOOK_TIMEOUT_S)
+    if status == 400 or status == 422:  # a hub older than this file knows no `branches`
+        status, got = call(
+            "/v1/pipeline/check",
+            {k: v for k, v in body.items() if k != "branches"},
+            tok,
+            HOOK_TIMEOUT_S,
+        )
     if status != 200:
+        if merged and (status == 0 or status >= 500):
+            _unchecked(at["repo"], merged[0])
         return 0
     if line := str(got.get("line") or ""):
         print(line, file=sys.stderr)

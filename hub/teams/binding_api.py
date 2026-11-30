@@ -77,6 +77,7 @@ class Check(BaseModel):
     cards: list[str] = Field(default_factory=list, max_length=10)
     none: bool = False
     merged: list[str] = Field(default_factory=list, max_length=blocking.MAX_MERGED)
+    branches: list[str] = Field(default_factory=list, max_length=blocking.MAX_BRANCHES)
 
 
 @router.post("/v1/pipeline/check")
@@ -91,7 +92,10 @@ async def check(
     if cm.is_owner(ctx):
         return {"block": False, "line": ""}
     if body.point == "merge":
-        return await blocking.merge(db, notifier, ctx.agent_id, body.cards, body.none, body.merged)
+        return await blocking.merge(
+            db, notifier, ctx.agent_id, body.cards, body.none, body.merged,
+            body.repo, [b[:120] for b in body.branches],
+        )  # fmt: skip
     return await blocking.commit(
         db, notifier, ctx.agent_id, body.repo, body.branch, body.cards, body.none
     )
