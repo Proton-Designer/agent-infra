@@ -249,3 +249,56 @@ async def test_a_blocked_parent_is_unblocked_by_the_stage_route_too(hub, repo):
     ).status_code == 200
     r = await move(team, parent, "in_progress", "lead")
     assert r.status_code == 200, r.text
+
+
+async def test_a_parent_waiting_for_its_reviewer_is_in_review_until_the_verdict(hub, repo):
+    team = await setup(hub, repo)
+    parent, (one,) = await family(hub, team, 1)
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,'t')",
+            (parent, "kg2-engineer-2"),
+        )
+    for to in ("in_progress", "complete"):
+        assert (await move(team, one, to)).status_code == 200
+    assert await state_of(hub, parent) == "review"
+    async with hub.db.write() as c:
+        await c.execute("UPDATE card_reviews SET verdict='APPROVE' WHERE task_id=?", (parent,))
+    await derive.rollup(hub.db)
+    assert await state_of(hub, parent) == "completed"
+
+
+async def test_while_a_deploy_is_checked_a_parent_with_its_own_branch_is_left_alone(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    parent, (one,) = await family(hub, team, 1)
+    for to in ("in_progress", "complete"):
+        assert (await move(team, one, to)).status_code == 200
+    before = await state_of(hub, parent)
+
+    async def own(db, card_id, after_deploy):
+        return None  # what _own_unfinished says while the live commit is not known
+
+    monkeypatch.setattr(derive, "_own_unfinished", own)
+    assert await derive.rollup(hub.db) == [] and await state_of(hub, parent) == before
+
+
+async def test_the_deploy_lock_makes_the_live_commit_unknown_for_a_parents_own_branch(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    parent, _ = await family(hub, team, 1)
+    deploy_dir = tmp_path / "prod" / "deploy"
+    deploy_dir.mkdir(parents=True)
+    monkeypatch.setattr(truth, "DEPLOY_DIR", deploy_dir)
+    tip = commit(repo, "own")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip)"
+            " VALUES (?,?,?,?,?,'t',?)",
+            (str(repo.resolve()), "own", parent, E1, tip, tip),
+        )
+    (deploy_dir.parent / "deploy.lock").touch()
+    assert await derive._own_unfinished(hub.db, parent, False) is None  # noqa: SLF001
+    assert await derive._own_unfinished(hub.db, parent, True) == ("", "")  # noqa: SLF001
