@@ -165,15 +165,25 @@ async def dispatch(
         task_id, who = body.card_id, card["assignee_id"]
         stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
         member = await _member(db, team["id"], body.to)
-        # the card goes with the work: sent to another member it becomes theirs. Not in review, and not to a reviewer it
-        # names: that send asks for a look at it, and the card stays its author's
-        reviewer = await db.fetchone(
-            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=?", (task_id, member)
+        # a card still to be done goes with the work: sent to another member it becomes theirs. A card in review sent to
+        # another member asks for their review: they are named its reviewer and it stays its author's
+        named = await db.fetchone(
+            "SELECT reviewer_id, verdict FROM card_reviews WHERE task_id=? AND sha=''", (task_id,)
         )
+        reviewing = bool(named and member and named["reviewer_id"] == member)
+        other = bool(member and member != who)
         if stage == "complete":
             line = "that card is complete: new commits on a branch bound to it reopen it"
+        elif member and other and stage == "review":
+            if reviewing:
+                line = f"{member} is its reviewer; it stays {who}'s"
+            elif named and named["verdict"]:  # naming another would wipe what was said
+                line = f"it already has {named['reviewer_id']}'s {named['verdict']}: nobody new is named; it stays {who}'s"
+            else:
+                await pipeline.move_task(db, state, ctx, task_id, "review", reviewer=member)
+                line = f"{member} is named its reviewer; it stays {who}'s"
         else:
-            if member and member != who and stage != "review" and not reviewer:
+            if other and not reviewing and stage in ("backlog", "in_progress"):
                 await pipeline.reassign(db, state, ctx, task_id, member)
                 line = f"that card was {who or 'nobody'}'s: it is {member}'s now"
                 who = member
@@ -183,7 +193,7 @@ async def dispatch(
                     f"hub-card reassign {task_id} {member}"
                 )
             elif stage == "blocked":
-                line = f"{line}; it is blocked and stays blocked".removeprefix("; ")
+                line = "that card is blocked and stays blocked"
             elif stage == "backlog":
                 await pipeline.move_task(db, state, ctx, task_id, "in_progress")
                 stage = "in_progress"

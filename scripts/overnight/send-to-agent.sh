@@ -6,7 +6,8 @@
 #        send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
-#   three is required. --card sent to another member than its assignee gives them the card (not in review, not to its reviewer).
+#   three is required. --card sent to another member than its assignee: a card in backlog or in
+#   progress becomes theirs (unless they are its reviewer); a card in review names them its reviewer and stays as it was.
 #   --spec names the new card's spec file: its done_when / may_touch / return_format lines go into the card (default: the
 #   @file or the long message's file). A hub that cannot be reached (or an old hub-card) never holds a message: it is delivered, with a warning.
 # - Messages longer than 500 chars are written to <msg-dir>/msg-<epoch>.txt (default: $SD/wip or /tmp)

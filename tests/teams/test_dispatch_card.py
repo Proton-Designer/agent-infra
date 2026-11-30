@@ -51,14 +51,42 @@ async def test_a_card_sent_to_another_member_becomes_theirs(hub, repo):
     assert mine.status_code == 200, mine.text  # what refused the new owner before
 
 
-async def test_a_send_never_takes_a_card_in_review_or_gives_it_to_its_reviewer(hub, repo):
+async def reviewer_of(hub, task: str) -> tuple[Any, Any] | None:
+    r = await hub.db.fetchone(
+        "SELECT reviewer_id, verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+    )
+    return (r["reviewer_id"], r["verdict"]) if r else None
+
+
+async def test_a_card_in_review_sent_to_another_member_names_them_its_reviewer(hub, repo):
     team = await setup(hub, repo)
     handed = await card(hub, team, "In review", "review")
-    r = await send(team, to="engineer-2", card_id=handed)  # "review this" to someone else
-    assert r.status_code == 200 and f"hub-card reassign {handed} {E2}" in r.json()["line"], r.text
+    r = await send(team, to="engineer-2", card_id=handed)  # "review this"
+    assert r.status_code == 200 and "named its reviewer" in r.json()["line"], r.text
     assert (await who_has(hub, handed), await state_of(hub, handed)) == (E1, "review")
+    assert await reviewer_of(hub, handed) == (E2, None)
+    r = await send(team, to="engineer-2", card_id=handed)  # again: asked once is asked
+    assert r.status_code == 200 and "is its reviewer" in r.json()["line"], r.text
     r = await send(team, to="engineer-1", card_id=handed)  # a follow-up to its own assignee
     assert r.status_code == 200 and await state_of(hub, handed) == "review"
+    assert await reviewer_of(hub, handed) == (E2, None)
+
+
+async def test_a_verdict_already_given_is_not_wiped_by_a_send(hub, repo):
+    team = await setup(hub, repo)
+    handed = await card(hub, team, "Approved", "review")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at, verdict) VALUES (?,?,'t','APPROVE')",
+            (handed, "kg2-lead-1"),
+        )
+    r = await send(team, to="engineer-2", card_id=handed)
+    assert r.status_code == 200 and "APPROVE" in r.json()["line"], r.text
+    assert await reviewer_of(hub, handed) == ("kg2-lead-1", "APPROVE")
+
+
+async def test_a_named_reviewer_or_a_blocked_card_is_never_reassigned(hub, repo):
+    team = await setup(hub, repo)
     doing = await card(hub, team, "Doing", "in_progress")
     async with hub.db.write() as c:  # its named reviewer, while the author works on a fix
         await c.execute(
@@ -67,6 +95,16 @@ async def test_a_send_never_takes_a_card_in_review_or_gives_it_to_its_reviewer(h
         )
     r = await send(team, to="engineer-2", card_id=doing)
     assert r.status_code == 200 and await who_has(hub, doing) == E1, r.text
+    stuck = await card(hub, team, "Stuck", "in_progress")
+    r = await team.call(
+        "e1",
+        "POST",
+        f"/v1/tasks/{stuck}/block",
+        json={"on_kind": "owner", "on_id": "ayman", "reason": "needs him"},
+    )
+    assert r.status_code < 300, r.text
+    r = await send(team, to="engineer-2", card_id=stuck)
+    assert r.status_code == 200 and await who_has(hub, stuck) == E1, r.text
 
 
 async def test_what_dispatch_refuses(hub, repo, monkeypatch):
