@@ -348,11 +348,15 @@ RAN = re.compile(r"^[ \t]*[-*]?[ \t]*ran[ \t]*:.*$", re.I | re.M)
 NOTE_MAX = 1900
 
 
-def judged(text: str) -> str:
+def judged(text: str) -> list[str]:
+    """The different commits the file names as work (a review with delta sections names several)."""
+    found: list[str] = []
     for m in JUDGED.finditer(text):
-        if m["ref"] != "main" and not BASE.search(text[: m.start()]):
-            return m["sha"]
-    return ""
+        if m["ref"] == "main" or BASE.search(text[: m.start()]):
+            continue
+        if not any(x.startswith(m["sha"]) or m["sha"].startswith(x) for x in found):
+            found.append(m["sha"])
+    return found
 
 
 def verdict(card: str, value: str, review: str, sha: str = "") -> int:
@@ -367,12 +371,13 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
     except OSError:
         print(f"hub-card: cannot read the review file {review}", file=sys.stderr)
         return 1
-    if not (sha := sha or judged(text)):
-        print(
-            "hub-card: which commit did you judge? write @<sha> in the file or pass --sha",
-            file=sys.stderr,
-        )
-        return 1
+    if not sha:
+        found = judged(text)
+        if len(found) != 1:  # never guessed: an old section's commit, or a probe's
+            why = f"the file names {', '.join(found[:5])}" if found else "the file names none"
+            print(f"hub-card: which commit did you judge ({why})? pass --sha", file=sys.stderr)
+            return 1
+        sha = found[0]
     # the re-run lines first: a long review is cut at the end, and the hub reads them
     head = "\n".join(
         [f"review file: {path.resolve()}", *(m.group(0).strip() for m in RAN.finditer(text))]

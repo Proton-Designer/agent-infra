@@ -9,7 +9,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.gates import service as gates
-from hub.teams import binding, truth
+from hub.teams import approval, binding, truth
 
 MAX_MERGED = 50
 WAY_OUT = "or add `card: none (<reason>)` to the message"
@@ -79,14 +79,13 @@ async def merge(
     known = 0
     for task_id in ids:
         r = await db.fetchone(
-            "SELECT t.state, v.verdict FROM tasks t LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
-            " WHERE t.message_id=? AND t.team_id IS NOT NULL",
+            "SELECT t.state FROM tasks t WHERE t.message_id=? AND t.team_id IS NOT NULL",
             (task_id,),
         )
         if r is None:
             continue
         known += 1
-        if r["state"] not in ("review", "completed") or r["verdict"] != "APPROVE":
+        if r["state"] not in ("review", "completed") or not await approval.stands(db, task_id):
             why.append(f"card {task_id} has no APPROVE in review")
     if not known:
         why = ["the merge names no card"]

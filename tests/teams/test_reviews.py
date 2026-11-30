@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from hub.rules import hygiene
-from hub.teams import discipline, truth
+from hub.teams import approval, discipline, truth
 from hub_teams.assets import hub_card
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, branch_with, card, git, merge, repo, setup, state_of  # noqa: F401
@@ -270,3 +270,95 @@ def test_hub_card_verdict_refuses_a_review_that_names_no_commit(tmp_path, monkey
     review.write_text("looks fine, off main @abc1234")
     assert hub_card.main(["verdict", "01CARD", "APPROVE", str(review)]) == 1
     assert "which commit" in capsys.readouterr().err
+
+
+# an APPROVE covers exactly the commit reviewed, also when the hub was never told about the newer one
+async def approved_branch(hub, repo):
+    """A bound, handed-in, approved card on a real branch: (team, card, the approved commit)."""
+    team = await setup(hub, repo)
+    tip = branch_with(repo, "engineer-1-a", "a")
+    task = await card(hub, team, "Approved work", "in_progress")
+    push = {"repo": str(repo), "branch": "engineer-1-a", "sha": tip}
+    assert (await team.call("e1", "POST", "/v1/pipeline/branch", json=push)).status_code == 200
+    r = await stage(team, task, "review", note=f"engineer-1-a @{tip[:10]}", reviewer=LEAD)
+    assert r.status_code == 200, r.text
+    assert (await give(team, task, "lead", "APPROVE", sha=tip)).status_code == 200
+    assert await approval.stands(hub.db, task)
+    return team, task, tip
+
+
+async def deploy_names(hub, task: str) -> None:
+    await hygiene.apply_refs(hub.db, None, "deployed", "c" * 40, [f"ship {task}"], "/elsewhere")
+
+
+def on_branch(repo: Path, *args: str) -> None:
+    git(repo, "switch", "-q", "engineer-1-a")
+    git(repo, *args)
+    git(repo, "switch", "-q", "main")
+
+
+@pytest.mark.parametrize("followed", [False, True])
+async def test_a_merge_commit_nobody_reported_is_not_covered(hub, repo, followed):
+    _, task, _ = await approved_branch(hub, repo)
+    branch_with(repo, "side", "unread")
+    on_branch(repo, "merge", "-q", "--no-ff", "-m", "bring side in", "side")
+    if followed:  # the sweep follows the tip; the approval row of the card stays APPROVE
+        await truth._follow_rebases(hub.db, str(repo))
+    assert not await approval.stands(hub.db, task)
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "review"
+
+
+async def test_a_rebase_needs_a_new_verdict_and_the_same_tree_does_not(hub, repo):
+    team, task, tip = await approved_branch(hub, repo)
+    on_branch(repo, "commit", "-q", "--amend", "-m", "reworded, same files")
+    assert await approval.stands(hub.db, task)
+    (repo / "m").write_text("main moved")
+    git(repo, "add", "m")
+    git(repo, "commit", "-qm", "main moves\n\ncard: none (seed)")
+    on_branch(repo, "rebase", "-q", "main")
+    assert not await approval.stands(hub.db, task)
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "review"
+    now = await approval.current_tip(hub.db, task)
+    assert now != tip
+    r = await give(team, task, "lead", "APPROVE", sha=now)  # the delta approve
+    assert r.status_code == 200 and "warning" not in r.json(), r.text
+    await deploy_names(hub, task)
+    assert await state_of(hub, task) == "completed"
+
+
+async def test_the_merge_gate_and_a_deleted_branch(hub, repo):
+    _, task, tip = await approved_branch(hub, repo)
+    merge(repo, "engineer-1-a", "Merge A")
+    git(repo, "branch", "-qd", "engineer-1-a")
+    assert await approval.current_tip(hub.db, task) == tip  # the last tip seen
+    assert await approval.stands(hub.db, task)
+
+
+@pytest.mark.parametrize(
+    "text", ["APPROVE @abc1234\n## delta\nAPPROVE @def5678\n", "probe @1111111, judged @2222222"]
+)
+def test_hub_card_verdict_never_guesses_between_commits(tmp_path, monkeypatch, capsys, text):
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", lambda *a: pytest.fail("nothing is sent"))
+    review = tmp_path / "review.md"
+    review.write_text(text)
+    assert hub_card.main(["verdict", "01CARD", "APPROVE", str(review)]) == 1
+    assert "pass --sha" in capsys.readouterr().err
+
+
+async def test_what_derive_is_told_about_a_cards_review(hub, repo):
+    team, task, _ = await approved_branch(hub, repo)
+    assert await approval.review(hub.db, task) == (True, "APPROVE")
+    assert await approval.review(hub.db, "01NOPE") == (False, None)
+    on_branch(repo, "commit", "-q", "--allow-empty", "-m", "same tree")
+    assert await approval.review(hub.db, task) == (True, "APPROVE")
+    (repo / "z").write_text("z")
+    git(repo, "switch", "-q", "engineer-1-a")
+    git(repo, "add", "z")
+    git(repo, "commit", "-qm", "more")
+    git(repo, "switch", "-q", "main")
+    assert await approval.review(hub.db, task) == (True, None)
+    assert (await give(team, task, "lead", "CHANGES")).status_code == 200
+    assert await approval.review(hub.db, task) == (True, "CHANGES")

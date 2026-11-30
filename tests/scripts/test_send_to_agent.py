@@ -69,7 +69,7 @@ def test_chat_that_is_no_task_asks_the_hub_nothing(tmp_path):
     assert done.returncode == 0 and typed == "yes, go on\n" and asked == ""
 
 
-@pytest.mark.parametrize(("code", "goes"), [(1, False), (2, False), (4, True)])
+@pytest.mark.parametrize(("code", "goes"), [(1, False), (2, True), (4, True)])
 def test_a_refused_card_sends_nothing_but_an_unreachable_hub_never_holds_a_message(
     tmp_path, code, goes
 ):

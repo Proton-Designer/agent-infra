@@ -20,8 +20,8 @@ from hub.gates import service as gates
 from hub.limits import get_limits
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
+from hub.teams import approval, truth
 from hub.teams import common as cm
-from hub.teams import truth
 
 VERDICTS = ("APPROVE", "CHANGES")
 SHA = re.compile(r"[0-9a-f]{7,40}")
@@ -84,11 +84,7 @@ async def _judged(db: Database, task_id: str, given: str, note: str) -> tuple[st
     given = given.strip().lower()
     if given and not SHA.fullmatch(given):
         raise HubError(422, "sha: 7 to 40 hex characters")
-    row = await db.fetchone(
-        "SELECT tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-        (task_id,),
-    )
-    tip = row["tip"] if row else ""
+    tip = await approval.current_tip(db, task_id)
     said = given or next(iter(hygiene.shas_in(note)), "") or tip
     full = await db.fetchone(
         "SELECT sha FROM card_commits WHERE task_id=? AND instr(sha, ?) = 1 LIMIT 1",

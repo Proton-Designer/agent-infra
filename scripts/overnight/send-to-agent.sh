@@ -6,7 +6,7 @@
 #        send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" | --no-card) @/abs/path/to/file.txt
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
-#   three is required. A hub that cannot be reached never holds a message: it is delivered, with a warning.
+#   three is required. A hub that cannot be reached (or an old hub-card) never holds a message: it is delivered, with a warning.
 # - Messages longer than 500 chars are written to <msg-dir>/msg-<epoch>.txt (default: $SD/wip or /tmp)
 #   and replaced by a one-line pointer: "[From the Opus LEAD] DO: read <file> …" when the lead sends,
 #   or "[From <window>] MESSAGE: read <file> in full." when an engineer sends (every engineer report once
@@ -72,7 +72,7 @@ if [ -z "$nocard" ]; then
   got=$("$hubcard" sent "$member" "${what[@]}"); rc=$?
   case "$rc" in
     0) msg="$msg (card $got)"; echo "CARD $got" ;;
-    4|126|127) echo "WARNING: the hub did not record this task (no card move). Delivering anyway." >&2
+    2|4|126|127) echo "WARNING: the hub did not record this task (no card move). Delivering anyway." >&2
        [ -n "$card" ] && msg="$msg (card $card)" ;;
     *) echo "REFUSED: the hub did not accept the card; nothing was sent." >&2; exit 5 ;;
   esac

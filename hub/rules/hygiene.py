@@ -30,6 +30,7 @@ from hub.db.util import now
 from hub.delivery import receipts
 from hub.delivery import tasks as dtasks
 from hub.rules import service as rules
+from hub.teams import approval
 from hub.teams import common as cm
 
 STALE_S = 2 * 3600
@@ -152,7 +153,11 @@ async def _verdicts(db: Database, ids: list[str]) -> dict[str, str | None]:
         f"SELECT task_id, verdict FROM card_reviews WHERE sha='' AND task_id IN ({','.join('?' * len(ids))})",  # noqa: S608
         tuple(ids),
     )
-    return {r["task_id"]: r["verdict"] for r in rows}
+    out = {r["task_id"]: r["verdict"] for r in rows}
+    for task_id, verdict in out.items():  # an APPROVE of another commit is no verdict on this one
+        if verdict == "APPROVE" and not await approval.stands(db, task_id):
+            out[task_id] = None
+    return out
 
 
 def _reviewed(cards: list[Any], reached: set[str]) -> set[str]:
