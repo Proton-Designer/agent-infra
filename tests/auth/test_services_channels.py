@@ -30,3 +30,15 @@ async def test_services_stay_out_of_shared_channels(hub):
 def test_is_service():
     assert services.is_service("launcher-macbook") and services.is_service("system")
     assert not services.is_service("librarian") and not services.is_service("lead")
+
+
+async def test_the_indexers_event_posts_are_refused_until_someone_adds_it(hub):
+    """SELFCHECKS: wiring its hub token turns on no #ops alerts and no #brain-updates lines (which would wake the librarian)."""
+    token = await hub.make("brain-indexer", scopes=["hub:read", "hub:send"])
+    for room in ("%23ops", "%23brain-updates"):
+        r = await hub.client.post(
+            f"/v1/rooms/{room}/messages",
+            headers=hub.h(token),
+            json={"body": "indexer: 1 created", "kind": "status"},
+        )
+        assert r.status_code == 403, (room, r.text)

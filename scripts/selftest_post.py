@@ -25,6 +25,9 @@ AGENT = "selftest"
 ROOM = "#ops"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
 MAX_ITEMS = 12
+SLEPT_LINE = (
+    "ran-during-sleep NOTE"  # said at the end of the summary; neither an item nor a verdict
+)
 SAFE_TEXT = re.compile(r"^[A-Za-z0-9 :./()·-]{1,400}$")
 
 
@@ -32,7 +35,7 @@ def parse_results(text: str) -> list[tuple[str, bool]]:
     out: list[tuple[str, bool]] = []
     for line in text.splitlines():
         parts = line.split()
-        if not parts:
+        if not parts or line == SLEPT_LINE:
             continue
         if len(parts) != 2 or not NAME_RE.match(parts[0]) or parts[1] not in ("PASS", "FAIL"):
             raise ValueError("results lines must be '<item> PASS|FAIL'")
@@ -42,12 +45,16 @@ def parse_results(text: str) -> list[tuple[str, bool]]:
     return out
 
 
-def compose(items: list[tuple[str, bool]], when: datetime | None = None) -> str:
+def compose(
+    items: list[tuple[str, bool]], when: datetime | None = None, slept: bool = False
+) -> str:
     when = when or datetime.now(UTC)
     ok = sum(p for _, p in items)
     verdict = "PASS" if ok == len(items) else "FAIL"
     body = " · ".join(f"{n} {'PASS' if p else 'FAIL'}" for n, p in items)
     text = f"selftest {when:%Y-%m-%d %H:%M} UTC: {verdict} ({ok}/{len(items)}) {body}"
+    if slept:
+        text += " · ran during sleep"
     if not SAFE_TEXT.match(text):  # belt and braces: the shape above cannot fail this
         raise ValueError("refusing to post unexpected text")
     return text
@@ -92,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the message, post nothing")
     a = ap.parse_args(argv)
     try:
-        text = compose(parse_results(a.results.read_text()))
+        results = a.results.read_text()
+        text = compose(parse_results(results), slept=SLEPT_LINE in results.splitlines())
     except (OSError, ValueError) as e:
         print(f"selftest_post: {e}", file=sys.stderr)
         return 2

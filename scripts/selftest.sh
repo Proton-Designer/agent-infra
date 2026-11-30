@@ -64,7 +64,7 @@ item backup-drill "$DRILL_BACKUP" --yes
 item funnel-exposure "$TSX" check
 HUB_TOKEN_ADMIN="$TOKEN" item task-roundtrip "$TASKCHECK"   # the check reads the token from its environment
 if [ "$bad" != 0 ] && [ $(($(slept) - SLEPT_BEFORE)) -gt 30 ] 2>/dev/null; then
-  echo "ran-during-sleep FAIL" >>"$RESULTS"   # the FAILs above are probably the sleep's, not the checks'
+  echo "ran-during-sleep NOTE" >>"$RESULTS"   # not a check and not counted: the FAILs above are probably the sleep's
 fi
 
 echo "selftest:" "$(tr '\n' ' ' <"$RESULTS")"   # names + PASS/FAIL only

@@ -202,14 +202,35 @@ async def test_run_live_without_a_hub_logs_it_as_an_error_and_stays_awake(monkey
     assert spawned[0][:4] == [nightly.CAFFEINATE, "-i", "-s", "-w"] and spawned[-1] == "terminated"
 
 
-@pytest.mark.parametrize("slept, errors", [(5.0, []), (900.0, ["ran_during_sleep"])])
-async def test_a_night_the_mac_slept_through_says_so(tmp_path, monkeypatch, slept, errors):
+@pytest.mark.parametrize(
+    "slept, raises, told_kind",
+    [
+        (5.0, None, None),
+        (900.0, None, None),  # a clean night that slept is not a failed one, and tells nobody
+        (5.0, TimeoutError, "nightly_failed"),
+        (900.0, TimeoutError, "nightly_slept"),  # its own weekly key: a real failure keeps its
+        (900.0, TypeError, "nightly_failed"),  # sleep does not explain this one
+    ],
+)
+async def test_sleep_is_told_as_sleep_never_as_a_failure(
+    tmp_path, monkeypatch, slept, raises, told_kind
+):
     clock = iter([100.0, 100.0 + slept])
     monkeypatch.setattr(nightly, "slept_total", lambda: next(clock))
+    if raises:
+
+        async def broken(*a):
+            raise raises
+
+        monkeypatch.setattr(nightly.rebuild_diff, "build_in_memory", broken)
     drive = FakeDrive()
+    told: list = []
 
     async def notify(kind, numbers, ids):
+        told.append((kind, numbers))
         return True
 
     got = await _night(tmp_path, drive, drive.add_folder("Brain"), notify)
-    assert got["errors"] == errors
+    assert got["errors"] == ([f"rebuild_diff:{raises.__name__}"] if raises else [])
+    assert got.get("slept_s") == (900 if slept > 30 else None)
+    assert told == ([(told_kind, {"value": 1})] if told_kind else [])

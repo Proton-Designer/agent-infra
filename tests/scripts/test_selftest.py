@@ -388,4 +388,15 @@ def test_a_failure_during_sleep_is_said_to_be_one(rig, failed, slept, said):
         rig.fail("tsx")
     r = rig.run(SLEPT=str(probe))
     assert r.returncode == (1 if failed else 0), r.stdout + r.stderr
-    assert ("ran-during-sleep FAIL" in rig.posted.read_text()) is said
+    posted = rig.posted.read_text()
+    assert ("ran-during-sleep NOTE" in posted) is said
+    assert posted.count("FAIL") == int(failed)  # sleep is never one more failure
+
+
+def test_the_summary_says_sleep_without_counting_it():
+    results = "dod-check FAIL\nbackup-drill PASS\nran-during-sleep NOTE\n"
+    items = sp.parse_results(results)
+    assert items == [("dod-check", False), ("backup-drill", True)]
+    text = sp.compose(items, slept=True)
+    assert "FAIL (1/2)" in text and text.endswith(" · ran during sleep")
+    assert "sleep" not in sp.compose(items)

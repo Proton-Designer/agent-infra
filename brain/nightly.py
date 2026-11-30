@@ -27,7 +27,8 @@ TOKEN_WEEKS = 4  # weekly rises in a row
 IDS_IN_NOTICE = 10
 REBUILD_TRIES = 2  # a Mac that dozes mid-run leaves a Drive socket to time out: one more try
 CAFFEINATE = "/usr/bin/caffeinate"
-SLEPT_S = 30.0  # more sleep than this inside a run and its failures are probably the sleep's
+SLEPT_S = 30.0  # more sleep than this inside a run and its timeouts are the sleep's
+SLEEP_SHAPED = ("TimeoutError", "ConnectionError")  # what a socket does across a sleep
 
 
 def slept_total() -> float:
@@ -164,15 +165,18 @@ async def run(
     row["open_findings"] = findings.counts(state_path)
     row["tokens_per_call"] = doctor.report(usage_db, 1).get("tokens_per_call") or {}
     row["rebuild_differences"] = differences
-    if (slept := slept_total() - asleep_before) > SLEPT_S:  # said beside whatever else failed
+    if (slept := slept_total() - asleep_before) > SLEPT_S:  # said as sleep, never as an error
+        row["slept_s"] = int(slept)
         log.warning("ran during sleep/DarkWake: the Mac slept %d s inside this run", slept)
-        errors.append("ran_during_sleep")
     row["errors"] = errors
     history = [r for r in await state.scorecards(60) if r["day"] < day]
     await state.put_scorecard(day, row)
     notices += [(kind, numbers, []) for kind, numbers in alarms(history, row)]
     if errors:  # a step that fails every night must not only sit in a log
-        notices.append(("nightly_failed", {"value": len(errors)}, []))
+        # timeouts in a night the Mac slept are told as sleep, under their own weekly key: they never use up "nightly_failed"
+        asleep = "slept_s" in row and all(e.rsplit(":", 1)[-1] in SLEEP_SHAPED for e in errors)
+        kind = "nightly_slept" if asleep else "nightly_failed"
+        notices.append((kind, {"value": len(errors)}, []))
     for kind, numbers, ids in notices:
         if not await notify(kind, numbers, ids):
             log.warning("notice not delivered: %s", kind)  # tried again by the next night
