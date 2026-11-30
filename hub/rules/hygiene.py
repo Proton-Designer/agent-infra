@@ -209,7 +209,11 @@ async def apply_refs(
     new = EVENTS[event]
     note = f"{event} {sha[:12]}"
     out = Applied()
-    cards = await db.fetchall(OPEN)
+    from hub.teams import derive
+
+    # PIPELINE-DERIVE: a card whose own branch git can follow has one writer, derive.run: no mention or hand-in moves it
+    theirs = await derive.covered(db)
+    cards = [c for c in await db.fetchall(OPEN) if c["id"] not in theirs]
     chosen = {c["id"]: c for c in _match(cards, subjects, repo)}
     trailed = trailer_ids(messages or [])
     chosen |= {c["id"]: c for c in cards if c["id"] in trailed}

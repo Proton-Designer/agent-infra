@@ -69,18 +69,19 @@ async def _keep(
     patch: str,
     *,
     worked: bool = False,
+    carry: bool = False,
 ) -> None:
-    """`worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE); a branch moved to another
-    card takes none of the first card's work with it."""
+    """`worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE). A branch moved to another
+    card takes the first card's work with it only with `carry` (work not on trunk yet: a wrong binding being put right)."""
     ts = now()
     async with db.write() as c:
         await c.execute(
             "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(repo, branch) DO UPDATE SET task_id=excluded.task_id, agent_id=excluded.agent_id, tip=excluded.tip,"
             " updated_at=excluded.updated_at, worked_tip=CASE WHEN excluded.worked_tip != '' THEN excluded.worked_tip"
-            " WHEN card_branches.task_id IS NOT NULL AND card_branches.task_id IS NOT excluded.task_id THEN ''"
+            " WHEN card_branches.task_id IS NOT NULL AND card_branches.task_id IS NOT excluded.task_id AND ? = 0 THEN ''"
             " ELSE card_branches.worked_tip END",
-            (repo, branch, task_id, agent_id, sha, ts, sha if worked else ""),
+            (repo, branch, task_id, agent_id, sha, ts, sha if worked else "", int(carry)),
         )
         if task_id:
             await c.execute(  # work committed after a verdict is not what was judged
@@ -94,11 +95,21 @@ async def _keep(
             )
 
 
-async def _older(db: Database, repo: str, sha: str, tip: str) -> bool:
-    """Is `sha` an earlier commit of `tip`'s own line? Asked of git only in a repository the hub watches."""
+async def _stale(db: Database, repo: str, branch: str, sha: str, tip: str) -> bool:
+    """Is a report of `sha` older than the recorded `tip`? Yes when the branch itself is at `tip` (so `sha` is an earlier commit,
+    or one amended away), or, with the branch gone, when `sha` is on `tip`'s own line. git is asked only in a watched repository."""
     if repo not in await truth.repos(db):
         return False
+    head = (
+        await truth.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or ""
+    ).strip()
+    if head:
+        return head == tip
     return await truth.git(repo, "merge-base", "--is-ancestor", sha, tip) is not None
+
+
+async def _on_trunk(repo: str, sha: str) -> bool:
+    return await truth.git(repo, "merge-base", "--is-ancestor", sha, truth.trunk(repo)) is not None
 
 
 async def _start(db: Database, state: Any, ctx: AuthContext, card: Any, branch: str) -> None:
@@ -141,7 +152,7 @@ async def commit(
         if card := await _card(db, me, task_id):
             break
     had = await _bound(db, repo, branch)
-    if had and had["tip"] != sha and await _older(db, repo, sha, had["tip"]):
+    if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
         card = await _card(db, me, had["task_id"])
@@ -183,7 +194,8 @@ async def bind(
         raise HubError(404, "no open card with that id in your team")
     if card["assignee_id"] not in (None, ctx.agent_id):
         raise HubError(403, "that card is assigned to someone else")
-    await _keep(db, ctx.agent_id, repo, branch, sha, card["id"], "")
+    carry = repo in await truth.repos(db) and not await _on_trunk(repo, sha)
+    await _keep(db, ctx.agent_id, repo, branch, sha, card["id"], "", carry=carry)
     async with db.write() as c:
         await audit(c, ctx.agent_id, "task.bind", card["id"], {"branch": branch})
     await _start(db, state, ctx, card, branch)

@@ -319,6 +319,153 @@ async def test_the_deploy_command_moves_cards_and_the_replay_moves_none(
     assert await state_of(hub, task) == "completed"
 
 
+async def refs(
+    hub, repo: Path, tmp_path, monkeypatch, where: Path, event: str, old: str, new: str
+) -> str:
+    """`hub pipeline-refs`, as the git hook and prod.sh run it."""
+    from hub.cli import app
+
+    monkeypatch.setenv("HUB_PIPELINE_TRUTH", "1")
+    monkeypatch.setenv("HUB_PIPELINE_DERIVE", "1")
+    monkeypatch.setattr(truth, "deploy_dir_of", lambda _: where)
+    args = [
+        "pipeline-refs",
+        event,
+        "--repo",
+        str(repo),
+        "--range",
+        f"{old}..{new}",
+        "--db",
+        str(tmp_path / "hub.db"),
+    ]
+    out = await asyncio.to_thread(lambda: CliRunner().invoke(app, args))
+    assert out.exit_code == 0, out.output
+    return out.output
+
+
+async def test_a_merge_message_naming_the_card_does_not_move_what_derive_covers(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    old = git(repo, "rev-parse", "main")
+    task = await card(hub, team, "Two branches", "in_progress")
+    await work(team, repo, "engineer-1-a", "a", task)
+    await work(team, repo, "engineer-1-b", "b", task)  # newest, never merged
+    merged = merge(repo, "engineer-1-a", f"Merge A (card {task})")
+    await refs(hub, repo, tmp_path, monkeypatch, where, "merged", old, merged)
+    assert await state_of(hub, task) == "working"
+    await refs(hub, repo, tmp_path, monkeypatch, where, "deployed", old, deploy(repo, where))
+    assert await state_of(hub, task) == "working"
+    await truth.sweep(hub.db, None)
+    assert await state_of(hub, task) == "working"
+    plain = await card(
+        hub, team, "No branch", "in_progress"
+    )  # not covered: still moved by its mention
+    named = commit(repo, "direct", f"direct\n\ncard: {plain}")
+    await refs(hub, repo, tmp_path, monkeypatch, where, "deployed", merged, deploy(repo, where))
+    assert await state_of(hub, plain) == "completed", named
+
+
+async def test_a_deploy_that_rolls_back_takes_its_completions_back(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    before = git(where, "rev-parse", "HEAD")
+    task = await card(hub, team, "Rolled back", "in_progress")
+    await work(team, repo, "engineer-1-r", "r", task)
+    merge(repo, "engineer-1-r", "Merge R")
+    lock = where.parent / "deploy.lock"
+    lock.mkdir()  # prod.sh is deploying: the head has moved, the health checks have not passed
+    new = deploy(repo, where)
+    await truth.sweep(hub.db, None)  # the restarted hub's first sweep
+    assert await state_of(hub, task) == "review"
+    await derive.run(hub.db, after_deploy=True)  # prod.sh, once they passed
+    assert await state_of(hub, task) == "completed"
+    lock.rmdir()
+    git(where, "checkout", "-q", "--detach", before)  # and now it is taken back after all
+    assert await derive.run(hub.db) == [task] and await state_of(hub, task) == "review"
+    assert (await notes(hub, task))[-1] == f"auto: rolled back, {before[:8]} is live"
+    assert await derive.run(hub.db) == []
+    git(where, "checkout", "-q", "--detach", new)
+    await derive.run(hub.db)
+    assert await state_of(hub, task) == "completed"
+    commit(repo, "later")
+    deploy(repo, where)  # a later deploy takes nothing back
+    assert await derive.run(hub.db) == [] and await state_of(hub, task) == "completed"
+
+
+async def test_an_amended_commit_replayed_late_does_not_stick_the_card(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    task = await card(hub, team, "Amended", "in_progress")
+    git(repo, "switch", "-qc", "engineer-1-m")
+    one = commit(repo, "m1")
+    first = patch_id(repo, one)
+    (repo / "extra").write_text("more")
+    git(repo, "add", "extra")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    two = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    await send(team, repo, "engineer-1-m", sha=two, cards=[task], patch_id=patch_id(repo, two))
+    await send(team, repo, "engineer-1-m", sha=one, cards=[task], patch_id=first)  # the spool
+    merge(repo, "engineer-1-m", "Merge M")
+    deploy(repo, where)
+    await derive.run(hub.db)
+    assert await state_of(hub, task) == "completed"
+
+
+async def test_a_wrong_binding_put_right_completes_the_right_card(hub, repo, tmp_path, monkeypatch):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    wrong = await card(hub, team, "Wrong", "in_progress")
+    tip = await work(team, repo, "engineer-1-w", "w", wrong)
+    right = await card(hub, team, "Right", "in_progress")
+    r = await send(team, repo, "engineer-1-w", op="bind", sha=tip, task_id=right)
+    assert r.status_code == 200, r.text
+    merge(repo, "engineer-1-w", "Merge W")
+    deploy(repo, where)
+    await derive.run(hub.db)
+    assert await state_of(hub, right) == "completed" and await state_of(hub, wrong) == "working"
+
+
+async def test_a_newest_branch_the_hub_cannot_see_is_not_replaced_by_an_older_one(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    task = await card(hub, team, "Elsewhere", "in_progress")
+    await work(team, repo, "engineer-1-a", "a", task)
+    merge(repo, "engineer-1-a", "Merge A")
+    deploy(repo, where)
+    r = await send(team, tmp_path / "unknown", "engineer-1-z", sha="b" * 40, cards=[task])
+    assert r.status_code == 200, r.text
+    assert await derive.run(hub.db) == [] and await state_of(hub, task) == "working"
+
+
+async def test_an_empty_branch_moved_onto_a_peers_work_counts_none_of_it(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    task = await card(hub, team, "Stacked", "in_progress")
+    git(repo, "branch", "engineer-1-s", "main")
+    base = git(repo, "rev-parse", "main")
+    await send(team, repo, "engineer-1-s", op="bind", sha=base, task_id=task)
+    git(repo, "switch", "-qc", "engineer-2-peer")
+    commit(repo, "peer")
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "-f", "engineer-1-s", "engineer-2-peer")
+    await truth.sweep(hub.db, None)  # follows the new tip, which is the peer's
+    merge(repo, "engineer-2-peer", "Merge the peer")
+    deploy(repo, where)
+    await derive.run(hub.db)
+    assert await state_of(hub, task) == "working"
+
+
 def test_the_migration_trusts_finished_cards_and_hook_reported_commits_only():
     sql = (ROOT / "hub/db/migrations/058_card_worked.sql").read_text()
     db = sqlite3.connect(":memory:")

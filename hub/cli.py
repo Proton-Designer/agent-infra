@@ -213,6 +213,7 @@ def pipeline_refs(
     fresh = set(git("rev-list", rev_range).split())
     reached = set(git("rev-list", sha).split())
     here = _main_checkout(repo)
+    _pipeline(db)  # PIPELINE-DERIVE: the mover below must know which cards are not its to move
 
     async def go(d: Database) -> hygiene.Applied:
         return await hygiene.apply_refs(
@@ -220,7 +221,7 @@ def pipeline_refs(
         )
 
     done = _run(db, go)
-    done.moved += _derive(db)
+    done.moved += _derive(db, after_deploy=event == "deployed")
     typer.echo(
         f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
     )
@@ -245,14 +246,21 @@ def _pipeline(db: str | None, deploy_dir: str = "", extra: str | None = None) ->
     derive.ON = settings.pipeline_truth and settings.pipeline_derive
 
 
-def _derive(db: str | None) -> list[str]:
+def _derive(db: str | None, after_deploy: bool = False) -> list[str]:
     """PIPELINE-DERIVE after a merge or a deploy: the cards git says have moved on. Nothing while the flag is off."""
     from hub.teams import derive
 
     _pipeline(db)
     if not derive.ON:
         return []
-    return _run(db, lambda d: derive.run(d))
+    return _run(db, lambda d: derive.run(d, after_deploy=after_deploy))
+
+
+@app.command("pipeline-derive")
+def pipeline_derive(db: str | None = DbOption) -> None:
+    """PIPELINE-DERIVE: put every card where git says (`prod.sh` after a rollback)."""
+    moved = _derive(db, after_deploy=True)
+    typer.echo(f"pipeline: derived: {len(moved)} card(s) moved {' '.join(moved)}".rstrip())
 
 
 @app.command("pipeline-replay")

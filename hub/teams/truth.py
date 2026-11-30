@@ -310,8 +310,9 @@ async def _follow_rebases(db: Database, repo: str) -> None:
         tip = now_at.get(r["branch"])
         if tip and tip != r["tip"]:
             async with db.write() as c:
-                await c.execute(  # a tip that is not on trunk is work of that branch
-                    "UPDATE card_branches SET tip=?, worked_tip=? WHERE repo=? AND branch=?",
+                await c.execute(  # a rebased branch keeps its work; one that had none still has none
+                    "UPDATE card_branches SET worked_tip=CASE WHEN worked_tip=tip THEN ? ELSE worked_tip END, tip=?"
+                    " WHERE repo=? AND branch=?",
                     (tip, tip, repo, r["branch"]),
                 )
 
