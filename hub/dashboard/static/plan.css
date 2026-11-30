@@ -13,7 +13,5 @@
 .pm-sub { color:var(--muted); font-size:12px; } .pm-none { grid-column:2 / -1; color:var(--muted); font-size:12px; }
 .pm-bar { width:100%; height:8px; display:block; }
 .pm-track { fill:var(--s3); } .pm-fill { fill:var(--accent); } .pm-fill.hot { fill:var(--warn); } .pm-pace { fill:var(--fg); }
-.pm-spark { width:100%; height:28px; display:block; }
-.pm-spark polyline { fill:none; stroke:var(--accent); stroke-width:1.5; vector-effect:non-scaling-stroke; }
-.pm-even { stroke:var(--line2); stroke-width:1; stroke-dasharray:3 3; vector-effect:non-scaling-stroke; }
-@media (max-width:560px) { .pm { padding:10px 12px; } .pm-row { grid-template-columns:64px minmax(0,1fr) 40px; } .pm-sub { grid-column:2 / -1; } }
+.pm-proj { grid-column:2 / -1; color:var(--muted); font-size:12px; } .pm-proj.hot { color:var(--warn); font-weight:600; }
+@media (max-width:560px) { .pm { padding:10px 12px; } .pm-row { grid-template-columns:64px minmax(0,1fr) 40px; } .pm-sub { grid-column:2 / -1; } .pm-proj { grid-column:1 / -1; } }

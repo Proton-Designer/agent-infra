@@ -9,7 +9,9 @@
 {% macro skel(kind="cards", n=3) -%}<div class="t-skel k-{{ kind }}" aria-hidden="true">{% for i in range(n) %}<div class="sk-card"><i class="sk l1"></i><i class="sk l2"></i><i class="sk l3"></i></div>{% endfor %}</div><span class="sr">Loading…</span>{%- endmacro %}
 
 {# Ayman 2026-11-28 (option A): the status guide is one quiet line of the same chips the team cards use; each chip explains itself on hover,
-   focus or tap. Replaces the full-width "What the statuses mean" card. #}
+   focus or tap. Replaces the full-width "What the statuses mean" card.
+   PLAN-PROJECTION: at phone width it is folded behind a "Status key" toggle (closed; the CSS hides the line after a closed one, so
+   desktop keeps the line and no script is needed). hx-preserve: a refreshed grid does not close it again. #}
 {% set STATUS_HELP = [
   ("provisioning", "Provisioning", "Being set up: identities, charter and sessions are being created."),
   ("working", "Working", "Running, and at least one member is busy right now."),
@@ -19,4 +21,4 @@
   ("failed", "Failed", "Setup or a lifecycle step failed; the team page shows the step."),
   ("archived", "Archived", "Kept for the record; nothing runs."),
 ] %}
-{% macro status_help() -%}<div class="t-legend" role="list" aria-label="What the statuses mean"><span class="muted lbl">Status</span>{% for key, label, tip in STATUS_HELP %}<span class="t-tip" role="listitem"><button type="button" class="t-pill p-{{ key }}" aria-describedby="t-tip-{{ key }}">{{ label }}</button><span class="bubble" role="tooltip" id="t-tip-{{ key }}">{{ tip }}</span></span>{% endfor %}</div>{%- endmacro %}
+{% macro status_help() -%}<details class="t-key" id="t-key" hx-preserve="true" data-qa="status-key"><summary>Status key</summary></details><div class="t-legend" role="list" aria-label="What the statuses mean"><span class="muted lbl">Status</span>{% for key, label, tip in STATUS_HELP %}<span class="t-tip" role="listitem"><button type="button" class="t-pill p-{{ key }}" aria-describedby="t-tip-{{ key }}">{{ label }}</button><span class="bubble" role="tooltip" id="t-tip-{{ key }}">{{ tip }}</span></span>{% endfor %}</div>{%- endmacro %}

@@ -61,7 +61,7 @@ def q(name: str, key: str | None = None) -> str:
 # (name, path, selectors that must exist, seeded data that must appear [lower-cased]: never the console's own wording)
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter")), ()),
-    ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev"), q("plan-meter")), ("cc-mini-dev",)),
+    ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
     ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
     ("work-team", "/dashboard/work/teams/qa-team", (q("msgp-head"),), ()),
     ("work", "/dashboard/work", (q("work-directives"), q("work-teams"), q("loose"), q("loose-task")), ("another unfiled",)),

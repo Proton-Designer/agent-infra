@@ -13,6 +13,8 @@ from hub.db.conn import Database
 from hub.delivery import plan
 
 OTHER_HOURS = 24  # another account is shown while it has reported within this
+TOO_EARLY_S = 12 * 3600  # less of the week than this says nothing about the rest of it
+WARN_PCT = 90
 CHIP = {"NORMAL": "Normal", "CONSERVE": "Conserve", "EXHAUSTED": "Exhausted", "UNKNOWN": "Unknown"}
 
 
@@ -26,9 +28,35 @@ def _pace(points: int | None) -> str:
     if points is None:
         return ""
     if points == 0:
-        return "on pace"
+        return "on even pace"
     n = abs(points)
-    return f"{'ahead of' if points > 0 else 'behind'} pace by {n} point{'' if n == 1 else 's'}"
+    said = f"{n} point{'' if n == 1 else 's'}"
+    return f"{said} over even pace" if points > 0 else f"{said} under even pace (room to spare)"
+
+
+def projection(used: float, resets_at: str, zone: ZoneInfo, now: datetime) -> dict[str, Any]:
+    """The week at its average daily rate so far: where it ends at the reset, and what a day may still cost."""
+    left = max(
+        0.0, (datetime.fromisoformat(resets_at.replace("Z", "+00:00")) - now).total_seconds()
+    )
+    elapsed = max(0.0, plan.WEEK_S - left)
+    if elapsed < TOO_EARLY_S:
+        return {"text": "Too early to project", "hot": False}
+    end = used * plan.WEEK_S / elapsed
+    shown = ">100%" if round(end) > 100 else f"~{round(end)}%"
+    text = f"On pace for {shown} by {_when(resets_at, zone, now)}"
+    spare = max(0.0, 100 - used)
+    if not spare:
+        return {"text": f"{text} · nothing left until then", "hot": True}
+    if left < 86400:  # a daily figure for part of a day would promise more than is left
+        text += f" · room for ~{round(spare)}% until then"
+    else:
+        text += f" · room for ~{round(spare * 86400 / left)}% a day"
+    if end > 100:  # when the same rate reaches 100%: before the reset
+        out = (now + timedelta(seconds=spare * elapsed / used)).astimezone(zone)
+        today = out.date() == now.astimezone(zone).date()
+        text += f" · would run out ~{'today' if today else f'{out:%a}'}"
+    return {"text": text, "hot": round(end) >= WARN_PCT}
 
 
 async def meters(
@@ -59,7 +87,7 @@ async def meters(
                     **week,
                     "resets": _when(week["resets_at"], zone, now),
                     "pace": _pace(week["ahead_points"]),
-                    "spark": await plan.sparkline(db, account, week["resets_at"]),
+                    "projection": projection(week["used_pct"], week["resets_at"], zone, now),
                 },
             }
         )  # fmt: skip

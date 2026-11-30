@@ -24,7 +24,7 @@ PIPELINE_RULE = (
     "mirror every board move to the hub (`scripts/team-task.sh add|stage|block|done` if your harness is file-based). "
     "A review is not a task of its own: the card's named reviewer answers on the work card "
     "(`hub-card verdict <card> APPROVE|CHANGES <review-file>`). "
-    "The hub notices an active member with no open task, reminds you, and shows the gap on the team page and on Ayman's Home."
+    "The hub notices an active member with no open task, says so at your next session start, and shows the gap on the team page and on Ayman's Home."
 )
 BEGIN = "<!-- agent-team:begin (managed by hub_teams; edits inside this block are overwritten) -->"
 END = "<!-- agent-team:end -->"
