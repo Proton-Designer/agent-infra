@@ -200,9 +200,10 @@ def command(op: str, arg: str) -> int:
     return 1
 
 
-def _unchecked(repo: str, head: str) -> None:
-    """Fail open, and say so: git is never held up by a hub that is down, and what went unchecked is written down."""
-    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} merge not checked (hub unreachable): {repo} {head[:12]}"
+def _unchecked(repo: str, head: str, why: str) -> None:
+    """Fail open, and say so: git is never held up by a hub that is down or will not answer, and what went unchecked is
+    written down."""
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} merge not checked ({why}): {repo} {head[:12]}"
     try:
         state_dir().mkdir(parents=True, exist_ok=True)
         with open(state_dir() / "pipeline-unchecked.log", "a") as f:
@@ -253,8 +254,9 @@ def check(message_file: str) -> int:
             HOOK_TIMEOUT_S,
         )
     if status != 200:
-        if merged and (status == 0 or status >= 500):
-            _unchecked(at["repo"], merged[0])
+        if merged and status != 404:  # 404: the hub has the check switched off
+            why = "hub unreachable" if status == 0 or status >= 500 else f"hub answered {status}"
+            _unchecked(at["repo"], merged[0], why)
         return 0
     if line := str(got.get("line") or ""):
         print(line, file=sys.stderr)
