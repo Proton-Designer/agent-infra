@@ -220,6 +220,7 @@ def pipeline_refs(
         )
 
     done = _run(db, go)
+    done.moved += _derive(db)
     typer.echo(
         f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
     )
@@ -227,6 +228,64 @@ def pipeline_refs(
         typer.echo(f"pipeline: marked merged: {' '.join(done.marked)}")
     for line in done.skipped:
         typer.echo(f"pipeline: left alone {line}")
+
+
+def _pipeline(db: str | None, deploy_dir: str = "", extra: str | None = None) -> None:
+    """What the running hub is configured with, for a pipeline command run on its own."""
+    from hub.teams import derive, truth
+
+    settings = get_settings()
+    truth.configure(
+        settings.pipeline_truth,
+        settings.pipeline_repos if extra is None else extra,
+        Path(deploy_dir).expanduser()
+        if deploy_dir
+        else truth.deploy_dir_of(db or settings.db_path),
+    )
+    derive.ON = settings.pipeline_truth and settings.pipeline_derive
+
+
+def _derive(db: str | None) -> list[str]:
+    """PIPELINE-DERIVE after a merge or a deploy: the cards git says have moved on. Nothing while the flag is off."""
+    from hub.teams import derive
+
+    _pipeline(db)
+    if not derive.ON:
+        return []
+    return _run(db, lambda d: derive.run(d))
+
+
+@app.command("pipeline-replay")
+def pipeline_replay(
+    db: str | None = DbOption,
+    deploy_dir: str = typer.Option("", help="the deployed checkout (default: beside the db)"),
+    repos: str | None = typer.Option(None, help="extra repositories (default: HUB_PIPELINE_REPOS)"),
+) -> None:
+    """PIPELINE-DERIVE dry run: derive every card that ever had a branch and print it beside what happened. Moves nothing."""
+    from hub.teams import derive
+
+    _pipeline(db, deploy_dir, repos)
+    moves = _run(db, derive.replay)
+    typer.echo("| card | title | now | derived | held | why | in time order |")
+    typer.echo("|---|---|---|---|---|---|---|")
+    count = {"complete": 0, "held": 0, "wrong": 0, "left open": 0, "reopen": 0}
+    for m, in_time in moves:
+        title = m.card.title.replace("|", "/")[:50]
+        typer.echo(
+            f"| {m.card.id} | {title} | {m.card.state} | {m.to or '-'} | {m.held or '-'} | {m.why} | {in_time} |"
+        )
+        completes = m.to == "completed" and not m.held
+        count["complete"] += completes and m.card.state == "completed"
+        count["wrong"] += completes and m.card.state != "completed"  # nobody called that card done
+        count["held"] += bool(m.held)
+        count["left open"] += not completes and not m.held
+        count["reopen"] += "reopens" in in_time
+    typer.echo("")
+    typer.echo(
+        f"{len(moves)} cards with a branch: {count['complete']} derived complete (all closed by hand), {count['held']} held,"
+        f" {count['wrong']} wrong, {count['left open']} not derived complete,"
+        f" {count['reopen']} would have completed early and reopened"
+    )
 
 
 @stats_app.command("comms")

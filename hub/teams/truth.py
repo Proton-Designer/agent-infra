@@ -310,9 +310,9 @@ async def _follow_rebases(db: Database, repo: str) -> None:
         tip = now_at.get(r["branch"])
         if tip and tip != r["tip"]:
             async with db.write() as c:
-                await c.execute(
-                    "UPDATE card_branches SET tip=? WHERE repo=? AND branch=?",
-                    (tip, repo, r["branch"]),
+                await c.execute(  # a tip that is not on trunk is work of that branch
+                    "UPDATE card_branches SET tip=?, worked_tip=? WHERE repo=? AND branch=?",
+                    (tip, tip, repo, r["branch"]),
                 )
 
 
@@ -446,6 +446,8 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
+    from hub.teams import derive
+
     at = at or datetime.now(UTC)
     began = time.monotonic()
     moved: list[str] = []
@@ -453,6 +455,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     for repo in await repos(db):
         await _follow_rebases(db, repo)
         moved += await _follow_git(db, state, repo, seen)
+    moved += await derive.run(db, state)  # the backstop for a hook that did not run
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived

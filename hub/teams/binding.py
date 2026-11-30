@@ -17,7 +17,7 @@ from hub.db.util import now
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.teams import common as cm
-from hub.teams import pipeline, truth
+from hub.teams import derive, pipeline, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
@@ -29,6 +29,7 @@ _CARD = (
     " FROM tasks t JOIN team_members tm ON tm.team_id=t.team_id AND tm.agent_id=? AND tm.removed_at IS NULL"
     f" WHERE t.state IN ({','.join(repr(s) for s in OPEN_STATES)})"
 )
+_DONE = _CARD[: _CARD.index(" WHERE t.state")] + " WHERE t.state='completed'"
 
 
 def _check(repo: str, branch: str, sha: str) -> str:
@@ -42,25 +43,44 @@ def _check(repo: str, branch: str, sha: str) -> str:
 
 
 async def _card(db: Database, agent_id: str, task_id: str) -> Any:
-    return await db.fetchone(f"{_CARD} AND t.message_id=?", (agent_id, task_id))
+    found = await db.fetchone(f"{_CARD} AND t.message_id=?", (agent_id, task_id))
+    if (
+        found is None and derive.ON
+    ):  # PIPELINE-DERIVE: new work on a finished card of their own reopens it
+        found = await db.fetchone(
+            f"{_DONE} AND t.message_id=? AND t.assignee_id=?", (agent_id, task_id, agent_id)
+        )
+    return found
 
 
 async def _bound(db: Database, repo: str, branch: str) -> Any:
     return await db.fetchone(
-        "SELECT task_id FROM card_branches WHERE repo=? AND branch=?", (repo, branch)
+        "SELECT task_id, tip FROM card_branches WHERE repo=? AND branch=?", (repo, branch)
     )
 
 
 async def _keep(
-    db: Database, agent_id: str, repo: str, branch: str, sha: str, task_id: str | None, patch: str
+    db: Database,
+    agent_id: str,
+    repo: str,
+    branch: str,
+    sha: str,
+    task_id: str | None,
+    patch: str,
+    *,
+    worked: bool = False,
 ) -> None:
+    """`worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE); a branch moved to another
+    card takes none of the first card's work with it."""
     ts = now()
     async with db.write() as c:
         await c.execute(
-            "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at) VALUES (?,?,?,?,?,?)"
+            "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(repo, branch) DO UPDATE SET task_id=excluded.task_id, agent_id=excluded.agent_id, tip=excluded.tip,"
-            " updated_at=excluded.updated_at",
-            (repo, branch, task_id, agent_id, sha, ts),
+            " updated_at=excluded.updated_at, worked_tip=CASE WHEN excluded.worked_tip != '' THEN excluded.worked_tip"
+            " WHEN card_branches.task_id IS NOT NULL AND card_branches.task_id IS NOT excluded.task_id THEN ''"
+            " ELSE card_branches.worked_tip END",
+            (repo, branch, task_id, agent_id, sha, ts, sha if worked else ""),
         )
         if task_id:
             await c.execute(  # work committed after a verdict is not what was judged
@@ -72,6 +92,13 @@ async def _keep(
                 "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
                 (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),
             )
+
+
+async def _older(db: Database, repo: str, sha: str, tip: str) -> bool:
+    """Is `sha` an earlier commit of `tip`'s own line? Asked of git only in a repository the hub watches."""
+    if repo not in await truth.repos(db):
+        return False
+    return await truth.git(repo, "merge-base", "--is-ancestor", sha, tip) is not None
 
 
 async def _start(db: Database, state: Any, ctx: AuthContext, card: Any, branch: str) -> None:
@@ -114,24 +141,28 @@ async def commit(
         if card := await _card(db, me, task_id):
             break
     had = await _bound(db, repo, branch)
+    if had and had["tip"] != sha and await _older(db, repo, sha, had["tip"]):
+        return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
         card = await _card(db, me, had["task_id"])
     if card is None:
         mine = await db.fetchall(f"{_CARD} AND t.assignee_id=? AND t.state='working'", (me, me))
         card = mine[0] if len(mine) == 1 else None
     if card is None:
-        await _keep(db, me, repo, branch, sha, None, "")
+        await _keep(db, me, repo, branch, sha, None, "", worked=True)
         if had and had["task_id"] is None:
             return quiet  # told already
         return {
             "task_id": None,
             "line": f'no card for branch {branch}: run `hub-card new "title"` (creates + binds) or `hub-card bind <id>`',
         }
-    await _keep(db, me, repo, branch, sha, card["id"], patch_id)
+    await _keep(db, me, repo, branch, sha, card["id"], patch_id, worked=True)
     if not had or had["task_id"] != card["id"]:
         async with db.write() as c:
             await audit(c, me, "task.bind", card["id"], {"branch": branch})
     await _start(db, state, ctx, card, branch)
+    if card["state"] == "completed":
+        await derive.run(db, state, card["id"])
     return {"task_id": card["id"], "line": ""}
 
 
