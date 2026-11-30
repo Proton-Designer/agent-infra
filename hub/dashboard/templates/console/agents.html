@@ -16,5 +16,5 @@
 </section>
 {% if chat %}{% include "console/_personas.html" %}{% endif %}
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
-<script src="{{ asset('agents.js') }}"></script>{% if src and src.available %}<script src="{{ asset('teams_tree.js') }}"></script>{% endif %}<script src="{{ asset('teams.js') }}"></script>
 {% endblock %}
+{% block scripts %}<script src="{{ asset('agents.js') }}"></script>{% if src and src.available %}<script src="{{ asset('teams_tree.js') }}"></script>{% endif %}<script src="{{ asset('teams.js') }}"></script>{% endblock %}

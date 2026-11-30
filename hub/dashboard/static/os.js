@@ -168,10 +168,12 @@
     if (m.id && m.kind !== "system" && m.kind !== "status" && doc.getElementById("picker")) { var box = doc.createElement("div"); box.className = "reacts"; box.setAttribute("data-for", m.id); renderReacts(box, m.id, m.reactions, !!doc.getElementById("thread-root")); li.appendChild(box); }
     return li;
   }
-  var feed = $("#feed"), state = $("#feed-state");
+  var feed = null, state = null;
   function toBottom() { if (feed) feed.scrollTop = feed.scrollHeight; }
   function nearBottom() { return !feed || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; }
-  if (feed && window.EventSource) {
+  function startFeed() {  // on load, and again for every screen swapped in (nav.js closes the stream of the one left)
+    feed = $("#feed"); state = $("#feed-state");
+    if (!feed || !window.EventSource) return;
     var room = feed.getAttribute("data-room");
     var es = new EventSource("/dashboard/stream");
     es.addEventListener("hello", function () { if (state) state.textContent = "live"; });
@@ -196,6 +198,8 @@
     es.onerror = function () { if (state) state.textContent = "reconnecting…"; };
     toBottom();
   }
+  startFeed();
+  doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
   // the composer: keep the focus and scroll after a send; Cmd/Ctrl-Enter sends
   doc.body.addEventListener("htmx:afterSwap", function (e) { if (e.target && e.target.id === "post-form") { var t = $("#post-form textarea"); if (t) t.focus(); toBottom(); if ($(".ok", e.target)) toast("sent"); } });
   // Enter sends, Shift+Enter is a newline; never mid-IME composition; blank text does not send. Every message composer (rooms, DMs, replies) is #post-form.
@@ -237,7 +241,9 @@
     $$("#agent-groups section.device").forEach(function (d) { d.hidden = !$$(".agent-card", d).some(function (c) { return !c.hidden; }); });
     var n = $("#agent-count"); if (n) n.textContent = shown + " of " + total + " shown";
   }
-  var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); }
+  function bindAgentFilter() { var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); } }
+  bindAgentFilter();
+  doc.addEventListener("hub:enter", bindAgentFilter);
   doc.body.addEventListener("htmx:afterSwap", applyAgentFilter);
   doc.body.addEventListener("hub:patched", applyAgentFilter);
 })();
@@ -295,6 +301,7 @@
     if (a.hasAttribute("aria-live")) return;
     for (var i = 0; i < a.childNodes.length; i++) patch(a.childNodes[i], b.childNodes[i]);
   }
+  doc.addEventListener("hub:enter", function () { byId = {}; byNode = new WeakMap(); });  // a swapped-in screen: nothing seen yet
   doc.body.addEventListener("htmx:beforeRequest", function (e) {
     var c = e.detail.requestConfig;
     // anything but a timer may change what a region shows (an action, a "show hidden", a sort button): forget what was last seen

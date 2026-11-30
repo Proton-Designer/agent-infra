@@ -14,6 +14,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import channels, chat, machines, service
+from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -24,7 +25,9 @@ from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 async def _chrome(

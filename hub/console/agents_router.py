@@ -19,6 +19,7 @@ from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
 from hub.console import home, plan_meter, register, service
+from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
@@ -26,7 +27,9 @@ from hub.dashboard.router import _owner_or_redirect, render
 from hub.messages import roles
 from hub.rooms.errors import HubError
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 
 

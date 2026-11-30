@@ -9,10 +9,13 @@ from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.deps import AuthContext, get_db
 from hub.console import channels, chat, pins, rooms_view, service
+from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 
-router = APIRouter(prefix="/dashboard", tags=["console"], include_in_schema=False)
+router = APIRouter(
+    prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
+)
 
 
 @router.get("/dm", response_class=HTMLResponse)
