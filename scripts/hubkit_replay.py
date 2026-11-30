@@ -2,7 +2,7 @@
 """SCRIPTS P1 proof: tokens of "what is waiting, and where does the team stand" on 10 real cases, MCP tools against the two
 foundry scripts. Reads a COPY it makes of hub.db (the source is opened read-only); nothing is marked read or written back.
 
-    PYTHONPATH=. python scripts/hubkit_replay.py --db <hub.db> --team agent-hub --out <report.md>
+    python scripts/hubkit_replay.py --db <hub.db> --team agent-hub --out <report.md>
 
 What is counted: the text that lands in the model's context (the tool call and its answer), as characters / 4: an estimate, the
 same on both sides. Not counted: the cost of the extra model turn each separate call takes."""
@@ -14,10 +14,13 @@ import asyncio
 import importlib.util
 import json
 import sqlite3
+import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
