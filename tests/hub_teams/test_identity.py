@@ -651,9 +651,8 @@ def test_a_member_at_a_dialog_is_said_out_loud_once_after_two_minutes(idrig):
     idrig.host.panes["eng1"] = menu  # a new episode is said again
     idrig.tick(200)
     assert [to for to, _, d in idrig.hub.dms if d.get("agent_id") == E1] == [LEAD, LEAD]
-    assert {d["dialog"] for _, _, d in idrig.hub.dms} == {
-        "other"
-    }  # that trust screen has no own text
+    assert {d["dialog"] for _, _, d in idrig.hub.dms} == {"trust"}  # said in the general words
+    assert all("It needs a keypress there." in said for _, said, _ in idrig.hub.dms)
     idrig.host.panes["eng1"] = PROMPT
     idrig.tick(20)
     idrig.host.panes["eng1"] = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel"
