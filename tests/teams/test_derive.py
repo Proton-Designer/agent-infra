@@ -160,7 +160,7 @@ async def test_a_reviewer_holds_completion(hub, repo, tmp_path, monkeypatch, ver
     team = await setup(hub, repo)
     where = deployed(repo, tmp_path, monkeypatch)
     task = await card(hub, team, "Reviewed", "in_progress")
-    await work(team, repo, "engineer-1-r", "r", task)
+    tip = await work(team, repo, "engineer-1-r", "r", task)
     merge(repo, "engineer-1-r", "Merge R")
     deploy(repo, where)
     async with hub.db.write() as c:
@@ -168,8 +168,33 @@ async def test_a_reviewer_holds_completion(hub, repo, tmp_path, monkeypatch, ver
             "INSERT INTO card_reviews(task_id, reviewer_id, requested_at, verdict) VALUES (?,?,?,?)",
             (task, "kg2-engineer-2", asked, verdict),
         )
+        if verdict == "APPROVE":  # of exactly the commit on the branch
+            await c.execute(
+                "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict) VALUES (?,?,?,?,?)",
+                (task, tip, "kg2-engineer-2", asked, verdict),
+            )
     await derive.run(hub.db)
     assert await state_of(hub, task) == ends
+
+
+async def test_an_approve_of_an_older_tip_does_not_complete_the_newer_one(
+    hub, repo, tmp_path, monkeypatch
+):
+    team = await setup(hub, repo)
+    where = deployed(repo, tmp_path, monkeypatch)
+    task = await card(hub, team, "Approved, then more", "in_progress")
+    old = await work(team, repo, "engineer-1-v", "v1", task)
+    async with hub.db.write() as c:
+        for sha in ("", old):
+            await c.execute(
+                "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict) VALUES (?,?,?,'t','APPROVE')",
+                (task, sha, "kg2-engineer-2"),
+            )
+    await work(team, repo, "engineer-1-v", "v2", task)  # nobody looked at this one
+    merge(repo, "engineer-1-v", "Merge V")
+    deploy(repo, where)
+    await derive.run(hub.db)
+    assert await state_of(hub, task) == "review"
 
 
 async def test_a_verdict_asked_for_is_review_before_any_merge(hub, repo):

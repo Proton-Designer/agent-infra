@@ -26,8 +26,8 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
 from hub.rules import hygiene
+from hub.teams import approval, truth
 from hub.teams import common as cm
-from hub.teams import truth
 
 ON = False
 OPEN = ("submitted", "working", "input_required", "review")
@@ -124,19 +124,13 @@ async def _cards(db: Database, states: tuple[str, ...], task_id: str | None = No
 
 @dataclass(frozen=True)
 class Review:
-    asked: bool = False  # someone was asked for a verdict on this card
-    waiting: bool = False  # and has not given it
-    verdict: str | None = None
+    asked: bool = False  # a verdict was requested or given on this card
+    verdict: str | None = None  # the one that holds now; None while asked: still waited for
 
 
-async def _review(db: Database, card_id: str, tip: str) -> Review:
-    """What reviewers said about the work at `tip` (today one row per card; a new hand-in or new work clears it)."""
-    r = await db.fetchone(
-        "SELECT verdict, requested_at FROM card_reviews WHERE task_id=?", (card_id,)
-    )
-    if r is None:
-        return Review()
-    return Review(True, r["verdict"] is None and bool(r["requested_at"]), r["verdict"])
+async def _review(db: Database, card_id: str) -> Review:
+    """hub/teams/approval.py decides: an APPROVE counts only while it covers the card's current tip, never after a rebase."""
+    return Review(*await approval.review(db, card_id))
 
 
 async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
@@ -154,7 +148,7 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
     newest = rows[0]
     repo, branch, tip = newest["repo"], newest["branch"], newest["tip"]
     where = f"{Path(repo).name}:{branch} @{tip[:8]}"
-    review = await _review(db, card.id, tip)
+    review = await _review(db, card.id)
 
     def says(to: str, why: str, held: str = "") -> Move:
         if card.blocked:
@@ -175,7 +169,7 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
         return says("completed", f"deployed {head.live[:8]} ({where})")
     if await landed(repo, tip, head.main):
         return says("review", f"merged {head.main[:8]} ({where})")
-    if review.waiting:
+    if review.asked and review.verdict is None:
         return says("review", f"verdict asked ({where})")
     return says("working", f"work on {where}")
 
