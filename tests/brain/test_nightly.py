@@ -195,10 +195,9 @@ async def test_run_live_without_a_hub_logs_it_as_an_error_and_stays_awake(monkey
     monkeypatch.setattr(nightly.subprocess, "Popen", Proc)
     monkeypatch.setattr(nightly.sys, "platform", "darwin")
     monkeypatch.setattr(nightly.os.path, "exists", lambda p: True)
+    off = BrainSettings(_env_file=None, hub_url="", hub_token_file="")  # type: ignore[call-arg]
     with pytest.raises(RuntimeError):
-        await nightly.run_live(
-            BrainSettings(_env_file=None, hub_url="", hub_token_file=""), "no.db"  # type: ignore[call-arg]
-        )  # type: ignore[call-arg]
+        await nightly.run_live(off, "no.db")
     assert any(r.levelname == "ERROR" and "NO NOTICES" in r.message for r in caplog.records)
     assert spawned[0][:4] == [nightly.CAFFEINATE, "-i", "-s", "-w"] and spawned[-1] == "terminated"
 
