@@ -246,6 +246,13 @@ async def add_task(
         if not mine:  # TASK-193 review: a task only joins a directive of its own team
             raise HubError(422, "directive does not belong to this team")
     if parent_id is not None:
+        # a child decides when its parent is done: only who may close that card may add one
+        if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)) and not await db.fetchone(
+            "SELECT 1 FROM tasks WHERE message_id=? AND assignee_id=?", (parent_id, ctx.agent_id)
+        ):
+            raise HubError(
+                403, "only the lead, a director, the owner, or the holder of the parent card"
+            )
         await _check_parent(db, team["id"], None, parent_id)
     if not team["room_id"]:
         raise HubError(409, "team has no room yet")
@@ -450,7 +457,10 @@ async def move_task(
     if stage == "blocked":
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
-    if stage != cur:
+    if stage != cur and (cur, stage) != (
+        "blocked",
+        "in_progress",
+    ):  # unblocking a parent is not moving it
         from hub.teams import derive  # lazy, as in _rollup
 
         if why := await derive.parent_refusal(db, task_id, STATE_OF.get(stage, stage)):
