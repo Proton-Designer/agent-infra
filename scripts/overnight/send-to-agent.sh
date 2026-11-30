@@ -2,11 +2,13 @@
 # send-to-agent.sh — send a message to a tmux Claude Code pane and VERIFY it was submitted.
 #
 #
-# Usage: send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" | --no-card) "<message>" [msg-dir]
-#        send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" | --no-card) @/abs/path/to/file.txt
+# Usage: send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
+#        send-to-agent.sh <tmux-target> (--card <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
-#   three is required. A hub that cannot be reached (or an old hub-card) never holds a message: it is delivered, with a warning.
+#   three is required. --card sent to another member than its assignee gives them the card (not in review, not to its reviewer).
+#   --spec names the new card's spec file: its done_when / may_touch / return_format lines go into the card (default: the
+#   @file or the long message's file). A hub that cannot be reached (or an old hub-card) never holds a message: it is delivered, with a warning.
 # - Messages longer than 500 chars are written to <msg-dir>/msg-<epoch>.txt (default: $SD/wip or /tmp)
 #   and replaced by a one-line pointer: "[From the Opus LEAD] DO: read <file> …" when the lead sends,
 #   or "[From <window>] MESSAGE: read <file> in full." when an engineer sends (every engineer report once
@@ -16,12 +18,14 @@
 #   '[Pasted text' / the message; if it does, it presses Enter again (up to 3 times).
 # Prints DELIVERED or STUCK (exit 0 / 3).
 set -u
-card=""; title=""; nocard=""; given=0
+card=""; title=""; nocard=""; given=0; specfile=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --card) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--card needs an id" >&2; exit 2; }; card="$2"; given=$((given+1)); shift 2 ;;
     --new) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--new needs a title" >&2; exit 2; }; title="$2"; given=$((given+1)); shift 2 ;;
+    --spec) [ $# -ge 2 ] && [ -r "$2" ] && [ -f "$2" ] || { echo "--spec needs a readable file" >&2; exit 2; }
+      specfile="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
     --no-card) nocard=1; given=$((given+1)); shift ;;
     *) args+=("$1"); shift ;;
   esac
@@ -49,6 +53,7 @@ if [ -z "${SD:-}" ]; then SD=$(ls -td "$(git rev-parse --show-toplevel 2>/dev/nu
 if [ "$given" -ne 1 ]; then
   echo "REFUSED: say what card this task is: --card <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
 fi
+if [ -n "$specfile" ] && [ -z "$title" ]; then echo "REFUSED: --spec goes with --new" >&2; exit 5; fi
 dir="${3:-${SD:-/tmp}/wip}"
 mkdir -p "$dir" 2>/dev/null || dir=/tmp
 if [[ "$msg" == @* ]]; then
@@ -67,6 +72,7 @@ if [ -z "$nocard" ]; then
   if [ -n "$card" ]; then what=(--card "$card"); else
     what=(--new "$title")
     spec="${2#@}"; [[ "$2" == @* ]] || spec="${f:-}"
+    spec="${specfile:-$spec}"
     [ -n "$spec" ] && what+=(--spec "$spec")
   fi
   got=$("$hubcard" sent "$member" "${what[@]}"); rc=$?

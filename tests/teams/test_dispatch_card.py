@@ -31,17 +31,42 @@ async def test_a_sent_card_goes_in_progress_and_a_new_title_makes_one(hub, repo)
     assert (row["state"], row["assignee_id"], row["title"]) == ("working", E2, "Fix the thing")
 
 
-async def test_a_send_never_moves_a_card_backwards_or_takes_it_from_its_assignee(hub, repo):
+async def who_has(hub, task: str) -> str:
+    return (await hub.db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (task,)))[
+        "assignee_id"
+    ]
+
+
+async def test_a_card_sent_to_another_member_becomes_theirs(hub, repo):
+    team = await setup(hub, repo)
+    queued = await card(hub, team, "Queued", "backlog")
+    r = await send(team, to="engineer-2", card_id=queued)
+    assert r.status_code == 200 and r.json()["assignee_id"] == E2, r.text
+    assert E1 in r.json()["line"] and r.json()["stage"] == "in_progress"
+    assert (await who_has(hub, queued), await state_of(hub, queued)) == (E2, "working")
+    doing = await card(hub, team, "Doing", "in_progress")
+    assert (await send(team, to="engineer-2", card_id=doing)).status_code == 200
+    assert (await who_has(hub, doing), await state_of(hub, doing)) == (E2, "working")
+    mine = await team.call("e2", "PUT", f"/v1/tasks/{doing}/stage", json={"stage": "review"})
+    assert mine.status_code == 200, mine.text  # what refused the new owner before
+
+
+async def test_a_send_never_takes_a_card_in_review_or_gives_it_to_its_reviewer(hub, repo):
     team = await setup(hub, repo)
     handed = await card(hub, team, "In review", "review")
     r = await send(team, to="engineer-2", card_id=handed)  # "review this" to someone else
-    assert r.status_code == 200 and E1 in r.json()["line"], r.text
-    assert await state_of(hub, handed) == "review"
+    assert r.status_code == 200 and f"hub-card reassign {handed} {E2}" in r.json()["line"], r.text
+    assert (await who_has(hub, handed), await state_of(hub, handed)) == (E1, "review")
     r = await send(team, to="engineer-1", card_id=handed)  # a follow-up to its own assignee
     assert r.status_code == 200 and await state_of(hub, handed) == "review"
-    queued = await card(hub, team, "Mine", "backlog")
-    r = await send(team, to="engineer-2", card_id=queued)
-    assert r.status_code == 200 and await state_of(hub, queued) == "submitted", r.text
+    doing = await card(hub, team, "Doing", "in_progress")
+    async with hub.db.write() as c:  # its named reviewer, while the author works on a fix
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,'t')",
+            (doing, E2),
+        )
+    r = await send(team, to="engineer-2", card_id=doing)
+    assert r.status_code == 200 and await who_has(hub, doing) == E1, r.text
 
 
 async def test_what_dispatch_refuses(hub, repo, monkeypatch):

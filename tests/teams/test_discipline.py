@@ -256,3 +256,36 @@ async def test_closing_the_last_card_is_not_untracked_work_but_new_work_afterwar
     assert (
         await discipline.scan(hub.db, closed + timedelta(minutes=30)) == []
     )  # quiet again once 20 min have passed
+
+
+async def test_a_reviewer_is_not_told_to_open_a_card_for_the_review(hub):
+    t = await make_team(hub)
+    await running(hub)
+    k = (
+        await t.call(
+            "e2",
+            "POST",
+            "/v1/teams/kg2/tasks",
+            json={"title": "Under review", "assignee": "kg2-engineer-2"},
+        )
+    ).json()
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (k["id"],))
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,'t')",
+            (k["id"], E1),
+        )
+    await say(t)
+    assert (await discipline.scan(hub.db)) == []  # the verdict it owes is its tracked work
+    now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE card_reviews SET verdict='APPROVE', verdict_by=?, verdict_at=?", (E1, now)
+        )
+    assert (await discipline.scan(hub.db)) == []  # nor is the report right after it
+    later = datetime.now(UTC) + timedelta(seconds=discipline.WRAPUP_S + 30)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE card_reviews SET verdict_at='2000-01-01T00:00:00.000Z'")
+    assert ("kg2", E1) in await discipline.scan(
+        hub.db, later
+    )  # other work after it still needs a card

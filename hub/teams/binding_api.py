@@ -150,7 +150,7 @@ async def dispatch(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    """PIPELINE-DERIVE step 3: a task typed into a member's pane is a card, in progress. Owner or the team's lead."""
+    """PIPELINE-DERIVE step 3: a task typed into a member's pane is a card of theirs, in progress. Owner or the team's lead."""
     if not truth.ON:
         raise HTTPException(
             404, detail={"code": "not_found", "message": "HUB_PIPELINE_TRUTH is off"}
@@ -165,20 +165,28 @@ async def dispatch(
         task_id, who = body.card_id, card["assignee_id"]
         stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
         member = await _member(db, team["id"], body.to)
-        if who is None and member and stage == "backlog":
-            await pipeline.reassign(db, state, ctx, task_id, member)
-            who = member
+        # the card goes with the work: sent to another member it becomes theirs. Not in review, and not to a reviewer it
+        # names: that send asks for a look at it, and the card stays its author's
+        reviewer = await db.fetchone(
+            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=?", (task_id, member)
+        )
         if stage == "complete":
             line = "that card is complete: new commits on a branch bound to it reopen it"
-        elif stage == "blocked":
-            line = "that card is blocked and stays blocked"
-        elif (
-            member and who and member != who
-        ):  # a reviewer, a helper: the card stays its assignee's
-            line = f"that card is {who}'s; its stage is left as it is ({stage})"
-        elif stage == "backlog":
-            await pipeline.move_task(db, state, ctx, task_id, "in_progress")
-            stage = "in_progress"
+        else:
+            if member and member != who and stage != "review" and not reviewer:
+                await pipeline.reassign(db, state, ctx, task_id, member)
+                line = f"that card was {who or 'nobody'}'s: it is {member}'s now"
+                who = member
+            if member and who and member != who:
+                line = (
+                    f"that card is {who}'s and stays so ({stage}); if the work moves to {member}: "
+                    f"hub-card reassign {task_id} {member}"
+                )
+            elif stage == "blocked":
+                line = f"{line}; it is blocked and stays blocked".removeprefix("; ")
+            elif stage == "backlog":
+                await pipeline.move_task(db, state, ctx, task_id, "in_progress")
+                stage = "in_progress"
     else:
         led = [body.team] if body.team else [
             r["id"]

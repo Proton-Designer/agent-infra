@@ -76,3 +76,24 @@ def test_a_refused_card_sends_nothing_but_an_unreachable_hub_never_holds_a_messa
     done, typed, _ = run(tmp_path, "--card", "01CARD", "do the thing", card_exit=code)
     assert (done.returncode == 0) is goes, done.stderr
     assert typed == ("do the thing (card 01CARD)\n" if goes else "")
+
+
+def test_a_spec_named_for_a_new_card_is_the_one_the_card_gets(tmp_path):
+    (tmp_path / "spec.md").write_text("done_when: it works")
+    done, typed, asked = run(tmp_path, "--new", "Fix it", "--spec", "spec.md", "do the thing")
+    assert done.returncode == 0, done.stderr
+    assert asked == f"sent eng2 --new Fix it --spec {tmp_path.resolve()}/spec.md\n"
+    assert typed == "do the thing (card 01CARD)\n"
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (["--new", "Fix it", "--spec", "nowhere.md", "go"], 2),
+        (["--card", "01A", "--spec", "spec.md", "go"], 5),
+    ],
+)
+def test_a_spec_that_cannot_be_used_sends_nothing(tmp_path, args, code):
+    (tmp_path / "spec.md").write_text("x")
+    done, typed, asked = run(tmp_path, *args)
+    assert done.returncode == code and typed == "" and asked == "", done
