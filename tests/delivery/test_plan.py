@@ -127,7 +127,9 @@ async def test_rest_and_console(on: Hub):  # noqa: F811
 
     [m] = await plan_meter.meters(on.db, on.app.state, __import__("zoneinfo").ZoneInfo("UTC"))
     assert m["chip"] == "Conserve" and m["week"]["pace"] == "10 points over even pace"
-    assert m["week"]["projection"]["text"].startswith("On pace for >100%") and "spark" not in m["week"]
+    assert (
+        m["week"]["projection"]["text"].startswith("On pace for >100%") and "spark" not in m["week"]
+    )
     off = on.app.state.settings.model_copy(update={"quota_aware": False})
     state = type("S", (), {"settings": off})()
     assert await plan_meter.meters(on.db, state, __import__("zoneinfo").ZoneInfo("UTC")) == []
