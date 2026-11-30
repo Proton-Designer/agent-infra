@@ -110,3 +110,12 @@ def test_the_status_legend_folds_behind_a_key_at_phone_width_only():
     wide, phone = css.split("@media (max-width:640px) {\n  .t-key", 1)
     assert ".t-key { display:none; }" in wide and "+ .t-legend { display:none" not in wide
     assert ".t-key:not([open]) + .t-legend { display:none; }" in phone.split("\n}\n", 1)[0]
+
+
+def test_the_plan_meter_is_on_home_only():
+    pages = ROOT / "hub/dashboard/templates/console"
+    included = sorted(
+        p.name for p in pages.rglob("*.html") if '"console/_plan_meter.html"' in p.read_text()
+    )
+    assert included == ["_home_cards.html"]
+    assert "plan_meter" not in (ROOT / "hub/console/agents_router.py").read_text()
