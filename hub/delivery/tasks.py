@@ -124,6 +124,10 @@ async def claim_task(
 ) -> dict[str, Any]:
     """Atomic: exactly one claimer wins; everyone else gets 409. Obeys pause and send budget."""
     await _guard(db, ctx, message_id, limits)
+    from hub.teams import derive  # lazy: it writes updates through this module
+
+    if why := await derive.parent_refusal(db, message_id, "working"):
+        raise _err(409, "follows_children", why)
     ts = now()
     async with db.write() as c:
         async with c.execute(
@@ -153,6 +157,7 @@ async def claim_task(
             c, message_id, ctx.agent_id, "working", None, None, assigned=row["assignee_id"] is None
         )
     await _announce(db, notifier, ctx.agent_id, posted)
+    await derive.rollup(db, None, message_id)
     out = {"message_id": message_id, "state": "working", "assignee_id": ctx.agent_id}
     from hub.teams import ledger  # lazy: the team rules read the delivery modules
 
@@ -205,6 +210,15 @@ async def update_task(
     if state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
     await _guard(db, ctx, message_id, limits)
+    from hub.teams import derive  # lazy: it writes updates through this module
+
+    held = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (message_id,))
+    if (
+        held
+        and held["state"] != state
+        and (why := await derive.parent_refusal(db, message_id, state))
+    ):
+        raise _err(409, "follows_children", why)
     if (
         state == "completed" and ctx.tier != "owner"
     ):  # EVIDENCE-GATES P2: a team card needs evidence
@@ -275,6 +289,7 @@ async def update_task(
         )
         posted = await _record_update(c, message_id, ctx.agent_id, state, note, result_ref)
     await _announce(db, notifier, ctx.agent_id, posted)
+    await derive.rollup(db, None, message_id)  # a parent card follows its children
     return {"message_id": message_id, "state": state}
 
 

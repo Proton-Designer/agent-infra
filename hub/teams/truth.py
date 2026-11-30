@@ -532,6 +532,10 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
     }[action]
     if action == "accept" and not any(d["ready"] for d in await deliverables(db, task_id)):
         return False  # not in review, or the file is not there (any more)
+    from hub.teams import derive
+
+    if derive.ON and task_id in await derive.parents(db):
+        return False  # its children decide
     async with db.write() as c:
         async with c.execute(
             "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"

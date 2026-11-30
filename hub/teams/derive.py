@@ -96,15 +96,64 @@ async def landed(repo: str, tip: str, head: str) -> bool:
     return bool(marks) and all(m == "-" for m in marks)
 
 
+async def parents(db: Database) -> set[str]:
+    """Cards that have child cards (canceled or failed children do not count)."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT parent_id FROM tasks WHERE parent_id IS NOT NULL AND state NOT IN ('canceled','failed')"
+    )
+    return {r["parent_id"] for r in rows}
+
+
+async def parent_refusal(db: Database, task_id: str, to: str) -> str:
+    """Why a hand move of this card to `to` is refused ("" = it is not): a parent's stage follows its children. Ending it
+    (canceled, failed) and blocking it stay possible."""
+    if ON and to not in ("canceled", "failed", "input_required") and task_id in await parents(db):
+        return "this card has child cards: its stage follows theirs (move or finish those)"
+    return ""
+
+
+async def rollup(db: Database, state: Any = None, task_id: str | None = None) -> list[str]:
+    """Each parent goes where its children are: any started = in progress, all complete = complete (and back to in progress when
+    a child is added or reopened). `task_id`: only the parent of that card, or that card. The ids moved."""
+    if not ON:
+        return []
+    rows = await db.fetchall(
+        "SELECT t.parent_id AS parent, t.state FROM tasks t WHERE t.parent_id IS NOT NULL AND t.state NOT IN"
+        " ('canceled','failed') AND (:t IS NULL OR t.parent_id=:t OR t.parent_id=(SELECT parent_id FROM tasks WHERE message_id=:t))",
+        {"t": task_id},
+    )
+    children: dict[str, list[str]] = {}
+    for r in rows:
+        children.setdefault(r["parent"], []).append(r["state"])
+    moved = []
+    for parent, states in children.items():
+        done = sum(s == "completed" for s in states)
+        if done == len(states):
+            to, why = "completed", f"all {done} child cards complete"
+        elif any(s != "submitted" for s in states):
+            to, why = "working", f"{done} of {len(states)} child cards complete"
+        else:
+            continue
+        for card in await _cards(db, (*OPEN, "completed"), parent):
+            if (
+                card.state != to
+                and not card.blocked
+                and await _apply(db, state, Move(card, to, why))
+            ):
+                moved.append(card.id)
+    return moved
+
+
 async def covered(db: Database) -> set[str]:
-    """The cards derive alone moves: those with a branch, in a repository the hub watches, that a commit hook has reported."""
+    """The cards derive alone moves: those with a branch, in a repository the hub watches, that a commit hook has reported, and
+    parents of other cards."""
     if not ON:
         return set()
     watched = set(await truth.repos(db))
     rows = await db.fetchall(
         "SELECT task_id, repo FROM card_branches WHERE task_id IS NOT NULL AND worked_tip != ''"
     )
-    return {r["task_id"] for r in rows if r["repo"] in watched}
+    return {r["task_id"] for r in rows if r["repo"] in watched} | await parents(db)
 
 
 async def _cards(db: Database, states: tuple[str, ...], task_id: str | None = None) -> list[Card]:
@@ -282,7 +331,10 @@ async def run(
     for move in await _rolled_back(db, watched, task_id):
         if not move.card.blocked and await _apply(db, state, move):
             moved.append(move.card.id)
+    above = await parents(db)  # their children decide, not a branch of their own
     for card in await _cards(db, OPEN, task_id):
+        if card.id in above:
+            continue
         move = await derive(db, card, watched)
         if move.to is None or move.held or RANK[move.to] <= RANK.get(card.state, 99):
             continue
@@ -297,11 +349,11 @@ async def run(
         (task_id, task_id),
     )
     for row in again:
-        for card in await _cards(db, ("completed",), row["id"]):
+        for card in await _cards(db, ("completed",), row["id"]) if row["id"] not in above else []:
             move = await _reopened(db, card, watched)
             if move and not card.blocked and await _apply(db, state, move):
                 moved.append(card.id)
-    return moved
+    return moved + await rollup(db, state, task_id)
 
 
 async def replay(db: Database) -> list[tuple[Move, str]]:

@@ -8,6 +8,8 @@
                                                                        (lead) a card for them, which wakes them; the three
                                                                        fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
+    hub-card parent <card id> <parent card id>|none                    (lead, owner) one step of a larger job; the parent's stage
+                                                                       then follows its children. dispatch also takes --parent
     hub-card sent <member> --card <id> | --new "title" [--spec <path>] (send-to-agent.sh) a task typed into a pane is a card in
                                                                        progress; prints the id. Exit 4: the hub was not asked
     hub-card verdict <card id> APPROVE|CHANGES <review file> [--sha X] (the card's named reviewer, owner): the commit judged
@@ -94,7 +96,7 @@ def post(body: dict[str, Any], tok: str, timeout: float) -> tuple[int, dict[str,
 
 
 def call(
-    path: str, body: dict[str, Any] | None, tok: str, timeout: float
+    path: str, body: dict[str, Any] | None, tok: str, timeout: float, method: str | None = None
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` (GET without one). (status, answer); status 0 = the hub could not be reached."""
     url = os.environ.get("HUB_URL", "http://127.0.0.1:8700").rstrip("/") + path
@@ -103,7 +105,7 @@ def call(
         return 400, {}  # a token never travels in the clear
     req = urllib.request.Request(
         url, None if body is None else json.dumps(body).encode(),
-        {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, method=method,
     )  # fmt: skip
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -287,8 +289,28 @@ def spec_fields(spec: str, given: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def parent(card: str, above: str) -> int:
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    status, got = call(
+        f"/v1/tasks/{urllib.parse.quote(card)}/parent", {"parent_id": None if above == "none" else above},
+        tok, CLI_TIMEOUT_S, "PUT",
+    )  # fmt: skip
+    if status != 200:
+        return _failed(status, got)
+    print("ok")
+    return 0
+
+
 def dispatch(
-    assignee: str, title: str, spec: str, team: str = "", given: dict[str, str] | None = None
+    assignee: str,
+    title: str,
+    spec: str,
+    team: str = "",
+    given: dict[str, str] | None = None,
+    above: str = "",
 ) -> int:
     """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
     tok = token()
@@ -317,7 +339,12 @@ def dispatch(
             file=sys.stderr,
         )
     details = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
-    body = {"title": title, "details": details, "assignee": assignee}
+    body = {
+        "title": title,
+        "details": details,
+        "assignee": assignee,
+        **({"parent_id": above} if above else {}),
+    }
     status, got = call(f"/v1/teams/{urllib.parse.quote(team)}/tasks", body, tok, CLI_TIMEOUT_S)
     if status not in (200, 201):
         return _failed(status, got)
@@ -440,10 +467,19 @@ def main(argv: list[str]) -> int:
         return command(argv[0], argv[1])
     if len(argv) >= 5 and argv[0] == "dispatch" and len(argv) % 2 == 1:
         flags = dict(zip(argv[3::2], argv[4::2], strict=True))
-        known = {"--spec", "--team", *("--" + n.replace("_", "-") for n in FIELDS)}
+        known = {"--spec", "--team", "--parent", *("--" + n.replace("_", "-") for n in FIELDS)}
         if "--spec" in flags and set(flags) <= known:
             given = {n: flags.get("--" + n.replace("_", "-"), "") for n in FIELDS}
-            return dispatch(argv[1], argv[2], flags["--spec"], flags.get("--team", ""), given)
+            return dispatch(
+                argv[1],
+                argv[2],
+                flags["--spec"],
+                flags.get("--team", ""),
+                given,
+                flags.get("--parent", ""),
+            )
+    if len(argv) == 3 and argv[0] == "parent":
+        return parent(argv[1], argv[2])
     if len(argv) == 3 and argv[0] == "reassign":
         return reassign(argv[1], argv[2])
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
@@ -455,7 +491,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

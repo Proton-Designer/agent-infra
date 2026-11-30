@@ -48,9 +48,17 @@ def _ago(seconds: float) -> str:
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
-    " t.blocked_since, t.title, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at"
+    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at"
     " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
 )
+
+
+STATE_OF = {
+    "backlog": "submitted",
+    "in_progress": "working",
+    "review": "review",
+    "complete": "completed",
+}
 
 
 def stage_of(state: str, has_open_blocker: bool) -> str:
@@ -76,6 +84,8 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
         "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"]} if r["on_kind"] else None,
     }  # fmt: skip
+    if r["parent_id"]:
+        out["parent_id"] = r["parent_id"]
     if not lite:
         body = r["body"] or ""
         out["details"] = body.split("\n\n", 1)[1] if "\n\n" in body else ""
@@ -199,6 +209,7 @@ async def add_task(
     directive_id: str | None = None,
     priority: str | None = None,
     due_at: str | None = None,
+    parent_id: str | None = None,
 ) -> dict[str, Any]:
     from hub.messages import service as messages
 
@@ -234,6 +245,8 @@ async def add_task(
         )
         if not mine:  # TASK-193 review: a task only joins a directive of its own team
             raise HubError(422, "directive does not belong to this team")
+    if parent_id is not None:
+        await _check_parent(db, team["id"], None, parent_id)
     if not team["room_id"]:
         raise HubError(409, "team has no room yet")
     if not await cm.member_of(db, team["id"], ctx.agent_id) and not cm.sees_all(ctx):
@@ -262,8 +275,9 @@ async def add_task(
     )  # fmt: skip
     async with db.write() as c:
         await c.execute(
-            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=? WHERE message_id=?",
-            (team["id"], title.strip(), priority, due_at, directive_id, assignee, sent["id"]),
+            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=?, parent_id=?"
+            " WHERE message_id=?",
+            (team["id"], title.strip(), priority, due_at, directive_id, assignee, parent_id, sent["id"]),
         )  # fmt: skip
         await audit(
             c, ctx.agent_id, "task.add", sent["id"], {"team": team["id"], "assignee": assignee}
@@ -282,12 +296,65 @@ async def add_task(
         },
         team["id"],
     )
+    if parent_id:
+        await _rollup(db, state, sent["id"])  # a finished parent has work again
     out = await get_task(db, ctx, sent["id"])
     if link_note:
         out["directive_note"] = link_note
     if warning:
         out["warning"] = warning
     return out
+
+
+async def _rollup(db: Database, state: Any, task_id: str) -> None:
+    from hub.teams import derive  # lazy: it moves cards the way this module does
+
+    await derive.rollup(db, state, task_id)
+
+
+async def _check_parent(db: Database, team_id: str, child: str | None, parent: str) -> None:
+    """One level: a parent is a card of the same team that is itself nobody's child, and a parent takes no parent."""
+    r = await db.fetchone(
+        "SELECT team_id, parent_id, state FROM tasks WHERE message_id=?", (parent,)
+    )
+    if r is None or r["team_id"] != team_id:
+        raise HubError(404, "no card with that id in this team to be the parent")
+    if r["parent_id"] or parent == child:
+        raise HubError(422, "that card is itself a child: a parent has one level of children")
+    if r["state"] in ("canceled", "failed"):
+        raise HubError(409, "the parent card has ended")
+    if child and await db.fetchone("SELECT 1 FROM tasks WHERE parent_id=?", (child,)):
+        raise HubError(422, "a card with children cannot become a child")
+
+
+async def set_parent(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, parent_id: str | None
+) -> dict[str, Any]:
+    """Put an existing card under a parent (None takes it out): the lead, a director or the owner, or whoever holds both."""
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    old = (
+        await db.fetchone("SELECT parent_id FROM tasks WHERE message_id=?", (task_id,))
+        or {"parent_id": None}
+    )["parent_id"]
+    if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+        for card in filter(None, (task_id, parent_id, old)):
+            held = await db.fetchone(
+                "SELECT 1 FROM tasks WHERE message_id=? AND assignee_id=?", (card, ctx.agent_id)
+            )
+            if held is None:
+                raise HubError(
+                    403, "only the lead, a director, the owner, or the holder of both cards"
+                )
+    if parent_id is not None:
+        await _check_parent(db, team["id"], task_id, parent_id)
+    await get_limits(state).guard_paused(db, ctx)
+    async with db.write() as c:
+        await c.execute("UPDATE tasks SET parent_id=? WHERE message_id=?", (parent_id, task_id))
+        await audit(c, ctx.agent_id, "task.parent", task_id, {"parent": parent_id, "was": old})
+    for card in filter(None, (task_id, old)):
+        await _rollup(db, state, card)
+    return await get_task(db, ctx, task_id)
 
 
 async def _load(db: Database, ctx: AuthContext, task_id: str) -> tuple[Any, Any]:
@@ -383,6 +450,11 @@ async def move_task(
     if stage == "blocked":
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
+    if stage != cur:
+        from hub.teams import derive  # lazy, as in _rollup
+
+        if why := await derive.parent_refusal(db, task_id, STATE_OF.get(stage, stage)):
+            raise HubError(409, why)
     if note and stage in ("review", "complete") and r["assignee_id"] == ctx.agent_id:
         await admissions.on_note(db, state.notifier, ctx.agent_id, task_id, note)  # P4
     if reviewer:  # PIPELINE-TRUTH C: refused before anything moves
@@ -446,6 +518,7 @@ async def move_task(
             )
     else:
         raise HubError(409, f"cannot move a task from {cur} to {stage}")
+    await _rollup(db, state, task_id)
     out = await get_task(db, ctx, task_id)
     await cm.emit(
         state,
