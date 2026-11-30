@@ -475,7 +475,13 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     for repo in await repos(db):
         name = Path(repo).name
         found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
-        if derive.ON and (made := await coverage.unlinked_cards(db, state, repo, found)):
+        new = []
+        if (
+            derive.ON
+        ):  # cards only for what landed since derive was switched on, never a week's backlog
+            since_on = max(marks.get(name) or marks[""], await coverage.switched_on(db, _iso(at)))
+            new = await unlinked(repo, shas, patches, since_on)
+        if new and (made := await coverage.unlinked_cards(db, state, repo, new)):
             for card_id in made:
                 moved += await derive.run(
                     db, state, card_id

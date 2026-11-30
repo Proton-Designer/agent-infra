@@ -11,9 +11,12 @@ commit, else nobody. Never by git author. Nobody is woken."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
+import socket
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,33 @@ from hub.teams import derive, truth
 HOOKS = ("post-merge", "post-commit", "commit-msg")
 MARK = "installed by scripts/install-git-hooks.sh"
 MAX_NEW = 10  # per repository and pass
+KEEP_DAYS = 14  # a repository no session has started in for this long is forgotten
+THROWAWAY = ("/tmp/", "/private/tmp/")
+ON_KEY = "pipeline_derive_on"  # hub_state: when derive was first on
+
+
+def this_machine() -> str:
+    """As the plugin names the machine a session runs on."""
+    raw = os.environ.get("HUB_MACHINE", "").strip() or socket.gethostname().split(".")[0]
+    return re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:24] or "machine"
+
+
+async def switched_on(db: Database, at: str) -> str:
+    """When derive was switched on: kept from the first time it is asked, and then taken from the first move derive ever logged
+    (it may have been on for a while), else `at`. Work from before that gets no card."""
+    r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (ON_KEY,))
+    if r:
+        return json.loads(r["value"])
+    first = await db.fetchone(
+        "SELECT MIN(at) AS at FROM audit_log WHERE action='task.stage' AND agent_id='system'"
+        " AND json_extract(detail,'$.note') LIKE 'auto: %'"
+    )
+    since = (first["at"] if first else None) or at
+    async with db.write() as c:
+        await truth._put(c, ON_KEY, since)  # noqa: SLF001
+    return since
+
+
 # a reported path and branch end up in a command a person copies: nothing a shell or the setting's syntax would read otherwise
 PATH_OK = re.compile(r"/[A-Za-z0-9._+ /-]{1,399}")
 BRANCH_OK = re.compile(r"[A-Za-z0-9._/-]{1,80}")
@@ -58,6 +88,8 @@ async def register(
     if not PATH_OK.fullmatch(repo) or hooks not in ("ok", "missing"):
         raise HubError(422, "repo is an absolute path of plain characters; hooks is ok or missing")
     branch = branch if BRANCH_OK.fullmatch(branch) else ""
+    if repo.startswith(THROWAWAY):
+        return {"watched": False}  # a temporary clone is not kept, or named for ever
     async with db.write() as c:
         await c.execute(
             "INSERT INTO pipeline_repos(repo, machine, branch, agent_id, hooks, at) VALUES (?,?,?,?,?,?)"
@@ -86,12 +118,35 @@ def watch_command(repo: str, branch: str) -> str:
     return f"echo {shlex.quote('HUB_PIPELINE_REPOS=' + value)} >> {PROD_ENV} && scripts/prod.sh restart hub"
 
 
+async def _expire(db: Database) -> None:
+    """Forget a repository nobody has started a session in for KEEP_DAYS, a temporary one, and one on this machine whose folder
+    is gone (another machine's folders cannot be looked at: those go by age)."""
+    old = (
+        (datetime.now(UTC) - timedelta(days=KEEP_DAYS))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    gone = []
+    for r in await db.fetchall("SELECT repo, machine, at FROM pipeline_repos"):
+        here = r["machine"] == this_machine()
+        if (
+            r["at"] < old
+            or r["repo"].startswith(THROWAWAY)
+            or (here and not await asyncio.to_thread(os.path.isdir, r["repo"]))
+        ):
+            gone.append((r["repo"], r["machine"]))
+    if gone:
+        async with db.write() as c:
+            await c.executemany("DELETE FROM pipeline_repos WHERE repo=? AND machine=?", gone)
+
+
 async def report(db: Database) -> dict[str, list[str]]:
     """{"missing": repositories lacking hooks, "unwatched": repositories sessions work in that the hub does not watch, "watch": how
     to watch each of those that is on this machine}. Nothing while derive is off."""
     if not derive.ON:
         return {}
     watched = await truth.repos(db)
+    await _expire(db)
     rows = await db.fetchall(
         "SELECT repo, machine, branch, hooks FROM pipeline_repos ORDER BY repo, machine"
     )
@@ -172,9 +227,11 @@ async def _add(
             "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
             (team["room_id"], SYSTEM.agent_id, now()),
         )
-    # sent without a mention and without notify_committed: a card made by code wakes nobody
+    # sent without a mention and without notify_committed: a card made by code wakes nobody. The message is the hub's own words
+    # only: the commit's subject (an agent wrote it) is the card's title and nothing else
+    said = f"Unlinked work on main: commit {head[:12]}"
     sent = await messages.send_message(
-        db, SYSTEM, team["room_id"], f"{title}\n\n{details}", data={"task": {"title": title, "spec": details, "inputs": []}},
+        db, SYSTEM, team["room_id"], f"{said}\n\n{details}", data={"task": {"title": said, "spec": details, "inputs": []}},
         kind="task", task=True, limits=get_limits(state) if state is not None else Limits(),
     )  # fmt: skip
     ts = now()
@@ -217,7 +274,7 @@ async def unlinked_cards(
         ):
             continue
         subject = " ".join("".join(ch if ch.isprintable() else " " for ch in u["subject"]).split())
-        title = f"Unlinked: {subject}"[:60].strip()
+        title = f'Unlinked: "{subject[:48].strip()}"'
         details = f"Commit {head[:12]} on main of {Path(repo).name} named no card. Made by the hub; it moves with that commit."
         try:
             card = await _add(db, state, repo, head, title, details)
