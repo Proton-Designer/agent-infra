@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -213,6 +214,7 @@ def pipeline_refs(
     fresh = set(git("rev-list", rev_range).split())
     reached = set(git("rev-list", sha).split())
     here = _main_checkout(repo)
+    _pipeline(db)  # PIPELINE-DERIVE: the mover below must know which cards are not its to move
 
     async def go(d: Database) -> hygiene.Applied:
         return await hygiene.apply_refs(
@@ -220,6 +222,7 @@ def pipeline_refs(
         )
 
     done = _run(db, go)
+    done.moved += _derive(db, after_deploy=event == "deployed")
     typer.echo(
         f"pipeline: {event} {sha[:12]}: {len(done.moved)} card(s) moved {' '.join(done.moved)}".rstrip()
     )
@@ -227,6 +230,116 @@ def pipeline_refs(
         typer.echo(f"pipeline: marked merged: {' '.join(done.marked)}")
     for line in done.skipped:
         typer.echo(f"pipeline: left alone {line}")
+
+
+def _pipeline(db: str | None, deploy_dir: str = "", extra: str | None = None) -> None:
+    """What the running hub is configured with, for a pipeline command run on its own."""
+    from hub.teams import derive, truth
+
+    settings = get_settings()
+    truth.configure(
+        settings.pipeline_truth,
+        settings.pipeline_repos if extra is None else extra,
+        Path(deploy_dir).expanduser()
+        if deploy_dir
+        else truth.deploy_dir_of(db or settings.db_path),
+    )
+    derive.ON = settings.pipeline_truth and settings.pipeline_derive
+
+
+def _derive(db: str | None, after_deploy: bool = False) -> list[str]:
+    """PIPELINE-DERIVE after a merge or a deploy: the cards git says have moved on. Nothing while the flag is off."""
+    from hub.teams import derive
+
+    _pipeline(db)
+    if not derive.ON:
+        return []
+    return _run(db, lambda d: derive.run(d, after_deploy=after_deploy))
+
+
+@app.command("pipeline-derive")
+def pipeline_derive(db: str | None = DbOption) -> None:
+    """PIPELINE-DERIVE: put every card where git says (`prod.sh` after a rollback)."""
+    moved = _derive(db, after_deploy=True)
+    typer.echo(f"pipeline: derived: {len(moved)} card(s) moved {' '.join(moved)}".rstrip())
+
+
+@app.command("pipeline-replay")
+def pipeline_replay(
+    db: str | None = DbOption,
+    deploy_dir: str = typer.Option("", help="the deployed checkout (default: beside the db)"),
+    repos: str | None = typer.Option(None, help="extra repositories (default: HUB_PIPELINE_REPOS)"),
+) -> None:
+    """PIPELINE-DERIVE dry run: derive every card that ever had a branch and print it beside what happened. Moves nothing."""
+    from hub.teams import derive
+
+    _pipeline(db, deploy_dir, repos)
+    moves = _run(db, derive.replay)
+    typer.echo("| card | title | now | derived | held | why | in time order |")
+    typer.echo("|---|---|---|---|---|---|---|")
+    count = {"complete": 0, "held": 0, "wrong": 0, "left open": 0, "reopen": 0}
+    for m, in_time in moves:
+        title = m.card.title.replace("|", "/")[:50]
+        typer.echo(
+            f"| {m.card.id} | {title} | {m.card.state} | {m.to or '-'} | {m.held or '-'} | {m.why} | {in_time} |"
+        )
+        completes = m.to == "completed" and not m.held
+        count["complete"] += completes and m.card.state == "completed"
+        count["wrong"] += completes and m.card.state != "completed"  # nobody called that card done
+        count["held"] += bool(m.held)
+        count["left open"] += not completes and not m.held
+        count["reopen"] += "reopens" in in_time
+    typer.echo("")
+    typer.echo(
+        f"{len(moves)} cards with a branch: {count['complete']} derived complete (all closed by hand), {count['held']} held,"
+        f" {count['wrong']} wrong, {count['left open']} not derived complete,"
+        f" {count['reopen']} would have completed early and reopened"
+    )
+
+
+@app.command("cost")
+def cost_cmd(
+    card: str = typer.Argument("", help="a card id; without one, every card of the window"),
+    collect: bool = typer.Option(False, "--collect", help="read the transcripts first"),
+    days: int = typer.Option(7, min=1, max=90),
+    report: str = typer.Option("", help="folder to write the weekly tables into"),
+    transcripts: str = typer.Option("~/.claude/projects", help="Claude Code's transcripts"),
+    db: str | None = DbOption,
+) -> None:
+    """SCRIPTS P0: tokens, turns and time per card, and the repeated tool-call shapes. Reads only; no model."""
+    from datetime import timedelta
+
+    from hub import cost
+
+    hub_db = Path(db or get_settings().db_path).expanduser()
+    store = cost.open_store(cost.store_path(hub_db))
+    try:
+        since = datetime.now(UTC) - timedelta(days=days)
+        if collect:
+            got = cost.collect(store, hub_db, Path(transcripts).expanduser(), days)
+            typer.echo(
+                f"cost: {got['sessions']} sessions, {got['calls']} turns, {got['on_a_card']} on a card"
+            )
+        titles = cost.read_board(hub_db).titles
+        if report:
+            out = Path(report).expanduser()
+            out.mkdir(parents=True, exist_ok=True)
+            week = "{}-W{:02d}".format(*datetime.now(UTC).isocalendar()[:2])
+            (out / f"cards-{week}.md").write_text(cost.cards_table(store, titles, since) + "\n")
+            (out / f"repeats-{week}.md").write_text(
+                cost.repeats_table(cost.repeats(store, since), days)
+            )
+            typer.echo(f"cost: wrote {out}/cards-{week}.md and repeats-{week}.md")
+        elif card:
+            got_card = cost.card_cost(store, card)
+            if got_card is None:
+                typer.echo(f"cost: nothing recorded for {card}")
+                raise typer.Exit(1)
+            typer.echo(json.dumps({"title": titles.get(card, ""), **got_card}, indent=1))
+        elif not collect:
+            typer.echo(cost.cards_table(store, titles, since))
+    finally:
+        store.close()
 
 
 @stats_app.command("comms")

@@ -247,8 +247,13 @@ case "$cmd" in
     rollback() {
       say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
       if [ -n "$prev" ]; then
-        switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY" && say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)" \
-          || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
+        if switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY"; then
+          say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)"
+          # PIPELINE-DERIVE: cards completed on what was just taken back go to review again (older code has no such command)
+          "$DEPLOY/scripts/prod.sh" hub pipeline-derive 2>&1 | tee -a "$dlog" || true
+        else
+          say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
+        fi
       else
         render_from "$MAIN" && restart_all "$MAIN" && { drop_deploy_dir; say "rolled back to the dev tree $MAIN; all services healthy (deploy dir removed: nothing is deployed yet)"; } \
           || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs"

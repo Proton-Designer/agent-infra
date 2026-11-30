@@ -22,7 +22,7 @@ async def sweep_once(state: Any) -> None:
     await provision.sweep_silent(state.db, state)
     await discipline.sweep(
         state.db, state
-    )  # TASK-188: active member with no open pipeline task -> reminder + team-page warning
+    )  # TASK-188: active member with no open pipeline task -> session-start line + team-page warning
     await hygiene.sweep(state.db, state)  # RULES.md: stale cards in progress, too many in flight
     from hub.messages import attachments
 

@@ -510,14 +510,6 @@ LOCKED_KEEP_S = 14 * 86400.0
 RULES_TTL_S = (
     120.0  # the gate asks the hub again after this long; until then it decides from the cache alone
 )
-CARD_TOOLS = (
-    "move_task",
-    "add_pipeline_task",
-    "update_task",
-    "block_task",
-    "claim_task",
-    "unblock_task",
-)
 
 
 def rules_on() -> bool:
@@ -1413,75 +1405,6 @@ def cmd_member_stop(data: dict[str, Any]) -> int:
     return 0
 
 
-# pipeline hygiene at the edge: commits made in a turn that touched no card are named at the next prompt (local checks only)
-def _turn_path(sid: str) -> Path:
-    return state_dir() / f"{sid}.turn.json"
-
-
-def _turn(sid: str) -> dict[str, Any]:
-    try:
-        got = json.loads(read_private(_turn_path(sid)) or "{}")
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
-
-
-def _turn_save(sid: str, turn: dict[str, Any]) -> None:
-    try:
-        write_private(_turn_path(sid), json.dumps(turn))
-    except OSError as e:
-        log(f"turn: {type(e).__name__}")
-
-
-def _commits_are_bound() -> bool:
-    """PIPELINE-TRUTH: the git hook bound a commit of THIS identity to a card within a day, so the card follows by itself."""
-    token = given_token()
-    if not token:
-        return False  # binding runs only where the session has a token in its environment
-    mark = f"pipeline-binding-{hashlib.sha256(token.encode()).hexdigest()[:16]}"
-    base = Path(env("HUB_PIPELINE_STATE") or "~/.local/state/agent-hub").expanduser()
-    try:
-        return time.time() - (base / mark).stat().st_mtime < 86400
-    except OSError:
-        return False
-
-
-def turn_begins(sid: str, cwd: str) -> str:
-    if not rules_on() or not rule_on(rules_cache(sid), "pipeline_hygiene", tools_tier=False):
-        return ""
-    owed = _turn(sid).get("owed") and not _commits_are_bound()
-    _turn_save(sid, {"head": _git_out(cwd, "rev-parse", "HEAD") if cwd else ""})
-    return (
-        "Pipeline reminder (rule pipeline_hygiene): your last turn made commits and updated no card. Update your pipeline task now "
-        "(move_task, or add_pipeline_task if there is none)."
-        if owed
-        else ""
-    )
-
-
-def turn_card_touched(data: dict[str, Any]) -> None:
-    sid = safe_session_id(data.get("session_id"))
-    name = str(data.get("tool_name") or "")
-    if (
-        sid
-        and name.startswith("mcp__")
-        and name.rpartition("__")[2] in CARD_TOOLS
-        and (turn := _turn(sid))
-    ):
-        _turn_save(sid, {**turn, "card": True})
-
-
-def turn_ends(data: dict[str, Any]) -> None:
-    sid = safe_session_id(data.get("session_id"))
-    turn = _turn(sid) if sid else {}
-    cwd = str(data.get("cwd") or "")
-    if not sid or not turn.get("head") or turn.get("card") or not cwd:
-        return
-    head = _git_out(cwd, "rev-parse", "HEAD")
-    if head and head != turn["head"]:
-        _turn_save(sid, {**turn, "owed": True})
-
-
 def cmd_session_start(data: dict[str, Any]) -> int:
     sid = safe_session_id(data.get("session_id"))
     if not sid:
@@ -2153,9 +2076,8 @@ def cmd_prompt_submit(data: dict[str, Any]) -> int:
     if hint := cards_prompt(token, data):
         print(hint)
     if sid := safe_session_id(data.get("session_id")):
-        for line in (rules_changed(sid, token), turn_begins(sid, str(data.get("cwd") or ""))):
-            if line:
-                print(line)
+        if line := rules_changed(sid, token):
+            print(line)
     return 0
 
 
@@ -2225,7 +2147,6 @@ def cmd_stop(data: dict[str, Any]) -> int:
             announce(sid, top)
             reasons.append(line)
     if not data.get("stop_hook_active"):
-        turn_ends(data)
         if line := ledger_line(token):
             reasons.append(line)
         if line := admission_line(data, token):
@@ -2596,7 +2517,7 @@ def cmd_session_end(data: dict[str, Any]) -> int:
         state_dir() / f"pid-{claude_pid()}.usage",
         state_dir() / f"pid-{claude_pid()}.ledger",
         _failed_path(),
-    ] + ([token_path(sid), session_record_path(sid), _turn_path(sid)] if sid else []):
+    ] + ([token_path(sid), session_record_path(sid)] if sid else []):
         p.unlink(missing_ok=True)
     return 0
 
@@ -2877,7 +2798,6 @@ def cmd_beacon_only(data: dict[str, Any]) -> int:
 
 
 def cmd_tool(data: dict[str, Any]) -> int:
-    turn_card_touched(data)  # PreToolUse/PostToolUse: main() sends the beacon
     if data.get("hook_event_name") == "PreToolUse":
         record_evidence(
             data, False

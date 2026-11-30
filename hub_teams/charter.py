@@ -19,10 +19,12 @@ from hub_teams.spec import Member, Policies, TeamSpec
 # warning, Home) and re-injects the live pipeline at every session start, so it survives restarts and compaction.
 PIPELINE_RULE = (
     "**PIPELINE RULE (hard, no exceptions, leads included):** every piece of work is a task in the team pipeline on the hub. "
-    "`add_pipeline_task` BEFORE you start (assignee = you), `move_task` as it moves (in_progress, review, complete when merged/done), "
+    "`add_pipeline_task` BEFORE you start (assignee = you, title max 60 chars; a task dispatched to you already has its card), `move_task` as it moves (in_progress, review, complete when merged/done), "
     "`block_task` when you wait on someone. Files in the run folder (a board, RESUME_PLAN) are your private notes, not the record: "
     "mirror every board move to the hub (`scripts/team-task.sh add|stage|block|done` if your harness is file-based). "
-    "The hub notices an active member with no open task, reminds you, and shows the gap on the team page and on Ayman's Home."
+    "A review is not a task of its own: the card's named reviewer answers on the work card "
+    "(`hub-card verdict <card> APPROVE|CHANGES <review-file>`). "
+    "The hub notices an active member with no open task, says so at your next session start, and shows the gap on the team page and on Ayman's Home."
 )
 BEGIN = "<!-- agent-team:begin (managed by hub_teams; edits inside this block are overwritten) -->"
 END = "<!-- agent-team:end -->"

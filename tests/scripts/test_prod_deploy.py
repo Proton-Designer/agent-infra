@@ -174,6 +174,11 @@ def test_a_deploy_tells_the_hub_which_commits_went_live_naming_the_source_repo(r
 
 
 def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(rig):
+    (rig.data / "hub").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    (rig.data / "hub").chmod(0o700)
+    # `prod.sh hub` needs the file; the fake uv never opens it
+    (rig.data / "hub" / "hub.db").write_text("")
     assert rig.run("deploy", rig.a).returncode == 0
     (rig.tmp / "bad_sha").write_text(rig.b)  # brain-mcp... every service is unhealthy on B
     r = rig.run("deploy", rig.b)
@@ -183,6 +188,8 @@ def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(
     assert "rolled back to " + rig.a[:7] in (rig.tmp / "logs" / "deploy.log").read_text()
     assert str(rig.deploy) in rig.plist("hub")  # still at the deploy dir, not the dev tree
     assert not (rig.data / "deploy.lock").exists()
+    # PIPELINE-DERIVE: after rolling back, the restored code puts the cards where git now says
+    assert "-m hub pipeline-derive" in (rig.tmp / "uvlog").read_text()
 
 
 def test_a_failed_first_deploy_rolls_back_to_the_dev_tree(rig):

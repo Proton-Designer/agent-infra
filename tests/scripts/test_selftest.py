@@ -66,7 +66,7 @@ class Rig:
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
             "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "REDTEAM_DUE": str(self.bin / "redteam_due"),
-            "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", **env,
+            "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", "COST": "", **env,
         }  # fmt: skip
         e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
         e.pop("HUB_TOKEN_SELFTEST", None)

@@ -794,7 +794,7 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": "/dashboard/security#dod",
             }
         )
-    try:  # TASK-188: a member active for over an hour with no open pipeline task (a reminder was already sent)
+    try:  # TASK-188: a member active for over an hour with no open pipeline task (it read so at its session start)
         from hub.teams import discipline
 
         untracked = await discipline.needs_a_look(db)

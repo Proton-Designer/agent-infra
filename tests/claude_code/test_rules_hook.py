@@ -433,7 +433,7 @@ def test_git_commands_are_read_not_pattern_matched(tmp_path, hub, repo):
         assert tool(tmp_path, hub.url, "Bash", command, str(repo)) == "", command
 
 
-def test_commits_with_no_card_update_are_named_at_the_next_prompt(tmp_path, hub, repo):
+def test_commits_with_no_card_update_cost_no_reminder(tmp_path, hub, repo):
     hub.change([rule("pipeline_hygiene", True, "hub")])
     start(tmp_path, hub.url, cwd=str(repo))
     ask = {"session_id": "s1", "prompt": "go", "cwd": str(repo)}
@@ -453,15 +453,9 @@ def test_commits_with_no_card_update_are_named_at_the_next_prompt(tmp_path, hub,
             "x",
         )
 
-    assert "Pipeline reminder" not in run(tmp_path, hub.url, "prompt-submit", ask)
+    run(tmp_path, hub.url, "prompt-submit", ask)
     commit()
     run(tmp_path, hub.url, "stop", done)
-    assert "Pipeline reminder" in run(tmp_path, hub.url, "prompt-submit", ask)
-    commit()
-    run(tmp_path, hub.url, "tool", {**done, "tool_name": "mcp__hub__move_task"})
-    run(tmp_path, hub.url, "stop", done)
-    assert "Pipeline reminder" not in run(tmp_path, hub.url, "prompt-submit", ask)
-    run(tmp_path, hub.url, "stop", done)  # no commit at all
     assert "Pipeline reminder" not in run(tmp_path, hub.url, "prompt-submit", ask)
 
 

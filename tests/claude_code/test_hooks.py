@@ -883,7 +883,7 @@ async def test_the_fixed_identity_is_exclusive_to_one_live_process(tmp_path):
 
 
 async def test_session_start_and_compaction_inject_the_live_team_pipeline_brief(tmp_path):
-    """TASK-188: a team member gets its teams, open pipeline tasks and the rule from the hub at EVERY session start; a non-member gets nothing extra."""
+    """TASK-188: a team member gets its team block from the hub at EVERY session start; a non-member gets nothing extra."""
     async with live_hub(tmp_path) as hub:
         e = await setup(tmp_path, hub)
         agent_id, ctx = await started(e)
@@ -919,8 +919,8 @@ async def test_session_start_and_compaction_inject_the_live_team_pipeline_brief(
                 code == 0
                 and agent_id in text
                 and "team `tt`" in text
-                and "[in_progress] Ship the thing" in text
-                and "RULE (hard" in text
+                and "Ship the thing" not in text  # the board agrees with git: nothing said about it
+                and "RULE (hard" not in text
             )
 
 
