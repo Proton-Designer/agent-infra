@@ -1,0 +1,78 @@
+"""PIPELINE-DERIVE step 3: send-to-agent.sh types no task without its card (a fake tmux and a fake hub-card)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "overnight" / "send-to-agent.sh"
+
+
+def run(
+    tmp_path: Path, *args: str, card_exit: int = 0
+) -> tuple[subprocess.CompletedProcess[str], str, str]:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    fakes = {
+        "tmux": 'case "$*" in *window_name*|*"#W"*) echo eng2 ;; capture-pane*) echo "❯ " ;;'
+        f' *" -l "*) printf "%s\\n" "${{@: -1}}" >> {tmp_path}/typed ;; esac',
+        "hub-card": f'printf "%s\\n" "$*" >> {tmp_path}/asked; echo 01CARD; exit {card_exit}',
+        "sleep": ":",
+    }
+    for name, body in fakes.items():
+        (bin_ / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+        (bin_ / name).chmod(0o755)
+    env = {
+        "PATH": f"{bin_}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "SD": str(tmp_path / "sd"),
+    }
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "team:eng2", *args], env=env, cwd=tmp_path,
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+
+    def read(name: str) -> str:
+        path = tmp_path / name
+        return path.read_text() if path.exists() else ""
+
+    return done, read("typed"), read("asked")
+
+
+def test_a_message_without_a_card_choice_is_refused(tmp_path):
+    for args in (["do the thing"], ["--card", "01A", "--no-card", "do the thing"]):
+        done, typed, asked = run(tmp_path, *args)
+        assert done.returncode == 5 and "REFUSED" in done.stderr, done
+        assert typed == "" and asked == ""
+
+
+def test_a_card_is_recorded_first_and_named_in_the_message(tmp_path):
+    done, typed, asked = run(tmp_path, "--card", "01CARD", "do the thing")
+    assert done.returncode == 0, done.stderr
+    assert typed == "do the thing (card 01CARD)\n" and asked == "sent eng2 --card 01CARD\n"
+
+
+def test_new_makes_a_card_from_the_spec_file(tmp_path):
+    spec = tmp_path / "spec.md"
+    spec.write_text("do it")
+    done, typed, asked = run(tmp_path, "--new", "Fix it", f"@{spec}")
+    assert done.returncode == 0 and "CARD 01CARD" in done.stdout, done.stderr
+    assert asked == f"sent eng2 --new Fix it --spec {spec}\n"
+    assert str(spec) in typed and typed.endswith("(card 01CARD)\n")
+
+
+def test_chat_that_is_no_task_asks_the_hub_nothing(tmp_path):
+    done, typed, asked = run(tmp_path, "--no-card", "yes, go on")
+    assert done.returncode == 0 and typed == "yes, go on\n" and asked == ""
+
+
+@pytest.mark.parametrize(("code", "goes"), [(1, False), (2, False), (4, True)])
+def test_a_refused_card_sends_nothing_but_an_unreachable_hub_never_holds_a_message(
+    tmp_path, code, goes
+):
+    done, typed, _ = run(tmp_path, "--card", "01CARD", "do the thing", card_exit=code)
+    assert (done.returncode == 0) is goes, done.stderr
+    assert typed == ("do the thing (card 01CARD)\n" if goes else "")

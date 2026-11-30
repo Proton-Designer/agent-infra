@@ -4,7 +4,7 @@
 
   apply_refs("merged")    cards named by commits that reached main go to review ("merged <sha>")
   apply_refs("deployed")  cards named by commits in a deployed range are complete ("deployed <sha>")
-  sweep()                 a card in progress with no update for STALE_S while its assignee is active: one nudge and a violation;
+  sweep()                 a card in progress with no update for STALE_S while its assignee is active: a violation (no message);
                           more cards in progress than `max_tasks_in_flight` allows: a violation
 
 A card is named by a commit (its hub id in a subject or a `card: <id>` trailer; or the TASK-NNN its title STARTS with, then only
@@ -149,7 +149,7 @@ async def _verdicts(db: Database, ids: list[str]) -> dict[str, str | None]:
     if not ids:
         return {}
     rows = await db.fetchall(
-        f"SELECT task_id, verdict FROM card_reviews WHERE task_id IN ({','.join('?' * len(ids))})",  # noqa: S608
+        f"SELECT task_id, verdict FROM card_reviews WHERE sha='' AND task_id IN ({','.join('?' * len(ids))})",  # noqa: S608
         tuple(ids),
     )
     return {r["task_id"]: r["verdict"] for r in rows}
@@ -311,38 +311,8 @@ async def _mark(db: Database, action: str, card_id: str, agent_id: str) -> None:
         await audit(c, "system", action, card_id, {"agent": agent_id})
 
 
-async def _nudge(db: Database, state: Any, agent_id: str, ids: list[str]) -> bool:
-    from hub.auth import scopes as sc
-    from hub.auth.deps import AuthContext
-    from hub.limits import get_limits
-    from hub.messages import service as messages
-
-    system = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
-    text = (
-        f"Pipeline: card(s) {', '.join(ids[:5])} in progress with no update for over 2 hours. Move each to what is true now "
-        "(review, complete, block_task), or write_handoff if you are still on it."
-    )
-    try:
-        sent = await messages.send_dm(
-            db,
-            system,
-            agent_id,
-            text,
-            data={"kind": "pipeline_stale", "tasks": ids[:5]},
-            limits=get_limits(state),
-        )
-    except Exception:  # noqa: BLE001  (not sent: tried again at the next pass)
-        cm.log.warning("stale card nudge failed", extra={"to": agent_id})
-        return False
-    try:
-        await messages.notify_committed(state, db, sent, "system")
-    except Exception:  # noqa: BLE001  (the message is stored: never send it twice)
-        cm.log.warning("stale card nudge stored, notify failed", extra={"to": agent_id})
-    return True
-
-
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[str]:
-    """One pass. Returns the agents nudged."""
+    """One pass. Returns the agents whose stale cards were recorded. Nobody is messaged: a reminder costs a turn."""
     from hub.limits import Limits
 
     if await Limits.is_paused(db):
@@ -356,7 +326,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
     by_agent: dict[str, list[Any]] = {}
     for card in working:
         by_agent.setdefault(card["assignee_id"], []).append(card)
-    nudged: list[str] = []
+    noted: list[str] = []
     old = _iso(at - timedelta(seconds=STALE_S))
     for agent_id, cards in by_agent.items():
         if not await _follows_rule(db, agent_id):
@@ -379,15 +349,14 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
             or at.timestamp() - _seconds(await receipts.activity_at(db, agent_id)) >= ACTIVE_S
         ):
             continue
-        if await _nudge(db, state, agent_id, stale):
-            for card_id in stale:
-                await _mark(db, "task.stale_nudge", card_id, agent_id)
-                await rules.record_violation(
-                    db,
-                    agent_id,
-                    "pipeline_hygiene",
-                    f"card {card_id} had no update for over 2 hours",
-                    "hub",
-                )
-            nudged.append(agent_id)
-    return nudged
+        for card_id in stale:
+            await _mark(db, "task.stale_nudge", card_id, agent_id)
+            await rules.record_violation(
+                db,
+                agent_id,
+                "pipeline_hygiene",
+                f"card {card_id} had no update for over 2 hours",
+                "hub",
+            )
+        noted.append(agent_id)
+    return noted

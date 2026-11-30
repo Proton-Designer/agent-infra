@@ -79,7 +79,7 @@ async def merge(
     known = 0
     for task_id in ids:
         r = await db.fetchone(
-            "SELECT t.state, v.verdict FROM tasks t LEFT JOIN card_reviews v ON v.task_id=t.message_id"
+            "SELECT t.state, v.verdict FROM tasks t LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
             " WHERE t.message_id=? AND t.team_id IS NOT NULL",
             (task_id,),
         )

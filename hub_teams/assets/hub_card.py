@@ -8,6 +8,10 @@
                                                                        (lead) a card for them, which wakes them; the three
                                                                        fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
+    hub-card sent <member> --card <id> | --new "title" [--spec <path>] (send-to-agent.sh) a task typed into a pane is a card in
+                                                                       progress; prints the id. Exit 4: the hub was not asked
+    hub-card verdict <card id> APPROVE|CHANGES <review file> [--sha X] (the card's named reviewer, owner): the commit judged
+                                                                       is --sha, else the file's first @sha
 
 Identity is this session's own hub token (HUB_TOKEN or HUB_TOKEN_FILE); without one the hook does nothing. The hook never fails or
 holds up git: a hub that is down or slow costs at most a second, and the commit is kept in a spool file (no token in it) that the next
@@ -155,15 +159,6 @@ def replay(tok: str) -> None:
     _spool_write(left)
 
 
-def _alive(tok: str) -> None:
-    """Binding works here: the Claude Code hook drops its per-turn pipeline reminder while this is fresh."""
-    try:
-        state_dir().mkdir(parents=True, exist_ok=True)
-        (state_dir() / f"pipeline-binding-{key(tok)}").touch()
-    except OSError:
-        pass
-
-
 def hook() -> int:
     tok = token()
     at = here() if tok else None
@@ -180,7 +175,6 @@ def hook() -> int:
         _spool_write([*_spooled(), {"who": key(tok), "body": body}])
         return 0
     if status == 200:
-        _alive(tok)
         replay(tok)
         if line := str(got.get("line") or ""):
             print(line, file=sys.stderr)
@@ -316,6 +310,85 @@ def reassign(card: str, assignee: str) -> int:
     return 0
 
 
+NOT_ASKED = 4  # no token, no hub, or the pipeline is off: the message may still be delivered
+
+
+def sent(to: str, flags: dict[str, str]) -> int:
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return NOT_ASKED
+    body = {
+        "to": to,
+        "card_id": flags.get("--card", ""),
+        "title": flags.get("--new", ""),
+        "team": flags.get("--team", ""),
+    }
+    if spec := flags.get("--spec", ""):
+        fields = spec_fields(spec, {})
+        body["details"] = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
+    status, got = call("/v1/pipeline/dispatch", body, tok, CLI_TIMEOUT_S)
+    if status == 200:
+        print(got.get("task_id", ""))
+        if line := str(got.get("line") or ""):
+            print(f"hub-card: {line}", file=sys.stderr)
+        return 0
+    detail = got.get("detail")
+    # a hub without the route, or with the feature off; a card that is not there is a refusal
+    off = status == 404 and (detail == "Not Found" or "is off" in str(detail))
+    _failed(status, got)
+    return NOT_ASKED if status == 0 or status >= 500 or off else 1
+
+
+# a commit written as the work judged: "branch@abc1234" or "@abc1234", read as the hub reads a hand-in: never a base such as
+# "main @..." or "off main @..."
+JUDGED = re.compile(r"(?P<ref>[\w./-]*)@(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])")
+BASE = re.compile(r"(?:\b(?:off|base|from|main|onto)\s*)$", re.I)
+RAN = re.compile(r"^[ \t]*[-*]?[ \t]*ran[ \t]*:.*$", re.I | re.M)
+NOTE_MAX = 1900
+
+
+def judged(text: str) -> str:
+    for m in JUDGED.finditer(text):
+        if m["ref"] != "main" and not BASE.search(text[: m.start()]):
+            return m["sha"]
+    return ""
+
+
+def verdict(card: str, value: str, review: str, sha: str = "") -> int:
+    """The verdict goes on the work card itself: no review card."""
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    path = Path(review).expanduser()
+    try:
+        text = path.read_text(errors="replace")[:200_000]
+    except OSError:
+        print(f"hub-card: cannot read the review file {review}", file=sys.stderr)
+        return 1
+    if not (sha := sha or judged(text)):
+        print(
+            "hub-card: which commit did you judge? write @<sha> in the file or pass --sha",
+            file=sys.stderr,
+        )
+        return 1
+    # the re-run lines first: a long review is cut at the end, and the hub reads them
+    head = "\n".join(
+        [f"review file: {path.resolve()}", *(m.group(0).strip() for m in RAN.finditer(text))]
+    )
+    body = {"verdict": value, "sha": sha, "note": f"{head}\n{text}"[:NOTE_MAX]}
+    status, got = call(f"/v1/tasks/{urllib.parse.quote(card)}/verdict", body, tok, CLI_TIMEOUT_S)
+    if status != 200:
+        return _failed(status, got)
+    print(
+        f"{got.get('verdict')} recorded for {str(got.get('sha'))[:12]}; the card is {got.get('state')}"
+    )
+    if warning := got.get("warning"):
+        print(f"hub-card: {warning}", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "check":
         try:
@@ -337,8 +410,16 @@ def main(argv: list[str]) -> int:
             return dispatch(argv[1], argv[2], flags["--spec"], flags.get("--team", ""), given)
     if len(argv) == 3 and argv[0] == "reassign":
         return reassign(argv[1], argv[2])
+    if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
+        flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+        if set(flags) <= {"--card", "--new", "--spec", "--team"} and ("--card" in flags) != (
+            "--new" in flags
+        ):
+            return sent(argv[1], flags)
+    if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
+        return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] | reassign <card id> <assignee>',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

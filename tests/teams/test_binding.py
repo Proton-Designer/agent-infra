@@ -214,7 +214,6 @@ def test_the_git_hook_tells_the_hub_spools_when_it_is_down_and_never_fails_git(t
         assert Fake.seen[0][0] == "Bearer t-secret" and len(Fake.seen[0][1]["patch_id"]) == 40
         assert Fake.seen[0][1]["cards"] == ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
         assert (tmp_path / "state" / "pipeline-spool.jsonl").read_text() == ""
-        assert (tmp_path / "state" / f"pipeline-binding-{hub_card.key('t-secret')}").exists()
         Fake.seen.clear()
         quiet = work("three", HUB_TOKEN="", HUB_URL=f"http://127.0.0.1:{server.server_port}")
         assert quiet.returncode == 0 and Fake.seen == []  # no token: the owner's own commits

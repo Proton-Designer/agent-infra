@@ -1,11 +1,13 @@
 """PIPELINE-TRUTH phase C: the review is on the work card, not a card of its own.
 
-move_task(review, reviewer=...) asks; update_task(card, verdict=APPROVE|CHANGES, note=...) answers. The reviewer is never the
-assignee. CHANGES sends the card back to In progress (also when the work is already on main: it stays open). A card with a
+move_task(review, reviewer=...) asks; `hub-card verdict` (or update_task's `verdict`) answers. Only the named reviewer or the
+owner answers, never the assignee. A verdict is about one commit (card_reviews row card+sha; the row with sha '' is the card's
+current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open). A card with a
 reviewer is completed by git only after APPROVE (hub/rules/hygiene.py)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from hub.auth.deps import AuthContext
@@ -17,10 +19,12 @@ from hub.gates import evidence
 from hub.gates import service as gates
 from hub.limits import get_limits
 from hub.rooms.errors import HubError
+from hub.rules import hygiene
 from hub.teams import common as cm
 from hub.teams import truth
 
 VERDICTS = ("APPROVE", "CHANGES")
+SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 def on() -> None:
@@ -40,7 +44,7 @@ async def pending(db: Database, task_id: str, reviewer: str) -> bool:
     """This reviewer has already been asked and has not answered (an APPROVE that new work cleared was answered: ask again)."""
     return (
         await db.fetchone(
-            "SELECT 1 FROM card_reviews WHERE task_id=? AND reviewer_id=? AND verdict IS NULL AND requested_at != ''",
+            "SELECT 1 FROM card_reviews WHERE task_id=? AND sha='' AND reviewer_id=? AND verdict IS NULL AND requested_at != ''",
             (task_id, reviewer),
         )
         is not None
@@ -51,7 +55,7 @@ async def request(db: Database, actor: str, task_id: str, reviewer: str) -> None
     async with db.write() as c:
         await c.execute(
             "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,?)"
-            " ON CONFLICT(task_id) DO UPDATE SET reviewer_id=excluded.reviewer_id, requested_at=excluded.requested_at,"
+            " ON CONFLICT(task_id, sha) DO UPDATE SET reviewer_id=excluded.reviewer_id, requested_at=excluded.requested_at,"
             " verdict=NULL, verdict_by=NULL, verdict_at=NULL",
             (task_id, reviewer, now()),
         )
@@ -60,8 +64,8 @@ async def request(db: Database, actor: str, task_id: str, reviewer: str) -> None
 
 def ask_line(task_id: str, title: str) -> str:
     return (
-        f"Review card {task_id}: {title}\nVerdict on that card: update_task(message_id, verdict=APPROVE|CHANGES, "
-        "note=what you re-ran). No review card of your own."
+        f"Review card {task_id}: {title}\nVerdict on that card: `hub-card verdict {task_id} APPROVE|CHANGES <review-file>` "
+        "(the file names the commit as @sha and what you re-ran). No review card of your own."
     ) + (f" In the note, {evidence.RAN_HOW}." if gates.ON else "")
 
 
@@ -69,17 +73,44 @@ async def waiting(db: Database, agent_id: str) -> list[Any]:
     """Cards in review that wait for this agent's verdict (the session-start brief)."""
     return await db.fetchall(
         "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM card_reviews r JOIN tasks t ON t.message_id=r.task_id"
-        " WHERE r.reviewer_id=? AND r.verdict IS NULL AND t.state='review' ORDER BY r.requested_at LIMIT 5",
+        " WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review' ORDER BY r.requested_at LIMIT 5",
         (agent_id,),
     )
 
 
+async def _judged(db: Database, task_id: str, given: str, note: str) -> tuple[str, str]:
+    """(the commit this verdict is about, the card's tip). The commit: as given, else the note's first `@sha`, else the tip.
+    Written in full when a bound commit of the card starts with it."""
+    given = given.strip().lower()
+    if given and not SHA.fullmatch(given):
+        raise HubError(422, "sha: 7 to 40 hex characters")
+    row = await db.fetchone(
+        "SELECT tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (task_id,),
+    )
+    tip = row["tip"] if row else ""
+    said = given or next(iter(hygiene.shas_in(note)), "") or tip
+    full = await db.fetchone(
+        "SELECT sha FROM card_commits WHERE task_id=? AND instr(sha, ?) = 1 LIMIT 1",
+        (task_id, said),
+    )
+    return (full["sha"] if said and full else said), tip
+
+
 async def verdict(
-    db: Database, state: Any, ctx: AuthContext, task_id: str, value: str, note: str | None
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    value: str,
+    note: str | None,
+    sha: str = "",
 ) -> dict[str, Any]:
     from hub.teams import pipeline
 
-    row = await db.fetchone("SELECT reviewer_id FROM card_reviews WHERE task_id=?", (task_id,))
+    row = await db.fetchone(
+        "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha=''", (task_id,)
+    )
     if row is None:
         on()  # with the flag off, a card that was already asked for can still be answered: git holds it until then
     value = (value or "").strip().upper()
@@ -92,16 +123,19 @@ async def verdict(
     cm.need_tasks(ctx)
     if r["assignee_id"] == ctx.agent_id:
         raise HubError(403, "you cannot give the verdict on your own card")
-    if not (
-        (row is not None and row["reviewer_id"] == ctx.agent_id)
-        or cm.sees_all(ctx)
-        or await cm.is_lead(db, ctx, team)
-    ):
-        raise HubError(403, "only the card's reviewer, the team lead or the owner gives a verdict")
+    if not (cm.is_owner(ctx) or (row is not None and row["reviewer_id"] == ctx.agent_id)):
+        raise HubError(
+            403,
+            "only the card's named reviewer or the owner gives a verdict (the assignee names one: "
+            "move_task(review, reviewer=...))",
+        )
     await get_limits(state).guard_paused(db, ctx)
     warning = ""
     if not cm.is_owner(ctx):  # EVIDENCE-GATES P5: refused before anything is written
         warning = await evidence.on_verdict(db, state.notifier, ctx.agent_id, task_id, note)
+    judged, tip = await _judged(db, task_id, sha or "", note)
+    stale = bool(tip) and not tip.startswith(judged)  # APPROVE of an older commit covers it only
+    current = value == "CHANGES" or not stale  # does it change the card's own state?
     ts = now()
     new = "working" if value == "CHANGES" else "review"
     said = f"{value}: {note}"[:2000]
@@ -113,13 +147,18 @@ async def verdict(
         )
         if cur.rowcount != 1:
             raise HubError(409, "the card is not waiting in review (moved, blocked or finished)")
-        await c.execute(
-            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at, verdict, verdict_by, verdict_at) VALUES (?,?,?,?,?,?)"
-            " ON CONFLICT(task_id) DO UPDATE SET verdict=excluded.verdict, verdict_by=excluded.verdict_by,"
-            " verdict_at=excluded.verdict_at",
-            (task_id, ctx.agent_id, ts, value, ctx.agent_id, ts),
+        named = row["reviewer_id"] if row is not None else ctx.agent_id
+        # '' = the card's current state; the commit's own row is what was said about it, kept
+        for key in ([""] if current else []) + ([judged] if judged else []):
+            await c.execute(
+                "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"
+                " VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, sha) DO UPDATE SET verdict=excluded.verdict,"
+                " verdict_by=excluded.verdict_by, verdict_at=excluded.verdict_at",
+                (task_id, key, named, ts, value, ctx.agent_id, ts),
+            )
+        await audit(
+            c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value, "sha": judged}
         )
-        await audit(c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value})
         if new == "working":
             await audit(
                 c, ctx.agent_id, "task.stage", task_id, {"from": "review", "to": new, "note": said}
@@ -138,5 +177,8 @@ async def verdict(
              "assignee_id": r["assignee_id"]},
             team["id"],
         )  # fmt: skip
-    out = {"message_id": task_id, "verdict": value, "state": new}
+    out = {"message_id": task_id, "verdict": value, "state": new, "sha": judged}
+    if stale:
+        moved = f"the card's tip is now {tip[:12]}: this verdict is about {judged[:12]} only"
+        warning = f"{warning} {moved}".strip()
     return {**out, "warning": warning} if warning else out
