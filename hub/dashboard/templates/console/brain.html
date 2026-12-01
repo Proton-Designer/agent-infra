@@ -13,8 +13,8 @@
 <div id="bv-canvas" class="bv-canvas" aria-label="Knowledge graph" role="img"></div>
 <canvas id="bv-labels" class="bv-labels" aria-hidden="true"></canvas>
 <div class="bv-tools"><div class="bv-toolbar" role="toolbar" aria-label="Graph controls">
-<div class="seg" role="group" aria-label="Dimensions"><button type="button" id="bv-3d" aria-pressed="true">3D</button><button type="button" id="bv-2d" aria-pressed="false">2D</button></div>
-<div class="seg" role="group" aria-label="Color by"><button type="button" data-color="domain" aria-pressed="true" title="Color by domain">Domain</button><button type="button" data-color="type" aria-pressed="false" title="Color by note type">Type</button></div>
+<div class="seg" role="group" aria-label="Dimensions" data-qa="seg" data-qa-id="brain-dim"><button type="button" id="bv-3d" aria-pressed="true">3D</button><button type="button" id="bv-2d" aria-pressed="false">2D</button></div>
+<div class="seg" role="group" aria-label="Color by" data-qa="seg" data-qa-id="brain-color"><button type="button" data-color="domain" aria-pressed="true" title="Color by domain">Domain</button><button type="button" data-color="type" aria-pressed="false" title="Color by note type">Type</button></div>
 <button type="button" id="bv-size" aria-pressed="true" title="Node size follows the number of links">Size by links</button>
 <button type="button" id="bv-orphans" aria-pressed="false" title="Hide notes with no links">Hide orphans</button>
 <button type="button" id="bv-stubs" aria-pressed="true" title="Show unresolved links (names linked but with no note yet)">Unresolved</button>
@@ -33,7 +33,7 @@
 <div class="bv-msg" id="bv-msg" role="status">Loading the graph…</div>
 </div>
 <aside class="bv-panel" id="bv-panel" aria-label="Brain panel">
-<div class="bv-tabs" role="tablist"><button type="button" role="tab" data-tab="lib" aria-selected="true">Librarian<span class="dot {{ librarian.status if librarian else 'offline' }}" id="bv-lib-dot"></span></button><button type="button" role="tab" data-tab="info" aria-selected="false" title="Brain info">Info</button><button type="button" role="tab" data-tab="recent" aria-selected="false" title="Recent changes">Changes</button><button type="button" role="tab" data-tab="unres" aria-selected="false" title="Unresolved links">Unresolved</button><button type="button" class="bv-collapse" id="bv-collapse" title="Collapse the panel" aria-label="Collapse the panel">⟩</button></div>
+<div class="seg tabs bv-tabs" role="tablist" data-qa="seg" data-qa-id="brain-tabs"><button type="button" role="tab" data-tab="lib" aria-selected="true">Librarian<span class="dot {{ librarian.status if librarian else 'offline' }}" id="bv-lib-dot"></span></button><button type="button" role="tab" data-tab="info" aria-selected="false" title="Brain info">Info</button><button type="button" role="tab" data-tab="recent" aria-selected="false" title="Recent changes">Changes</button><button type="button" role="tab" data-tab="unres" aria-selected="false" title="Unresolved links">Unresolved</button><button type="button" class="bv-collapse" id="bv-collapse" title="Collapse the panel" aria-label="Collapse the panel">⟩</button></div>
 <div class="bv-pane" data-pane="lib" hx-get="/dashboard/brain/librarian" hx-trigger="load" hx-swap="innerHTML"><p class="muted">Loading…</p></div>
 <div class="bv-pane" data-pane="info" hidden><div id="bv-info"></div><div id="brain-info-server" hx-get="/dashboard/fragments/brain" hx-trigger="every 60s" hx-swap="innerHTML">{% include "console/_brain.html" %}</div></div>
 <div class="bv-pane" data-pane="recent" hidden><ul class="bv-list" id="bv-recent"></ul></div>

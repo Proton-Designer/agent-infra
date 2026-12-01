@@ -19,7 +19,7 @@
 
 {% macro layer_link(n) %}<a href="/dashboard/rules/{{ rs.id|urlencode }}?layer={{ n.layer|urlencode }}"{% if n.on %} class="on" aria-current="true"{% endif %}{% if n.title %} title="{{ n.title }}"{% endif %} data-layer="{{ n.layer }}" data-qa="rules-layer" data-qa-id="{{ n.layer }}"><span>{{ n.label }}{% if n.team %} <small class="muted">{{ n.team }}</small>{% endif %}</span>{% if n.count %}<span class="badge">{{ n.count }}</span>{% endif %}</a>{% endmacro %}
 <nav class="r-card r-bar" aria-label="Who the rules are for" data-qa="rules-bar">
-<div class="r-picks"><span class="muted">Rules for</span>
+<div class="r-picks" data-qa="seg" data-qa-id="rules-scope"><span class="muted">Rules for</span>
 {% for c in scope.chips %}<div class="r-pick">
 {% if c.key == "all" %}<a class="r-chip{{ ' on' if c.on }}" href="/dashboard/rules/{{ rs.id|urlencode }}?layer=all"{% if c.on %} aria-current="true"{% endif %} data-layer="all" data-qa="rules-chip" data-qa-id="all">{{ c.label }}{% if c.count %} <span class="badge">{{ c.count }}</span>{% endif %}</a>
 {% else %}<button type="button" class="r-chip{{ ' on' if c.on }}"{% if c.title %} title="{{ c.title }}"{% endif %} aria-expanded="false" aria-controls="r-menu-{{ c.key }}" data-qa="rules-chip" data-qa-id="{{ c.key }}">{{ c.label }}{% if c.count %} <span class="badge">{{ c.count }}</span>{% endif %} <span aria-hidden="true">▾</span></button>

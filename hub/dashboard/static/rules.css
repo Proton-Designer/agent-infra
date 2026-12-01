@@ -46,9 +46,10 @@
 .r-bar { display:flex; flex-direction:column; gap:10px; position:relative; }
 .r-picks { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .r-pick { position:relative; }
-.rules .r-chip { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:6px 13px; border:1px solid var(--line2); border-radius:999px; background:var(--s1); color:var(--fg); font:inherit; cursor:pointer; }
+.rules .r-chip { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:6px 13px; border:1px solid var(--line2); border-radius:999px; background:var(--s1); color:var(--fg); font:inherit; font-weight:550; cursor:pointer; font-variant-numeric:tabular-nums; }
+@media (max-width:760px) { .rules .r-chip { min-height:44px; } }
 .rules .r-chip:hover { background:var(--s2); text-decoration:none; }
-.rules .r-chip.on { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600; }
+.rules .r-chip.on { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
 .r-menu { position:absolute; z-index:20; top:calc(100% + 6px); left:0; display:flex; gap:8px; width:max-content; min-width:230px; max-width:min(560px,90vw); max-height:min(420px,60vh); overflow:auto; padding:8px; background:var(--s1); border:1px solid var(--line2); border-radius:var(--r); box-shadow:var(--shadow); }
 .r-menu[hidden], .r-col[hidden] { display:none; }
 .r-col { display:flex; flex-direction:column; gap:2px; min-width:200px; flex:1; }

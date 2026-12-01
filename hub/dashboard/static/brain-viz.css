@@ -19,9 +19,8 @@
 .bv-tools { position:absolute; z-index:5; top:10px; left:10px; right:60px; display:flex; flex-direction:column; gap:6px; pointer-events:none; }
 .bv-toolbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; pointer-events:none; }
 .bv-toolbar > * { pointer-events:auto; }
-.bv-toolbar button { min-height:30px; padding:0 10px; font-size:12px; background:color-mix(in srgb, var(--s1) 86%, transparent); border:1px solid var(--line2); color:var(--fg); border-radius:var(--r-sm); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
-.bv-toolbar button[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb, var(--accent) 45%, transparent); }
-.bv-toolbar .seg { display:inline-flex; } .bv-toolbar .seg button { border-radius:0; } .bv-toolbar .seg button:first-child { border-radius:var(--r-sm) 0 0 var(--r-sm); } .bv-toolbar .seg button:last-child { border-radius:0 var(--r-sm) var(--r-sm) 0; border-left:0; }
+.bv-toolbar > button { min-height:36px; padding:0 10px; font-size:12px; background:color-mix(in srgb, var(--s1) 86%, transparent); border:1px solid var(--line2); color:var(--fg); border-radius:var(--r-sm); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
+.bv-toolbar > button[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb, var(--accent) 45%, transparent); }
 .bv-chips { display:flex; flex-wrap:wrap; gap:6px; pointer-events:none; max-height:68px; overflow:hidden; }
 .bv-chip { pointer-events:auto; display:inline-flex; align-items:center; gap:6px; min-height:26px; padding:0 10px; font-size:12px; border-radius:999px; border:1px solid var(--line2); background:color-mix(in srgb, var(--s1) 86%, transparent); color:var(--fg); cursor:pointer; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
 .bv-chip i { width:9px; height:9px; border-radius:50%; background:var(--c, var(--muted)); display:inline-block; }
@@ -30,8 +29,8 @@
 .bv-legend span { display:inline-flex; align-items:center; gap:6px; } .bv-legend i { width:9px; height:9px; border-radius:50%; background:var(--c); display:inline-block; }
 .bv-status { position:absolute; z-index:4; left:10px; bottom:8px; right:10px; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); pointer-events:none; }
 .live-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); flex:none; } .live-dot.on { background:var(--ok); box-shadow:0 0 0 3px var(--ok-soft); } .live-dot.err { background:var(--warn); }
-.bv-msg { position:absolute; z-index:6; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
-.bv-msg[hidden] { display:none; } .bv-msg b { color:var(--fg); } .bv-msg button { margin-top:10px; }
+.bv-msg { pointer-events:none; position:absolute; z-index:6; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
+.bv-msg[hidden] { display:none; } .bv-msg b { color:var(--fg); } .bv-msg button { margin-top:10px; pointer-events:auto; }  /* the toolbar under a message stays usable */
 .bv-card { position:absolute; z-index:7; right:10px; bottom:34px; width:min(340px, calc(100% - 20px)); max-height:62%; overflow:auto; padding:12px 14px; background:var(--s1); border:1px solid var(--line2); border-radius:var(--r); box-shadow:var(--shadow); }
 .bv-card[hidden] { display:none; }
 .bv-card h3 { margin:0 24px 6px 0; font-size:15px; overflow-wrap:anywhere; } .bv-card .x { position:absolute; top:6px; right:6px; min-height:28px; width:28px; padding:0; }
@@ -43,10 +42,9 @@
 .bv-tip small { color:var(--muted); display:block; }
 /* the panel */
 .bv-panel { min-width:0; display:flex; flex-direction:column; background:var(--s1); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
-.bv-tabs { display:flex; align-items:stretch; gap:2px; padding:6px 6px 0; border-bottom:1px solid var(--line); flex:none; overflow-x:auto; scrollbar-width:none; }
-.bv-tabs button[role=tab] { flex:1 1 auto; min-width:0; justify-content:center; overflow:hidden; text-overflow:ellipsis; min-height:34px; padding:0 8px; font-size:12.5px; white-space:nowrap; background:none; border:0; border-bottom:2px solid transparent; border-radius:6px 6px 0 0; color:var(--muted); display:inline-flex; align-items:center; gap:6px; }
-.bv-tabs button[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--accent); }
-.bv-tabs .bv-collapse { flex:none; margin-left:auto; min-height:30px; width:30px; padding:0; background:none; border:0; color:var(--muted); }
+.bv-tabs { padding:6px 6px 0; flex:none; overflow-x:auto; scrollbar-width:none; max-width:none; }
+.bv-tabs > button[role=tab] { flex:1 1 auto; min-width:0; display:inline-flex; align-items:center; justify-content:center; gap:6px; overflow:hidden; text-overflow:ellipsis; padding:0 8px; }
+.bv-panel .bv-tabs > button.bv-collapse { flex:none; margin-left:auto; height:30px; width:30px; padding:0; color:var(--muted); }
 .bv-pane { flex:1; min-height:0; overflow:auto; padding:12px; } .bv-pane[hidden] { display:none; }
 .bv-pane[data-pane=lib] { display:flex; flex-direction:column; gap:8px; padding:10px; } .bv-pane[data-pane=lib][hidden] { display:none; }
 .lib-head { display:flex; align-items:center; justify-content:space-between; gap:8px; } .lib-status { font-size:12px; display:inline-flex; align-items:center; }
@@ -67,7 +65,7 @@
   .bv-panel.open { transform:none; }
   .bv-panel .bv-collapse { display:none; }
   .bv-body.collapsed { grid-template-columns:minmax(0,1fr); }
-  .bv-toolbar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .bv-toolbar > * { flex:none; } .bv-toolbar button { min-height:32px; }
+  .bv-toolbar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .bv-toolbar > * { flex:none; } .bv-toolbar > button { min-height:44px; }
   .bv-chips { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; max-height:none; pointer-events:auto; } .bv-chip { flex:none; } .bv-legend { display:none; }
   .bv-card { bottom:54px; max-height:44%; }
   .bv-status { bottom:50px; } .bv-hint2d { bottom:78px; }

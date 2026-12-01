@@ -216,7 +216,25 @@ a.app:hover { transform:translateY(-2px); border-color:var(--line2); text-decora
 .empty { color:var(--muted); background:var(--s1); border:1px dashed var(--line2); border-radius:var(--r); padding:16px; margin:0; text-align:center; } .empty a { color:var(--accent); }
 li.empty { list-style:none; } .empty-col { font-size:12px; opacity:.6; }
 .filterbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:6px 0 12px; } .filterbar input[type=search] { flex:1; min-width:180px; }
-.seg { display:inline-flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; } .seg button { border:0; border-radius:0; background:var(--s1); min-height:34px; } .seg button.on { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+/* SEGMENTED-UI: the one control for choosing among options (.seg; .tabs underlined, .lchips/.chips wrapping). A selected option differs
+   in colour and background only: same height, padding, weight and border width, so nothing moves when you click. */
+.seg { display:inline-flex; flex:none; max-width:100%; align-items:center; gap:2px; padding:2px; border:1px solid var(--line2); border-radius:10px; background:var(--s2); }
+.seg > label { display:block; margin:0; position:relative; cursor:pointer; } .seg > label > input, .lchips > label > input { position:absolute; opacity:0; pointer-events:none; width:1px; height:1px; }
+.seg > button, .seg > label > span { box-sizing:border-box; height:30px; min-height:0; margin:0; padding:0 14px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--muted); font-size:13px; font-weight:550; line-height:28px; text-align:center; white-space:nowrap; cursor:pointer; font-variant-numeric:tabular-nums; }
+.seg > label > span { display:block; }
+.seg > button:active, .lchips > label:active { transform:none; }
+.seg > button:hover, .seg > label:hover > span { background:var(--s3); color:var(--fg); }
+.seg > button.on, .seg > button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > label > input:checked + span { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,transparent); }
+.seg > button:focus-visible, .seg > label > input:focus-visible + span, .lchips > label > input:focus-visible + span { outline:2px solid var(--accent); outline-offset:1px; }
+.seg.wide { display:flex; } .seg.wide > * { flex:1 1 0; min-width:0; }
+.seg.tabs { display:flex; align-items:stretch; padding:6px 12px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:none; }
+.seg.tabs > button { height:36px; border:0; border-bottom:2px solid transparent; border-radius:6px 6px 0 0; line-height:34px; }
+.seg.tabs > button.on, .seg.tabs > button[aria-selected="true"] { background:transparent; color:var(--fg); border-bottom-color:var(--accent); }
+.lchips { display:flex; flex-wrap:wrap; gap:6px; } .lchips > label { display:block; margin:0; cursor:pointer; }
+.lchips > label > span { display:inline-flex; align-items:center; gap:6px; box-sizing:border-box; height:30px; padding:0 12px; border:1px solid var(--line2); border-radius:999px; background:var(--s1); color:var(--muted); font-size:12.5px; font-weight:550; white-space:nowrap; } .lchips > label > span b { font-weight:650; color:var(--fg); font-variant-numeric:tabular-nums; }
+.lchips > label:hover > span { background:var(--s2); } .lchips > label > input:checked + span { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,transparent); } .lchips > label > input:checked + span b { color:inherit; }
+@media (max-width:760px) { .seg > button, .seg > label > span, .seg.tabs > button, .lchips > label > span { height:44px; line-height:42px; } }
+@media (max-width:360px) { .seg > button, .seg > label > span { padding:0 9px; } } /* four options still fit inside their own border at 320px */
 .task-actions { display:grid; gap:6px; margin-top:8px; } .task-actions .btns { display:flex; flex-wrap:wrap; gap:6px; } .task-actions button { min-height:32px; padding:0 10px; font-size:12.5px; }
 .bubbles .ts { font-variant-numeric:tabular-nums; white-space:nowrap; }
 .bubbles .reacts { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; white-space:normal; align-items:center; }
@@ -284,7 +302,6 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 .mode-pill { display:inline-flex; align-items:center; gap:6px; max-width:100%; border:1px solid var(--line2); border-radius:999px; padding:3px 11px; background:var(--accent-soft); color:var(--accent); font-size:12.5px; font-weight:550; white-space:nowrap; }
 .mode-pill:hover { text-decoration:none; border-color:var(--accent); } .mode-dot { width:6px; height:6px; border-radius:50%; background:var(--accent); flex:none; }
 .mode-text { overflow:hidden; text-overflow:ellipsis; min-width:0; }
-.dr-tabs { display:flex; gap:4px; padding:8px 20px 0; } .dr-tabs button.on { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
 @media (max-width:760px) { .mode-host { flex-basis:100%; order:4; } }
 /* HOME-LAYOUT-A: the count pills. A pill is a link plus its (i); the explanation shows on hover, keyboard focus, a tap on (i) or a long press. */
 .pills { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; min-width:0; }

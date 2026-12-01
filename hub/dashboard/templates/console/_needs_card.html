@@ -8,7 +8,7 @@
 {% macro dismiss_all(items) %}<form class="inline ny-all" hx-post="/dashboard/home/dismiss-all" {{ swap }}>{# an unanswered question is never swept away with the rest: it has its own Dismiss #}{% for r in items if not (r.type == "ask" and not r.ask.late) %}<input type="hidden" name="item" value="{{ r.key }}|{{ r.stamp }}">{% endfor %}<button type="submit" class="hm-link" data-qa="ny-dismiss-all">Dismiss all</button></form>{% endmacro %}
 <section class="hm-card hm-needs" id="needs" aria-label="Needs you" data-qa="needs-card">
 <div class="ny-head"><h2 class="hm-label">NEEDS YOU</h2>{% if card.count %}<span class="ny-count">{{ card.count }}</span>{% endif %}
-{% if card.count > 1 %}<span class="ny-sort" role="group" aria-label="Sort"><button type="button" data-ny-sort="team" aria-pressed="true">By team</button><button type="button" data-ny-sort="oldest" aria-pressed="false">Oldest</button></span>{% endif %}</div>
+{% if card.count > 1 %}<span class="seg ny-sort" role="group" aria-label="Sort" data-qa="seg" data-qa-id="needs-sort"><button type="button" data-ny-sort="team" aria-pressed="true">By team</button><button type="button" data-ny-sort="oldest" aria-pressed="false">Oldest</button></span>{% endif %}</div>
 {% if sent %}<div class="ny-sent" role="status" data-qa="ny-sent">{{ sent }}</div>{% endif %}
 {% if error %}<div class="ny-sent err" role="alert">{{ error }}</div>{% endif %}
 <div class="ny-groups">

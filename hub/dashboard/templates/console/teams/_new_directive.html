@@ -1,7 +1,7 @@
 <form class="t-wiz" id="dform" hx-post="/dashboard/work/directives" hx-swap="none" data-need>
 <header class="dr-head"><h3>New Directive</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body">
-<div class="seg wide" role="group" aria-label="Assign to"><label><input type="radio" name="scope" value="people"{% if not preset %} checked{% endif %}><span>Agents</span></label><label><input type="radio" name="scope" value="team"{% if preset %} checked{% endif %}><span>Agent teams</span></label></div>
+<div class="seg wide" role="group" aria-label="Assign to" data-qa="seg" data-qa-id="assign"><label><input type="radio" name="scope" value="people"{% if not preset %} checked{% endif %}><span>Agents</span></label><label><input type="radio" name="scope" value="team"{% if preset %} checked{% endif %}><span>Agent teams</span></label></div>
 <label>Title <input name="title" maxlength="200" required autofocus autocomplete="off"></label>
 <label>Definition of done <textarea name="done" rows="3" maxlength="4000" placeholder="How will we know this is finished?" required></textarea></label>
 <div class="two"><label>Deadline (optional) <input type="date" name="due"></label><label><input type="checkbox" name="past_ok" value="yes"> Keep it even if the date is already past</label></div>

@@ -1128,6 +1128,157 @@ def pill_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return [step(p, "pill-one-tip", desktop, out), step(p, "pill-one-tip-phone", phone, out)]
 
 
+# SEGMENTED-UI: every group of options in the console: (data-qa-id of the group, page, what to click first to show it).
+SEG_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("needs-sort", "/dashboard", ""),
+    ("presence", "/dashboard/agents", ""),
+    ("agents-layout", "/dashboard/agents", ""),
+    ("drawer-tabs", "/dashboard/agents", "agent"),
+    ("model-lead", "/dashboard/agents", "wizard"),
+    ("model-manager", "/dashboard/agents", "wizard"),
+    ("model-engineer", "/dashboard/agents", "wizard"),
+    ("pipeline", "/dashboard/work/teams/qa-team", ""),
+    ("assign", "/dashboard/work/teams/qa-team", "directive"),
+    ("directives", "/dashboard/work", ""),
+    ("loose-view", "/dashboard/work", ""),
+    ("loose-team", "/dashboard/work", ""),
+    ("loose-status", "/dashboard/work", ""),
+    ("brain-dim", "/dashboard/brain", ""),
+    ("brain-color", "/dashboard/brain", ""),
+    ("brain-tabs", "/dashboard/brain", ""),
+    ("rules-scope", "/dashboard/rules/default", ""),
+)
+# the options of one group: where each sits inside it, and how much room its words have at the sides
+SEG_JS = """(sel => {
+  const g = [...document.querySelectorAll(sel)].find(e => e.checkVisibility() && e.getClientRects().length);
+  if (!g) return null;
+  const opts = [...g.querySelectorAll(':scope > button:not(.bv-collapse), :scope > label > span, :scope .r-pick > .r-chip')]
+    .filter(e => e.checkVisibility() && e.getClientRects().length);
+  g.scrollIntoView({block: 'center'});
+  const box = g.getBoundingClientRect(), n = v => Math.round(v * 2) / 2;
+  document.querySelectorAll('[data-qa-opt]').forEach(e => e.removeAttribute('data-qa-opt'));
+  return {size: [n(box.width), n(box.height)], opts: opts.map((o, i) => {
+    o.setAttribute('data-qa-opt', i);
+    const r = o.getBoundingClientRect(), words = document.createRange(); words.selectNodeContents(o);
+    const w = words.getBoundingClientRect();
+    return {text: o.textContent.trim().slice(0, 24), rect: [n(r.left - box.left), n(r.top - box.top), n(r.width), n(r.height)],
+            side: Math.min(w.left - r.left, r.right - w.right)};
+  })};
+})(%s)"""
+
+
+def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) -> str:
+    """Click every option of one group: no option, and not the group, may change size or place."""
+    sel = q("seg", key)
+    p.goto(base + path, 0.3)
+    if opener == "agent":
+        p.click(q("agent-details", "cc-mini-dev"))
+    elif opener == "wizard":
+        p.click(q("team-new"))
+        until(p, f"!!document.querySelector({json.dumps(sel)})", "the wizard")
+        p.js(
+            "document.querySelectorAll('[data-pane]').forEach(e => e.hidden = e.getAttribute('data-pane') !== '3')"
+        )
+    elif opener == "directive":
+        p.click(q("directive-new"))
+    read = SEG_JS % json.dumps(sel)
+    until(p, f"({read} || {{opts: []}}).opts.length > 1", f"the {key} options")
+    p.pump(0.25)
+    first = p.js(read)
+    rects = [o["rect"] for o in first["opts"]]
+    heights = {r[3] for r in rects}
+    if len(heights) != 1:
+        raise QaError(f"{key}: options of different heights {sorted(heights)}")
+    if phone and min(heights) < 44:
+        raise QaError(f"{key}: {min(heights)}px to tap on a phone, 44 is the floor")
+    if tight := [o["text"] for o in first["opts"] if o["side"] < 8]:
+        raise QaError(f"{key}: no room beside the words of {tight}")
+    for i in [
+        *range(1, len(rects)),
+        0,
+    ]:  # the one chosen at the start goes last, so every click changes something
+        p.js(read)
+        p.click(f'{q("seg", key)} [data-qa-opt="{i}"]')
+        p.pump(0.2)
+        until(
+            p,
+            f"({read} || {{opts: []}}).opts.length === {len(rects)}",
+            f"the {key} options after a click",
+        )
+        now = p.js(read)
+        moved = [
+            (a["text"], a["rect"], b["rect"])
+            for a, b in zip(first["opts"], now["opts"], strict=True)
+            if a["rect"] != b["rect"]
+        ]
+        if moved or now["size"] != first["size"]:
+            raise QaError(
+                f"{key}: clicking {first['opts'][i]['text']!r} moved {moved[:2]} group {first['size']} -> {now['size']}"
+            )
+        if (
+            key == "brain-dim"
+        ):  # a headless browser has no WebGL: the 3D view says so on the console, which is not this check's business
+            p.problems[:] = [x for x in p.problems if "WebGL" not in x]
+        if key == "rules-scope":  # a chip opens a menu over the next one
+            p.js(
+                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))"
+            )
+    return f"{len(rects)} options, none moved"
+
+
+def layout_keeps_filter(p: Any, base: str) -> str:
+    """SEGMENTED-UI: Cards/Table sits beside All/Online/Offline; choosing a layout leaves the filter and what it lists alone."""
+    p.goto(base + "/dashboard/agents", 0.6)
+    state = (
+        f"(() => {{ const g = document.querySelector({json.dumps(q('seg', 'presence'))});"
+        " return [g.querySelector('.on')?.getAttribute('data-f'),"
+        " [...document.querySelectorAll('.agent-card')].filter(c => !c.hidden).length].join(' '); })()"
+    )
+    p.click(f'{q("seg", "presence")} [data-f="offline"]')
+    p.pump(0.25)
+    chosen = p.js(state)
+    if not chosen.startswith("offline "):
+        raise QaError(f"the Offline filter did not take: {chosen!r}")
+    for layout in ("table", "cards"):
+        p.click(f'{q("seg", "agents-layout")} [data-layout="{layout}"]')
+        p.pump(0.25)
+        if (now := p.js(state)) != chosen:
+            raise QaError(
+                f"choosing {layout} changed the filter or the list: {chosen!r} -> {now!r}"
+            )
+    return "the filter and its list survive both layouts"
+
+
+def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """SEGMENTED-UI: every option group, desktop and phone: even heights, room at the sides, 44px to tap, nothing shifts."""
+    results = []
+    try:
+        for size, w, h, mobile in SIZES:
+            p.size(w, h, mobile)
+            for key, path, opener in SEG_GROUPS:
+                check = step(
+                    p,
+                    f"seg-{key}-{size}",
+                    lambda k=key, u=path, o=opener, m=mobile: seg_group(p, base, k, u, o, m),
+                    out,
+                    shoot=False,
+                )
+                check.size = size
+                results.append(check)
+            check = step(
+                p,
+                f"seg-layout-keeps-filter-{size}",
+                lambda: layout_keeps_filter(p, base),
+                out,
+                shoot=False,
+            )
+            check.size = size
+            results.append(check)
+    finally:
+        p.size(1440, 900, False)
+    return results
+
+
 def interact(
     p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
 ) -> list[Check]:
@@ -1216,6 +1367,8 @@ def run(out: Path, browser: str, click: bool = True, theme: str | None = None) -
         out.mkdir(parents=True, exist_ok=True)
         results = tour(page, base, owner, out)
         if click:
+            # first, while the seeded cards are all still there (the flows after it dismiss them), and outside their time budget
+            results += seg_steps(page, base, out)
             results += interact(page, base, out)
     except QaError as e:
         print(f"setup error: {e}", file=sys.stderr)

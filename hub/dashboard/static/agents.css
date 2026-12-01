@@ -46,10 +46,8 @@
 .agent-dr .ad-sub { display:flex; align-items:baseline; gap:2px; margin:2px 0 0; font-size:12.5px; overflow-wrap:anywhere; }
 .agent-dr .drawer-tools { display:flex; gap:6px; flex:none; }
 .agent-dr .ad-icon { width:34px; height:34px; min-height:34px; padding:0; border-radius:var(--r-sm); }
-.agent-dr .dr-tabs { display:flex; gap:18px; padding:4px 20px 0; border-bottom:1px solid var(--line); }
-.agent-dr .dr-tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; min-height:36px; padding:0 2px; margin-bottom:-1px; color:var(--muted); }
-.agent-dr .dr-tabs button.on { background:none; color:var(--fg); border-bottom-color:var(--accent); }
-.drawer .agent-dr .dr-tabs { padding-inline:0; }
+.drawer .agent-dr .dr-tabs { padding-inline:0; }  /* the drawer already pads */
+.t-taskdlg:has(> .agent-dr) { scrollbar-gutter:stable; }  /* SEGMENTED-UI: the tabs keep their width when the scrollbar goes */
 .agent-dr .dr-body { display:flex; flex-direction:column; gap:12px; padding-top:14px; }
 .agent-dr .dc { background:var(--s2); border:1px solid var(--line); border-radius:var(--r); padding:12px 14px; min-width:0; overflow-wrap:anywhere; }
 .agent-dr .dc > h4 { margin:0 0 8px; font-size:13px; font-weight:600; text-transform:none; letter-spacing:0; color:var(--fg); }
