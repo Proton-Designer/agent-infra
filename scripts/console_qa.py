@@ -85,14 +85,30 @@ AGENTS = (  # id, kind, tier, machine
 )
 
 
-FIND_JS = """(() => {
+# Where to click, once a click there would arrive. A click sent too early is lost without a trace: before a new page's first
+# frame, while one page cross-fades into the next (@view-transition), or while a drawer is still sliding in, it lands on <html>
+# (CONSOLE-QA-FLAKES). So: a frame has been drawn, the element has held still for a frame, and the point is the element's own.
+FIND_JS = """(async () => {
   const sel = %s, text = %s;
-  const e = [...document.querySelectorAll(sel)].find(
-    x => x.getClientRects().length && (!text || x.textContent.includes(text)));
-  if (!e) return null;
-  e.scrollIntoView({block: 'center'});
-  const r = e.getBoundingClientRect();
-  return [r.x + r.width / 2, r.y + r.height / 2];
+  const frame = () => new Promise(done => requestAnimationFrame(() => done()));
+  const find = () => [...document.querySelectorAll(sel)].find(
+    x => x.getClientRects().length && x.checkVisibility() && (!text || x.textContent.includes(text)));
+  await frame(); await frame();
+  const end = performance.now() + 5000;
+  let seen = '';
+  while (true) {
+    const e = find();
+    if (!e) return null;
+    e.scrollIntoView({block: 'center', behavior: 'instant'});
+    const a = e.getBoundingClientRect();
+    await frame();
+    const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    const hit = document.elementFromPoint(x, y), label = hit && hit.closest('label');
+    if (a.x === r.x && a.y === r.y && hit && (e.contains(hit) || (label && label.control === e))) return [x, y];
+    seen = hit ? hit.tagName + '.' + hit.getAttribute('class') : 'nothing';
+    if (performance.now() > end) return seen;
+    await frame();
+  }
 })()"""
 SELECT_JS = """(() => {
   const sel = %s, label = %s, within = %s;
@@ -493,10 +509,14 @@ class Page:
 
     def click(self, sel: str, text: str | None = None, count: int = 1) -> None:
         """A REAL mouse click (CDP Input events) at the centre of the first visible element matching `sel`
-        (and containing `text`). count=2 sends a double-click (two press/release pairs, clickCount 1 then 2)."""
+        (and containing `text`), once the click would arrive (FIND_JS). count=2 sends a double-click (two press/release pairs, clickCount 1 then 2)."""
         pos = self.js(FIND_JS % (json.dumps(sel), json.dumps(text)))
         if not pos:
             raise QaError(f"nothing to click: {sel}" + (f" with text {text!r}" if text else ""))
+        if isinstance(pos, str):
+            raise QaError(
+                f"a click on {sel} would not arrive: {pos} is in the way, or it never held still"
+            )
         x, y = pos
         self.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
         for n in range(1, count + 1):
@@ -732,7 +752,9 @@ def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
 
     def post() -> str:
         p.goto(base + "/dashboard/channels", 0.6)
+        p.click(q("room-fold", "system"))  # the room is filed under the closed System fold
         p.click(q("room-link", "room-general"))
+        until(p, "location.pathname === '/dashboard/channels/room-general'", "the room to open")
         appear(p, q("feed"), "the room's feed")
         until(p, f"!!document.querySelector({json.dumps(q('feed-state'))}) && "
               f"!document.querySelector({json.dumps(q('feed-state'))}).textContent.includes('connecting')", "the live feed")  # fmt: skip
