@@ -4,6 +4,7 @@ every run. The three first scripts run against golden fixtures (foundry/<name>/t
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import pytest
 
 import foundry
 from foundry.__main__ import main
+from hub_teams import jobs
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ("inbox-triage", "ship", "standup")
@@ -336,14 +338,24 @@ def test_the_hash_cannot_be_walked_around(what, box, tmp_path):
             does()
 
 
+@pytest.mark.parametrize("queue_kind", ["current", "older", "nested"])
 def test_ship_check_and_deploy_leave_the_callers_session_a_job_result(
-    box, hub, tmp_path, monkeypatch
+    queue_kind, box, hub, tmp_path, monkeypatch
 ):
-    """Through the real agent-job: the session gets the true exit of both steps, and neither step sees the session."""
+    """Through the real agent-job: the session gets the true exit of both steps, and no step ever sees the session: not
+    through a copy of agent-job from before the variable, nor when ship already runs inside a job of that lane."""
     sessions, seen = tmp_path / "sessions", tmp_path / "seen"
     monkeypatch.setenv("HUB_SESSION_DIR", str(sessions))
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
     monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)  # this test may itself run inside a job
+    locks = []
+    if (
+        queue_kind == "nested"
+    ):  # this process really holds both lanes: agent-job execs the step itself and records nothing
+        for lane in ("heavy", "deploy"):
+            locks.append(jobs._try_lock(lane))
+            (jobs.state_dir() / f"{lane}.holder").write_text(json.dumps({"pid": os.getpid()}))
+        monkeypatch.setenv(jobs.HELD, f"heavy={os.getpid()},deploy={os.getpid()}")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "caller-1")
     hub.api = LEAD
     repo, sha = shippable(tmp_path, monkeypatch, check=f"env > {seen}", deploy="false")
@@ -351,12 +363,20 @@ def test_ship_check_and_deploy_leave_the_callers_session_a_job_result(
     queue.parent.mkdir(parents=True)
     shutil.copy(ROOT / "hub_teams" / "jobs.py", queue)
     queue.write_text(queue.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+    if queue_kind == "older":
+        queue.write_text(queue.read_text().replace("AGENT_JOBS_SESSION", "AGENT_JOBS_NOTHING"))
     queue.chmod(0o755)
     assert "deploy failed" in ship(repo, sha, execute=True)["output"]["line"]
-    rows = [json.loads(x) for x in (sessions / "jobs-caller-1.jsonl").read_text().splitlines()]
-    assert [(r["cmd"], r["exit"]) for r in rows] == [
-        ("make check", 0),
-        ("./scripts/prod.sh deploy", 1),
-    ]
+    record = sessions / "jobs-caller-1.jsonl"
+    if queue_kind == "current":
+        rows = [json.loads(x) for x in record.read_text().splitlines()]
+        assert [(r["cmd"], r["exit"]) for r in rows] == [
+            ("make check", 0),
+            ("./scripts/prod.sh deploy", 1),
+        ]
+    else:
+        assert not record.exists()
     env = seen.read_text()
     assert "caller-1" not in env and "AGENT_JOBS_SESSION" not in env
+    for fd in locks:
+        os.close(fd)

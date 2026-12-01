@@ -251,10 +251,10 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
-def _leave_result(command: list[str], rc: int, started: float) -> None:
+def _leave_result(command: list[str], rc: int, started: float, session: str = "") -> None:
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
     exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here."""
-    sid = os.environ.get(RESULT_SESSION) or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
         return
     try:
@@ -276,6 +276,7 @@ def _leave_result(command: list[str], rc: int, started: float) -> None:
 
 
 def run(lane: str, command: list[str], what: str = "") -> int:
+    session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
     lanes = {name.split("-")[0] for name in held}
@@ -324,14 +325,13 @@ def run(lane: str, command: list[str], what: str = "") -> int:
         try:
             held[name] = os.getpid()
             env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
-            env.pop(RESULT_SESSION, None)
             child = subprocess.Popen(argv, start_new_session=True, env=env)
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
         rc = child.wait()
         rc = 128 - rc if rc < 0 else rc
-        _leave_result(command, rc, started)
+        _leave_result(command, rc, started, session)
         return rc
     except KeyboardInterrupt:
         return 130
