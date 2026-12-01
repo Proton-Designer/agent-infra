@@ -24,6 +24,7 @@ from hub.teams import approval, truth
 from hub.teams import common as cm
 
 VERDICTS = ("APPROVE", "CHANGES")
+SAID_MAX = 4000  # the reviewer's 2000 and the recorded `ran:` lines put in front: neither pushes the other out
 SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
@@ -129,14 +130,14 @@ async def verdict(
     warning = ""
     own = note  # what the reviewer wrote: the commit judged is read from it, never from a recorded command's words
     if not cm.is_owner(ctx):  # EVIDENCE-GATES P5: refused before anything is written
-        note = (await evidence.fill(db, ctx.agent_id, task_id, note))[:2000]
+        note = await evidence.fill(db, ctx.agent_id, task_id, note)
         warning = await evidence.on_verdict(db, state.notifier, ctx.agent_id, task_id, note)
     judged, tip = await _judged(db, task_id, sha or "", own)
     stale = bool(tip) and not tip.startswith(judged)  # APPROVE of an older commit covers it only
     current = value == "CHANGES" or not stale  # does it change the card's own state?
     ts = now()
     new = "working" if value == "CHANGES" else "review"
-    said = f"{value}: {note}"[:2000]
+    said = f"{value}: {note}"[:SAID_MAX]
     async with db.write() as c:
         cur = await c.execute(
             "UPDATE tasks SET state=?, updated_at=? WHERE message_id=? AND state='review' AND NOT EXISTS"

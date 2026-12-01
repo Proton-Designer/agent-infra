@@ -388,3 +388,20 @@ async def test_a_recorded_commands_words_are_never_taken_for_the_commit_judged(
     monkeypatch.setattr(reviews.evidence, "fill", filled)
     r = await give(team, task, "lead", "APPROVE")
     assert r.status_code == 200 and r.json()["sha"] != "8bd33136", r.text
+
+
+async def test_the_recorded_lines_never_push_the_reviewers_findings_out(hub, repo, monkeypatch):
+    team, task, _ = await reviewed(hub, repo)
+    lines = "\n".join(f"ran: pytest -q tests/{'x' * 180}{i}.py => 0" for i in range(6))
+
+    async def filled(db, reviewer, task_id, note):
+        return f"{lines}\n{note}"
+
+    monkeypatch.setattr(reviews.evidence, "fill", filled)
+    finding = "x" * 1900 + " LAST FINDING"
+    r = await give(team, task, "lead", "APPROVE", note=finding)
+    assert r.status_code == 200, r.text
+    told = await hub.db.fetchone(
+        "SELECT body FROM messages WHERE json_extract(data,'$.kind')='task_verdict'"
+    )
+    assert "LAST FINDING" in told["body"]

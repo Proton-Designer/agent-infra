@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -268,7 +269,7 @@ _CHECK = re.compile(
     r"^(?:pytest|ruff|pyright|mypy|npm (?:run )?test|go test|cargo test|make \S*(?:check|test|qa|lint)\S*)\b"
     r"|^(?:(?:ba|z)?sh )?\S+\.sh\b"
 )
-LINES_MAX = 8
+LINES_MAX = 6
 LINE_MAX = 200
 
 
@@ -280,7 +281,7 @@ async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[A
         {"t": task_id},
     )
     return await db.fetchall(
-        "SELECT cmd, exit_code FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
+        "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
         (reviewer_id, (r["at"] if r else None) or ""),
     )
 
@@ -306,11 +307,53 @@ def _checks_in(command: str) -> list[str]:
     return out
 
 
+async def _card_commits(db: Database, task_id: str) -> tuple[set[str], dict[str, str]]:
+    """(the commits bound to the card and its branch's tip now, {worktree of a watched repository: its HEAD})."""
+    from hub.teams import approval, truth  # lazy: the team modules read the gates
+
+    rows = await db.fetchall(
+        "SELECT sha FROM card_commits WHERE task_id=:t UNION SELECT tip FROM card_branches WHERE task_id=:t"
+        " UNION SELECT worked_tip FROM card_branches WHERE task_id=:t",
+        {"t": task_id},
+    )
+    commits = {r["sha"] for r in rows} | {await approval.current_tip(db, task_id)}
+    trees: dict[str, str] = {}
+    for repo in await truth.repos(db):  # git runs only in these: a recorded path is only compared
+        path = ""
+        for line in (await truth.git(repo, "worktree", "list", "--porcelain") or "").splitlines():
+            key, _, value = line.partition(" ")
+            if key == "worktree":
+                path = os.path.realpath(value)  # noqa: ASYNC240
+            elif key == "HEAD":
+                trees[path] = value
+    return commits - {""}, trees
+
+
+def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
+    """Does something tie this run to the card? A command that changes folder: each folder is a worktree at a commit of the card.
+    Else the commit the run was made at is one."""
+    words = _tokens(row["cmd"])
+    folders = [
+        words[i + 1]
+        for i, w in enumerate(words[:-1])
+        if w == "cd" and (i == 0 or words[i - 1] in _OPS)
+    ]
+    if folders:
+        return all(
+            trees.get(os.path.realpath(os.path.expanduser(f)), "") in commits for f in folders
+        )
+    return row["head"] in commits
+
+
 async def reruns(db: Database, reviewer_id: str, task_id: str) -> list[str]:
-    """The `ran:` lines of a verdict, taken from the ledger: each check the reviewer ran since the hand-in, its last result."""
+    """The `ran:` lines of a verdict, taken from the ledger: each check the reviewer ran for this card since the hand-in, its
+    last result. A run that nothing ties to the card (their own build, another review) is not one."""
     last: dict[str, int] = {}
+    commits, trees = await _card_commits(db, task_id)
     for row in await _since_hand_in(db, reviewer_id, task_id):
-        if row["exit_code"] is None:  # not finished, or its exit was never seen
+        if row["exit_code"] is None or not _of_the_card(
+            row, commits, trees
+        ):  # unfinished, or another work's
             continue
         for line in _checks_in(row["cmd"]):
             last.pop(line, None)  # newest last

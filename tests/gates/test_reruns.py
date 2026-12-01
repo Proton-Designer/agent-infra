@@ -10,8 +10,10 @@ import pytest
 from hub.gates import evidence
 from hub.gates import service as gates
 from tests.delivery.conftest import hub  # noqa: F401
+from tests.teams.test_truth import commit, git, repo, setup  # noqa: F401
 
 REVIEWER, TASK = "kg2-engineer-2", "01CARD"
+HEAD, ELSEWHERE = "c" * 40, "d" * 40  # the card's commit; another work's
 
 
 @pytest.fixture(autouse=True)
@@ -28,14 +30,15 @@ def at(second: int) -> str:
     )
 
 
-async def ledger(hub, *runs: tuple[str, int | None]):
+async def ledger(hub, *runs: tuple[str, int | None], head: str = HEAD):
     async with hub.db.write() as c:
+        await c.execute("INSERT INTO card_commits(sha, task_id, at) VALUES (?,?,'t')", (HEAD, TASK))
         await c.execute(
             "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,?)",
             (TASK, REVIEWER, at(10)),
         )
     rows = [
-        {"session": "s", "kind": "cmd", "cmd": cmd, "exit": code, "at": at(20 + i)}
+        {"session": "s", "kind": "cmd", "cmd": cmd, "exit": code, "at": at(20 + i), "head": head}
         for i, (cmd, code) in enumerate(runs)
     ]
     await evidence.add(hub.db, REVIEWER, rows)
@@ -57,7 +60,7 @@ async def test_the_lines_are_the_reviewers_own_checks_since_the_hand_in_and_the_
     await ledger(
         hub,
         ("pytest -q tests/a.py", 1),
-        ("cd /x && uv run pytest -q tests/a.py", 0),
+        ("uv run pytest -q tests/a.py", 0),
         ("make check", 2),
         ("agent-job test -- zsh /tmp/probe.sh > out 2>&1", 0),
         ("ruff check . | tail -1", 0),  # the pipe's exit, not ruff's
@@ -90,3 +93,37 @@ async def test_the_note_gets_the_ledger_lines_and_typed_ones_become_notes(hub):
 async def test_with_nothing_on_record_the_note_is_as_it_was(hub):
     await ledger(hub, ("git status", 0))
     assert await evidence.fill(hub.db, REVIEWER, TASK, "ran: pytest => 0") == "ran: pytest => 0"
+
+
+async def test_a_run_nothing_ties_to_the_card_is_not_added_and_satisfies_nothing(hub):
+    await ledger(
+        hub, ("make check", 0), head=ELSEWHERE
+    )  # the reviewer's own build, after the hand-in
+    assert await evidence.reruns(hub.db, REVIEWER, TASK) == []
+    note = await evidence.fill(hub.db, REVIEWER, TASK, "looks fine")
+    assert note == "looks fine" and await evidence.rerun(hub.db, REVIEWER, TASK, note)
+
+
+async def test_a_folder_named_by_the_command_counts_only_as_a_worktree_at_the_cards_commit(
+    hub, repo, tmp_path
+):
+    await setup(hub, repo)
+    git(repo, "switch", "-qc", "work")
+    tip = commit(repo, "w")
+    git(repo, "switch", "-q", "main")
+    there = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", str(there), "work")
+    await ledger(
+        hub,
+        (f"cd {there} && pytest -q tests/in_the_worktree.py", 0),
+        (
+            f"cd {repo} && pytest -q tests/in_main.py",
+            0,
+        ),  # recorded at the card's commit, but run elsewhere
+        ("cd /nowhere && pytest -q tests/unknown.py", 0),
+    )
+    async with hub.db.write() as c:
+        await c.execute("UPDATE card_commits SET sha=? WHERE task_id=?", (tip, TASK))
+    assert await evidence.reruns(hub.db, REVIEWER, TASK) == [
+        "ran: pytest -q tests/in_the_worktree.py => 0"
+    ]
