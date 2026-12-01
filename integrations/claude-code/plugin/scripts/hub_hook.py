@@ -1262,7 +1262,8 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
     if tool == "Bash":
         kind = "cmd"
         command = evidence_command(str(given.get("command") or ""))
-        if not given.get("run_in_background"):  # else: not finished, so unknown
+        # in the background (asked for, or moved there while it ran): not finished, so unknown
+        if not (given.get("run_in_background") or background_task(data)):
             found = re.search(r"[Ee]xit (?:code|status) (\d+)", str(data.get("error") or ""))
             code = (int(found[1]) if found else 1) if failed else 0
     elif tool in EDIT_TOOLS and not failed:
@@ -1316,6 +1317,90 @@ def job_rows(sid: str) -> list[dict[str, Any]]:
     return out
 
 
+# a background command's result is only in the harness's completion notice, which no hook gets: it is read from the transcript
+NOTICE_READ_MAX = 8 * 2**20  # per call; the rest at the next one
+NOTICE_PENDING_MAX = 50
+_NOTICE = re.compile(
+    r"<task-notification>\s*<task-id>([\w-]+)</task-id>\s*<tool-use-id>([\w-]+)</tool-use-id>"
+)
+_ENDED = re.compile(
+    r'<summary>Background command ".*" (?:completed \(exit code (\d+)(?::[^)<]*)?\)|failed with exit code (\d+))</summary>',
+    re.S,
+)  # any other ending (stopped, killed) has no exit code
+
+
+def background_task(data: dict[str, Any]) -> str:
+    got = data.get("tool_response")
+    return str(got.get("backgroundTaskId") or "") if isinstance(got, dict) else ""
+
+
+def completion(line: bytes) -> tuple[str, str, int | None] | None:
+    """(tool call, background task, exit code or None) when this transcript line is the harness's own completion notice.
+    The same words inside a tool's output, a file or a typed message are not one: only the harness sets `origin`."""
+    entry = json.loads(line)
+    if entry.get("isSidechain"):
+        return None
+    if entry.get("type") == "user":
+        origin, text = entry.get("origin"), (entry.get("message") or {}).get("content")
+    elif (
+        entry.get("type") == "attachment"
+        and (held := entry.get("attachment") or {}).get("type") == "queued_command"
+    ):
+        origin, text = held.get("origin"), held.get("prompt")
+    else:
+        return None
+    if not isinstance(origin, dict) or origin.get("kind") != "task-notification":
+        return None
+    if not isinstance(text, str) or not (head := _NOTICE.match(text)):
+        return None
+    ended = _ENDED.search(text.split("</task-notification>")[0])
+    return head[2], head[1], int(ended[1] or ended[2]) if ended else None
+
+
+def await_background(sid: str, data: dict[str, Any], row: dict[str, Any]) -> None:
+    """Remember a command that went to the background, and where in the transcript its notice can first be."""
+    use, transcript = str(data.get("tool_use_id") or ""), str(data.get("transcript_path") or "")
+    if not use or not os.path.isfile(transcript):
+        return
+    path = state_dir() / f"bg-{sid}.json"
+    kept = json.loads(read_private(path) or "{}")
+    if kept.get("path") != transcript:
+        kept = {"path": transcript, "offset": os.path.getsize(transcript), "runs": {}}
+    kept["runs"][use] = {"task": background_task(data), "row": row}
+    kept["runs"] = dict(list(kept["runs"].items())[-NOTICE_PENDING_MAX:])
+    write_private(path, json.dumps(kept))
+
+
+def finished_background(sid: str) -> list[dict[str, Any]]:
+    """The rows of background commands whose completion notice has arrived, now with their exit code, dated at their start.
+    Matched by the tool call's id (and the task's): one that was stopped, or never ended, stays without a result."""
+    path = state_dir() / f"bg-{sid}.json"
+    if not (raw := read_private(path)):
+        return []
+    kept = json.loads(raw)
+    runs, out, read = kept["runs"], [], 0
+    with open(kept["path"], "rb") as f:
+        f.seek(kept["offset"])
+        while runs and read < NOTICE_READ_MAX:
+            line = f.readline()
+            if not line.endswith(b"\n"):  # nothing more, or still being written
+                break
+            read += len(line)
+            if b"task-notification" not in line or not (got := completion(line)):
+                continue
+            use, task, code = got
+            if use not in runs or runs[use]["task"] not in ("", task):
+                continue
+            row = runs.pop(use)["row"]
+            if code is not None:
+                out.append({**row, "exit": code})
+    if runs:
+        write_private(path, json.dumps({**kept, "offset": kept["offset"] + read}))
+    else:
+        path.unlink(missing_ok=True)
+    return out
+
+
 def record_evidence(data: dict[str, Any], failed: bool) -> None:
     if env("HUB_EVIDENCE_HOOK") == "0":  # as HUB_PEEK_HOOK: switched off on this machine
         return
@@ -1325,9 +1410,11 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
         off = state_dir() / "evidence.off"
         if not token or (off.exists() and time.time() - off.stat().st_mtime < EVIDENCE_OFF_S):
             return
-        new = job_rows(sid or "")
+        new = job_rows(sid or "") + finished_background(sid or "")
         if data.get("hook_event_name") != "PreToolUse" and (row := evidence_row(data, failed)):
             new.append(row)
+            if row["kind"] == "cmd" and row["exit"] is None:
+                await_background(sid or "", data, row)
         if not new:
             return
         who = hashlib.sha256(token.encode()).hexdigest()[

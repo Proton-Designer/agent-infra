@@ -254,3 +254,108 @@ async def test_a_deliverable_card_in_review_with_its_file_needs_no_other_evidenc
     await gates.set_mode(hub.db, "ayman", "proof_done", "enforce")
     assert (await done(t, task)).status_code == 422
     assert (await done(t, task, who="lead")).status_code == 200
+
+
+def notice(use: str, task: str, ending: str, as_: str = "user") -> str:
+    """A transcript line, shaped as Claude Code 2.1 writes the notice that a background command ended."""
+    text = (
+        f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{use}</tool-use-id>\n<output-file>/o</output-file>\n"
+        f'<status>x</status>\n<summary>Background command "Rerun the checks (exit code 0)" {ending}</summary>\n</task-notification>'
+    )
+    origin = {"kind": "task-notification", "producer": "session-task"}
+    if as_ == "user":
+        entry = {"type": "user", "origin": origin, "message": {"role": "user", "content": text}}
+    elif as_ == "attachment":
+        held = {"type": "queued_command", "origin": origin, "prompt": text}
+        entry = {"type": "attachment", "attachment": held}
+    elif as_ == "typed":  # somebody wrote the same words
+        entry = {"type": "user", "message": {"role": "user", "content": text}}
+    else:  # a tool printed them
+        result = [{"type": "tool_result", "tool_use_id": "other", "content": text}]
+        entry = {"type": "user", "message": {"role": "user", "content": result}}
+    return json.dumps(entry) + "\n"
+
+
+CHECKS = "cd /wt/rev && uv run pytest -q tests/a.py && uv run ruff check . && uv run pyright"
+
+
+def background(tmp_path, monkeypatch):
+    """A hook in a session with a transcript; returns it, a launcher of background commands, the rows sent, the transcript."""
+    h = hook()
+    repo, state, log = tmp_path / "repo", tmp_path / "state", tmp_path / "t.jsonl"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    state.mkdir(mode=0o700)
+    log.write_text(notice("toolu_1", "b1", "completed (exit code 0)"))  # before the launch: not its
+    monkeypatch.setenv("HUB_SESSION_DIR", str(state))
+    monkeypatch.setenv("HUB_TOKEN", "tok-abc")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", E1)
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
+    )
+    base = {"session_id": "s1", "cwd": str(repo), "transcript_path": str(log), "tool_name": "Bash"}
+
+    def launch(use: str, task: str, asked: bool = True, command: str = CHECKS) -> None:
+        given = {"command": command, "run_in_background": asked}
+        h.record_evidence(
+            {**base, "hook_event_name": "PostToolUse", "tool_use_id": use, "tool_input": given,
+             "tool_response": {"stdout": "", "backgroundTaskId": task}},
+            False,
+        )  # fmt: skip
+
+    def next_tool() -> list[tuple[str, int | None]]:
+        before = len(sent)
+        h.record_evidence({**base, "hook_event_name": "PreToolUse"}, False)
+        return [(r["cmd"], r["exit"]) for r in sent[before:]]
+
+    def say(text: str) -> None:
+        with log.open("a") as f:
+            f.write(text)
+
+    return launch, next_tool, say, sent, state
+
+
+@pytest.mark.parametrize("as_", ["user", "attachment"])
+def test_a_background_check_gets_its_exit_when_the_harness_says_it_ended(
+    tmp_path, monkeypatch, as_
+):
+    launch, next_tool, say, sent, state = background(tmp_path, monkeypatch)
+    launch("toolu_1", "b1")
+    assert [r["exit"] for r in sent] == [None] and next_tool() == []  # still running
+    line = notice("toolu_1", "b1", "completed (exit code 0)", as_)
+    say(line[:40])
+    assert next_tool() == []  # half written
+    say(line[40:])
+    assert next_tool() == [(CHECKS, 0)]
+    assert sent[1]["at"] == sent[0]["at"] and next_tool() == []  # dated at its start, told once
+    assert not (state / "bg-s1.json").exists()
+    assert evidence.ran(sent[1]["cmd"], "uv run pyright")
+
+
+@pytest.mark.parametrize(
+    "ending, code",
+    [
+        ("failed with exit code 144", 144),
+        ("completed (exit code 1: No matches found)", 1),
+        ("was stopped", None),  # killed: no result, never a pass
+    ],
+)
+def test_a_background_command_s_own_ending_is_what_is_recorded(tmp_path, monkeypatch, ending, code):
+    launch, next_tool, say, _, _ = background(tmp_path, monkeypatch)
+    launch("toolu_1", "b1")
+    say(notice("toolu_1", "b1", ending))
+    assert next_tool() == ([] if code is None else [(CHECKS, code)])
+
+
+def test_only_the_harness_s_notice_for_that_very_command_counts(tmp_path, monkeypatch):
+    launch, next_tool, say, sent, _ = background(tmp_path, monkeypatch)
+    launch("toolu_1", "b1")
+    launch("toolu_2", "b2", asked=False, command="make check")  # moved there while it ran
+    assert [r["exit"] for r in sent] == [None, None]  # not a pass at the launch
+    ok = "completed (exit code 0)"
+    say(notice("toolu_1", "b1", ok, "typed") + notice("toolu_1", "b1", ok, "printed"))
+    say(notice("toolu_9", "b1", ok) + notice("toolu_1", "b9", ok))  # another call, another task
+    assert next_tool() == []
+    say(notice("toolu_2", "b2", "failed with exit code 2"))
+    assert next_tool() == [("make check", 2)]  # the other one still has no result
