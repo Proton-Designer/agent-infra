@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
 """agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
 
-    agent-job test|build|deploy [--what TEXT] -- <command...>
+    agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>
     agent-job status [--json]
+    agent-job pass record | pass check <tree>
 
 Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
 ($AGENT_JOBS_TEST_SLOTS, default 2 in all) are given out only while at least $AGENT_JOBS_MIN_FREE_PCT (default 50) percent of memory is
 free. Nothing starts while the OS reports memory pressure. `deploy` has its own slot, so a short deploy never queues behind a test suite,
 and two deploys never overlap. One queue per lane, first come, first served. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
+
+Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
+owner marked urgent, or one the lead flags. A job already running is never stopped for it.
+
+CPU: a heavy job is told how many worker processes it may run, in AGENT_JOBS_WORKERS: the core budget (AGENT_JOBS_CORE_BUDGET, default 10 of
+the host's 12 cores, so two always stay idle) divided by the slots of the lane, so all concurrent test runs together stay inside it.
+
+Green trees: `pass record` (in a clean checkout, after a full check passed) remembers the git tree hash of HEAD; `pass check <tree>` says
+whether that exact tree already passed one, so the same tree is not tested again (ship uses it). Tests of a tree are only as good as the
+tree is exact: a dirty checkout is never recorded.
 
 Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
 AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
@@ -45,11 +56,11 @@ HEAVY = "heavy"
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 # a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
 RESULT_SESSION = "AGENT_JOBS_SESSION"
+URGENT = "AGENT_JOBS_URGENT"
+WORKERS = "AGENT_JOBS_WORKERS"  # worker processes this heavy job may use (pytest -n)
 POLL_S = 0.5
 SAY_EVERY_S = 30.0
-USAGE = (
-    "usage: agent-job test|build|deploy [--what TEXT] -- <command...>  |  agent-job status [--json]"
-)
+USAGE = "usage: agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>"
 
 
 def state_dir() -> Path:
@@ -119,6 +130,11 @@ def slot_names(pool: str) -> list[str]:
         HEAVY,
         *(f"{HEAVY}-{i}" for i in range(2, _setting("AGENT_JOBS_TEST_SLOTS", 2, 1, 8) + 1)),
     ]
+
+
+def workers_per_job(pool: str = HEAVY) -> int:
+    """Worker processes one heavy job may run: the core budget shared out over the lane's slots (never below 1)."""
+    return max(1, _setting("AGENT_JOBS_CORE_BUDGET", 10, 1, 64) // len(slot_names(pool)))
 
 
 def _all_names(pool: str) -> list[str]:
@@ -195,7 +211,8 @@ def _held() -> dict[str, int]:
 
 def _label(entry: dict) -> str:
     since = int(time.time() - float(entry.get("since") or time.time()))
-    return f"{entry.get('who', '?')}: {entry.get('what', '?')} ({since}s)"
+    urgent = "[urgent] " if entry.get("urgent") else ""
+    return f"{entry.get('who', '?')}: {urgent}{entry.get('what', '?')} ({since}s)"
 
 
 def _say(text: str) -> None:
@@ -275,7 +292,7 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
         pass
 
 
-def run(lane: str, command: list[str], what: str = "") -> int:
+def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> int:
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
@@ -291,8 +308,10 @@ def run(lane: str, command: list[str], what: str = "") -> int:
             f"refused: a {lane} job inside a deploy job can deadlock the lanes; run it before the deploy"
         )
         return 2
+    urgent = urgent or os.environ.get(URGENT) == "1"
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
+        "urgent": urgent,
         "lane": lane,
         "what": " ".join((what or " ".join(command)).split())[:160],
         "where": os.path.basename(os.getcwd()),
@@ -300,7 +319,9 @@ def run(lane: str, command: list[str], what: str = "") -> int:
         "pid": os.getpid(),
     }
     state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
-    ticket = state_dir() / f"{slot}.queue" / f"{time.time_ns():020d}.{os.getpid()}"
+    # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
+    stamp = f"{0:020d}.{time.time_ns():020d}" if urgent else f"{time.time_ns():020d}"
+    ticket = state_dir() / f"{slot}.queue" / f"{stamp}.{os.getpid()}"
     ticket.write_text(json.dumps(entry))
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
@@ -325,6 +346,9 @@ def run(lane: str, command: list[str], what: str = "") -> int:
         try:
             held[name] = os.getpid()
             env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
+            env.pop(URGENT, None)  # a nested job queues on its own terms
+            if slot == HEAVY:
+                env[WORKERS] = str(workers_per_job())
             child = subprocess.Popen(argv, start_new_session=True, env=env)
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
@@ -369,7 +393,74 @@ def status() -> dict:
     return out
 
 
+def _tree_of(cwd: str) -> str | None:
+    done = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--verify", "HEAD^{tree}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    tree = done.stdout.strip()
+    return tree if done.returncode == 0 and len(tree) in (40, 64) else None
+
+
+def _clean(cwd: str) -> bool:
+    """Nothing modified or untracked (ignored files do not count): the checkout is exactly what HEAD says."""
+    done = subprocess.run(
+        ["git", "-C", cwd, "status", "--porcelain"], capture_output=True, text=True, check=False
+    )
+    return done.returncode == 0 and not done.stdout.strip()
+
+
+def green_dir() -> Path:
+    d = state_dir() / "green"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def record_pass(cwd: str) -> tuple[int, str]:
+    tree = _tree_of(cwd)
+    if tree is None:
+        return 2, "not a git checkout: nothing recorded"
+    if not _clean(cwd):
+        return (
+            3,
+            "uncommitted or untracked changes: not recorded (the tested tree is not the committed one)",
+        )
+    entry = {
+        "tree": tree,
+        "at": time.time(),
+        "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
+        "where": os.path.basename(os.path.abspath(cwd)),
+    }
+    green_dir().joinpath(tree).write_text(json.dumps(entry))
+    old = sorted(green_dir().iterdir(), key=lambda p: p.stat().st_mtime)[
+        :-200
+    ]  # the last 200 trees are enough
+    for p in old:
+        p.unlink(missing_ok=True)
+    return 0, f"recorded: tree {tree[:12]} passed a full check"
+
+
+def passed(tree: str) -> dict | None:
+    if not tree.isalnum() or len(tree) not in (40, 64):
+        return None
+    got = _read(green_dir() / tree)
+    return got or None
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["pass"]:
+        if argv[1:2] == ["record"]:
+            rc, text = record_pass(os.getcwd())
+            print(text)
+            return rc
+        if argv[1:2] == ["check"] and len(argv) == 3:
+            got = passed(argv[2])
+            print(json.dumps(got) if got else "no recorded pass for that tree")
+            return 0 if got else 1
+        print(USAGE, file=sys.stderr)
+        return 2
     if argv[:1] == ["status"]:
         s = status()
         if "--json" in argv:
@@ -392,13 +483,18 @@ def main(argv: list[str]) -> int:
         print(f"memory: {word}, {s['memory_free_pct']}% free")
         return 0
     if len(argv) >= 1 and argv[0] in LANES:
-        lane, rest, what = argv[0], argv[1:], ""
-        if rest[:1] == ["--what"] and len(rest) >= 2:
-            what, rest = rest[1], rest[2:]
+        lane, rest, what, urgent = argv[0], argv[1:], "", False
+        while rest[:1] in (["--what"], ["--urgent"]):
+            if rest[0] == "--urgent":
+                urgent, rest = True, rest[1:]
+            elif len(rest) >= 2:
+                what, rest = rest[1], rest[2:]
+            else:
+                break
         if rest[:1] == ["--"]:
             rest = rest[1:]
         if rest:
-            return run(lane, rest, what)
+            return run(lane, rest, what, urgent)
     print(USAGE, file=sys.stderr)
     return 2
 
