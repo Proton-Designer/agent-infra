@@ -260,10 +260,8 @@ async def list_teams(
     mine: bool = False,
 ) -> list[dict[str, Any]]:
     q, args = "SELECT * FROM teams WHERE 1=1", []
-    if cm.host_bound(
-        ctx
-    ):  # a host's supervisor lists its own machine's teams, whatever it asked for
-        host = await cm.own_machine(db, ctx) or "-"
+    if cm.host_bound(ctx) and (own := await cm.own_machine(db, ctx)):
+        host = own  # a host's supervisor lists its own machine's teams, whatever it asked for
     if host:
         q += " AND host=?"
         args.append(host)
