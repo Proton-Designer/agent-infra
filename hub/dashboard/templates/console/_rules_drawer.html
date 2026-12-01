@@ -8,8 +8,8 @@
 {% if why %}<p class="muted" role="alert">{{ why }}</p>{% elif e %}
 <p class="r-drift{{ ' bad' if e.drift }}">{% if e.drift %}Out of date: it last loaded rules {{ e.loaded }}{% if e.loaded_when %} at {{ e.loaded_when }}{% endif %}; the current rules are {{ e.hash }}.{% elif e.loaded %}Up to date on rules {{ e.hash }}{% if e.loaded_when %}, loaded {{ e.loaded_when }}{% endif %}.{% else %}Current rules {{ e.hash }}. This agent has not loaded them yet.{% endif %}</p>
 {% include "console/_rules_effective_list.html" %}
-<div class="row">{% if e.default_id %}<a class="btn primary" href="/dashboard/rules/{{ e.default_id|urlencode }}?layer={{ ('agent:' ~ agent_id)|urlencode }}">Override for {{ e.name }}</a>
-<a class="btn" href="/dashboard/rules/{{ e.default_id|urlencode }}?agent={{ agent_id|urlencode }}&amp;layer={{ ('agent:' ~ agent_id)|urlencode }}">Open in Rules</a>{% endif %}</div>
+<div class="row">{% if e.default_id %}<a class="btn primary" href="/dashboard/rules?item={{ e.default_id|urlencode }}&amp;layer={{ ('agent:' ~ agent_id)|urlencode }}">Override for {{ e.name }}</a>
+<a class="btn" href="/dashboard/rules?item={{ e.default_id|urlencode }}&amp;layer={{ ('agent:' ~ agent_id)|urlencode }}">Open in Rules</a>{% endif %}</div>
 {% endif %}
 </div>
 </div>

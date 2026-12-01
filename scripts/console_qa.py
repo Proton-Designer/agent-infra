@@ -68,9 +68,12 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("channels", "/dashboard/channels", (q("rooms"), q("room-link", "room-general")), ()),
     ("room", "/dashboard/channels/room-general", (q("feed"), q("post-form")), ("console qa started",)),
     ("brain", "/dashboard/brain", (q("brain"),), ()),
-    ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-floors")), ()),
-    ("rules-editor", "/dashboard/rules/default?layer=agent:mini-worker&agent=cc-mini-dev", (q("rules-bar"), q("rules-inherited-row"), q("rules-add"), q("rules-trail"), q("rules-chip", "teams")), ()),
-    ("rules-schedule", "/dashboard/rules/overnight-build", (q("rules-days"),), ()),
+    ("rules", "/dashboard/rules", (q("rules-home"), q("mode-pill"), q("preset", "overnight-build"), q("rules-nav"), q("rules-table"), q("rules-state")), ()),
+    ("rules-layer", "/dashboard/rules?item=default&layer=agent:mini-worker", (q("rules-who"), q("rules-inherited-row"), q("rules-add"), q("rule-applies")), ()),
+    ("rules-schedule", "/dashboard/rules?item=overnight-build", (q("rules-days"), q("rules-when"), q("rules-switch"), q("rules-duplicate")), ()),
+    ("rules-always", "/dashboard/rules?item=always", (q("rules-floors"),), ()),
+    ("rules-exceptions", "/dashboard/rules?item=exceptions", (q("rules-exceptions"),), ()),
+    ("rules-violations", "/dashboard/rules?item=violations", (q("violation-group"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
     ("classic", "/dashboard/classic", (), ()),
@@ -956,11 +959,16 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         p.click(q("rule-option", key))
 
     def add_rule() -> str:
-        p.goto(base + f"/dashboard/rules/default?layer=agent:{agent}", 0.6)
+        p.goto(base + f"/dashboard/rules?item=default&layer=agent:{agent}", 0.6)
+        if (
+            p.js(f"document.querySelector({json.dumps(q('rule-applies'))}).value")
+            != f"agent:{agent}"
+        ):
+            raise QaError("the add form does not start at the layer the address names")
         pick_rule("report_max_lines")
         until(
             p,
-            f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
+            f"(document.querySelector({json.dumps(q('rules-add') + ' ' + q('rule-value'))})||{{}}).type === 'number'",
             "the number control",
         )
         p.click(q("rule-add"))
@@ -968,82 +976,127 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
         reach = text_of(p, q("rules-reach"))
         p.click(q("rules-confirm-yes"))
         appear(p, q("rule", "report_max_lines"), "the new rule")
-        return reach
+        shown = p.js("location.search")
+        if "item=default" not in shown or "agent" not in shown:
+            raise QaError(f"the address lost the view after saving: {shown!r}")
+        return f"{reach}; still on {shown}"
 
-    def is_shown(selector: str) -> str:
-        return f"[...document.querySelectorAll({json.dumps(selector)})].some(e => e.offsetParent !== null)"
+    def where() -> str:
+        return str(p.js("location.pathname + location.search"))
 
-    def scope_menus() -> str:
-        agents = q("rules-menu", "agents")
-        shown = (
-            f"[...document.querySelectorAll({json.dumps(agents + ' ' + q('rules-layer'))})]"
-            ".filter(a => !a.hidden).length"
+    def title() -> str:
+        return text_of(p, q("rules-title"))
+
+    def list_and_address() -> str:
+        """The left list opens each item in the pane; the address keeps it over a reload and Back."""
+        p.goto(base + "/dashboard/rules", 0.6)
+        appear(p, q("rules-nav"), "the list")
+        first = title()
+        p.click(q("preset", "overnight-build"))
+        until(
+            p,
+            f"document.querySelector({json.dumps(q('rules-title'))})?.textContent.includes('Overnight')",
+            "the preset's pane",
         )
-        chip = q("rules-chip", "agents")
-        p.goto(base + "/dashboard/rules/default", 0.6)
-        if p.js(is_shown(agents)):
-            raise QaError("a menu is open before anyone opened it")
-        p.click(chip)
-        until(p, is_shown(agents), "the Agents menu to open")
-        every = p.js(shown)
-        p.type_text(q("rules-agents-filter"), "worker")
-        until(p, f"{shown} === 1", "the filter to leave one agent")
-        p.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
-        until(p, f"!({is_shown(agents)})", "Escape to close the menu")
-        p.click(chip)
-        until(p, is_shown(agents), "the menu to open again")
-        p.click(q("rules-layer-title"))
-        until(p, f"!({is_shown(agents)})", "a click outside to close the menu")
-        # a button: the keyboard opens it (Enter on a button is its click)
-        p.js(f"document.querySelector({json.dumps(chip)}).focus()")
-        if p.js("document.activeElement.tagName") != "BUTTON":
-            raise QaError("the chip is not a button")
-        # the two-column Teams menu, pictured on desktop and checked on a phone: it must stay inside the screen
-        menu = q("rules-menu", "teams")
-        inside = (
-            f"(r => r.width > 0 && r.left >= 0 && r.right <= window.innerWidth + 1)"
-            f"(document.querySelector({json.dumps(menu)}).getBoundingClientRect())"
+        if "item=overnight-build" not in where():
+            raise QaError(f"the address does not name the preset: {where()}")
+        p.goto(base + where(), 0.6)  # a reload
+        if "Overnight" not in title():
+            raise QaError("a reload lost the item")
+        for more in ("violations", "exceptions", "always"):
+            p.click(q("rules-more", more))
+            until(p, f"location.search.includes('item={more}')", f"the {more} pane")
+        p.js("history.back()")
+        until(p, "location.search.includes('item=exceptions')", "Back to the item before")
+        p.click(q("rules-more", "violations"))
+        appear(p, q("violation-group"), "a group of violations")
+        p.click(q("violation-group") + " > summary")
+        until(
+            p,
+            f"[...document.querySelectorAll({json.dumps(q('violation-group') + ' .r-viol')})].some(e => e.offsetParent)",
+            "the entries of a group",
         )
-        for width, height, mobile, name in (
-            (390, 844, True, "phone"),
-            (1440, 900, False, "desktop"),
+        return f"{first} -> Overnight build -> violations (a group opens to its entries); reload and Back keep the item"
+
+    def preset_pane() -> str:
+        p.goto(base + "/dashboard/rules?item=overnight-build", 0.6)
+        for sel, what in (
+            (q("rules-duplicate"), "Duplicate"),
+            (q("rules-when"), "When it runs"),
+            (q("rules-switch"), "the switch"),
+            (q("rules-table"), "the rules table"),
         ):
-            p.size(width, height, mobile)
-            p.goto(base + "/dashboard/rules/default?layer=team_role:qa-team:lead", 0.6)
-            p.click(q("rules-chip", "teams"))
-            until(p, is_shown(menu), "the Teams menu to open")
-            if not p.js(inside):
-                raise QaError(f"the Teams menu leaves the {name} screen")
-            if out is not None:
-                p.shot(out / f"rules-menu-teams-{name}.png")
-        return f"{every} agents; filtered to 1; Escape and outside click close; Teams menu fits phone and desktop"
+            appear(p, sel, what)
+        return "title, Duplicate, table, When it runs and the switch are there"
+
+    def duplicate() -> str:
+        p.goto(base + "/dashboard/rules?item=overnight-build", 0.6)
+        p.click(q("rules-duplicate"))
+        until(
+            p,
+            f"document.querySelector({json.dumps(q('rules-title'))})?.textContent.includes('copy')",
+            "the copy to open",
+        )
+        if "overnight-build-copy" not in where():
+            raise QaError(f"the address did not follow the copy: {where()}")
+        return f"{title()} opened; the address follows"
+
+    def phone_list() -> str:
+        p.size(390, 844, True)
+        try:
+            p.goto(base + "/dashboard/rules", 0.6)
+            appear(p, q("rules-jump"), "the select that stands for the list")
+            if p.js(f"!!document.querySelector({json.dumps(q('rules-nav'))}).offsetParent"):
+                raise QaError("the list is still drawn beside the pane on a phone")
+            if p.js("document.documentElement.scrollWidth > window.innerWidth"):
+                raise QaError("the page scrolls sideways at phone width")
+            high = p.js(
+                f"Math.round(document.querySelector({json.dumps(q('rules-jump'))} + ' select').getBoundingClientRect().height)"
+            )
+            if high < 44:
+                raise QaError(f"the select is {high}px to tap, 44 is the floor")
+            p.js(
+                f"(s => {{ s.value = 'overnight-build'; s.dispatchEvent(new Event('change', {{bubbles: true}})); }})"
+                f"(document.querySelector({json.dumps(q('rules-jump') + ' select')}))"
+            )
+            until(
+                p,
+                "location.search.includes('item=overnight-build')",
+                "the choice to open the preset",
+            )
+            rows = p.js(
+                f"[...document.querySelectorAll({json.dumps(q('rules-table') + ' summary')})].map(e => Math.round(e.getBoundingClientRect().height))"
+            )
+            if rows and min(rows) < 44:
+                raise QaError(f"a rule row is {min(rows)}px to tap, 44 is the floor")
+            if p.js("document.documentElement.scrollWidth > window.innerWidth"):
+                raise QaError("the preset pane scrolls sideways at phone width")
+            return "the list is a select; the pane is full width; rows and select are 44px or more"
+        finally:
+            p.size(1440, 900, False)
 
     def team_leads_rule() -> str:
-        leads = q("rules-layer", "team_role:qa-team:lead")
-        p.goto(base + "/dashboard/rules/default", 0.6)
-        p.click(q("rules-chip", "teams"))
-        appear(p, q("rules-team-pick", "qa-team"), "the teams menu")
-        p.click(q("rules-team-pick", "qa-team"))
-        until(p, is_shown(leads), "the team's roles")
-        p.click(leads)
-        appear(p, q("rules-who"), "the line saying who it is about")
-        until(
-            p,
-            f"(document.querySelector({json.dumps(q('rules-add-title'))})||{{}}).textContent?.includes('Leads')",
-            "the heading to name the leads",
-        )
+        p.goto(base + "/dashboard/rules?item=default", 0.6)
         pick_rule("compact_at_pct")
+        p.select_option(q("rule-applies"), "Leads")
         until(
             p,
-            f"(document.querySelector({json.dumps(q('rule-value'))})||{{}}).type === 'number'",
+            f"(document.querySelector({json.dumps(q('rules-add') + ' ' + q('rule-value'))})||{{}}).type === 'number'",
             "the number control",
         )
         p.click(q("rule-add"))
         appear(p, q("rules-confirm"), "the affects-N confirm")
         reach = text_of(p, q("rules-reach"))
         p.click(q("rules-confirm-yes"))
-        appear(p, q("rule", "compact_at_pct"), "the leads' rule")
-        return f"{text_of(p, q('rules-layer-title'))}: {reach}; {text_of(p, q('rules-who'))}"
+        leads = (
+            f"[...document.querySelectorAll({json.dumps(q('rule-applies-to'))})]"
+            ".map(e => e.textContent.trim()).find(t => t.includes('Leads'))"
+        )
+        until(
+            p, f"!!({leads})", "a rule row for the leads"
+        )  # the old rows are there at once: wait for the new one
+        row = p.js(leads)
+        return f"{row}: {reach}"
 
     def drawer_overview() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
@@ -1075,11 +1128,14 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     return [
         step(p, "rules-add-rule", add_rule, out),
-        step(p, "rules-scope-menus", scope_menus, out),
+        step(p, "rules-list-and-address", list_and_address, out),
+        step(p, "rules-preset-pane", preset_pane, out),
+        step(p, "rules-list-phone", phone_list, out),
         step(p, "rules-team-leads-rule", team_leads_rule, out),
         step(p, "agent-drawer", drawer_overview, out),
         step(p, "rules-agent-drawer-tab", drawer_tab, out),
         step(p, "rules-back-to-default", back_to_default, out),
+        step(p, "rules-duplicate", duplicate, out),
     ]
 
 
@@ -1203,13 +1259,12 @@ SEG_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("brain-dim", "/dashboard/brain", ""),
     ("brain-color", "/dashboard/brain", ""),
     ("brain-tabs", "/dashboard/brain", ""),
-    ("rules-scope", "/dashboard/rules/default", ""),
 )
 # the options of one group: where each sits inside it, and how much room its words have at the sides
 SEG_JS = """(sel => {
   const g = [...document.querySelectorAll(sel)].find(e => e.checkVisibility() && e.getClientRects().length);
   if (!g) return null;
-  const opts = [...g.querySelectorAll(':scope > button:not(.bv-collapse), :scope > label > span, :scope .r-pick > .r-chip')]
+  const opts = [...g.querySelectorAll(':scope > button:not(.bv-collapse), :scope > label > span')]
     .filter(e => e.checkVisibility() && e.getClientRects().length);
   g.scrollIntoView({block: 'center'});
   const box = g.getBoundingClientRect(), n = v => Math.round(v * 2) / 2;
@@ -1276,10 +1331,6 @@ def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) 
             key == "brain-dim"
         ):  # a headless browser has no WebGL: the 3D view says so on the console, which is not this check's business
             p.problems[:] = [x for x in p.problems if "WebGL" not in x]
-        if key == "rules-scope":  # a chip opens a menu over the next one
-            p.js(
-                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))"
-            )
     return f"{len(rects)} options, none moved"
 
 

@@ -74,6 +74,17 @@ class Fake:
             if not found:
                 raise ApiError(404, "no such ruleset")
             return copy.deepcopy(found[0])
+        if path == "/rulesets" and method == "POST":
+            made = {"id": body["name"].lower().replace(" ", "-"), "name": body["name"], "description": body["description"],
+                    "is_default": False, "active_targets": [], "schedules": [], "rules": []}  # fmt: skip
+            self.rulesets.append(made)
+            return copy.deepcopy(made)
+        if path.startswith("/rulesets/") and path.endswith("/rules") and method == "POST":
+            ruleset = next(r for r in self.rulesets if r["id"] == path.split("/")[2])
+            ruleset["rules"].append(rule(f"n{len(ruleset['rules'])}", ruleset["id"], body["rule_key"], body["value"],
+                                         body["scope_kind"], body.get("scope_id"), body.get("locked", False),
+                                         body.get("conditions"), body.get("note", "")))  # fmt: skip
+            return {"id": ruleset["rules"][-1]["id"]}
         if path == "/activations":
             return {"activations": copy.deepcopy(self.activations)}
         if path == "/violations":

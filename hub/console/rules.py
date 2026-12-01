@@ -519,79 +519,19 @@ async def catalog(request: Request) -> list[dict[str, Any]]:
     return list((await api(request, "GET", "/catalog")).get("catalog") or [])
 
 
-async def landing(request: Request, db: Database) -> dict[str, Any]:
-    who = await directory(db)
-    cat = titles(await catalog(request))
-    rulesets = list((await api(request, "GET", "/rulesets")).get("rulesets") or [])
-    activations = list((await api(request, "GET", "/activations")).get("activations") or [])
-    seen = list(
-        (await api(request, "GET", "/violations", params={"limit": 15})).get("violations") or []
-    )
-    floors, mode_floors, exceptions = [], [], []
-    for rs in rulesets:
-        for r in describe_rules(list(rs.get("rules") or []), cat, who):
-            r = {**r, "ruleset_name": rs["name"], "is_default": bool(rs.get("is_default"))}
-            if r.get("locked"):
-                (floors if r["is_default"] else mode_floors).append(r)
-            elif r["scope_kind"] in ("agent", "role", "team_role"):
-                exceptions.append(r)
-    return {
-        "presets": [preset_card(rs, cat, who) for rs in rulesets],
-        "modes": [(rs["id"], rs["name"]) for rs in rulesets if not rs.get("is_default")],
-        "default_name": next((rs["name"] for rs in rulesets if rs.get("is_default")), "Default"),
-        "live_now": active_rows(activations, who),
-        "targets": targets(who),
-        "floors": floors,
-        "mode_floors": mode_floors,
-        "exceptions": exceptions,
-        "violations": [
-            {
-                "who": who["agents"].get(v["agent_id"], {}).get("name", v["agent_id"]),
-                "title": rule_title(v["rule_key"], cat),
-                "detail": v.get("detail") or "",
-                "at": v.get("at"),
-                "when": when_text(v.get("at")),
-                "source": v.get("source") or "",
-            }
-            for v in seen
-        ],
-        "owner_note": OWNER_NOTE,
-    }
+def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any]) -> dict[str, Any]:
+    """Every layer a rule can be for, in groups, for the "Applies to" choice. A layer that has a rule is always offered, even
+    when its team or agent is gone, so every rule can be reached."""
+    used = dict.fromkeys(layer_of(r) for r in rules)  # layers that must be offered
 
-
-GROUPS = (
-    ("all", "Everyone"),
-    ("platforms", "Platforms"),
-    ("teams", "Teams"),
-    ("roles", "Roles"),
-    ("agents", "Agents"),
-)
-GROUP_OF = {"all": "all", "platform": "platforms", "team": "teams", "team_role": "teams", "role": "roles",
-            "agent": "agents"}  # fmt: skip
-CHIP_TITLES = {
-    "teams": "Rules on teams, their roles and their members. A member's own rule is also counted under Agents.",
-    "agents": "Rules on one agent. A team member's own rule is also counted under Teams.",
-}
-
-
-def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str) -> dict[str, Any]:
-    """The "Rules for" chips, their menus and the "Editing:" trail. A layer that has a rule is always offered, even when its
-    team or agent is gone, so every counted rule can be reached."""
-    counts: dict[str, int] = {}
-    for r in rules:
-        key = "all" if r["scope_kind"] == "all" else f"{r['scope_kind']}:{r.get('scope_id')}"
-        counts[key] = counts.get(key, 0) + 1
-    used = dict.fromkeys([*counts, selected])  # layers that must be offered
-
-    def node(layer: str, label: str, title: str = "", team: str = "") -> dict[str, Any]:
-        return {"layer": layer, "label": label, "title": title, "team": team,
-                "count": counts.get(layer, 0), "on": layer == selected}  # fmt: skip
+    def node(layer: str, label: str, team: str = "") -> dict[str, Any]:
+        return {"layer": layer, "label": label, "team": team}
 
     def of_kind(kind: str) -> list[str]:
         return [k.removeprefix(f"{kind}:") for k in used if k.startswith(f"{kind}:")]
 
     def agent_node(agent_id: str, team: str = "") -> dict[str, Any]:
-        return node(f"agent:{agent_id}", short_name(agent_id, who), agent_id, team)
+        return node(f"agent:{agent_id}", short_name(agent_id, who), team)
 
     def team(team_id: str) -> dict[str, Any]:
         members = who["members"].get(team_id, [])
@@ -599,83 +539,30 @@ def scope_bar(rules: list[dict[str, Any]], who: Mapping[str, Any], selected: str
         # leads and engineers always; any other role a member has, or that still has a rule here
         roles = dict.fromkeys(["lead", "engineer", *(role for _, role in members)])
         roles.update(dict.fromkeys(k.removeprefix(prefix) for k in used if k.startswith(prefix)))
-        role_nodes = [node(prefix + r, role_plural(r).capitalize()) for r in roles]
-        whole = node(f"team:{team_id}", "Whole team")
-        member_nodes = [agent_node(a) for a, _ in members]
         return {
             "id": team_id,
             "name": team_name(team_id, who),
-            "nodes": [whole, *role_nodes],
-            "members": member_nodes,
-            # every rule shown in this team's column, once: the whole team, its roles, its members' own
-            "count": whole["count"] + sum(n["count"] for n in [*role_nodes, *member_nodes]),
+            "nodes": [
+                node(f"team:{team_id}", "Whole team"),
+                *(node(prefix + r, role_plural(r).capitalize()) for r in roles),
+            ],
+            "members": [agent_node(a) for a, _ in members],
         }
 
     team_ids = dict.fromkeys(
         [*who["teams"], *of_kind("team"), *(k.partition(":")[0] for k in of_kind("team_role"))]
     )
-    teams = [team(t) for t in team_ids]
     agents = who["agents"]
     solo = [a for a, v in agents.items() if not v["teams"]]
     solo += [a for a in of_kind("agent") if a not in agents]  # gone, with rules still here
     joined = [a for a, v in agents.items() if v["teams"]]
-
-    kind, _, scope_id = selected.partition(":")
-    group = GROUP_OF.get(kind, "all")
-    home = ""  # the team whose pane is open, and which the trail goes through
-    if group == "teams":
-        home = scope_id.partition(":")[0]
-    elif kind == "agent":
-        home = next((t["id"] for t in teams if any(m["on"] for m in t["members"])), "")
-        group = "teams" if home else group
-    shown = home or (teams[0]["id"] if teams else "")
-
-    if kind == "all":
-        trail = ["Everyone"]
-    elif kind == "platform":
-        trail = ["Platforms", PLATFORMS.get(scope_id, scope_id)]
-    elif kind == "role":
-        trail = ["Roles (all teams)", scope_id]
-    elif kind == "team":
-        trail = ["Teams", team_name(scope_id, who), "Whole team"]
-    elif kind == "team_role":
-        trail = [
-            "Teams",
-            team_name(home, who),
-            role_plural(scope_id.partition(":")[2]).capitalize(),
-        ]
-    elif home:
-        trail = ["Teams", team_name(home, who), short_name(scope_id, who)]
-    else:
-        trail = ["Agents", short_name(scope_id, who)]
-
-    totals = {key: 0 for key, _ in GROUPS}
-    for r in rules:
-        totals[GROUP_OF[r["scope_kind"]]] += 1
-    # a member's own rule is in the Teams menu and in the Agents menu: each chip counts it, once, and says so
-    # only the teams the menu draws: an archived team keeps its members, but has a column only if it has a rule of its own
-    in_teams = {a for t in team_ids for a, _ in who["members"].get(t, [])}
-    totals["teams"] += sum(
-        r["scope_kind"] == "agent" and r.get("scope_id") in in_teams for r in rules
-    )
     return {
-        "chips": [
-            {
-                "key": key,
-                "label": label,
-                "count": totals[key],
-                "on": key == group,
-                "title": CHIP_TITLES.get(key, ""),
-            }
-            for key, label in GROUPS
-        ],
         "everyone": node("all", "Everyone"),
         "platforms": [node(f"platform:{k}", v) for k, v in PLATFORMS.items()],
-        "teams": [{**t, "shown": t["id"] == shown} for t in teams],
+        "teams": [team(t) for t in team_ids],
         "roles": [node(f"role:{r}", r) for r in dict.fromkeys([*who["roles"], *of_kind("role")])],
         "agents": [agent_node(a) for a in solo]
         + [agent_node(a, ", ".join(agents[a]["teams"])) for a in joined],
-        "trail": trail,
     }
 
 
@@ -758,51 +645,204 @@ async def inherited(
     return rows, ""
 
 
-async def editor(request: Request, db: Database, ruleset_id: str, layer: str) -> dict[str, Any]:
+MORE = ("always", "exceptions", "violations")  # the left list's fixed items, after the presets
+VIOLATION_CAP = 300
+GROUP_ROWS = 20  # one violation group opens to its newest entries only
+
+
+def layer_of(rule: Mapping[str, Any]) -> str:
+    return "all" if rule["scope_kind"] == "all" else f"{rule['scope_kind']}:{rule.get('scope_id')}"
+
+
+def sched_words(ruleset: Mapping[str, Any], who: Mapping[str, Any]) -> str:
+    """The one line under a preset's name in the left list: when it runs."""
+    if ruleset.get("is_default"):
+        return "always underneath"
+    lines = [schedule_line(s, who) for s in ruleset.get("schedules") or []]
+    if not lines:
+        return "no schedule"
+    return lines[0] + (f" (+{len(lines) - 1} more)" if len(lines) > 1 else "")
+
+
+def violation_groups(
+    seen: list[dict[str, Any]], cat: Mapping[str, Any], who: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Violations grouped by rule and agent: how many, when last; the entries (with their detail text) one click deeper."""
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for v in seen:  # newest first
+        key = (v["agent_id"], v["rule_key"])
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {
+                "who": who["agents"].get(v["agent_id"], {}).get("name", v["agent_id"]),
+                "agent_id": v["agent_id"],
+                "title": rule_title(v["rule_key"], cat),
+                "count": 0,
+                "at": v.get("at"),
+                "when": when_text(v.get("at")),
+                "entries": [],
+            }
+        g["count"] += 1
+        if len(g["entries"]) < GROUP_ROWS:
+            g["entries"].append(
+                {
+                    "at": v.get("at"),
+                    "when": when_text(v.get("at")),
+                    "detail": v.get("detail") or "",
+                    "source": v.get("source") or "",
+                }
+            )
+    return sorted(groups.values(), key=lambda g: g["at"] or "", reverse=True)
+
+
+async def page(request: Request, db: Database, item: str = "", layer: str = "") -> dict[str, Any]:
+    """Everything the Rules screen shows: the left list (presets, then Always on, Exceptions, Violations) and the pane of
+    the selected item. `layer` (a preset's pane only) narrows its table to the rules of one layer."""
     who = await directory(db)
     cat_list = await catalog(request)
     cat = titles(cat_list)
-    rs = await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")
-    got = exact_layer(layer)
-    kind, scope_id = got or ("all", None)
-    selected = "all" if kind == "all" else f"{kind}:{scope_id}"
-    rules = list(rs.get("rules") or [])
-    here = [
-        r
-        for r in rules
-        if r["scope_kind"] == kind and (kind == "all" or r.get("scope_id") == scope_id)
-    ]
-    gone = got is None or not (
-        _exists(kind, scope_id, who) or any(_at(r, kind, scope_id) for r in rules)
+    rulesets = list((await api(request, "GET", "/rulesets")).get("rulesets") or [])
+    activations = list((await api(request, "GET", "/activations")).get("activations") or [])
+    seen = list(
+        (await api(request, "GET", "/violations", params={"limit": VIOLATION_CAP})).get(
+            "violations"
+        )
+        or []
     )
+    floors, mode_floors, exceptions = [], [], []
+    for rs in rulesets:
+        for r in describe_rules(list(rs.get("rules") or []), cat, who):
+            r = {**r, "ruleset_name": rs["name"], "is_default": bool(rs.get("is_default"))}
+            if r.get("locked"):
+                (floors if r["is_default"] else mode_floors).append(r)
+            elif r["scope_kind"] in ("agent", "role", "team_role"):
+                exceptions.append(r)
+    default = next((rs for rs in rulesets if rs.get("is_default")), None)
+    default_name = default["name"] if default else "Default"
+    ids = {rs["id"] for rs in rulesets}
+    stale = bool(item) and item not in ids and item not in MORE
+    if item not in ids and item not in MORE:
+        item = default["id"] if default else ""
+    live_now = active_rows(activations, who)
+    live_names = list(dict.fromkeys(a["name"] for a in live_now))
+    cards = [
+        {
+            "id": rs["id"],
+            "name": rs["name"],
+            "is_default": bool(rs.get("is_default")),
+            "live": bool(rs.get("active_targets")) or rs["name"] in live_names,
+            "sub": f"{sched_words(rs, who)} · {len(rs.get('rules') or [])} rule"
+            + ("" if len(rs.get("rules") or []) == 1 else "s"),
+        }
+        for rs in rulesets
+    ]
+    # the default is always in force; a preset is "Active" while a switch or schedule has it on
+    for c in cards:
+        c["active"] = c["is_default"] and not live_names or c["live"]
+    data: dict[str, Any] = {
+        "item": item,
+        "bad_item": stale,
+        "presets": cards,
+        "in_force": (" + ".join(live_names) if live_names else default_name),
+        "default_name": default_name,
+        "default_id": default["id"] if default else "",
+        "modes": [(rs["id"], rs["name"]) for rs in rulesets if not rs.get("is_default")],
+        "live_now": live_now,
+        "targets": targets(who),
+        "floors": floors,
+        "mode_floors": mode_floors,
+        "exceptions": exceptions,
+        "n_locked": len(floors) + len(mode_floors),
+        "n_violations": len(seen),
+        "violation_groups": violation_groups(seen, cat, who) if item == "violations" else [],
+        "owner_note": OWNER_NOTE,
+        "tz": TZ,
+        "layer": "",
+    }
+    if item in ids:
+        data.update(await pane(request, db, who, cat_list, item, layer))
+    return data
+
+
+async def pane(
+    request: Request,
+    db: Database,
+    who: Mapping[str, Any],
+    cat_list: list[dict[str, Any]],
+    ruleset_id: str,
+    layer: str,
+) -> dict[str, Any]:
+    """One preset: its rules table (every layer, or only the one asked for), the add form, its windows."""
+    cat = titles(cat_list)
+    rs = await api(request, "GET", f"/rulesets/{seg(ruleset_id)}")
+    rules = list(rs.get("rules") or [])
+    got = exact_layer(layer) if layer else None
+    kind, scope_id = got or ("all", None)
+    filtered = bool(layer)
+    gone = filtered and (
+        got is None
+        or not (_exists(kind, scope_id, who) or any(_at(r, kind, scope_id) for r in rules))
+    )
+    if gone:
+        filtered = False
+        kind, scope_id = "all", None
+    selected = "all" if kind == "all" else f"{kind}:{scope_id}"
+    shown = [r for r in rules if _at(r, kind, scope_id)] if filtered else rules
+    shown.sort(key=lambda r: list(SCOPE_NAMES).index(r["scope_kind"]))  # stable: Everyone first
     below: list[dict[str, Any]] = []
     below_why = ""
-    live = kind == "agent" and not gone and scope_id in who["agents"]
-    if live:
+    agent_layer = filtered and kind == "agent" and scope_id in who["agents"]
+    if agent_layer:
         below, below_why = await inherited(request, db, rs["id"], scope_id or "")
+    bar = scope_bar(rules, who)
+    options: list[tuple[str, list[tuple[str, str]]]] = [
+        ("Everyone", [("all", "Everyone")]),
+        ("Platforms", [(n["layer"], n["label"]) for n in bar["platforms"]]),
+    ]
+    for t in bar["teams"]:
+        options.append(
+            (
+                f"Team {t['name']}",
+                [(n["layer"], n["label"]) for n in t["nodes"]]
+                + [(n["layer"], f"{n['label']} (member)") for n in t["members"]],
+            )
+        )
+    options.append(("Roles (all teams)", [(n["layer"], n["label"]) for n in bar["roles"]]))
+    options.append(("Agents", [(n["layer"], n["label"]) for n in bar["agents"]]))
+    seen_layers: set[str] = set()
+    for _, group in options:  # an agent in a team is offered once, under the team
+        group[:] = [o for o in group if not (o[0] in seen_layers or seen_layers.add(o[0]))]
+    rows = describe_rules(shown, cat, who)
+    for r in rows:
+        r["layer"] = layer_of(r)
     return {
-        "bad_layer": gone,
-        "agent_layer": live,
+        "bad_layer": bool(gone),
+        "agent_layer": bool(agent_layer),
         "inherited": below,
         "inherited_why": below_why,
-        # already set here without a condition: not offered again by the add search
-        "taken": [r["rule_key"] for r in here if not any((r.get("conditions") or {}).values())],
+        "filtered": filtered,
+        "layer": selected if filtered else "",
+        "layer_id": scope_id if kind == "agent" else "",
+        "layer_name": short_name(scope_id or "", who)
+        if kind == "agent"
+        else scope_label(kind, scope_id, who),
+        "who_line": who_line(kind, scope_id, who),
+        "add_layer": selected,
+        "add_to": add_to(kind, scope_id, who),
+        "apply_options": [(label, group) for label, group in options if group],
+        # only when the table is one layer: what it already sets there is not offered again by the add search
+        "taken": [
+            r["rule_key"]
+            for r in rules
+            if filtered and _at(r, kind, scope_id) and not any((r.get("conditions") or {}).values())
+        ],
         "rs": {
             "id": rs["id"],
             "name": rs["name"],
             "description": rs.get("description") or "",
             "is_default": bool(rs.get("is_default")),
         },
-        "layer": selected,
-        "layer_name": short_name(scope_id or "", who)
-        if kind == "agent"
-        else scope_label(kind, scope_id, who),
-        "layer_id": scope_id if kind == "agent" else "",
-        "layer_kind": SCOPE_NAMES[kind],
-        "add_to": add_to(kind, scope_id, who),
-        "who_line": who_line(kind, scope_id, who),
-        "scope": scope_bar(rules, who, selected),
-        "rules": describe_rules(here, cat, who),
+        "rules": rows,
         "catalog": cat_list,
         "schedules": [
             {
@@ -815,11 +855,7 @@ async def editor(request: Request, db: Database, ruleset_id: str, layer: str) ->
             }
             for s in rs.get("schedules") or []
         ],
-        "targets": targets(who),
-        "agents": [(k, v["name"]) for k, v in who["agents"].items()],
         "days": [(d, DAY_NAMES[d]) for d in DAYS],
-        "tz": TZ,
-        "owner_note": OWNER_NOTE,
     }
 
 

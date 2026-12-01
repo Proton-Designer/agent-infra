@@ -1,0 +1,28 @@
+{# RULES-B: the panes under MORE: Always on, Exceptions, Violations. #}
+{% if item == "always" %}
+<header class="r-phead"><div class="r-ptext"><h3 class="r-ptitle" data-qa="rules-title">Always on</h3>
+<p class="muted r-pdesc">Locked floors: a preset can make these stricter, never looser.</p></div></header>
+<section class="r-card" aria-label="Locked floors" data-qa="rules-floors">
+<ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules?item={{ r.ruleset|urlencode }}&amp;layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
+{% if mode_floors %}<h4>Only while a preset is active</h4><ul class="r-chips">{% for r in mode_floors %}<li><a href="/dashboard/rules?item={{ r.ruleset|urlencode }}&amp;layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }} · only while {{ r.ruleset_name }} is active{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% endfor %}</ul>{% endif %}
+</section>
+{% elif item == "exceptions" %}
+<header class="r-phead"><div class="r-ptext"><h3 class="r-ptitle" data-qa="rules-title">Exceptions</h3>
+<p class="muted r-pdesc">Rules for a role, one team’s role or one agent.</p></div></header>
+<section class="r-card" aria-label="Exceptions" data-qa="rules-exceptions">
+{% for r in exceptions %}<div class="r-row">
+<div><strong>{{ r.scope }}</strong> · {{ r.chip }} <span class="muted">{{ r.ruleset_name }}{% if r.where %} · {{ r.where }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></div>
+<form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form>
+</div>{% else %}<p class="muted">No exceptions.</p>{% endfor %}
+</section>
+{% else %}
+<header class="r-phead"><div class="r-ptext"><h3 class="r-ptitle" data-qa="rules-title">Violations</h3>
+<p class="muted r-pdesc">By rule and agent, newest first. Open one to see each time and its detail.</p></div></header>
+<section class="r-card r-viols" aria-label="Violations" data-qa="rules-violations">
+{% for g in violation_groups %}<details class="r-vgroup" data-qa="violation-group">
+<summary class="r-vhead"><span class="r-vwho"><strong>{{ g.who }}</strong> · {{ g.title }}</span><span class="r-vcount" title="how many times">{{ g.count }}×</span><time class="muted r-vwhen" datetime="{{ g.at }}" title="{{ g.at }}">last {{ g.when }}</time></summary>
+<div class="r-vlist">{% for v in g.entries %}<div class="r-viol"><time class="muted" datetime="{{ v.at }}" title="{{ v.at }}">{{ v.when }}</time><div>{{ v.detail }}{% if v.source %} <span class="muted">({{ v.source }})</span>{% endif %}</div></div>{% endfor %}
+{% if g.count > g.entries|length %}<p class="muted r-hint">Showing the newest {{ g.entries|length }} of {{ g.count }}.</p>{% endif %}</div>
+</details>{% else %}<p class="muted">None recorded.</p>{% endfor %}
+</section>
+{% endif %}

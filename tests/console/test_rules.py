@@ -41,30 +41,77 @@ def raw_markup_absent(html: str) -> None:
     assert "<img src=x" not in html and "onerror=alert(1)>" not in html
 
 
-async def test_landing_shows_presets_floors_exceptions_and_violations(hub, fake):
+async def test_the_screen_lists_presets_then_more_and_opens_the_default_first(hub, fake):
     await team(hub)
     c = await login(hub)
     r = await c.get("/dashboard/rules")
     assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
     html = r.text
     for part in (
-        "Only Default is in force",
+        "Default in force",  # the status pill
         "Overnight build",
-        "Every night 11:00 PM – 8:00 AM · Alpha team · off",
-        "Compact at: 55% (Claude Code)",
-        "locked floors",
-        "No subagents",
-        "Notifying the owner: urgent only",
-        "house style",
+        "Every night 11:00 PM – 8:00 AM · Alpha team · off",  # the one line under a preset's name
+        "always underneath · 3 rules",
         'data-preset="base"',
-        'href="/dashboard/rules"',
+        'data-qa-id="always"',
+        'data-qa-id="exceptions"',
+        'data-qa-id="violations"',
+        "1 locked",
         "/dashboard/fragments/rules-pill",
+        'data-qa="rules-title">Default<',  # the pane of the default preset
+        "Compact at",
+        "Claude Code",
+        "No subagents",
+        "house style",
     ):
         assert part in html, part
     assert html.index('data-preset="base"') < html.index('data-preset="night"')
+    assert html.index('data-preset="night"') < html.index('data-qa-id="always"')
     assert "&lt;img src=x" in html
     raw_markup_absent(html)
     assert "style=" not in html and "<script>" not in html  # CSP: neither would run
+    assert "Overnight build</h3>" not in html  # only the selected item has a pane
+
+
+async def test_the_more_items_open_in_the_pane_and_the_address_keeps_them(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    floors = (await c.get("/dashboard/rules?item=always")).text
+    assert 'data-qa="rules-title">Always on<' in floors and 'data-qa="rules-floors"' in floors
+    assert "No subagents" in floors and "Alpha team" in floors
+    assert 'href="/dashboard/rules?item=base&amp;layer=team%3Aalpha"' in floors
+    ex = (await c.get("/dashboard/rules?item=exceptions")).text
+    assert 'data-qa="rules-title">Exceptions<' in ex and "house style" in ex and "Remove…" in ex
+    raw_markup_absent(ex)
+    viol = (await c.get("/dashboard/rules?item=violations")).text
+    assert 'data-qa="rules-title">Violations<' in viol and "1×" in viol and "w1" in viol
+    assert "&lt;img src=x" in viol
+    raw_markup_absent(viol)
+    # a preset, the item of a name that is gone falls back to the default with a say
+    gone = (await c.get("/dashboard/rules?item=ghost")).text
+    assert "That item does not exist any more" in gone and 'data-qa="rules-title">Default<' in gone
+    swapped = await c.get("/dashboard/rules?item=night", headers=HX)
+    assert 'data-qa="rules-title">Overnight build<' in swapped.text
+
+
+async def test_violations_are_grouped_by_rule_and_agent_with_a_count_and_the_last_time(hub, fake):
+    from tests.console.rules_fake import HOSTILE as detail
+
+    fake.violations = [
+        {"id": f"v{i}", "agent_id": a, "rule_key": k, "detail": f"{detail} {i}", "source": "hook",
+         "at": f"2026-11-27T1{i}:00:00Z"}
+        for i, (a, k) in enumerate(
+            [("w1", "no_subagents"), ("w1", "no_subagents"), ("w2", "compact_at_pct"), ("w1", "no_subagents")]
+        )
+    ][::-1]  # newest first, as the API answers  # fmt: skip
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules?item=violations")).text
+    assert page.count('data-qa="violation-group"') == 2
+    assert "3×" in page and "1×" in page
+    first, second = page.split('data-qa="violation-group"')[1:]
+    assert "w1" in first and "No subagents" in first  # the group with the newest entry comes first
+    assert first.count('class="r-viol"') == 3 and "last " in first
+    raw_markup_absent(page)
 
 
 async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_api(hub, fake):
@@ -222,21 +269,21 @@ async def test_edit_remove_custom_and_bad_values(hub, fake):
 async def test_editor_layers_value_fields_schedules_and_preview(hub, fake):
     await team(hub)
     c = await login(hub)
-    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    page = (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
     for part in (
         "Everyone",
         "Claude Code",
         "Alpha team",
-        "engineer",
+        "Engineers",
         "w1",
-        "Agent · Always on",
         "house style",
+        'data-qa="rule-applies"',  # where a new rule goes: one select with every layer
     ):
         assert part in page, part
-    assert "Default is always in force, so it has no schedule." in page
+    assert "Always: Default has no schedule." in page
     raw_markup_absent(page)
     assert 'data-rule="custom:house-style"' in page and 'data-rule="no_subagents"' not in page
-    night = (await c.get("/dashboard/rules/night")).text
+    night = (await c.get("/dashboard/rules?item=night")).text
     assert "Every night 11:00 PM – 8:00 AM" in night and 'name="days" value="sun" checked' in night
     got = (await c.get("/dashboard/rules-do/value-field?rule_key=compact_at_pct", headers=HX)).text
     assert 'type="number"' in got and 'min="20"' in got and 'value="55"' in got
@@ -250,7 +297,6 @@ async def test_editor_layers_value_fields_schedules_and_preview(hub, fake):
         and "overrides 1 other" in got
     )
     raw_markup_absent(got)
-    assert "no such ruleset" in (await c.get("/dashboard/rules/ghost")).text
 
 
 async def test_schedules_are_saved_and_an_overlap_is_shown_where_it_was_made(hub, fake):
@@ -319,7 +365,7 @@ async def test_agent_drawer_has_a_rules_tab_with_drift_and_override(hub, fake):
     assert 'hx-get="/dashboard/agents/w1/rules"' in drawer
     tab = (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
     for part in ("Out of date", "bbbbbbbb", "aaaaaaaa", "No subagents", "Enforced by hub", "Override for", "Open in Rules",
-                 "/dashboard/rules/base?layer=agent%3Aw1"):  # fmt: skip
+                 "/dashboard/rules?item=base&amp;layer=agent%3Aw1"):  # fmt: skip
         assert part in tab, part
     fake.preview["loaded_hash"] = fake.preview["hash"]
     assert "Up to date" in (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
@@ -387,11 +433,11 @@ async def test_a_bad_or_stale_layer_or_target_is_refused_never_widened(hub, fake
             r = await c.post(f"/dashboard/rules-do/{path}", data={**data, **extra}, headers=HX)
             assert r.status_code == 400, (path, target)
     assert fake.writes() == []
-    page = (await c.get("/dashboard/rules/base?layer=agent:gone")).text
+    page = (await c.get("/dashboard/rules?item=base&layer=agent:gone")).text
     assert "That layer does not exist any more" in page
     assert (
         "That layer does not exist"
-        not in (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+        not in (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
     )
 
 
@@ -400,110 +446,79 @@ def part_of(page: str, start: str, end: str) -> str:
     return cut[: cut.index(end)]
 
 
-def menu(page: str, key: str) -> str:
-    """One chip's menu: from its opening tag to the next chip (or the "Editing:" line)."""
-    cut = page[page.index(f'data-qa="rules-menu" data-qa-id="{key}"') :]
-    ends = [cut.find(m) for m in ('<div class="r-pick">', 'data-qa="rules-trail"')]
-    return cut[: min(e for e in ends if e >= 0)]
+def select_of(page: str) -> str:
+    """The "Applies to" choice of the add form: from its opening tag to its closing one."""
+    return part_of(page, 'data-qa="rule-applies"', "</select>")
 
 
-def chip_of(page: str, key: str) -> str:
-    start = page.rindex("<", 0, page.index(f'data-qa="rules-chip" data-qa-id="{key}"'))
-    end = page.find('<div class="r-menu', start) if key != "all" else page.index("</a>", start)
-    return page[start:end]
-
-
-def test_the_teams_chip_counts_a_members_rule_only_when_a_column_shows_it():
-    who = {
-        "teams": {}, "archived": {"old": "Old (archived)"}, "members": {"old": [("w1", "engineer")]}, "roles": [],
-        "agents": {"w1": {"name": "W one", "short": "w1", "teams": []}},
-    }  # fmt: skip
-    own = {"scope_kind": "agent", "scope_id": "w1"}
-
-    def chip(rules):
-        bar = view.scope_bar(rules, who, "all")
-        return next(c["count"] for c in bar["chips"] if c["key"] == "teams")
-
-    assert chip([own]) == 0  # no column for the archived team
-    assert (
-        chip([own, {"scope_kind": "team", "scope_id": "old"}]) == 2
-    )  # its column is there, with the member
-
-
-async def test_the_scope_bar_offers_every_layer_in_its_menu_with_rule_counts(hub, fake):
+async def test_the_table_lists_every_rule_with_where_it_applies_and_one_select_offers_every_layer(
+    hub, fake
+):
     await team(hub)
     fake.rulesets[0]["rules"] += [
         rule("r8", "base", "compact_at_pct", 30, "team_role", "alpha:lead"),
         rule("r9", "base", "compact_at_pct", 35, "agent", "gone-1"),  # a rule whose agent is gone
-        rule(
-            "r10", "base", "compact_at_pct", 40, "agent", "w1"
-        ),  # a member's own: under Teams and under Agents
+        rule("r10", "base", "compact_at_pct", 40, "agent", "w1"),  # a member's own
     ]
     c = await login(hub)
-    page = (await c.get("/dashboard/rules/base")).text
-    bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
-    assert 'data-qa="rules-tree"' not in page
+    page = (await c.get("/dashboard/rules?item=base")).text
+    table = part_of(page, 'data-qa="rules-table"', "</section>")
     held = fake.rulesets[0]["rules"]
-    for key, kinds in (
-        ("all", {"all"}),
-        ("platforms", {"platform"}),
-        ("teams", {"team", "team_role"}),
-        ("roles", {"role"}),
-        ("agents", {"agent"}),
-    ):
-        n = sum(
-            r["scope_kind"] in kinds or (key == "teams" and r.get("scope_id") == "w1") for r in held
-        )
-        badge = re.search(r'class="badge">(\d+)<', chip_of(bar, key))
-        assert (int(badge[1]) if badge else 0) == n, key
-    assert "also counted under Agents" in chip_of(bar, "teams").split(">")[0]
-    assert "also counted under Teams" in chip_of(bar, "agents").split(">")[0]
-    teams = menu(bar, "teams")
-    own = sum(r["scope_kind"] in ("team", "team_role") or r.get("scope_id") == "w1" for r in held)
-    assert f'<span class="badge">{own}</span>' in part_of(
-        teams, 'data-qa="rules-team-pick" data-qa-id="alpha"', "</button>"
+    assert table.count('data-qa="rule"') == len(
+        held
+    )  # no filter: the rules of every layer, in one table
+    for applies in ("Claude Code", "Alpha team", "Alpha team · Leads", "gone-1", "w1"):
+        assert f"Applies to </span>{applies}</span>" in table, applies
+    assert (
+        table.index("Claude Code</span>")
+        < table.index("Alpha team</span>")
+        < table.index("w1</span>")
     )
-    for layer in ("team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer", "agent:w1"):
-        assert f'data-layer="{layer}"' in teams, layer
-    assert 'data-layer="agent:w2"' not in teams  # not a member
-    leads = part_of(teams, 'data-layer="team_role:alpha:lead"', "</a>")
-    assert "<span>Leads</span>" in leads and '<span class="badge">1</span>' in leads
-    assert "Roles (all teams)" in menu(bar, "roles")
-    assert 'data-layer="role:engineer"' in menu(bar, "roles")
-    agents = menu(bar, "agents")
-    assert 'data-qa="rules-agents-filter"' in agents
-    # agents in no team first, then the gone one that still has a rule, then members with their team beside them
-    order = [agents.index(f'data-layer="agent:{a}"') for a in ("w2", "gone-1", "w1")]
+    pick = select_of(page)
+    for layer in (
+        "all", "platform:claude_code", "team:alpha", "team_role:alpha:lead", "team_role:alpha:engineer",
+        "agent:w1", "agent:w2", "agent:gone-1", "role:engineer",
+    ):  # fmt: skip
+        assert f'value="{layer}"' in pick, layer
+    assert pick.count('value="agent:w1"') == 1  # a member is offered once, under the team
+    assert 'label="Team Alpha team"' in pick and 'label="Roles (all teams)"' in pick
+    assert "w1 (member)" in pick
+    order = [
+        pick.index(f'value="agent:{a}"') for a in ("w2", "gone-1")
+    ]  # in no team, then the gone one with a rule
     assert order == sorted(order)
-    assert 'w1 <small class="muted">Alpha team</small>' in agents
-    assert bar.count('aria-expanded="false" aria-controls=') == 4  # chips are buttons, menus closed
-    assert " hidden>" in teams[: teams.index("<h5>")]
+    assert 'value="all" selected' in pick  # no filter: Everyone is where a new rule goes
     assert (await c.get("/dashboard/static/rules.js")).status_code == 200
 
 
-async def test_the_selected_layer_comes_from_the_url_and_marks_its_chip_and_trail(hub, fake):
+async def test_the_layer_in_the_address_narrows_the_table_and_preselects_where_a_rule_goes(
+    hub, fake
+):
     await team(hub)
     c = await login(hub)
-    for layer, chip, trail in (
-        ("all", "all", ["Everyone"]),
-        ("platform:claude_code", "platforms", ["Platforms", "Claude Code"]),
-        ("team:alpha", "teams", ["Teams", "Alpha team", "Whole team"]),
-        ("team_role:alpha:lead", "teams", ["Teams", "Alpha team", "Leads"]),
-        ("role:engineer", "roles", ["Roles (all teams)", "engineer"]),
-        ("agent:w1", "teams", ["Teams", "Alpha team", "w1"]),
-        ("agent:w2", "agents", ["Agents", "w2"]),
+    for layer, keys, said in (
+        ("all", set(), "Everyone"),
+        ("platform:claude_code", {"compact_at_pct"}, "Claude Code"),
+        ("team:alpha", {"no_subagents"}, "Alpha team"),
+        ("agent:w1", {"custom:house-style"}, "w1"),
+        ("agent:w2", set(), "w2"),
     ):
-        page = (await c.get("/dashboard/rules/base", params={"layer": layer})).text
-        bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
-        marked = re.findall(r'class="r-chip on"[^>]*data-qa-id="(\w+)"', bar)
-        assert marked == [chip], layer
-        said = re.sub(
-            r"<[^>]+>", "", part_of(bar, 'data-qa="rules-trail">', "</p>").split(">", 1)[1]
-        )
-        assert [x.strip() for x in said.removeprefix("Editing:").split("›")] == trail, layer
-        current = re.findall(r'aria-current="true"[^>]*data-layer="([^"]+)"', bar)
-        assert current and set(current) == {layer}, layer
-        assert f'name="layer" value="{layer}"' in page  # every form writes the same layer back
+        page = (await c.get("/dashboard/rules?item=base", params={"layer": layer})).text
+        table = part_of(page, 'data-qa="rules-table"', "</section>")
+        assert set(re.findall(r'data-qa="rule" data-qa-id="([^"]+)"', table)) == keys, layer
+        assert f'<option value="{layer}" selected>' in select_of(page), layer
+        assert 'data-qa="rules-who"' in page and 'data-qa="rules-show-all"' in page
+        assert f">{said}</b>" in page, layer  # the line says which layer the table is narrowed to
+        assert f'name="show" value="{layer}"' in page  # every change comes back to the same view
+    # without it: every rule, and no "only" line
+    page = (await c.get("/dashboard/rules?item=base")).text
+    assert 'data-qa="rules-who"' not in page and 'name="show" value=""' in page
+    # the old address of one layer of a preset lands on the same view
+    r = await c.get("/dashboard/rules/base?layer=agent%3Aw1")
+    assert r.status_code == 303
+    assert r.headers["location"] == "/dashboard/rules?item=base&layer=agent%3Aw1"
+    r = await c.get("/dashboard/rules/base")
+    assert r.headers["location"] == "/dashboard/rules?item=base"
 
 
 async def test_names_stand_alone_and_the_id_is_in_the_hover_title(hub, fake):
@@ -512,14 +527,14 @@ async def test_names_stand_alone_and_the_id_is_in_the_hover_title(hub, fake):
         await w.execute("UPDATE agents SET display_name='Engineer 1 (Alpha team)' WHERE id='w1'")
         await w.execute("UPDATE agents SET display_name='w1' WHERE id='w2'")  # poses as w1
     c = await login(hub)
-    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
-    bar = part_of(page, 'data-qa="rules-bar"', "</nav>")
-    mine = part_of(menu(bar, "teams"), 'data-layer="agent:w1"', "</a>")
-    assert "<span>Engineer 1</span>" in mine and "(w1)" not in mine
-    assert 'title="w1" data-layer="agent:w1"' in bar
+    page = (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
+    pick = select_of(page)
+    assert ">Engineer 1 (member)</option>" in pick and "(w1)" not in part_of(
+        pick, 'value="agent:w1"', "</option>"
+    )
     assert 'data-qa="rules-layer-title" title="w1">Engineer 1<' in page
-    assert ">Applies to Engineer 1 only.</p>" in page
-    assert "<span>w1 (w2)</span>" in menu(bar, "agents")  # never a bare name that is another's id
+    assert ">Applies to Engineer 1 only.</span>" in page
+    assert ">w1 (w2)</option>" in pick  # never a bare name that is another's id
 
 
 def test_short_labels_drop_the_team_suffix_but_never_mislead():
@@ -552,14 +567,14 @@ async def test_each_layer_is_named_exactly_where_a_rule_is_added(hub, fake):
     await team(hub)
     c = await login(hub)
     for layer, said in (
-        ("team:alpha", "to Alpha team<"),
-        ("team_role:alpha:lead", "to Alpha team · Leads<"),
-        ("role:engineer", "to role engineer in all teams<"),
-        ("agent:w1", "to w1<"),
-        ("all", "to Everyone<"),
+        ("team:alpha", "Whole team"),
+        ("team_role:alpha:lead", "Leads"),
+        ("role:engineer", "engineer"),
+        ("agent:w1", "w1 (member)"),
+        ("all", "Everyone"),
     ):
-        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
-        assert said in part_of(page, 'data-qa="rules-add-title"', "</span>") + "<", layer
+        page = (await c.get(f"/dashboard/rules?item=base&layer={layer}")).text
+        assert f'<option value="{layer}" selected>{said}</option>' in select_of(page), layer
 
 
 async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
@@ -575,8 +590,8 @@ async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
         ("role:engineer", "Applies to every agent with the role engineer, in any team (1)."),
         ("agent:w2", "Applies to w2 only."),
     ):
-        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
-        assert f">{said}</p>" in page, layer
+        page = (await c.get(f"/dashboard/rules?item=base&layer={layer}")).text
+        assert f">{said}</span>" in page, layer
     # an expired agent is named as such and counted nowhere
     async with hub.app.state.db.write() as w:
         await w.execute("UPDATE agents SET expires_at='2000-01-01T00:00:00Z' WHERE id='w1'")
@@ -590,8 +605,8 @@ async def test_every_layer_says_in_one_line_which_agents_it_is_about(hub, fake):
         ),
         ("agent:w1", "Applies to w1 only (expired, so none today)."),
     ):
-        page = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
-        assert f">{said}</p>" in page, layer
+        page = (await c.get(f"/dashboard/rules?item=base&layer={layer}")).text
+        assert f">{said}</span>" in page, layer
 
 
 def test_a_team_goes_by_its_name_alone():
@@ -620,7 +635,7 @@ async def test_a_rule_for_one_teams_leads_says_whom_it_reaches_then_writes_that_
     fake.rulesets[0]["rules"].append(
         rule("r9", "base", "compact_at_pct", 30, "team_role", "alpha:lead")
     )
-    landing = (await c.get("/dashboard/rules")).text
+    landing = (await c.get("/dashboard/rules?item=exceptions")).text
     exceptions = part_of(landing, 'aria-label="Exceptions"', "</section>")
     assert "Alpha team · Leads" in exceptions
     r = await c.post(
@@ -640,12 +655,12 @@ async def test_floors_lock_reach_and_an_archived_target(hub, fake):
             "INSERT INTO teams(id,name,host,status,created_at,updated_at) VALUES ('old','Old team','mini','archived','t','t')"
         )
     c = await login(hub)
-    page = (await c.get("/dashboard/rules")).text
-    floors = page[page.index('aria-label="Locked floors"') : page.index('aria-label="Exceptions"')]
-    always, only = floors.split("Only while a mode is active")
+    page = (await c.get("/dashboard/rules?item=always")).text
+    floors = part_of(page, 'aria-label="Locked floors"', "</section>")
+    always, only = floors.split("Only while a preset is active")
     assert "No subagents" in always and "Notifying the owner" not in always
     assert "Notifying the owner" in only and "only while Overnight build is active" in only
-    night = (await c.get("/dashboard/rules/night")).text
+    night = (await c.get("/dashboard/rules?item=night")).text
     assert '<option value="team:old" selected>Old team (archived)</option>' in night
     await c.post(
         "/dashboard/rules-do/base/rule-remove",
@@ -723,7 +738,7 @@ def composer(page: str) -> str:
 async def test_the_composer_is_closed_by_default_and_there_is_one_add_form(hub, fake):
     await team(hub)
     c = await login(hub)
-    page = (await c.get("/dashboard/rules/base")).text
+    page = (await c.get("/dashboard/rules?item=base")).text
     assert '<details class="r-add" data-qa="rules-add">' in page  # no `open`
     assert page.count('data-qa="rule-add"') == 1 and "Custom rule (free text" not in page
     assert (
@@ -732,7 +747,7 @@ async def test_the_composer_is_closed_by_default_and_there_is_one_add_form(hub, 
     assert 'list="r-catalog"' in composer(page) and "Effective for" not in page
     assert (
         '<details class="r-add" data-qa="rules-add-window">'
-        in (await c.get("/dashboard/rules/night")).text
+        in (await c.get("/dashboard/rules?item=night")).text
     )
     assert "style=" not in page and "<script>" not in page  # CSP: neither would run
 
@@ -740,8 +755,8 @@ async def test_the_composer_is_closed_by_default_and_there_is_one_add_form(hub, 
 async def test_the_add_search_leaves_out_what_this_layer_already_sets(hub, fake):
     await team(hub)
     c = await login(hub)
-    everyone = composer((await c.get("/dashboard/rules/base?layer=all")).text)
-    here = composer((await c.get("/dashboard/rules/base?layer=platform:claude_code")).text)
+    everyone = composer((await c.get("/dashboard/rules?item=base")).text)
+    here = composer((await c.get("/dashboard/rules?item=base&layer=platform:claude_code")).text)
     assert 'data-key="compact_at_pct"' in everyone and 'data-key="compact_at_pct"' not in here
     assert (
         'data-key="no_subagents"' in here
@@ -749,7 +764,7 @@ async def test_the_add_search_leaves_out_what_this_layer_already_sets(hub, fake)
     )
     # set only for one repo: still offered, so the unconditioned rule can be added
     fake.rulesets[0]["rules"][0]["conditions"] = {"repo": "x"}
-    again = (await c.get("/dashboard/rules/base?layer=platform:claude_code")).text
+    again = (await c.get("/dashboard/rules?item=base&layer=platform:claude_code")).text
     assert 'data-key="compact_at_pct"' in composer(again) and ">repo x</span>" in again
     assert 'class="r-val">55%</span>' in again
 
@@ -757,7 +772,7 @@ async def test_the_add_search_leaves_out_what_this_layer_already_sets(hub, fake)
 async def test_a_custom_reminder_is_added_through_the_same_form(hub, fake):
     await team(hub)
     c = await login(hub)
-    form = composer((await c.get("/dashboard/rules/base?layer=all")).text)
+    form = composer((await c.get("/dashboard/rules?item=base")).text)
     assert 'name="custom_name"' in form and 'data-qa="rule-custom"' in form
     sent = {
         "layer": "all",
@@ -785,7 +800,7 @@ async def test_a_reminder_in_another_script_gets_a_generated_name(hub, fake):
 async def test_a_reminder_is_edited_in_a_multi_line_box_and_keeps_its_lines(hub, fake):
     await team(hub)
     c = await login(hub)
-    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    page = (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
     row = part_of(page, 'data-rule="custom:house-style"', 'data-qa="rule-remove"')
     assert "<textarea" in row and 'type="text" data-qa="rule-value"' not in row
     words = "\r\n".join(["a" * 249, "b" * 250])  # 500 characters as the box counts them
@@ -801,13 +816,13 @@ async def test_removing_a_rule_is_confirmed_in_its_own_row(hub, fake):
     await team(hub)
     c = await login(hub)
     post = "/dashboard/rules-do/base/rule-remove"
-    form = {"layer": "team:alpha", "rule_id": "r2", "inline": "1"}
+    form = {"layer": "team:alpha", "show": "team:alpha", "rule_id": "r2", "inline": "1"}
     got = (await c.post(post, data=form, headers=HX)).text
     row = part_of(got, 'data-qa="rule-remove-confirm">', ">Keep</a>")
     assert "Remove No subagents?" in row and "Affects 1 agent</strong>: w1" in row
     assert (
         'name="confirm" value="yes"' in row
-        and 'href="/dashboard/rules/base?layer=team%3Aalpha"' in row
+        and 'href="/dashboard/rules?item=base&amp;layer=team%3Aalpha"' in row
     )
     assert (
         'data-qa="rules-confirm"' not in got and fake.writes() == []
@@ -825,7 +840,7 @@ async def test_an_agent_layer_lists_what_it_inherits_and_from_where(hub, fake):
         {"key": "custom:house-style", "title": "house-style", "value": HOSTILE, "locked": False, "enforcement": "reminder",
          "source": {"ruleset": "base", "scope_kind": "agent", "scope_id": "w1"}, "overridden": []},
     ]  # fmt: skip
-    page = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    page = (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
     group = part_of(page, 'data-qa="rules-inherited">', "</section>")
     assert (
         "from preset Overnight build (Alpha team)" in group
@@ -840,9 +855,127 @@ async def test_an_agent_layer_lists_what_it_inherits_and_from_where(hub, fake):
     # only an agent has the group, and nothing else asks the resolver
     for layer in ("all", "team:alpha", "platform:claude_code", "agent:gone"):
         fake.calls.clear()
-        other = (await c.get(f"/dashboard/rules/base?layer={layer}")).text
+        other = (await c.get(f"/dashboard/rules?item=base&layer={layer}")).text
         assert 'data-qa="rules-inherited"' not in other, layer
         assert not [x for x in fake.calls if x[1] == "/preview"], layer
     fake.fail[("GET", "/preview")] = view.ApiError(502, "the resolver is away")
-    broken = (await c.get("/dashboard/rules/base?layer=agent:w1")).text
+    broken = (await c.get("/dashboard/rules?item=base&layer=agent:w1")).text
     assert "the resolver is away" in broken and "Nothing else applies" not in broken
+
+
+async def test_a_new_preset_opens_in_the_pane_and_its_address_follows(hub, fake):
+    c = await login(hub)
+    r = await c.post(
+        "/dashboard/rules-do/rulesets",
+        data={"name": "Locked down", "description": "x", "item": "base"},
+        headers=HX,
+    )
+    assert "Preset created." in r.text and 'data-qa="rules-title">Locked down<' in r.text
+    assert 'data-preset="locked-down"' in r.text and "no schedule · 0 rules" in r.text
+    assert r.headers["HX-Replace-Url"] == "/dashboard/rules?item=locked-down"
+    assert r.headers["HX-Trigger"] == "rules-changed"
+
+
+async def test_duplicate_copies_the_rules_not_the_windows_and_opens_the_copy(hub, fake):
+    await team(hub)
+    c = await login(hub)
+    before = len(fake.rulesets)
+    r = await c.post("/dashboard/rules-do/base/duplicate", headers=HX)
+    assert len(fake.rulesets) == before + 1
+    copy = fake.rulesets[-1]
+    assert (
+        copy["name"] == "Default copy" and copy["is_default"] is False and copy["schedules"] == []
+    )
+    assert [
+        (x["scope_kind"], x["scope_id"], x["rule_key"], x["value"], x["locked"])
+        for x in copy["rules"]
+    ] == [
+        (x["scope_kind"], x["scope_id"], x["rule_key"], x["value"], x["locked"])
+        for x in fake.rulesets[0]["rules"]
+    ]
+    assert "Copied as Default copy" in r.text and 'data-qa="rules-title">Default copy<' in r.text
+    assert r.headers["HX-Replace-Url"] == "/dashboard/rules?item=default-copy"
+    assert not any(
+        c[0] == "POST" and c[1] == "/activate" for c in fake.calls
+    )  # a copy is not switched on
+    fake.fail[("POST", "/rulesets")] = view.ApiError(409, "that name is taken")
+    r = await c.post("/dashboard/rules-do/base/duplicate", headers=HX)
+    assert "Nothing copied. that name is taken" in r.text and len(fake.rulesets) == before + 1
+    anon = client(hub.app)
+    assert (await anon.post("/dashboard/rules-do/base/duplicate", headers=HX)).status_code == 401
+    assert (await c.post("/dashboard/rules-do/base/duplicate")).status_code == 403  # no CSRF header
+
+
+async def test_a_preset_pane_has_when_it_runs_and_the_switch_and_the_default_has_neither_window_nor_switch(
+    hub, fake
+):
+    c = await login(hub)
+    night = (await c.get("/dashboard/rules?item=night")).text
+    when = part_of(night, 'data-qa="rules-when"', "</section>")
+    assert "Every night 11:00 PM – 8:00 AM" in when and "Add window" in when
+    assert 'data-qa="rules-switch"' in when and 'name="ruleset" value="night"' in when
+    assert "Until (optional, Central time)" in when and "Activate…" in when
+    assert "A change made by hand wins until its end time" in when
+    assert 'data-qa="rules-rename"' in night and 'data-qa="rules-duplicate"' in night
+    base = (await c.get("/dashboard/rules?item=base")).text
+    assert "Always: Default has no schedule." in base
+    assert 'data-qa="rules-switch"' not in base and 'data-qa="rules-rename"' not in base
+    assert 'data-qa="rules-duplicate"' in base
+
+
+async def test_the_active_preset_is_marked_in_the_list_and_back_to_default_keeps_the_item(
+    hub, fake
+):
+    c = await login(hub)
+    nav = lambda page: part_of(page, 'data-qa="rules-nav"', "</nav>")  # noqa: E731
+    assert nav((await c.get("/dashboard/rules")).text).count(">Active<") == 1  # Default
+    await c.post(
+        "/dashboard/rules-do/activate",
+        data={"ruleset": "night", "target": "all", "confirm": "yes"},
+        headers=HX,
+    )
+    page = (await c.get("/dashboard/rules?item=night")).text
+    assert "Overnight build in force" in page and nav(page).count(">Active<") == 1
+    assert part_of(nav(page), 'data-qa-id="night"', "</a>").count(">Active<") == 1
+    assert 'name="item" value="night"' in page  # Back to default… knows where it was pressed
+    r = await c.post(
+        "/dashboard/rules-do/deactivate", data={"target": "all", "item": "night"}, headers=HX
+    )
+    ask = part_of(r.text, 'data-qa="rules-confirm"', "</section>")
+    assert 'name="item" value="night"' in ask and 'name="confirm" value="yes"' in ask
+    assert r.headers["HX-Replace-Url"] == "/dashboard/rules?item=night"
+
+
+async def test_every_change_keeps_the_view_it_was_made_in_and_a_bad_item_is_never_swapped_in(
+    hub, fake
+):
+    await team(hub)
+    c = await login(hub)
+    form = {
+        "layer": "agent:w1",
+        "show": "agent:w1",
+        "rule_key": "compact_at_pct",
+        "value": "40",
+        "confirm": "yes",
+    }
+    r = await c.post("/dashboard/rules-do/base/rule", data=form, headers=HX)
+    assert r.headers["HX-Replace-Url"] == "/dashboard/rules?item=base&layer=agent%3Aw1"
+    assert 'data-qa="rules-who"' in r.text
+    r = await c.post("/dashboard/rules-do/base/rule", data={**form, "show": ""}, headers=HX)
+    assert (
+        r.headers["HX-Replace-Url"] == "/dashboard/rules?item=base"
+        and 'data-qa="rules-who"' not in r.text
+    )
+    r = await c.get("/dashboard/rules?item=nothing-here")
+    assert "That item does not exist any more" in r.text
+
+
+async def test_the_phone_gets_a_select_for_the_list_and_no_page_needs_script_to_use_it(hub, fake):
+    c = await login(hub)
+    page = (await c.get("/dashboard/rules?item=night")).text
+    jump = part_of(page, 'data-qa="rules-jump"', "</form>")
+    assert 'method="get" action="/dashboard/rules"' in page and 'name="item"' in jump
+    assert '<option value="night" selected>Overnight build</option>' in jump
+    for item in ("base", "always", "exceptions", "violations"):
+        assert f'<option value="{item}"' in jump, item
+    assert 'class="r-go"' in jump  # works without script: the Show button

@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
@@ -37,33 +37,35 @@ async def _chrome(request: Request, ctx: AuthContext) -> dict[str, Any]:
     }
 
 
-async def _landing(request: Request, note: str = "", bad: bool = False) -> dict[str, Any]:
-    try:
-        data = await view.landing(request, get_db(request))
-    except view.ApiError as e:
-        data = {"down": e.message}
-    return {**data, "note": note, "bad": bad}
+def _where(item: str, layer: str = "") -> str:
+    """The address of one item of the screen: a reload or Back keeps it."""
+    url = f"/dashboard/rules?item={quote(item, safe='')}" if item else "/dashboard/rules"
+    return url + (f"&layer={quote(layer, safe='')}" if layer and item else "")
 
 
-async def _editor(
-    request: Request, ruleset_id: str, layer: str, note: str = "", bad: bool = False, **extra: Any
+async def _page(
+    request: Request, item: str, layer: str = "", note: str = "", bad: bool = False, **extra: Any
 ) -> dict[str, Any]:
     try:
-        data = await view.editor(request, get_db(request), ruleset_id, layer)
+        data = await view.page(request, get_db(request), item, layer)
     except view.ApiError as e:
-        data = {"down": e.message}
+        data = {"down": e.message, "item": item}
     return {**data, "note": note, "bad": bad, **extra}
 
 
-async def _landing_body(request: Request, note: str = "", bad: bool = False) -> HTMLResponse:
-    return render(request, "console/_rules_home.html", **await _landing(request, note, bad))
-
-
-async def _editor_body(
-    request: Request, ruleset_id: str, layer: str, note: str = "", bad: bool = False, **extra: Any
+async def _body(
+    request: Request,
+    item: str,
+    layer: str = "",
+    note: str = "",
+    bad: bool = False,
+    **extra: Any,
 ) -> HTMLResponse:
-    ctx = await _editor(request, ruleset_id, layer, note, bad, **extra)
-    return render(request, "console/_rules_editor.html", **ctx)
+    """The whole screen again (htmx swaps #rules-root) with the item still selected, and its address kept."""
+    ctx = await _page(request, item, layer, note, bad, **extra)
+    out = render(request, "console/_rules_home.html", **ctx)
+    out.headers["HX-Replace-Url"] = _where(ctx.get("item", item), ctx.get("layer", layer))
+    return out
 
 
 def _refused(message: str) -> HTMLResponse:
@@ -81,7 +83,11 @@ async def _viewed(request: Request, ctx: AuthContext, what: str) -> None:
 
 
 @router.get("/rules", response_class=HTMLResponse)
-async def rules_page(request: Request) -> Response:
+async def rules_page(
+    request: Request,
+    item: str = Query(default="", max_length=64),
+    layer: str = Query(default="", max_length=160),
+) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
@@ -90,7 +96,7 @@ async def rules_page(request: Request) -> Response:
         request,
         "console/rules.html",
         gd=await gates_router.data(request),
-        **await _landing(request),
+        **await _page(request, item, layer),
         **await _chrome(request, got),
     )
 
@@ -99,14 +105,13 @@ async def rules_page(request: Request) -> Response:
 async def editor_page(
     request: Request,
     ruleset_id: str,
-    layer: str = Query(default="all", max_length=160),
+    layer: str = Query(default="", max_length=160),
 ) -> Response:
+    """The old address of one preset (and of one layer of it, which the agent drawer links to): the same item, in the screen."""
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
-    await _viewed(request, got, "rules.editor")
-    ctx = await _editor(request, ruleset_id, layer)
-    return render(request, "console/rules_editor.html", **ctx, **await _chrome(request, got))
+    return RedirectResponse(_where(view.seg(ruleset_id), layer), status_code=303)
 
 
 @router.get("/fragments/rules-pill", response_class=HTMLResponse)
@@ -124,6 +129,7 @@ async def _ask_switch(
     verb: str,
     fields: list[tuple[str, str]],
     until: str = "",
+    item: str = "",
 ) -> HTMLResponse:
     ask = await view.switch_preview(request, get_db(request), target, ruleset)
     if ruleset is not None:
@@ -132,18 +138,19 @@ async def _ask_switch(
         fields=[*fields, ("confirm", "yes")],
         action=f"/dashboard/rules-do/{verb}",
         button="Switch",
-        cancel="/dashboard/rules",
+        cancel=_where(item),
     )
-    page = await _landing(request)
-    return render(request, "console/_rules_home.html", **page, ask=ask)
+    return await _body(request, item, ask=ask)
 
 
-async def _switch(request: Request, path: str, body: dict[str, Any], done: str) -> HTMLResponse:
+async def _switch(
+    request: Request, path: str, body: dict[str, Any], done: str, item: str = ""
+) -> HTMLResponse:
     try:
         await view.api(request, "POST", path, json=body)
     except view.ApiError as e:
-        return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
-    page = await _landing_body(request, done)
+        return await _body(request, item, "", f"Nothing changed. {e.message}", bad=True)
+    page = await _body(request, item, "", done)
     page.headers["HX-Trigger"] = "rules-changed"  # the top-bar pill refreshes at once
     return page
 
@@ -165,18 +172,21 @@ async def activate(
         ends = view.until_of(until)
         if confirm != "yes":
             fields = [("ruleset", ruleset), ("target", target), ("until", until)]
-            return await _ask_switch(request, target, ruleset, "activate", fields, until)
+            return await _ask_switch(request, target, ruleset, "activate", fields, until, ruleset)
     except view.ApiError as e:
-        return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
+        return await _body(request, ruleset, "", f"Nothing changed. {e.message}", bad=True)
     if ends:
         body["until"] = ends
-    return await _switch(request, "/activate", body, "Switched. Agents get the new rules now.")
+    return await _switch(
+        request, "/activate", body, "Switched. Agents get the new rules now.", ruleset
+    )
 
 
 @router.post("/rules-do/deactivate", response_class=HTMLResponse)
 async def deactivate(
     request: Request,
     target: str = Form(default="", max_length=80),
+    item: str = Form(default="", max_length=64),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
@@ -185,10 +195,11 @@ async def deactivate(
         return _refused(view.STALE)
     if confirm != "yes":
         try:
-            return await _ask_switch(request, target, None, "deactivate", [("target", target)])
+            fields = [("target", target), ("item", item)]
+            return await _ask_switch(request, target, None, "deactivate", fields, "", item)
         except view.ApiError as e:
-            return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
-    return await _switch(request, "/deactivate", {"target": target}, "Back to default.")
+            return await _body(request, item, "", f"Nothing changed. {e.message}", bad=True)
+    return await _switch(request, "/deactivate", {"target": target}, "Back to default.", item)
 
 
 @router.post("/rules-do/rulesets", response_class=HTMLResponse)
@@ -196,14 +207,53 @@ async def new_ruleset(
     request: Request,
     name: str = Form(default="", max_length=60),
     description: str = Form(default="", max_length=300),
+    item: str = Form(default="", max_length=64),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
-    return await _switch(
-        request,
-        "/rulesets",
-        {"name": name.strip(), "description": description.strip()},
-        "Preset created. Press Edit to add its rules.",
+    try:
+        made = await view.api(
+            request,
+            "POST",
+            "/rulesets",
+            json={"name": name.strip(), "description": description.strip()},
+        )
+    except view.ApiError as e:
+        return await _body(request, item, "", f"Nothing changed. {e.message}", bad=True)
+    new = str((made or {}).get("id") or "") if isinstance(made, dict) else ""
+    page = await _body(request, new or item, "", "Preset created. Add its rules below.")
+    page.headers["HX-Trigger"] = "rules-changed"
+    return page
+
+
+@router.post("/rules-do/{ruleset_id}/duplicate", response_class=HTMLResponse)
+async def duplicate(
+    request: Request, ruleset_id: str, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """A new preset holding a copy of this one's rules (windows are not copied: two would overlap). Not live until switched on."""
+    auth.check_csrf(request)
+    try:
+        src = await view.api(request, "GET", f"/rulesets/{view.seg(ruleset_id)}")
+        made = await view.api(
+            request,
+            "POST",
+            "/rulesets",
+            json={"name": f"{src['name']} copy"[:60], "description": src.get("description") or ""},
+        )
+        new = str(made["id"])
+        for r in src.get("rules") or []:
+            body: dict[str, Any] = {
+                k: r[k] for k in ("rule_key", "value", "locked", "conditions", "note") if k in r
+            }
+            body["scope_kind"] = r["scope_kind"]
+            if r.get("scope_id"):
+                body["scope_id"] = r["scope_id"]
+            await view.api(request, "POST", f"/rulesets/{view.seg(new)}/rules", json=body)
+    except (view.ApiError, KeyError) as e:
+        why = e.message if isinstance(e, view.ApiError) else "the copy was not made"
+        return await _body(request, ruleset_id, "", f"Nothing copied. {why}", bad=True)
+    return await _body(
+        request, new, "", f"Copied as {made['name']}. It is off until you switch it on."
     )
 
 
@@ -223,21 +273,16 @@ async def remove_exception(
                 fields=[("rule_id", rule_id), ("confirm", "yes")],
                 action="/dashboard/rules-do/remove-exception",
                 button="Remove",
-                cancel="/dashboard/rules",
+                cancel=_where("exceptions"),
             )
-            page = await _landing(request)
-            return render(request, "console/_rules_home.html", **page, ask=ask)
+            return await _body(request, "exceptions", ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
-        return await _landing_body(request, f"Nothing changed. {e.message}", bad=True)
-    return await _landing_body(request, "Exception removed.")
+        return await _body(request, "exceptions", "", f"Nothing changed. {e.message}", bad=True)
+    return await _body(request, "exceptions", "", "Exception removed.")
 
 
 # ---------------------------------------------------------------------------------------------- the editor
-def _layer_url(ruleset_id: str, layer: str) -> str:
-    return f"/dashboard/rules/{view.seg(ruleset_id)}?layer={quote(layer, safe='')}"
-
-
 def _conditions(repo: str, machine: str) -> dict[str, str]:
     return {k: v.strip() for k, v in (("repo", repo), ("machine", machine)) if v.strip()}
 
@@ -260,6 +305,7 @@ async def save_rule(
     request: Request,
     ruleset_id: str,
     layer: str = Form(default="", max_length=160),
+    show: str = Form(default="", max_length=160),
     rule_id: str = Form(default="", max_length=64),
     rule_key: str = Form(default="", max_length=80),
     custom_name: str = Form(default="", max_length=60),
@@ -293,7 +339,7 @@ async def save_rule(
                 request, get_db(request), kind, scope_id, conditions, bool(locked)
             )
             fields = [
-                ("layer", layer), ("rule_id", rule_id), ("rule_key", key), ("value", value), ("locked", locked),
+                ("layer", layer), ("show", show), ("rule_id", rule_id), ("rule_key", key), ("value", value), ("locked", locked),
                 ("repo", repo), ("machine", machine), ("note", note), ("confirm", "yes"),
             ]  # fmt: skip
             ask = {
@@ -303,9 +349,9 @@ async def save_rule(
                 "fields": fields,
                 "action": f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule",
                 "button": "Apply",
-                "cancel": _layer_url(ruleset_id, layer),
+                "cancel": _where(ruleset_id, show),
             }
-            return await _editor_body(request, ruleset_id, layer, ask=ask)
+            return await _body(request, ruleset_id, show, ask=ask)
         body: dict[str, Any] = {
             "value": parsed,
             "locked": bool(locked),
@@ -322,10 +368,8 @@ async def save_rule(
     except view.ApiError as e:
         if _failed(e):
             return _refused(e.message)
-        return await _editor_body(
-            request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
-        )
-    return await _editor_body(request, ruleset_id, layer, "Saved.")
+        return await _body(request, ruleset_id, show, f"Nothing changed. {e.message}", bad=True)
+    return await _body(request, ruleset_id, show, "Saved.")
 
 
 @router.post("/rules-do/{ruleset_id}/rule-remove", response_class=HTMLResponse)
@@ -333,6 +377,7 @@ async def remove_rule(
     request: Request,
     ruleset_id: str,
     layer: str = Form(default="", max_length=160),
+    show: str = Form(default="", max_length=160),
     rule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
     inline: str = Form(default="", max_length=4),
@@ -350,23 +395,21 @@ async def remove_rule(
             ruleset, _ = await view.find_rule(request, rule_id)
             ask = await view.rule_removal(request, get_db(request), ruleset, rule)
             ask.update(
-                fields=[("layer", layer), ("rule_id", rule_id), ("confirm", "yes")],
+                fields=[("layer", layer), ("show", show), ("rule_id", rule_id), ("confirm", "yes")],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule-remove",
                 button="Remove",
-                cancel=_layer_url(ruleset_id, layer),
+                cancel=_where(ruleset_id, show),
             )
             if inline:
                 removing = {**ask, "id": rule_id}
-                return await _editor_body(request, ruleset_id, layer, removing=removing)
-            return await _editor_body(request, ruleset_id, layer, ask=ask)
+                return await _body(request, ruleset_id, show, removing=removing)
+            return await _body(request, ruleset_id, show, ask=ask)
         await view.api(request, "DELETE", f"/rules/{view.seg(rule_id)}")
     except view.ApiError as e:
         if _failed(e):
             return _refused(e.message)
-        return await _editor_body(
-            request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
-        )
-    return await _editor_body(request, ruleset_id, layer, "Rule removed.")
+        return await _body(request, ruleset_id, show, f"Nothing changed. {e.message}", bad=True)
+    return await _body(request, ruleset_id, show, "Rule removed.")
 
 
 @router.post("/rules-do/{ruleset_id}/schedule", response_class=HTMLResponse)
@@ -374,6 +417,7 @@ async def save_schedule(
     request: Request,
     ruleset_id: str,
     layer: str = Form(default="", max_length=160),
+    show: str = Form(default="", max_length=160),
     schedule_id: str = Form(default="", max_length=64),
     days: list[str] = Form(default=[]),
     start: str = Form(default="", max_length=5),
@@ -403,6 +447,7 @@ async def save_schedule(
             ask = await view.schedule_preview(request, get_db(request), ruleset_id, body)
             fields = [
                 ("layer", layer),
+                ("show", show),
                 ("schedule_id", schedule_id),
                 ("start", start),
                 ("end", end),
@@ -413,9 +458,9 @@ async def save_schedule(
                 fields=fields,
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule",
                 button="Save window",
-                cancel=_layer_url(ruleset_id, layer),
+                cancel=_where(ruleset_id, show),
             )
-            return await _editor_body(request, ruleset_id, layer, ask=ask)
+            return await _body(request, ruleset_id, show, ask=ask)
         if schedule_id:
             await view.api(request, "PATCH", f"/schedules/{view.seg(schedule_id)}", json=body)
         else:
@@ -424,8 +469,8 @@ async def save_schedule(
     except view.ApiError as e:
         if _failed(e):
             return _refused(e.message)
-        return await _editor_body(request, ruleset_id, layer, f"Not saved. {e.message}", bad=True)
-    return await _editor_body(request, ruleset_id, layer, "Schedule saved.")
+        return await _body(request, ruleset_id, show, f"Not saved. {e.message}", bad=True)
+    return await _body(request, ruleset_id, show, "Schedule saved.")
 
 
 @router.post("/rules-do/{ruleset_id}/schedule-remove", response_class=HTMLResponse)
@@ -433,6 +478,7 @@ async def remove_schedule(
     request: Request,
     ruleset_id: str,
     layer: str = Form(default="", max_length=160),
+    show: str = Form(default="", max_length=160),
     schedule_id: str = Form(max_length=64),
     confirm: str = Form(default="", max_length=4),
     ctx: AuthContext = Depends(auth.owner),
@@ -444,20 +490,23 @@ async def remove_schedule(
         ask = await view.schedule_removal(request, get_db(request), ruleset_id, schedule_id)
         if confirm != "yes":
             ask.update(
-                fields=[("layer", layer), ("schedule_id", schedule_id), ("confirm", "yes")],
+                fields=[
+                    ("layer", layer),
+                    ("show", show),
+                    ("schedule_id", schedule_id),
+                    ("confirm", "yes"),
+                ],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule-remove",
                 button="Remove window",
-                cancel=_layer_url(ruleset_id, layer),
+                cancel=_where(ruleset_id, show),
             )
-            return await _editor_body(request, ruleset_id, layer, ask=ask)
+            return await _body(request, ruleset_id, show, ask=ask)
         await view.api(request, "DELETE", f"/schedules/{view.seg(schedule_id)}")
     except view.ApiError as e:
         if _failed(e):
             return _refused(e.message)
-        return await _editor_body(
-            request, ruleset_id, layer, f"Nothing changed. {e.message}", bad=True
-        )
-    return await _editor_body(request, ruleset_id, layer, "Schedule removed.")
+        return await _body(request, ruleset_id, show, f"Nothing changed. {e.message}", bad=True)
+    return await _body(request, ruleset_id, show, "Schedule removed.")
 
 
 @router.post("/rules-do/{ruleset_id}/preset", response_class=HTMLResponse)
@@ -465,6 +514,7 @@ async def save_preset(
     request: Request,
     ruleset_id: str,
     layer: str = Form(default="", max_length=160),
+    show: str = Form(default="", max_length=160),
     name: str = Form(default="", max_length=60),
     description: str = Form(default="", max_length=300),
     ctx: AuthContext = Depends(auth.owner),
@@ -481,8 +531,8 @@ async def save_preset(
     except view.ApiError as e:
         if _failed(e):
             return _refused(e.message)
-        return await _editor_body(request, ruleset_id, layer, f"Not saved. {e.message}", bad=True)
-    return await _editor_body(request, ruleset_id, layer, "Saved.")
+        return await _body(request, ruleset_id, show, f"Not saved. {e.message}", bad=True)
+    return await _body(request, ruleset_id, show, "Saved.")
 
 
 @router.post("/rules-do/{ruleset_id}/preset-delete", response_class=HTMLResponse)
@@ -500,12 +550,12 @@ async def delete_preset(
                 fields=[("confirm", "yes")],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/preset-delete",
                 button="Delete preset",
-                cancel=_layer_url(ruleset_id, "all"),
+                cancel=_where(ruleset_id),
             )
-            return await _editor_body(request, ruleset_id, "all", ask=ask)
+            return await _body(request, ruleset_id, "", ask=ask)
         await view.api(request, "DELETE", f"/rulesets/{view.seg(ruleset_id)}")
     except view.ApiError as e:
-        return await _editor_body(request, ruleset_id, "all", f"Not deleted. {e.message}", bad=True)
+        return await _body(request, ruleset_id, "", f"Not deleted. {e.message}", bad=True)
     return HTMLResponse("", headers={"HX-Redirect": "/dashboard/rules"})
 
 
