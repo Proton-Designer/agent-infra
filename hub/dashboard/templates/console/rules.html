@@ -5,3 +5,4 @@
 {% include "console/_rules_home.html" %}
 {% if gd %}{% include "console/_gates.html" %}{% endif %}
 {% endblock %}
+{% block scripts %}<script src="{{ asset('rules.js') }}"></script>{% endblock %}

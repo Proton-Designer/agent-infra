@@ -17,17 +17,20 @@ async def test_the_seeded_rules_show_and_the_pages_answer(hub):
     await worker(hub)
     c = await login(hub)
     page = (await c.get("/dashboard/rules")).text
-    for part in ("Only Default is in force", 'data-preset="default"', 'data-preset="overnight-build"',
+    for part in ("Default in force", 'data-preset="default"', 'data-preset="overnight-build"',
                  'data-preset="at-work"', "Every night 11:00 PM – 8:00 AM · everyone · off",
-                 "Mon–Fri 9:00 AM – 5:00 PM · everyone · off", "Compact at: 55% (Claude Code)"):  # fmt: skip
+                 "Mon–Fri 9:00 AM – 5:00 PM · everyone · off", "Compact at", "55%", "Claude Code"):  # fmt: skip
         assert part in page, part
     assert "not available" not in page
-    editor = (await c.get("/dashboard/rules/overnight-build")).text
+    editor = (await c.get("/dashboard/rules?item=overnight-build")).text
     assert "No questions to the owner" in editor and "Add window" in editor
     got = (await c.get("/dashboard/rules-do/effective?agent=w1", headers=HX)).text
     assert "Compact at" in got and "Claude Code" in got
     tab = (await c.get("/dashboard/agents/w1/rules", headers=HX)).text
-    assert "has not loaded them yet" in tab and "/dashboard/rules/default?layer=agent%3Aw1" in tab
+    assert (
+        "has not loaded them yet" in tab
+        and "/dashboard/rules?item=default&amp;layer=agent%3Aw1" in tab
+    )
 
 
 async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
@@ -53,7 +56,7 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
     r = await c.post(
         "/dashboard/rules-do/deactivate", data={"target": "all", "confirm": "yes"}, headers=HX
     )
-    assert "Only Default is in force" in r.text
+    assert "Default in force" in r.text
     assert (await c.get("/dashboard/fragments/rules-pill")).text.strip() == ""
 
     rule = {"layer": "agent:w1", "rule_key": "report_max_lines", "value": "3", "note": "short"}
@@ -74,12 +77,13 @@ async def test_switch_add_override_schedule_and_remove_through_the_screens(hub):
         "SELECT id FROM rules WHERE rule_key='report_max_lines'"
     )
     assert found is not None
-    assert "Report length: 3 (w1)" in (await c.get("/dashboard/rules")).text
+    exceptions = (await c.get("/dashboard/rules?item=exceptions")).text
+    assert "Report length: 3" in exceptions and "<strong>w1</strong>" in exceptions
     r = await c.post(
         "/dashboard/rules-do/remove-exception", data={"rule_id": found["id"]}, headers=HX
     )
     for part in ("Remove “Report length: 3” from Default?", "Affects 1 agent</strong>: w1", "<h4>Stops</h4>",
-                 "Report length: 3 (w1)"):  # fmt: skip
+                 "<strong>w1</strong>"):  # fmt: skip
         assert part in r.text, part
     assert await hub.app.state.db.fetchone("SELECT 1 FROM rules WHERE id=?", (found["id"],))
     r = await c.post(
@@ -218,7 +222,7 @@ async def test_a_team_leads_rule_saves_through_the_screens_and_reaches_only_that
                 (team, agent, role, role),
             )
     c = await login(hub)
-    form = {"layer": "team_role:agent-hub:lead", "rule_key": "report_max_lines", "value": "3"}
+    form = {"layer": "team_role:agent-hub:lead", "show": "team_role:agent-hub:lead", "rule_key": "report_max_lines", "value": "3"}  # fmt: skip
     r = await c.post("/dashboard/rules-do/default/rule", data=form, headers=HX)
     assert "Affects 1 agent</strong>: w1" in r.text, r.text[:900]
     r = await c.post(
@@ -226,7 +230,7 @@ async def test_a_team_leads_rule_saves_through_the_screens_and_reaches_only_that
     )
     assert "Saved." in r.text and 'data-rule="report_max_lines"' in r.text, r.text[:900]
     assert "agent-hub · Leads" in r.text and "Role: agent-hub" not in r.text
-    assert "Applies to the leads of agent-hub only (1).</p>" in r.text
+    assert "Applies to the leads of agent-hub only (1).</span>" in r.text
     for agent, has in (("w1", True), ("w2", False), ("w3", False)):
         got = (await c.get(f"/dashboard/rules-do/effective?agent={agent}", headers=HX)).text
         assert ("from agent-hub · Leads" in got) is has, agent

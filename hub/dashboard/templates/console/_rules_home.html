@@ -1,78 +1,47 @@
-{# R3: the Rules landing page (presets and modes first). Every name, note and detail is untrusted text: never mark it safe. #}
-<div id="rules-root" data-qa="rules-home" class="wide rules">
+{# RULES-B: the Rules screen. A list on the left (presets, then Always on, Exceptions, Violations), the selected item on the right.
+   Every name, note and detail is untrusted text: never mark it safe. #}
+<div id="rules-root" data-qa="rules-home" class="wide rules r-b">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
-{% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p></section>{% else %}
+{% if down %}<section class="r-card"><p class="muted">{{ down }}</p></section>{% else %}
+<header class="r-top"><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>
+{% if bad_item %}<p class="rules-note bad" role="alert">That item does not exist any more. Showing {{ default_name }}.</p>{% endif %}
 {% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
-
-<section class="r-card r-active" aria-label="Active now">
-<h4>Active now</h4>
+{% if live_now %}<section class="r-card r-active" aria-label="Active now">
 {% for a in live_now %}<div class="r-live">
 <div><div class="r-live-name">{{ a.name }} on {{ a.target_name }}</div>
 <div class="muted">Started {{ a.started }}, {{ a.how }}{% if a.ends %} · ends {{ a.ends }}, then back to {{ default_name }}{% else %} · stays until you change it{% endif %}</div></div>
-<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><button type="submit" data-qa="rules-back-to-default">Back to default…</button></form>
-</div>{% else %}<p class="r-live-name">Only {{ default_name }} is in force.</p>{% endfor %}
-{% if modes %}<form class="r-form r-switch" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
-<label>Switch to<select name="ruleset" aria-label="Mode">{% for id, name in modes %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
-<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
-<label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
-<button type="submit" class="primary">Switch to…</button>
-</form>
-<p class="muted r-hint">{{ owner_note }}</p>{% endif %}
-</section>
+<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><input type="hidden" name="item" value="{{ item }}"><button type="submit" data-qa="rules-back-to-default">Back to default…</button></form>
+</div>{% endfor %}
+<p class="muted r-hint">{{ owner_note }}</p>
+</section>{% endif %}
 
-<div class="r-cols">
-<div class="r-main">
-<section aria-label="Presets">
-<h2>Presets</h2>
-<div class="r-presets">
-{% for p in presets %}<article class="r-card r-preset{{ ' live' if p.live }}" data-preset="{{ p.id }}" data-qa="preset" data-qa-id="{{ p.id }}">
-<div class="r-head"><h3>{{ p.name }}</h3>
-{% if p.live %}<span class="badge r-on">Active: {{ p.live|join(", ") }}</span>{% elif p.is_default %}<span class="badge">Always on</span>{% else %}<span class="badge">Off</span>{% endif %}</div>
-{% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
-<ul class="r-chips">{% for r in p.rules %}<li>{{ r }}</li>{% else %}<li class="muted">No rules yet</li>{% endfor %}</ul>
-{% if not p.is_default %}<div class="muted r-sched">{% for s in p.schedules %}<div>{{ s }}</div>{% else %}<div>No schedule</div>{% endfor %}</div>{% endif %}
-<div class="row">
-{% if not p.is_default %}<details class="r-apply"><summary class="btn">Activate…</summary>
-<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
-<input type="hidden" name="ruleset" value="{{ p.id }}">
-<label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
-<label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
-<button type="submit" class="primary">Activate…</button>
-</form></details>{% endif %}
-<a class="btn" href="/dashboard/rules/{{ p.id|urlencode }}">Edit</a>
-</div>
-</article>{% endfor %}
-</div>
-<details class="r-card r-new"><summary>New preset</summary>
+<div class="r-split">
+<nav class="r-nav" aria-label="Rules" data-qa="rules-nav">
+<h3 class="r-navh">Presets</h3>
+{% for p in presets %}<a class="r-navi{{ ' on' if item == p.id }}" href="/dashboard/rules?item={{ p.id|urlencode }}"{% if item == p.id %} aria-current="page"{% endif %} data-preset="{{ p.id }}" data-qa="preset" data-qa-id="{{ p.id }}">
+<span class="r-navt"><i class="r-dot{{ ' live' if p.active }}" aria-hidden="true"></i><span class="r-navn">{{ p.name }}</span>{% if p.active %}<span class="r-navb">Active</span>{% endif %}</span>
+<span class="r-navs">{{ p.sub }}</span></a>{% endfor %}
+<details class="r-newp" data-qa="rules-new"><summary class="r-newlink">+ New preset</summary>
 <form class="r-form" hx-post="/dashboard/rules-do/rulesets" hx-target="#rules-root" hx-swap="outerHTML">
-<label>Name<input type="text" name="name" required maxlength="60" placeholder="Locked down"></label>
-<label>What it is for<input type="text" name="description" maxlength="300"></label>
-<button type="submit" class="primary">Create</button>
+<input type="hidden" name="item" value="{{ item }}">
+<label class="r-wide">Name<input type="text" name="name" required maxlength="60" placeholder="Locked down"></label>
+<label class="r-wide">What it is for<input type="text" name="description" maxlength="300"></label>
+<div class="r-end"><button type="submit" class="primary">Create</button></div>
 </form></details>
-</section>
+<div class="r-rule-line" aria-hidden="true"></div>
+<h3 class="r-navh">More</h3>
+<a class="r-navi r-navm{{ ' on' if item == 'always' }}" href="/dashboard/rules?item=always"{% if item == 'always' %} aria-current="page"{% endif %} data-qa="rules-more" data-qa-id="always"><span class="r-navn">Always on</span><span class="r-navc">{{ n_locked }} locked</span></a>
+<a class="r-navi r-navm{{ ' on' if item == 'exceptions' }}" href="/dashboard/rules?item=exceptions"{% if item == 'exceptions' %} aria-current="page"{% endif %} data-qa="rules-more" data-qa-id="exceptions"><span class="r-navn">Exceptions</span><span class="r-navc">{{ exceptions|length or "none" }}</span></a>
+<a class="r-navi r-navm{{ ' on' if item == 'violations' }}" href="/dashboard/rules?item=violations"{% if item == 'violations' %} aria-current="page"{% endif %} data-qa="rules-more" data-qa-id="violations"><span class="r-navn">Violations</span>{% if n_violations %}<span class="r-navbadge">{{ n_violations }}{{ "+" if n_violations >= 300 }}</span>{% else %}<span class="r-navc">none</span>{% endif %}</a>
+</nav>
+<form class="r-jump" method="get" action="/dashboard/rules" data-qa="rules-jump"><label>Show<select name="item" aria-label="Show one preset or section">
+<optgroup label="Presets">{% for p in presets %}<option value="{{ p.id }}"{% if item == p.id %} selected{% endif %}>{{ p.name }}{% if p.active %} (active){% endif %}</option>{% endfor %}</optgroup>
+<optgroup label="More"><option value="always"{% if item == 'always' %} selected{% endif %}>Always on</option><option value="exceptions"{% if item == 'exceptions' %} selected{% endif %}>Exceptions</option><option value="violations"{% if item == 'violations' %} selected{% endif %}>Violations</option></optgroup>
+</select></label><button type="submit" class="r-go">Show</button></form>
 
-<section class="r-card" aria-label="Locked floors" data-qa="rules-floors">
-<h2>Always on <span class="muted">locked floors: a mode can make these stricter, never looser</span></h2>
-<ul class="r-chips">{% for r in floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }}{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% else %}<li class="muted">Nothing is locked.</li>{% endfor %}</ul>
-{% if mode_floors %}<h4>Only while a mode is active</h4><ul class="r-chips">{% for r in mode_floors %}<li><a href="/dashboard/rules/{{ r.ruleset|urlencode }}?layer={{ (r.scope_kind ~ (':' ~ r.scope_id if r.scope_id else ''))|urlencode }}">{{ r.chip }}</a> <span class="muted">{{ r.scope }} · only while {{ r.ruleset_name }} is active{% if r.where %} · {{ r.where }}{% endif %}</span></li>{% endfor %}</ul>{% endif %}
-</section>
-
-<section class="r-card" aria-label="Exceptions">
-<h2>Exceptions <span class="muted">rules for a role, one team’s role or one agent</span></h2>
-{% for r in exceptions %}<div class="r-row">
-<div><strong>{{ r.scope }}</strong> · {{ r.chip }} <span class="muted">{{ r.ruleset_name }}{% if r.where %} · {{ r.where }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></div>
-<form hx-post="/dashboard/rules-do/remove-exception" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="rule_id" value="{{ r.id }}"><button type="submit" class="danger">Remove…</button></form>
-</div>{% else %}<p class="muted">No exceptions.</p>{% endfor %}
-</section>
+<div class="r-pane" data-qa="rules-pane" data-qa-id="{{ item }}">
+{% if rs %}{% include "console/_rules_preset.html" %}{% else %}{% include "console/_rules_more.html" %}{% endif %}
 </div>
-
-<aside class="r-card" aria-label="Recent violations">
-<h2>Violations <span class="muted">newest first</span></h2>
-{% for v in violations %}<div class="r-viol">
-<time class="muted" datetime="{{ v.at }}" title="{{ v.at }}">{{ v.when }}</time>
-<div><strong>{{ v.who }}</strong> · {{ v.title }}<div class="muted">{{ v.detail }}{% if v.source %} ({{ v.source }}){% endif %}</div></div>
-</div>{% else %}<p class="muted">None recorded.</p>{% endfor %}
-</aside>
 </div>
 {% endif %}
 </div>
