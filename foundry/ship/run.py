@@ -41,9 +41,16 @@ def _job(repo: str, kind: str, command: list[str]) -> list[str]:
 def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_STEPS}
     env["JARVIS_MUTE"] = "1"
+    # agent-job still records the step's exit for the caller's session, which the step itself does not get. Only a copy of
+    # agent-job that knows the variable (and so removes it) is given it: an older one would pass it on to the step
+    env.pop("AGENT_JOBS_SESSION", None)
+    argv = _job(repo, kind, command)
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid and argv != command and "AGENT_JOBS_SESSION" in Path(argv[0]).read_text():
+        env["AGENT_JOBS_SESSION"] = sid
     with log.open("w") as out:
         return subprocess.run(
-            _job(repo, kind, command), cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
+            argv, cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
         ).returncode == 0  # fmt: skip
 
 

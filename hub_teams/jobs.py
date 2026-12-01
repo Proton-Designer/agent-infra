@@ -43,6 +43,8 @@ USE_LANES = (
 LANES = {"test": "heavy", "build": "heavy", "deploy": "deploy"}  # lane -> slot
 HEAVY = "heavy"
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
+# a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
+RESULT_SESSION = "AGENT_JOBS_SESSION"
 POLL_S = 0.5
 SAY_EVERY_S = 30.0
 USAGE = (
@@ -249,10 +251,10 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
-def _leave_result(command: list[str], rc: int, started: float) -> None:
+def _leave_result(command: list[str], rc: int, started: float, session: str = "") -> None:
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
     exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here."""
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
         return
     try:
@@ -274,6 +276,7 @@ def _leave_result(command: list[str], rc: int, started: float) -> None:
 
 
 def run(lane: str, command: list[str], what: str = "") -> int:
+    session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
     lanes = {name.split("-")[0] for name in held}
@@ -328,7 +331,7 @@ def run(lane: str, command: list[str], what: str = "") -> int:
             return 127
         rc = child.wait()
         rc = 128 - rc if rc < 0 else rc
-        _leave_result(command, rc, started)
+        _leave_result(command, rc, started, session)
         return rc
     except KeyboardInterrupt:
         return 130
