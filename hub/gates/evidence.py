@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -263,20 +264,125 @@ async def on_claims(
     )
 
 
-async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
-    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is missing."""
-    named = [(_plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
-    if not named:
-        return "the verdict names no re-run"
+# what counts as a re-run worth naming: a test, lint, type or QA command, or a script run as one
+_CHECK = re.compile(
+    r"^(?:pytest|ruff|pyright|mypy|npm (?:run )?test|go test|cargo test|make \S*(?:check|test|qa|lint)\S*)\b"
+    r"|^(?:(?:ba|z)?sh )?\S+\.sh\b"
+)
+LINES_MAX = 6
+LINE_MAX = 200
+
+
+async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[Any]:
+    """The reviewer's own commands since the work was handed in for review, oldest first."""
     r = await db.fetchone(
         "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
         " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
         {"t": task_id},
     )
-    rows = await db.fetchall(
-        "SELECT cmd, exit_code FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ?",
+    return await db.fetchall(
+        "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
         (reviewer_id, (r["at"] if r else None) or ""),
     )
+
+
+def _checks_in(command: str) -> list[str]:
+    """The check commands inside a recorded one whose exit status is the recorded one, in words `ran` accepts."""
+    parts: list[list[str]] = [[]]
+    for t in _tokens(command):
+        if t in _OPS:
+            parts.append([])
+        else:
+            parts[-1].append(t)
+    out = []
+    for part in parts:
+        words = _unwrap(part)
+        for i, w in enumerate(words):  # a redirection is not part of what ran
+            if w and set(w) <= set("<>&"):
+                words = words[: i - 1 if i and words[i - 1].isdigit() else i]
+                break
+        line = shlex.join(words)
+        if len(line) <= LINE_MAX and _CHECK.match(line) and ran(command, line):
+            out.append(line)
+    return out
+
+
+async def _card_commits(db: Database, task_id: str) -> tuple[set[str], dict[str, str]]:
+    """(the commits bound to the card and its branch's tip now, {worktree of a watched repository: its HEAD})."""
+    from hub.teams import approval, truth  # lazy: the team modules read the gates
+
+    rows = await db.fetchall(
+        "SELECT sha FROM card_commits WHERE task_id=:t UNION SELECT tip FROM card_branches WHERE task_id=:t"
+        " UNION SELECT worked_tip FROM card_branches WHERE task_id=:t",
+        {"t": task_id},
+    )
+    commits = {r["sha"] for r in rows} | {await approval.current_tip(db, task_id)}
+    trees: dict[str, str] = {}
+    for repo in await truth.repos(db):  # git runs only in these: a recorded path is only compared
+        path = ""
+        for line in (await truth.git(repo, "worktree", "list", "--porcelain") or "").splitlines():
+            key, _, value = line.partition(" ")
+            if key == "worktree":
+                path = os.path.realpath(value)  # noqa: ASYNC240
+            elif key == "HEAD":
+                trees[path] = value
+    return commits - {""}, trees
+
+
+def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
+    """Does something tie this run to the card? A command that changes folder: each folder is a worktree at a commit of the card.
+    Else the commit the run was made at is one."""
+    words = _tokens(row["cmd"])
+    folders = [
+        words[i + 1]
+        for i, w in enumerate(words[:-1])
+        if w == "cd" and (i == 0 or words[i - 1] in _OPS)
+    ]
+    if folders:
+        return all(
+            trees.get(os.path.realpath(os.path.expanduser(f)), "") in commits for f in folders
+        )
+    return row["head"] in commits
+
+
+async def reruns(db: Database, reviewer_id: str, task_id: str) -> list[str]:
+    """The `ran:` lines of a verdict, taken from the ledger: each check the reviewer ran for this card since the hand-in, its
+    last result. A run that nothing ties to the card (their own build, another review) is not one."""
+    last: dict[str, int] = {}
+    commits, trees = await _card_commits(db, task_id)
+    for row in await _since_hand_in(db, reviewer_id, task_id):
+        if row["exit_code"] is None or not _of_the_card(
+            row, commits, trees
+        ):  # unfinished, or another work's
+            continue
+        for line in _checks_in(row["cmd"]):
+            last.pop(line, None)  # newest last
+            last[line] = row["exit_code"]
+    return [f"ran: {line} => {code}" for line, code in list(last.items())[-LINES_MAX:]]
+
+
+async def fill(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
+    """The verdict's note with its `ran:` lines taken from the ledger (exact commands, exit codes) when the reviewer's checks
+    are on record. A line the reviewer typed stays as their note; one the ledger shows with another result stays a `ran:` line,
+    so the re-run check still says so. Nothing on record: the note as it was."""
+    if not gates.ON or not (mine := await reruns(db, reviewer_id, task_id)):
+        return note
+    rows = await _since_hand_in(db, reviewer_id, task_id)
+
+    def typed(m: re.Match[str]) -> str:
+        results = {r["exit_code"] for r in rows if ran(r["cmd"], _plain(m[1]))}
+        wrong = results and int(m[2]) not in results
+        return m[0] if wrong else "own note, " + m[0].strip()
+
+    return "\n".join([*mine, _RAN.sub(typed, note)])
+
+
+async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
+    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is missing."""
+    named = [(_plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
+    if not named:
+        return "the verdict names no re-run"
+    rows = await _since_hand_in(db, reviewer_id, task_id)
     for command, code in named:
         if not any(x["exit_code"] == code and ran(x["cmd"], command) for x in rows):
             return "a re-run it names is not in the reviewer's ledger with that result since the hand-in"

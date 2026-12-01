@@ -142,13 +142,14 @@ async def rollup(
             to, why = "working", f"{done} of {len(states)} child cards complete"
         else:
             continue
+        cards = await _cards(db, (*OPEN, "completed"), parent)
         if to == "completed":
             held = await _own_unfinished(db, parent, after_deploy)
             if held is None:
                 continue  # not known during a deploy: the parent is left as it is
             if held[1]:
                 to, why = held[0], f"{why}, but {held[1]}"
-        for card in await _cards(db, (*OPEN, "completed"), parent):
+        for card in cards:
             if (
                 card.state != to
                 and not card.blocked
@@ -166,10 +167,10 @@ async def _own_unfinished(db: Database, card_id: str, after_deploy: bool) -> tup
     if review.verdict == "CHANGES":
         return "working", "changes were asked on this card"
     if review.asked and review.verdict is None:
-        return (
-            "review",
-            "this card waits for its reviewer",
-        )  # in review: a verdict is recorded only there
+        # in review: a verdict is recorded only there. A request left over never reopens a finished card
+        state = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card_id,))
+        if state is None or state["state"] != "completed":
+            return "review", "this card waits for its reviewer"
     r = await db.fetchone(
         "SELECT repo, branch, tip, worked_tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         (card_id,),

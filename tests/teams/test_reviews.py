@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from hub.rules import hygiene
-from hub.teams import approval, discipline, truth
+from hub.teams import approval, discipline, reviews, truth
 from hub_teams.assets import hub_card
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, branch_with, card, git, merge, repo, setup, state_of  # noqa: F401
@@ -375,3 +375,33 @@ async def test_no_git_runs_in_a_repository_the_hub_does_not_know(hub, repo, monk
     assert ran == [] and "not known to the hub" in caplog.text
     await deploy_names(hub, task)
     assert await state_of(hub, task) == "review"
+
+
+async def test_a_recorded_commands_words_are_never_taken_for_the_commit_judged(
+    hub, repo, monkeypatch
+):
+    team, task, _ = await reviewed(hub, repo)
+
+    async def filled(db, reviewer, task_id, note):
+        return "ran: zsh /tmp/8bd33136/probe.sh => 0\n" + note
+
+    monkeypatch.setattr(reviews.evidence, "fill", filled)
+    r = await give(team, task, "lead", "APPROVE")
+    assert r.status_code == 200 and r.json()["sha"] != "8bd33136", r.text
+
+
+async def test_the_recorded_lines_never_push_the_reviewers_findings_out(hub, repo, monkeypatch):
+    team, task, _ = await reviewed(hub, repo)
+    lines = "\n".join(f"ran: pytest -q tests/{'x' * 180}{i}.py => 0" for i in range(6))
+
+    async def filled(db, reviewer, task_id, note):
+        return f"{lines}\n{note}"
+
+    monkeypatch.setattr(reviews.evidence, "fill", filled)
+    finding = "x" * 1900 + " LAST FINDING"
+    r = await give(team, task, "lead", "APPROVE", note=finding)
+    assert r.status_code == 200, r.text
+    told = await hub.db.fetchone(
+        "SELECT body FROM messages WHERE json_extract(data,'$.kind')='task_verdict'"
+    )
+    assert "LAST FINDING" in told["body"]
