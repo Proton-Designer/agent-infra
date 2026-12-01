@@ -353,3 +353,18 @@ def test_the_persona_marker_survives_the_label_rules():
     for shown, door in (("duet", DOOR), ("a" * 40, DOOR), ("duet", "d" * 64)):
         got = personas.labelled(shown, door)
         assert plain(got) == got and len(got) <= NAME_MAX and " · persona" in got, got
+
+
+async def test_only_cloud_chat_connectors_are_doors(tmp_path):
+    """Ayman 2026-12-01: the Slack bridge (spectre) and the red-team harness (a public sdk_worker) were offered as doors."""
+    async with env_with(tmp_path) as env:
+        db = env.app.state.db
+        await env.agent("spectre", kind="spectre", tier="external")
+        await env.agent("redteam", kind="sdk_worker", tier="public")
+        ids = [d["id"] for d in await personas.doors(db)]
+        assert DOOR in ids and OTHER in ids
+        assert "spectre" not in ids and "redteam" not in ids
+        for door in ("spectre", "redteam"):
+            with pytest.raises(personas.PersonaError) as e:
+                await personas.create(db, "ayman", "chatty", door)
+            assert e.value.code == "not_a_door"

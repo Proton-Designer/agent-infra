@@ -30,6 +30,8 @@ ON = False
 PARAM = "persona"
 RETIRED = "agent_key"  # accepted for one release, only to say that keys are gone
 DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or a local agent
+# a door is a cloud CHAT app's connector (Ayman 2026-12-01: spectre, the Slack bridge, and redteam, the test harness, were offered)
+DOOR_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
 MAX_PER_DOOR = 30
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 # set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it
@@ -67,7 +69,8 @@ async def doors(db: Database) -> list[dict[str, Any]]:
     """The agents a persona can be registered behind: live connector identities."""
     rows = await db.fetchall(
         "SELECT id, display_name, kind FROM agents WHERE trust_tier IN ('public','external') AND revoked_at IS NULL"
-        " AND parent_id IS NULL AND kind != 'voice' ORDER BY id"  # the voice tool set takes no persona
+        f" AND parent_id IS NULL AND kind IN ({','.join('?' * len(DOOR_KINDS))}) ORDER BY id",
+        DOOR_KINDS,
     )
     return [  # the shown name leaves only as the label (hub/agents/label.py)
         {"id": r["id"], "kind": r["kind"], "label": owner_label(r["id"], r["display_name"])}
@@ -96,7 +99,7 @@ async def create(
             door is None
             or door["trust_tier"] not in DOOR_TIERS
             or door["parent_id"]
-            or door["kind"] == "voice"
+            or door["kind"] not in DOOR_KINDS
         ):
             raise PersonaError(422, "not_a_door", "pick a live cloud connector agent")
         async with c.execute(
