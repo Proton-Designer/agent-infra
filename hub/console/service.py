@@ -489,11 +489,12 @@ async def status_bar(
     from hub.console import home
 
     # TASK-178: the badge counts what Home's Needs-you list shows (not the old inbox, which also counted unread DMs and notices)
-    n_needs = await home.needs_count(db, app_state, owner_id)
+    system = await home.system_panel(db, app_state, items)
+    n_needs, pills = await home.top_pills(db, app_state, owner_id, system, datetime.now(UTC))
     unread = sum(e["n"] for e in (await unread_dms(db, owner_id))["real"])
     return {
         "items": items, "needs": n_needs, "paused": paused, "unread": unread,
-        "system": await home.system_panel(db, app_state, items),
+        "system": system, "pills": pills,
     }  # fmt: skip
 
 

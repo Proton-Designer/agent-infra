@@ -140,7 +140,7 @@ async def test_rows_group_by_team_with_other_last_and_messages_and_chores_are_fo
     assert await home.needs_count(hub.db, hub.app.state, "ayman") == 3  # badge, tile and card agree
     c = await login(hub)
     html = (await c.get("/dashboard/fragments/home")).text
-    assert 'class="hm-tn">3<' in html and html.count('name="ny"') == 3
+    assert '<b id="pill-needs" hx-swap-oob="true">3<' in html and html.count('name="ny"') == 3
     sysn = len((await home.svc.status_bar(hub.db, hub.app.state, "ayman"))["system"]["problems"])
     assert sysn == 0 or f"{sysn} system item" in html  # the line is for hub health only
     assert "1 notice<" in html
@@ -384,7 +384,10 @@ async def test_the_nav_badges_come_with_the_card_after_a_button(hub):
     data = {"task_id": one, "action": "done", "seen": await seen(c, one)}
     r = await c.post(ACT, data=data, headers=HX)
     assert badges(r.text) == [("nav-needs", "1", False), ("tab-needs", "1", False)]
-    assert r.text.count('hx-swap-oob="true"') == 2
+    assert (
+        r.text.count('hx-swap-oob="true"') == 3
+    )  # the two badges and the Needs pill (HOME-LAYOUT-A)
+    assert '<b id="pill-needs" hx-swap-oob="true">1</b>' in r.text
     mid = re.search(r'name="task_id" value="([^"]+)"', r.text)
     assert mid is not None
     data = {"task_id": mid[1], "action": "done", "seen": await seen(c, mid[1])}

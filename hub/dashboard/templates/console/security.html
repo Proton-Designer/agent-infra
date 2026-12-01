@@ -14,7 +14,11 @@
 {% endif %}{% endfor %}
 </div>
 
-<nav class="wide sec-nav" aria-label="Sections"><a href="#access">Access</a>{% if oauth_enabled %}<a href="#connections">Connections</a>{% endif %}<a href="#switches">Switches</a><a href="#health">Health</a><a href="#audit-section">Audit log</a></nav>
+<nav class="wide sec-nav" aria-label="Sections"><a href="#system-checks">System</a><a href="#access">Access</a>{% if oauth_enabled %}<a href="#connections">Connections</a>{% endif %}<a href="#switches">Switches</a><a href="#health">Health</a><a href="#audit-section">Audit log</a></nav>
+
+<section class="wide sec-card" id="system-checks" data-qa="system-checks">
+{% set sy = bar["system"] %}{% include "console/_system_panel.html" %}
+</section>
 
 <section class="wide sec-card" id="access">
 <header class="sec-head"><div><h2>Access <span class="muted">tokens and background services</span></h2><p class="muted">Every identity that can reach the hub. Details has rotate and revoke. Services are programs with a hub identity, not AI agents: you do not message them.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>

@@ -1,14 +1,11 @@
-{# TASK-178: ONE pill ("System · N need a look" / "All systems OK") that opens the grouped panel. Plain labels, not codes. #}
+{# HOME-LAYOUT-A: four count pills (the old Home tiles), each a link with an explanation shown on hover, focus, a tap on its (i) or a
+   long press. The grouped system panel (TASK-178) stays behind them: Home's "View" opens it. #}
 {% set sy = bar["system"] %}
+<nav class="pills" aria-label="At a glance" data-qa="pills">
+{% for p in bar.pills|default([]) %}<span class="tp{{ ' warn' if p.warn }}"><a class="{% if p.key == 'system' %}sys-sum {{ 'warn' if sy.n else 'ok' }} {% endif %}pl" href="{{ p.href }}" aria-describedby="tip-{{ p.key }}" data-qa="pill" data-qa-id="{{ p.key }}">{{ p.label }} <b id="pill-{{ p.key }}">{{ p.value }}</b></a><button type="button" class="pl-i" aria-label="About {{ p.label }}" aria-expanded="false" aria-describedby="tip-{{ p.key }}" data-qa="pill-i" data-qa-id="{{ p.key }}">i</button><span class="tp-tip" role="tooltip" id="tip-{{ p.key }}">{{ p.tip }}</span></span>
+{% endfor %}</nav>
 <details class="sys-pill">
-<summary class="sys-sum {{ 'warn' if sy.n else 'ok' }}" aria-label="System status"><span class="sys-dot" aria-hidden="true"></span>{% if sy.n %}System · {{ sy.n }} need{{ "" if sy.n != 1 else "s" }} a look{% else %}All systems OK{% endif %}</summary>
+<summary class="sys-more" tabindex="-1">System details</summary>
 <section class="sys-panel" aria-label="System status">
-{% if sy.problems %}<div class="sys-grp"><h2 class="sys-h warn">NEEDS A LOOK</h2>
-{% for p in sy.problems %}<div class="sys-prob"><span><b>{{ p.title }}</b> — {{ p.text }}</span><a href="{{ p.href }}">{{ p.action }}</a></div>{% endfor %}</div>{% endif %}
-<div class="sys-cols">
-{% for g in sy.groups %}<div class="sys-grp"><h2 class="sys-h">{{ g.title|upper }}</h2>
-{% for r in g.rows %}<div class="sys-row"{% if r.tip %} title="{{ r.tip }}"{% endif %}><span>{{ r.label }}</span><span class="sys-v {{ r.state }}">{{ r.text }}</span></div>{% endfor %}</div>{% endfor %}
-<div class="sys-grp"><h2 class="sys-h">AGENTS</h2>{% for i in bar["items"] if i.key == "online" %}<div class="sys-row"><span>Online now</span><span>{{ i.text }}</span></div>{% endfor %}<a href="/dashboard/agents">Open Agents</a></div>
-</div>
-</section>
+{% include "console/_system_panel.html" %}</section>
 </details>

@@ -8,12 +8,12 @@
 /* before composer.js has wrapped the textarea the form already has the bar's one-row shape, so nothing below it moves */
 .hm-cmd:has(> textarea) { display:flex; align-items:center; gap:6px; } .hm-cmd > textarea { flex:1; min-width:0; resize:none; } .hm-cmd .cmp { border-radius:12px; padding:4px 6px 4px 12px; } .hm-cmd textarea { font-size:14px; }
 #hm-reply:empty { display:none; }
-.hm-reply { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:baseline; border:1px solid var(--line2); border-radius:12px; padding:10px 14px; background:var(--s1); font-size:13px; margin-top:-6px; }
-.hm-reply.err { color:var(--bad); font-weight:600; } .hm-rtxt { overflow-wrap:anywhere; flex:1 1 280px; min-width:0; }
-.hm-tiles { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; }
-.hm-tile { display:flex; flex-direction:column; gap:2px; text-decoration:none; color:inherit; background:var(--s1); border:1px solid var(--line2); border-radius:14px; padding:16px 18px; }
-.hm-tile:hover { border-color:var(--accent); } .hm-tl { font-size:12px; font-weight:600; color:var(--muted); } .hm-tn { font-size:30px; font-weight:700; padding-top:4px; line-height:1.15; } .hm-ts { font-size:12px; color:var(--muted); }
-.hm-tile.hot { background:var(--warn-soft); border-color:color-mix(in srgb,var(--warn) 40%,transparent); } .hm-tile.hot .hm-tl { color:var(--warn); } .hm-tile.system.hot .hm-tn { color:var(--warn); }
+/* HOME-LAYOUT-A: greeting + Ask, plan card, the latest reply on one line, then the lists. The refresh regions are untouched: their
+   content takes part in the page's own column so the plan can sit above the reply. */
+#hm-cards-region, .hm-cards:not(.hm-skel) { display:contents; }
+.hm > .hm-top { order:0; } .hm .pm { order:1; margin:0; } .hm > #hm-reply { order:2; } .hm .hm-grid, .hm > .hm-digestcard, .hm .hm-cards.hm-skel { order:3; }
+.hm-reply { display:flex; gap:14px; align-items:baseline; border:1px solid var(--line2); border-radius:12px; padding:10px 14px; background:var(--s1); font-size:13px; }
+.hm-reply.err { color:var(--bad); font-weight:600; } .hm-rtxt { flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .hm-reply .hm-link { flex:none; }
 .hm-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; align-items:start; }
 .hm-card { border:1px solid var(--line2); background:var(--s1); border-radius:14px; padding:16px 18px; display:flex; flex-direction:column; gap:10px; min-width:0; }
 .hm-needs { padding:0; gap:0; } .hm-label { margin:0; font-size:12px; font-weight:600; letter-spacing:.04em; color:var(--muted); }
@@ -40,10 +40,10 @@
 .hm-bar::-webkit-progress-bar { background:var(--s3); border-radius:99px; } .hm-bar::-webkit-progress-value { background:var(--accent); border-radius:99px; } .hm-bar::-moz-progress-bar { background:var(--accent); }
 .hm-bar.sm { width:70px; flex:none; }
 .hm-done { padding:14px 18px; } .hm-chips { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .hm-all { margin-left:auto; color:var(--accent); font-size:13px; }
-.hm-skel .sk { display:block; border-radius:8px; background:var(--s3); animation:hmpulse 1.2s ease-in-out infinite; } .hm-skel .l1 { width:160px; height:12px; } .hm-skel .h1 { width:260px; height:28px; } .hm-skel .tile { height:96px; border-radius:14px; }
+.hm-skel .sk { display:block; border-radius:8px; background:var(--s3); animation:hmpulse 1.2s ease-in-out infinite; } .hm-skel .l1 { width:160px; height:12px; } .hm-skel .h1 { width:260px; height:28px; } 
 .hm-skel { display:flex; flex-direction:column; gap:12px; } @keyframes hmpulse { 50% { opacity:.45; } }
 @media (max-width:900px) { .hm-grid { grid-template-columns:minmax(0, 1fr); } }
-@media (max-width:760px) { .hm { padding:8px 0 28px; gap:14px; } .hm-top { flex-direction:column; align-items:stretch; gap:12px; } .hm-tiles { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; } .hm-tile { padding:12px 14px; } .hm-tn { font-size:26px; } .hm-brief h1 { font-size:22px; } .hm-all { margin-left:0; } }
+@media (max-width:760px) { .hm { padding:8px 0 28px; gap:14px; } .hm-top { flex-direction:column; align-items:stretch; gap:12px; } .hm-brief h1 { font-size:22px; } .hm-all { margin-left:0; } }
 .hm-digestcard > summary { cursor:pointer; } .hm-digest { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; max-height:60vh; overflow:auto; }
 /* TASK-241: a question with one-tap answers */
 .hm-opts { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 6px; } .hm-opts form { margin:0; width:auto; }

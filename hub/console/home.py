@@ -422,7 +422,7 @@ async def _needs_items(
 
 
 async def needs_count(db: Database, app_state: Any, owner: str) -> int:
-    """How many Needs-you rows are open: the one number behind the Home tile, the card and the nav badge."""
+    """How many Needs-you rows are open: the one number behind the Needs-you pill, the card and the nav badge."""
     from hub.console import needs_card
 
     return (await needs_card.build(db, app_state, owner, datetime.now(UTC)))["count"]
@@ -521,6 +521,61 @@ def tiles(
             "href": "/dashboard/security",
         },
     }
+
+
+# ---------------------------------------------------------------------------------------------- the top-bar pills
+def _s(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def pills(t: dict[str, Any], rows: list[dict[str, Any]], teams: list[dict[str, Any]], healthy: int,
+          pushes: dict[str, Any] | None) -> list[dict[str, Any]]:  # fmt: skip
+    """HOME-LAYOUT-A: the four counts in the top bar of every page, each with a sentence that explains it. `t` = tiles()."""
+    waiting, total = t["needs"]["n"], t["teams"]["n"]
+    running = sum(1 for x in teams if x["status"] == "running")
+    dated = [r for r in rows if r.get("since")]
+    if waiting:
+        need = f"{_s(waiting, 'thing')} waiting on you: questions, approvals and sign-ups."
+        if dated:
+            need += f" Oldest: {min(dated, key=lambda r: r['since'])['age']}."
+    else:
+        need = "Nothing is waiting on you."
+    team = (
+        f"{running} of {_s(total, 'team')} running. Paused and stopped teams are not counted as running."
+        if total else "No teams yet."
+    )  # fmt: skip
+    online, bad = t["agents"]["n"], t["system"]["n"]
+    system = (
+        f"{_s(bad, 'system check')} need{'s' if bad == 1 else ''} a look, {healthy} healthy."
+        if bad else f"All systems OK: {healthy} healthy."
+    )  # fmt: skip
+    if pushes:
+        system += f" Pushes today: {pushes['pushes']} of {pushes['budget']}."
+        system += " Quiet hours on." if pushes["quiet"] else ""
+        system += f" {pushes['held']} more held." if pushes["held"] else ""
+    return [
+        {"key": "needs", "label": "Needs you", "value": str(waiting), "warn": waiting > 0, "href": "/dashboard#needs", "tip": need},
+        {"key": "teams", "label": "Teams", "value": f"{running}/{total}", "warn": False, "href": t["teams"]["href"], "tip": team},
+        {"key": "agents", "label": "Agents", "value": str(online), "warn": False, "href": t["agents"]["href"],
+         "tip": f"{_s(online, 'agent')} online now (seen in the last few minutes)."},
+        {"key": "system", "label": "System", "value": str(bad), "warn": bad > 0, "href": t["system"]["href"], "tip": system},
+    ]  # fmt: skip
+
+
+async def top_pills(
+    db: Database, app_state: Any, owner: str, system: dict[str, Any], now: datetime
+) -> tuple[int, list[dict[str, Any]]]:
+    """(Needs-you rows open, the pills), from the same data the Home tiles used."""
+    from hub.console import needs_card
+
+    card = await needs_card.build(db, app_state, owner, now)
+    teams = [
+        {"status": r["status"]}
+        for r in await db.fetchall("SELECT status FROM teams WHERE status != 'archived'")
+    ]
+    t = tiles(card["rows"], teams, await _online_count(db), system)
+    pushes = await attention.status(db) if attention.ON else None
+    return card["count"], pills(t, card["rows"], teams, system["healthy"], pushes)
 
 
 # ---------------------------------------------------------------------------------------------- briefing text
