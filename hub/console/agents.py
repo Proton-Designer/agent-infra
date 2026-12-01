@@ -366,8 +366,12 @@ async def agent_cards(
             if c["id"].startswith("node-"):
                 d["node"] = {"id": c["id"], "status": c["status"], "seen": c["seen"]}
         d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
-        d["online"] = sum(1 for c in d["agents"] if c["status"] != "offline")
-        d["busy"] = sum(1 for c in d["agents"] if c["status"] == "busy")
+        everyone = (
+            d["agents"] + d["sessions"]
+        )  # one count: a session is an agent that is here for a while
+        d["total"] = len(everyone)
+        d["online"] = sum(1 for c in everyone if c["status"] != "offline")
+        d["busy"] = sum(1 for c in everyone if c["status"] == "busy")
         d["attention"] = sum(1 for c in d["agents"] + d["sessions"] if needs_attention(c))
     shown = [d for d in devices.values() if d["agents"] or d["sessions"] or d["services"]]
     total = sum(len(d["agents"]) + len(d["sessions"]) for d in shown)

@@ -33,6 +33,18 @@ async def machines(hub):
     await seed(hub, "mb-stuck", machine="macbook", kind="claude_code", status="blocked")
 
 
+async def test_a_machine_with_only_a_session_is_not_0_agents(hub):
+    """MACHINE-CLIENT: the client-only MacBook with one live session said "0 agents · 0 online · 1/1 sessions online"."""
+    await seed(
+        hub, "cc-macbook-tracking", machine="macbook", kind="claude_code", lifecycle="session"
+    )
+    c = await agents_page(hub)
+    html = (await c.get("/dashboard/agents")).text
+    said = heads(html)["MacBook"][1]
+    assert said.startswith("MacBook 1 agent (1 session) · 1 online · 0 busy"), said
+    assert "0 agents" not in said and "sessions online" not in said
+
+
 async def test_the_closed_head_tells_how_the_machine_is(hub):
     await machines(hub)
     c = await agents_page(hub)
@@ -42,7 +54,7 @@ async def test_the_closed_head_tells_how_the_machine_is(hub):
     )
     got = heads(html)
     cls, said = got["Mac Mini"]
-    assert said.startswith("Mac Mini 2 agents · 2 online · 1 busy · 1/1 sessions online")
+    assert said.startswith("Mac Mini 3 agents (1 session) · 3 online · 1 busy")  # one count
     assert "hub-node idle" in said and cls == "dev-sum" and "attention" not in said
     cls, said = got["MacBook"]
     assert said.startswith("MacBook 1 agent · 1 online · 0 busy 1 needs attention")

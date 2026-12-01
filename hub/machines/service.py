@@ -110,20 +110,32 @@ async def report(db: Database, ctx: AuthContext, host: str, metrics: Any) -> dic
     return {"ok": True, "host": host, "at": ts}
 
 
-async def _sessions(db: Database, at: datetime) -> dict[str, int]:
-    """Live Claude Code sessions per machine: the hub's own presence (connected or seen in the last 120 s), by the agent's `machine`."""
+async def _presence(db: Database, at: datetime) -> dict[str, dict[str, Any]]:
+    """Per machine, from the hub's own presence (connected or seen in the last 120 s), by the agent's `machine`:
+    `sessions` = live Claude Code sessions, `live` = every live agent (a machine with no supervisor is still connected
+    while any of them is), `seen` = the newest sign of life of any agent there."""
     cutoff = (
         datetime.fromtimestamp(at.timestamp() - OFFLINE_S, UTC)
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
     rows = await db.fetchall(
-        "SELECT a.machine, COUNT(*) AS n FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
-        " AND a.kind IN ('claude_code','subagent') AND a.machine IS NOT NULL AND p.status IN ('idle','busy','blocked')"
+        "SELECT a.machine, COUNT(*) AS live, SUM(a.kind IN ('claude_code','subagent')) AS sessions,"
+        " MAX(p.heartbeat_at) AS seen FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
+        " AND a.machine IS NOT NULL AND p.status IN ('idle','busy','blocked')"
         " AND (p.connected=1 OR p.heartbeat_at > ?) GROUP BY a.machine",
         (cutoff,),
     )
-    return {r["machine"]: r["n"] for r in rows}
+    out = {
+        r["machine"]: {"live": r["live"], "sessions": r["sessions"] or 0, "seen": r["seen"]}
+        for r in rows
+    }
+    for r in await db.fetchall(  # agents that were here once: "last seen" for a machine nothing is live on
+        "SELECT a.machine, MAX(p.heartbeat_at) AS seen FROM agents a JOIN presence p ON p.agent_id=a.id"
+        " WHERE a.revoked_at IS NULL AND a.machine IS NOT NULL AND p.heartbeat_at IS NOT NULL GROUP BY a.machine"
+    ):
+        out.setdefault(r["machine"], {"live": 0, "sessions": 0, "seen": r["seen"]})
+    return out
 
 
 def _age_s(iso: str, at: datetime) -> float:
@@ -134,14 +146,16 @@ def _age_s(iso: str, at: datetime) -> float:
 
 
 async def list_machines(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
-    """Known hosts first, then any other host that has reported. state = online | offline | not_connected (never reported)."""
+    """Known hosts first, then any other host that has reported. state = online (its supervisor reports) |
+    client (no supervisor reporting, but an agent there is live: connected, client only) | offline (nothing live; `last_seen_at`
+    says when) | not_connected (never reported, nothing ever seen)."""
     at = at or datetime.now(UTC)
     rows = {
         r["host"]: r
         for r in await db.fetchall("SELECT host, last_report_at, metrics FROM machines")
     }
     names = dict(KNOWN)
-    sessions = await _sessions(db, at)
+    here = await _presence(db, at)
     out = []
     for host in [h for h, _ in KNOWN] + sorted(set(rows) - set(names)):
         row = rows.get(host)
@@ -151,7 +165,9 @@ async def list_machines(db: Database, at: datetime | None = None) -> list[dict[s
             "state": "not_connected",
             "last_report_at": None,
             "metrics": {},
-            "sessions": sessions.get(host, 0),
+            "sessions": here.get(host, {}).get("sessions", 0),
+            "live": here.get(host, {}).get("live", 0),
+            "last_seen_at": here.get(host, {}).get("seen"),
         }
         if row:
             item["state"] = (
@@ -159,5 +175,11 @@ async def list_machines(db: Database, at: datetime | None = None) -> list[dict[s
             )
             item["last_report_at"] = row["last_report_at"]
             item["metrics"] = cm.loads(row["metrics"], {})
+            item["last_seen_at"] = max(row["last_report_at"], item["last_seen_at"] or "")
+        if item["state"] != "online":
+            if item["live"]:
+                item["state"] = "client"
+            elif item["last_seen_at"]:
+                item["state"] = "offline"
         out.append(item)
     return out
