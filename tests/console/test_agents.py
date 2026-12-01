@@ -78,7 +78,9 @@ async def test_devices_cards_and_the_hub_node_card(hub):
     for dev in ("Mac Mini", "MacBook", "Cloud"):
         assert f"{dev} <span" in html, dev
     assert "External <span" not in html  # Spectre and the vendor apps are all under Cloud
-    assert re.search(r"hub-node idle", html) and "1/1 sessions online" in html  # the device card
+    assert (
+        re.search(r"hub-node idle", html) and "(1 session) ·" in html
+    )  # the device card: one count
     assert (
         "busy" in html
         and "TASK-9 &lt;img src=x onerror=alert(1)&gt;" in html
@@ -411,7 +413,10 @@ async def test_sessions_are_collapsed_and_plumbing_is_marked(hub):
             status="offline" if i else "busy",
         )
     html = (await (await agents_page(hub)).get("/dashboard/agents")).text
-    assert "<summary>3 sessions</summary>" in html and "1/3 sessions online" in html
+    assert (
+        "<summary>3 sessions</summary>" in html
+        and "3 agents (3 sessions) · 1 online · 1 busy" in html
+    )
     # background services are not on the Agents page (no Message/Ping): they are listed on Security
     assert "agent-card plumbing" not in html and "brain-svc" not in html
     sec = (await (await agents_page(hub)).get("/dashboard/security")).text

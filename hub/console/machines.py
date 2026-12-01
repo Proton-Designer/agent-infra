@@ -41,12 +41,22 @@ def _ago(iso: str | None, at: datetime) -> str:
     )
 
 
+def _agents(m: dict[str, Any]) -> str:
+    """Who is live there: "1 session" when they are all Claude Code sessions, else "2 agents"."""
+    n = m["live"]
+    word = "session" if m["sessions"] == n else "agent"
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def _pill(m: dict[str, Any], x: dict[str, Any], at: datetime) -> str:
     if m["state"] == "online":
         up = uptime(x.get("uptime_s"))
         return f"Online · up {up}" if up else "Online"
+    if m["state"] == "client":  # connected through its agents; nothing reports its memory
+        how = "supervisor not reporting" if m["last_report_at"] else "client only"
+        return f"Connected · {how} · {_agents(m)}"
     return (
-        f"Offline · last seen {_ago(m['last_report_at'], at)}"
+        f"Offline · last seen {_ago(m['last_seen_at'], at)}"
         if m["state"] == "offline"
         else "Not connected"
     )
@@ -87,6 +97,14 @@ def view(m: dict[str, Any], at: datetime) -> dict[str, Any]:
         "name": reveal(m["name"]),
         "state": m["state"],
         "online": online,
+        "has_memory": bool(mem),
+        "note": (
+            "Client only: no supervisor reports memory or CPU from this machine."
+            if m["state"] == "client" and not m["last_report_at"]
+            else "Its supervisor is not reporting."
+            if m["state"] == "client"
+            else "Nothing is reporting from this machine."
+        ),
         "used": gb(used),
         "total": gb(total, 0),
         "used_pct": pct(used) if used is not None else 0.0,
@@ -118,7 +136,9 @@ def view(m: dict[str, Any], at: datetime) -> dict[str, Any]:
         "disk": f"{disk['free'] / 1e9:.0f} / {disk['total'] / 1e9:.0f} GB"
         if disk.get("total")
         else "?",
-        "sessions": f"{m['sessions']} session{'s' if m['sessions'] != 1 else ''}",
+        "sessions": _agents(m)
+        if m["state"] == "client"
+        else f"{m['sessions']} session{'s' if m['sessions'] != 1 else ''}",
         "top": [
             {"name": reveal(t["name"]), "gb": f"{t['bytes'] / GIB:.2f}"} for t in x.get("top") or []
         ],
