@@ -35,6 +35,27 @@ def _can_drive(ctx: AuthContext) -> bool:
     return cm.sees_all(ctx)
 
 
+async def _only_own_host(db: Database, ctx: AuthContext, host: str | None) -> str | None:
+    """A host's supervisor identity (hub:provision, not admin) lists, claims and reads runs of ITS OWN machine only: the MacBook's
+    token cannot touch a Mini team. Owner and admin see every host. Returns the host the caller is limited to (None = unlimited)."""
+    from hub.teams import identities
+
+    if cm.is_owner(ctx) or cm.is_admin(ctx) or not identities.is_provisioner(ctx):
+        return None
+    row = await db.fetchone(
+        "SELECT machine FROM agents WHERE id=? AND revoked_at IS NULL", (ctx.agent_id,)
+    )
+    mine = row["machine"] if row else None
+    if not mine or (host is not None and host != mine):
+        raise HubError(403, "this supervisor serves another machine")
+    return str(mine)
+
+
+async def _run_host(db: Database, run: dict[str, Any]) -> str | None:
+    row = await db.fetchone("SELECT host FROM teams WHERE id=?", (run["team_id"],))
+    return str(row["host"]) if row else None
+
+
 BUTTON_ACTIONS = ("create", "start", "stop", "pause", "resume", "archive", "delete")
 # A start/stop/pause/resume no host took in this long is CANCELLED, for real: no host can list or claim it afterwards, so it
 # cannot run later behind the owner's back. Archive and delete never expire: they stay on the page until a host takes them.
@@ -296,6 +317,9 @@ async def pending(
 ) -> list[dict[str, Any]]:
     if not _can_drive(ctx):
         raise HubError(403, "only a director/host identity can list runs")
+    host = (
+        await _only_own_host(db, ctx, None) or host
+    )  # a supervisor sees its own machine's runs, whatever it asked for
     await expire_stale(db)
     q = "SELECT p.run_id FROM provision_runs p JOIN teams t ON t.id=p.team_id WHERE p.step='_run' AND p.state='requested'"
     args: list[Any] = []
@@ -320,6 +344,7 @@ async def claim_run(
         raise HubError(403, "only a director/host identity can claim a run")
     await expire_stale(db)
     run = await get_run_internal(db, run_id)
+    await _only_own_host(db, ctx, await _run_host(db, run))
     async with db.write() as c:
         async with c.execute(
             "SELECT state FROM provision_runs WHERE run_id=? AND step='_run' ORDER BY at DESC, rowid DESC LIMIT 1",
@@ -553,6 +578,7 @@ async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, An
     if not _can_drive(ctx):
         raise HubError(403, "only a director/host identity can read a run spec")
     run = await get_run_internal(db, run_id)
+    await _only_own_host(db, ctx, await _run_host(db, run))
     team = await service.get_team(db, ctx, run["team_id"])
     ready = [m["agent_id"] for m in team["members"] if m["agent_ready"]]
     members = [

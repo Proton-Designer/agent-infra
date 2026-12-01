@@ -91,7 +91,7 @@ async def _json(db: Database, r: Any) -> dict[str, Any]:
 
 async def _can_see(db: Database, ctx: AuthContext, gid: str, team_id: str | None) -> bool:
     if cm.sees_all(ctx):
-        return True
+        return await cm.sees_team(db, ctx, await cm.team_row(db, team_id) if team_id else None)
     own = await db.fetchone("SELECT 1 FROM goals WHERE id=? AND created_by=?", (gid, ctx.agent_id))
     if own:
         return True
@@ -130,7 +130,12 @@ async def list_directives(
     if assignee:
         base += " AND EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
         args.append(assignee)
-    if not cm.sees_all(ctx):
+    if cm.host_bound(ctx) and (
+        own := await cm.own_machine(db, ctx)
+    ):  # a supervisor: its own machine's teams
+        base += " AND g.team_id IN (SELECT id FROM teams WHERE host=?)"
+        args.append(own)
+    elif not cm.sees_all(ctx):
         base += (
             " AND (g.created_by=? OR EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id AND x.agent_id=?)"
             " OR g.team_id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
@@ -182,7 +187,7 @@ async def _may_target(db: Database, ctx: AuthContext, agent_id: str) -> bool:
     """Could this caller give work to this agent by name? The same rules `_resolve_assign` and `_check_targets` apply."""
     if not await assignable.is_assignable(db, agent_id):
         return False
-    if cm.sees_all(ctx):
+    if cm.sees_all(ctx) and not cm.host_bound(ctx):
         return True
     mine = await db.fetchall(
         "SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL", (agent_id,)
@@ -232,7 +237,7 @@ async def _check_targets(
     targets: list[tuple[str | None, str | None]],
 ) -> None:
     """hub:directives alone reaches only teams the caller leads (and agents on them). Same answer as a missing team."""
-    if cm.sees_all(ctx):
+    if cm.sees_all(ctx) and not cm.host_bound(ctx):
         return
     if team_id is not None:
         if not await cm.can_write_directive(db, ctx, team_id):
@@ -247,7 +252,7 @@ async def _check_targets(
 
 
 async def _check_goal(db: Database, ctx: AuthContext, r: Any) -> None:
-    if cm.sees_all(ctx) or await cm.can_write_directive(db, ctx, r["team_id"]):
+    if await cm.can_write_directive(db, ctx, r["team_id"]):
         return
     raise HubError(404, "directive not found")
 

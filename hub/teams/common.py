@@ -63,12 +63,14 @@ def need_tasks(ctx: AuthContext) -> None:
 
 async def can_write_directive(db: Database, ctx: AuthContext, team_id: str | None) -> bool:
     """Owner/admin/hub:teams: any. hub:directives alone: only for a team the caller LEADS."""
+    t = await team_row(db, team_id) if team_id else None
     if sees_all(ctx):
-        return True
-    if not is_director(ctx) or not team_id:
+        return (
+            await sees_team(db, ctx, t) if host_bound(ctx) else True
+        )  # a supervisor: its own machine's teams only
+    if not is_director(ctx) or t is None:
         return False
-    t = await team_row(db, team_id)
-    return t is not None and await is_lead(db, ctx, t)
+    return await is_lead(db, ctx, t)
 
 
 async def member_of(db: Database, team_id: str, agent_id: str) -> Any:
@@ -82,6 +84,31 @@ async def team_row(db: Database, team_id: str) -> Any:
     return await db.fetchone("SELECT * FROM teams WHERE id=?", (team_id,))
 
 
+def host_bound(ctx: AuthContext) -> bool:
+    """A host's supervisor identity (hub:provision, not admin, not the owner): its team powers stop at its own machine."""
+    return "hub:provision" in ctx.scopes and "admin" not in ctx.scopes and not is_owner(ctx)
+
+
+async def own_machine(db: Database, ctx: AuthContext) -> str | None:
+    row = await db.fetchone(
+        "SELECT machine FROM agents WHERE id=? AND revoked_at IS NULL", (ctx.agent_id,)
+    )
+    return str(row["machine"]) if row and row["machine"] else None
+
+
+async def sees_team(db: Database, ctx: AuthContext, team: Any) -> bool:
+    """sees_all, but a host's supervisor token (hub:teams reaches every team) reaches only the teams of its OWN machine. Every
+    service-layer check of "may this caller act on this team" goes through here (REST, MCP and the console share it)."""
+    if not sees_all(ctx):
+        return False
+    if not host_bound(ctx):
+        return True
+    own = await own_machine(
+        db, ctx
+    )  # a token with no machine is no host's supervisor (the setup flow always sets one): as before
+    return own is None or (team is not None and team["host"] == own)
+
+
 async def visible_team(db: Database, ctx: AuthContext, ref: str) -> Any:
     """The team row if the caller may see it, else 404 (same answer as a missing team: no probing).
     `ref` is an id or an exact (case-insensitive) name."""
@@ -92,7 +119,7 @@ async def visible_team(db: Database, ctx: AuthContext, ref: str) -> Any:
         )
     if row is None:
         raise HubError(404, "team not found")
-    if sees_all(ctx) or await member_of(db, row["id"], ctx.agent_id):
+    if await member_of(db, row["id"], ctx.agent_id) or await sees_team(db, ctx, row):
         return row
     raise HubError(404, "team not found")
 
@@ -104,7 +131,7 @@ async def is_lead(db: Database, ctx: AuthContext, team: Any) -> bool:
 
 
 async def can_manage(db: Database, ctx: AuthContext, team: Any) -> bool:
-    return sees_all(ctx) or await is_lead(db, ctx, team)
+    return await sees_team(db, ctx, team) or await is_lead(db, ctx, team)
 
 
 async def need_manage(db: Database, ctx: AuthContext, team: Any) -> None:

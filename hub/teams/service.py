@@ -16,6 +16,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
@@ -259,6 +260,8 @@ async def list_teams(
     mine: bool = False,
 ) -> list[dict[str, Any]]:
     q, args = "SELECT * FROM teams WHERE 1=1", []
+    if cm.host_bound(ctx) and (own := await cm.own_machine(db, ctx)):
+        host = own  # a host's supervisor lists its own machine's teams, whatever it asked for
     if host:
         q += " AND host=?"
         args.append(host)
@@ -374,6 +377,8 @@ async def create_team(
 ) -> dict[str, Any]:
     if not cm.sees_all(ctx):
         raise HubError(403, "creating a team needs the owner, admin or hub:teams")
+    if cm.host_bound(ctx) and (spec.get("host") or "") != await cm.own_machine(db, ctx):
+        raise HubError(403, "this supervisor serves another machine")
     owner_only_policies(ctx, spec.get("policies"))
     errs: list[dict[str, str]] = []
     name = str(spec.get("name") or "").strip()
@@ -391,6 +396,9 @@ async def create_team(
     host = spec.get("host") or ""
     if not cm.HOST.match(host):
         errs.append(_bad("host", "a node id like mini, macbook"))
+    elif host != "mini" and not (await machines.host_state(db, host))["known"]:
+        # nobody there to run it: the supervisor on that machine has never reported (install it first)
+        errs.append(_bad("host", f"no team-supervisor has reported from {host} yet"))
     home = spec.get("home_dir")
     if home is not None:
         try:
@@ -677,7 +685,7 @@ async def lead_lifecycle(
     team = await cm.team_row(db, ref) or await db.fetchone(
         "SELECT * FROM teams WHERE lower(name)=lower(?) AND status!='archived'", (ref,)
     )
-    if team is None or not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+    if team is None or not (await cm.sees_team(db, ctx, team) or await cm.is_lead(db, ctx, team)):
         raise HubError(403, "only the lead of this team (or the owner) can pause or resume it")
     if team["status"] == "archived":
         raise HubError(409, "team is archived")
@@ -735,6 +743,14 @@ async def lifecycle(
             409,
             "an adopted team is not started, stopped, paused or resumed from the hub: it already runs and the host only observes it",
         )
+    host = await machines.host_state(db, team["host"])
+    if (
+        host["known"]
+        and not host["up"]
+        and (action != "stop" or team["status"] in ("running", "paused"))
+    ):
+        # nobody on that machine can open or close terminals now; a queued run would act hours later, unseen
+        raise HubError(409, f"{host['label']} is asleep: {action} when it is open")
     ts = now()
     run = None
     async with db.write() as c:

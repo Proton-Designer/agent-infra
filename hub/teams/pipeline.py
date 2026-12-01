@@ -157,6 +157,11 @@ async def list_tasks(
         t = await cm.visible_team(db, ctx, team)
         q += " AND t.team_id=?"
         args.append(t["id"])
+    elif cm.host_bound(ctx) and (
+        own := await cm.own_machine(db, ctx)
+    ):  # a supervisor: its own machine's teams
+        q += " AND t.team_id IN (SELECT id FROM teams WHERE host=?)"
+        args.append(own)
     elif not cm.sees_all(ctx):
         q += " AND t.team_id IN (SELECT team_id FROM team_members WHERE agent_id=? AND removed_at IS NULL)"
         args.append(ctx.agent_id)

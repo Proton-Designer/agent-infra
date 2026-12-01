@@ -18,6 +18,7 @@ from hub.teams import common as cm
 from hub.teams import identities
 
 OFFLINE_S = 120
+DOWN_S = 90  # about three missed 30 s reports: a machine this quiet is asleep, off or unreachable
 MAX_METRICS = 4096  # bytes of stored JSON
 MAX_BODY = 16 * 1024  # bytes of a report on the wire
 MAX_TOP = 3
@@ -143,6 +144,24 @@ def _age_s(iso: str, at: datetime) -> float:
         return (at - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds()
     except ValueError:
         return float("inf")
+
+
+async def host_state(db: Database, host: str, at: datetime | None = None) -> dict[str, Any]:
+    """Is this host's team-supervisor reporting? `known` = it has reported at least once; `up` = and recently. A host that never
+    reported is not "down": nothing was ever running there that the hub could lose."""
+    at = at or datetime.now(UTC)
+    row = await db.fetchone("SELECT last_report_at FROM machines WHERE host=?", (host,))
+    label = dict(KNOWN).get(host, host)
+    if not row:
+        return {"host": host, "label": label, "known": False, "up": False, "since": None}
+    last = row["last_report_at"]
+    return {
+        "host": host,
+        "label": label,
+        "known": True,
+        "up": _age_s(last, at) <= DOWN_S,
+        "since": last,
+    }
 
 
 async def list_machines(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:

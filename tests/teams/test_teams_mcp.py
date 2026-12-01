@@ -196,3 +196,42 @@ async def test_team_tools_are_not_on_public_tool_sets(env: Env):
     async with env.session("kg2-engineer-1") as s:
         names = {t.name for t in (await s.list_tools()).tools}
     assert {"list_teams", "team_post", "block_task", "my_role"} <= names
+
+
+@with_env
+async def test_a_supervisors_mcp_tools_stop_at_its_own_machine(env: Env):
+    """eng1's re-review: the REST gate alone left the MCP tools open. The check is in the service layer, so a machine-bound supervisor
+    token (hub:teams reaches every team) gets nothing from a team of another machine through any tool, and still works on its own."""
+    await setup(env)  # the team kg2 lives on the Mini
+    for who, machine in (("sup-mac", "macbook"), ("sup-mini", "mini")):
+        await env.agent(who)
+        async with env.app.state.db.write() as c:
+            await c.execute("UPDATE agents SET machine=? WHERE id=?", (machine, who))
+    refused = (
+        ("team_info", {"team": "kg2"}),
+        ("pause_team", {"team": "kg2", "reason": "x"}),
+        ("resume_team", {"team": "kg2"}),
+        ("team_post", {"team": "kg2", "text": "hello"}),
+        ("list_pipeline", {"team": "kg2"}),
+        ("add_pipeline_task", {"team": "kg2", "title": "sneak"}),
+        ("create_directive", {"title": "sneak", "definition_of_done": "x", "team": "kg2"}),
+        (
+            "create_directive",
+            {"title": "sneak", "definition_of_done": "x", "agents": ["kg2-lead-1"]},
+        ),
+    )
+    for tool, args in refused:
+        _, err = await call(env, "sup-mac", tool, **args)
+        assert err, (tool, "reached a team on another machine")
+    out, err = await call(env, "sup-mac", "list_teams")
+    assert not err and out["teams"] == []
+    db = env.app.state.db
+    assert (
+        await db.fetchone("SELECT 1 FROM provision_runs WHERE action IN ('pause','resume')") is None
+    )
+    assert await db.fetchone("SELECT 1 FROM goals WHERE title='sneak'") is None
+    # its own machine's supervisor still reads the team
+    out, err = await call(env, "sup-mini", "team_info", team="kg2")
+    assert not err and out["team"]["id"] == "kg2"
+    out, err = await call(env, "sup-mini", "list_teams")
+    assert not err and [t["id"] for t in out["teams"]] == ["kg2"]
