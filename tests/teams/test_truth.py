@@ -206,10 +206,10 @@ async def test_a_quiet_card_goes_stale_and_the_owner_closes_or_parks_it(hub, rep
     async with hub.db.write() as c:
         await c.execute("UPDATE task_blockers SET task_id=? WHERE task_id=?", (three, two))
     c_ = await login(hub)
-    assert (
-        'hx-get="/dashboard/fragments/work/teams/kg2/truth"'
-        in (await c_.get("/dashboard/work/teams/kg2")).text
-    )
+    page = (await c_.get("/dashboard/work/teams/kg2")).text
+    assert 'hx-get="/dashboard/fragments/work/teams/kg2/truth"' in page
+    # Ayman 2026-12-01: "Board vs git" sits beneath the pipeline, not above it
+    assert page.index('id="pipe-card"') < page.index('id="truth"')
     panel = (await c_.get("/dashboard/fragments/work/teams/kg2/truth")).text
     assert "Quiet one" in panel and "Quiet two" in panel and "Blocked one" not in panel
     assert (await c_.post(f"/dashboard/work/teams/kg2/truth/{one}/park")).status_code == 403
