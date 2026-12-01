@@ -354,3 +354,67 @@ async def test_the_pending_list_is_not_filled_by_finished_runs(hub):
         "runs"
     ]
     assert [r["action"] for r in got] == ["stop"]
+
+
+async def stopped_team(hub) -> tuple[Team, Any]:
+    t, c = await running_team(hub)
+    assert (await act(c, "stop")).status_code == 200
+    await host(t, (await runs(t))[-1][0], "succeeded")
+    return t, c
+
+
+async def test_stop_and_pause_say_what_they_mean_and_a_stopped_team_offers_resume(hub):
+    """TEAMS-STOP-RESUME: Pause = hold work, keep open; Stop = close everything; a stopped team's button is Resume."""
+    t, c = await running_team(hub)
+    page = (await c.get(CONTROLS)).text
+    assert "Pause = hold work, keep everything open" in page and "Stop = close everything" in page
+    assert ">Pause<" in page and ">Stop<" in page and 'data-qa="team-pause-vs-stop"' in page
+    assert (await act(c, "stop")).status_code == 200
+    await host(t, (await runs(t))[-1][0], "succeeded")
+    page = (await c.get(CONTROLS)).text
+    assert 'data-qa="team-start"' in page and ">Resume<" in page and ">Start<" not in page
+    assert "disabled" not in page.split('data-qa="team-start"')[1].split(">")[0]
+    assert "Bring the same team back" in page
+
+
+async def test_a_failed_team_offers_retry_not_start(hub):
+    t, c = await running_team(hub)
+    assert (await act(c, "stop")).status_code == 200
+    await host(t, (await runs(t))[-1][0], "failed", [("stop", "failed", "x")])
+    async with t.hub.db.write() as w:
+        await w.execute("UPDATE teams SET status='failed' WHERE id='kg2'")
+    page = (await c.get(CONTROLS)).text
+    assert ">Retry<" in page and ">Start<" not in page and ">Resume<" not in page
+
+
+async def test_the_buttons_wait_while_the_teams_machine_is_asleep(hub, monkeypatch):
+    from hub.console import team_down
+
+    t, c = await stopped_team(hub)
+    monkeypatch.setattr(team_down, "asleep_machine", lambda team: "MacBook")
+    page = (await c.get(CONTROLS)).text
+    button = page.split('data-qa="team-start"')[1].split(">")[0]
+    assert "disabled" in button and ">Resume<" in page
+    assert "MacBook is asleep: resume when it is open" in page
+
+
+async def test_a_running_team_on_a_sleeping_machine_has_pause_and_stop_disabled(hub, monkeypatch):
+    from hub.console import team_down
+
+    t, c = await running_team(hub)
+    monkeypatch.setattr(team_down, "asleep_machine", lambda team: "MacBook")
+    page = (await c.get(CONTROLS)).text
+    for name in ("pause", "stop"):
+        assert "disabled" in page.split(f'data-qa="team-{name}"')[1].split(">")[0]
+    assert "MacBook is asleep: pause or stop when it is open" in page
+    assert "MacBook is asleep: stop when it is open" in page  # on the button itself
+
+
+def test_the_asleep_helper_reads_the_liveness_state():
+    from hub.console import team_down
+
+    assert team_down.asleep_machine({"status": "stopped", "host": "macbook"}) == ""
+    assert team_down.asleep_machine({"state": {"key": "running"}, "host": "macbook"}) == ""
+    down = {"state": {"key": "down"}, "host": "macbook"}
+    assert team_down.asleep_machine(down) == "MacBook"
+    assert team_down.asleep_machine({"state": {"key": "down"}, "host": "studio-1"}) == "studio-1"

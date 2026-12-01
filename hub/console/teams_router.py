@@ -21,7 +21,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import loose, service, team_messages
+from hub.console import loose, service, team_down, team_messages
 from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -543,6 +543,7 @@ async def _controls(src: Any, tid: str) -> dict[str, Any]:
     team = await (read(tid) if read else src.team(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    team["asleep"] = team_down.asleep_machine(team)
     return team
 
 

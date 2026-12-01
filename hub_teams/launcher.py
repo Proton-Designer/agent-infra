@@ -13,12 +13,15 @@ forbidden-ops gate ALWAYS on, whatever the permission mode. Desktop control (cua
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -41,6 +44,27 @@ KEEP_TRANSCRIPT_DAYS = 365  # as in the owner's own user settings
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
 SUBAGENT_DENY = ["Agent", "Workflow"]  # the two tools that start subagents
 KEYCHAIN_ITEM = "agent-hub-team"
+STOP_GRACE_S = 4.0  # per signal (TERM, then KILL) before a process of the team still alive counts as a straggler
+
+
+class StopIncomplete(RuntimeError):
+    """A Stop left something of the team running: the team must not be called stopped."""
+
+
+def list_processes() -> list[tuple[int, str]]:
+    """(pid, command line) of every process on this machine."""
+    try:
+        out = subprocess.run(
+            ["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=20
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    rows = []
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if pid.isdigit():
+            rows.append((int(pid), cmd.strip()))
+    return rows
 
 
 def repo_root() -> Path:
@@ -394,6 +418,12 @@ class TeamLauncher:
             False  # the hub's HUB_PIPELINE_TRUTH: only then are git hooks installed
         )
         self._sleep = sleep
+        self.procs: Callable[[], list[tuple[int, str]]] = list_processes
+        self.kill: Callable[[int, int], None] = os.kill
+        self.clock: Callable[[], float] = time.monotonic
+
+    def _sleep_for(self, s: float) -> None:
+        (self._sleep or time.sleep)(s)
 
     def member_alive(self, spec: TeamSpec, m: Member) -> bool:
         """The window exists AND its foreground process is not a bare shell (claude exited and tmux kept the pane)."""
@@ -492,9 +522,39 @@ class TeamLauncher:
                 )
         return res
 
+    def stragglers(self, spec: TeamSpec) -> list[tuple[int, str]]:
+        """Processes of this team still alive on this machine: any whose command line names one of its members' session ids or
+        member folders (claude, its launch.sh). (pid, command), the supervisor's own process never among them."""
+        keys = [
+            k for m in spec.members for k in (m.session_id, str(member_dir(spec, m)) + "/") if k
+        ]
+        me = os.getpid()
+        return [
+            (pid, cmd) for pid, cmd in self.procs() if pid != me and any(k in cmd for k in keys)
+        ]
+
     def stop(self, spec: TeamSpec) -> None:
+        """TEAMS-STOP-RESUME: close the terminals, then CHECK. The tmux session is killed; any process of the team that is still
+        there (a claude that ignored the hang-up, a launch.sh) is found by its session id and killed by pid; if one still remains
+        this raises StopIncomplete, so a Stop that did not stop is never reported as stopped."""
         _never_adopted(spec)
         self.t.kill_session(spec.tmux_session)
+        left = self.stragglers(spec)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not left:
+                break
+            for pid, _ in left:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    self.kill(pid, sig)
+            end = self.clock() + STOP_GRACE_S
+            while left and self.clock() < end:
+                self._sleep_for(0.2)
+                left = self.stragglers(spec)
+        if left or self.t.has_session(spec.tmux_session):
+            pids = ", ".join(str(pid) for pid, _ in left)
+            raise StopIncomplete(
+                f"{spec.slug}: {'processes ' + pids + ' are' if left else 'the tmux session is'} still running after the stop"
+            )
 
 
 def transcript_for(session_id: str, projects_dir: Path | None = None) -> Path | None:

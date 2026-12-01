@@ -667,18 +667,30 @@ class TeamSupervisor:
                 "" if out.ok else f"{out.failed_step}: {out.detail}",
             )
             return
-        spec, _ = loaded
+        spec, was = loaded
         if action == "start":
             self.start_team(spec)
             self._finish(rid, "", "start", "running")
         elif action == "stop":
-            self.stop_team(spec)
+            try:
+                self.stop_team(spec)
+            except (
+                launcher.StopIncomplete
+            ) as e:  # loud: the team is NOT stopped, and the console says why
+                self.log("stop_incomplete", team=spec.slug, error=str(e)[:200])
+                self._finish(rid, str(e)[:300], "stop")
+                return
             self._finish(rid, "", "stop", "stopped")
         elif action == "pause":
             self.pause_team(spec, "manual", 0.0)
             self._finish(rid, "", "pause", "paused")
         elif action == "resume":
-            self.resume_team(spec)
+            if (
+                was == "stopped"
+            ):  # a stopped team has nothing open: resume = bring the same members back (--resume)
+                self.start_team(spec)
+            else:
+                self.resume_team(spec)
             self._finish(rid, "", "resume", "running")
         else:
             self._finish(rid, f"unknown action {action[:20]!r}", action)
