@@ -16,6 +16,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
@@ -391,6 +392,9 @@ async def create_team(
     host = spec.get("host") or ""
     if not cm.HOST.match(host):
         errs.append(_bad("host", "a node id like mini, macbook"))
+    elif host != "mini" and not (await machines.host_state(db, host))["known"]:
+        # nobody there to run it: the supervisor on that machine has never reported (install it first)
+        errs.append(_bad("host", f"no team-supervisor has reported from {host} yet"))
     home = spec.get("home_dir")
     if home is not None:
         try:
@@ -735,6 +739,14 @@ async def lifecycle(
             409,
             "an adopted team is not started, stopped, paused or resumed from the hub: it already runs and the host only observes it",
         )
+    host = await machines.host_state(db, team["host"])
+    if (
+        host["known"]
+        and not host["up"]
+        and (action != "stop" or team["status"] in ("running", "paused"))
+    ):
+        # nobody on that machine can open or close terminals now; a queued run would act hours later, unseen
+        raise HubError(409, f"{host['label']} is asleep: {action} when it is open")
     ts = now()
     run = None
     async with db.write() as c:

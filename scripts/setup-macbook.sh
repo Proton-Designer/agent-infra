@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # One-shot setup of the Agent Hub client side ON THE MACBOOK. Idempotent; no secrets in the repo.
-#   scripts/setup-macbook.sh [--dry-run] [--skip-node]
+#   scripts/setup-macbook.sh [--dry-run] [--skip-node] [--teams]
+# --teams also installs the team-supervisor LaunchAgent, so agent teams can be made on, stopped on and resumed on this Mac (own scoped
+#   token, same hidden prompt; it runs only while the Mac is awake: no caffeinate, no wake timers).
 # --dry-run prints what would change and changes nothing (no Keychain, no files, no installs).
 # Tokens are created by Ayman on the Mini (the script prints the exact commands) and pasted at a hidden prompt. Each one is
 # checked against the hub BEFORE it is stored, and reaches the Keychain through `security -i` on stdin, so it is never on a
@@ -14,12 +16,13 @@ MACHINE="${HUB_MACHINE:-macbook}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ZSHENV="${ZSHENV_FILE:-$HOME/.zshenv}"
 SCOPES_LAUNCHER="agents:spawn,hub:read,hub:send,hub:rooms,hub:tasks,brain:read,brain:read_content"
-DRY=0 SKIP_NODE=0
+DRY=0 SKIP_NODE=0 TEAMS=0
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --skip-node) SKIP_NODE=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    --teams) TEAMS=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -31,7 +34,7 @@ act() { # act "description" cmd...   (runs only when not --dry-run)
   local d="$1"; shift
   if [ "$DRY" = 1 ]; then echo "[dry-run] $d"; else echo "$d"; "$@"; fi
 }
-have_key() { security find-generic-password -a "$MACHINE" -s "$1" >/dev/null 2>&1; }
+have_key() { security find-generic-password -a "${2:-$MACHINE}" -s "$1" >/dev/null 2>&1; }  # have_key service [account]
 
 # HTTP status of GET /v1/agents (read-only, needs hub:read: both tokens have it) with the token as a bearer. The header goes to
 # curl on stdin (`-K -`), not argv, so the token is not visible in `ps`. Prints 000 when the hub cannot be reached.
@@ -40,11 +43,11 @@ hub_status_with() { # token
 }
 
 # Keychain item with a hidden paste prompt; never echoes or logs the token.
-ensure_token() { # service  create-command-for-the-Mini
-  local svc="$1" cmd="$2" tok=""
-  if have_key "$svc"; then echo "ok      Keychain $svc/$MACHINE already set"; return 0; fi
+ensure_token() { # service  create-command-for-the-Mini  [keychain account, default the machine name]
+  local svc="$1" cmd="$2" acct="${3:-$MACHINE}" tok=""
+  if have_key "$svc" "$acct"; then echo "ok      Keychain $svc/$acct already set"; return 0; fi
   echo
-  echo "Keychain item '$svc' (account '$MACHINE') is missing. On the MINI (ssh aymanmohammed@$MINI_HOST) run:"
+  echo "Keychain item '$svc' (account '$acct') is missing. On the MINI (ssh aymanmohammed@$MINI_HOST) run:"
   echo "    $cmd"
   echo "It prints a token ONCE."
   if [ "$DRY" = 1 ]; then echo "[dry-run] would prompt for the token and store it"; return 0; fi
@@ -59,11 +62,11 @@ ensure_token() { # service  create-command-for-the-Mini
     *) echo "could not check the token against $HUB_URL (HTTP ${code:-none}): nothing stored. Is the Mini awake? Rerun." >&2; return 1 ;;
   esac
   # `security -i` reads the command from stdin: the token is not an argument of any process (the regex above rules out quoting tricks)
-  printf 'add-generic-password -U -a %s -s %s -w %s\n' "$MACHINE" "$svc" "$tok" | security -i >/dev/null 2>&1 \
+  printf 'add-generic-password -U -a %s -s %s -w %s\n' "$acct" "$svc" "$tok" | security -i >/dev/null 2>&1 \
     || { echo "could not store the token in the Keychain (security -i failed): is the login keychain unlocked?" >&2; unset tok; return 1; }
   unset tok
-  have_key "$svc" || { echo "the Keychain does not show $svc/$MACHINE after storing it" >&2; return 1; }
-  echo "stored  Keychain $svc/$MACHINE (checked against the hub: accepted)"
+  have_key "$svc" "$acct" || { echo "the Keychain does not show $svc/$acct after storing it" >&2; return 1; }
+  echo "stored  Keychain $svc/$acct (checked against the hub: accepted)"
 }
 
 # 1. Tailscale up and the Mini reachable on 8443
@@ -136,6 +139,17 @@ elif have_key agent-hub-launcher; then
   claude mcp add --transport http --scope user brain "$BRAIN_URL" --header "Authorization: Bearer $tok" >/dev/null
   unset tok; echo "added   brain -> $BRAIN_URL"
 else echo "skipped brain (no launcher token yet; rerun after step 2)"; fi
+
+# 7. team-supervisor LaunchAgent (opt-in): teams on this Mac, stop and resume. Its token is its own identity, bound to THIS machine on the hub.
+if [ "$TEAMS" = 1 ]; then
+  say "teams: team-supervisor LaunchAgent"
+  command -v tmux >/dev/null 2>&1 || { echo "FAIL: tmux not found (brew install tmux): teams run in tmux sessions." >&2; exit 1; }
+  ensure_token agent-hub-team "scripts/prod.sh hub agent create team-provisioner-$MACHINE --kind claude_code --tier local --machine $MACHINE --scopes hub:read,hub:send,hub:teams,hub:directives,hub:provision" team-provisioner
+  if ! have_key agent-hub-team team-provisioner; then
+    echo "skipped: no team-supervisor token yet. Create it on the Mini (the command is above), then rerun with --teams."
+  elif [ "$DRY" = 1 ]; then echo "[dry-run] would run integrations/launchd/install-team-supervisor.sh $MACHINE $HUB_URL"
+  else "$REPO/integrations/launchd/install-team-supervisor.sh" "$MACHINE" "$HUB_URL"; fi
+fi
 
 say "transcript retention"
 if [ "$DRY" = 1 ]; then "$REPO/scripts/claude-retention.sh" --dry-run; else "$REPO/scripts/claude-retention.sh"; fi

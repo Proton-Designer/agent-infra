@@ -314,7 +314,7 @@ section.t-card.needs { display:block; white-space:normal; border-radius:12px; }
 .t-tip > button.t-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .t-tip .bubble { position:absolute; bottom:calc(100% + 8px); left:50%; transform:translateX(-50%); width:240px; max-width:70vw; background:var(--text, #1c1c28); color:var(--bg, #fff); font-size:12px; font-weight:400; line-height:1.4; padding:8px 10px; border-radius:8px; opacity:0; pointer-events:none; transition:opacity .12s; z-index:20; }
 .t-tip:hover .bubble, .t-tip:focus-within .bubble { opacity:1; }
-.t-pill.p-stopped, .t-pill.p-archived { background:var(--s2); color:var(--muted); }
+.t-pill.p-stopped, .t-pill.p-archived { background:var(--s2); color:var(--muted); } .t-pill.p-down { background:var(--warn-soft); color:var(--warn); }
 @media (prefers-reduced-motion: reduce) { .t-tip .bubble { transition:none; } }
 /* PIPELINE-TRUTH: the one-line "Board vs git" fold */
 details[data-remember] > summary { cursor:pointer; list-style:none; gap:10px; align-items:center; flex-wrap:wrap; }

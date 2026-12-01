@@ -20,6 +20,7 @@ TIPS = {
     "idle": "Running, but every member is idle: nobody is working on anything right now.",
     "paused": "Paused: members checkpointed and stopped; nothing runs until it is resumed (or, for a usage pause, until the limit resets).",
     "stopped": "Stopped: the sessions are shut down. Start brings every member back where it left off.",
+    "down": "Down: the machine this team runs on is asleep, off or unreachable. Nothing is lost: it carries on when the machine is back.",
     "failed": "Setup or a lifecycle step failed. See the team page for the failing step.",
     "archived": "Archived: kept for the record, nothing runs.",
 }
@@ -28,7 +29,10 @@ WORKING_STATES = ("busy", "compacting")
 
 
 def derive(
-    status: str, member_states: list[str], pause: dict[str, Any] | None = None
+    status: str,
+    member_states: list[str],
+    pause: dict[str, Any] | None = None,
+    down: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """{key, label, tip, reason, resumes_at (ISO or None)} for a team status + its members' reported states + the host's pause note."""
     key = status if status in TIPS else "idle"
@@ -50,6 +54,18 @@ def derive(
             resumes_at = datetime.fromtimestamp(ra, UTC).isoformat(timespec="seconds")
         if reason == "manual":
             reason = "paused by Ayman or the team lead (stays paused until resumed)"
+    if down and status in (
+        "running",
+        "paused",
+    ):  # a stopped team is stopped wherever its machine is
+        return {
+            "key": "down",
+            "label": "Down",
+            "tip": TIPS["down"],
+            "reason": f"{down['label']} asleep or offline",
+            "resumes_at": None,
+            "since": down.get("since"),
+        }
     tip = TIPS[key]
     if key == "paused" and reason:
         tip = f"Paused: {reason}." + (

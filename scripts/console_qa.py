@@ -349,6 +349,14 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             f" VALUES ('main',{in_secs},{in_secs},20,?)",
             (f"{hours} hours", f"{hours} hours", used),
         )
+    # TEAMS-ANY-MACHINE: the MacBook's supervisor reported 10 minutes ago (the laptop is closed) and a running team lives there
+    db.execute(
+        "INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook', strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'), '{}')"
+    )
+    db.execute(
+        "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "
+        f"VALUES ('mac-team','MacBook team','macbook','running','/tmp/mac-team',{now},{now})"
+    )
     # R8: a team with a lead and an engineer, for the rules layer tree (mini-worker stays in no team)
     db.execute(
         "INSERT INTO teams(id,name,host,status,home_dir,created_at,updated_at) "
@@ -1336,6 +1344,29 @@ def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     return results
 
 
+def machine_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """TEAMS-ANY-MACHINE: the wizard offers the MacBook (its supervisor reported, now asleep), and a team there reads Down."""
+
+    def wizard() -> str:
+        p.goto(base + "/dashboard/agents", 0.6)
+        p.click(q("team-new"))
+        appear(p, q("host-set"), "the host choice")
+        said = text_of(p, q("host-set"))
+        if "MacBook" not in said or "asleep or offline since" not in said:
+            raise QaError(f"the wizard does not show the MacBook asleep: {said!r}")
+        return said[:90]
+
+    def down() -> str:
+        p.goto(base + "/dashboard/agents/teams/mac-team", 0.8)
+        appear(p, q("team-controls"), "the team controls")
+        said = text_of(p, q("team-controls"))
+        if "Down" not in said or "MacBook asleep or offline" not in said:
+            raise QaError(f"the team does not read Down: {said!r}")
+        return said[:90]
+
+    return [step(p, "machine-wizard", wizard, out), step(p, "machine-down", down, out)]
+
+
 def interact(
     p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
 ) -> list[Check]:
@@ -1355,6 +1386,7 @@ def interact(
             *pill_steps(p, base, out),
             *team_steps(p, base, out),
             *rules_steps(p, base, out),
+            *machine_steps(p, base, out),
         ]
     finally:
         _deadline[0] = None

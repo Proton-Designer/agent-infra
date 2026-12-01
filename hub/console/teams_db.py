@@ -18,6 +18,7 @@ from hub.auth.deps import AuthContext
 from hub.console import picker
 from hub.console import teams_data as td
 from hub.db.conn import Database
+from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
@@ -286,6 +287,14 @@ class DbTeams(td.TeamsSource):
             }
         )
         ms = [{**m, "short": short[m["agent_id"]]} for m in ms]
+        host = await machines.host_state(self.db, str(t.get("host") or ""))
+        down = host if host["known"] and not host["up"] else None
+        if down and str(t.get("status") or "") in ("running", "paused"):
+            ms = [
+                {**m, "status": "offline"} for m in ms
+            ]  # a closed laptop: nobody there is working
+        else:
+            down = None
         out = {
             **t,
             "members": ms,
@@ -297,7 +306,13 @@ class DbTeams(td.TeamsSource):
             str(t.get("status") or ""),
             [m["status"] for m in ms],
             await tstatus.load_pause(self.db, str(t.get("id") or "")),
+            down,
         )  # TASK-196: the one label the card and the team page show
+        out["machine"] = {
+            "host": host["host"],
+            "label": host["label"],
+            "up": host["up"] or not host["known"],
+        }
         st = self._stats_view(stats) if stats else {}
         out["stats"] = st
         out["late"] = st.get("late", 0)
@@ -628,25 +643,44 @@ class DbTeams(td.TeamsSource):
         }
 
     async def hosts(self) -> list[dict[str, Any]]:
+        """Where a team can be made: Mac mini (this hub's machine) always; another machine once ITS team-supervisor has reported.
+        `online` = reporting now; an asleep machine is still offered, and a run for it waits ("waiting for MacBook to wake")."""
         out = []
         for h, label in td.HOSTS:
-            if h == "mini":  # the hub runs on the mini
-                out.append({"id": h, "label": label, "online": True, "state": "this machine"})
+            st = await machines.host_state(self.db, h)
+            if h == "mini":
+                out.append(
+                    {
+                        "id": h,
+                        "label": label,
+                        "online": st["up"] or not st["known"],
+                        "state": "this machine"
+                        if st["up"] or not st["known"]
+                        else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
+                        "offered": True,
+                    }
+                )
                 continue
-            r = await self.db.fetchone(
-                "SELECT MAX(p.heartbeat_at) AS hb FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.machine=? AND a.revoked_at IS NULL",
-                (h,),
-            )
-            hrs = _hours_since(r["hb"]) if r and r["hb"] else None
-            online = hrs is not None and hrs < 5 / 60
+            if not st["known"]:
+                out.append(
+                    {
+                        "id": h,
+                        "label": label,
+                        "online": False,
+                        "state": "no team-supervisor yet: install it with scripts/setup-macbook.sh --teams",
+                        "offered": False,
+                    }
+                )
+                continue
             out.append(
                 {
                     "id": h,
                     "label": label,
-                    "online": online,
+                    "online": st["up"],
                     "state": "online"
-                    if online
-                    else (f"last seen {td.ago(hrs)} ago" if hrs is not None else "never seen"),
+                    if st["up"]
+                    else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
+                    "offered": True,
                 }
             )
         return out

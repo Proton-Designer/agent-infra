@@ -15,6 +15,8 @@ async def setup(hub):
     t = await make_team(hub)
     t.tok["prov"] = await hub.make("team-provisioner", scopes=PROV)
     t.tok["prov2"] = await hub.make("other-provisioner", scopes=PROV)
+    async with hub.db.write() as c:  # a supervisor serves one machine (the hub binds it): these two serve the Mini
+        await c.execute("UPDATE agents SET machine='mini' WHERE id IN ('team-provisioner','other-provisioner')")
     for aid, role in (
         ("kg2-engineer-9", "engineer"),
         ("kg2-lead-9", "manager"),

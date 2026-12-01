@@ -87,6 +87,12 @@ async def create_agent(
             aid,
             "id must be a reserved member of an existing team (and start with its slug)",
         )
+    # a host's supervisor makes identities for ITS OWN machine's teams only (the MacBook's cannot reserve a Mini member)
+    me = await db.fetchone("SELECT machine FROM agents WHERE id=?", (ctx.agent_id,))
+    team = await db.fetchone("SELECT host FROM teams WHERE id=?", (reserved["team_id"],))
+    mine = me["machine"] if me else None
+    if not mine or not team or team["host"] != mine or body.get("machine") not in (None, mine):
+        raise await _deny(db, ctx, aid, "this supervisor serves another machine")
     try:
         c = await service.create_permanent(
             db, ctx.agent_id, id=aid, kind="claude_code", tier="local", scopes=scopes,
