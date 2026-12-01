@@ -234,6 +234,7 @@ li.empty { list-style:none; } .empty-col { font-size:12px; opacity:.6; }
 .lchips > label > span { display:inline-flex; align-items:center; gap:6px; box-sizing:border-box; height:30px; padding:0 12px; border:1px solid var(--line2); border-radius:999px; background:var(--s1); color:var(--muted); font-size:12.5px; font-weight:550; white-space:nowrap; } .lchips > label > span b { font-weight:650; color:var(--fg); font-variant-numeric:tabular-nums; }
 .lchips > label:hover > span { background:var(--s2); } .lchips > label > input:checked + span { background:var(--accent-soft); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,transparent); } .lchips > label > input:checked + span b { color:inherit; }
 @media (max-width:760px) { .seg > button, .seg > label > span, .seg.tabs > button, .lchips > label > span { height:44px; line-height:42px; } }
+@media (max-width:360px) { .seg > button, .seg > label > span { padding:0 9px; } } /* four options still fit inside their own border at 320px */
 .task-actions { display:grid; gap:6px; margin-top:8px; } .task-actions .btns { display:flex; flex-wrap:wrap; gap:6px; } .task-actions button { min-height:32px; padding:0 10px; font-size:12.5px; }
 .bubbles .ts { font-variant-numeric:tabular-nums; white-space:nowrap; }
 .bubbles .reacts { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; white-space:normal; align-items:center; }

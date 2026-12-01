@@ -77,5 +77,5 @@ def test_clicking_any_option_of_any_group_moves_nothing():
         qa.stop(browser)
         qa.stop(hub)
         shutil.rmtree(tmp, ignore_errors=True)
-    assert len(results) == 2 * len(qa.SEG_GROUPS)
+    assert len(results) == 2 * (len(qa.SEG_GROUPS) + 1)  # each group, and the layout/filter pair
     assert [f"{r.page} {r.size}: {r.problems}" for r in results if not r.ok] == []

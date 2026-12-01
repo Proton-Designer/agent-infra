@@ -1226,6 +1226,29 @@ def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) 
     return f"{len(rects)} options, none moved"
 
 
+def layout_keeps_filter(p: Any, base: str) -> str:
+    """SEGMENTED-UI: Cards/Table sits beside All/Online/Offline; choosing a layout leaves the filter and what it lists alone."""
+    p.goto(base + "/dashboard/agents", 0.6)
+    state = (
+        f"(() => {{ const g = document.querySelector({json.dumps(q('seg', 'presence'))});"
+        " return [g.querySelector('.on')?.getAttribute('data-f'),"
+        " [...document.querySelectorAll('.agent-card')].filter(c => !c.hidden).length].join(' '); })()"
+    )
+    p.click(f'{q("seg", "presence")} [data-f="offline"]')
+    p.pump(0.25)
+    chosen = p.js(state)
+    if not chosen.startswith("offline "):
+        raise QaError(f"the Offline filter did not take: {chosen!r}")
+    for layout in ("table", "cards"):
+        p.click(f'{q("seg", "agents-layout")} [data-layout="{layout}"]')
+        p.pump(0.25)
+        if (now := p.js(state)) != chosen:
+            raise QaError(
+                f"choosing {layout} changed the filter or the list: {chosen!r} -> {now!r}"
+            )
+    return "the filter and its list survive both layouts"
+
+
 def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """SEGMENTED-UI: every option group, desktop and phone: even heights, room at the sides, 44px to tap, nothing shifts."""
     results = []
@@ -1242,6 +1265,15 @@ def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
                 )
                 check.size = size
                 results.append(check)
+            check = step(
+                p,
+                f"seg-layout-keeps-filter-{size}",
+                lambda: layout_keeps_filter(p, base),
+                out,
+                shoot=False,
+            )
+            check.size = size
+            results.append(check)
     finally:
         p.size(1440, 900, False)
     return results

@@ -215,12 +215,12 @@
 
   // ---- TASK-109: replies (thread_root), mention chips, agent filter, long-message expand ----
   doc.addEventListener("click", function (e) {
-    var t = e.target.closest ? e.target.closest("[data-reply],[data-reply-clear],[data-mention],#agents-top .seg button") : null; if (!t) return;
+    var t = e.target.closest ? e.target.closest("[data-reply],[data-reply-clear],[data-mention],#agents-top .seg button[data-f]") : null; if (!t) return;
     var root = $("#thread-root"), bar = $("#reply-bar"), who = $("#reply-who");
     if (t.hasAttribute("data-reply") && root) { root.value = t.getAttribute("data-reply"); who.textContent = t.getAttribute("data-from"); bar.hidden = false; var ta = $("#post-form textarea"); if (ta) ta.focus(); }
     else if (t.hasAttribute("data-reply-clear") && root) { root.value = ""; bar.hidden = true; }
     else if (t.hasAttribute("data-mention")) { var m = $("#post-form input[name=mentions]"), id = t.getAttribute("data-mention"); if (m) { var have = m.value.split(/[ ,]+/).filter(Boolean); if (have.indexOf(id) < 0) have.push(id); m.value = have.join(", "); } var ta2 = $("#post-form textarea"); if (ta2) { ta2.value += (ta2.value && !/\s$/.test(ta2.value) ? " " : "") + "@" + id + " "; ta2.focus(); } }
-    else if (t.matches("#agents-top .seg button")) { $$("#agents-top .seg button").forEach(function (b) { b.classList.toggle("on", b === t); }); applyAgentFilter(); }
+    else if (t.matches("#agents-top .seg button[data-f]")) { $$("#agents-top .seg button[data-f]").forEach(function (b) { b.classList.toggle("on", b === t); }); applyAgentFilter(); }
   });
   doc.addEventListener("click", function (e) {
     var b = e.target.closest ? e.target.closest("[data-copy]") : null; if (!b) return;
@@ -232,7 +232,7 @@
   });
   function applyAgentFilter() {
     var q = $("#agent-q"); if (!q) return;
-    var want = q.value.trim().toLowerCase(), f = ($("#agents-top .seg .on") || {getAttribute: function () { return ""; }}).getAttribute("data-f"), shown = 0, total = 0;
+    var want = q.value.trim().toLowerCase(), f = ($("#agents-top .seg button[data-f].on") || {getAttribute: function () { return ""; }}).getAttribute("data-f"), shown = 0, total = 0;
     $$("#agent-groups .agent-card").forEach(function (c) {
       total++; var online = c.getAttribute("data-status") !== "offline";
       var ok = (!want || (c.getAttribute("data-name") || "").indexOf(want) >= 0) && (f === "" || (f === "online") === online);
