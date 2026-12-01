@@ -127,3 +127,38 @@ async def test_a_folder_named_by_the_command_counts_only_as_a_worktree_at_the_ca
     assert await evidence.reruns(hub.db, REVIEWER, TASK) == [
         "ran: pytest -q tests/in_the_worktree.py => 0"
     ]
+
+
+async def test_the_disk_hygiene_verdict_replayed_gets_no_warning(hub, repo, tmp_path):
+    """VERDICT-RERUN-FP: the reviewer stood in the main checkout and ran every check in the background, `cd`'d into a worktree at
+    the card's commit. At the launch the result is unknown; the hook adds it when the command ends, dated at its start."""
+    await setup(hub, repo)
+    git(repo, "switch", "-qc", "work")
+    tip = commit(repo, "w")
+    git(repo, "switch", "-q", "main")
+    there = tmp_path / "rev"
+    git(repo, "worktree", "add", "-q", "--detach", str(there), "work")
+    checks = (
+        f"cd {there} && uv run pytest -q tests/a.py && uv run ruff check . && uv run ruff format --check . && uv run pyright"
+    )  # fmt: skip
+    note = (
+        f"APPROVE @{tip[:8]}\nran: uv run pytest -q tests/a.py => 0\nran: uv run ruff check . => 0\n"
+        "ran: uv run ruff format --check . => 0\nran: uv run pyright => 0\nran: uv run python scripts/disk_sweep.py => 0"
+    )
+    await ledger(hub, (checks, None), head=ELSEWHERE)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE card_commits SET sha=? WHERE task_id=?", (tip, TASK))
+    before = await evidence.fill(hub.db, REVIEWER, TASK, note)
+    assert await evidence.rerun(hub.db, REVIEWER, TASK, before)  # what happened: a warning
+    ended = {
+        "session": "s",
+        "kind": "cmd",
+        "cmd": checks,
+        "exit": 0,
+        "at": at(20),
+        "head": ELSEWHERE,
+    }
+    await evidence.add(hub.db, REVIEWER, [ended])
+    after = await evidence.fill(hub.db, REVIEWER, TASK, note)
+    assert await evidence.rerun(hub.db, REVIEWER, TASK, after) == "", after
+    assert "own note, ran: uv run python scripts/disk_sweep.py => 0" in after
