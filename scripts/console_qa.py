@@ -619,6 +619,9 @@ def check_page(
     for sel in selectors:
         if not p.js(f"!!document.querySelector({json.dumps(sel)})"):
             res.problems.append(f"missing element {sel}")
+    # AGENTS-FOLD: the machine groups arrive closed (fold_steps checks that); open them to read what is in them
+    if name == "agents":
+        p.js(f"document.querySelectorAll({json.dumps(q('device'))}).forEach(d => d.open = true)")
     body = str(p.js("document.body ? document.body.innerText.toLowerCase() : ''") or "")
     for t in texts:
         if t not in body:
@@ -788,14 +791,70 @@ def channel_steps(p: Any, base: str, out: Path | None, n: str) -> list[Check]:
     return [step(p, "channels-post-mention", post, out)]
 
 
+def agent_details(p: Any, agent: str) -> None:
+    """Press an agent's Details. Its machine group is closed until opened (AGENTS-FOLD), and stays as this browser left it."""
+    appear(p, q("agent-details", agent), "the agent card")
+    group = p.js(
+        "(() => {"
+        f" const b = document.querySelector({json.dumps(q('agent-details', agent))});"
+        f" const d = b && b.closest({json.dumps(q('device'))});"
+        " return d && !d.open ? d.getAttribute('data-qa-id') : null; })()"
+    )
+    if group:
+        p.click(q("device-head", group))
+    p.click(q("agent-details", agent))
+
+
+GROUPS_OPEN_JS = "[...document.querySelectorAll(%s)].filter(d => d.open).map(d => d.getAttribute('data-qa-id')).join()"
+REFRESH_AGENTS_JS = "htmx.ajax('GET', '/dashboard/fragments/agent-cards', {target: '#agent-groups', swap: 'outerHTML'})"
+
+
+def fold_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """AGENTS-FOLD: the machine groups arrive closed, open on a press, and stay open through a refresh and a reload."""
+
+    def run() -> str:
+        opened = GROUPS_OPEN_JS % json.dumps(q("device"))
+        p.goto(base + "/dashboard/agents", 0.6)
+        appear(p, q("device-head", "Mac Mini"), "the machine groups")
+        p.js("localStorage.clear()")
+        p.goto(base + "/dashboard/agents", 0.6)
+        appear(p, q("device-head", "Mac Mini"), "the machine groups")
+        if p.js(opened):
+            raise QaError("a group is open before anyone pressed it")
+        p.click(q("device-head", "Mac Mini"))
+        until(p, f"{opened} === 'Mac Mini'", "the group to open")
+        p.js(f"document.querySelector({json.dumps(q('agent-groups'))}).dataset.old = '1'")
+        p.js(REFRESH_AGENTS_JS)
+        until(
+            p,
+            f"!document.querySelector({json.dumps(q('agent-groups'))}).dataset.old",
+            "the refresh",
+        )
+        until(p, f"{opened} === 'Mac Mini'", "the group to stay open after a refresh")
+        p.goto(base + "/dashboard/agents", 0.6)
+        until(p, f"{opened} === 'Mac Mini'", "the group to be open after a reload")
+        p.click(q("device-head", "Mac Mini"))
+        until(p, f"{opened} === ''", "the group to close")
+        return "closed by default; opened, kept over a refresh and a reload, closed again"
+
+    def phone() -> str:
+        p.size(390, 844, True)
+        try:
+            run()
+        finally:
+            p.size(1440, 900, False)
+        return "the same on a phone"
+
+    return [step(p, "agents-fold", run, out), step(p, "agents-fold-phone", phone, out)]
+
+
 def agent_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     tok: dict[str, str] = {}
     agent = "cc-mini-dev"
 
     def open_drawer() -> None:
         p.goto(base + "/dashboard/agents", 0.6)
-        appear(p, q("agent-details", agent), "the agent card")
-        p.click(q("agent-details", agent))
+        agent_details(p, agent)
         appear(p, q("agent-actions"), "the agent drawer")
 
     def rotate() -> str:
@@ -988,8 +1047,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     def drawer_overview() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
-        appear(p, q("agent-details", agent), "the agent card")
-        p.click(q("agent-details", agent))
+        agent_details(p, agent)
         appear(p, q("drawer-tab-rules"), "the drawer")
         count = p.js("document.querySelectorAll('.agent-dr .dc').length")
         appear(p, q("drawer-roles"), "the Roles card")
@@ -998,8 +1056,7 @@ def rules_steps(p: Any, base: str, out: Path | None) -> list[Check]:
 
     def drawer_tab() -> str:
         p.goto(base + "/dashboard/agents", 0.6)
-        appear(p, q("agent-details", agent), "the agent card")
-        p.click(q("agent-details", agent))
+        agent_details(p, agent)
         appear(p, q("drawer-tab-rules"), "the drawer tabs")
         p.click(q("drawer-tab-rules"))
         appear(p, q("rules-effective-row"), "the effective rules")
@@ -1172,7 +1229,7 @@ def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) 
     sel = q("seg", key)
     p.goto(base + path, 0.3)
     if opener == "agent":
-        p.click(q("agent-details", "cc-mini-dev"))
+        agent_details(p, "cc-mini-dev")
     elif opener == "wizard":
         p.click(q("team-new"))
         until(p, f"!!document.querySelector({json.dumps(sel)})", "the wizard")
@@ -1292,6 +1349,7 @@ def interact(
             *needs_steps(p, base, out),
             *work_steps(p, base, out, n),
             *channel_steps(p, base, out, n),
+            *fold_steps(p, base, out),
             *agent_steps(p, base, out),
             *security_steps(p, base, out),
             *pill_steps(p, base, out),
