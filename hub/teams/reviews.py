@@ -127,9 +127,11 @@ async def verdict(
         )
     await get_limits(state).guard_paused(db, ctx)
     warning = ""
+    own = note  # what the reviewer wrote: the commit judged is read from it, never from a recorded command's words
     if not cm.is_owner(ctx):  # EVIDENCE-GATES P5: refused before anything is written
+        note = (await evidence.fill(db, ctx.agent_id, task_id, note))[:2000]
         warning = await evidence.on_verdict(db, state.notifier, ctx.agent_id, task_id, note)
-    judged, tip = await _judged(db, task_id, sha or "", note)
+    judged, tip = await _judged(db, task_id, sha or "", own)
     stale = bool(tip) and not tip.startswith(judged)  # APPROVE of an older commit covers it only
     current = value == "CHANGES" or not stale  # does it change the card's own state?
     ts = now()

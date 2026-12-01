@@ -302,3 +302,18 @@ async def test_the_deploy_lock_makes_the_live_commit_unknown_for_a_parents_own_b
     (deploy_dir.parent / "deploy.lock").touch()
     assert await derive._own_unfinished(hub.db, parent, False) is None  # noqa: SLF001
     assert await derive._own_unfinished(hub.db, parent, True) == ("", "")  # noqa: SLF001
+
+
+async def test_a_request_left_over_on_a_finished_parent_does_not_send_it_back(hub, repo):
+    team = await setup(hub, repo)
+    parent, (one,) = await family(hub, team, 1)
+    for to in ("in_progress", "complete"):
+        assert (await move(team, one, to)).status_code == 200
+    assert await state_of(hub, parent) == "completed"
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,'t')",
+            (parent, "kg2-engineer-2"),
+        )
+    await derive.run(hub.db)
+    assert await state_of(hub, parent) == "completed"
