@@ -35,6 +35,8 @@ def env(tmp_path):
         "AGENT_TEAM_AGENT": "eng",
     }
     e.pop(jobs.HELD, None)  # this suite itself usually runs inside a job
+    e.pop(jobs.WORKERS, None)  # ...which hands its own worker count to the jobs started here
+    e.pop(jobs.URGENT, None)
     e.pop(
         "CLAUDE_CODE_SESSION_ID", None
     )  # and often inside Claude Code: leave no results in the real session folder

@@ -58,7 +58,16 @@ async def live_hub(tmp_path) -> AsyncIterator[HubFixture]:
         Settings(db_path=str(tmp_path / "hub.db"), reaper_interval_s=0, peek_hook=False)
     )
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
+        # a long-poll still waiting when the test ends (a doorbell, a channel) would otherwise hold the shutdown for the whole poll
+        # (50 s a test); after 2 s uvicorn cancels it, which is all a test teardown needs
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=0,
+            log_level="warning",
+            lifespan="on",
+            timeout_graceful_shutdown=2,
+        )
     )
     task = asyncio.create_task(server.serve())
     while not server.started:  # noqa: ASYNC110
