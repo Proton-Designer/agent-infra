@@ -60,7 +60,7 @@ def q(name: str, key: str | None = None) -> str:
 
 # (name, path, selectors that must exist, seeded data that must appear [lower-cased]: never the console's own wording)
 PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter")), ()),
+    ("overview", "/dashboard", (q("statusbar"), q("home"), q("home-command"), q("home-cards"), q("plan-meter"), q("plan-last")), ()),
     ("agents", "/dashboard/agents", (q("agent-groups"), q("agent-details", "cc-mini-dev")), ("cc-mini-dev",)),
     ("team", "/dashboard/agents/teams/qa-team", (q("team-chart"),), ()),
     ("work-team", "/dashboard/work/teams/qa-team", (q("msgp-head"),), ()),
@@ -335,6 +335,13 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
         "INSERT INTO agent_usage(agent_id,five_hour_pct,five_hour_resets_at,seven_day_pct,seven_day_resets_at,captured_at)"
         f" VALUES ('cc-mini-dev',22,{in_secs},60,{in_secs},{now})",
         ("+3 hours", "+84 hours"),
+    )
+    # PLAN-LAST-KNOWN: a second account that stopped reporting 2 h ago; its 5-hour window has reset since
+    ago = "strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours')"
+    db.execute(
+        "INSERT INTO agent_usage(agent_id,account,five_hour_pct,five_hour_resets_at,seven_day_pct,seven_day_resets_at,captured_at)"
+        f" VALUES ('mini-worker','work',91,{in_secs},47,{in_secs},{ago})",
+        ("-1 hours", "+60 hours"),
     )
     for hours, used in ((-80, 4), (-70, 12), (-52, 22), (-40, 30), (-28, 41), (-14, 50), (-1, 60)):
         db.execute(

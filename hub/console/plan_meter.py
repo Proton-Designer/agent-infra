@@ -1,5 +1,6 @@
 """PLAN-METER on the console: what hub.delivery.plan says, worded for a person. Empty while quota-aware delivery is off or
-nothing has ever been reported."""
+nothing has ever been reported. With no fresh reading it says the last one and when it was taken (PLAN-LAST-KNOWN); a window
+that has reset since then has no figure."""
 
 from __future__ import annotations
 
@@ -32,6 +33,18 @@ def _pace(points: int | None) -> str:
     n = abs(points)
     said = f"{n} point{'' if n == 1 else 's'}"
     return f"{said} over even pace" if points > 0 else f"{said} under even pace (room to spare)"
+
+
+def _figure(f: dict[str, Any] | None, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None:
+    """One window's figure with its reset in words; `gone` = that window has reset since the figure was read."""
+    if f is None:
+        return None
+    at = f["resets_at"]
+    return {
+        **f,
+        "resets": _when(at, zone, now) if at else "",
+        "gone": bool(at) and datetime.fromisoformat(at.replace("Z", "+00:00")) <= now,
+    }
 
 
 def projection(used: float, resets_at: str, zone: ZoneInfo, now: datetime) -> dict[str, Any]:
@@ -74,21 +87,28 @@ async def meters(
             seen is None or datetime.fromisoformat(seen.replace("Z", "+00:00")) < recent
         ):
             continue
-        five, week = u["five_hour"], u["seven_day"]
+        shown, stale = u, False
+        if seen and u["age_s"] > plan.STALE_S:  # what was said at the moment of the last reading
+            shown = await plan.usage(
+                db, account, datetime.fromisoformat(seen.replace("Z", "+00:00"))
+            )
+            stale = bool(shown["five_hour"] or shown["seven_day"])
+        five, week = _figure(shown["five_hour"], zone, now), _figure(shown["seven_day"], zone, now)
+        if week and not stale:  # pace and projection speak of now: not from an old figure
+            week["pace"] = _pace(week["ahead_points"])
+            week["projection"] = projection(week["used_pct"], week["resets_at"], zone, now)
         out.append(
             {
                 "account": reveal(account),
                 "state": u["state"],
-                "chip": CHIP[u["state"]],
+                "stale": stale,
+                "chip": "Last known" if stale else CHIP[u["state"]],
                 "updated": f"updated {svc.ago(seen, now)} ago" if seen else "never reported",
-                "five": five and {**five, "resets": _when(five["resets_at"], zone, now) if five["resets_at"] else ""},
-                "week": week
-                and {
-                    **week,
-                    "resets": _when(week["resets_at"], zone, now),
-                    "pace": _pace(week["ahead_points"]),
-                    "projection": projection(week["used_pct"], week["resets_at"], zone, now),
-                },
+                "seen": seen,
+                "seen_at": _when(seen, zone, now) if seen else "",
+                "ago": svc.ago(seen, now),
+                "five": five,
+                "week": week,
             }
         )  # fmt: skip
     return sorted(out, key=lambda m: m["account"] != plan.DEFAULT_ACCOUNT)
