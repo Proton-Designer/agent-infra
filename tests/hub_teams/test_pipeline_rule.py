@@ -48,4 +48,5 @@ def test_the_session_start_hook_injects_the_live_brief_or_names_the_rule_when_th
     assert (
         "PIPELINE RULE (hard)" in text and "add_pipeline_task" in text
     )  # even with the hub unreachable the rule is there
+    assert "open no card for it" in text  # a review is not a task
     assert "compact" in text

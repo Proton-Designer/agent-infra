@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# foundry list | run <name> --json '{...}' | approve <name>  (SCRIPTS P1; see foundry/__init__.py). Runs from any folder.
+repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+if [ -x "$repo/.venv/bin/python" ]; then py=("$repo/.venv/bin/python"); else py=(uv run --project "$repo" --frozen --no-dev python); fi
+PYTHONPATH="$repo" exec "${py[@]}" -m foundry "$@"

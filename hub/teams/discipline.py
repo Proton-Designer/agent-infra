@@ -93,7 +93,7 @@ async def mismatches(db: Database, agent_id: str) -> list[str]:
         "SELECT 1 FROM pipeline_untracked WHERE agent_id=?", (agent_id,)
     ) and not await _has_open_task(db, agent_id):
         out.append(
-            "| you worked with no pipeline card of yours open (add_pipeline_task, assignee = you)"
+            "| you worked with no pipeline card of yours open (add_pipeline_task, assignee = you; a review needs none)"
         )
     snap = await truth.snapshot(db)
     if not snap:
@@ -165,8 +165,9 @@ async def brief(db: Database, agent_id: str) -> dict[str, Any]:
 async def _last_task_update(db: Database, agent_id: str) -> str:
     """When the member last touched a pipeline task assigned to it (claim, move, review, complete): the newest `updated_at`, any state."""
     r = await db.fetchone(
-        "SELECT MAX(updated_at) AS t FROM tasks WHERE assignee_id=? AND team_id IS NOT NULL",
-        (agent_id,),
+        "SELECT MAX(at) AS t FROM (SELECT updated_at AS at FROM tasks WHERE assignee_id=? AND team_id IS NOT NULL"
+        " UNION ALL SELECT verdict_at FROM card_reviews WHERE verdict_by=?)",  # a verdict given is a task's wrap-up too
+        (agent_id, agent_id),
     )
     return (r["t"] if r else None) or ""
 
@@ -201,6 +202,8 @@ async def scan(db: Database, at: datetime | None = None) -> list[tuple[str, str]
             continue
         if await _has_open_task(db, r["agent_id"]):
             continue  # an open task in ANY of its teams = tracked (an agent in two teams is judged once, not per team)
+        if await reviews.waiting(db, r["agent_id"]):
+            continue  # reviewing is tracked on the card under review: it must not push the reviewer to open one
         if await _active(db, r["agent_id"], ts):
             out.append((r["team_id"], r["agent_id"]))
     return out

@@ -30,7 +30,7 @@ def read(p: Path, cap: int) -> str:
 
 RULE = (
     "PIPELINE RULE (hard): every piece of work is a pipeline task. add_pipeline_task before you start it (assignee = you), "
-    "move_task as it moves, complete when merged/done. The hub checks and reminds you."
+    "move_task as it moves, complete when merged/done. A review is not a task: open no card for it, answer on the work card (hub-card verdict). The hub checks and reminds you."
 )
 
 

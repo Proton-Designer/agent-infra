@@ -14,12 +14,13 @@ from hub.mcp import skills
 from tests.mcp.conftest import Env, open_env
 
 VERSION = "2026-07-28"
-NAMES = ["hub-directive-brief", "hub-handoff", "hub-standup"]
+NAMES = ["hub-directive-brief", "hub-handoff", "hub-standup"]  # offered over MCP too
+PLUGIN_ONLY = ["hub-batch"]  # needs a shell and the checkout: of no use to a cloud connector
 
 
 def test_every_plugin_skill_is_well_formed_and_small():
     found = skills.load()
-    assert [s["frontmatter"]["name"] for s in found] == NAMES
+    assert [s["frontmatter"]["name"] for s in found] == sorted(NAMES + PLUGIN_ONLY)
     assert len(list(skills.FOLDER.glob("*/SKILL.md"))) == len(found)  # none silently left out
     for s in found:
         assert len(s["frontmatter"]["description"]) < 300 and len(s["text"]) < skills.MAX_BYTES

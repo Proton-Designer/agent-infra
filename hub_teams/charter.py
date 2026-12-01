@@ -22,7 +22,7 @@ PIPELINE_RULE = (
     "`add_pipeline_task` BEFORE you start (assignee = you, title max 60 chars; a task dispatched to you already has its card), `move_task` as it moves (in_progress, review, complete when merged/done), "
     "`block_task` when you wait on someone. Files in the run folder (a board, RESUME_PLAN) are your private notes, not the record: "
     "mirror every board move to the hub (`scripts/team-task.sh add|stage|block|done` if your harness is file-based). "
-    "A review is not a task of its own: the card's named reviewer answers on the work card "
+    "A review is not a task of its own: open NO card for it (no 'Review ...' card); the card's reviewer answers on the work card "
     "(`hub-card verdict <card> APPROVE|CHANGES <review-file>`). "
     "The hub notices an active member with no open task, says so at your next session start, and shows the gap on the team page and on Ayman's Home."
 )
