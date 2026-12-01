@@ -54,6 +54,25 @@ def test_stop_leaves_no_process_of_the_team_and_kills_a_straggler_by_pid(rig):
 
 
 @needs_tmux
+def test_stop_spares_a_process_that_only_names_a_file_in_a_member_folder(rig):
+    assert rig.provision().ok
+    s = rig.spec()
+    assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
+    note = str(launcher.member_dir(s, s.members[0])) + "/NOTES.md"
+    editor = subprocess.Popen(  # an editor / rsync / git naming a member file
+        ["bash", "-c", "sleep 30", "vim-like-editor", note]
+    )
+    try:
+        assert editor.pid not in [p for p, _ in team_processes(rig, s)]
+        run(rig, "stop", "S0")
+        assert rig.hub.finished[-1] == ("S0", "succeeded", "stopped", "")
+        assert editor.poll() is None  # still alive: Stop did not touch it
+    finally:
+        editor.kill()
+        editor.wait(timeout=5)
+
+
+@needs_tmux
 def test_a_stop_that_leaves_something_running_fails_loudly_and_the_team_is_not_stopped(
     rig, monkeypatch
 ):
@@ -67,7 +86,7 @@ def test_a_stop_that_leaves_something_running_fails_loudly_and_the_team_is_not_s
         assert wait_for(lambda: any(p == straggler.pid for p, _ in team_processes(rig, s)))
         run(rig, "stop", "S2")
         rid, state, team_status, said = rig.hub.finished[-1]
-        assert (rid, state, team_status) == ("S2", "failed", None)
+        assert (rid, state, team_status) == ("S2", "failed", "running")  # still up: Stop stays
         assert str(straggler.pid) in said and "still running" in said
         assert rig.reg.status(rig.slug) == "running"  # never "stopped" while something runs
         with pytest.raises(launcher.StopIncomplete):

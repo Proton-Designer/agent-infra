@@ -523,10 +523,14 @@ class TeamLauncher:
         return res
 
     def stragglers(self, spec: TeamSpec) -> list[tuple[int, str]]:
-        """Processes of this team still alive on this machine: any whose command line names one of its members' session ids or
-        member folders (claude, its launch.sh). (pid, command), the supervisor's own process never among them."""
+        """Processes of this team still alive on this machine: any whose command line names one of its members' session ids
+        (claude) or runs a member's launch.sh by its exact path. A process that merely names a file in a member folder (an editor,
+        rsync, git) is NOT the team's. (pid, command), the supervisor's own process never among them."""
         keys = [
-            k for m in spec.members for k in (m.session_id, str(member_dir(spec, m)) + "/") if k
+            k
+            for m in spec.members
+            for k in (m.session_id, str(member_dir(spec, m) / "launch.sh"))
+            if k
         ]
         me = os.getpid()
         return [

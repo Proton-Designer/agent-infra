@@ -678,7 +678,8 @@ class TeamSupervisor:
                 launcher.StopIncomplete
             ) as e:  # loud: the team is NOT stopped, and the console says why
                 self.log("stop_incomplete", team=spec.slug, error=str(e)[:200])
-                self._finish(rid, str(e)[:300], "stop")
+                # the hub must not mark the team failed: it is still up, so Stop stays offered
+                self._finish(rid, str(e)[:300], "stop", self.reg.status(spec.slug) or "running")
                 return
             self._finish(rid, "", "stop", "stopped")
         elif action == "pause":
