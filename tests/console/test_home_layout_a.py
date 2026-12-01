@@ -159,6 +159,19 @@ def refresh(p):
     )
 
 
+def visible(p) -> list[str]:
+    """The pills whose explanation is on screen now."""
+    return p.js(
+        "[...document.querySelectorAll('.tp-tip')].filter(t => t.checkVisibility()).map(t => t.id.slice(4))"
+    )
+
+
+def hover(p, sel):
+    x, y = centre(p, sel)
+    mouse(p, "mouseMoved", x, y)
+    p.pump(0.2)
+
+
 def drive(exe, base, token):
     def pl(k):
         return f'[data-qa="pill"][data-qa-id="{k}"]'
@@ -244,6 +257,30 @@ def drive(exe, base, token):
             p.pump(1.0)
             assert p.js("!document.querySelector('#statusbar .pills').dataset.old"), where
 
+        # at most one explanation: what the pointer is on wins over a pill that was clicked, focused or left open
+        p.goto(base + "/dashboard", 1.2)
+        x, y = centre(p, i("teams"))
+        mouse(p, "mouseMoved", x, y)
+        press(p, x, y)
+        assert visible(p) == ["teams"]
+        hover(p, pl("agents"))
+        assert visible(p) == ["agents"]
+        mouse(p, "mouseMoved", 5, 600)
+        p.pump(0.2)
+        assert visible(p) == ["teams"]  # still open: it comes back alone
+        p.js(f"document.querySelector('{pl('system')}').focus()")  # the keyboard moves on
+        assert visible(p) == ["system"]
+        hover(p, pl("needs"))
+        assert visible(p) == ["needs"]
+        x, y = centre(p, i("agents"))
+        mouse(p, "mouseMoved", x, y)
+        press(p, x, y)
+        mouse(p, "mouseMoved", 5, 600)
+        p.pump(0.2)
+        assert visible(p) == ["agents"]
+        escape(p)
+        assert visible(p) == []
+
         # phone, by touch
         p.size(390, 844, True)
         p.send("Emulation.setTouchEmulationEnabled", enabled=True)
@@ -278,6 +315,30 @@ def drive(exe, base, token):
         refresh(p)
         p.pump(1.0)
         assert p.js("__shift") < 0.001, p.js("__shift")
+        # (i) on one pill, then on another, then a long press on a third: only the last one's
+        touch(p, i("needs"))
+        touch(p, i("teams"))
+        assert visible(p) == ["teams"]
+        touch(p, pl("agents"), hold=0.8)
+        assert visible(p) == ["agents"]
+        p.js(f"document.querySelector('{i('system')}').focus()")  # a keyboard on the phone
+        assert visible(p) == ["system"]
+        touch(p, pl("needs"), hold=0.8)  # the long press takes the focused one's away
+        assert visible(p) == ["needs"]
+        escape(p)
+        assert visible(p) == []
+        # a browser that leaves the focus where it was on a long press (the events only, so nothing moves it): still one
+        p.js(f"document.querySelector('{i('system')}').focus()")
+        p.js(
+            f"document.querySelector('{pl('needs')}').dispatchEvent(new Event('touchstart', {{bubbles: true}}))"
+        )
+        p.pump(0.8)
+        p.js(
+            f"document.querySelector('{pl('needs')}').dispatchEvent(new Event('touchend', {{bubbles: true}}))"
+        )
+        assert visible(p) == ["needs"]
+        escape(p)
+        assert visible(p) == []
         # a long press explains and does not navigate; a plain tap navigates
         touch(p, pl("agents"), hold=0.8)
         assert p.js(SHOWN % "agents") and p.js("location.pathname") == "/dashboard"

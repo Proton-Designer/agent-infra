@@ -298,6 +298,8 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 .tp:focus-within .tp-tip, .tp.open .tp-tip { display:block; }
 @media (hover:hover) { .tp:hover .tp-tip { display:block; } }
 .tp.shut .tp-tip { display:none; }
+/* at most one explanation at a time: the pointed-at pill wins over another that is focused or open */
+@media (hover:hover) { .pills:has(.tp:hover) .tp:not(:hover) .tp-tip { display:none; } }
 .sys-more { display:none; }
 /* phone: one row under the title that scrolls sideways; the explanation is held to the screen's width (fixed: the row's scroller cannot clip it) */
 @media (max-width:760px) {
