@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from hub.teams import coverage, derive, truth
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_binding import send
@@ -19,6 +21,13 @@ from tests.teams.test_derive import deploy, deployed, on, work  # noqa: F401
 from tests.teams.test_truth import E1, card, commit, dated, git, merge, repo, setup, state_of  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
+THROWAWAY = coverage.THROWAWAY  # the real list
+
+
+@pytest.fixture(autouse=True)
+def tmp_path_is_a_real_folder(monkeypatch):
+    """These tests report repositories made under the system's temporary folder, which the hub never keeps."""
+    monkeypatch.setattr(coverage, "THROWAWAY", ("/tmp/", "/private/tmp/"))
 
 
 def install(repo: Path) -> None:
@@ -110,7 +119,7 @@ async def test_no_card_is_made_for_history_or_with_derive_off(hub, repo, monkeyp
 
 async def test_missing_hooks_are_said_and_a_reported_repository_is_not_read(hub, repo, tmp_path):
     team = await setup(hub, repo)
-    assert coverage.hooks_missing(str(repo))
+    assert await coverage.hooks_missing(str(repo))
 
     async def report(path: str, hooks: str = "missing"):
         r = await team.call(
@@ -131,7 +140,7 @@ async def test_missing_hooks_are_said_and_a_reported_repository_is_not_read(hub,
         and "1 repositories in use are not watched" in line
     )
     install(repo)
-    assert not coverage.hooks_missing(str(repo))
+    assert not await coverage.hooks_missing(str(repo))
     assert (await truth.sweep(hub.db, None))["coverage"]["missing"] == ["elsewhere (air)"]
 
 
@@ -168,7 +177,9 @@ def test_session_start_installs_the_hooks_only_where_the_hub_watches(tmp_path, m
     ]
     watched = True
     assert mod.coverage_brief("t") == ""
-    assert not coverage.hooks_missing(str(r.resolve())) and [b["hooks"] for b in sent][1:] == [
+    assert not asyncio.run(coverage.hooks_missing(str(r.resolve()))) and [b["hooks"] for b in sent][
+        1:
+    ] == [
         "missing",
         "ok",
     ]
@@ -200,7 +211,7 @@ async def test_the_unwatched_flag_carries_the_exact_command_and_takes_no_shell_t
     assert (await report(repo="/nowhere/far", machine="air", branch="x`id`")).status_code == 200
     await truth.sweep(hub.db, None)
     line = await truth.digest_line(hub.db, "2000-01-01")
-    want = f"echo 'HUB_PIPELINE_REPOS=~/dev/jarvis:v2,{other}:trunk' >> "
+    want = f"printf '\\n%s\\n' 'HUB_PIPELINE_REPOS=~/dev/jarvis:v2,{other}:trunk' >> "
     assert (
         want in line
         and "&& scripts/prod.sh restart hub" in line
@@ -210,6 +221,8 @@ async def test_the_unwatched_flag_carries_the_exact_command_and_takes_no_shell_t
     home = tmp_path / "home"
     (home / "Library/Application Support/agent-infra").mkdir(parents=True)
     append = (want + line.split(want)[1].split("\n")[0]).split(" && ")[0]
+    env_file = home / "Library/Application Support/agent-infra/prod.env"
+    env_file.write_text("HUB_PORT=8700")  # no final newline
     await asyncio.to_thread(
         subprocess.run,
         ["bash", "-c", append],
@@ -217,7 +230,7 @@ async def test_the_unwatched_flag_carries_the_exact_command_and_takes_no_shell_t
         env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
     )
     written = (home / "Library/Application Support/agent-infra/prod.env").read_text()
-    assert written == f"HUB_PIPELINE_REPOS=~/dev/jarvis:v2,{other}:trunk\n"
+    assert written == f"HUB_PORT=8700\nHUB_PIPELINE_REPOS=~/dev/jarvis:v2,{other}:trunk\n"
 
 
 async def test_a_live_branch_repository_gets_cards_for_its_uncovered_commits_too(
@@ -314,3 +327,31 @@ async def test_gone_temporary_and_stale_repositories_are_forgotten(hub, repo, tm
     assert (await coverage.report(hub.db))["unwatched"] == ["/srv/kept"]
     rows = await hub.db.fetchall("SELECT repo FROM pipeline_repos")
     assert [r["repo"] for r in rows] == ["/srv/kept"]
+
+
+async def test_a_hooks_path_set_in_git_is_where_the_hooks_are_looked_for(hub, repo, tmp_path):
+    await setup(hub, repo)
+    elsewhere = tmp_path / "shared-hooks"
+    git(repo, "config", "core.hooksPath", str(elsewhere))
+    assert await coverage.hooks_missing(str(repo))
+    install(repo)  # the installer writes where git looks
+    assert (elsewhere / "post-commit").is_file() and not (repo / ".git/hooks/post-commit").exists()
+    assert not await coverage.hooks_missing(str(repo))
+    assert plugin()._git_hooks_there(repo)  # noqa: SLF001
+
+
+async def test_a_clone_in_any_temporary_folder_is_not_kept(hub, repo, monkeypatch):
+    team = await setup(hub, repo)
+    monkeypatch.setattr(coverage, "THROWAWAY", THROWAWAY)
+    for path in (
+        "/tmp/a",
+        "/private/tmp/a",
+        "/var/folders/x/T/a",
+        "/private/var/folders/x/T/a",
+        "/var/tmp/a",
+    ):
+        r = await team.call(
+            "e1", "POST", "/v1/pipeline/repo", json={"repo": path, "hooks": "missing"}
+        )
+        assert r.json() == {"watched": False}, path
+    assert await hub.db.fetchall("SELECT repo FROM pipeline_repos") == []

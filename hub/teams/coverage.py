@@ -35,7 +35,9 @@ HOOKS = ("post-merge", "post-commit", "commit-msg")
 MARK = "installed by scripts/install-git-hooks.sh"
 MAX_NEW = 10  # per repository and pass
 KEEP_DAYS = 14  # a repository no session has started in for this long is forgotten
-THROWAWAY = ("/tmp/", "/private/tmp/")
+THROWAWAY = (  # temporary folders: a clone there is never kept
+    "/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/", "/var/folders/", "/private/var/folders/",
+)  # fmt: skip
 ON_KEY = "pipeline_derive_on"  # hub_state: when derive was first on
 
 
@@ -68,9 +70,11 @@ PROD_ENV = '"$HOME/Library/Application Support/agent-infra/prod.env"'
 SYSTEM = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
 
 
-def hooks_missing(repo: str) -> bool:
-    """Is any of the pipeline hooks not there? Files only: no git is run, nothing in them is executed."""
-    folder = Path(repo) / ".git" / "hooks"
+async def hooks_missing(repo: str) -> bool:
+    """Is any of the pipeline hooks not there? Looks where git runs them from and the installer writes them (core.hooksPath
+    included). Only for a repository the hub watches (git runs in it); the hook files are read, never executed."""
+    found = await truth.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    folder = Path((found or "").strip() or Path(repo) / ".git" / "hooks")
     for name in HOOKS:
         try:
             if MARK not in (folder / name).read_text(errors="replace")[:4000]:
@@ -115,7 +119,9 @@ def watch_command(repo: str, branch: str) -> str:
     """The one line that adds `repo` to HUB_PIPELINE_REPOS (the last line of a key wins in prod.env), keeping what is there."""
     entries = [e.strip() for e in truth.EXTRA_SETTING.split(",") if e.strip()]
     value = ",".join([*entries, f"{repo}:{branch or 'main'}"])
-    return f"echo {shlex.quote('HUB_PIPELINE_REPOS=' + value)} >> {PROD_ENV} && scripts/prod.sh restart hub"
+    line = shlex.quote("HUB_PIPELINE_REPOS=" + value)
+    # on its own line even when the file does not end with a newline (blank lines are skipped)
+    return f"printf '\\n%s\\n' {line} >> {PROD_ENV} && scripts/prod.sh restart hub"
 
 
 async def _expire(db: Database) -> None:
@@ -150,7 +156,7 @@ async def report(db: Database) -> dict[str, list[str]]:
     rows = await db.fetchall(
         "SELECT repo, machine, branch, hooks FROM pipeline_repos ORDER BY repo, machine"
     )
-    missing = [Path(r).name for r in watched if hooks_missing(r)]
+    missing = [Path(r).name for r in watched if await hooks_missing(r)]
     missing += [
         f"{Path(r['repo']).name} ({r['machine'] or 'unknown machine'})"
         for r in rows

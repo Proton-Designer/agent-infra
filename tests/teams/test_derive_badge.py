@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-from hub.teams import derive
+from hub.teams import derive, truth
 from tests.console.test_console import login
 from tests.delivery.conftest import hub  # noqa: F401
+from tests.teams.conftest import make_team
 from tests.teams.test_derive import deploy, deployed, on, work  # noqa: F401
 from tests.teams.test_truth import card, commit, git, merge, repo, setup, state_of  # noqa: F401
 
@@ -75,3 +76,27 @@ async def test_nothing_is_recorded_during_a_deploy_and_nothing_shows_when_off(
     assert (await derive.snapshot(hub.db))["checked"] == [task]
     monkeypatch.setattr(derive, "ON", False)
     assert await derive.snapshot(hub.db) == {} and "data-git" not in await board(hub)
+
+
+async def test_a_card_written_to_after_the_pass_loses_its_badge_until_the_next(hub):
+    derive_on = derive.ON
+    derive.ON = True
+    try:
+        async with hub.db.write() as c:
+            await truth._put(
+                c,
+                derive.STATE_KEY,
+                {"at": "2000-01-01T00:00:00.000Z", "checked": [], "mismatch": {}},
+            )
+        team = await make_team(hub)
+        r = await team.call("lead", "POST", "/v1/teams/kg2/tasks", json={"title": "Moved by hand"})
+        task = r.json()["id"]
+        async with hub.db.write() as c:
+            await truth._put(
+                c, derive.STATE_KEY,
+                {"at": "2000-01-01T00:00:00.000Z", "checked": [task, "quiet"], "mismatch": {task: {}, "quiet": {}}},
+            )  # fmt: skip
+        snap = await derive.snapshot(hub.db)
+        assert snap["checked"] == ["quiet"] and list(snap["mismatch"]) == ["quiet"]
+    finally:
+        derive.ON = derive_on

@@ -67,6 +67,13 @@ class Move:
     live: str = ""  # the live commit a completion rests on (so that a rollback can take it back)
 
 
+def _settling(after_deploy: bool) -> bool:
+    """A deploy is being checked, so what is live is not known. prod.sh switches the deploy dir before its health checks: while
+    it holds its lock, only its own call (made after they passed) may believe that head."""
+    deploy = truth.DEPLOY_DIR
+    return deploy is not None and not after_deploy and (deploy.parent / "deploy.lock").exists()
+
+
 async def heads(repo: str, after_deploy: bool = False) -> Head | None:
     main = (
         await truth.git(repo, "rev-parse", "--verify", "--quiet", truth.trunk(repo)) or ""
@@ -77,10 +84,7 @@ async def heads(repo: str, after_deploy: bool = False) -> Head | None:
         return Head(main, main)
     live = ""
     deploy = truth.DEPLOY_DIR
-    # prod.sh switches the deploy dir before its health checks: while it holds its lock, only its own call (made after they
-    # passed) may believe that head
-    settling = deploy is not None and not after_deploy and (deploy.parent / "deploy.lock").exists()
-    if deploy is not None and not settling and (deploy / ".git").exists():
+    if deploy is not None and not _settling(after_deploy) and (deploy / ".git").exists():
         at = (await truth.git(str(deploy), "rev-parse", "HEAD") or "").strip()
         # the deployed checkout counts for this repository only if its head is a commit of it
         if at and await truth.git(repo, "cat-file", "-e", f"{at}^{{commit}}") is not None:
@@ -114,7 +118,9 @@ async def parent_refusal(db: Database, task_id: str, to: str) -> str:
     return ""
 
 
-async def rollup(db: Database, state: Any = None, task_id: str | None = None) -> list[str]:
+async def rollup(
+    db: Database, state: Any = None, task_id: str | None = None, after_deploy: bool = False
+) -> list[str]:
     """Each parent goes where its children are: any started = in progress, all complete = complete (and back to in progress when
     a child is added or reopened). `task_id`: only the parent of that card, or that card. The ids moved."""
     if not ON:
@@ -136,8 +142,12 @@ async def rollup(db: Database, state: Any = None, task_id: str | None = None) ->
             to, why = "working", f"{done} of {len(states)} child cards complete"
         else:
             continue
-        if to == "completed" and (unfinished := await _own_unfinished(db, parent)):
-            to, why = "working", f"{why}, but {unfinished}"
+        if to == "completed":
+            held = await _own_unfinished(db, parent, after_deploy)
+            if held is None:
+                continue  # not known during a deploy: the parent is left as it is
+            if held[1]:
+                to, why = held[0], f"{why}, but {held[1]}"
         for card in await _cards(db, (*OPEN, "completed"), parent):
             if (
                 card.state != to
@@ -148,21 +158,32 @@ async def rollup(db: Database, state: Any = None, task_id: str | None = None) ->
     return moved
 
 
-async def _own_unfinished(db: Database, card_id: str) -> str:
-    """What keeps a parent open although its children are done: its own reviewer asked for changes, or work on a branch of its
-    own that is not in what is live ("" = nothing)."""
-    if (await _review(db, card_id)).verdict == "CHANGES":
-        return "changes were asked on this card"
+async def _own_unfinished(db: Database, card_id: str, after_deploy: bool) -> tuple[str, str] | None:
+    """(the state a parent stays in although its children are done, why): its own reviewer asked for changes or has not
+    answered, or work on a branch of its own is not in what is live. ("", "") = nothing; None = cannot be told now."""
+    done = ("", "")
+    review = await _review(db, card_id)
+    if review.verdict == "CHANGES":
+        return "working", "changes were asked on this card"
+    if review.asked and review.verdict is None:
+        return (
+            "review",
+            "this card waits for its reviewer",
+        )  # in review: a verdict is recorded only there
     r = await db.fetchone(
         "SELECT repo, branch, tip, worked_tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         (card_id,),
     )
     if r is None or r["worked_tip"] != r["tip"] or r["repo"] not in await truth.repos(db):
-        return ""
-    head = await heads(r["repo"])
-    if head is None or await landed(r["repo"], r["tip"], head.live or head.main):
-        return ""
-    return f"its own branch {r['branch']} is not in yet"
+        return done
+    head = await heads(r["repo"], after_deploy)
+    if head is None:
+        return done
+    if not head.live and _settling(after_deploy):
+        return None  # main is not what is live: no guess from it
+    if await landed(r["repo"], r["tip"], head.live or head.main):
+        return done
+    return "working", f"its own branch {r['branch']} is not in yet"
 
 
 async def covered(db: Database) -> set[str]:
@@ -374,7 +395,7 @@ async def run(
             move = await _reopened(db, card, watched)
             if move and not card.blocked and await _apply(db, state, move):
                 moved.append(card.id)
-    moved += await rollup(db, state, task_id)
+    moved += await rollup(db, state, task_id, after_deploy)
     if task_id is None:  # a whole pass: what the board's badges say
         await _record(db, watched, after_deploy)
     return moved
@@ -384,9 +405,11 @@ async def _record(db: Database, watched: dict[str, Head], after_deploy: bool) ->
     """Which cards were held against git just now, and where git disagrees with the board (a hand move, a rollback, work not
     merged under a finished card). Held cards (blocked, changes asked) disagree on purpose and are not listed. Nothing is written
     while a deploy is still being checked: what is live is not known then."""
-    deploy = truth.DEPLOY_DIR
-    if deploy is not None and not after_deploy and (deploy.parent / "deploy.lock").exists():
+    if _settling(after_deploy):
         return
+    at = (
+        datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )  # before the cards are read
     since = (
         (datetime.now(UTC) - timedelta(days=truth.DAYS))
         .isoformat(timespec="milliseconds")
@@ -407,17 +430,28 @@ async def _record(db: Database, watched: dict[str, Head], after_deploy: bool) ->
         checked.append(card.id)
         if not move.held and move.to != card.state:
             mismatch[card.id] = {"says": STAGE[move.to].replace("_", " "), "why": move.why[:200]}
-    at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     async with db.write() as c:
         await truth._put(c, STATE_KEY, {"at": at, "checked": checked, "mismatch": mismatch})  # noqa: SLF001
 
 
 async def snapshot(db: Database) -> dict[str, Any]:
-    """The last whole pass ({} while derive is off or before the first)."""
+    """The last whole pass ({} while derive is off or before the first), without the cards written to since: the pass did not
+    see what they are now."""
     if not ON:
         return {}
     r = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,))
-    return json.loads(r["value"]) if r else {}
+    if not r:
+        return {}
+    snap = json.loads(r["value"])
+    since = {
+        x["message_id"]
+        for x in await db.fetchall(
+            "SELECT message_id FROM tasks WHERE updated_at > ?", (snap["at"],)
+        )
+    }
+    snap["checked"] = [i for i in snap["checked"] if i not in since]
+    snap["mismatch"] = {i: v for i, v in snap["mismatch"].items() if i not in since}
+    return snap
 
 
 async def replay(db: Database) -> list[tuple[Move, str]]:

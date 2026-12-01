@@ -1632,12 +1632,15 @@ GIT_HOOK_MARK = "installed by scripts/install-git-hooks.sh"
 
 
 def _git_hooks_there(repo: Path) -> bool:
+    """Looks where git runs hooks from and the installer writes them (core.hooksPath included)."""
+    got = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        capture_output=True, text=True, timeout=3, check=False,
+    )  # fmt: skip
+    folder = Path(got.stdout.strip() or repo / ".git" / "hooks")
     for name in GIT_HOOKS:
         try:
-            if (
-                GIT_HOOK_MARK
-                not in (repo / ".git" / "hooks" / name).read_text(errors="replace")[:4000]
-            ):
+            if GIT_HOOK_MARK not in (folder / name).read_text(errors="replace")[:4000]:
                 return False
         except OSError:
             return False
