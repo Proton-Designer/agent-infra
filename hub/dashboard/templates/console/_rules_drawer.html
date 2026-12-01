@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="{{ asset('rules.css') }}">
 {% set refresh = "/dashboard/agents/" ~ (agent_id|urlencode) ~ "/rules" %}
 {% include "console/_drawer_head.html" %}
-<div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="false" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Overview</button><button type="button" role="tab" aria-selected="true" class="on">Rules</button></div>
+<div class="seg tabs dr-tabs" role="tablist" data-qa="seg" data-qa-id="drawer-tabs"><button type="button" role="tab" aria-selected="false" hx-get="/dashboard/agents/{{ agent_id|urlencode }}/drawer" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Overview</button><button type="button" role="tab" aria-selected="true" class="on">Rules</button></div>
 <div class="dr-body tp-body rules">
 {% if why %}<p class="muted" role="alert">{{ why }}</p>{% elif e %}
 <p class="r-drift{{ ' bad' if e.drift }}">{% if e.drift %}Out of date: it last loaded rules {{ e.loaded }}{% if e.loaded_when %} at {{ e.loaded_when }}{% endif %}; the current rules are {{ e.hash }}.{% elif e.loaded %}Up to date on rules {{ e.hash }}{% if e.loaded_when %}, loaded {{ e.loaded_when }}{% endif %}.{% else %}Current rules {{ e.hash }}. This agent has not loaded them yet.{% endif %}</p>

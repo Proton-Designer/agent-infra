@@ -388,7 +388,7 @@
       var t = $("#orgpanel input", f); if (t) { t.focus(); t.select(); }
     }
     function segment(host, vals, cur, onPick, label) {
-      var s = el("div", "seg"); s.setAttribute("role", "group"); s.setAttribute("aria-label", label);
+      var s = el("div", "seg wide"); s.setAttribute("role", "group"); s.setAttribute("aria-label", label);
       vals.forEach(function (v) { var b = el("button", cur === v ? "on" : "", v.charAt(0).toUpperCase() + v.slice(1)); b.type = "button"; b.setAttribute("aria-pressed", cur === v ? "true" : "false"); b.addEventListener("click", function () { onPick(v); }); s.appendChild(b); });
       host.appendChild(s);
     }

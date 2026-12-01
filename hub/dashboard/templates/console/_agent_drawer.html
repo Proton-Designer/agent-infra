@@ -4,7 +4,7 @@
 <div class="drawer-body agent-dr" id="drawer-body">
 {% set h = d.head %}{% set refresh = "/dashboard/agents/" ~ (d.id|urlencode) ~ "/drawer" %}
 {% include "console/_drawer_head.html" %}
-<div class="dr-tabs" role="tablist"><button type="button" role="tab" aria-selected="true" class="on">Overview</button><button type="button" role="tab" aria-selected="false" data-qa="drawer-tab-rules" hx-get="/dashboard/agents/{{ d.id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Rules</button></div>
+<div class="seg tabs dr-tabs" role="tablist" data-qa="seg" data-qa-id="drawer-tabs"><button type="button" role="tab" aria-selected="true" class="on">Overview</button><button type="button" role="tab" aria-selected="false" data-qa="drawer-tab-rules" hx-get="/dashboard/agents/{{ d.id|urlencode }}/rules" hx-target="closest [data-agent-host]" hx-swap="innerHTML">Rules</button></div>
 <div class="dr-body tp-body">
 <section class="dc"><h4>Identity</h4><dl class="ap-dl">
 <dt>Id</dt><dd>{{ d.id }}</dd>
