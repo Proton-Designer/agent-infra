@@ -522,13 +522,15 @@ class TeamLauncher:
                 )
         return res
 
-    def stragglers(self, spec: TeamSpec) -> list[tuple[int, str]]:
-        """Processes of this team still alive on this machine: any whose command line names one of its members' session ids
-        (claude) or runs a member's launch.sh by its exact path. A process that merely names a file in a member folder (an editor,
-        rsync, git) is NOT the team's. (pid, command), the supervisor's own process never among them."""
+    def stragglers(
+        self, spec: TeamSpec, members: list[Member] | None = None
+    ) -> list[tuple[int, str]]:
+        """Processes of this team (or of the given members) still alive on this machine: any whose command line names a member's
+        session id (claude) or runs its launch.sh by its exact path. A process that merely names a file in a member folder (an
+        editor, rsync, git) is NOT the team's. (pid, command), the supervisor's own process never among them."""
         keys = [
             k
-            for m in spec.members
+            for m in (members if members is not None else spec.members)
             for k in (m.session_id, str(member_dir(spec, m) / "launch.sh"))
             if k
         ]
@@ -537,13 +539,9 @@ class TeamLauncher:
             (pid, cmd) for pid, cmd in self.procs() if pid != me and any(k in cmd for k in keys)
         ]
 
-    def stop(self, spec: TeamSpec) -> None:
-        """TEAMS-STOP-RESUME: close the terminals, then CHECK. The tmux session is killed; any process of the team that is still
-        there (a claude that ignored the hang-up, a launch.sh) is found by its session id and killed by pid; if one still remains
-        this raises StopIncomplete, so a Stop that did not stop is never reported as stopped."""
-        _never_adopted(spec)
-        self.t.kill_session(spec.tmux_session)
-        left = self.stragglers(spec)
+    def _end_processes(self, spec: TeamSpec, members: list[Member] | None) -> list[tuple[int, str]]:
+        """TERM then KILL by pid whatever of the team (or the given members) is still running; what remains after the grace."""
+        left = self.stragglers(spec, members)
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if not left:
                 break
@@ -553,11 +551,33 @@ class TeamLauncher:
             end = self.clock() + STOP_GRACE_S
             while left and self.clock() < end:
                 self._sleep_for(0.2)
-                left = self.stragglers(spec)
+                left = self.stragglers(spec, members)
+        return left
+
+    def stop(self, spec: TeamSpec) -> None:
+        """TEAMS-STOP-RESUME: close the terminals, then CHECK. The tmux session is killed; any process of the team that is still
+        there (a claude that ignored the hang-up, a launch.sh) is found by its session id and killed by pid; if one still remains
+        this raises StopIncomplete, so a Stop that did not stop is never reported as stopped."""
+        _never_adopted(spec)
+        self.t.kill_session(spec.tmux_session)
+        left = self._end_processes(spec, None)
         if left or self.t.has_session(spec.tmux_session):
             pids = ", ".join(str(pid) for pid, _ in left)
             raise StopIncomplete(
                 f"{spec.slug}: {'processes ' + pids + ' are' if left else 'the tmux session is'} still running after the stop"
+            )
+
+    def stop_member(self, spec: TeamSpec, m: Member) -> None:
+        """TEAMS-MEMBER-STOP: close ONE member's window and end its processes, the others untouched; checked by process like stop()."""
+        _never_adopted(spec)
+        s = spec.tmux_session
+        if self.t.has_session(s) and m.window in self.t.windows(s):
+            self.t.kill_window(s, m.window)
+        left = self._end_processes(spec, [m])
+        if left or (self.t.has_session(s) and m.window in self.t.windows(s)):
+            pids = ", ".join(str(pid) for pid, _ in left)
+            raise StopIncomplete(
+                f"{m.agent_id}: {'processes ' + pids + ' are' if left else 'the window is'} still running after the stop"
             )
 
 

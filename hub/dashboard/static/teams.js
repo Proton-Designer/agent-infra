@@ -105,6 +105,7 @@
     post(p.getAttribute("data-post")).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
       if (!x[0]) { failed(errText(x[1])); return; }
       var now = $("#team-controls"); if (now) { now.outerHTML = x[1]; if (window.htmx) htmx.process($("#team-controls")); }
+      if (p.hasAttribute("data-closes")) closeDrawer();   // a member's own button: the answer is the team's controls
       refresh("#hier,#tagents,#stats");
     }).catch(function () { failed("The request did not reach the hub. Try again."); });
   }

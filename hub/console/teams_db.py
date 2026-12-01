@@ -386,6 +386,16 @@ class DbTeams(td.TeamsSource):
         except HubError as e:
             raise _wrap(e) from None
 
+    async def member_action(self, tid: str, agent_id: str, action: str) -> None:
+        try:
+            await svc.member_lifecycle(self.db, self.state, self.ctx, tid, agent_id, action)
+        except HubError as e:
+            raise _wrap(e) from None
+
+    async def stopped_members(self, tid: str) -> set[str]:
+        t = await self.team(tid)
+        return await svc.stopped_members(self.db, t["id"]) if t else set()
+
     async def host_removal(self, tid: str) -> bool:
         t = await self.team(tid)
         return t is not None and await svc.host_removal(self.db, t["id"], str(t.get("mode") or ""))
