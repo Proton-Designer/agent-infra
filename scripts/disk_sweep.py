@@ -6,7 +6,8 @@
 Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
 pytest's numbered run folders in pytest-of-*, and task worktrees that are merged into main and clean (`git worktree
 remove`, never --force). Also trims colima's disk and ends test processes (fake_claude.py) older than 6 h, each by its pid.
-When it cannot tell what is in use (lsof fails), it removes no folder."""
+A temp folder holding a git checkout stays (a pytest run only when it holds a worktree of a repository outside it); a
+member's base worktree is never removed. When it cannot tell what is in use (lsof fails), it removes no folder."""
 
 from __future__ import annotations
 
@@ -33,8 +34,21 @@ REPOS = (
 )  # under the home folder; their worktrees live in <repo>-wt
 
 
-def idle(folder: Path, cutoff: float) -> int | None:
-    """The folder's size in bytes when nothing in it changed since `cutoff`; None when something did or it cannot be read.
+def _points_outside(dot_git: str, folder: str) -> bool:
+    """Is this `.git` the link of a worktree whose repository lives outside `folder` (or cannot be told)?"""
+    try:
+        if os.path.isdir(dot_git):
+            return False
+        target = Path(dot_git).read_text().removeprefix("gitdir:").strip()
+        real = (Path(dot_git).parent / target).resolve()
+        return real.exists() and not real.is_relative_to(Path(folder).resolve())
+    except (OSError, ValueError):
+        return True
+
+
+def idle(folder: Path, cutoff: float, throwaway: bool = False) -> int | None:
+    """The folder's size in bytes when nothing in it changed since `cutoff`; None when something did, it cannot be read, or
+    it holds a git checkout (`throwaway`, a pytest run: only a worktree of a repository outside it counts).
     A change of mtime OR ctime counts: a copy that keeps old mtimes is still new."""
     total, todo = 0, [str(folder)]
     try:
@@ -46,6 +60,8 @@ def idle(folder: Path, cutoff: float) -> int | None:
                 for e in entries:
                     st = e.stat(follow_symlinks=False)
                     if max(st.st_mtime, st.st_ctime) > cutoff:
+                        return None
+                    if e.name == ".git" and (not throwaway or _points_outside(e.path, str(folder))):
                         return None
                     total += st.st_blocks * 512
                     if e.is_dir(follow_symlinks=False):
@@ -77,17 +93,20 @@ def our_dirs(root: Path, uid: int) -> list[Path]:
 
 def stale_temp(root: Path, busy: set[str], now: float, uid: int) -> list[tuple[Path, int]]:
     used = used_folders(busy)
-    candidates: list[Path] = []
+    candidates: list[tuple[Path, bool]] = []  # (folder, a pytest run)
     for p in our_dirs(root, uid):
         if p.name.startswith("com.apple"):
             continue
         # pytest's own folder stays; its runs go one by one
-        candidates += our_dirs(p, uid) if p.name.startswith("pytest-of-") else [p]
+        if p.name.startswith("pytest-of-"):
+            candidates += [(run, True) for run in our_dirs(p, uid)]
+        else:
+            candidates.append((p, False))
     out = []
-    for p in candidates:
+    for p, throwaway in candidates:
         if str(p.resolve()) in used or str(p) in used:
             continue
-        size = idle(p, now - STALE_S)
+        size = idle(p, now - STALE_S, throwaway)
         # an empty folder frees nothing, and macOS services keep empty ones here
         if size is not None and any(p.iterdir()):
             out.append((p, size))

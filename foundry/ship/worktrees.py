@@ -1,15 +1,21 @@
 """Which task worktrees may go, and removing them with `git worktree remove` (never --force). Used by `ship` after a merge
 and by the daily disk sweep (scripts/disk_sweep.py). Only a folder under `<repo>-wt/` is ever a candidate: the main checkout
-and the deploy checkout are not there. `git worktree remove` also deletes ignored files, so a worktree holding an ignored file
+and the deploy checkout are not there, and a member's own base worktree (eng1, lead, ...) is never removed.
+`git worktree remove` also deletes ignored files, so a worktree holding an ignored file
 that is not a known cache is kept."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+# a member's own base worktree, by folder name: never removed, however clean, merged or idle
+BASE = re.compile(r"(?:eng|lead|manager|mgr|qa)[-_]?\d*", re.I)
+# the repo's or the user's configuration must not hide anything from the dirty check (nor from git's own, on remove)
+SEE_ALL = ("-c", "status.showUntrackedFiles=all")
 # what may be lost with a worktree: caches, its own virtualenv, the hub's per-worktree card binding
 JUNK = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright", ".DS_Store", ".agent-team", "node_modules"}  # fmt: skip
 
@@ -73,6 +79,8 @@ def in_use(folder: Path, busy: set[str]) -> bool:
 
 def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) -> str:
     """Why this worktree must stay; "" when removing it loses nothing."""
+    if BASE.fullmatch(wt.path.name):
+        return "a member's base worktree"
     if wt.locked:
         return "locked"
     if not wt.path.is_dir():
@@ -87,7 +95,16 @@ def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) ->
         if other.path != wt.path and link.is_symlink() and link.resolve().is_relative_to(mine):
             return f"{other.path.name} uses its .venv"
     # no optional locks: looking must not rewrite the index, whose age says when the worktree was last worked in
-    done = git(wt.path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-z")
+    flags = git(wt.path, "ls-files", "-v", "-z")
+    # a lower-case tag (assume-unchanged) or S (skip-worktree): git would not report a change to that file
+    if flags.returncode or any(
+        e and (e[0].islower() or e[0] == "S") for e in flags.stdout.split("\0")
+    ):
+        return "files git is told not to look at"
+    done = git(
+        wt.path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
+        "--untracked-files=all", "--ignore-submodules=none", "-z",
+    )  # fmt: skip
     if done.returncode:
         return "git status failed"
     for entry in filter(None, done.stdout.split("\0")):
@@ -108,7 +125,7 @@ def remove(repo: Path, wt: Worktree) -> str:
     target = os.readlink(link) if link.is_symlink() else None
     if target is not None:
         link.unlink()
-    done = git(repo, "worktree", "remove", str(wt.path))
+    done = git(repo, *SEE_ALL, "worktree", "remove", str(wt.path))
     if done.returncode == 0:
         return ""
     if target is not None and wt.path.is_dir():

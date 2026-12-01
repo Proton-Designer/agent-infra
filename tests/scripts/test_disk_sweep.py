@@ -146,6 +146,51 @@ def test_only_merged_clean_idle_task_worktrees_go(repo, tmp_path):
     assert "ignored file that is not a cache: .env" in said and "uses its .venv" in said
 
 
+@pytest.mark.parametrize("name", ["eng1", "eng2", "eng3", "lead"])
+def test_a_base_worktree_is_never_removed(name, repo, tmp_path):
+    base = worktree(repo, name)
+    said = swept(tmp_path / "none", [repo], run=True)
+    assert base.exists() and "base worktree" in said
+
+
+@pytest.mark.parametrize("how", ["untracked hidden by config", "assume-unchanged", "skip-worktree"])
+def test_work_git_is_told_not_to_show_still_keeps_the_worktree(how, repo, tmp_path):
+    wt = worktree(repo, "task")
+    if how == "untracked hidden by config":
+        git(repo, "config", "status.showUntrackedFiles", "no")
+        make(wt / "unsaved")
+    else:
+        git(wt, "update-index", f"--{how}", ".gitignore")
+        make(wt / ".gitignore", "changed, unseen")
+    swept(tmp_path / "none", [repo], run=True)
+    assert wt.exists()
+    [found] = worktrees.listed(repo)
+    assert worktrees.kept_because(found, [found], set())
+
+
+def test_a_git_checkout_in_temp_is_left_to_the_worktree_rules(repo, tmp_path):
+    tmp = tmp_path / "T"
+    run_dir = tmp / "pytest-of-me" / "pytest-1"
+    linked = tmp / "scratch" / "w"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    make(linked / "unsaved")
+    inside_run = run_dir.parent / "pytest-2" / "w"
+    git(repo, "worktree", "add", "-q", "--detach", str(inside_run))
+    clone = tmp / "tmpclone"
+    git(repo.parent, "clone", "-q", str(repo), str(clone))
+    # a run's own throwaway repository and worktree go with the run
+    own = run_dir / "own"
+    own.parent.mkdir(parents=True)
+    git(repo.parent, "init", "-qb", "main", str(own))
+    make(own / "f")
+    git(own, "add", "-A")
+    git(own, "commit", "-qm", "one")
+    git(own, "worktree", "add", "-q", "--detach", str(run_dir / "own-wt"))
+    swept(tmp, [], run=True)
+    assert (linked / "unsaved").exists() and inside_run.exists() and clone.exists()
+    assert not run_dir.exists()
+
+
 def test_a_worktree_a_process_stands_in_stays(repo, tmp_path):
     done = worktree(repo, "done")
     swept(tmp_path / "none", [repo], run=True, busy=lambda: {str(done.resolve())})
