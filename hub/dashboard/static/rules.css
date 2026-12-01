@@ -183,5 +183,6 @@
   .rules .r-rowremove button { min-height:44px; }
   .rules a.r-navi { min-height:44px; }
   .rules .r-add > summary.r-addlink, .rules .r-newp > summary.r-newlink { min-height:44px; }
+  .rules .r-more > summary { display:flex; align-items:center; min-height:44px; }
 }
 
