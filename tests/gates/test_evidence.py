@@ -359,3 +359,47 @@ def test_only_the_harness_s_notice_for_that_very_command_counts(tmp_path, monkey
     assert next_tool() == []
     say(notice("toolu_2", "b2", "failed with exit code 2"))
     assert next_tool() == [("make check", 2)]  # the other one still has no result
+
+
+@pytest.mark.parametrize("broken", ["transcript gone", "bad file", "odd line"])
+def test_trouble_reading_a_notice_never_stops_the_session_s_other_rows(
+    tmp_path, monkeypatch, broken
+):
+    launch, next_tool, say, _, state = background(tmp_path, monkeypatch)
+    launch("toolu_1", "b1")
+    if broken == "transcript gone":
+        (tmp_path / "t.jsonl").unlink()
+    elif broken == "bad file":
+        (state / "bg-s1.json").write_text("[1]")
+    else:  # then the real notice
+        say('["task-notification"]\nnot json task-notification\n')
+        say(notice("toolu_1", "b1", "completed (exit code 0)"))
+    (state / "jobs-s1.jsonl").write_text(
+        json.dumps({"cmd": "make check", "exit": 0, "cwd": str(tmp_path), "started": 1.7e9}) + "\n"
+    )
+    wanted = [("make check", 0)] + ([(CHECKS, 0)] if broken == "odd line" else [])
+    assert next_tool() == wanted
+    assert not (state / "bg-s1.json").exists()
+    if broken != "odd line":  # said once, and the session's later runs are still ledgered
+        assert next_tool() == []
+        said = (state / "hook.log").read_text()
+        assert said.count("evidence background:") == 1, said
+        (tmp_path / "t.jsonl").write_text("")
+        launch("toolu_2", "b2", command="make check")
+        say(notice("toolu_2", "b2", "completed (exit code 0)"))
+        assert next_tool() == [("make check", 0)]
+
+
+def test_a_moved_transcript_is_read_where_it_is_now(tmp_path, monkeypatch):
+    h, state = hook(), tmp_path / "state"
+    launch, _, say, sent, _ = background(tmp_path, monkeypatch)
+    launch("toolu_1", "b1")
+    say(notice("toolu_1", "b1", "failed with exit code 2"))
+    (tmp_path / "t.jsonl").rename(tmp_path / "moved.jsonl")
+    monkeypatch.setattr(
+        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
+    )
+    data = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash"}
+    h.record_evidence({**data, "transcript_path": str(tmp_path / "moved.jsonl")}, False)
+    assert [(r["cmd"], r["exit"]) for r in sent][1:] == [(CHECKS, 2)]
+    assert (state / "hook.log").read_text().count("transcript moved") == 1

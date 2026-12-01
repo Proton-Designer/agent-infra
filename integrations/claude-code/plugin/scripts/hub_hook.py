@@ -1357,46 +1357,72 @@ def completion(line: bytes) -> tuple[str, str, int | None] | None:
     return head[2], head[1], int(ended[1] or ended[2]) if ended else None
 
 
+_BG_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
 def await_background(sid: str, data: dict[str, Any], row: dict[str, Any]) -> None:
     """Remember a command that went to the background, and where in the transcript its notice can first be."""
     use, transcript = str(data.get("tool_use_id") or ""), str(data.get("transcript_path") or "")
     if not use or not os.path.isfile(transcript):
         return
     path = state_dir() / f"bg-{sid}.json"
-    kept = json.loads(read_private(path) or "{}")
-    if kept.get("path") != transcript:
-        kept = {"path": transcript, "offset": os.path.getsize(transcript), "runs": {}}
-    kept["runs"][use] = {"task": background_task(data), "row": row}
-    kept["runs"] = dict(list(kept["runs"].items())[-NOTICE_PENDING_MAX:])
-    write_private(path, json.dumps(kept))
+    try:
+        kept = json.loads(read_private(path) or "{}")
+        if kept.get("path") != transcript:
+            kept = {"path": transcript, "offset": os.path.getsize(transcript), "runs": {}}
+        kept["runs"][use] = {"task": background_task(data), "row": row}
+        kept["runs"] = dict(list(kept["runs"].items())[-NOTICE_PENDING_MAX:])
+        write_private(path, json.dumps(kept))
+    except _BG_ERRORS as e:  # never at the cost of the rows about to be sent
+        log(f"evidence background: {type(e).__name__}")
+        path.unlink(missing_ok=True)
 
 
-def finished_background(sid: str) -> list[dict[str, Any]]:
+def finished_background(sid: str, transcript: str = "") -> list[dict[str, Any]]:
     """The rows of background commands whose completion notice has arrived, now with their exit code, dated at their start.
     Matched by the tool call's id (and the task's): one that was stopped, or never ended, stays without a result."""
     path = state_dir() / f"bg-{sid}.json"
-    if not (raw := read_private(path)):
-        return []
-    kept = json.loads(raw)
-    runs, out, read = kept["runs"], [], 0
-    with open(kept["path"], "rb") as f:
-        f.seek(kept["offset"])
-        while runs and read < NOTICE_READ_MAX:
-            line = f.readline()
-            if not line.endswith(b"\n"):  # nothing more, or still being written
-                break
-            read += len(line)
-            if b"task-notification" not in line or not (got := completion(line)):
-                continue
-            use, task, code = got
-            if use not in runs or runs[use]["task"] not in ("", task):
-                continue
-            row = runs.pop(use)["row"]
-            if code is not None:
-                out.append({**row, "exit": code})
-    if runs:
-        write_private(path, json.dumps({**kept, "offset": kept["offset"] + read}))
-    else:
+    out: list[dict[str, Any]] = []
+    try:
+        if not (raw := read_private(path)):
+            return []
+        kept = json.loads(raw)
+        runs, read = kept["runs"], 0
+        moved = transcript != kept["path"] and os.path.isfile(transcript)
+        if moved and not os.path.isfile(kept["path"]):  # the session's transcript is elsewhere now
+            log("evidence background: transcript moved, reading the new one")
+            # a moved file keeps what it held: read on from the same place; a shorter one is another file, from its start
+            at = kept["offset"] if os.path.getsize(transcript) >= kept["offset"] else 0
+            kept = {**kept, "path": transcript, "offset": at}
+        with open(kept["path"], "rb") as f:
+            f.seek(kept["offset"])
+            while runs and read < NOTICE_READ_MAX:
+                line = f.readline()
+                if not line.endswith(b"\n"):  # nothing more, or still being written
+                    break
+                read += len(line)
+                if b"task-notification" not in line:
+                    continue
+                try:
+                    got = completion(line)
+                except _BG_ERRORS:  # an odd line is not a notice
+                    continue
+                if not got:
+                    continue
+                use, task, code = got
+                if use not in runs or runs[use]["task"] not in ("", task):
+                    continue
+                row = runs.pop(use)["row"]
+                if code is not None:
+                    out.append({**row, "exit": code})
+        if runs:
+            write_private(path, json.dumps({**kept, "offset": kept["offset"] + read}))
+        else:
+            path.unlink(missing_ok=True)
+    except _BG_ERRORS as e:  # the transcript is gone, or our file is bad: forget it, the session's other rows still go
+        log(
+            f"evidence background: {type(e).__name__}, commands still running stay without a result"
+        )
         path.unlink(missing_ok=True)
     return out
 
@@ -1410,7 +1436,8 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
         off = state_dir() / "evidence.off"
         if not token or (off.exists() and time.time() - off.stat().st_mtime < EVIDENCE_OFF_S):
             return
-        new = job_rows(sid or "") + finished_background(sid or "")
+        new = job_rows(sid or "")
+        new += finished_background(sid or "", str(data.get("transcript_path") or ""))
         if data.get("hook_event_name") != "PreToolUse" and (row := evidence_row(data, failed)):
             new.append(row)
             if row["kind"] == "cmd" and row["exit"] is None:
