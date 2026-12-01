@@ -82,6 +82,18 @@ async def team_row(db: Database, team_id: str) -> Any:
     return await db.fetchone("SELECT * FROM teams WHERE id=?", (team_id,))
 
 
+def host_bound(ctx: AuthContext) -> bool:
+    """A host's supervisor identity (hub:provision, not admin, not the owner): its team powers stop at its own machine."""
+    return "hub:provision" in ctx.scopes and "admin" not in ctx.scopes and not is_owner(ctx)
+
+
+async def own_machine(db: Database, ctx: AuthContext) -> str | None:
+    row = await db.fetchone(
+        "SELECT machine FROM agents WHERE id=? AND revoked_at IS NULL", (ctx.agent_id,)
+    )
+    return str(row["machine"]) if row and row["machine"] else None
+
+
 async def visible_team(db: Database, ctx: AuthContext, ref: str) -> Any:
     """The team row if the caller may see it, else 404 (same answer as a missing team: no probing).
     `ref` is an id or an exact (case-insensitive) name."""

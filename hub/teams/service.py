@@ -260,6 +260,10 @@ async def list_teams(
     mine: bool = False,
 ) -> list[dict[str, Any]]:
     q, args = "SELECT * FROM teams WHERE 1=1", []
+    if cm.host_bound(
+        ctx
+    ):  # a host's supervisor lists its own machine's teams, whatever it asked for
+        host = await cm.own_machine(db, ctx) or "-"
     if host:
         q += " AND host=?"
         args.append(host)
@@ -375,6 +379,8 @@ async def create_team(
 ) -> dict[str, Any]:
     if not cm.sees_all(ctx):
         raise HubError(403, "creating a team needs the owner, admin or hub:teams")
+    if cm.host_bound(ctx) and (spec.get("host") or "") != await cm.own_machine(db, ctx):
+        raise HubError(403, "this supervisor serves another machine")
     owner_only_policies(ctx, spec.get("policies"))
     errs: list[dict[str, str]] = []
     name = str(spec.get("name") or "").strip()

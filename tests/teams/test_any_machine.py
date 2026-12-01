@@ -210,3 +210,65 @@ def test_setup_macbook_has_an_opt_in_teams_step():
     assert "--teams) TEAMS=1" in s and 'if [ "$TEAMS" = 1 ]' in s
     assert "team-provisioner-$MACHINE" in s and "install-team-supervisor.sh" in s
     assert "caffeinate" not in s.replace("no caffeinate", "")  # it runs only while the Mac is awake
+
+
+async def test_a_supervisors_team_powers_stop_at_its_own_machine(hub):
+    """eng1's security review: hub:teams reaches every team, so the MacBook token could stop, delete or sync a Mini team (which the Mini
+    then carries out). One gate on the teams router: another machine's team is a 404 on every route that names it."""
+    mini = await supervisor(hub, "team-provisioner", "mini")
+    mac = await supervisor(hub, "team-provisioner-macbook", "macbook")
+    t = await make_team(hub)  # kg2, on the Mini, provisioned and running
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status='running' WHERE id='kg2'")
+    await report(hub, "macbook")
+    mac_team = spec(id="mac1", name="Mac One", host="macbook", home_dir="/Users/x/dev/mac1")
+    assert (
+        await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=mac_team)
+    ).status_code == 201
+
+    calls = (
+        ("GET", "/v1/teams/kg2", None),
+        ("GET", "/v1/teams/kg2/stats", None),
+        ("POST", "/v1/teams/kg2/stop", None),
+        ("POST", "/v1/teams/kg2/pause", None),
+        ("DELETE", "/v1/teams/kg2", None),
+        ("POST", "/v1/teams/kg2/room/sync", None),
+        ("PUT", "/v1/teams/kg2/member-state", {}),
+        ("GET", "/v1/teams/kg2/provision-runs", None),
+        ("GET", "/v1/teams/Knowledge Graph 2.0/provision-runs", None),  # by name too
+        ("POST", "/v1/teams/kg2/post", {"text": "hi"}),
+    )
+    for method, path, body in calls:
+        r = await hub.client.request(method, path, headers=mac, json=body)
+        assert r.status_code == 404, (method, path, r.status_code, r.text)
+    assert (await t.call("owner", "GET", "/v1/teams/kg2")).json()[
+        "status"
+    ] == "running"  # nothing was done
+    assert (
+        await hub.db.fetchone(
+            "SELECT 1 FROM provision_runs WHERE action IN ('stop','pause','delete') AND team_id='kg2'"
+        )
+        is None
+    )
+
+    # what a team's own machine's supervisor still does
+    assert (await hub.client.get("/v1/teams/kg2", headers=mini)).status_code == 200
+    assert (await hub.client.post("/v1/teams/kg2/room/sync", headers=mini)).status_code == 200
+    assert (await hub.client.get("/v1/teams/mac1", headers=mac)).status_code == 200
+    assert (
+        await hub.client.get("/v1/teams/mac1", headers=mini)
+    ).status_code == 404  # and the other way round
+
+    ids = lambda r: [x["id"] for x in r.json()["teams"]]  # noqa: E731
+    assert ids(await hub.client.get("/v1/teams?host=mini", headers=mac)) == [
+        "mac1"
+    ]  # asking for another host widens nothing
+    assert ids(await hub.client.get("/v1/teams", headers=mini)) == ["kg2"]
+    assert sorted(ids(await hub.client.get("/v1/teams", headers=hub.h(hub.admin)))) == [
+        "kg2",
+        "mac1",
+    ]  # the owner sees all
+    r = await hub.client.post(
+        "/v1/teams", headers=mac, json=spec(id="sneak", name="Sneak", host="mini")
+    )
+    assert r.status_code == 403 and "serves another machine" in r.text

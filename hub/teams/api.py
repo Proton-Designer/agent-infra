@@ -31,7 +31,39 @@ from hub.teams import (
     stats,
 )
 
-router = APIRouter(tags=["teams"])
+
+async def _own_machine_only(
+    request: Request, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> None:
+    """One gate for every route that names a team, a directive or a task: a host's supervisor token (hub:teams reaches every
+    team) acts only on teams whose host is its own machine. A team of another machine is a plain 404, like a missing one."""
+    if not cm.host_bound(ctx):
+        return
+    p = request.path_params
+    host = None
+    if p.get("team"):
+        ref = str(p["team"])
+        row = await db.fetchone(
+            "SELECT host FROM teams WHERE id=? OR (lower(name)=lower(?) AND status!='archived')",
+            (ref, ref),
+        )
+        host = row["host"] if row else None
+    elif p.get("did"):
+        row = await db.fetchone(
+            "SELECT t.host FROM goals g JOIN teams t ON t.id=g.team_id WHERE g.id=?", (p["did"],)
+        )
+        host = row["host"] if row else None
+    elif p.get("task_id"):
+        row = await db.fetchone(
+            "SELECT t.host FROM tasks k JOIN teams t ON t.id=k.team_id WHERE k.message_id=?",
+            (p["task_id"],),
+        )
+        host = row["host"] if row else None
+    if host is not None and host != await cm.own_machine(db, ctx):
+        raise HubError(404, "team not found")
+
+
+router = APIRouter(tags=["teams"], dependencies=[Depends(_own_machine_only)])
 Body_ = Body(default_factory=dict)
 
 
