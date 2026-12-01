@@ -87,13 +87,19 @@ AGENTS = (  # id, kind, tier, machine
 
 # Where to click, once a click there would arrive. A click sent too early is lost without a trace: before a new page's first
 # frame, while one page cross-fades into the next (@view-transition), or while a drawer is still sliding in, it lands on <html>
-# (CONSOLE-QA-FLAKES). So: a frame has been drawn, the element has held still for a frame, and the point is the element's own.
+# (CONSOLE-QA-FLAKES). So: a frame has been drawn, no transition or animation of the element or what holds it is still to end (one
+# waiting out its delay holds still too; endless ones are not waited for), it has held still for a frame, and the point is its own.
 FIND_JS = """(async () => {
   const sel = %s, text = %s;
   const frame = () => new Promise(done => requestAnimationFrame(() => done()));
   const find = () => [...document.querySelectorAll(sel)].find(
     x => x.getClientRects().length && x.checkVisibility() && (!text || x.textContent.includes(text)));
   await frame(); await frame();
+  const moving = e => {
+    for (let n = e; n; n = n.parentElement)
+      if (n.getAnimations().some(a => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity)) return true;
+    return false;
+  };
   const end = performance.now() + 5000;
   let seen = '';
   while (true) {
@@ -104,8 +110,9 @@ FIND_JS = """(async () => {
     await frame();
     const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
     const hit = document.elementFromPoint(x, y), label = hit && hit.closest('label');
-    if (a.x === r.x && a.y === r.y && hit && (e.contains(hit) || (label && label.control === e))) return [x, y];
-    seen = hit ? hit.tagName + '.' + hit.getAttribute('class') : 'nothing';
+    const busy = moving(e);
+    if (!busy && a.x === r.x && a.y === r.y && hit && (e.contains(hit) || (label && label.control === e))) return [x, y];
+    seen = busy ? 'its own animation' : hit ? hit.tagName + '.' + hit.getAttribute('class') : 'nothing';
     if (performance.now() > end) return seen;
     await frame();
   }

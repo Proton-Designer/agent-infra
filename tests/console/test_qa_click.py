@@ -33,3 +33,24 @@ def test_a_click_waits_for_what_moves_and_refuses_what_is_covered_or_shut():
             p.click("#under")
         with pytest.raises(qa.QaError, match="nothing to click"):
             p.click("#shut")
+
+
+DELAYED = """<!doctype html><meta charset="utf-8"><style>
+  #holder { animation:pulse 1s infinite alternate; } @keyframes pulse { to { opacity:.8; } }
+  #late { position:fixed; top:40px; left:20px; width:120px; height:40px; transition:transform .2s linear .8s; }
+  #late.go { transform:translateX(300px); }
+</style><div id="holder"><button id="late">late</button></div>
+<script>document.getElementById('late').addEventListener('click', e => { window.at = e.clientX; });</script>"""
+
+
+def test_a_click_waits_out_a_transition_delay_and_not_an_endless_animation():
+    exe = find_browser()
+    if exe is None:
+        pytest.skip("no browser")
+    with browser(exe) as p:
+        p.goto("data:text/html," + urllib.parse.quote(DELAYED), 0.2)
+        # for 0.8 s the button holds still where it was and would take the click there; then it moves
+        p.js("document.getElementById('late').classList.add('go')")
+        p.click("#late")
+        p.pump(0.2)
+        assert p.js("window.at") > 320
