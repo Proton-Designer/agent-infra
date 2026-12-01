@@ -1086,6 +1086,41 @@ def needs_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     ]
 
 
+TIPS_JS = "[...document.querySelectorAll('[role=\"tooltip\"]')].filter(t => t.checkVisibility()).map(t => t.id)"
+
+
+def pill_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """HOME-LAYOUT-A: never two pill explanations at once (a clicked one used to stay under the hovered one)."""
+
+    def one(what: str, key: str) -> None:
+        until(p, f"{TIPS_JS}.join() === 'tip-{key}'", f"{what}: only the {key} explanation")
+
+    def desktop() -> str:
+        p.goto(base + "/dashboard", 0.6)
+        appear(p, q("pill-i", "teams"), "the pills")
+        p.click(q("pill-i", "teams"))
+        one("after a click", "teams")
+        pos = p.js(FIND_JS % (json.dumps(q("pill", "agents")), "null"))
+        p.send("Input.dispatchMouseEvent", type="mouseMoved", x=pos[0], y=pos[1])
+        one("hovering another pill", "agents")
+        return "a clicked explanation gives way to the hovered one"
+
+    def phone() -> str:
+        p.size(390, 844, True)
+        try:
+            p.goto(base + "/dashboard", 0.6)
+            appear(p, q("pill-i", "needs"), "the pills")
+            p.click(q("pill-i", "needs"))
+            one("(i) on the first pill", "needs")
+            p.click(q("pill-i", "teams"))
+            one("(i) on the second", "teams")
+        finally:
+            p.size(1440, 900, False)
+        return "(i) on one pill, then another: only the second"
+
+    return [step(p, "pill-one-tip", desktop, out), step(p, "pill-one-tip-phone", phone, out)]
+
+
 def interact(
     p: Any, base: str, out: Path | None, n: str | None = None, budget_s: float = CLICK_BUDGET_S
 ) -> list[Check]:
@@ -1101,6 +1136,7 @@ def interact(
             *channel_steps(p, base, out, n),
             *agent_steps(p, base, out),
             *security_steps(p, base, out),
+            *pill_steps(p, base, out),
             *team_steps(p, base, out),
             *rules_steps(p, base, out),
         ]

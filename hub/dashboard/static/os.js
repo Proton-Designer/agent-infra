@@ -341,12 +341,18 @@
       if (tp !== except) { tp.classList.remove("open"); tp.querySelector(".pl-i").setAttribute("aria-expanded", "false"); }
     });
   }
-  function open(tp, on) {
+  function only(tp) {  // at most one explanation: no other pill stays open, or focused (focus shows it too)
     close(tp);
+    var at = doc.activeElement, other = at && at.closest ? at.closest(".tp") : null;
+    if (other && other !== tp) at.blur();
+  }
+  function open(tp, on) {
+    if (on) only(tp); else close(tp);
     tp.classList.toggle("open", on);
     tp.classList.toggle("shut", !on);
     tp.querySelector(".pl-i").setAttribute("aria-expanded", String(on));
   }
+  doc.addEventListener("focusin", function (e) { var tp = pill(e); if (tp) close(tp); });  // Tab to another pill closes the open one
   doc.addEventListener("click", function (e) {  // capture: before the soft navigation sees the link
     var tp = pill(e);
     if (!tp) { close(); return; }
