@@ -2,8 +2,8 @@
    Every name, note and detail is untrusted text: never mark it safe. #}
 <div id="rules-root" data-qa="rules-home" class="wide rules r-b">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
-{% if down %}<section class="r-card"><h2>Rules</h2><p class="muted">{{ down }}</p></section>{% else %}
-<header class="r-top"><h2>Rules</h2><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>
+{% if down %}<section class="r-card"><p class="muted">{{ down }}</p></section>{% else %}
+<header class="r-top"><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>
 {% if bad_item %}<p class="rules-note bad" role="alert">That item does not exist any more. Showing {{ default_name }}.</p>{% endif %}
 {% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
 {% if live_now %}<section class="r-card r-active" aria-label="Active now">

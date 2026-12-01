@@ -979,3 +979,21 @@ async def test_the_phone_gets_a_select_for_the_list_and_no_page_needs_script_to_
     for item in ("base", "always", "exceptions", "violations"):
         assert f'<option value="{item}"' in jump, item
     assert 'class="r-go"' in jump  # works without script: the Show button
+
+
+async def test_the_screen_has_no_title_of_its_own_beside_the_top_bar_and_the_pane_names_the_item(
+    hub, fake
+):
+    c = await login(hub)
+    for item, name in (
+        ("base", "Default"),
+        ("night", "Overnight build"),
+        ("violations", "Violations"),
+    ):
+        page = (await c.get(f"/dashboard/rules?item={item}")).text
+        assert "<h2>Rules</h2>" not in page, item  # the top bar already says Rules
+        assert f'data-qa="rules-title">{name}<' in page, item
+        assert 'data-qa="rules-state"' in page
+    fake.rulesets.clear()  # the owner API answers, but with nothing to show
+    down = (await c.get("/dashboard/rules?item=base")).text
+    assert "<h2>Rules</h2>" not in down
