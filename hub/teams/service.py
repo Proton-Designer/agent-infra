@@ -832,6 +832,11 @@ async def member_lifecycle(
     member = next((m for m in await _active(db, team["id"]) if m["agent_id"] == agent_id), None)
     if member is None:
         raise HubError(404, "no such member in this team")
+    host = await machines.host_state(db, team["host"])
+    if (
+        host["known"] and not host["up"]
+    ):  # as lifecycle(): a queued run would act hours later, unseen
+        raise HubError(409, f"{host['label']} is asleep: {action} when it is open")
     kind = f"member_{action}"
     async with db.write() as c:
         waiting = await provision.open_run(c, team["id"])

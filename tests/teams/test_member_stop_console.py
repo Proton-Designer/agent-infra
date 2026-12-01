@@ -10,7 +10,7 @@ import pytest
 
 from tests.console.test_console import HX
 from tests.teams.conftest import hub  # noqa: F401
-from tests.teams.test_team_controls import host, running_team, runs
+from tests.teams.test_team_controls import host, running_team, runs  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 WHO = "kg2-engineer-1"
@@ -82,3 +82,36 @@ async def test_an_unknown_member_or_action_is_refused(hub):
     _, c = await running_team(hub)
     assert (await member(c, "stop", "nobody")).status_code == 404
     assert (await member(c, "explode")).status_code == 404
+
+
+async def test_a_member_stop_or_resume_waits_while_the_machine_is_asleep(hub):
+    """As the team buttons: nobody on a sleeping machine can close or open a terminal, and a queued run would act hours later."""
+    from hub.machines import service as machines
+    from tests.console.test_console import login
+    from tests.teams.test_any_machine import macbook_team, report
+
+    t = await macbook_team(hub)  # kg2 on the MacBook, running
+    c = await login(hub)
+    await report(hub, "macbook", ago_s=machines.DOWN_S + 30)
+    for action in ("stop", "resume"):
+        r = await member(c, action)
+        assert (
+            r.status_code >= 400 and f"MacBook is asleep: {action} when it is open" in r.text
+        )  # said on screen
+    assert (
+        await hub.db.fetchone("SELECT 1 FROM provision_runs WHERE action LIKE 'member_%'") is None
+    )
+    await report(hub, "macbook")  # it woke up: accepted
+    assert (await member(c, "stop")).status_code == 200
+    assert (await runs(t))[-1][1] == "member_stop"
+
+
+async def test_the_member_buttons_are_disabled_while_the_machine_is_asleep(hub, monkeypatch):
+    from hub.console import team_down
+
+    _, c = await running_team(hub)
+    monkeypatch.setattr(team_down, "asleep_machine", lambda team: "MacBook")
+    card = (await c.get(DRAWER)).text
+    button = card.split('data-qa="member-stop"')[1].split(">")[0]
+    assert "disabled" in button
+    assert "MacBook is asleep: stop when it is open" in card

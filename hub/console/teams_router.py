@@ -731,6 +731,7 @@ async def member_drawer(
         boss=boss,
         reports=reports,
         held=held,
+        asleep=team_down.asleep_machine(team),
     )
 
 
