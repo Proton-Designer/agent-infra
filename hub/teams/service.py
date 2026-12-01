@@ -685,7 +685,7 @@ async def lead_lifecycle(
     team = await cm.team_row(db, ref) or await db.fetchone(
         "SELECT * FROM teams WHERE lower(name)=lower(?) AND status!='archived'", (ref,)
     )
-    if team is None or not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+    if team is None or not (await cm.sees_team(db, ctx, team) or await cm.is_lead(db, ctx, team)):
         raise HubError(403, "only the lead of this team (or the owner) can pause or resume it")
     if team["status"] == "archived":
         raise HubError(409, "team is archived")
