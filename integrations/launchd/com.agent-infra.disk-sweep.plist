@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Disk sweep (DISK-HYGIENE) daily at 04:15 local (a Mac asleep then runs it at wake): `python scripts/disk_sweep.py` with
+     the run flag. No KeepAlive: it is a job. Install: integrations/launchd/install-disk-sweep.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.disk-sweep</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>scripts/disk_sweep.py</string>
+    <string>--run</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>15</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/disk-sweep.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/disk-sweep.log</string>
+</dict>
+</plist>
