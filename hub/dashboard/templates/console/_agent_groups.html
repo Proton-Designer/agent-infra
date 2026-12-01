@@ -1,14 +1,16 @@
 <div id="agent-groups" data-qa="agent-groups" data-steady hx-get="/dashboard/fragments/agent-cards" hx-trigger="every 5s" hx-swap="outerHTML">
 <p class="muted">{{ cards.online }} of {{ cards.total }} AI agents online · background services (programs, not AI) are on the <a href="/dashboard/security#services">Security</a> page</p>
 {% for d in cards.devices %}
-<section class="device">
-<h3>{{ d.name }} <span class="muted">{{ d.agents|length }} agent{{ "s" if d.agents|length != 1 }}{% if d.sessions %} · {{ d.online_sessions }}/{{ d.sessions|length }} sessions online{% endif %}</span>
-{% if d.node %}<span class="node {{ d.node.status }}" title="hub-node daemon"><span class="dot {{ d.node.status }}"></span>hub-node {{ d.node.status }} · seen {{ d.node.seen }} ago</span>{% elif d.name in ("Mac Mini", "MacBook") %}<span class="node off" title="no node-&lt;machine&gt; agent found"><span class="dot"></span>no hub-node</span>{% endif %}</h3>
+{# AGENTS-FOLD: closed until opened (os.js remembers which, per viewer); the head alone says how the machine is #}
+<details class="device" data-device="{{ d.name }}" data-qa="device" data-qa-id="{{ d.name }}">
+<summary class="dev-sum{{ ' warn' if d.attention }}" data-qa="device-head" data-qa-id="{{ d.name }}"><h3>{{ d.name }} <span class="muted">{{ d.agents|length }} agent{{ "s" if d.agents|length != 1 }} · {{ d.online }} online · {{ d.busy }} busy{% if d.sessions %} · {{ d.online_sessions }}/{{ d.sessions|length }} sessions online{% endif %}</span></h3>
+{% if d.attention %}<span class="dev-warn">{{ d.attention }} need{{ "s" if d.attention == 1 }} attention</span>{% endif %}
+{% if d.node %}<span class="node {{ d.node.status }}" title="hub-node daemon"><span class="dot {{ d.node.status }}"></span>hub-node {{ d.node.status }} · seen {{ d.node.seen }} ago</span>{% elif d.name in ("Mac Mini", "MacBook") %}<span class="node off" title="no node-&lt;machine&gt; agent found"><span class="dot"></span>no hub-node</span>{% endif %}</summary>
 <div class="grid">
 {% for c in d.agents %}{% include "console/_agent_card.html" %}{% endfor %}
 </div>
 {% if d.sessions %}<details class="sessions"><summary>{{ d.sessions|length }} session{{ "s" if d.sessions|length != 1 }}</summary>
 <div class="grid">{% for c in d.sessions %}{% include "console/_agent_card.html" %}{% endfor %}</div></details>{% endif %}
-</section>
+</details>
 {% else %}<p class="muted">No agents.</p>{% endfor %}
 </div>

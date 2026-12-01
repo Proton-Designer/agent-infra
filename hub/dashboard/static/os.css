@@ -121,7 +121,12 @@ details > summary { cursor:pointer; color:var(--muted); padding:6px 0; } details
 .goal { padding:8px 0; border-bottom:1px solid var(--line); } .goal:last-child { border-bottom:0; }
 
 /* ---- agents ---- */
-.device h3 { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:14px; margin:18px 0 10px; } .device:first-of-type h3 { margin-top:4px; }
+.device { margin:0 0 10px; }
+.dev-sum { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-height:44px; padding:6px 12px; border:1px solid var(--line2); border-radius:var(--r-sm); cursor:pointer; list-style:none; }
+.dev-sum::-webkit-details-marker { display:none; } .dev-sum::before { content:"▸"; color:var(--muted); } .device[open] > .dev-sum::before { content:"▾"; }
+.device[open] > .dev-sum { margin-bottom:10px; } .dev-sum h3 { margin:0; font-size:14px; }
+@media (max-width:760px) { .dev-sum h3 { flex:0 1 calc(100% - 30px); min-width:0; } } /* the whole line beside the arrow; the badges go below */
+.dev-sum.warn { background:var(--warn-soft); border-color:color-mix(in srgb,var(--warn) 45%,transparent); } .dev-warn { color:var(--warn); font-size:12px; font-weight:600; }
 .node { display:inline-flex; align-items:center; font-size:12px; font-weight:500; color:var(--muted); border:1px solid var(--line2); border-radius:999px; padding:1px 10px; } .node.off { opacity:.7; }
 .agent-card { display:flex; flex-direction:column; gap:2px; } .agent-card header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; } .agent-card header b { font-size:14px; }
 .agent-card .actions-row, .card-actions { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }

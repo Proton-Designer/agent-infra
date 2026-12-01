@@ -230,6 +230,31 @@
     var ta = doc.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"; doc.body.appendChild(ta); ta.select();
     var ok = false; try { ok = doc.execCommand("copy"); } catch (x) {} doc.body.removeChild(ta); done(ok);
   });
+  // AGENTS-FOLD: a machine group is closed unless this viewer opened it. A search opens the groups it finds something in, for as long
+  // as it is typed; only a press on the head is remembered. Run again after every refresh (a swapped-in group arrives closed).
+  var opened = {}, searched = "", shutInSearch = {}, autoOpened = new WeakSet();
+  function wanted(name) {
+    if (!(name in opened)) { try { opened[name] = localStorage.getItem("fold.device." + name) === "1"; } catch (x) { opened[name] = false; } }
+    return opened[name];
+  }
+  function fold(query) {
+    if (query !== searched) { searched = query; shutInSearch = {}; }
+    $$("#agent-groups .device").forEach(function (d) {
+      var name = d.getAttribute("data-device");
+      d.open = query && shutInSearch[name] ? false : (!!query && !d.hidden) || wanted(name);
+      $$("details.sessions", d).forEach(function (s) {
+        if (query && $$(".agent-card", s).some(function (c) { return !c.hidden; })) { if (!s.open) { s.open = true; autoOpened.add(s); } }
+        else if (autoOpened.has(s)) { s.open = false; autoOpened.delete(s); }
+      });
+    });
+  }
+  doc.addEventListener("click", function (e) {  // the keyboard's Enter and Space on a summary arrive as a click too
+    var head = e.target.closest ? e.target.closest(".dev-sum") : null; if (!head) return;
+    var d = head.parentElement, name = d.getAttribute("data-device"), on = !d.open;  // the toggle happens after this
+    if (searched && !on) shutInSearch[name] = true; else delete shutInSearch[name];
+    opened[name] = on;
+    try { localStorage.setItem("fold.device." + name, on ? "1" : ""); } catch (x) { /* this page only */ }
+  });
   function applyAgentFilter() {
     var q = $("#agent-q"); if (!q) return;
     var want = q.value.trim().toLowerCase(), f = ($("#agents-top .seg button[data-f].on") || {getAttribute: function () { return ""; }}).getAttribute("data-f"), shown = 0, total = 0;
@@ -238,7 +263,8 @@
       var ok = (!want || (c.getAttribute("data-name") || "").indexOf(want) >= 0) && (f === "" || (f === "online") === online);
       c.hidden = !ok || c.getAttribute("data-xf") === "1"; if (!c.hidden) shown++;
     });
-    $$("#agent-groups section.device").forEach(function (d) { d.hidden = !$$(".agent-card", d).some(function (c) { return !c.hidden; }); });
+    $$("#agent-groups .device").forEach(function (d) { d.hidden = !$$(".agent-card", d).some(function (c) { return !c.hidden; }); });
+    fold(want);
     var n = $("#agent-count"); if (n) n.textContent = shown + " of " + total + " shown";
   }
   function bindAgentFilter() { var aq = $("#agent-q"); if (aq) { aq.addEventListener("input", applyAgentFilter); applyAgentFilter(); } }
