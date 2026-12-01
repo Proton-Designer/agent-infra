@@ -114,7 +114,7 @@ async def unlinked_merge(
     return {
         "block": True,
         "line": "Blocked: this merge into main names no card and its branch is bound to none. `git merge --abort`, then "
-        f"`hub-card bind <id>` on the branch or add `card: <id>` to the message, {WAY_OUT}",
+        f"add `card: <id>` to the message (or its owner runs `hub-card bind <id>` on the branch), {WAY_OUT}",
     }
 
 

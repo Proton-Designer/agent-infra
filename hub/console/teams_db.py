@@ -21,7 +21,7 @@ from hub.db.conn import Database
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import directive_files, ledger, reports
+from hub.teams import derive, directive_files, ledger, reports
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -514,6 +514,8 @@ class DbTeams(td.TeamsSource):
         open_lines = await ledger.counts(
             self.db, [t["id"] for st in cm.STAGES for t in r["stages"].get(st, [])]
         )
+        git = await derive.snapshot(self.db)
+        checked, differs = set(git.get("checked", [])), git.get("mismatch", {})
         for st in cm.STAGES:
             for t in r["stages"].get(st, []):
                 out.append(
@@ -530,6 +532,12 @@ class DbTeams(td.TeamsSource):
                         "blocker": t.get("blocker"),
                         "priority": t.get("priority", "normal"),
                         "moves": list(td.MOVES[st]),
+                        "git": {
+                            "ago": td.ago(_hours_since(git["at"])),
+                            "differs": differs.get(t["id"]),
+                        }
+                        if t["id"] in checked
+                        else None,
                     }
                 )
         return out

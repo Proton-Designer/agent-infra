@@ -566,7 +566,22 @@ async def add_task(
     return await pipeline.add_task(
         db, _st(request), ctx, team, str(body.get("title", "")), str(body.get("details") or ""), assignee=body.get("assignee"),
         directive_id=body.get("directive_id"), priority=body.get("priority"), due_at=body.get("due_at"),
+        parent_id=body.get("parent_id"),
     )  # fmt: skip
+
+
+@router.put("/v1/tasks/{task_id}/parent")
+async def set_parent(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    parent = body.get("parent_id")
+    if parent is not None and not isinstance(parent, str):
+        raise HubError(422, "parent_id is a card id or null")
+    return await pipeline.set_parent(db, _st(request), ctx, task_id, parent)
 
 
 @router.put("/v1/tasks/{task_id}/stage")

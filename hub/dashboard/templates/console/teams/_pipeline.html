@@ -11,6 +11,7 @@
 <div class="cards{% if st == 'complete' %} collapsed{% endif %}" data-drop-stage="{{ st }}">{% for t in col %}<article class="tcard" draggable="true" tabindex="0" role="button" aria-haspopup="dialog" data-task="{{ t.id }}" data-task-popup="/dashboard/agents/teams/{{ team.id }}/tasks/{{ t.id }}" data-stage="{{ st }}" data-moves="{{ t.moves|join(',') }}" aria-label="{{ t.title }}, {{ td.STAGE_LABEL[st] }}">
 <b>{{ t.title }}</b><div class="row meta">{% if t.assignee %}{{ avatar(t.assignee) }}<span class="muted">{{ t.assignee }}</span>{% else %}<span class="muted">unassigned</span>{% endif %}<span class="muted age">{{ t.age }}</span></div>
 {% if t.open_lines %}<div class="t-chip warn" data-open-lines>{{ t.open_lines }} open</div>{% endif %}
+{% if t.git and t.git.differs %}<div class="t-chip warn" data-git="differs" title="{{ t.git.differs.why }} (checked {{ t.git.ago }} ago)">git says {{ t.git.differs.says }}</div>{% elif t.git %}<div class="muted small" data-git="ok">checked against git {{ t.git.ago }} ago</div>{% endif %}
 {% if t.blocker %}<div class="t-chip blocker">blocked on {{ "Ayman" if t.blocker.on_id == "ayman" else t.blocker.on_id }}</div><div class="muted small">{{ t.blocker.reason }}</div>{% endif %}</article>
 {% else %}<p class="muted none">Nothing here.</p>{% endfor %}</div></section>{% endfor %}</div>
 <p class="muted small kbhint">Drag a card, or focus it and press ←/→ to move it between stages (Shift+←/→ in Blocked asks who and why).</p>

@@ -34,6 +34,7 @@ from hub.teams import common as cm
 log = logging.getLogger("hub.truth")
 ON = False
 EXTRA_REPOS: tuple[str, ...] = ()
+EXTRA_SETTING = ""  # HUB_PIPELINE_REPOS as written
 LIVE: dict[
     str, str
 ] = {}  # repository path -> its live branch (`path:branch` in HUB_PIPELINE_REPOS)
@@ -59,8 +60,8 @@ def deploy_dir_of(db_path: str) -> Path:
 
 
 def configure(on: bool, extra: str = "", deploy_dir: Path | None = None) -> None:
-    global ON, EXTRA_REPOS, DEPLOY_DIR, LIVE
-    ON = on
+    global ON, EXTRA_REPOS, EXTRA_SETTING, DEPLOY_DIR, LIVE
+    ON, EXTRA_SETTING = on, extra
     paths, live = [], {}
     for entry in (p.strip() for p in extra.split(",")):
         path, sep, branch = entry.rpartition(":")
@@ -447,7 +448,7 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
-    from hub.teams import derive
+    from hub.teams import coverage, derive
 
     at = at or datetime.now(UTC)
     began = time.monotonic()
@@ -474,6 +475,20 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     for repo in await repos(db):
         name = Path(repo).name
         found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
+        new = []
+        if (
+            derive.ON
+        ):  # cards only for what landed since derive was switched on, never a week's backlog
+            since_on = max(marks.get(name) or marks[""], await coverage.switched_on(db, _iso(at)))
+            new = await unlinked(repo, shas, patches, since_on)
+        if new and (made := await coverage.unlinked_cards(db, state, repo, new)):
+            for card_id in made:
+                moved += await derive.run(
+                    db, state, card_id
+                )  # already on main, perhaps already live
+            found = await unlinked(
+                repo, (await named(db))[0], patches, marks.get(name) or marks[""]
+            )
         by_repo[name] = by_repo.get(name, 0) + len(found)
         outside += found
         bodies = await git(repo, "log", trunk(repo), "--since=1.day", "--format=%B%x1e") or ""
@@ -481,7 +496,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         loose += await loose_branches(db, repo, said, shas, at)
     snap = {
         "at": _iso(at), "unlinked": outside[:MAX_LISTED], "unlinked_n": len(outside), "unlinked_by_repo": by_repo, "waived": waived,
-        "loose": loose,
+        "loose": loose, "coverage": await coverage.report(db),
         "stale": (await stale(db, at))[:MAX_LISTED], "deliverables": (await deliverables(db))[:MAX_LISTED], "landed": (await already_live(db, await repos(db)))[:MAX_LISTED], "moved": moved, "heads": seen, "ms": int((time.monotonic() - began) * 1000),
     }  # fmt: skip
     async with db.write() as c:
@@ -518,6 +533,19 @@ async def digest_line(db: Database, since: str) -> str:
         f" cards moved by code {code} / by hand {hand}"
         + (f", {len(snap['landed'])} live but still in review" if snap.get("landed") else "")
         + (f", {snap['waived']} commits waved through (card: none)" if snap.get("waived") else "")
+        + (
+            f", git hooks missing in {', '.join(c['missing'][:5])}"
+            if (c := snap.get("coverage") or {}).get("missing")
+            else ""
+        )
+        + (
+            f", {len(c['unwatched'])} repositories in use are not watched"
+            if c.get("unwatched")
+            else ""
+        )
+        + "".join(
+            f"\n  to watch (in the agent-infra checkout): {line}" for line in c.get("watch", [])
+        )
     )
 
 
@@ -532,6 +560,10 @@ async def settle(db: Database, state: Any, actor: str, task_id: str, action: str
     }[action]
     if action == "accept" and not any(d["ready"] for d in await deliverables(db, task_id)):
         return False  # not in review, or the file is not there (any more)
+    from hub.teams import derive
+
+    if derive.ON and task_id in await derive.parents(db):
+        return False  # its children decide
     async with db.write() as c:
         async with c.execute(
             "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"
