@@ -41,9 +41,14 @@ def _job(repo: str, kind: str, command: list[str]) -> list[str]:
 def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_STEPS}
     env["JARVIS_MUTE"] = "1"
+    # agent-job still records the step's exit for the caller's session, which the step itself does not get
+    env.pop("AGENT_JOBS_SESSION", None)
+    argv = _job(repo, kind, command)
+    if argv != command and (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        env["AGENT_JOBS_SESSION"] = sid
     with log.open("w") as out:
         return subprocess.run(
-            _job(repo, kind, command), cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
+            argv, cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
         ).returncode == 0  # fmt: skip
 
 

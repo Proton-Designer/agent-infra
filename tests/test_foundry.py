@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -333,3 +334,29 @@ def test_the_hash_cannot_be_walked_around(what, box, tmp_path):
     for does in (lambda: foundry.run("standup", {}), lambda: foundry.approve("standup", "lead")):
         with pytest.raises(foundry.Refused, match="symlink"):
             does()
+
+
+def test_ship_check_and_deploy_leave_the_callers_session_a_job_result(
+    box, hub, tmp_path, monkeypatch
+):
+    """Through the real agent-job: the session gets the true exit of both steps, and neither step sees the session."""
+    sessions, seen = tmp_path / "sessions", tmp_path / "seen"
+    monkeypatch.setenv("HUB_SESSION_DIR", str(sessions))
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)  # this test may itself run inside a job
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "caller-1")
+    hub.api = LEAD
+    repo, sha = shippable(tmp_path, monkeypatch, check=f"env > {seen}", deploy="false")
+    queue = repo / ".agent-team" / "bin" / "agent-job"
+    queue.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "hub_teams" / "jobs.py", queue)
+    queue.write_text(queue.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+    queue.chmod(0o755)
+    assert "deploy failed" in ship(repo, sha, execute=True)["output"]["line"]
+    rows = [json.loads(x) for x in (sessions / "jobs-caller-1.jsonl").read_text().splitlines()]
+    assert [(r["cmd"], r["exit"]) for r in rows] == [
+        ("make check", 0),
+        ("./scripts/prod.sh deploy", 1),
+    ]
+    env = seen.read_text()
+    assert "caller-1" not in env and "AGENT_JOBS_SESSION" not in env
