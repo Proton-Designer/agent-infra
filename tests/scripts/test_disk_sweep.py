@@ -1,0 +1,242 @@
+"""DISK-HYGIENE: the daily sweep removes only what is old, ours and unused, `ship` removes the shipped worktree only when
+nothing is lost, and the supervisor says once when the disk is low."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from foundry.ship import worktrees
+from hub_teams.supervisor import DISK_REPEAT_S, TeamSupervisor
+from scripts import disk_sweep
+
+ROOT = Path(__file__).resolve().parents[2]
+DAY = 24 * 3600
+LATER = 2  # days: ctime cannot be set, so a test moves the clock, not the files
+
+
+def git(repo: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@x",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@x",
+    }
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env=env)  # fmt: skip
+    return done.stdout.strip()
+
+
+def make(path: Path, text: str = "x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    make(repo / ".gitignore", ".venv/\n.env\n__pycache__/\n.pytest_cache/\n")
+    git(repo, "init", "-qb", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "first")
+    return repo
+
+
+def worktree(repo: Path, name: str, ahead: bool = False) -> Path:
+    path = repo.parent / "repo-wt" / name
+    git(repo, "worktree", "add", "-q", "-b", name, str(path))
+    if ahead:
+        make(path / name)
+        git(path, "add", name)
+        git(path, "commit", "-qm", name)
+    return path
+
+
+def swept(tmp: Path, repos: list[Path], run: bool, days: float = LATER, busy=lambda: set(), command=None, kill=None):  # fmt: skip
+    lines: list[str] = []
+    quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731  no colima, no processes
+    disk_sweep.sweep(
+        run, tmp, repos, say=lines.append, busy=busy, command=command or quiet,
+        kill=kill or (lambda pid, sig: pytest.fail("killed")), now=time.time() + days * DAY,
+    )  # fmt: skip
+    return "\n".join(lines)
+
+
+def temp_tree(tmp_path: Path) -> Path:
+    tmp = tmp_path / "T"
+    make(tmp / "eng1-rot-1" / "hub.db")
+    make(tmp / "com.apple.thing" / "f")
+    make(tmp / "pytest-of-me" / "pytest-1" / "f")
+    make(tmp / "a-file")
+    (tmp / "talagent").mkdir()
+    (tmp / "link").symlink_to(make(tmp_path / "outside" / "keep").parent)
+    return tmp
+
+
+def test_old_temp_folders_go_and_everything_else_stays(tmp_path):
+    tmp = temp_tree(tmp_path)
+    said = swept(tmp, [], run=False)
+    assert "would remove temp" in said and (tmp / "eng1-rot-1" / "hub.db").exists()  # dry run
+    swept(tmp, [], run=True)
+    assert not (tmp / "eng1-rot-1").exists() and not (tmp / "pytest-of-me" / "pytest-1").exists()
+    assert (tmp / "pytest-of-me").is_dir() and (tmp / "com.apple.thing" / "f").exists()
+    assert (tmp / "a-file").exists() and (tmp / "link").is_symlink() and (tmp / "talagent").is_dir()
+    assert (tmp_path / "outside" / "keep").exists()
+
+
+def test_a_temp_folder_that_is_new_used_not_ours_or_unknowable_stays(tmp_path):
+    tmp = temp_tree(tmp_path)
+    old = tmp / "eng1-rot-1"
+    swept(tmp, [], run=True, days=0.5)  # touched within 24 h
+    assert old.exists()
+    swept(tmp, [], run=True, busy=lambda: {str((old / "hub.db").resolve())})
+    assert old.exists() and not (tmp / "pytest-of-me" / "pytest-1").exists()
+    assert disk_sweep.stale_temp(tmp, set(), time.time() + LATER * DAY, os.getuid() + 1) == []  # fmt: skip
+    assert "no folder is touched" in swept(tmp, [], run=True, busy=lambda: None) and old.exists()
+
+
+def test_a_file_just_changed_counts_even_with_an_old_mtime_inside_an_untouched_folder(tmp_path):
+    inner = make(tmp_path / "d" / "kept-mtime")
+    time.sleep(0.05)
+    cutoff = time.time()
+    time.sleep(0.05)
+    assert disk_sweep.idle(inner.parent, cutoff) is not None  # nothing touched since
+    os.utime(inner, (0, 0))  # as a copy that keeps old times: the folder itself stays as it was
+    assert disk_sweep.idle(inner.parent, cutoff) is None
+
+
+def test_the_real_lsof_sees_an_open_file(tmp_path):
+    with make(tmp_path / "open").open() as held:
+        busy = worktrees.busy_paths()
+        assert busy is not None and worktrees.in_use(tmp_path, busy), held.name
+
+
+def test_only_merged_clean_idle_task_worktrees_go(repo, tmp_path):
+    done = worktree(repo, "done")
+    make(done / "__pycache__" / "x.pyc")
+    shared = make(tmp_path / "venv" / "marker").parent
+    (done / ".venv").symlink_to(shared)
+    ahead = worktree(repo, "ahead", ahead=True)
+    dirty = worktree(repo, "dirty")
+    make(dirty / "new")
+    secret = worktree(repo, "secret")
+    make(secret / ".env")
+    lender = worktree(repo, "lender")
+    make(lender / ".venv" / "bin")
+    (worktree(repo, "borrower", ahead=True) / ".venv").symlink_to(lender / ".venv")
+    locked = worktree(repo, "locked")
+    git(repo, "worktree", "lock", str(locked))
+    elsewhere = tmp_path / "deploy"
+    git(repo, "worktree", "add", "-q", "--detach", str(elsewhere))
+
+    swept(tmp_path / "none", [repo], run=True, days=0.5)  # worked in today
+    assert done.exists()
+    assert f"would remove worktree {done}" in swept(tmp_path / "none", [repo], run=False)
+    assert done.exists()
+    said = swept(tmp_path / "none", [repo], run=True)
+    assert not done.exists() and (shared / "marker").exists(), said
+    for kept in (ahead, dirty, secret, lender, locked, elsewhere):
+        assert kept.exists(), kept.name
+    assert "ignored file that is not a cache: .env" in said and "uses its .venv" in said
+
+
+def test_a_worktree_a_process_stands_in_stays(repo, tmp_path):
+    done = worktree(repo, "done")
+    swept(tmp_path / "none", [repo], run=True, busy=lambda: {str(done.resolve())})
+    assert done.exists()
+
+
+def test_a_remove_git_refuses_puts_the_venv_link_back(repo, tmp_path, monkeypatch):
+    wt = worktree(repo, "done")
+    (wt / ".venv").symlink_to(tmp_path)
+    make(wt / "late")  # appeared after the check: git itself refuses (no --force)
+    [found] = worktrees.listed(repo)
+    assert worktrees.remove(repo, found) and (wt / "late").exists()
+    assert (wt / ".venv").is_symlink()
+
+
+def test_only_an_old_process_really_running_fake_claude_is_ended(tmp_path):
+    me = os.getuid()
+    ps = "\n".join(
+        [
+            f"{me} 11 07:00:00 /v/bin/python /w/tests/hub_teams/fake_claude.py --model x",
+            f"{me} 12 05:00:00 /v/bin/python /w/tests/hub_teams/fake_claude.py",  # too young
+            f"{me} 13 2-00:00:00 /Frameworks/Python /w/fake_claude.py",
+            f"{me} 14 07:00:00 grep fake_claude.py x",
+            f"{me} 15 07:00:00 /v/bin/python -m pytest tests/hub_teams/fake_claude.py",
+            f"{me + 1} 16 07:00:00 /v/bin/python /w/fake_claude.py",
+        ]
+    )
+    assert disk_sweep.old_fakes(ps, me) == [11, 13]
+    ended: list[int] = []
+
+    def command(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0 if args[0] == "ps" else 1, ps, "")
+
+    assert "would end old test process 11" in swept(tmp_path, [], run=False, command=command)
+    swept(tmp_path, [], run=True, command=command, kill=lambda pid, sig: ended.append(pid))
+    assert ended == [11, 13]
+
+
+def test_colima_is_trimmed_only_when_it_runs_and_only_for_real(tmp_path):
+    ran: list[list[str]] = []
+
+    def command(args: list[str]) -> subprocess.CompletedProcess[str]:
+        ran.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    assert "would run: colima ssh" in swept(tmp_path, [], run=False, command=command)
+    assert not any("fstrim" in a for a in ran)
+    swept(tmp_path, [], run=True, command=command)
+    assert ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"] in ran
+
+
+def test_low_disk_is_said_once_with_its_cause_again_after_a_day_and_anew_after_recovery(tmp_path):
+    sent: list[tuple[str, str]] = []
+    down = [False]
+
+    def send_dm(to: str, text: str, data: dict) -> None:
+        if down[0]:
+            raise OSError("hub down")
+        sent.append((to, text))
+
+    sup = SimpleNamespace(
+        reg=SimpleNamespace(base=tmp_path), host="mini", api=SimpleNamespace(send_dm=send_dm), log=lambda *a, **k: None
+    )  # fmt: skip
+
+    def check(now: float, gib: float) -> int:
+        TeamSupervisor.check_disk(sup, now, lambda: int(gib * 2**30), lambda: "Build leftovers: temp files 12.0 GiB")  # type: ignore[arg-type]  # fmt: skip
+        return len(sent)
+
+    assert check(1e9, 21) == 0
+    down[0] = True
+    with pytest.raises(OSError):
+        check(1e9, 3.3)
+    down[0] = False
+    assert check(1e9 + 1, 3.3) == 1  # not marked as said while the send failed
+    assert sent[0] == ("ayman", "Disk low on mini: 3.3 GiB free. Build leftovers: temp files 12.0 GiB.")  # fmt: skip
+    assert check(1e9 + 600, 3) == 1 and check(1e9 + 700, 22) == 1 and check(1e9 + 800, 3) == 1
+    assert check(1e9 + 1 + DISK_REPEAT_S, 3) == 2
+    assert check(1e9 + 2 + DISK_REPEAT_S, 30) == 2 and check(1e9 + 3 + DISK_REPEAT_S, 3) == 3
+
+
+def test_the_installer_changes_nothing_by_default_and_the_job_runs_for_real(tmp_path):
+    script = ROOT / "integrations" / "launchd" / "install-disk-sweep.sh"
+    env = {**os.environ, "AGENTS_DIR": str(tmp_path), "LAUNCHCTL": "false"}
+    done = subprocess.run([str(script)], capture_output=True, text=True, env=env, check=True)
+    assert "nothing was changed" in done.stdout and list(tmp_path.iterdir()) == []
+    plist = (ROOT / "integrations" / "launchd" / "com.agent-infra.disk-sweep.plist").read_text()
+    assert "<string>scripts/disk_sweep.py</string>\n    <string>--run</string>" in plist
+
+
+def test_the_command_is_a_dry_run_by_default(monkeypatch, capsys):
+    seen: list[bool] = []
+    monkeypatch.setattr(disk_sweep, "sweep", lambda run, *a, **k: seen.append(run))
+    assert disk_sweep.main([]) == 0 and disk_sweep.main(["--run"]) == 0
+    assert seen == [False, True] and "nothing is changed" in capsys.readouterr().out

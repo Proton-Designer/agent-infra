@@ -1,5 +1,6 @@
 """merge -> make check -> deploy, the lead's sequence. It only moves forward: a conflicting merge is aborted, and after a failed
-check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried."""
+check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
+the worktree whose head was shipped is removed, if removing it loses nothing."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import worktrees  # this folder's own file, so the approval hash covers it
 
 # the check and the deploy get neither the runner's import path (the tests could import another checkout's code) nor the
 # caller's hub token and session; the merge keeps them, for its git hooks
@@ -52,6 +55,21 @@ def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
         return subprocess.run(
             argv, cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
         ).returncode == 0  # fmt: skip
+
+
+def _tidy(repo: str, sha: str) -> list[str]:
+    """Remove the card's worktree: the one whose head is the shipped commit. Never a failure of the ship itself."""
+    try:
+        found = worktrees.listed(Path(repo))
+        mine = [w for w in found if w.head == sha]
+        busy = worktrees.busy_paths() if mine else set()
+        out = []
+        for wt in mine:
+            why = worktrees.kept_because(wt, found, busy) or worktrees.remove(Path(repo), wt)
+            out.append(f"kept worktree {wt.path.name}: {why}" if why else f"removed worktree {wt.path.name}")  # fmt: skip
+        return out
+    except OSError as e:
+        return [f"worktree cleanup skipped: {str(e)[:120]}"]
 
 
 def ship(given: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +118,7 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 )
                 raise Stop(f"{name} failed ({log}): {head[:12]} is on main, {live}")
             steps.append(f"{name} passed")
+        steps += _tidy(repo, sha)
         return {"ok": True, "line": f"shipped {head[:12]} for card {card}", "steps": steps}
     except Stop as e:
         return {"ok": False, "line": str(e), "steps": steps}

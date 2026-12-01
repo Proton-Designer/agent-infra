@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""DISK-HYGIENE: remove what builds leave behind. Dry run unless --run; launchd runs it daily (com.agent-infra.disk-sweep).
+
+    python scripts/disk_sweep.py [--run]
+
+Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
+pytest's numbered run folders in pytest-of-*, and task worktrees that are merged into main and clean (`git worktree
+remove`, never --force). Also trims colima's disk and ends test processes (fake_claude.py) older than 6 h, each by its pid.
+When it cannot tell what is in use (lsof fails), it removes no folder."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from foundry.ship import worktrees
+
+STALE_S = 24 * 3600
+ORPHAN_S = 6 * 3600
+REPOS = (
+    "dev/agent-infra",
+    "dev/jarvis",
+)  # under the home folder; their worktrees live in <repo>-wt
+
+
+def idle(folder: Path, cutoff: float) -> int | None:
+    """The folder's size in bytes when nothing in it changed since `cutoff`; None when something did or it cannot be read.
+    A change of mtime OR ctime counts: a copy that keeps old mtimes is still new."""
+    total, todo = 0, [str(folder)]
+    try:
+        st = folder.lstat()
+        if max(st.st_mtime, st.st_ctime) > cutoff:
+            return None
+        while todo:
+            with os.scandir(todo.pop()) as entries:
+                for e in entries:
+                    st = e.stat(follow_symlinks=False)
+                    if max(st.st_mtime, st.st_ctime) > cutoff:
+                        return None
+                    total += st.st_blocks * 512
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+    except OSError:
+        return None
+    return total
+
+
+def used_folders(busy: Iterable[str]) -> set[str]:
+    return {str(p) for path in busy for p in (Path(path), *Path(path).parents)}
+
+
+def our_dirs(root: Path, uid: int) -> list[Path]:
+    """Real folders (no links) directly in `root` that belong to `uid`."""
+    try:
+        found = sorted(root.iterdir())
+    except OSError:
+        return []
+    out = []
+    for p in found:
+        try:
+            if not p.is_symlink() and p.is_dir() and p.lstat().st_uid == uid:
+                out.append(p)
+        except OSError:
+            continue
+    return out
+
+
+def stale_temp(root: Path, busy: set[str], now: float, uid: int) -> list[tuple[Path, int]]:
+    used = used_folders(busy)
+    candidates: list[Path] = []
+    for p in our_dirs(root, uid):
+        if p.name.startswith("com.apple"):
+            continue
+        # pytest's own folder stays; its runs go one by one
+        candidates += our_dirs(p, uid) if p.name.startswith("pytest-of-") else [p]
+    out = []
+    for p in candidates:
+        if str(p.resolve()) in used or str(p) in used:
+            continue
+        size = idle(p, now - STALE_S)
+        # an empty folder frees nothing, and macOS services keep empty ones here
+        if size is not None and any(p.iterdir()):
+            out.append((p, size))
+    return out
+
+
+def last_worked(wt: Path) -> float:
+    """When the worktree was last worked in: its folder, and git's HEAD, index and reflog for it."""
+    admin = Path(worktrees.git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+    times = [wt.stat().st_mtime]
+    for p in (admin / "HEAD", admin / "index", admin / "logs" / "HEAD"):
+        if p.exists():
+            times.append(p.stat().st_mtime)
+    return max(times)
+
+
+def stale_worktrees(repo: Path, busy: set[str], now: float) -> list[tuple[worktrees.Worktree, str]]:
+    """(worktree, why it stays or "") for every worktree of `repo` that is merged into main and idle for a day."""
+    found = worktrees.listed(repo)
+    out = []
+    for wt in found:
+        if wt.branch == "main" or not wt.path.is_dir():
+            continue
+        if worktrees.git(repo, "merge-base", "--is-ancestor", wt.head, "main").returncode:
+            continue
+        if now - last_worked(wt.path) < STALE_S:
+            continue
+        out.append((wt, worktrees.kept_because(wt, found, busy)))
+    return out
+
+
+def _age_s(etime: str) -> int:
+    """ps etime, [[dd-]hh:]mm:ss, in seconds."""
+    days, _, clock = etime.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return int(days or 0) * 86400 + seconds
+
+
+def old_fakes(ps_text: str, uid: int) -> list[int]:
+    """Pids of our python processes running a fake_claude.py for more than 6 h. A command that only mentions the file is
+    not one. Input: `ps -axo uid=,pid=,etime=,args=`."""
+    out = []
+    for line in ps_text.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0] != str(uid):
+            continue
+        program, script = os.path.basename(parts[3]).lower(), os.path.basename(parts[4])
+        if program.startswith("python") and script == "fake_claude.py" and _age_s(parts[2]) > ORPHAN_S:  # fmt: skip
+            out.append(int(parts[1]))
+    return out
+
+
+def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=900, check=False)  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(args, 127, "", str(e))
+
+
+def sweep(
+    run_for_real: bool,
+    temp_root: Path | None,
+    repos: list[Path],
+    say: Callable[[str], None] = print,
+    busy: Callable[[], set[str] | None] = worktrees.busy_paths,
+    command: Callable[[list[str]], subprocess.CompletedProcess[str]] = _run,
+    kill: Callable[[int, int], None] = os.kill,
+    now: float | None = None,
+    uid: int | None = None,
+) -> None:
+    now = time.time() if now is None else now
+    uid = os.getuid() if uid is None else uid
+    verb = "removed" if run_for_real else "would remove"
+    open_paths = busy()
+    if open_paths is None:
+        say("cannot tell what is in use (lsof failed): no folder is touched")
+    else:
+        freed = count = 0
+        for path, size in stale_temp(temp_root, open_paths, now, uid) if temp_root else []:
+            if run_for_real:
+                shutil.rmtree(path, ignore_errors=True)
+                if path.exists():
+                    say(f"could not remove all of temp {path}")
+                    continue
+            say(f"{verb} temp {path} ({size / 2**20:.0f} MiB)")
+            freed, count = freed + size, count + 1
+        say(f"temp: {verb} {count} folders, {freed / 2**30:.1f} GiB")
+        for repo in repos:
+            for wt, why in stale_worktrees(repo, open_paths, now):
+                if not why and run_for_real:
+                    why = worktrees.remove(repo, wt)
+                say(f"kept worktree {wt.path}: {why}" if why else f"{verb} worktree {wt.path}")
+    if command(["colima", "status"]).returncode == 0:
+        trim = ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"]
+        if not run_for_real:
+            say("would run: " + " ".join(trim))
+        else:
+            done = command(trim)
+            say("trimmed the colima disk" if done.returncode == 0 else f"fstrim failed: {done.stderr.strip()[:200]}")  # fmt: skip
+    listing = ["ps", "-axo", "uid=,pid=,etime=,args="]
+    for pid in old_fakes(command(listing).stdout, uid):
+        if run_for_real:
+            if pid not in old_fakes(command(listing).stdout, uid):  # still that process
+                continue
+            try:
+                kill(pid, signal.SIGTERM)
+            except OSError as e:
+                say(f"could not end test process {pid}: {e}")
+                continue
+        say(f"{'ended' if run_for_real else 'would end'} old test process {pid}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="remove what builds leave behind")
+    ap.add_argument("--run", action="store_true", help="really remove (default: only list)")
+    args = ap.parse_args(argv)
+    # the system's own answer, never $TMPDIR: a wrong variable must not point a delete at a home folder
+    told = _run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"]).stdout.strip()
+    temp_root = Path(told).resolve() if "/var/folders/" in told else None
+    home = Path.home()
+    print(f"disk sweep, {'real run' if args.run else 'dry run: nothing is changed'}, {getpass.getuser()}, {time.strftime('%F %T')}")  # fmt: skip
+    sweep(args.run, temp_root, [home / r for r in REPOS if (home / r / ".git").is_dir()])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

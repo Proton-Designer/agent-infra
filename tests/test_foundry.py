@@ -249,6 +249,25 @@ def test_ship_says_what_it_would_do_then_does_it_with_the_card_trailer(
     assert "already on main" in ship(repo, sha, execute=True)["output"]["line"]
 
 
+@pytest.mark.parametrize("state", ["clean", "dirty", "check fails"])
+def test_ship_removes_the_shipped_worktree_only_when_nothing_is_lost(
+    state, box, hub, tmp_path, monkeypatch
+):
+    hub.api = LEAD
+    repo, sha = shippable(
+        tmp_path, monkeypatch, check="false" if state == "check fails" else "true"
+    )
+    wt = tmp_path / "repo-wt" / "work"
+    git(repo, "worktree", "add", "-q", str(wt), "work")
+    if state == "dirty":
+        (wt / "unsaved").write_text("u")
+    got = ship(repo, sha, execute=True)
+    assert wt.exists() is (state != "clean"), got
+    if state == "dirty":
+        assert got["ok"] and "kept worktree work" in got["output"]["steps"][-1]
+    assert git(repo, "branch", "--list", "work")  # the branch itself is never deleted
+
+
 def test_ship_stops_at_the_first_failure_and_says_where_things_stand(
     box, hub, tmp_path, monkeypatch
 ):

@@ -29,6 +29,7 @@ def main(argv: list[str]) -> int:
         sup = runtime.build()
         sup.start_heartbeat()
         sup.start_machine_reports()
+        sup.start_disk_watch()
         tick = float(os.environ.get("TEAM_TICK_S", "5"))
         poll = float(os.environ.get("TEAM_RUN_POLL_S", "1"))
         while True:

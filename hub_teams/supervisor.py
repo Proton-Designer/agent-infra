@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -60,9 +62,45 @@ SHELL_DEAD_S = (
 )
 TRANSCRIPT_FRESH_S = 60.0  # a transcript written this recently: someone is using the session
 LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never look idle)
+# DISK-HYGIENE: said under Needs you below the first figure, again a day later while it lasts, over only above the second
+DISK_LOW = 20 * 2**30
+DISK_CLEAR = 25 * 2**30
+DISK_REPEAT_S = 86400.0
+DISK_EVERY_S = 300.0
 HOLD_FILE = (
     "NO_RESTORE"  # `<home>/.agent-team/NO_RESTORE`: someone is taking the team down on purpose
 )
+
+
+def disk_free() -> int:
+    data = "/System/Volumes/Data"
+    return shutil.disk_usage(data if os.path.isdir(data) else "/").free
+
+
+def _du(path: str) -> int:
+    """Bytes under `path` (0 when it cannot be measured). du also prints a total when some entries are unreadable."""
+    try:
+        done = subprocess.run(["/usr/bin/du", "-skx", path], capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+        return int(done.stdout.split()[0]) * 1024
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0
+
+
+def disk_cause() -> str:
+    """One line: how big the places are that builds leave things in, biggest first."""
+    try:
+        tmp = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, timeout=5, check=False).stdout.strip()  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        tmp = ""
+    home = Path.home()
+    places = {
+        "temp files": [tmp] if tmp else [],
+        "task worktrees": [str(p) for p in home.glob("dev/*-wt")],
+        "container VM disk": [str(home / ".colima")],
+    }
+    sizes = {name: sum(_du(p) for p in paths) for name, paths in places.items()}
+    found = [f"{name} {n / 2**30:.1f} GiB" for name, n in sorted(sizes.items(), key=lambda x: -x[1]) if n]  # fmt: skip
+    return "Build leftovers: " + ", ".join(found) if found else "Cause not measured"
 
 
 def dialog_line(who: str, window: str, kind: str, tool: str, leads: bool) -> str:
@@ -868,6 +906,45 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ this machine's free disk (DISK-HYGIENE)
+    def check_disk(
+        self,
+        now: float,
+        free: Callable[[], int] = disk_free,
+        cause: Callable[[], str] = disk_cause,
+    ) -> None:
+        """One DM to Ayman (his Needs you) while the disk is low. The record is on disk: a restart does not say it again."""
+        said = self.reg.base / "disk_alert.json"
+        left = free()
+        if left >= DISK_CLEAR:
+            said.unlink(missing_ok=True)
+            return
+        try:
+            last = float(json.loads(said.read_text())["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            last = 0.0
+        if left >= DISK_LOW or now - last < DISK_REPEAT_S:
+            return
+        line = f"Disk low on {self.host}: {left / 2**30:.1f} GiB free. {cause()}."
+        self.api.send_dm("ayman", line, {"kind": "disk_low", "host": self.host})
+        said.write_text(json.dumps({"at": now}))  # only once it was really sent
+        self.log("disk_low", free=left)
+
+    def start_disk_watch(self, every: float = DISK_EVERY_S) -> threading.Thread:
+        """Its own thread: measuring the cause can take minutes and must delay nothing else."""
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.check_disk(self.clock())
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("disk_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="disk-watch")
         t.start()
         return t
 
