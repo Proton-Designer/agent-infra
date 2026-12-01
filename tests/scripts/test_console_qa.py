@@ -291,6 +291,13 @@ def test_clicking_or_choosing_something_that_is_not_there_is_an_error_not_a_sile
         RecordingPage(select_ok=False).select_option("select", "x")
 
 
+def test_a_click_that_would_land_on_something_else_is_an_error_and_nothing_is_sent():
+    p = RecordingPage(pos="DIV.scrim")
+    with pytest.raises(qa.QaError, match="would not arrive: DIV.scrim"):
+        p.click("button")
+    assert p.sent == []
+
+
 def test_typing_clicks_the_field_first_then_inserts_text():
     p = RecordingPage()
     p.type_text("input", "hello")
