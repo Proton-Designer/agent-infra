@@ -129,6 +129,15 @@ def drive(exe, base, token):
         p.goto(base + "/dashboard/agents", 1.2)
         assert p.js(OPEN) == ["Mac Mini"]  # remembered over a reload
 
+        # the page's own listeners (os.js: htmx:afterSwap, hub:patched) alone. teams.js also re-runs the filter when this
+        # region is swapped, which hides their loss; a search box without listeners takes that route away
+        p.js("(q => q.replaceWith(q.cloneNode(true)))(document.getElementById('agent-q'))")
+        refresh(p)
+        assert p.js(OPEN) == ["Mac Mini"]
+        p.js("document.querySelector('.device').open = false")  # a patch that left it shut
+        p.js("document.body.dispatchEvent(new CustomEvent('hub:patched'))")
+        assert p.js(OPEN) == ["Mac Mini"]
+
         p.size(390, 844, True)
         p.goto(base + "/dashboard/agents", 1.2)
         assert p.js("document.documentElement.scrollWidth <= innerWidth")

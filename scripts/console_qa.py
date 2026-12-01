@@ -1229,7 +1229,7 @@ def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) 
     sel = q("seg", key)
     p.goto(base + path, 0.3)
     if opener == "agent":
-        p.click(q("agent-details", "cc-mini-dev"))
+        agent_details(p, "cc-mini-dev")
     elif opener == "wizard":
         p.click(q("team-new"))
         until(p, f"!!document.querySelector({json.dumps(sel)})", "the wizard")
