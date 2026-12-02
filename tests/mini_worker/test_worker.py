@@ -493,8 +493,11 @@ async def test_rate_limited_tasks_are_retried_not_consumed(tmp_path):
         w, _ = st.worker(runner, max_tasks_per_hour=1)
         w.clock, w.sleep = lambda: t["now"], fake_sleep
         task = asyncio.create_task(w.run())
-        for _ in range(200):
-            if len(runner.calls) == 2:
+        for _ in range(
+            200
+        ):  # wait for what is asserted (b completed), not just for its run to start: cancelling between the
+            # second call and the worker's completion report left b 'working' (flaked ~3 in 4 on a busy machine)
+            if len(runner.calls) == 2 and (await st.task_row(b["id"]))["state"] == "completed":
                 break
             await asyncio.sleep(0.05)
         task.cancel()
