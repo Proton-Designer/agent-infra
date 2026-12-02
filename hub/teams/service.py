@@ -791,6 +791,66 @@ async def lifecycle(
     }
 
 
+MEMBER_ACTIONS = ("stop", "resume")
+
+
+async def stopped_members(db: Database, team_id: str) -> set[str]:
+    """TEAMS-MEMBER-STOP: the members whose LAST finished stop/resume run was a stop (a team Stop or Start clears them all). Derived from the run history: nothing else stores it."""
+    rows = await db.fetchall(
+        "SELECT p.action, p.detail FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
+        " AND p.action IN ('start','stop','member_stop','member_resume') AND EXISTS (SELECT 1 FROM provision_runs q"
+        " WHERE q.run_id=p.run_id AND q.step='_run' AND q.state='succeeded') ORDER BY p.at, p.rowid",
+        (team_id,),
+    )
+    out: set[str] = set()
+    for r in rows:
+        if r["action"] in ("start", "stop"):
+            out.clear()  # the whole team went down (nothing is "stopped by hand" then) or Start brought every member back
+            continue
+        try:
+            who = str((json.loads(r["detail"] or "{}").get("options") or {}).get("member") or "")
+        except ValueError:
+            continue
+        if who:
+            (out.add if r["action"] == "member_stop" else out.discard)(who)
+    return out
+
+
+async def member_lifecycle(
+    db: Database, state: Any, ctx: AuthContext, ref: str, agent_id: str, action: str
+) -> dict[str, Any]:
+    """TEAMS-MEMBER-STOP: stop or resume ONE member (its window and processes) without touching the rest of the team. The team must be
+    running or paused; the same run queue as the team buttons, so a second click is the same run. The team's status never changes."""
+    if action not in MEMBER_ACTIONS:
+        raise HubError(422, "action is stop or resume")
+    team = await cm.visible_team(db, ctx, ref)
+    await cm.need_manage(db, ctx, team)
+    if team["mode"] == "adopted":
+        raise HubError(409, "an adopted team's members are not stopped from the hub")
+    if team["status"] not in ("running", "paused"):
+        raise HubError(409, f"cannot {action} a member of a team that is {team['status']}")
+    member = next((m for m in await _active(db, team["id"]) if m["agent_id"] == agent_id), None)
+    if member is None:
+        raise HubError(404, "no such member in this team")
+    host = await machines.host_state(db, team["host"])
+    if (
+        host["known"] and not host["up"]
+    ):  # as lifecycle(): a queued run would act hours later, unseen
+        raise HubError(409, f"{host['label']} is asleep: {action} when it is open")
+    kind = f"member_{action}"
+    async with db.write() as c:
+        waiting = await provision.open_run(c, team["id"])
+        if waiting is not None:
+            raise RunPending(
+                409,
+                f"this team's {waiting['action']} is still in progress: wait for it to finish",
+            )
+        run = await provision.create_run(c, team["id"], kind, ctx.agent_id, {"member": agent_id})
+        await audit(c, ctx.agent_id, f"team.{kind}", team["id"], {"member": agent_id})
+    await provision.announce_run(state, db, run, team["host"])
+    return {"run": await provision.get_run_internal(db, run["id"])}
+
+
 async def host_removal(db: Database, team_id: str, mode: str) -> bool:
     """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
     if mode == "adopted":  # only the members it was given from the console

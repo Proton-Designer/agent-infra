@@ -521,6 +521,28 @@ async def team_remove(
     return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
 
 
+@router.post("/agents/teams/{tid}/member/{action}", response_class=HTMLResponse)
+async def member_action(
+    tid: str,
+    action: str,
+    request: Request,
+    node: str = Query(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """TEAMS-MEMBER-STOP: stop or resume ONE member from its card; the answer is the team's controls, which follow the run."""
+    auth.check_csrf(request)
+    if action not in ("stop", "resume"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such action"})
+    src, _, me = await _member_team(request, tid, node, ctx)
+    try:
+        await src.member_action(_ok(tid), me["agent_id"], action)
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
+
+
 @router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)
 async def team_action(
     tid: str, action: str, request: Request, ctx: AuthContext = Depends(auth.owner)
@@ -699,8 +721,17 @@ async def member_drawer(
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team member"})
     boss = next((x for x in team["members"] if x["agent_id"] == m["parent_agent_id"]), None)
     reports = [x for x in team["members"] if x["parent_agent_id"] == aid]
+    stopped = getattr(source(request, ctx), "stopped_members", None)
+    held = aid in await stopped(_ok(tid)) if stopped else False
     return render(
-        request, "console/teams/_member_drawer.html", team=team, m=m, boss=boss, reports=reports
+        request,
+        "console/teams/_member_drawer.html",
+        team=team,
+        m=m,
+        boss=boss,
+        reports=reports,
+        held=held,
+        asleep=team_down.asleep_machine(team),
     )
 
 

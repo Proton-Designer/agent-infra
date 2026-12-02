@@ -668,6 +668,9 @@ class TeamSupervisor:
             )
             return
         spec, was = loaded
+        if action in ("member_stop", "member_resume"):
+            self._member_action(rid, spec, action, payload)
+            return
         if action == "start":
             self.start_team(spec)
             self._finish(rid, "", "start", "running")
@@ -696,6 +699,32 @@ class TeamSupervisor:
         else:
             self._finish(rid, f"unknown action {action[:20]!r}", action)
 
+    def _member_action(
+        self, rid: str, spec: TeamSpec, action: str, payload: dict[str, Any]
+    ) -> None:
+        """TEAMS-MEMBER-STOP: stop or resume ONE member (options.member = its agent id). The team's own status never changes."""
+        raw = (payload.get("run") or {}).get("options")
+        who = str((raw if isinstance(raw, dict) else {}).get("member") or "")
+        m = next((x for x in spec.members if x.agent_id == who), None)
+        status = self.reg.status(spec.slug) or "running"
+        if m is None:
+            self._finish(rid, f"{who[:60] or 'that member'} is not in this team", action, status)
+        elif status == "stopped":
+            self._finish(rid, "the team is stopped: resume the whole team first", action, status)
+        elif action == "member_stop":
+            try:
+                self.stop_member(spec, m)
+            except (
+                launcher.StopIncomplete
+            ) as e:  # loud: it is NOT stopped, and the console says why
+                self.log("stop_incomplete", team=spec.slug, member=who, error=str(e)[:200])
+                self._finish(rid, str(e)[:300], action, status)
+                return
+            self._finish(rid, "", action, status)
+        else:
+            ok = self.resume_member(spec, m)
+            self._finish(rid, "" if ok else f"{who}: the window did not open", action, status)
+
     def _finish(self, rid: str, error: str, action: str, team_status: str | None = None) -> None:
         self.api.step(rid, action, "failed" if error else "ok", error or "done")
         self.api.finish_run(rid, "failed" if error else "succeeded", team_status, error)
@@ -707,8 +736,30 @@ class TeamSupervisor:
         self.reg.set_status(spec.slug, "running")
         mem = self.reg.memory(spec.slug)
         mem.pop("paused", None)
+        mem.pop("stopped_members", None)  # a team Start brings every member back
         self.reg.save_memory(spec.slug, mem)
         self.launcher.launch(spec)
+
+    def stop_member(self, spec: TeamSpec, m: Member) -> None:
+        """TEAMS-MEMBER-STOP: remembered as stopped FIRST (so a crash check in between does not restart it), then closed and verified by
+        process. When it cannot be closed the memory is dropped again: it is still running, and Stop stays offered."""
+        mem = self.reg.memory(spec.slug)
+        mem["stopped_members"] = sorted({*mem.get("stopped_members", []), m.agent_id})
+        self.reg.save_memory(spec.slug, mem)
+        try:
+            self.launcher.stop_member(spec, m)
+        except launcher.StopIncomplete:
+            mem = self.reg.memory(spec.slug)
+            mem["stopped_members"] = [a for a in mem.get("stopped_members", []) if a != m.agent_id]
+            self.reg.save_memory(spec.slug, mem)
+            raise
+
+    def resume_member(self, spec: TeamSpec, m: Member) -> bool:
+        """The same session comes back (launch.sh uses --resume when the transcript exists). False when the window did not open."""
+        mem = self.reg.memory(spec.slug)
+        mem["stopped_members"] = [a for a in mem.get("stopped_members", []) if a != m.agent_id]
+        self.reg.save_memory(spec.slug, mem)
+        return not self.launcher.launch(spec, [m]).failed
 
     def stop_team(self, spec: TeamSpec) -> None:
         """Ask busy members to checkpoint, give them a short window to reach a boundary, then end the session. RESUME_PLANs are the
@@ -866,7 +917,7 @@ class TeamSupervisor:
                 facts = []
                 for m in spec.members:
                     if not self.launcher.member_alive(spec, m):
-                        state = "down"
+                        state = "down"  # the hub shows Stopped from the member's last stop run
                     elif status == "paused":
                         state = "paused"
                     elif mem.get("ops", {}).get(m.agent_id):
@@ -1058,7 +1109,9 @@ class TeamSupervisor:
         for m in spec.members:
             alive = self.launcher.member_alive(spec, m)
             if not alive:
-                self._restart(spec, m, mem, now)
+                # TEAMS-MEMBER-STOP: stopped by hand is not a crash: only Resume (or a team Start) brings it back
+                if m.agent_id not in mem.get("stopped_members", []):
+                    self._restart(spec, m, mem, now)
                 facts.append(
                     {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
                 )
