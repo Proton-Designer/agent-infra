@@ -162,6 +162,7 @@ def test_reporting_never_raises_into_the_supervisor():
     logged: list = []
     sup = TeamSupervisor.__new__(TeamSupervisor)
     sup.host, sup.api, sup.log = "mini", hub, lambda *a, **k: logged.append((a, k))
+    sup.alert = None  # set by __init__ (RUNAWAY-GUARD C)
 
     class Col:
         def collect(self):
