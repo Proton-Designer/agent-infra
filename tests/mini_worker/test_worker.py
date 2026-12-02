@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import time
 import types
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -130,6 +131,15 @@ async def open_stack(tmp_path) -> AsyncIterator[Stack]:
             )
             st.tokens[name] = made.token
         yield st
+
+
+async def until_completed(st, task_id, limit_s: float = 90.0) -> None:
+    """Wait for the state the test asserts next (the runner is called BEFORE the hub row says completed, so stopping at the call
+    races the write on a busy machine)."""
+    end = time.monotonic() + limit_s
+    while (await st.task_row(task_id))["state"] != "completed":
+        assert time.monotonic() < end, "timed out waiting for the task to complete"
+        await asyncio.sleep(0.05)
 
 
 async def test_happy_path_claims_busy_runs_dms_result_completes_idle(tmp_path):
@@ -327,11 +337,8 @@ async def test_loop_catches_up_on_backlog_once_and_does_not_redo_it_after_restar
         runner = FakeRunner()
         w, _ = st.worker(runner)
         t = asyncio.create_task(w.run())
-        for _ in range(100):
-            if runner.calls:
-                break
-            await asyncio.sleep(0.05)
-        await asyncio.sleep(0.5)
+        await until_completed(st, sent["id"])
+        await asyncio.sleep(0.5)  # and a moment more: it must not be run twice
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
         assert len(runner.calls) == 1 and (await st.task_row(sent["id"]))["state"] == "completed"
@@ -345,10 +352,7 @@ async def test_loop_catches_up_on_backlog_once_and_does_not_redo_it_after_restar
         later = await st.post_task(title="later")  # and live tasks still arrive
         w3, _ = st.worker(runner2)
         t3 = asyncio.create_task(w3.run())
-        for _ in range(100):
-            if runner2.calls:
-                break
-            await asyncio.sleep(0.05)
+        await until_completed(st, later["id"])
         t3.cancel()
         await asyncio.gather(t3, return_exceptions=True)
         assert len(runner2.calls) == 1 and (await st.task_row(later["id"]))["state"] == "completed"
