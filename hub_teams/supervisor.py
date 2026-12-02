@@ -1245,8 +1245,14 @@ class TeamSupervisor:
         with, so no later fix to agent-job or the hook ever reached it (ULM ran Dec 1 copies on Dec 2). Unchanged files are not rewritten."""
         if spec.slug in self._bin_fresh or not spec.team_dir.is_dir():
             return
-        launcher.install_bin(spec)
-        self._bin_fresh.add(spec.slug)
+        self._bin_fresh.add(
+            spec.slug
+        )  # once per start, also on failure: a bin problem must never cost the team its supervision
+        try:
+            launcher.install_bin(spec)
+        except OSError as e:
+            self.log("bin_refresh_failed", team=spec.slug, error=str(e)[:200])
+            return
         self.log("bin_refreshed", team=spec.slug)
 
     def supervise(

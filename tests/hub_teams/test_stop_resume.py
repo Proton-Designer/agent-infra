@@ -148,3 +148,39 @@ def test_a_restarted_supervisor_brings_a_console_made_team_s_bin_up_to_date(rig)
     assert job.read_bytes() == current_job == launcher.JOBS_SRC.read_bytes()
     assert hook.read_bytes() == current_hook
     assert ("bin_refreshed", {"team": rig.slug}) in rig.events
+
+
+@needs_tmux
+def test_a_hook_is_replaced_by_rename_never_rewritten_in_place(rig):
+    """A member may be running a gate while it is refreshed: the old file must stay whole (new inode), never truncated in place."""
+    assert rig.provision().ok
+    spec = rig.spec()
+    b = spec.team_dir / "bin"
+    gate = b / "forbidden-ops-gate.sh"
+    gate.write_text("#!/bin/bash\n# old gate, still being read by a running member\n")
+    before = gate.stat().st_ino
+    with gate.open("rb") as running:  # a member's bash has the old script open
+        launcher.install_bin(spec)
+        assert running.read().endswith(
+            b"still being read by a running member\n"
+        )  # it reads the old file whole
+    assert gate.stat().st_ino != before  # replaced by rename
+    assert gate.read_bytes() == (launcher.ASSETS / "forbidden-ops-gate.sh").read_bytes()
+    assert not list(b.glob(".*.tmp"))  # no temp file left behind
+
+
+@needs_tmux
+def test_a_bin_that_cannot_be_refreshed_never_stops_the_team_s_supervision(rig, monkeypatch):
+    assert rig.provision().ok
+    s = rig.spec()
+
+    def broken(spec):
+        raise PermissionError("read-only bin")
+
+    monkeypatch.setattr(launcher, "install_bin", broken)
+    rig.sup.tick()
+    rig.sup.tick()
+    failed = [k for e, k in rig.events if e == "bin_refresh_failed"]
+    assert len(failed) == 1 and failed[0]["team"] == rig.slug  # logged once, not retried every tick
+    assert not [k for e, k in rig.events if e == "team_error"]  # the rest of supervise() still ran
+    assert s.team_dir.is_dir()

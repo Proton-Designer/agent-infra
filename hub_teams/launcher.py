@@ -17,7 +17,6 @@ import contextlib
 import json
 import os
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
@@ -88,8 +87,14 @@ def install_bin(spec: TeamSpec) -> Path:
         (ASSETS / "hub_card.py", "hub-card"),
     ):
         dst = b / name
-        if not dst.exists() or dst.read_bytes() != src.read_bytes():
-            shutil.copyfile(src, dst)
+        data = src.read_bytes()
+        if not dst.exists() or dst.read_bytes() != data:
+            # atomic: a member may be running this hook right now (bash reads a script as it goes), so never truncate it in place;
+            # write a temp file beside it and rename over it (a running process keeps the old inode)
+            tmp = b / f".{name}.{os.getpid()}.tmp"
+            tmp.write_bytes(data)
+            _exe(tmp)
+            os.replace(tmp, dst)
         _exe(dst)
     return b
 
