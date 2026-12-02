@@ -35,6 +35,8 @@ def env(tmp_path):
         "AGENT_TEAM_AGENT": "eng",
     }
     e.pop(jobs.HELD, None)  # this suite itself usually runs inside a job
+    e.pop(jobs.WORKERS, None)  # ...which hands its own worker count to the jobs started here
+    e.pop(jobs.URGENT, None)
     e.pop(
         "CLAUDE_CODE_SESSION_ID", None
     )  # and often inside Claude Code: leave no results in the real session folder
@@ -321,3 +323,243 @@ def test_a_job_in_the_second_slot_calling_agent_job_does_not_queue_behind_itself
     second = env.start("test", "--", "/bin/sh", "-c", code)
     assert second.wait(20) == 0 and "nested" in lines(env)
     first.terminate()
+
+
+# ---- FAST-TESTS: the urgent lane, the worker budget, and trees that already passed ----------------------------------------------
+def test_an_urgent_job_goes_to_the_front_of_its_queue_behind_only_other_urgent_ones(env):
+    first = job(env, "test", "suite")
+    assert wait(lambda: lines(env) == ["start-suite"])
+    job(env, "test", "plain-1", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    job(env, "build", "plain-2", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
+    log = env.dir / "log"
+    code = f"echo start-urgent >> {log}"
+    urgent = env.start("test", "--urgent", "--what", "urgent", "--", "/bin/sh", "-c", code)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 3)
+    queued = env.status()["heavy"]["queued"]
+    assert [q["what"] for q in queued][:2] == ["urgent", "plain-1"], queued
+    assert queued[0]["urgent"] is True and queued[1]["urgent"] is False
+    first.terminate()
+    assert urgent.wait(20) == 0
+    assert wait(lambda: "start-plain-1" in lines(env))
+    assert lines(env).index("start-urgent") < lines(env).index(
+        "start-plain-1"
+    )  # it did not wait its turn
+    assert lines(env)[0] == "start-suite"  # and the running job was never stopped for it
+
+
+def test_two_urgent_jobs_keep_their_own_order_and_the_environment_flag_means_the_same(env):
+    first = job(env, "test", "suite")
+    assert wait(lambda: lines(env) == ["start-suite"])
+    log = env.dir / "log"
+
+    def urgent(name):
+        return subprocess.Popen(
+            [
+                sys.executable,
+                str(JOBS),
+                "test",
+                "--what",
+                name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"echo {name} >> {log}",
+            ],
+            env={**env.env, jobs.URGENT: "1"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    a = urgent("u-a")
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    plain = job(env, "test", "plain", secs=0)
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
+    b = urgent("u-b")
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 3)
+    assert [q["what"] for q in env.status()["heavy"]["queued"]] == ["u-a", "u-b", "plain"]
+    first.terminate()
+    for p in (a, b, plain):
+        assert p.wait(30) == 0
+    assert lines(env)[1:] == ["u-a", "u-b", "start-plain", "end-plain"]
+
+
+def test_a_heavy_job_is_told_its_share_of_the_core_budget_and_a_deploy_is_not(env):
+    out = env.dir / "workers"
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    code = f'echo "${{{jobs.WORKERS}:-none}}" >> {out}'
+    assert env.start("test", "--", "/bin/sh", "-c", code).wait(15) == 0
+    assert env.start("deploy", "--", "/bin/sh", "-c", code).wait(15) == 0
+    env.env["AGENT_JOBS_CORE_BUDGET"] = "7"
+    assert env.start("build", "--", "/bin/sh", "-c", code).wait(15) == 0
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "1"
+    assert env.start("build", "--", "/bin/sh", "-c", code).wait(15) == 0
+    assert out.read_text().split() == [
+        "5",
+        "none",
+        "3",
+        "7",
+    ]  # 10 over 2 slots; none; 7 over 2 (rounded down); 7 over 1
+    assert jobs.workers_per_job() >= 1
+
+
+def git(cwd, *args):
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def passes(env, cwd, *args):
+    return subprocess.run(
+        [sys.executable, str(JOBS), "pass", *args],
+        env=env.env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+
+def test_a_green_tree_is_recorded_only_from_a_clean_checkout_and_found_by_its_tree_hash(env):
+    repo = env.dir / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("one\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", "-m", "one")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert passes(env, repo, "check", tree).returncode == 1  # nothing recorded yet
+    done = passes(env, repo, "record")
+    assert done.returncode == 0 and tree[:12] in done.stdout
+    got = passes(env, repo, "check", tree)
+    assert got.returncode == 0 and json.loads(got.stdout)["tree"] == tree
+    # the same tree under another commit (a merge, a rebase, a re-commit) is the same tested code
+    git(repo, "commit", "-q", "--allow-empty", "-m", "same tree, new commit")
+    assert (
+        git(repo, "rev-parse", "HEAD^{tree}") == tree
+        and passes(env, repo, "check", tree).returncode == 0
+    )
+    # any change to the tree is another tree, and a dirty checkout is never recorded
+    (repo / "a.txt").write_text("two\n")
+    dirty = passes(env, repo, "record")
+    assert dirty.returncode == 3 and "not recorded" in dirty.stdout
+    git(repo, "commit", "-q", "-am", "two")
+    new = git(repo, "rev-parse", "HEAD^{tree}")
+    assert new != tree and passes(env, repo, "check", new).returncode == 1
+    (repo / "untracked.txt").write_text("x\n")
+    assert (
+        passes(env, repo, "record").returncode == 3
+    )  # a stray file could change what the tests did
+    # junk is refused, not looked up as a path
+    for bad in ("../x", "abc", "g" * 40, ""):
+        assert passes(env, repo, "check", bad).returncode == 1
+    assert passes(env, env.dir, "record").returncode == 2  # not a git checkout
+    assert passes(env, repo, "nonsense").returncode == 2
+
+
+RUNNER_VARS = (
+    "VITEST_MAX_WORKERS",
+    "VITEST_MAX_THREADS",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "CARGO_BUILD_JOBS",
+    "GOMAXPROCS",
+    "UV_CONCURRENT_BUILDS",
+    "MAKEFLAGS",
+)
+
+
+def test_every_common_runner_is_told_the_share_and_an_explicit_choice_is_kept():
+    e = jobs.cap_env(5, {"GOMAXPROCS": "2", "PATH": "/bin"})
+    assert e["VITEST_MAX_WORKERS"] == e["VITEST_MAX_THREADS"] == "5"
+    assert e["PYTEST_XDIST_AUTO_NUM_WORKERS"] == e["CARGO_BUILD_JOBS"] == "5"
+    assert e["MAKEFLAGS"] == "-j5" and e["UV_CONCURRENT_BUILDS"] == "5"
+    assert e["GOMAXPROCS"] == "2" and e["PATH"] == "/bin"  # kept, not overridden
+    assert "NODE_OPTIONS" not in e
+
+
+@pytest.mark.parametrize(
+    ("budget", "slots", "share"), [("10", "1", "10"), ("10", "2", "5"), ("6", "2", "3")]
+)
+def test_the_runner_variables_carry_the_per_job_share_and_the_job_runs_niced(
+    env, budget, slots, share
+):
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    env.env["AGENT_JOBS_CORE_BUDGET"], env.env["AGENT_JOBS_TEST_SLOTS"] = budget, slots
+    out = env.dir / "out"
+    code = f'echo "$VITEST_MAX_WORKERS $PYTEST_XDIST_AUTO_NUM_WORKERS $MAKEFLAGS $(ps -o nice= -p $$)" > {out}'
+    assert env.start("test", "--", "/bin/sh", "-c", code).wait(20) == 0
+    v, x, mk, nice = out.read_text().split()
+    assert (v, x, mk) == (share, share, f"-j{share}") and int(nice) >= 10
+
+
+def test_a_deploy_is_not_given_a_worker_cap(env):
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    out = env.dir / "out"
+    assert (
+        env.start(
+            "deploy", "--", "/bin/sh", "-c", f'echo "${{VITEST_MAX_WORKERS:-none}}" > {out}'
+        ).wait(20)
+        == 0
+    )
+    assert out.read_text().strip() == "none"
+
+
+def test_a_runner_that_sizes_its_pool_from_the_environment_stays_within_the_share_measured(env):
+    """A fake vitest (one busy process per $VITEST_MAX_WORKERS, as vitest sizes its pool) runs through the lane: the CPU `status` measures
+    for the job is about the share, not the machine."""
+    if (os.cpu_count() or 1) < 4:
+        pytest.skip("needs more cores than the share")
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    env.env["AGENT_JOBS_CORE_BUDGET"], env.env["AGENT_JOBS_TEST_SLOTS"] = "2", "1"
+    runner = (
+        "import os,subprocess,sys,time\n"
+        "ps=[subprocess.Popen([sys.executable,'-c','while 1:pass']) for _ in range(int(os.environ['VITEST_MAX_WORKERS']))]\n"
+        "time.sleep(30)\n"
+    )
+    p = env.start("test", "--what", "fake vitest", "--", sys.executable, "-c", runner)
+    try:
+        assert wait(lambda: len(env.status()["heavy"]["slots"]) == 1)
+        time.sleep(5)  # ps %cpu is an average: give the workers time to show
+        pct = env.status()["heavy"]["slots"][0]["cpu_pct"]
+        assert 50 <= pct <= 2 * 100 + 40, f"{pct}% CPU for a share of 2 workers"
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+def test_status_prints_the_live_cpu_of_each_running_job(env):
+    p = job(env, "test", "calm", secs=20)
+    try:
+        assert wait(lambda: "start-calm" in lines(env))
+        r = subprocess.run(
+            [sys.executable, str(JOBS), "status"], env=env.env, capture_output=True, text=True
+        )
+        assert re.search(r"running .*calm.*\[\d+% CPU\]", r.stdout), r.stdout
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+def test_a_narrowed_pytest_run_is_never_recorded_as_a_green_tree(env):
+    repo = env.dir / "repo2"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("one\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", "-m", "one")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    env.env["PYTEST_ADDOPTS"] = "-k one_test"
+    done = passes(env, repo, "record")
+    assert done.returncode == 4 and "PYTEST_ADDOPTS" in done.stdout
+    assert passes(env, repo, "check", tree).returncode == 1  # nothing remembered
+    env.env.pop("PYTEST_ADDOPTS")
+    assert passes(env, repo, "record").returncode == 0

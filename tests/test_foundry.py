@@ -401,3 +401,100 @@ def test_ship_check_and_deploy_leave_the_callers_session_a_job_result(
     assert "caller-1" not in env and "AGENT_JOBS_SESSION" not in env
     for fd in locks:
         os.close(fd)
+
+
+# ------------------------------------------------------------------ FAST-TESTS: ship does not test the same tree twice
+def with_agent_job(repo: Path) -> Path:
+    """The repo's own team copy of agent-job (the one ship asks about passed trees), unqueued: a state dir of its own."""
+    queue = repo / ".agent-team" / "bin" / "agent-job"
+    queue.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "hub_teams" / "jobs.py", queue)
+    queue.write_text(queue.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+    queue.chmod(0o755)
+    return queue
+
+
+def record_pass_of(repo: Path, branch: str, tmp_path: Path) -> str:
+    """A full check passed on `branch` in a clean checkout of it: what `make check` leaves in agent-job's record."""
+    clean = tmp_path / f"clean-{branch}"
+    git(repo, "worktree", "add", "-q", str(clean), branch)
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "hub_teams" / "jobs.py"), "pass", "record"],
+        cwd=clean, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout
+    return git(clean, "rev-parse", "HEAD^{tree}")
+
+
+def test_ship_skips_the_check_for_a_tree_that_already_passed_and_says_so(
+    box, hub, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    hub.api = LEAD
+    seen = tmp_path / "check-ran"
+    repo, sha = shippable(tmp_path, monkeypatch, check=f"touch {seen}")
+    with_agent_job(repo)
+    tree = record_pass_of(repo, "work", tmp_path)
+    got = ship(repo, sha, execute=True)
+    assert got["ok"], got
+    steps = got["output"]["steps"]
+    assert any(
+        s.startswith(f"check skipped: tree {tree[:12]} already passed a full make check")
+        for s in steps
+    ), steps
+    assert not seen.exists() and "deploy passed" in steps  # the check did not run; the deploy did
+
+
+def test_ship_runs_the_check_when_main_moved_so_the_merged_tree_was_never_tested(
+    box, hub, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    hub.api = LEAD
+    seen = tmp_path / "check-ran"
+    repo, sha = shippable(tmp_path, monkeypatch, check=f"touch {seen}")
+    with_agent_job(repo)
+    record_pass_of(repo, "work", tmp_path)
+    (repo / "other").write_text("o")  # main moves on: the merge result is a tree nobody tested
+    git(repo, "add", "other")
+    git(repo, "commit", "-qm", "main moved")
+    got = ship(repo, sha, execute=True)
+    assert got["ok"] and seen.exists(), got
+    assert not any("check skipped" in s for s in got["output"]["steps"])
+
+
+def test_ship_skips_the_check_for_a_docs_only_merge_but_not_for_one_that_touches_code(
+    box, hub, tmp_path, monkeypatch
+):
+    hub.api = LEAD
+    seen = tmp_path / "check-ran"
+    repo, _ = shippable(tmp_path, monkeypatch, check=f"touch {seen}")
+    for branch, files in (
+        ("docs", ["docs/notes.md", "docs/a/b.txt", "adr/0001-x.md"]),
+        ("mixed", ["docs/notes2.md", "code.py"]),
+        ("skill", ["integrations/claude-code/plugin/skills/x/SKILL.md"]),
+        ("template", ["templates/ROLE.md"]),
+        ("prompt", ["CLAUDE.md"]),
+    ):
+        git(repo, "switch", "-qc", branch, "main")
+        for f in files:
+            (repo / f).parent.mkdir(parents=True, exist_ok=True)
+            (repo / f).write_text("x")
+            git(repo, "add", f)
+        git(repo, "commit", "-qm", f"The {branch} change")
+        sha = git(repo, "rev-parse", "HEAD")
+        git(repo, "switch", "-q", "main")
+        seen.unlink(missing_ok=True)  # each case is judged on its own run
+        got = ship(repo, sha, execute=True)
+        assert got["ok"], got
+        steps = got["output"]["steps"]
+        if branch == "docs":
+            assert any(s.startswith("check skipped: the merge changed only docs") for s in steps), (
+                steps
+            )
+            assert not seen.exists()
+        else:
+            assert not any("check skipped" in s for s in steps) and seen.exists(), steps

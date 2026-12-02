@@ -1,4 +1,6 @@
-"""merge -> make check -> deploy, the lead's sequence. It only moves forward: a conflicting merge is aborted, and after a failed
+"""merge -> make check -> deploy, the lead's sequence. The check is skipped, and the step line says so, when the merged tree is exactly
+one a full `make check` already passed (agent-job remembers it by git tree hash) or when the merge changed only docs (every path under docs/, adr/, research/, audit/ or board/: a *.md elsewhere is runtime).
+It only moves forward: a conflicting merge is aborted, and after a failed
 check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
 the worktree whose head was shipped is removed, if removing it loses nothing."""
 
@@ -57,6 +59,43 @@ def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
         ).returncode == 0  # fmt: skip
 
 
+def _agent_job(repo: str) -> list[str] | None:
+    """The agent-job to ask about passed trees: the repo's team copy, else the checkout's own file; None when there is neither."""
+    for path in (Path(repo, ".agent-team", "bin", "agent-job"), Path(repo, "hub_teams", "jobs.py")):
+        if path.is_file():
+            return [sys.executable, str(path)]
+    return None
+
+
+def _green(repo: str, tree: str) -> str | None:
+    """Who and when, if this exact tree already passed a full check; None when unknown, older tool, or not recorded."""
+    argv = _agent_job(repo)
+    if argv is None:
+        return None
+    try:
+        done = subprocess.run(
+            [*argv, "pass", "check", tree], capture_output=True, text=True, timeout=20, check=False
+        )
+        got = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(got, dict):
+        return None
+    return f"by {got.get('who', '?')} in {got.get('where', '?')}"
+
+
+DOC_DIRS = ("docs/", "adr/", "research/", "audit/", "board/")
+
+
+def _docs_only(repo: str, head: str) -> bool:
+    """The merge changed docs only: every path is under docs/, adr/, research/, audit/ or board/. A Markdown file anywhere else is
+    RUNTIME (plugin skills/*/SKILL.md served over MCP, templates/*.md parsed by tests, a live prompt such as integrations/librarian/
+    CLAUDE.md, CLAUDE.md itself) and is checked. An empty change is not docs-only."""
+    done = _git(repo, "diff", "--name-only", f"{head}^1", head)
+    names = [n for n in done.stdout.splitlines() if n]
+    return done.returncode == 0 and bool(names) and all(n.startswith(DOC_DIRS) for n in names)
+
+
 def _tidy(repo: str, sha: str) -> list[str]:
     """Remove the card's worktree: the one whose head is the shipped commit. Never a failure of the ship itself."""
     try:
@@ -108,8 +147,20 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         head = _out(repo, "rev-parse", "HEAD")
         steps.append(f"merged {sha[:12]} as {head[:12]}")
         logs = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        tree = _out(repo, "rev-parse", "HEAD^{tree}")
         for name, kind, command in (("check", "test", check), ("deploy", "deploy", deploy)):
             log = logs / f"ship-{name}.log"
+            if name == "check":
+                if _docs_only(repo, head):
+                    steps.append(
+                        "check skipped: the merge changed only docs (no code to lint or test)"
+                    )
+                    continue
+                if (passed := _green(repo, tree)) is not None:
+                    steps.append(
+                        f"check skipped: tree {tree[:12]} already passed a full make check ({passed})"
+                    )
+                    continue
             if not _step(repo, kind, command, log):
                 live = (
                     "NOT deployed"
