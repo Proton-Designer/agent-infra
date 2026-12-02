@@ -607,27 +607,3 @@ async def test_api_validates_the_permission_mode_auto():
     assert ts.normalize_policies({"desktop_control": {"allowed_roles": ["manager", "lead"]}})[
         "desktop_control"
     ] == {"allowed_roles": ["lead", "manager"]}
-
-
-async def test_the_wizard_offers_fable_first_and_a_team_with_a_fable_member_is_made(hub):
-    """MODEL-FABLE: the model buttons are Fable, Opus, Sonnet, Haiku; a Fable member is accepted and shown as Fable."""
-    hub.app.state.console_probe = fake_probe()
-    c = await login(hub)
-    wiz = (await c.get("/dashboard/agents/teams/new")).text
-    labels = re.findall(r'data-v="(\w+)" aria-pressed="false">(\w+)</button>', wiz)
-    assert [v for v, _ in labels[:4]] == ["fable", "opus", "sonnet", "haiku"]
-    members = [dict(m) for m in MEMBERS]
-    members[1]["model"] = "fable"
-    r = await c.post(
-        "/dashboard/agents/teams",
-        headers=HX,
-        data={
-            "slug": "fab1", "name": "Fab One", "color": "teal", "purpose": "fable member", "host": "mini",
-            "home_dir": "/Users/someone/dev/fab1", "members": json.dumps(members),
-        },
-    )  # fmt: skip
-    assert r.status_code == 200, r.text
-    row = await hub.db.fetchone(
-        "SELECT model FROM team_members WHERE team_id='fab1' AND removed_at IS NULL ORDER BY position DESC"
-    )
-    assert row["model"] == "fable"

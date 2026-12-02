@@ -7,7 +7,7 @@
   var T = {}, seq = 0;
   var MAX_MEMBERS = 40;  // hub/teams/service.py MAX_MEMBERS
   T.MAX_MEMBERS = MAX_MEMBERS;
-  T.MODELS = ["fable", "opus", "sonnet", "haiku"];
+  T.MODELS = ["opus", "sonnet", "haiku"];
   T.EFFORTS = ["low", "medium", "high", "max"];
 
   function key() { seq += 1; return "m" + seq; }
@@ -120,7 +120,7 @@
   };
 
   T.counts = function (ms) {
-    var c = { total: ms.length, fable: 0, opus: 0, sonnet: 0, haiku: 0 };
+    var c = { total: ms.length, opus: 0, sonnet: 0, haiku: 0 };
     ms.forEach(function (m) { if (c[m.model] != null) c[m.model] += 1; });
     return c;
   };

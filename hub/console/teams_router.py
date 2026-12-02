@@ -308,7 +308,7 @@ async def hierarchy(
 
 # ---------------------------------------------------------------- members of an existing team (TEAM-MEMBERS-UI)
 MEMBER_ROLES = ("engineer", "reviewer", "researcher", "manager", "custom")
-MEMBER_MODELS = ("fable", "opus", "sonnet", "haiku")
+MEMBER_MODELS = ("opus", "sonnet", "haiku")
 MEMBER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MEMBER_MODES = ("below", "beside", "above", "edit")
 

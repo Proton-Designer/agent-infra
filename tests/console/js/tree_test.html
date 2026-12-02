@@ -109,7 +109,7 @@
   ok(big40.length === 40 && !T.addChild(big40, 0, {}).ok, "the 41st agent is refused");
 
   // 8. counts and an empty team
-  eq(T.counts(T.fromLevels({ leadModel: "opus", managers: 1, managerModel: "sonnet", engineers: 1, engineerModel: "haiku" })), { total: 3, fable: 0, opus: 1, sonnet: 1, haiku: 1 }, "model counts");
+  eq(T.counts(T.fromLevels({ leadModel: "opus", managers: 1, managerModel: "sonnet", engineers: 1, engineerModel: "haiku" })), { total: 3, opus: 1, sonnet: 1, haiku: 1 }, "model counts");
   eq(T.layout([], W).nodes.length, 0, "an empty team lays out empty");
 
   document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
