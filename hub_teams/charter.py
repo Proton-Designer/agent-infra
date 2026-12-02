@@ -128,6 +128,8 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 - **Commits are authored as Ayman Mohammed (the machine's git identity) with NO AI/Co-Authored-By/Claude-Session trailers.** Commit on a
   task branch, never directly on the default branch. Never force-push, `reset --hard`, or `--no-verify`.
 - Keep long command output out of your context: redirect to a file and read the tail.
+- **Never start unbounded background loops** (`while :; do :; done &`, a watcher with no end). A stress or load test is one bounded command with a
+  timeout, through `agent-job`. The host ends processes your commands leave behind and slows a team that uses more than its share of the CPU.
 - Do not ask the user questions. Escalate to your parent; the lead escalates to Ayman with a blocker.
 
 ## Your state survives compaction

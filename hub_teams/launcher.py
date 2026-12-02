@@ -44,6 +44,7 @@ KEEP_TRANSCRIPT_DAYS = 365  # as in the owner's own user settings
 # (code.claude.com/docs/en/sub-agents: "deny the Agent tool itself with permissions.deny").
 SUBAGENT_DENY = ["Agent", "Workflow"]  # the two tools that start subagents
 KEYCHAIN_ITEM = "agent-hub-team"
+TEAM_NICE = 10  # RUNAWAY-GUARD D: team work runs below the hub, brain and supervisor (their children inherit it, and a child cannot raise it)
 STOP_GRACE_S = 4.0  # per signal (TERM, then KILL) before a process of the team still alive counts as a straggler
 
 
@@ -323,10 +324,10 @@ def render_launch_sh(
             spec, m
         ):  # the one restriction an adopted member takes (its profile is otherwise its own)
             flags += " --disallowedTools " + " ".join(q(t) for t in SUBAGENT_DENY)
-        run = f'exec {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'
+        run = f'exec nice -n {TEAM_NICE} {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'
     else:
         run = (
-            f'exec {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\\n'
+            f'exec nice -n {TEAM_NICE} {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\\n'
             f"  --setting-sources project,local --settings {q(str(md / 'settings.json'))} \\\n"
             f"  --strict-mcp-config {mcp}"
         )

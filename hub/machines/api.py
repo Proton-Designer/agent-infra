@@ -42,7 +42,11 @@ async def put_metrics(
 ) -> dict[str, Any]:
     body = await _capped_json(request)  # after authentication: a stranger's body is never read
     return await service.report(
-        db, ctx, host, body.get("metrics") if isinstance(body, dict) else None
+        db,
+        ctx,
+        host,
+        body.get("metrics") if isinstance(body, dict) else None,
+        getattr(request.app.state, "notifier", None),
     )
 
 

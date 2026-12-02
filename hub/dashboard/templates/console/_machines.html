@@ -1,11 +1,12 @@
 {# TASK-203: the MACHINES rows (refetched every 30 s) and, per machine, the popover content machines.js copies into #mpop. Names and process
    names come from reports: autoescaped. CSP forbids style="": every width is an SVG attribute. #}
 <div class="mhead">MACHINES</div>
-{% for m in machines %}<button type="button" class="mrow s-{{ m.state }}" data-machine="{{ m.host }}" aria-expanded="false" aria-haspopup="dialog" title="{{ m.name }} · {{ m.pill }}">
+{% for m in machines %}<button type="button" class="mrow s-{{ m.state }}{% if m.alert %} overload{% endif %}" data-machine="{{ m.host }}" aria-expanded="false" aria-haspopup="dialog" title="{{ m.name }} · {{ m.pill }}{% if m.alert %} · OVERLOADED{% endif %}">
 <span class="mline"><i class="mdot" aria-hidden="true"></i><span class="mname">{{ m.name }}</span><span class="mval">{% if m.online %}{{ m.used }}/{{ m.total }} GB{% elif m.state == "client" %}connected{% elif m.state == "offline" %}offline{% else %}not connected{% endif %}</span></span>
 {% if m.online %}<svg class="mbar p{{ m.pressure }}" viewBox="0 0 100 5" preserveAspectRatio="none" role="img" aria-label="Memory {{ m.used }} of {{ m.total }} GB, pressure {{ m.pressure_label }}"><rect class="trk" width="100" height="5"/><rect class="fill" width="{{ m.used_pct }}" height="5"/></svg>{% endif %}
 </button>
 <template data-for="{{ m.host }}"><div class="mp-head"><b>{{ m.name }}</b><span class="mpill s-{{ m.state }}">{{ m.pill }}</span></div>
+{% if m.alert %}<p class="mp-alert" role="alert"><b>Overloaded.</b> {{ m.alert }}</p>{% endif %}
 {% if m.state == "not_connected" %}<p class="muted">No supervisor has reported from this machine yet.</p>
 {% elif not m.has_memory %}<p class="muted">{{ m.note }}</p><dl class="mgrid"><dt>Agents</dt><dd>{{ m.sessions }}</dd></dl>
 {% else %}{% if m.state == "client" %}<p class="muted">{{ m.note }}</p>{% endif %}{% if m.chip %}<div class="muted small">{{ m.chip }}</div>{% endif %}

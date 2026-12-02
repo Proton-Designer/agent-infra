@@ -59,3 +59,27 @@ async def test_rows_and_popover_for_several_machines(hub):
 async def test_the_fragment_is_owner_only(hub):
     r = await hub.client.get("/dashboard/fragments/machines", headers=hub.h(hub.admin))
     assert r.status_code in (302, 303, 401, 403) or "MACHINES" not in r.text
+
+
+async def test_an_overloaded_machine_is_red_on_its_row_and_the_popover_says_why(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    r = await hub.client.put(
+        "/v1/machines/mini/metrics",
+        headers=hub.h(hub.admin),
+        json={
+            "metrics": {
+                **METRICS,
+                "alert": "Load 147 on 12 cores for 5+ min. Busiest: <i>zsh</i> (ulm/e1) 100%.",
+            }
+        },
+    )
+    assert r.status_code == 200
+    h = (await c.get("/dashboard/fragments/machines")).text
+    assert (
+        "mrow s-online overload" in h
+        and "OVERLOADED" in h
+        and 'role="alert"' in h
+        and "Load 147 on 12 cores" in h
+    )
+    assert "<i>zsh</i>" not in h  # escaped
