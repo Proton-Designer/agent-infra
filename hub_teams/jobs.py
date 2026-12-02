@@ -476,6 +476,11 @@ def green_dir() -> Path:
 
 
 def record_pass(cwd: str) -> tuple[int, str]:
+    if (os.environ.get("PYTEST_ADDOPTS") or "").strip():
+        return (
+            4,
+            "PYTEST_ADDOPTS is set (a narrowed run, e.g. -k or --lf, is not a full check): not recorded",
+        )
     tree = _tree_of(cwd)
     if tree is None:
         return 2, "not a git checkout: nothing recorded"

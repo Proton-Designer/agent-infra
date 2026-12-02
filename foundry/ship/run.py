@@ -1,5 +1,5 @@
 """merge -> make check -> deploy, the lead's sequence. The check is skipped, and the step line says so, when the merged tree is exactly
-one a full `make check` already passed (agent-job remembers it by git tree hash) or when the merge changed only docs (*.md, docs/).
+one a full `make check` already passed (agent-job remembers it by git tree hash) or when the merge changed only docs (every path under docs/, adr/, research/, audit/ or board/: a *.md elsewhere is runtime).
 It only moves forward: a conflicting merge is aborted, and after a failed
 check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
 the worktree whose head was shipped is removed, if removing it loses nothing."""
@@ -84,15 +84,16 @@ def _green(repo: str, tree: str) -> str | None:
     return f"by {got.get('who', '?')} in {got.get('where', '?')}"
 
 
+DOC_DIRS = ("docs/", "adr/", "research/", "audit/", "board/")
+
+
 def _docs_only(repo: str, head: str) -> bool:
-    """The merge changed docs only: every path is a Markdown file or under docs/. An empty change is not docs-only."""
+    """The merge changed docs only: every path is under docs/, adr/, research/, audit/ or board/. A Markdown file anywhere else is
+    RUNTIME (plugin skills/*/SKILL.md served over MCP, templates/*.md parsed by tests, a live prompt such as integrations/librarian/
+    CLAUDE.md, CLAUDE.md itself) and is checked. An empty change is not docs-only."""
     done = _git(repo, "diff", "--name-only", f"{head}^1", head)
     names = [n for n in done.stdout.splitlines() if n]
-    return (
-        done.returncode == 0
-        and bool(names)
-        and all(n.endswith(".md") or n.startswith("docs/") for n in names)
-    )
+    return done.returncode == 0 and bool(names) and all(n.startswith(DOC_DIRS) for n in names)
 
 
 def _tidy(repo: str, sha: str) -> list[str]:

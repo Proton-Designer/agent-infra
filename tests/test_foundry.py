@@ -473,8 +473,11 @@ def test_ship_skips_the_check_for_a_docs_only_merge_but_not_for_one_that_touches
     seen = tmp_path / "check-ran"
     repo, _ = shippable(tmp_path, monkeypatch, check=f"touch {seen}")
     for branch, files in (
-        ("docs", ["notes.md", "docs/a/b.txt"]),
-        ("mixed", ["notes2.md", "code.py"]),
+        ("docs", ["docs/notes.md", "docs/a/b.txt", "adr/0001-x.md"]),
+        ("mixed", ["docs/notes2.md", "code.py"]),
+        ("skill", ["integrations/claude-code/plugin/skills/x/SKILL.md"]),
+        ("template", ["templates/ROLE.md"]),
+        ("prompt", ["CLAUDE.md"]),
     ):
         git(repo, "switch", "-qc", branch, "main")
         for f in files:
@@ -484,6 +487,7 @@ def test_ship_skips_the_check_for_a_docs_only_merge_but_not_for_one_that_touches
         git(repo, "commit", "-qm", f"The {branch} change")
         sha = git(repo, "rev-parse", "HEAD")
         git(repo, "switch", "-q", "main")
+        seen.unlink(missing_ok=True)  # each case is judged on its own run
         got = ship(repo, sha, execute=True)
         assert got["ok"], got
         steps = got["output"]["steps"]

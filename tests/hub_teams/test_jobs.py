@@ -547,3 +547,19 @@ def test_status_prints_the_live_cpu_of_each_running_job(env):
     finally:
         p.terminate()
         p.wait(10)
+
+
+def test_a_narrowed_pytest_run_is_never_recorded_as_a_green_tree(env):
+    repo = env.dir / "repo2"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("one\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", "-m", "one")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    env.env["PYTEST_ADDOPTS"] = "-k one_test"
+    done = passes(env, repo, "record")
+    assert done.returncode == 4 and "PYTEST_ADDOPTS" in done.stdout
+    assert passes(env, repo, "check", tree).returncode == 1  # nothing remembered
+    env.env.pop("PYTEST_ADDOPTS")
+    assert passes(env, repo, "record").returncode == 0
