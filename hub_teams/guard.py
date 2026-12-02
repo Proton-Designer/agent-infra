@@ -45,6 +45,9 @@ GROUP_KEEP_S = 86400.0  # a remembered group is forgotten when nothing of it was
 ORPHAN_CPU = 0.3  # cores: an orphan is reaped only while it keeps burning CPU (the incident); a quiet one is reported, not killed
 HOT_FOR_S = 60.0  # ... for this long
 AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
+# deliberate daemons that this host's own services need and that a member's shell may have started (the Docker/Neo4j VM, ollama): found live
+# by the first sweep on the Mini (colima's limactl, tagged to the lead, 6 days old). Never reaped, however busy. Add more with HUB_GUARD_KEEP.
+DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j", "qemu")
 KEEP = ("tmux", "claude")  # programs that are never reaped, tagged or not
 
 
@@ -253,7 +256,7 @@ class Reaper:
         self.procs, self.tags, self.kill, self._log = procs, tags, kill, log
         self.groups = Groups(state)
         self.cpu = cpu
-        self.keep = (
+        self.keep = DEFAULT_KEEP + (
             tuple(k for k in os.environ.get("HUB_GUARD_KEEP", "").split(",") if k)
             if keep is None
             else keep

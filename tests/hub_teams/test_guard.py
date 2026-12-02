@@ -412,3 +412,23 @@ def _process_type(path: str) -> str:
 ])  # fmt: skip
 def test_the_hub_brain_indexer_hub_node_and_supervisor_run_at_interactive_priority(path):
     assert _process_type(path) == "Interactive"
+
+
+def test_the_hosts_own_daemons_that_a_member_started_are_never_reaped_even_burning_cpu():
+    """Found live: colima's limactl (the Docker/Neo4j VM) is an old orphan tagged to the lead; a busy spell must not get it killed."""
+    daemon = "/opt/homebrew/bin/limactl hostagent --pidfile /x/ha.pid"
+    procs = [
+        P(100, 1, "/usr/local/bin/claude --resume x", pgid=100),
+        P(7455, 1, daemon, age=500000, pgid=7455),
+    ]
+    r, sent, _ = reaper(procs, {100: "ulm-engineer-1", 7455: "ulm-engineer-1"}, cpu={7455: 2.0})
+    for t in (0.0, 100.0, 400.0, 4000.0):
+        r.sweep(OWNERS, t)
+    assert sent == []
+    procs[1] = P(
+        7456, 1, "/bin/zsh -c loop", age=500000, pgid=7456
+    )  # control: an ordinary tagged orphan in the same state IS reaped
+    r2, sent2, _ = reaper(procs, {100: "ulm-engineer-1", 7456: "ulm-engineer-1"}, cpu={7456: 2.0})
+    for t in (0.0, 100.0, 400.0):
+        r2.sweep(OWNERS, t)
+    assert {pid for pid, _ in sent2} == {7456}
