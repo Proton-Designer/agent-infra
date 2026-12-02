@@ -13,7 +13,6 @@
 {% elif team.status == "stopped" %}{{ act("start", "Resume", True) }}
 {% elif team.status == "failed" %}{{ act("start", "Retry", True) }}{% endif %}
 {% if team.asleep %}<span class="muted t-ctlnote" data-qa="team-asleep">{{ team.asleep }} is asleep: {{ "resume" if team.status in ("stopped", "failed") else "pause or stop" }} when it is open</span>{% endif %}
-{% if team.status in ("running", "paused") %}<span class="muted t-ctlnote" data-qa="team-pause-vs-stop">Pause = hold work, keep open · Stop = close everything</span>{% endif %}
 <button type="button" class="t-btn" data-drawer="/dashboard/agents/teams/{{ team.id }}/remove?kind=archive" data-qa="team-archive">Archive team</button>
 <button type="button" class="t-btn danger" data-drawer="/dashboard/agents/teams/{{ team.id }}/remove?kind=delete" data-qa="team-delete">Delete team…</button>{% endif %}
 <a class="t-btn" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open pipeline</a>

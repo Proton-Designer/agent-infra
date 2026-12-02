@@ -368,7 +368,12 @@ async def test_stop_and_pause_say_what_they_mean_and_a_stopped_team_offers_resum
     t, c = await running_team(hub)
     page = (await c.get(CONTROLS)).text
     assert "Pause = hold work, keep everything open" in page and "Stop = close everything" in page
-    assert ">Pause<" in page and ">Stop<" in page and 'data-qa="team-pause-vs-stop"' in page
+    assert ">Pause<" in page and ">Stop<" in page
+    # Ayman 2026-12-01: the meanings live on the buttons (hover/focus), never as a full-width line that splits the
+    # header into two rows
+    assert 'data-qa="team-pause-vs-stop"' not in page
+    assert 'title="Pause = hold work, keep everything open"' in page
+    assert 'title="Stop = close everything: no terminal or process is left running"' in page
     assert (await act(c, "stop")).status_code == 200
     await host(t, (await runs(t))[-1][0], "succeeded")
     page = (await c.get(CONTROLS)).text
