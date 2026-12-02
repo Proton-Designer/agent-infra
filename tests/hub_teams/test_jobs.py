@@ -461,3 +461,89 @@ def test_a_green_tree_is_recorded_only_from_a_clean_checkout_and_found_by_its_tr
         assert passes(env, repo, "check", bad).returncode == 1
     assert passes(env, env.dir, "record").returncode == 2  # not a git checkout
     assert passes(env, repo, "nonsense").returncode == 2
+
+
+RUNNER_VARS = (
+    "VITEST_MAX_WORKERS",
+    "VITEST_MAX_THREADS",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "CARGO_BUILD_JOBS",
+    "GOMAXPROCS",
+    "UV_CONCURRENT_BUILDS",
+    "MAKEFLAGS",
+)
+
+
+def test_every_common_runner_is_told_the_share_and_an_explicit_choice_is_kept():
+    e = jobs.cap_env(5, {"GOMAXPROCS": "2", "PATH": "/bin"})
+    assert e["VITEST_MAX_WORKERS"] == e["VITEST_MAX_THREADS"] == "5"
+    assert e["PYTEST_XDIST_AUTO_NUM_WORKERS"] == e["CARGO_BUILD_JOBS"] == "5"
+    assert e["MAKEFLAGS"] == "-j5" and e["UV_CONCURRENT_BUILDS"] == "5"
+    assert e["GOMAXPROCS"] == "2" and e["PATH"] == "/bin"  # kept, not overridden
+    assert "NODE_OPTIONS" not in e
+
+
+@pytest.mark.parametrize(
+    ("budget", "slots", "share"), [("10", "1", "10"), ("10", "2", "5"), ("6", "2", "3")]
+)
+def test_the_runner_variables_carry_the_per_job_share_and_the_job_runs_niced(
+    env, budget, slots, share
+):
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    env.env["AGENT_JOBS_CORE_BUDGET"], env.env["AGENT_JOBS_TEST_SLOTS"] = budget, slots
+    out = env.dir / "out"
+    code = f'echo "$VITEST_MAX_WORKERS $PYTEST_XDIST_AUTO_NUM_WORKERS $MAKEFLAGS $(ps -o nice= -p $$)" > {out}'
+    assert env.start("test", "--", "/bin/sh", "-c", code).wait(20) == 0
+    v, x, mk, nice = out.read_text().split()
+    assert (v, x, mk) == (share, share, f"-j{share}") and int(nice) >= 10
+
+
+def test_a_deploy_is_not_given_a_worker_cap(env):
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    out = env.dir / "out"
+    assert (
+        env.start(
+            "deploy", "--", "/bin/sh", "-c", f'echo "${{VITEST_MAX_WORKERS:-none}}" > {out}'
+        ).wait(20)
+        == 0
+    )
+    assert out.read_text().strip() == "none"
+
+
+def test_a_runner_that_sizes_its_pool_from_the_environment_stays_within_the_share_measured(env):
+    """A fake vitest (one busy process per $VITEST_MAX_WORKERS, as vitest sizes its pool) runs through the lane: the CPU `status` measures
+    for the job is about the share, not the machine."""
+    if (os.cpu_count() or 1) < 4:
+        pytest.skip("needs more cores than the share")
+    for v in RUNNER_VARS:
+        env.env.pop(v, None)
+    env.env["AGENT_JOBS_CORE_BUDGET"], env.env["AGENT_JOBS_TEST_SLOTS"] = "2", "1"
+    runner = (
+        "import os,subprocess,sys,time\n"
+        "ps=[subprocess.Popen([sys.executable,'-c','while 1:pass']) for _ in range(int(os.environ['VITEST_MAX_WORKERS']))]\n"
+        "time.sleep(30)\n"
+    )
+    p = env.start("test", "--what", "fake vitest", "--", sys.executable, "-c", runner)
+    try:
+        assert wait(lambda: len(env.status()["heavy"]["slots"]) == 1)
+        time.sleep(5)  # ps %cpu is an average: give the workers time to show
+        pct = env.status()["heavy"]["slots"][0]["cpu_pct"]
+        assert 50 <= pct <= 2 * 100 + 40, f"{pct}% CPU for a share of 2 workers"
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+def test_status_prints_the_live_cpu_of_each_running_job(env):
+    p = job(env, "test", "calm", secs=20)
+    try:
+        assert wait(lambda: "start-calm" in lines(env))
+        r = subprocess.run(
+            [sys.executable, str(JOBS), "status"], env=env.env, capture_output=True, text=True
+        )
+        assert re.search(r"running .*calm.*\[\d+% CPU\]", r.stdout), r.stdout
+    finally:
+        p.terminate()
+        p.wait(10)

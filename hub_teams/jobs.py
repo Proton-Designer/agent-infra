@@ -132,6 +132,61 @@ def slot_names(pool: str) -> list[str]:
     ]
 
 
+def cap_env(workers: int, env: dict[str, str]) -> dict[str, str]:
+    """`env` with every common runner told to stay within `workers` processes (the job's share of the core budget). A value the caller
+    already set is kept (an explicit choice). vitest: VITEST_MAX_WORKERS / VITEST_MIN_WORKERS (v2+, vitest.dev/config/#maxworkers) and
+    VITEST_MAX_THREADS / VITEST_MIN_THREADS (v0.x-1.x); pytest-xdist: PYTEST_XDIST_AUTO_NUM_WORKERS (`-n auto`, pytest-xdist docs);
+    GNU make: MAKEFLAGS=-jN; cargo: CARGO_BUILD_JOBS (cargo config reference); Go: GOMAXPROCS (runtime package); uv:
+    UV_CONCURRENT_BUILDS / UV_CONCURRENT_INSTALLS (uv environment reference). Jest has no worker env var (only --maxWorkers: it can read
+    AGENT_JOBS_WORKERS), and NODE_OPTIONS is left alone."""
+    n = str(workers)
+    want = {
+        "VITEST_MAX_WORKERS": n,
+        "VITEST_MIN_WORKERS": "1",
+        "VITEST_MAX_THREADS": n,
+        "VITEST_MIN_THREADS": "1",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": n,
+        "MAKEFLAGS": f"-j{n}",
+        "CARGO_BUILD_JOBS": n,
+        "GOMAXPROCS": n,
+        "UV_CONCURRENT_BUILDS": n,
+        "UV_CONCURRENT_INSTALLS": n,
+    }
+    return {**want, **env}
+
+
+def job_cpu(pids: list[int]) -> dict[int, int]:
+    """pid -> CPU in percent of one core for the process and everything below it (one `ps`); {} when ps fails."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,pcpu="], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    kids: dict[int, list[int]] = {}
+    cpu: dict[int, float] = {}
+    for line in r.stdout.splitlines():
+        f = line.split()
+        try:
+            pid, ppid, c = int(f[0]), int(f[1]), float(f[2])
+        except (ValueError, IndexError):
+            continue
+        cpu[pid] = c
+        kids.setdefault(ppid, []).append(pid)
+    out = {}
+    for root in pids:
+        total, todo, seen = 0.0, [root], set()
+        while todo:
+            q = todo.pop()
+            if q in seen:
+                continue
+            seen.add(q)
+            total += cpu.get(q, 0.0)
+            todo.extend(kids.get(q, []))
+        out[root] = round(total)
+    return out
+
+
 def workers_per_job(pool: str = HEAVY) -> int:
     """Worker processes one heavy job may run: the core budget shared out over the lane's slots (never below 1)."""
     return max(1, _setting("AGENT_JOBS_CORE_BUDGET", 10, 1, 64) // len(slot_names(pool)))
@@ -348,7 +403,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
             env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
             env.pop(URGENT, None)  # a nested job queues on its own terms
             if slot == HEAVY:
-                env[WORKERS] = str(workers_per_job())
+                env = cap_env(workers_per_job(), {**env, WORKERS: str(workers_per_job())})
             child = subprocess.Popen(argv, start_new_session=True, env=env)
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
@@ -382,6 +437,8 @@ def status() -> dict:
         ):  # rough: whole rounds of a typical job over the usable slots
             eta = None if typical is None else round(typical * (1 + (i - 1) // max(1, slots)))
             queued.append({**_read(ticket), "position": i, "eta_s": eta})
+        cpu = job_cpu([int(h["pid"]) for h in running if isinstance(h.get("pid"), int)])
+        running = [{**h, "cpu_pct": cpu[h["pid"]]} if h.get("pid") in cpu else h for h in running]
         out[pool] = {
             "running": running[0] if running else None,
             "slots": running,
@@ -474,7 +531,8 @@ def main(argv: list[str]) -> int:
                 else f"{name}: free"
             )
             for e in lane["slots"]:
-                print(f"  running {_label(e)}")
+                cpu = f" [{e['cpu_pct']}% CPU]" if "cpu_pct" in e else ""
+                print(f"  running {_label(e)}{cpu}")
             for e in lane["queued"]:
                 eta = f", starts in about {e['eta_s']}s" if e["eta_s"] is not None else ""
                 print(f"  {e['position']}. waiting {_label(e)}{eta}")
