@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from hub_teams import identity
+from hub_teams import budget, identity
 
 TAG_RE = re.compile(r"(?:^|\s)AGENT_TEAM_AGENT=([A-Za-z0-9][A-Za-z0-9_.-]{0,63})(?=\s|$)")
 ORPHAN_AGE_S = (
@@ -42,6 +42,9 @@ TAGS_EVERY_S = (
 SPAN_SLACK_S = 15.0  # an orphan may have been started this long after its group was last seen (a process born as the leader exited)
 SPAN_GAP_S = 300.0  # a group seen again within this long is the same span (a supervisor restart), after it a reused pgid: a new span
 GROUP_KEEP_S = 86400.0  # a remembered group is forgotten when nothing of it was seen this long
+ORPHAN_CPU = 0.3  # cores: an orphan is reaped only while it keeps burning CPU (the incident); a quiet one is reported, not killed
+HOT_FOR_S = 60.0  # ... for this long
+AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
 KEEP = ("tmux", "claude")  # programs that are never reaped, tagged or not
 
 
@@ -211,6 +214,28 @@ def find_orphans(
     return out
 
 
+def sanctioned(procs: list[Proc], keep: tuple[str, ...] = ()) -> set[int]:
+    """Processes that must never be reaped: anything of an `agent-job` run (the sanctioned way to run a long job: its whole tree, the
+    shell that started it, its process group) and whatever matches HUB_GUARD_KEEP (comma-separated command substrings)."""
+    by_pid = {p.pid: p for p in procs}
+    seeds = {
+        p.pid
+        for p in procs
+        if AGENT_JOB_RE.search(p.command) or any(k and k in p.command for k in keep)
+    }
+    out = set(seeds) | {p.pid for p in descendants(procs, list(seeds))}
+    groups = {by_pid[pid].pgid for pid in seeds}
+    out |= {p.pid for p in procs if p.pgid in groups}
+    for pid in seeds:  # and the chain of parents above it
+        ppid = by_pid[pid].ppid
+        seen: set[int] = set()
+        while ppid in by_pid and ppid != 1 and ppid not in seen:
+            seen.add(ppid)
+            out.add(ppid)
+            ppid = by_pid[ppid].ppid
+    return out
+
+
 class Reaper:
     """One sweep = learn the members' groups, find the orphans, TERM the new ones, KILL those that ignored it. The KILL is by pid after the
     same pid was found again with the same command (a reused pid is a different process and is left alone)."""
@@ -222,9 +247,21 @@ class Reaper:
         kill: Callable[[int, int], None] = os.kill,
         log: Callable[..., None] | None = None,
         state: Path | None = None,
+        cpu: Callable[[], dict[int, float]] = budget.read_cpu,
+        keep: tuple[str, ...] | None = None,
     ):
         self.procs, self.tags, self.kill, self._log = procs, tags, kill, log
         self.groups = Groups(state)
+        self.cpu = cpu
+        self.keep = (
+            tuple(k for k in os.environ.get("HUB_GUARD_KEEP", "").split(",") if k)
+            if keep is None
+            else keep
+        )
+        self._hot: dict[
+            int, tuple[str, float]
+        ] = {}  # pid -> (command, since when it has been burning CPU)
+        self._seen: set[int] = set()
         self._termed: dict[int, tuple[str, float]] = {}  # pid -> (command, when TERM was sent)
         self._tags: dict[int, str] = {}
         self._tags_at = -1e9
@@ -289,7 +326,35 @@ class Reaper:
         tags = self._read_tags(procs, now)
         self.learn(procs, tags, owners, now)
         self.groups.forget(now)
-        found = find_orphans(procs, tags, owners, self.groups, now)
+        spared = sanctioned(procs, self.keep)
+        cpu = self.cpu()
+        found, quiet = [], []
+        for o in find_orphans(procs, tags, owners, self.groups, now):
+            if o.pid in spared:
+                continue
+            hot = self._hot.get(o.pid)
+            if cpu.get(o.pid, 0.0) < ORPHAN_CPU:
+                self._hot.pop(o.pid, None)  # not burning CPU: reported, never killed
+                quiet.append(o)
+                continue
+            if hot is None or hot[0] != o.command:
+                self._hot[o.pid] = hot = (o.command, now)
+            if now - hot[1] >= HOT_FOR_S or self._termed.get(o.pid, ("",))[0] == o.command:
+                found.append(o)
+        for o in quiet:
+            if o.pid not in self._seen:
+                self._seen.add(o.pid)
+                self.log(
+                    "orphan_seen",
+                    team=o.team,
+                    member=o.agent,
+                    pid=o.pid,
+                    age_s=int(o.age_s),
+                    command=o.command[:200],
+                )
+        self._seen &= {p.pid for p in procs}
+        for pid in [k for k in self._hot if k not in {p.pid for p in procs}]:
+            del self._hot[pid]
         self.groups.save()
         still = {o.pid for o in found}
         for pid in [p for p in self._termed if p not in still]:

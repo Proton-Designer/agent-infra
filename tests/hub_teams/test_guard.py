@@ -101,13 +101,24 @@ def test_the_groups_of_everything_below_a_members_claude_are_remembered_and_noth
 
 
 # ---------------------------------------------------------------- the reaper: TERM, then KILL, logged, nothing on doubt
-def reaper(procs, tags):
+def sweep_at(r, procs, t, cmd="/bin/zsh -c while :; do :; done", pid=110):
+    """The loop was born at t=0 (the first sweep saw its shell): a real `ps` shows its age growing."""
+    procs[:] = [procs[0], P(pid, 1, cmd, age=t, pgid=101)]
+    return r.sweep(OWNERS, t)
+
+
+HOT = {110: 1.0}  # the loop burns a core
+
+
+def reaper(procs, tags, cpu=HOT, keep=()):
     sent, logs = [], []
     r = guard.Reaper(
         lambda: procs,
         lambda: tags,
         lambda pid, sig: sent.append((pid, sig)),
         lambda e, **kw: logs.append((e, kw)),
+        cpu=lambda: cpu,
+        keep=keep,
     )
     return r, sent, logs  # fmt: skip
 
@@ -123,15 +134,16 @@ def test_term_first_then_kill_if_it_ignored_the_term_and_each_is_logged_with_mem
     r, sent, logs = reaper(procs, {100: "ulm-engineer-1"})
     r.sweep(OWNERS, 0.0)  # the shell is alive: the group is learned, nothing is an orphan yet
     assert sent == []
-    procs[:] = [
-        procs[0],
-        P(110, 1, "/bin/zsh -c while :; do :; done", age=100, pgid=101),
-    ]  # its shell ended: the loop is an orphan
-    r.sweep(OWNERS, 100.0)
+    sweep_at(
+        r, procs, 100.0
+    )  # its shell ended: the loop is an orphan burning CPU: the clock starts
+    sweep_at(r, procs, 150.0)
+    assert sent == []  # not yet 60 s of it
+    sweep_at(r, procs, 161.0)
     assert sent == [(110, signal.SIGTERM)]
-    r.sweep(OWNERS, 105.0)  # too soon for a kill
+    sweep_at(r, procs, 165.0)  # too soon for a kill
     assert sent == [(110, signal.SIGTERM)]
-    r.sweep(OWNERS, 111.0)
+    sweep_at(r, procs, 172.0)
     assert sent == [(110, signal.SIGTERM), (110, signal.SIGKILL)]
     assert [e for e, _ in logs] == ["orphan_killed", "orphan_killed"]
     assert (
@@ -146,23 +158,31 @@ def test_a_pid_reused_by_another_command_is_a_new_case_not_a_kill():
     procs = _scene("/bin/zsh a")
     r, sent, _ = reaper(procs, {100: "ulm-lead"})
     r.sweep(OWNERS, 0.0)
-    procs[:] = [procs[0], P(110, 1, "/bin/zsh a", age=100, pgid=101)]
-    r.sweep(OWNERS, 100.0)
-    procs[:] = [procs[0], P(110, 1, "/bin/zsh b", age=200, pgid=101)]
-    r.sweep(OWNERS, 200.0)
+    sweep_at(r, procs, 100.0, "/bin/zsh a")
+    sweep_at(r, procs, 161.0, "/bin/zsh a")
+    sweep_at(
+        r, procs, 200.0, "/bin/zsh b"
+    )  # another command now: the clock starts again, no KILL for the old one
+    sweep_at(r, procs, 261.0, "/bin/zsh b")
     assert sent == [(110, signal.SIGTERM), (110, signal.SIGTERM)]
 
 
 def test_the_remembered_groups_survive_a_restart_of_the_supervisor(tmp_path):
     f = tmp_path / "g.json"
     procs = _scene()
-    r1 = guard.Reaper(lambda: procs, lambda: {100: "ulm-engineer-1"}, lambda *_: None, state=f)
+    r1 = guard.Reaper(
+        lambda: procs, lambda: {100: "ulm-engineer-1"}, lambda *_: None, state=f, cpu=lambda: HOT
+    )
     r1.sweep(OWNERS, 0.0)
     # restart: the shell and the claude's record are gone from the new process's memory, only the file is left
-    procs[:] = [P(110, 1, "/bin/zsh -c loop", age=130, pgid=101)]
     sent = []
-    r2 = guard.Reaper(lambda: procs, lambda: {}, lambda pid, sig: sent.append(pid), state=f)
+    r2 = guard.Reaper(
+        lambda: procs, lambda: {}, lambda pid, sig: sent.append(pid), state=f, cpu=lambda: HOT
+    )
+    procs[:] = [P(110, 1, "/bin/zsh -c loop", age=130, pgid=101)]
     r2.sweep(OWNERS, 130.0)
+    procs[:] = [P(110, 1, "/bin/zsh -c loop", age=200, pgid=101)]
+    r2.sweep(OWNERS, 200.0)
     assert sent == [110]
 
 
@@ -177,6 +197,88 @@ def test_when_it_knows_nothing_it_does_nothing(procs, tags, owners):
     r, sent, _ = reaper(procs, tags)
     r.sweep(owners, 100.0)
     r.sweep(owners, 300.0)
+    assert sent == []
+
+
+# ---------------------------------------------------------------- what is NOT reaped: sanctioned long jobs and quiet orphans (eng1's review)
+def _agent_job_tree(
+    cmd_shell="/bin/zsh -c source snap; ( agent-job test -- scripts/local-stack/start.sh > log 2>&1 ) &",
+):
+    """The exact tree eng1 found live: a member's shell backgrounded an agent-job and exited; the shell and the job are ppid 1."""
+    return [
+        P(100, 1, "/usr/local/bin/claude --resume x", pgid=100),
+        P(101, 100, "/bin/zsh -c run", pgid=101),
+        P(33259, 101, cmd_shell, age=600, pgid=101),
+        P(
+            33260,
+            33259,
+            "/usr/bin/python3 /repo/.agent-team/bin/agent-job test -- start.sh",
+            age=600,
+            pgid=101,
+        ),
+        P(33261, 33260, "bash scripts/local-stack/start.sh", age=600, pgid=33261),
+    ]
+
+
+def _orphaned(t, tree):
+    """The member's shell (101) exited: what it started is a child of init, born at t=0 (its age grows like a real ps)."""
+    return [
+        P(q.pid, 1 if q.ppid in (101, 1) else q.ppid, q.command, age=t, pgid=q.pgid)
+        for q in tree
+        if q.pid != 101 and q.pid != 100
+    ]
+
+
+def _run_tree(tree, cpu):
+    r, sent, _ = reaper(tree, {100: "ulm-engineer-1"}, cpu=cpu)
+    r.sweep(OWNERS, 0.0)  # the shell is alive: its group is learned
+    base = list(tree)
+    for t in (100.0, 200.0, 400.0, 1000.0):
+        tree[:] = [base[0], *_orphaned(t, base)]
+        r.sweep(OWNERS, t)
+    return sent
+
+
+def test_a_tree_with_an_agent_job_in_it_is_never_reaped_even_burning_cpu_and_orphaned():
+    hot = {33259: 1.0, 33260: 1.0, 33261: 3.0}
+    assert _run_tree(_agent_job_tree(), hot) == [], "a sanctioned agent-job run was killed"
+    # the control: the SAME tree without agent-job in it is reaped, so the test above proves the exemption and not a blind spot
+    plain = [
+        P(q.pid, q.ppid, q.command.replace("agent-job", "runner"), age=q.age_s, pgid=q.pgid)
+        for q in _agent_job_tree()
+    ]
+    assert {pid for pid, _ in _run_tree(plain, hot)} >= {33259, 33260}
+
+
+def test_sanctioned_covers_the_whole_tree_its_group_and_its_parents_and_the_keep_list():
+    procs = _agent_job_tree() + [
+        P(500, 1, "/bin/zsh", pgid=500),
+        P(501, 1, "node my-dev-server --watch", pgid=501),
+    ]
+    got = guard.sanctioned(procs, ("my-dev-server",))
+    assert {101, 100, 33259, 33260, 33261, 501} <= got and 500 not in got
+
+
+def test_an_orphan_that_does_not_burn_cpu_is_reported_once_and_never_killed():
+    procs = _scene()
+    r, sent, logs = reaper(procs, {100: "ulm-engineer-1"}, cpu={110: 0.0})
+    r.sweep(OWNERS, 0.0)
+    for t in (100.0, 300.0, 3000.0):
+        sweep_at(r, procs, t, "/bin/zsh -c sleep 99999")
+    assert sent == [] and [e for e, _ in logs] == ["orphan_seen"]
+
+
+def test_a_burst_of_cpu_shorter_than_a_minute_does_not_start_a_kill():
+    procs = _scene()
+    cpu = {110: 1.0}
+    r, sent, _ = reaper(procs, {100: "ulm-engineer-1"}, cpu=cpu)
+    r.sweep(OWNERS, 0.0)
+    sweep_at(r, procs, 100.0, "/bin/zsh -c build")
+    cpu[110] = 0.0
+    sweep_at(r, procs, 140.0, "/bin/zsh -c build")  # calm again: the clock is reset
+    cpu[110] = 1.0
+    sweep_at(r, procs, 150.0, "/bin/zsh -c build")
+    sweep_at(r, procs, 200.0, "/bin/zsh -c build")
     assert sent == []
 
 
@@ -236,7 +338,12 @@ def test_a_real_orphan_left_by_a_members_shell_is_killed_and_the_others_survive_
     try:
         pids = [_read_pid(mine_f), _read_pid(theirs_f), _read_pid(others_f)]
         logs = []
-        r = guard.Reaper(log=lambda e, **kw: logs.append((e, kw)), state=tmp_path / "groups.json")
+        monkeypatch.setattr(guard, "HOT_FOR_S", 0.0)
+        r = guard.Reaper(
+            log=lambda e, **kw: logs.append((e, kw)),
+            state=tmp_path / "groups.json",
+            cpu=lambda: dict.fromkeys(pids, 1.0),
+        )
         r.sweep(OWNERS, time.time())  # the shells are still running: the member's group is learned
         assert guard.read_tags().get(member.pid) == "ulm-engineer-1" and secret not in repr(
             guard.read_tags()
