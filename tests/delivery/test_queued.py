@@ -220,3 +220,62 @@ async def test_a_public_or_external_caller_cannot_ask_even_about_its_own_message
     from hub.mcp import tools
 
     assert tools.REGISTRY["message_status"].public is False
+
+
+async def test_a_message_to_an_agent_that_cannot_be_woken_says_so(hub):
+    """WAKE-GAP: a Claude Code agent with no wake and nobody listening reads a DM only at its next turn; the sender is told."""
+    h = hub
+    boss, _ = await two(h)
+    await h.make("deaf", scopes=WORK)
+    async with h.db.write() as c:
+        await c.execute("UPDATE agents SET kind='claude_code' WHERE id='deaf'")
+    await presence(h, "deaf", "idle", connected=0, seen=-3600)
+    sent = await dm(h, boss, "deaf")
+    assert sent["delivery"]["wakeable"] is False
+    assert sent["delivery"]["note"] == "not wakeable: will be read at its next turn"
+    got = (await status(h, boss, sent["id"])).json()
+    assert got["recipients"][0]["note"] == queue.NOT_WAKEABLE_NOTE
+    # a registered tmux wake is a route: no note
+    async with h.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET wake=? WHERE id='deaf'",
+            ('{"type":"tmux","target":{"session_id":"s"}}',),
+        )
+    again = await dm(h, boss, "deaf")
+    assert "wakeable" not in again["delivery"] and "note" not in again["delivery"]
+    # a live connection counts as listening, even with no wake
+    async with h.db.write() as c:
+        await c.execute("UPDATE agents SET wake=NULL WHERE id='deaf'")
+    await presence(h, "deaf", "idle", connected=1)
+    live = await dm(h, boss, "deaf")
+    assert "wakeable" not in live["delivery"]
+
+
+async def test_the_system_panel_names_a_team_member_that_cannot_be_woken(hub) -> None:
+    """WAKE-GAP: a member with no wake and no listener is a System warning; a registered wake (or a bare unseen agent) is not."""
+    from hub.agents import wakeless
+    from hub.console import home
+
+    await hub.make("lead9", scopes=WORK)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET kind='claude_code' WHERE id='lead9'")
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('t9','T9','mini','running',?,?)",
+            (iso(0), iso(0)),
+        )
+        await c.execute(
+            "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES ('t9','lead9','Lead','opus',?)",
+            (iso(0),),
+        )
+    await presence(hub, "lead9", "idle", connected=0, seen=-3600)
+    assert await wakeless.agents(hub.db) == ["lead9"]
+    panel = await home.system_panel(hub.db, hub.app.state, [])
+    assert any(
+        p["key"] == "wakeless" and "lead9 cannot be woken" in p["text"] for p in panel["problems"]
+    )
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET wake=? WHERE id='lead9'",
+            ('{"type":"tmux","target":{"session_id":"s"}}',),
+        )
+    assert await wakeless.agents(hub.db) == []

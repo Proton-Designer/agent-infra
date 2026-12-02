@@ -1370,8 +1370,10 @@ async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_not
         assert not [
             p.name for p in e.dir.iterdir() if p.is_file() and member.token in p.read_text()
         ]
+        # WAKE-GAP: it is woken by typing into its OWN pane (the session record above names agent and pane), never by a resume
         woken = await hub.db.fetchone("SELECT wake FROM agents WHERE id='tt-lead-1'")
-        assert woken is not None and woken["wake"] in (None, "", "null")  # no wake is chosen for it
+        wake = json.loads(woken["wake"]) if woken and woken["wake"] else {}
+        assert (wake.get("type"), wake.get("target")) == ("tmux", {"session_id": sid})
         # the later hooks speak as the member; the end of the session never revokes it
         await hub.agent("bob")
         await hub.dm("bob", "tt-lead-1", "secretword")
@@ -1384,6 +1386,61 @@ async def test_a_session_that_was_given_an_identity_is_that_agent_and_spawns_not
             "SELECT a.revoked_at, p.status FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.id='tt-lead-1'"
         )
         assert row is not None and row["revoked_at"] is None and row["status"] == "away"
+
+
+async def _member_wake(hub, agent_id: str = "tt-lead-1") -> dict | None:
+    row = await hub.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+    w = json.loads(row["wake"]) if row and row["wake"] else None
+    return {"type": w["type"], "target": w["target"]} if w else None
+
+
+@pytest.mark.parametrize(
+    ("extra", "registered"),
+    [
+        ({"TMUX_PANE": "%7"}, True),  # in a tmux pane: its own pane is the route
+        ({}, False),  # no tmux: a resume would start a second claude beside a live member
+        ({"TMUX_PANE": "%7", "HUB_OWN_WAKE": "0"}, False),  # a team opted out
+    ],
+)
+async def test_a_member_registers_a_wake_for_its_own_pane_unless_opted_out(
+    tmp_path, extra, registered
+):
+    """WAKE-GAP: an adopted member (its own token) had NO wake, so once the doorbell's 30 minutes were over a DM rang nothing."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(HUB_TOKEN=member.token, AGENT_TEAM_AGENT="tt-lead-1", **extra)
+        sid = "11111111-2222-4333-8444-555555555556"
+        start = {"session_id": sid, "cwd": str(tmp_path), "source": "startup"}
+        assert (await e.run("session-start", start, env=env))[0] == 0
+        want = {"type": "tmux", "target": {"session_id": sid}} if registered else None
+        assert await _member_wake(hub) == want
+
+
+async def test_a_cleared_member_wake_heals_at_the_next_session_start(tmp_path):
+    """WAKE-GAP: `hub agent wake --clear` once left the lead and engineers without a wake for good; every start registers again."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        member = await create_permanent(
+            hub.db, None, id="tt-lead-1", kind="claude_code", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(HUB_TOKEN=member.token, AGENT_TEAM_AGENT="tt-lead-1", TMUX_PANE="%7")
+        sid = "11111111-2222-4333-8444-555555555557"
+        start = {"session_id": sid, "cwd": str(tmp_path), "source": "startup"}
+        assert (await e.run("session-start", start, env=env))[0] == 0
+        assert await _member_wake(hub) is not None
+        async with hub.db.write() as c:
+            await c.execute("UPDATE agents SET wake=NULL WHERE id='tt-lead-1'")
+        assert await _member_wake(hub) is None
+        for source in ("compact", "clear", "resume"):
+            async with hub.db.write() as c:
+                await c.execute("UPDATE agents SET wake=NULL WHERE id='tt-lead-1'")
+            assert (await e.run("session-start", {**start, "source": source}, env=env))[0] == 0
+            assert await _member_wake(hub) == {"type": "tmux", "target": {"session_id": sid}}, (
+                source
+            )
 
 
 def identity_traces(e) -> list[str]:

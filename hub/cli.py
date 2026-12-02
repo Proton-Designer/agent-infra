@@ -452,8 +452,8 @@ def agent_wake(
     clear: bool = typer.Option(False, "--clear", help="remove the agent's wake configuration"),
     db: str | None = DbOption,
 ) -> None:
-    """Stop the hub ringing an agent (a stale tmux/resume wake). Exit 2 if refused. A session registers its own wake again at
-    its next start."""
+    """Stop the hub ringing an agent (a stale tmux/resume wake). Exit 2 if refused. A session in a tmux pane registers its
+    own wake again at its next start (startup, resume, compact, clear); one outside tmux has none until it is set."""
     if not clear:
         typer.echo("error: say what to do: --clear", err=True)
         raise typer.Exit(2)
