@@ -3,7 +3,10 @@ climbs one rung after each timeout, using only what already exists:
 
   1  the push at send time (hub_channel, wake dispatcher): already happened when the item is opened
   2  the hook drain at the agent's next turn (TASK-228 peek, client side): recorded here, nothing to send
-  3  a tmux doorbell by the team host, for team members that are not the lead, only on evidence of an idle input box
+  3  a tmux doorbell by the team host, for ANY idle team member (the lead included: the host's pane check is the safety, since
+     Ayman's own typing is real text in the box), only on evidence of an idle input box. The host REPORTS each request's
+     outcome (rung | skipped:<reason> | no_pane); a skip is retried with backoff (BACKOFF_S) and never advances the item;
+     after the last retry the item is marked undeliverable(reason), shown to the sender and on System and Home
   4  a dead session: the supervisor's own restore path (it already runs): recorded
   5  a card on Ayman's Home
 
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,6 +36,13 @@ LAST_RUNG = 5
 DOORBELL_STALE_S = 120  # a request the host did not collect in time is dropped
 DOORBELL_GAP_S = 300  # at most one doorbell per agent in this window
 QUIET_RETRY_S = 60  # a doorbell held by the agent's rules is tried again
+BACKOFF_S = (
+    30,
+    60,
+    120,
+    300,
+)  # DELIVERY-LOOP C: waits before the retries of a skipped doorbell; then undeliverable
+RING_RESULT = re.compile(r"^(rung|no_pane|skipped:[a-z0-9_]{1,40})$")
 CURSOR_KEY = "ladder_cursor"
 
 
@@ -117,11 +128,8 @@ _OVER = (
 
 async def may_ring(db: Any, agent_id: str) -> bool:
     """Evidence that typing into this member's pane is harmless, as far as the hub can know (the host looks at the pane too):
-    it leads no team at all (Ayman types in a lead's pane), is in a running one, and is idle, never waiting on a prompt."""
-    if await db.fetchone(
-        "SELECT 1 FROM teams WHERE lead_agent_id=? AND status != 'archived'", (agent_id,)
-    ):
-        return False
+    it is in a running team, and is idle, never waiting on a prompt. The lead is a member like any other: what protects Ayman's
+    typing in its pane is the host's pane check (real typed text = no ring, reported as skipped:input_not_empty and retried)."""
     member = await db.fetchone(
         "SELECT t.id, s.state, s.reported_at FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status='running'"
         " LEFT JOIN team_member_state s ON s.team_id=t.id AND s.agent_id=m.agent_id"
@@ -170,6 +178,20 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             due = await cur.fetchall()
     for r in due:
         rung = r["rung"] + 1
+        if rung > 3 and await _retrying(db, r["agent_id"]):
+            async with (
+                db.write() as c
+            ):  # DELIVERY-LOOP C: a skipped doorbell is still being retried: stay on this rung
+                await c.execute(
+                    "UPDATE ladder_items SET due_at=? WHERE seq=? AND agent_id=? AND rung=? AND done_at IS NULL",
+                    (
+                        _iso(at + timedelta(seconds=BACKOFF_S[0])),
+                        r["seq"],
+                        r["agent_id"],
+                        r["rung"],
+                    ),
+                )
+            continue
         ring = rung == 3 and await may_ring(db, r["agent_id"])
         free_at = await _doorbell_free_at(db, r["agent_id"], at) if ring else None
         if ring and not free_at and await rules.hold_wake(db, r["agent_id"]):
@@ -219,11 +241,11 @@ async def collect_doorbells(
     out: list[str] = []
     for agent_id in agent_ids:
         row = await db.fetchone(
-            "SELECT requested_at FROM ladder_doorbells WHERE agent_id=? AND sent_at IS NULL",
+            "SELECT requested_at, retry_at FROM ladder_doorbells WHERE agent_id=? AND sent_at IS NULL",
             (agent_id,),
         )
-        if row is None:
-            continue
+        if row is None or (row["retry_at"] and row["retry_at"] > _iso(at)):
+            continue  # nothing asked for, or a skipped ring waiting out its backoff
         unread = await db.fetchone(
             f"SELECT 1 FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND NOT ({_OVER}) LIMIT 1",
             (agent_id,),
@@ -237,7 +259,9 @@ async def collect_doorbells(
                     (_iso(at), agent_id),
                 )
             continue
-        fresh = row["requested_at"] > _iso(at - timedelta(seconds=DOORBELL_STALE_S))
+        fresh = (row["retry_at"] or row["requested_at"]) > _iso(
+            at - timedelta(seconds=DOORBELL_STALE_S)
+        )
         ring = fresh and unread is not None and await may_ring(db, agent_id)
         async with db.write() as c:
             cur = await c.execute(
@@ -247,6 +271,70 @@ async def collect_doorbells(
         if ring and cur.rowcount:
             out.append(agent_id)
     return out
+
+
+async def _retrying(db: Database, agent_id: str) -> bool:
+    """A doorbell of this agent was skipped and is waiting for its next try (or is out for one): its items do not climb."""
+    row = await db.fetchone(
+        "SELECT 1 FROM ladder_doorbells WHERE agent_id=? AND attempts > 0 AND last_result != 'rung'",
+        (agent_id,),
+    )
+    return row is not None
+
+
+async def record_rings(
+    db: Database, results: dict[str, str], allowed: set[str], at: datetime | None = None
+) -> dict[str, str]:
+    """DELIVERY-LOOP C: what the host did with each doorbell it was handed: `rung`, `no_pane` or `skipped:<reason>`. A ring
+    that landed is settled (the item still ends only when the agent reads). A skip or a missing pane is asked for again after
+    BACKOFF_S[attempts]; after the last retry the agent's open items are marked undeliverable(reason). Returns {agent: state}
+    (rung | retry | undeliverable) for what was recorded. Only agents of the reporting team count; anything else is dropped."""
+    at = at or datetime.now(UTC)
+    done: dict[str, str] = {}
+    for agent_id, result in results.items():
+        if (
+            agent_id not in allowed
+            or not isinstance(result, str)
+            or not RING_RESULT.fullmatch(result)
+        ):
+            continue
+        row = await db.fetchone(
+            "SELECT attempts FROM ladder_doorbells WHERE agent_id=?", (agent_id,)
+        )
+        if row is None:
+            continue  # nothing was asked for (a stale report)
+        async with db.write() as c:
+            if result == "rung":
+                await c.execute(
+                    "UPDATE ladder_doorbells SET attempts=0, retry_at=NULL, last_result='rung', sent_at=COALESCE(sent_at, ?)"
+                    " WHERE agent_id=?",
+                    (_iso(at), agent_id),
+                )
+                done[agent_id] = "rung"
+            elif row["attempts"] < len(BACKOFF_S):
+                await c.execute(
+                    "UPDATE ladder_doorbells SET attempts=attempts+1, retry_at=?, last_result=?, sent_at=NULL WHERE agent_id=?",
+                    (_iso(at + timedelta(seconds=BACKOFF_S[row["attempts"]])), result, agent_id),
+                )
+                done[agent_id] = "retry"
+            else:
+                reason = result.removeprefix("skipped:")
+                await c.execute(
+                    "UPDATE ladder_items SET undeliverable=? WHERE agent_id=? AND done_at IS NULL",
+                    (reason, agent_id),
+                )
+                await c.execute("DELETE FROM ladder_doorbells WHERE agent_id=?", (agent_id,))
+                done[agent_id] = "undeliverable"
+    return done
+
+
+async def undeliverable(db: Database) -> list[dict[str, Any]]:
+    """Open items the host could not ring for after every retry, per agent: the reason, how many, since when."""
+    rows = await db.fetchall(
+        "SELECT agent_id, MAX(undeliverable) AS reason, COUNT(*) AS n, MIN(created_at) AS since FROM ladder_items"
+        f" WHERE done_at IS NULL AND undeliverable IS NOT NULL AND NOT ({_OVER}) GROUP BY agent_id ORDER BY since"
+    )
+    return [dict(r) for r in rows]
 
 
 # This very message was pushed to a push-fed daemon that is online now. A 'delivered' receipt alone proves nothing: every
@@ -268,8 +356,8 @@ async def stuck(db: Database, at: datetime | None = None) -> list[dict[str, Any]
     from hub.console.home import is_test
 
     rows = await db.fetchall(
-        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top FROM ladder_items"
-        f" WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND NOT ({_OVER}) AND NOT {_PUSHED}"
+        "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top, MAX(undeliverable) AS reason"
+        f" FROM ladder_items WHERE done_at IS NULL AND (rung >= {LAST_RUNG} OR undeliverable IS NOT NULL) AND NOT ({_OVER}) AND NOT {_PUSHED}"
         " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%')"
         " GROUP BY agent_id, sender_id ORDER BY since",
         (_iso((at or datetime.now(UTC)) - timedelta(seconds=LIVE_S)),),
