@@ -1365,6 +1365,26 @@ def layout_keeps_filter(p: Any, base: str) -> str:
     return "the filter and its list survive both layouts"
 
 
+def wizard_models_phone(p: Any, base: str) -> str:
+    """MODEL-FABLE: wizard step 3 on a phone shows Fable, Opus, Sonnet, Haiku for the lead, none cut off or wrapped."""
+    p.goto(base + "/dashboard/agents", 0.6)
+    p.click(q("team-new"))
+    sel = q("seg", "model-lead")
+    until(p, f"!!document.querySelector({json.dumps(sel)})", "the wizard")
+    p.js(
+        "document.querySelectorAll('[data-pane]').forEach(e => e.hidden = e.getAttribute('data-pane') !== '3')"
+    )
+    p.pump(0.3)
+    names = p.js(
+        f"[...document.querySelectorAll({json.dumps(sel + ' button')})].map(b => b.textContent.trim()).join(',')"
+    )
+    if names != "Fable,Opus,Sonnet,Haiku":
+        raise QaError(f"the model buttons read {names!r}, wanted Fable,Opus,Sonnet,Haiku")
+    p.js(f"document.querySelector({json.dumps(sel)}).scrollIntoView({{block: 'center'}})")
+    p.pump(0.2)
+    return "Fable, Opus, Sonnet, Haiku in one row at 390 px"
+
+
 def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """SEGMENTED-UI: every option group, desktop and phone: even heights, room at the sides, 44px to tap, nothing shifts."""
     results = []
@@ -1378,6 +1398,12 @@ def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
                     lambda k=key, u=path, o=opener, m=mobile: seg_group(p, base, k, u, o, m),
                     out,
                     shoot=False,
+                )
+                check.size = size
+                results.append(check)
+            if mobile:  # MODEL-FABLE: four model buttons on step 3 of the wizard fit a 390 px phone; the picture is the proof
+                check = step(
+                    p, "model-fable-wizard-phone", lambda: wizard_models_phone(p, base), out
                 )
                 check.size = size
                 results.append(check)

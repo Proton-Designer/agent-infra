@@ -17,7 +17,7 @@ from typing import Any
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,38}[a-z0-9]$")
 AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 ROLE_KEYS = ("lead", "manager", "engineer", "reviewer", "researcher", "custom")
-MODELS = ("opus", "sonnet", "haiku")
+MODELS = ("fable", "opus", "sonnet", "haiku")
 EXPLICIT_MODEL_RE = re.compile(r"^claude-[a-z0-9.\-\[\]]{2,60}$")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PERMISSION_MODES = (
@@ -286,7 +286,7 @@ def parse_spec(
         model = _text(m, "model", 64, True)
         if not valid_model(model):
             raise SpecError(
-                f"members[{i}].model {model!r} is not opus, sonnet, haiku or a claude-* id"
+                f"members[{i}].model {model!r} is not fable, opus, sonnet, haiku or a claude-* id"
             )
         effort = _text(m, "effort", 10)
         if effort and effort not in EFFORTS:
