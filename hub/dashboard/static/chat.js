@@ -152,6 +152,10 @@
 
   // ---------------------------------------------------------------- enhancement of a feed (<ul class="bubbles">)
   function atBottom(ul) { return ul.scrollHeight - ul.scrollTop - ul.clientHeight < 80; }
+  // CHAT-SEND-JUMP: every move the code makes is instant. The feeds are `scroll-behavior:smooth` (for the reader's own Jump pill), so a plain
+  // `scrollTop = scrollHeight` ANIMATED: a feed that had just been replaced started at the top and visibly scrolled down ("up, then down"),
+  // and a row that arrived while an animation ran was measured mid-flight and not followed.
+  function toBottom(ul) { ul.style.scrollBehavior = "auto"; ul.scrollTop = ul.scrollHeight; ul.style.scrollBehavior = ""; ul.__stick = true; }
   function enhanceOne(ul, li) {
     if (li.__chat) return; li.__chat = true;
     if (li.classList.contains("empty")) return;
@@ -210,7 +214,7 @@
     var host = ul.parentNode, pill = host.querySelector(".jump"); if (pill) return pill;
     pill = el("button", "jump", "↓ Jump to latest"); pill.type = "button"; pill.hidden = true; pill.addEventListener("click", function () { ul.scrollTop = ul.scrollHeight; pill.hidden = true; pill.__n = 0; });
     host.style.position = host.style.position || "relative"; ul.insertAdjacentElement("afterend", pill);
-    ul.addEventListener("scroll", function () { if (atBottom(ul)) { pill.hidden = true; pill.__n = 0; } }, { passive: true });
+    ul.addEventListener("scroll", function () { ul.__stick = atBottom(ul); if (ul.__stick) { pill.hidden = true; pill.__n = 0; } }, { passive: true });
     return pill;
   }
   function enhance(ul) {
@@ -220,14 +224,16 @@
     pass(ul, false);
     // newly appended rows (live events, the composer's own send): enhance, regroup, follow only when at the bottom
     new MutationObserver(function (muts) {
-      var added = false, stick = atBottom(ul);
+      // was the reader at the bottom BEFORE this row was added? (measured now, the new row has already pushed the bottom away: a tall
+      // message would always read "scrolled up"); ul.__stick is kept by the scroll listener and by toBottom
+      var added = false, stick = ul.__stick !== false;
       muts.forEach(function (mu) { Array.prototype.forEach.call(mu.addedNodes, function (n) { if (n.nodeType === 1 && n.matches("li.msg")) added = true; }); });
       if (!added) return;
       var mine = ul.lastElementChild && ul.lastElementChild.classList.contains("me");
       pass(ul, true);
-      if (stick || mine) ul.scrollTop = ul.scrollHeight; else { pill.__n = (pill.__n || 0) + 1; pill.textContent = "↓ " + pill.__n + " new · Jump to latest"; pill.hidden = false; }
+      if (stick || mine) toBottom(ul); else { pill.__n = (pill.__n || 0) + 1; pill.textContent = "↓ " + pill.__n + " new · Jump to latest"; pill.hidden = false; }
     }).observe(ul, { childList: true });
-    ul.scrollTop = ul.scrollHeight; first = false;
+    toBottom(ul); first = false;
   }
   function pass(ul) {
     Array.prototype.forEach.call(ul.querySelectorAll(":scope > li.msg"), function (li) { enhanceOne(ul, li); });
@@ -237,6 +243,36 @@
   function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("ul.bubbles[data-chat]"), enhance); }
   doc.addEventListener("DOMContentLoaded", function () { scan(); });
   if (doc.readyState !== "loading") scan();
-  doc.addEventListener("htmx:afterSwap", function (e) { scan(e.target && e.target.parentNode ? e.target.parentNode : doc); });
+  // CHAT-SEND-JUMP: a panel that is swapped whole (the team Messages panel returns the whole panel after a send) used to put a NEW feed at
+  // scrollTop 0 that then scrolled down, and could move the page. The feed of the same conversation is therefore KEPT: its element goes
+  // back into the fresh panel (scroll position, observer, pill and receipts stay), and only the rows it does not have yet are appended,
+  // which the feed's own observer follows (your own send always to the bottom, instantly). A different conversation starts at the bottom.
+  var kept = new WeakMap();
+  doc.addEventListener("htmx:beforeSwap", function (e) {
+    var host = e.detail && e.detail.target, feed = host && host.querySelector ? host.querySelector("ul.bubbles[data-chat]") : null;
+    if (!feed) return;
+    kept.set(host, { feed: feed, room: feed.getAttribute("data-room"), pill: host.querySelector(".jump"), y: window.scrollY, top: feed.scrollTop, stick: feed.__stick !== false && atBottom(feed) });
+    host.style.minHeight = host.offsetHeight + "px";
+  });
+  doc.addEventListener("htmx:afterSwap", function (e) {
+    var host = e.detail && e.detail.target, k = host && kept.get(host);
+    if (k) {
+      var fresh = host.querySelector("ul.bubbles[data-chat]");
+      if (fresh && fresh !== k.feed && fresh.getAttribute("data-room") === k.room) {
+        var have = {};
+        Array.prototype.forEach.call(k.feed.querySelectorAll(":scope > li[data-id]"), function (li) { have[li.getAttribute("data-id")] = true; });
+        var add = Array.prototype.filter.call(fresh.querySelectorAll(":scope > li.msg[data-id]"), function (li) { return !have[li.getAttribute("data-id")]; });
+        fresh.replaceWith(k.feed);   // an element that was out of the page forgets its scroll position: put it back, instantly
+        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; k.feed.style.scrollBehavior = ""; k.feed.__stick = k.stick;
+        if (k.pill) k.feed.insertAdjacentElement("afterend", k.pill);
+        var empty = k.feed.querySelector(":scope > li.empty"); if (empty && add.length) empty.remove();
+        add.forEach(function (li) { k.feed.appendChild(li); });
+      }
+      kept.delete(host);
+      window.scrollTo({ top: k.y, behavior: "instant" });
+      requestAnimationFrame(function () { host.style.minHeight = ""; });
+    }
+    scan(e.target && e.target.parentNode ? e.target.parentNode : doc);
+  });
   window.Chat = { bubble: bubble, enhance: enhance, scan: scan, render: render, idKind: idKind };
 })();
