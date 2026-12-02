@@ -34,3 +34,4 @@ __pycache__/
 
 # TASK-173: the adopted build team writes its charter/hooks here (never checked in)
 .agent-team/
+.venv
