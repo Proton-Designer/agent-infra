@@ -1,6 +1,7 @@
 """RUNAWAY-GUARD B + C: a team is held to its share of the cores (slow it, then pause it), and a sustained overload is named."""
 
 import os
+from typing import Any
 
 from hub_teams import budget, guard
 from hub_teams.registry import Registry
@@ -78,7 +79,7 @@ def _sup(tmp_path, procs, cpu, tags=None):
     spec = parse_spec(base(tmp_path), roots=(tmp_path,))
     reg = Registry(tmp_path / "state", roots=(tmp_path,))
     reg.save(spec, "running")
-    sup = TeamSupervisor.__new__(TeamSupervisor)
+    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
     sup.reg, sup.host, sup.clock = reg, "mini", lambda: now[0]
     sup.logs = []
     sup._log = lambda e, kw: sup.logs.append((e, kw))
