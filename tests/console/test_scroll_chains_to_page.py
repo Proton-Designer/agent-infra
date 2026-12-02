@@ -12,6 +12,9 @@ def test_no_console_scroll_box_traps_the_wheel():
         for css in sorted(STATIC.glob("*.css"))
         for n, line in enumerate(css.read_text().splitlines(), 1)
         if "overscroll-behavior" in line.replace(" ", "")
-        and ("overscroll-behavior:contain" in line.replace(" ", "") or "overscroll-behavior:none" in line.replace(" ", ""))
+        and (
+            "overscroll-behavior:contain" in line.replace(" ", "")
+            or "overscroll-behavior:none" in line.replace(" ", "")
+        )
     ]
     assert trapped == [], f"these scroll boxes keep the wheel from reaching the page: {trapped}"
