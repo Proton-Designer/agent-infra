@@ -271,7 +271,7 @@ def test_the_supervisor_reaps_for_the_members_of_its_registered_teams(tmp_path, 
     sup = TeamSupervisor.__new__(TeamSupervisor)
     sup.reg, sup.clock = reg, lambda: 5.0
     seen = []
-    sup.reaper = type("R", (), {"sweep": lambda self, owners, now: seen.append(owners) or []})()
+    sup.reaper = type("R", (), {"sweep": lambda self, owners, now: seen.append(owners) or []})()  # type: ignore[assignment]
     sup.sweep_orphans()
     assert set(seen[0]) == {m.agent_id for m in spec.members} and set(seen[0].values()) == {
         spec.slug
