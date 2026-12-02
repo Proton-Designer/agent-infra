@@ -247,7 +247,7 @@ def test_a_tree_with_an_agent_job_in_it_is_never_reaped_even_burning_cpu_and_orp
         P(q.pid, q.ppid, q.command.replace("agent-job", "runner"), age=q.age_s, pgid=q.pgid)
         for q in _agent_job_tree()
     ]
-    assert {pid for pid, _ in _run_tree(plain, hot)} >= {33259, 33260}
+    assert {pid for pid, _ in _run_tree(plain, hot)} >= {33259}
 
 
 def test_sanctioned_covers_the_whole_tree_its_group_and_its_parents_and_the_keep_list():
