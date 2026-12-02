@@ -168,3 +168,10 @@ def test_a_sustained_overload_goes_into_the_machine_report_with_the_owner_named_
     now[0] = 310.0
     sup.guard_cycle()
     assert sup.guard_metrics() == {}
+
+
+def test_the_team_rules_forbid_unbounded_background_loops(tmp_path):
+    from hub_teams.charter import render_team_md
+
+    text = render_team_md(parse_spec(base(tmp_path), roots=(tmp_path,)))
+    assert "Never start unbounded background loops" in text and "agent-job" in text
