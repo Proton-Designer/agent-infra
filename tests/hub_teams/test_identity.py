@@ -35,6 +35,9 @@ class Host:
         self.sessions: dict[str, dict[str, int]] = {}
         self.procs: dict[int, identity.Proc] = {1: identity.Proc(1, 0, 9e6, "/sbin/launchd")}
         self.panes: dict[str, str] = {}
+        self.styled: dict[
+            str, str
+        ] = {}  # `capture-pane -e` output per window, when a test gives one
         self.opened: list[str] = []
         self.killed: list[str] = []
         self.typed: list[Any] = []
@@ -70,6 +73,9 @@ class Host:
 
     def pane(self, s: str, w: str, lines: int = 60) -> str:
         return self.panes.get(w, "")
+
+    def pane_styled(self, s: str, w: str, lines: int = 40) -> str:
+        return self.styled.get(w) or self.panes.get(w, "")
 
     def pane_command(self, s: str, w: str) -> str:
         p = self.procs.get(self.sessions.get(s, {}).get(w, 0))
