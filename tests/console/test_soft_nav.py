@@ -260,8 +260,12 @@ async def test_the_setup_page_is_not_held_by_its_probe(hub):
     # nothing known yet: a moment, then "unknown". The probe is never released here, so coming back at all proves the
     # page is not held by it; the wait is for the condition, not a budget sized for an idle machine
     assert await asyncio.wait_for(setup.remote_state(state, setup.PAGE_WAIT_S), 60) == {}
+    # the probe is still running: the answer did not wait for it (a page held by its probe comes back only when the probe's own
+    # time limit ends it). This is the condition, so it holds on an idle or a busy machine alike
+    assert not state.setup_remote_state["task"].done()
     c = await login(hub)
     assert (await asyncio.wait_for(c.get("/dashboard/setup"), 60)).status_code == 200
+    assert not state.setup_remote_state["task"].done()
     release.set()
     await state.setup_remote_state["task"]
     old = state.setup_remote_state["val"]
