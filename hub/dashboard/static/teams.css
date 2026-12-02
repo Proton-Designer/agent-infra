@@ -229,7 +229,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 /* Pipeline columns scroll inside themselves: a long column (e.g. 13 finished tasks) no longer stretches the whole board */
 /* The cap is on the whole column (header + Show button + cards), and the card list fills what is left: every column's list ends on the same line */
 .t-board .col { display:flex; flex-direction:column; max-height:500px; }
-.t-board .cards { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; padding-right:2px; }
+.t-board .cards { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:auto; scrollbar-width:thin; padding-right:2px; }
 .t-board.expanded .col { max-height:calc(92vh - 90px); }
 .t-board .cards.collapsed { display:none; }
 

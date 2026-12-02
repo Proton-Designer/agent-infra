@@ -1,6 +1,6 @@
 /* The one chat look (TASK-170): loaded after os.css on every console page, overrides the old .bubbles card styling.
    Every selector is written ul.bubbles:is(...#feed...) so it carries id-level specificity and beats the old `#feed li` card rules in os.css. */
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) { list-style:none; margin:0; padding:6px 4px 10px; display:flex; flex-direction:column; gap:0; overscroll-behavior:contain; scroll-behavior:smooth; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) { list-style:none; margin:0; padding:6px 4px 10px; display:flex; flex-direction:column; gap:0; overscroll-behavior:auto; scroll-behavior:smooth; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg { position:relative; display:grid; grid-template-columns:34px minmax(0,1fr); column-gap:10px; align-self:stretch; max-width:none; background:none; border:0; border-radius:10px; padding:6px 8px; margin-top:10px; white-space:normal; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.cont { margin-top:0; padding-top:1px; padding-bottom:1px; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:hover, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg:focus-within { background:color-mix(in srgb,var(--s2) 70%,transparent); }
