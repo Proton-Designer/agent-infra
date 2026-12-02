@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -166,10 +168,30 @@ def visible(p) -> list[str]:
     )
 
 
-def hover(p, sel):
+def until(p, expr, what, timeout=10.0):
+    """Wait for the page to reach the state the next assertion checks (not a fixed pause: a loaded machine is slower)."""
+    end = time.monotonic() + timeout
+    while not p.js(expr):
+        assert time.monotonic() < end, f"timed out waiting for: {what}"
+        p.pump(0.05)
+
+
+def until_visible(p, shown, what=""):
+    until(
+        p,
+        "JSON.stringify([...document.querySelectorAll('.tp-tip')].filter(t => t.checkVisibility()).map(t => t.id.slice(4)))"
+        f" === '{json.dumps(shown, separators=(',', ':'))}'",
+        f"explanations on screen {shown} {what}",
+    )
+
+
+def hover(p, sel, shown=None):
     x, y = centre(p, sel)
     mouse(p, "mouseMoved", x, y)
-    p.pump(0.2)
+    if shown is not None:
+        until_visible(p, shown, "after hover")
+    else:
+        p.pump(0.2)
 
 
 def drive(exe, base, token):
@@ -188,10 +210,10 @@ def drive(exe, base, token):
         assert not any(p.js(SHOWN % k) for k in ("needs", "teams", "agents", "system"))
         x, y = centre(p, pl("teams"))
         p.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
-        p.pump(0.2)
+        until(p, SHOWN % "teams", "the teams explanation under the pointer")
         assert p.js(SHOWN % "teams")
         p.send("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=600)
-        p.pump(0.2)
+        until(p, "!(" + SHOWN % "teams" + ")", "the teams explanation gone when the pointer leaves")
         assert not p.js(SHOWN % "teams")
         p.js(f"document.querySelector('{pl('system')}').focus()")
         assert p.js(SHOWN % "system")
@@ -202,7 +224,7 @@ def drive(exe, base, token):
         p.js("document.activeElement.blur()")
         x, y = centre(p, pl("agents"))  # Escape silenced only what was showing
         p.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
-        p.pump(0.2)
+        until(p, SHOWN % "agents", "the agents explanation under the pointer")
         assert p.js(SHOWN % "agents")
         p.send("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=600)
         p.pump(0.2)
@@ -226,7 +248,7 @@ def drive(exe, base, token):
             p.goto(base + "/dashboard", 1.2)
             x, y = centre(p, pl("teams"))
             mouse(p, "mouseMoved", x, y)
-            p.pump(0.2)
+            until(p, SHOWN % "teams", f"the teams explanation under the pointer at {width}")
             assert p.js(SHOWN % "teams")
             gap = p.js(
                 "document.getElementById('tip-teams').getBoundingClientRect().top"
@@ -245,7 +267,7 @@ def drive(exe, base, token):
         press(p, x, y)
         assert p.js(SHOWN % "needs")
         press(p, x, y)
-        p.pump(0.2)
+        until(p, "!(" + SHOWN % "needs" + ")", "the second click closes the explanation")
         assert not p.js(SHOWN % "needs")
         for where in ("over it", "away"):
             if where == "away":
@@ -263,20 +285,20 @@ def drive(exe, base, token):
         mouse(p, "mouseMoved", x, y)
         press(p, x, y)
         assert visible(p) == ["teams"]
-        hover(p, pl("agents"))
+        hover(p, pl("agents"), ["agents"])
         assert visible(p) == ["agents"]
         mouse(p, "mouseMoved", 5, 600)
-        p.pump(0.2)
+        until_visible(p, ["teams"], "when the pointer leaves")
         assert visible(p) == ["teams"]  # still open: it comes back alone
         p.js(f"document.querySelector('{pl('system')}').focus()")  # the keyboard moves on
         assert visible(p) == ["system"]
-        hover(p, pl("needs"))
+        hover(p, pl("needs"), ["needs"])
         assert visible(p) == ["needs"]
         x, y = centre(p, i("agents"))
         mouse(p, "mouseMoved", x, y)
         press(p, x, y)
         mouse(p, "mouseMoved", 5, 600)
-        p.pump(0.2)
+        until_visible(p, ["agents"], "when the pointer leaves")
         assert visible(p) == ["agents"]
         escape(p)
         assert visible(p) == []
