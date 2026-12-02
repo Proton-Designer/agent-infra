@@ -229,6 +229,9 @@ class Reaper:
         self._tags: dict[int, str] = {}
         self._tags_at = -1e9
         self._no_env: set[int] = set()
+        self._below: dict[
+            int, str
+        ] = {}  # pid -> agent, everything below a member's claude at the last sweep
 
     def log(self, event: str, **kw: object) -> None:
         if self._log:
@@ -252,15 +255,34 @@ class Reaper:
             for p in procs
             if identity.is_claude(p.command) and tags.get(p.pid) in owners
         }
+        self._below = {}
         for pid, agent in roots.items():
             for p in descendants(procs, [pid]):
                 self.groups.see(p.pgid, agent, now)
+                self._below[p.pid] = agent
         for p in procs:
             if tags.get(p.pid) in owners and p.ppid != 1:
                 self.groups.see(p.pgid, tags[p.pid], now)
 
-    def sweep(self, owners: dict[str, str], now: float) -> list[Orphan]:
-        procs = self.procs()
+    def owned(self, procs: list[Proc], owners: dict[str, str], now: float) -> dict[int, str]:
+        """pid -> member agent id for every LIVE process that provably belongs to a member (below its claude, in a remembered group, or
+        tagged). Valid after a sweep (it uses what the sweep learned)."""
+        tags, out = self._tags, {}
+        for p in procs:
+            agent = tags.get(p.pid)
+            if agent not in owners:
+                agent = self.groups.owner(p.pgid, now - p.age_s)
+            if agent in owners:
+                out[p.pid] = agent
+        for pid, agent in self._below.items():
+            if agent in owners:
+                out.setdefault(pid, agent)
+        return out
+
+    def sweep(
+        self, owners: dict[str, str], now: float, procs: list[Proc] | None = None
+    ) -> list[Orphan]:
+        procs = self.procs() if procs is None else procs
         if not procs or not owners:
             self._termed.clear()  # knows nothing: does nothing
             return []

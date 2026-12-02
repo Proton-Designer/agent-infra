@@ -157,3 +157,56 @@ async def test_the_body_is_capped_and_bad_text_cannot_break_the_page(hub):
         "metrics"
     ]
     assert got["chip"] == "a?b" and got["os"] == "x?" and got["top"] == [{"name": "p?", "bytes": 1}]
+
+
+async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once_an_hour(hub):
+    """RUNAWAY-GUARD C: the supervisor's alert reaches the machine row and Ayman's system DM (pushed), not once per 30 s report."""
+    sup = await make(
+        hub, "team-provisioner", ["hub:read", "hub:teams", "hub:provision"], machine="mini"
+    )
+    alert = "Load 147 on 12 cores for 5+ min. Busiest: zsh (ulm/ulm-engineer-1) 100%."
+    body = {
+        **METRICS,
+        "alert": alert,
+        "hogs": [
+            {"owner": "ulm/ulm-engineer-1", "name": "zsh", "pct": 100},
+            {"owner": "<b>", "name": "x" * 200, "pct": -5},
+        ],
+    }
+    for _ in range(3):
+        assert (await put(hub, sup, metrics=body)).status_code == 200
+    told = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
+    )
+    assert (
+        len(told) == 1
+        and "mini is overloaded" in told[0]["body"]
+        and "ulm-engineer-1" in told[0]["body"]
+    )
+    row = [m for m in await service.list_machines(hub.db) if m["host"] == "mini"][0]
+    assert (
+        row["metrics"]["alert"] == alert
+        and row["metrics"]["hogs"][0]["pct"] == 100
+        and len(row["metrics"]["hogs"]) == 1
+    )
+    # an hour later it is said again
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE machines SET metrics=json_set(metrics, '$.alert_told', '2020-01-01T00:00:00.000Z') WHERE host='mini'"
+        )
+    assert (await put(hub, sup, metrics=body)).status_code == 200
+    told = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
+    )
+    assert len(told) == 2
+    # a clean report clears it; the next overload is a new episode and is told at once
+    assert (await put(hub, sup)).status_code == 200
+    assert (
+        "alert"
+        not in [m for m in await service.list_machines(hub.db) if m["host"] == "mini"][0]["metrics"]
+    )
+    assert (await put(hub, sup, metrics=body)).status_code == 200
+    told = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
+    )
+    assert len(told) == 3

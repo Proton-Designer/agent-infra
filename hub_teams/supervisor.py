@@ -22,6 +22,7 @@ from typing import Any
 
 from hub_teams import (
     blocked,
+    budget,
     charter,
     dialogs,
     guard,
@@ -179,6 +180,9 @@ class TeamSupervisor:
         ] = {}  # ... the thresholds the launch files were last written with
         self.procs = procs
         self.reaper = guard.Reaper(log=self.log, state=registry.base / "guard_groups.json")
+        self.budget = budget.Budget()
+        self.loadwatch = budget.LoadWatch()
+        self.alert: dict[str, Any] | None = None
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -995,7 +999,7 @@ class TeamSupervisor:
     def report_machine(self, collector: host_metrics.Collector) -> bool:
         """One report of this host's health with the supervisor's own token. Never raises: monitoring must not hurt supervising."""
         try:
-            self.api.machine_metrics(self.host, collector.collect())
+            self.api.machine_metrics(self.host, {**collector.collect(), **self.guard_metrics()})
             return True
         except Exception as e:  # noqa: BLE001
             self.log("machine_report_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -1055,16 +1059,109 @@ class TeamSupervisor:
         t.start()
         return t
 
-    def sweep_orphans(self) -> list[guard.Orphan]:
-        """RUNAWAY-GUARD A: end what a member's command left running (orphaned, and provably the member's by its environment tag)."""
-        if os.environ.get("HUB_GUARD_ORPHANS", "1") == "0":
-            return []
+    def _owners(self) -> dict[str, str]:
         owners: dict[str, str] = {}
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is not None:
                 owners.update({m.agent_id: slug for m in loaded[0].members})
-        return self.reaper.sweep(owners, self.clock())
+        return owners
+
+    def sweep_orphans(self) -> list[guard.Orphan]:
+        """RUNAWAY-GUARD A: end what a member's command left running (orphaned, and provably the member's)."""
+        if os.environ.get("HUB_GUARD_ORPHANS", "1") == "0":
+            return []
+        return self.reaper.sweep(self._owners(), self.clock())
+
+    def guard_cycle(self) -> None:
+        """RUNAWAY-GUARD A + B + C, one `ps` read: reap orphans, hold each team to its share of the cores, watch the machine's load."""
+        now, owners = self.clock(), self._owners()
+        procs = guard.read_procs()
+        if os.environ.get("HUB_GUARD_ORPHANS", "1") != "0":
+            self.reaper.sweep(owners, now, procs)
+        elif owners and procs:
+            self.reaper.learn(procs, self.reaper._read_tags(procs, now), owners, now)  # noqa: SLF001
+        if not procs or not owners:
+            return
+        cpu = budget.read_cpu()
+        owned = self.reaper.owned(procs, owners, now)
+        by_pid = {p.pid: p for p in procs}
+        used: dict[str, float] = {}
+        for pid, agent in owned.items():
+            used[owners[agent]] = used.get(owners[agent], 0.0) + cpu.get(pid, 0.0)
+        running = [t for t in used if self.reg.status(t) == "running"]
+        cores = os.cpu_count() or 1
+        share = budget.team_share(
+            cores, len(running), float(os.environ.get("HUB_TEAM_CORES", "0") or 0)
+        )
+        for team, act in self.budget.step(now, {t: used[t] for t in running}, share):
+            pids = [
+                pid
+                for pid, agent in owned.items()
+                if owners[agent] == team and not guard.kept(by_pid[pid].command)
+            ]
+            if act == "renice":
+                done = budget.renice(pids)
+                self.log(
+                    "team_reniced",
+                    team=team,
+                    cores=round(used[team], 1),
+                    share=round(share, 1),
+                    pids=len(done),
+                )
+            else:
+                loaded = self.reg.load(team)
+                if loaded and loaded[1] == "running":
+                    reason = f"CPU budget: {used[team]:.1f} cores for {int(budget.PAUSE_AFTER_S // 60)}+ min (share {share:.1f} of {cores})"
+                    self.pause_team(loaded[0], reason, now + budget.PAUSE_FOR_S)
+                    self.log("team_paused_budget", team=team, reason=reason)
+        self._load_watch(now, cores, procs, cpu, owned, owners)
+
+    def _load_watch(
+        self,
+        now: float,
+        cores: int,
+        procs: list[guard.Proc],
+        cpu: dict[int, float],
+        owned: dict[int, str],
+        owners: dict[str, str],
+    ) -> None:
+        try:
+            load1 = os.getloadavg()[0]
+        except OSError:
+            return
+        if not self.loadwatch.observe(now, load1, cores):
+            if self.loadwatch.since is None:
+                self.alert = None
+            return
+        hogs = []
+        for pid, c in sorted(cpu.items(), key=lambda kv: -kv[1])[: budget.TOP_N]:
+            p = next((x for x in procs if x.pid == pid), None)
+            if p is None or c < 0.5:
+                continue
+            agent = owned.get(pid)
+            hogs.append(
+                {
+                    "owner": f"{owners[agent]}/{agent}" if agent else "",
+                    "name": (os.path.basename(p.command.split()[0]) if p.command.split() else "?")[
+                        :30
+                    ]
+                    + (f": {' '.join(p.command.split()[1:4])[:40]}" if agent else ""),
+                    "pct": int(c * 100),
+                }
+            )
+        text = budget.alert_text(load1, cores, int(budget.LOAD_FOR_S // 60), hogs)
+        if self.alert is None:
+            self.log("load_high", host=self.host, text=text)
+        self.alert = {"text": text, "hogs": hogs}
+
+    def guard_metrics(self) -> dict[str, Any]:
+        """What the machine report carries for the hub: the overload alert (None when the load is fine)."""
+        return (
+            {"alert": self.alert["text"], "hogs": self.alert["hogs"][: budget.TOP_N]}
+            if self.alert
+            else {}
+        )
 
     def start_guard_watch(self, every: float = guard.SWEEP_EVERY_S) -> threading.Thread:
         """Its own thread: a slow `ps` must delay nothing else."""
@@ -1072,7 +1169,7 @@ class TeamSupervisor:
         def loop() -> None:
             while True:
                 try:
-                    self.sweep_orphans()
+                    self.guard_cycle()
                 except Exception as e:  # noqa: BLE001  tried again next time
                     self.log("guard_sweep_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)

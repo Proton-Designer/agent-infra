@@ -13,6 +13,7 @@ from typing import Any
 from hub.auth.deps import AuthContext
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 from hub.teams import identities
@@ -80,6 +81,18 @@ def clean(m: Any) -> dict[str, Any]:
         out["load"] = [
             round(float(x), 2) for x in load[:3] if isinstance(x, int | float) and 0 <= x < 10**5
         ]
+    out["alert"] = _str(
+        m.get("alert"), 300
+    )  # RUNAWAY-GUARD C: the supervisor says the machine has been overloaded
+    hogs = m.get("hogs")
+    if isinstance(hogs, list):
+        out["hogs"] = [
+            {"owner": _str(h.get("owner"), 70) or "", "name": name, "pct": pct}
+            for h in hogs[:MAX_TOP]
+            if isinstance(h, dict)
+            and (name := _str(h.get("name"), 80))
+            and (pct := _int(h.get("pct"), 0, 100000)) is not None
+        ]
     top = m.get("top")
     if isinstance(top, list):
         out["top"] = [
@@ -93,7 +106,24 @@ def clean(m: Any) -> dict[str, Any]:
     return {k: v for k, v in out.items() if v not in (None, [])}
 
 
-async def report(db: Database, ctx: AuthContext, host: str, metrics: Any) -> dict[str, Any]:
+ALERT_REPEAT_S = 3600.0  # an overload that goes on is said again this often
+
+
+async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None:
+    await system_posts.notify_owner(
+        db,
+        notifier,
+        f"{host} is overloaded. {text}",
+        {"alert": "machine_overload", "host": host},
+        cls=attention.INTERRUPT,
+        subject=f"overload:{host}",
+        source=attention.HUB,
+    )
+
+
+async def report(
+    db: Database, ctx: AuthContext, host: str, metrics: Any, notifier: Any = None
+) -> dict[str, Any]:
     if not cm.HOST.match(host):
         raise HubError(422, "bad host")
     if not await may_report(db, ctx, host):
@@ -102,12 +132,32 @@ async def report(db: Database, ctx: AuthContext, host: str, metrics: Any) -> dic
     if len(stored) > MAX_METRICS:
         raise HubError(422, "metrics too large")
     ts = now()
+    tell = ""
+    clean_m = json.loads(stored)
+    if clean_m.get(
+        "alert"
+    ):  # the owner hears of it when it starts and then once an hour while it lasts
+        row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
+        prev = cm.loads(row["metrics"], {}) if row else {}
+        last = prev.get("alert_told") if prev.get("alert") else None
+        age = (
+            datetime.fromisoformat(ts).timestamp() - datetime.fromisoformat(last).timestamp()
+            if last
+            else None
+        )
+        if age is None or age >= ALERT_REPEAT_S:
+            tell, clean_m["alert_told"] = clean_m["alert"], ts
+        else:
+            clean_m["alert_told"] = last
+        stored = json.dumps(clean_m, separators=(",", ":"))
     async with db.write() as c:
         await c.execute(
             "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
             " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
             (host, ts, stored),
         )
+    if tell:
+        await _tell_owner(db, notifier, host, tell)
     return {"ok": True, "host": host, "at": ts}
 
 

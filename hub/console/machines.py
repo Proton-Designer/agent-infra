@@ -139,6 +139,7 @@ def view(m: dict[str, Any], at: datetime) -> dict[str, Any]:
         "sessions": _agents(m)
         if m["state"] == "client"
         else f"{m['sessions']} session{'s' if m['sessions'] != 1 else ''}",
+        "alert": reveal(str(x["alert"])) if x.get("alert") else "",
         "top": [
             {"name": reveal(t["name"]), "gb": f"{t['bytes'] / GIB:.2f}"} for t in x.get("top") or []
         ],
