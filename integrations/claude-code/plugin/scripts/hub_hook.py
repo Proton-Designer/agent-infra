@@ -441,6 +441,15 @@ def register_wake(token: str, session_id: str, cwd: str, agent_id: str = "") -> 
         log(f"session-start: wake registration refused ({e.status})")  # not fatal
 
 
+def own_wake(token: str, session_id: str, cwd: str, agent_id: str) -> None:
+    """WAKE-GAP: a member started with its own token (launch.sh, adopted) rings through the hub like any session: when it runs in
+    a tmux pane, register a tmux wake for that pane. Default ON; HUB_OWN_WAKE=0 opts out. No tmux = no wake here (a `resume`
+    wake would start a second `claude -p` beside a live member): the System warning names such an agent instead."""
+    if env("HUB_OWN_WAKE") == "0" or not tmux_pane():
+        return
+    register_wake(token, session_id, cwd, agent_id)
+
+
 def emit_context(text: str) -> None:
     print(
         json.dumps(
@@ -1585,8 +1594,10 @@ def _own_start(
     data: dict[str, Any], sid: str, source: str, token: str, who: dict[str, str]
 ) -> tuple[str, str] | None:
     """IDENTITY-DUP: a session started with a hub identity (a team member's launch.sh, an adopted member) IS that agent: record
-    the session under it and spawn nothing. The token stays in the environment (no file of ours holds it). No wake is registered
-    for it: how a member is woken is the team's and Ayman's choice. None = the owner's token: carry on as a bare session."""
+    the session under it and spawn nothing. The token stays in the environment (no file of ours holds it). A session in a tmux
+    pane registers a wake for ITS OWN pane at every start (startup, resume, compact, clear), so a cleared wake heals itself and
+    an idle member is never a dead zone once the doorbell's 30 minutes are over (WAKE-GAP); `HUB_OWN_WAKE=0` opts a team out.
+    None = the owner's token: carry on as a bare session."""
     state, value = claim_own(sid, str(data.get("cwd") or ""), token)
     if state == "owner":
         return None
@@ -1599,6 +1610,7 @@ def _own_start(
         count, senders, nxt = unread_summary(token)
         if nxt is not None:
             write_private(since_path(), str(nxt))
+        own_wake(token, sid, str(data.get("cwd") or ""), value)
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
     rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)

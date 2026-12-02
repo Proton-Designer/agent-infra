@@ -759,7 +759,7 @@ PANEL = {
     "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
     "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
-    "pipeline": ("safety", "Team pipelines"),
+    "pipeline": ("safety", "Team pipelines"), "wakeless": ("safety", "Agents that can be woken"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -810,6 +810,22 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": f"/dashboard/work/teams/{untracked[0]['team_id']}",
             }
         )
+    try:  # WAKE-GAP: an agent with no way to be woken reads a message only at its next turn
+        from hub.agents import wakeless
+
+        deaf = await wakeless.agents(db)
+    except Exception:  # a bad row must not break a page
+        deaf = []
+    if deaf:
+        items.append(
+            {
+                "key": "wakeless",
+                "label": "agents that cannot be woken",
+                "state": svc.WARN,
+                "text": f"{len(deaf)} cannot be woken",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -823,6 +839,12 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
             )
         elif it["key"] == "dod":
             text = DOD_WORDS if dod_n == 1 else f"{dod_n} definition-of-done checks are failing"
+        elif it["key"] == "wakeless":
+            text = (
+                f"{deaf[0]} cannot be woken"
+                if len(deaf) == 1
+                else f"{len(deaf)} agents cannot be woken ({', '.join(deaf[:3])}{'...' if len(deaf) > 3 else ''})"
+            )
         elif it["key"] == "pipeline":
             n = len(untracked)
             text = (

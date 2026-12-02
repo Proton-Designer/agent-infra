@@ -13,6 +13,7 @@ from hub facts (never message text):
 
 from __future__ import annotations
 
+import json
 import logging
 import statistics
 from datetime import UTC, datetime, timedelta
@@ -190,7 +191,37 @@ async def delivery(
     if state == "offline":
         out["last_seen"] = a["last_seen"]
     out["check_after_s"] = check_after(state, out.get("eta_s"))
+    if state != "paused" and await not_wakeable(db, agent_id):
+        out["wakeable"] = False
+        out["note"] = NOT_WAKEABLE_NOTE
     return out
+
+
+NOT_WAKEABLE_NOTE = "not wakeable: will be read at its next turn"
+
+
+async def not_wakeable(db: Database, agent_id: str) -> bool:
+    """WAKE-GAP: an active Claude Code agent with no wake registration (or one that rings nothing) and nobody listening for it
+    (no live connection, doorbell or channel): a message waits until its next turn, however long that is."""
+    row = await db.fetchone(
+        "SELECT a.kind, a.wake, p.connected, p.heartbeat_at FROM agents a LEFT JOIN presence p ON p.agent_id=a.id"
+        " WHERE a.id=? AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)",
+        (agent_id, _iso(datetime.now(UTC))),
+    )
+    if row is None or row["kind"] != "claude_code":
+        return False
+    try:
+        wake = json.loads(row["wake"]) if row["wake"] else None
+    except ValueError:
+        wake = None
+    wtype = wake.get("type") if isinstance(wake, dict) else None
+    if wtype and wtype not in ("none", "connected", "channel", "stop_hook"):
+        return False  # tmux, resume ...: the hub itself rings it (the others only work while it listens)
+    return not (
+        row["connected"]
+        or (row["heartbeat_at"] or "")
+        > _iso(datetime.now(UTC) - timedelta(seconds=HEARTBEAT_FRESH_S))
+    )
 
 
 def summary(items: list[dict[str, Any]]) -> str:
