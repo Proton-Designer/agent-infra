@@ -6,7 +6,8 @@ check:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run pyright
-	uv run pytest -q -n $(WORKERS) --dist load
+	uv run pytest -q -n $(WORKERS) --dist load -m 'not serial'
+	uv run pytest -q -m serial
 	@python3 hub_teams/jobs.py pass record || true
 
 # the fast tier while building: lint and types of what changed + the tests that belong to it. NOT the gate: hand-in and ship use `make check`

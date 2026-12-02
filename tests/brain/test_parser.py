@@ -283,6 +283,7 @@ def bomb(levels: int) -> str:
     return "---\n" + "\n".join(lines) + f"\ntags: *a{levels - 1}\n---\nbody [[Link]]"
 
 
+@pytest.mark.serial
 def test_yaml_alias_bomb_is_rejected_fast():
     for levels in (7, 12, 40):
         t0 = time.monotonic()
@@ -297,6 +298,7 @@ def test_anchors_without_aliases_are_rejected_too():
     assert n.parse_error and n.title == "Note"
 
 
+@pytest.mark.serial
 def test_deeply_nested_and_huge_values_are_bounded():
     t0 = time.monotonic()
     nested = "[" * 200 + "x" + "]" * 200

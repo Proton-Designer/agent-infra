@@ -54,6 +54,7 @@ async def open_stream(port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWr
     return r, w
 
 
+@pytest.mark.serial
 async def test_stop_returns_quickly_with_a_held_stream_and_never_raises():
     port = free_port()
     server, task = await pubserver.start(held_stream_app, port)
@@ -70,6 +71,7 @@ async def test_stop_returns_quickly_with_a_held_stream_and_never_raises():
     w.close()
 
 
+@pytest.mark.serial
 async def test_stop_is_quiet_when_nothing_is_connected():
     port = free_port()
     server, task = await pubserver.start(held_stream_app, port)
@@ -94,6 +96,7 @@ async def test_stop_survives_a_server_that_failed_to_start():
     await pubserver.stop(server, task)  # must not raise
 
 
+@pytest.mark.serial
 def test_a_real_hub_stops_cleanly_in_under_two_seconds_with_exit_zero(tmp_path):
     """The whole path on a scratch instance: `python -m hub.serve` with the public endpoint on and a held SSE stream, then SIGTERM
     (what launchd sends): fast, exit 0 (uvicorn used to re-raise the signal: 'killed by SIGTERM')."""

@@ -54,3 +54,6 @@ include = ["hub", "brain", "hub_channel", "hub_node", "hub_teams", "workers", "o
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "serial: asserts a wall-clock bound that is part of a promise (a restart in under 3 s, a stop in under 2 s): runs in the serial phase of `make check`, after the parallel one, where no xdist worker competes for the CPU. The bound is never loosened; the test is moved, not changed.",
+]

@@ -10,6 +10,8 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from hub.console import setup
 from hub.db.util import new_id
 from tests.console.test_console import HX, client, login
@@ -225,6 +227,7 @@ async def test_concurrent_page_loads_share_one_probe_run(hub):
     assert len(calls) == 1 and all(by(v)["ssh"]["state"] == "done" for v in views)
 
 
+@pytest.mark.serial
 async def test_a_hung_probe_costs_a_page_at_most_the_overall_timeout(hub, monkeypatch):
     monkeypatch.setattr(setup, "OVERALL_TIMEOUT_S", 0.3)
 
@@ -238,6 +241,7 @@ async def test_a_hung_probe_costs_a_page_at_most_the_overall_timeout(hub, monkey
     assert time.monotonic() - t0 < 2 and v["ssh"]["state"] == "unknown"
 
 
+@pytest.mark.serial
 async def test_the_real_probes_run_in_parallel_with_a_short_timeout_and_are_killed(
     hub, monkeypatch, tmp_path
 ):

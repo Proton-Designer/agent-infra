@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+import pytest
+
 from hub.delivery.notify import Notifier
 from tests.delivery.conftest import add_message
 
@@ -71,6 +73,7 @@ async def test_only_rooms_i_am_in(hub):
     assert (await hub.client.get("/v1/inbox", headers=hub.h(a))).json()["messages"] == []
 
 
+@pytest.mark.serial
 async def test_long_poll_returns_fast_after_send(hub):
     a = await hub.make("a")
     await hub.make("b")
@@ -88,6 +91,7 @@ async def test_long_poll_returns_fast_after_send(hub):
     assert elapsed < 1.0, elapsed
 
 
+@pytest.mark.serial
 async def test_long_poll_times_out_with_retry(hub):
     a = await hub.make("a")
     start = time.monotonic()
