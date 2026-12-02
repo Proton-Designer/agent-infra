@@ -201,6 +201,12 @@ class TeamSupervisor:
     def _pane(self, spec: TeamSpec, m: Member) -> str:
         return self.t.pane(spec.tmux_session, m.window, 40)
 
+    def _box(self, spec: TeamSpec, m: Member) -> str:
+        """The pane as a person sees what is TYPED: Claude Code draws a placeholder ("Try ...") or a suggestion faint in an EMPTY
+        input box, so the plain capture always looks typed-in. Faint runs are removed (identity.without_dim); real typing stays."""
+        styled = self.t.pane_styled(spec.tmux_session, m.window, 40)
+        return identity.without_dim(styled) if styled else self._pane(spec, m)
+
     def _pct(self, m: Member, pane: str = "", spec: TeamSpec | None = None) -> float | None:
         """Context % of a member: the status line's own `ctx NN%` first, else the transcript over the model's real window, else None
         (unknown). Unknown is reported as unknown and NEVER triggers a compaction (TASK-175). An adopted member's session id is not
@@ -538,12 +544,12 @@ class TeamSupervisor:
                 continue
             if mem.get("ops", {}).get(m.agent_id) or not self.launcher.member_alive(spec, m):
                 continue
-            first = self._pane(spec, m)
+            first = self._box(spec, m)
             if not (dialogs.empty_prompt(first) and not policies.pane_busy(first)):
                 self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
                 continue
             time.sleep(DOORBELL_SETTLE_S)
-            if self._pane(spec, m) != first:  # something is happening in there
+            if self._box(spec, m) != first:  # something is happening in there
                 self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
                 continue
             self.t.type(spec.tmux_session, m.window, DOORBELL_TEXT)

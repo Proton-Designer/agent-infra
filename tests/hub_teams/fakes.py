@@ -152,6 +152,9 @@ class RecTmux:
     def __init__(self) -> None:
         self.session = "team-x"
         self.win: dict[str, str] = {}
+        self.styled: dict[
+            str, str
+        ] = {}  # `capture-pane -e` output per window, when a test gives one
         self.mutations: list[tuple[Any, ...]] = []
 
     def has_session(self, s: str) -> bool:
@@ -162,6 +165,9 @@ class RecTmux:
 
     def pane(self, s: str, w: str, lines: int = 60) -> str:
         return self.win.get(w, "")
+
+    def pane_styled(self, s: str, w: str, lines: int = 40) -> str:
+        return self.styled.get(w) or self.win.get(w, "")
 
     def pane_command(self, s: str, w: str) -> str:
         return "claude"
