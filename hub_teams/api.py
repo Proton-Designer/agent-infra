@@ -45,6 +45,7 @@ class HubApi(Protocol):
         host: str,
         members: list[dict[str, Any]],
         pause: dict[str, Any] | None = None,
+        rings: dict[str, str] | None = None,
     ) -> dict[str, Any] | None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
@@ -154,12 +155,12 @@ class HttpHubApi:
         host: str,
         members: list[dict[str, Any]],
         pause: dict[str, Any] | None = None,
+        rings: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
-        return self._req(
-            "PUT",
-            f"/v1/teams/{quote(team_id, safe='')}/member-state",
-            {"host": host, "members": members, "pause": pause},
-        )
+        body: dict[str, Any] = {"host": host, "members": members, "pause": pause}
+        if rings:  # DELIVERY-LOOP C: what became of the doorbells the hub asked for
+            body["doorbell_results"] = rings
+        return self._req("PUT", f"/v1/teams/{quote(team_id, safe='')}/member-state", body)
 
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None:
         self._req("PUT", f"/v1/machines/{quote(host, safe='')}/metrics", {"metrics": metrics})

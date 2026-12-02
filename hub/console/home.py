@@ -759,7 +759,7 @@ PANEL = {
     "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
     "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
-    "pipeline": ("safety", "Team pipelines"), "wakeless": ("safety", "Agents that can be woken"),
+    "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -826,6 +826,22 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": HEALTH_HREF,
             }
         )
+    try:  # DELIVERY-LOOP C: the host could not ring these agents after every retry: said with the agent and the reason
+        from hub.delivery import ladder as wake_ladder
+
+        stuck_rings = await wake_ladder.undeliverable(db)
+    except Exception:  # a missing table or a bad row must not break a page
+        stuck_rings = []
+    if stuck_rings:
+        items.append(
+            {
+                "key": "undeliverable",
+                "label": "messages that could not be delivered",
+                "state": svc.BAD,
+                "text": f"{len(stuck_rings)} agents",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -844,6 +860,13 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 f"{deaf[0]} cannot be woken"
                 if len(deaf) == 1
                 else f"{len(deaf)} agents cannot be woken ({', '.join(deaf[:3])}{'...' if len(deaf) > 3 else ''})"
+            )
+        elif it["key"] == "undeliverable":
+            first = stuck_rings[0]
+            text = (
+                f"{first['agent_id']} cannot be woken ({first['reason']}): {first['n']} message(s) wait for its next turn"
+                if len(stuck_rings) == 1
+                else f"{len(stuck_rings)} agents cannot be woken ({', '.join(x['agent_id'] for x in stuck_rings[:3])}): their messages wait for the next turn"
             )
         elif it["key"] == "pipeline":
             n = len(untracked)

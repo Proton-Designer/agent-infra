@@ -1172,6 +1172,7 @@ async def report_member_state(
     members: list[dict[str, Any]],
     host: str | None,
     pause: Any = None,
+    rings: Any = None,
 ) -> dict[str, Any]:
     team = await cm.visible_team(db, ctx, ref)
     if not cm.sees_all(ctx):
@@ -1277,6 +1278,10 @@ async def report_member_state(
     if state.settings.wake_ladder:  # TASK-234 rung 3: whom this host should ring now
         from hub.delivery import ladder
 
+        if isinstance(
+            rings, dict
+        ):  # DELIVERY-LOOP C: what became of the doorbells it was handed last time
+            await ladder.record_rings(db, rings, set(ok))
         out["doorbells"] = await ladder.collect_doorbells(db, sorted(ok))
     if state.settings.team_dev_channel:
         out["team_dev_channel"] = True

@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""TASK-234 rung 3 on the host: the fixed line is typed only into an empty, waiting input box of a member that is not the lead."""
+"""TASK-234 rung 3 on the host: the fixed line is typed only into an empty, waiting input box of a member, the lead included."""
 
 from __future__ import annotations
 
@@ -39,7 +39,19 @@ def test_the_doorbell_is_typed_only_when_it_is_safe(tmp_path, monkeypatch):
     assert "agent-hub" not in rig.sup._doorbells  # handled once
     for pane in (PERMISSION, BUSY, TYPED, SECOND_LINE):
         assert ring(pane, E1) == [], pane
-    assert ring(PROMPT, LEAD) == []  # Ayman types in the lead's pane
+    # DELIVERY-LOOP B: the lead is rung like any member; what protects Ayman's typing is the same pane check (a typed line, a
+    # dialog, a turn in progress = no ring)
+    rig.host.typed.clear()
+    rig.host.panes[WIN[LEAD]] = PROMPT
+    rig.sup._doorbells["agent-hub"] = {LEAD}
+    rig.sup.ring_doorbells(spec, "running", {})
+    assert [t[1:] for t in rig.host.typed] == [(WIN[LEAD], supervisor.DOORBELL_TEXT)]
+    for pane in (PERMISSION, BUSY, TYPED, SECOND_LINE):
+        rig.host.typed.clear()
+        rig.host.panes[WIN[LEAD]] = pane
+        rig.sup._doorbells["agent-hub"] = {LEAD}
+        rig.sup.ring_doorbells(spec, "running", {})
+        assert rig.host.typed == [], pane
     assert ring(PROMPT, E1, status="paused") == []
     assert ring(PROMPT, E1, mem={"ops": {E1: {"phase": "checkpoint"}}}) == []
 
@@ -110,3 +122,64 @@ def test_the_doorbell_rings_a_member_whose_empty_box_shows_a_placeholder(tmp_pat
     assert typed[1:] == (WIN[E1], supervisor.DOORBELL_TEXT)
     assert ring(REAL_TYPED) == []  # a person's half-typed words are never typed over
     assert ring(TYPED_THEN_FAINT) == []
+
+
+def test_every_request_is_reported_with_what_became_of_it(tmp_path, monkeypatch):
+    """DELIVERY-LOOP C: the executor reports each request: rung | skipped:<reason> | no_pane, with the next state report, once."""
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    for agent in (LEAD, E1):
+        rig.host.claude(agent)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    seen: list[dict] = []
+    rig.hub.member_state = lambda *a, **kw: seen.append(kw.get("rings")) or {"ok": True, "live": {}}  # type: ignore[method-assign]
+
+    def ask(pane: str, agent: str, status="running", mem=None) -> dict[str, str]:
+        rig.host.panes[WIN[agent]] = pane
+        rig.sup._doorbells["agent-hub"] = {agent}
+        rig.sup.ring_doorbells(spec, status, mem or {})
+        return dict(rig.sup._ring_results.get("agent-hub", {}))
+
+    assert ask(PROMPT, E1) == {E1: "rung"}
+    assert ask(TYPED, E1) == {E1: "skipped:input_not_empty"}
+    assert ask(PERMISSION, E1) == {E1: "skipped:dialog"}
+    assert ask(BUSY, E1) == {E1: "skipped:busy"}
+    assert ask(PROMPT, E1, status="paused") == {E1: "skipped:paused"}
+    assert ask(PROMPT, E1, mem={"ops": {E1: {"phase": "checkpoint"}}}) == {E1: "skipped:compacting"}
+    assert (
+        ask(TYPED, LEAD)[LEAD] == "skipped:input_not_empty"
+    )  # the lead too: Ayman's line is real text
+    assert ask(PROMPT, E2)[E2] == "no_pane"  # not running at all (no window)
+    rig.sup._report(spec, rig.now + 3600, "running", [])
+    assert seen[-1] == {E1: "skipped:compacting", LEAD: "skipped:input_not_empty", E2: "no_pane"}
+    assert rig.sup._ring_results["agent-hub"] == {}  # reported once
+    rig.sup._report(spec, rig.now + 7200, "running", [])
+    assert seen[-1] is None  # nothing new: the key is not sent
+
+
+def test_the_reported_ring_reads_the_box_the_way_the_real_cli_draws_it(tmp_path, monkeypatch):
+    """DELIVERY-LOOP: the ring, skip and report run on the SAME box reading as part A (faint placeholder/suggestion = empty, real
+    typing = not): the real after-a-turn capture and the fresh placeholder ring (lead included); a typed line is `input_not_empty`."""
+    import re
+
+    from hub_teams import identity  # noqa: F401
+
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    for agent in (LEAD, E1):
+        rig.host.claude(agent)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    after_turn = (FIXTURES / "after_turn_suggestion.ans").read_text()
+
+    def ask(agent: str, styled: str) -> str:
+        rig.host.panes[WIN[agent]] = re.sub(r"\x1b\[[0-9;]*m", "", styled)
+        rig.host.styled[WIN[agent]] = styled
+        rig.sup._ring_results.pop("agent-hub", None)
+        rig.sup._doorbells["agent-hub"] = {agent}
+        rig.sup.ring_doorbells(spec, "running", {})
+        return rig.sup._ring_results["agent-hub"][agent]
+
+    assert ask(LEAD, after_turn) == "rung"  # the real capture, the lead's box with a suggestion
+    assert ask(E1, FRESH) == "rung"
+    assert ask(E1, REAL_TYPED) == "skipped:input_not_empty"
+    assert ask(LEAD, TYPED_THEN_FAINT) == "skipped:input_not_empty"

@@ -235,7 +235,14 @@ async def member_state(
     if not isinstance(m, list):
         raise HubError(422, "members must be a list")
     return await service.report_member_state(
-        db, _st(request), ctx, team, m, body.get("host"), body.get("pause")
+        db,
+        _st(request),
+        ctx,
+        team,
+        m,
+        body.get("host"),
+        body.get("pause"),
+        body.get("doorbell_results"),
     )
 
 

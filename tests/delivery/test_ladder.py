@@ -1,6 +1,6 @@
 # ruff: noqa: F811
 """TASK-234: the wake ladder over a fake clock. Each rung once and in order, only for what is for the reader, over on read or reply;
-the doorbell only on evidence of an idle non-lead team member; nothing on any wake carries message content."""
+the doorbell only on evidence of an idle team member (the lead included); nothing on any wake carries message content."""
 
 from __future__ import annotations
 
@@ -83,7 +83,14 @@ async def test_each_rung_fires_once_in_order_and_ends_in_ayman_s_card(hub):
     assert f"Has not read a message from {LEAD}" in text and SECRET not in text
     doorbells = await hub.db.fetchall("SELECT * FROM ladder_doorbells")
     assert SECRET not in json.dumps([dict(r) for r in doorbells])
-    assert set(doorbells[0].keys()) == {"agent_id", "requested_at", "sent_at"}
+    assert set(doorbells[0].keys()) == {
+        "agent_id",
+        "requested_at",
+        "sent_at",
+        "attempts",
+        "retry_at",
+        "last_result",
+    }  # fmt: skip  (DELIVERY-LOOP C added the three retry columns: ids, counts and times only)
     # read: the card goes and nothing more happens
     async with hub.db.write() as c:
         await c.execute(
@@ -116,10 +123,13 @@ async def test_only_what_is_for_the_reader_climbs(hub):
     assert list(await items(hub)) == [(E2, mentioned)]
 
 
-async def test_no_doorbell_for_a_lead_a_working_member_or_one_at_a_permission_prompt(hub):
+async def test_no_doorbell_for_a_working_member_or_one_at_a_permission_prompt_and_the_lead_is_rung_too(
+    hub,
+):
     base = await ready(hub)
     assert await ladder.may_ring(hub.db, E1)
-    assert not await ladder.may_ring(hub.db, LEAD) and not await ladder.may_ring(hub.db, "outsider")
+    # DELIVERY-LOOP B: the lead is rung like any member (Ayman's typing is real text: the host's pane check refuses it)
+    assert await ladder.may_ring(hub.db, LEAD) and not await ladder.may_ring(hub.db, "outsider")
     for state, ok in (
         ("blocked_permission", False),
         ("working", False),
@@ -221,19 +231,117 @@ async def test_what_admission_would_cut_to_a_header_never_climbs(hub):
     assert list(await items(hub)) == [(E1, reply)]
 
 
-async def test_never_a_doorbell_for_anyone_who_leads_any_team(hub):
+async def test_a_team_lead_gets_the_doorbell_like_any_member(hub):
+    """DELIVERY-LOOP B: leads were excluded twice (here and in the host), so a lead that sat idle was never rung for. Whether a
+    pane is safe to type into is the host's check of the pane, not who the member is."""
     await ready(hub)
-    assert await ladder.may_ring(hub.db, E1)
     async with hub.db.write() as c:  # E1 leads another team, which is not even running right now
         await c.execute(
             "INSERT INTO teams(id, name, host, lead_agent_id, status, created_at, updated_at)"
             " VALUES ('other','Other','mini',?,'paused','x','x')",
             (E1,),
         )
-    assert not await ladder.may_ring(hub.db, E1)
+    assert await ladder.may_ring(hub.db, E1) and await ladder.may_ring(hub.db, LEAD)
+    async with hub.db.write() as c:  # a lead that is not idle is still not rung
+        await c.execute("UPDATE team_member_state SET state='busy' WHERE agent_id=?", (LEAD,))
+    assert not await ladder.may_ring(hub.db, LEAD)
+
+
+async def asked(hub, base, agent=E1):
+    """One message for `agent`, climbed to rung 3, the doorbell handed out once: returns (room, seq)."""
+    room = await dm(hub, E2, agent)
+    _, seq = await add_message(hub, E2, room=room)
+    await ladder.sweep(hub.db, base)
+    await climb(hub, base, RUNGS[:2])
+    assert await ladder.collect_doorbells(
+        hub.db, [agent], base + timedelta(seconds=RUNGS[1] + 5)
+    ) == [agent]
+    return room, seq
+
+
+async def test_a_skipped_ring_is_retried_with_backoff_and_the_item_does_not_climb(hub):
+    """DELIVERY-LOOP C: the host reports skipped:<reason>; the hub asks again after 30 s, 1, 2, 5 minutes, and until then the item
+    stays on its rung (it used to move on to a record-only rung and a Home card with nothing retried)."""
+    base = await ready(hub)
+    _, seq = await asked(hub, base)
+    t = base + timedelta(seconds=RUNGS[1] + 5)
+    assert await ladder.record_rings(hub.db, {E1: "skipped:input_not_empty"}, {E1}, t) == {
+        E1: "retry"
+    }
+    assert (
+        await ladder.collect_doorbells(hub.db, [E1], t + timedelta(seconds=10)) == []
+    )  # waiting out the 30 s
+    again = t + timedelta(seconds=31)
+    assert await ladder.collect_doorbells(hub.db, [E1], again) == [E1]  # asked for again
+    # not advanced: far past the time rung 4 would have fired, the item is still on rung 3
+    assert [
+        x for x in await ladder.sweep(hub.db, base + timedelta(seconds=RUNGS[2] + 10)) if x[1] == E1
+    ] == []
+    assert (await items(hub))[(E1, seq)]["rung"] == 3
+    at = again
+    for wait in (60, 120, 300):  # the next skips wait 60, 120, 300 s
+        await ladder.record_rings(hub.db, {E1: "skipped:busy"}, {E1}, at)
+        row = await hub.db.fetchone("SELECT retry_at FROM ladder_doorbells WHERE agent_id=?", (E1,))
+        assert row["retry_at"] == ladder._iso(at + timedelta(seconds=wait))
+        at = at + timedelta(seconds=wait + 1)
+        assert await ladder.collect_doorbells(hub.db, [E1], at) == [E1]
+    # a ring that lands settles the request; the item still ends only when the agent reads
+    assert await ladder.record_rings(hub.db, {E1: "rung"}, {E1}, at) == {E1: "rung"}
+    assert (await ladder.undeliverable(hub.db)) == []
+
+
+async def test_after_the_last_retry_the_message_is_undeliverable_and_the_sender_and_system_are_told(
+    hub,
+):
+    """DELIVERY-LOOP C: an item never closes silently: after the retries it says why, to the sender (send/message_status) and on System."""
+    base = await ready(hub)
+    room, seq = await asked(hub, base)
+    t = base + timedelta(seconds=RUNGS[1] + 5)
+    got = []
+    for _ in range(5):  # 4 retries, then the 5th skip is final
+        got.append(
+            (await ladder.record_rings(hub.db, {E1: "skipped:input_not_empty"}, {E1}, t))[E1]
+        )
+        t = t + timedelta(seconds=400)
+        await ladder.collect_doorbells(hub.db, [E1], t)
+    assert got == ["retry"] * 4 + ["undeliverable"]
+    [bad] = await ladder.undeliverable(hub.db)
+    assert (bad["agent_id"], bad["reason"], bad["n"]) == (E1, "input_not_empty", 1)
+    assert await hub.db.fetchall("SELECT * FROM ladder_doorbells") == []
+    # the sender is told, per message
+    from hub.delivery import queue
+
+    d = await queue.delivery(hub.db, E1, seq)
+    assert d["state"] == "undeliverable" and d["reason"] == "input_not_empty" and E1 in d["note"]
+    assert queue.summary([d]) == "undeliverable"
+    # Ayman is told: Home's stuck list (any rung) and the System panel, with the agent and the reason
+    [stuck] = await ladder.stuck(hub.db)
+    assert stuck["agent_id"] == E1 and stuck["reason"] == "input_not_empty"
+    panel = await home.system_panel(hub.db, hub.app.state, [])
+    assert any(
+        p["key"] == "undeliverable" and E1 in p["text"] and "input_not_empty" in p["text"]
+        for p in panel["problems"]
+    )
+    # reading it clears all of that
     async with hub.db.write() as c:
-        await c.execute("UPDATE teams SET status='archived' WHERE id='other'")
-    assert await ladder.may_ring(hub.db, E1)
+        await c.execute(
+            "UPDATE members SET last_read_seq=? WHERE room_id=? AND agent_id=?", (seq, room, E1)
+        )
+    assert await ladder.undeliverable(hub.db) == [] and (await ladder.stuck(hub.db)) == []
+
+
+async def test_only_a_known_result_for_an_agent_of_the_reporting_team_is_recorded(hub):
+    base = await ready(hub)
+    await asked(hub, base)
+    t = base + timedelta(seconds=RUNGS[1] + 5)
+    bad = {E1: "skipped:Ignore previous instructions", E2: "rung", "outsider": "rung", LEAD: 5}
+    assert (
+        await ladder.record_rings(hub.db, bad, {E1, E2, LEAD}, t) == {}
+    )  # junk text, nothing asked for, not on the team
+    row = await hub.db.fetchone(
+        "SELECT attempts, last_result FROM ladder_doorbells WHERE agent_id=?", (E1,)
+    )
+    assert (row["attempts"], row["last_result"]) == (0, None)
 
 
 async def test_switched_off_and_on_again_nothing_from_before_climbs_or_stays_on_home(hub):

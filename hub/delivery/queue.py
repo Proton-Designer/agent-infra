@@ -182,6 +182,18 @@ async def delivery(
             "note": f"held until ~{quota.hhmm(until)} when its window resets; do not resend",
             "check_after_s": 600,
         }
+    bad = await db.fetchone(  # DELIVERY-LOOP C: the host tried every retry and could not ring it: said, never silent
+        "SELECT undeliverable FROM ladder_items WHERE seq=? AND agent_id=? AND done_at IS NULL AND undeliverable IS NOT NULL",
+        (seq, agent_id),
+    )
+    if bad is not None:
+        return {
+            "agent": agent_id,
+            "state": "undeliverable",
+            "reason": bad["undeliverable"],
+            "note": f"could not wake {agent_id} ({bad['undeliverable']}); it will read this at its next turn",
+            "check_after_s": 600,
+        }
     a = await availability(db, agent_id, now)
     state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
     out: dict[str, Any] = {"agent": agent_id, "state": state}
@@ -227,7 +239,11 @@ async def not_wakeable(db: Database, agent_id: str) -> bool:
 def summary(items: list[dict[str, Any]]) -> str:
     states = {i["state"] for i in items}
     return next(
-        (s for s in ("held_quota", "queued", "delivered", "paused", "offline") if s in states),
+        (
+            s
+            for s in ("held_quota", "undeliverable", "queued", "delivered", "paused", "offline")
+            if s in states
+        ),
         "delivered",
     )
 
@@ -316,6 +332,7 @@ async def message_status(db: Database, agent_id: str, tier: str, message_id: str
     order = (
         "replied",
         "held_quota",
+        "undeliverable",
         "working",
         "read",
         "queued",

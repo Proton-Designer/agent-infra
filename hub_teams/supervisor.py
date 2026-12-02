@@ -158,6 +158,9 @@ class TeamSupervisor:
             log=lambda s: self.log("teardown", msg=s),
         )
         self._last_report: dict[str, float] = {}
+        self._ring_results: dict[
+            str, dict[str, str]
+        ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
         self._compact_at: dict[
             str, dict[str, int]
@@ -533,27 +536,51 @@ class TeamSupervisor:
         return True
 
     def ring_doorbells(self, spec: TeamSpec, status: str, mem: dict[str, Any]) -> None:
-        """TASK-234 rung 3: type the fixed doorbell line into a member's pane. Only into an EMPTY input box that is plainly
-        waiting: never the lead (Ayman types there), never while a dialog or permission prompt shows, never mid-turn or during a
-        compaction. A request that does not fit is dropped; the ladder goes on to its next rung."""
+        """TASK-234 rung 3, closed loop (DELIVERY-LOOP): type the fixed doorbell line into a member's pane, ANY member, the lead
+        included: only into an EMPTY input box that is plainly waiting (a person's typed line, a dialog or permission prompt, a turn
+        in progress or a compaction all refuse). What happened to each request is REPORTED to the hub with the next state report
+        (`rung`, `skipped:<reason>` or `no_pane`): the hub retries a skip with backoff and never lets the message close silently."""
         wanted = self._doorbells.pop(spec.slug, set())
-        if status != "running":
-            return
+        results = self._ring_results.setdefault(spec.slug, {})
         for m in spec.members:
-            if m.agent_id not in wanted or m.agent_id == spec.lead.agent_id:
+            if m.agent_id not in wanted:
                 continue
-            if mem.get("ops", {}).get(m.agent_id) or not self.launcher.member_alive(spec, m):
-                continue
-            first = self._box(spec, m)
-            if not (dialogs.empty_prompt(first) and not policies.pane_busy(first)):
-                self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
-                continue
-            time.sleep(DOORBELL_SETTLE_S)
-            if self._box(spec, m) != first:  # something is happening in there
-                self.log("doorbell_skipped", team=spec.slug, member=m.agent_id)
-                continue
-            self.t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
-            self.log("doorbell", team=spec.slug, member=m.agent_id)
+            if status != "running":
+                results[m.agent_id] = "skipped:paused"
+            elif mem.get("ops", {}).get(m.agent_id):
+                results[m.agent_id] = "skipped:compacting"
+            elif not self.launcher.member_alive(spec, m):
+                results[m.agent_id] = "no_pane"
+            else:
+                results[m.agent_id] = self._ring_one(spec, m)
+            self.log(
+                "doorbell" if results[m.agent_id] == "rung" else "doorbell_skipped",
+                team=spec.slug,
+                member=m.agent_id,
+                result=results[m.agent_id],
+            )
+
+    def _ring_one(self, spec: TeamSpec, m: Member) -> str:
+        first = self._box(spec, m)
+        why = self._ring_blocker(first)
+        if why:
+            return f"skipped:{why}"
+        time.sleep(DOORBELL_SETTLE_S)
+        if self._box(spec, m) != first:  # something is happening in there
+            return "skipped:pane_changed"
+        self.t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
+        return "rung"
+
+    @staticmethod
+    def _ring_blocker(pane: str) -> str:
+        """Why typing into this pane is not safe now, "" when it is."""
+        if policies.pane_compacting(pane):
+            return "compacting"
+        if policies.pane_busy(pane):
+            return "busy"
+        if dialogs.showing_dialog(pane):
+            return "dialog"
+        return "" if dialogs.empty_prompt(pane) else "input_not_empty"
 
     def _tell(self, spec: TeamSpec, m: Member, text: str) -> None:
         self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
@@ -1445,8 +1472,19 @@ class TeamSupervisor:
                 n := self._blocked_s(spec, f["agent_id"])
             ):  # idle: a call cut off by a restart
                 f["blocked_s"] = n
+        rings = dict(self._ring_results.get(spec.slug, {}))
         try:
-            out = self.api.member_state(spec.slug, self.host, facts, pause)
+            # the doorbell outcomes ride along only when there are some (an older hub or a test double never sees the key)
+            out = (
+                self.api.member_state(spec.slug, self.host, facts, pause, rings=rings)
+                if rings
+                else self.api.member_state(spec.slug, self.host, facts, pause)
+            )
+            for (
+                agent
+            ) in rings:  # told: not reported twice (a newer result of the same member stays)
+                if self._ring_results.get(spec.slug, {}).get(agent) == rings[agent]:
+                    del self._ring_results[spec.slug][agent]
         except ApiError as e:
             self._live.pop(spec.slug, None)
             self.log("report_failed", team=spec.slug, error=str(e))

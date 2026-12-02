@@ -73,7 +73,7 @@ class FakeHub:
         self._maybe_fail("room_sync")
         self.calls.append(("room_sync", team_id))
 
-    def member_state(self, team_id, host, members, pause=None):
+    def member_state(self, team_id, host, members, pause=None, rings=None):
         for m in members:  # the production hub's validation (hub/teams/service.py report_member_state): a float ctx_pct is a 422
             if m.get("state") not in ("idle", "busy", "compacting", "paused", "down"):
                 raise ApiError(422, "", "state must be idle|busy|compacting|paused|down")
