@@ -41,7 +41,7 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>__HOME__/Library/Logs/agent-infra/team-supervisor.log</string>
   <key>StandardErrorPath</key>

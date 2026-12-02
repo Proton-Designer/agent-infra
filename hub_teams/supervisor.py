@@ -20,7 +20,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from hub_teams import blocked, charter, dialogs, host_metrics, identity, launcher, policies
+from hub_teams import (
+    blocked,
+    charter,
+    dialogs,
+    guard,
+    host_metrics,
+    identity,
+    launcher,
+    policies,
+)
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -169,6 +178,7 @@ class TeamSupervisor:
             str, dict[str, int]
         ] = {}  # ... the thresholds the launch files were last written with
         self.procs = procs
+        self.reaper = guard.Reaper(log=self.log, state=registry.base / "guard_groups.json")
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1042,6 +1052,32 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="disk-watch")
+        t.start()
+        return t
+
+    def sweep_orphans(self) -> list[guard.Orphan]:
+        """RUNAWAY-GUARD A: end what a member's command left running (orphaned, and provably the member's by its environment tag)."""
+        if os.environ.get("HUB_GUARD_ORPHANS", "1") == "0":
+            return []
+        owners: dict[str, str] = {}
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is not None:
+                owners.update({m.agent_id: slug for m in loaded[0].members})
+        return self.reaper.sweep(owners, self.clock())
+
+    def start_guard_watch(self, every: float = guard.SWEEP_EVERY_S) -> threading.Thread:
+        """Its own thread: a slow `ps` must delay nothing else."""
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.sweep_orphans()
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("guard_sweep_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="guard-watch")
         t.start()
         return t
 

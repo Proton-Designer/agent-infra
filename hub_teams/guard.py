@@ -1,0 +1,305 @@
+"""RUNAWAY-GUARD A: nothing a team member started may outlive the command that started it.
+
+Background children of an agent's shell (`( while :; do :; done ) &`, a dev server, a test worker) are orphaned (ppid 1) when the
+command ends, and nothing owned them after that: on 2026-12-02 ten such loops spun for 5.5 h and took the hub down with the machine.
+
+Ownership must be PROVABLE, never guessed from a name or a pattern. Two facts prove it:
+  * PROCESS GROUP. Every few seconds the guard walks the descendants of each member's claude (a member's claude is the process whose
+    environment says AGENT_TEAM_AGENT=<agent id>: `launch.sh` exports it) and remembers their process groups with the time span they
+    were seen in. A shell's background jobs stay in its group after it exits and they are orphaned, so an orphan in a remembered group
+    that was STARTED inside that span is the member's. (macOS hides the environment of Apple's own binaries such as /bin/zsh and
+    /bin/sleep from `ps`, which is exactly what a busy-loop subshell is: the environment alone cannot prove it.)
+  * ENVIRONMENT. Where `ps -e` does show it (node, python, vitest workers: any non-Apple binary) the same tag proves it directly.
+A process is reaped only when it is an orphan (ppid 1) older than a grace period, owned by one of those two proofs, and not tmux or
+claude (the panes and the members are the supervisor's, not ours). Never a pkill by pattern; the hub, brain and the supervisor are
+never in a member's group and carry no tag. The environment of a process holds the hub token: `ps -e` output is reduced to the tag at
+once and never stored or logged.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import signal
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from hub_teams import identity
+
+TAG_RE = re.compile(r"(?:^|\s)AGENT_TEAM_AGENT=([A-Za-z0-9][A-Za-z0-9_.-]{0,63})(?=\s|$)")
+ORPHAN_AGE_S = (
+    90.0  # an orphan younger than this may be a command that is just handing a daemon over
+)
+KILL_AFTER_S = 10.0  # TERM first; a process still there this much later is killed
+SWEEP_EVERY_S = 5.0  # the group walk: a command that lives longer than this is seen
+TAGS_EVERY_S = (
+    30.0  # `ps -e` (the whole environment of every process) is the costly read: not every sweep
+)
+SPAN_SLACK_S = 15.0  # an orphan may have been started this long after its group was last seen (a process born as the leader exited)
+SPAN_GAP_S = 300.0  # a group seen again within this long is the same span (a supervisor restart), after it a reused pgid: a new span
+GROUP_KEEP_S = 86400.0  # a remembered group is forgotten when nothing of it was seen this long
+KEEP = ("tmux", "claude")  # programs that are never reaped, tagged or not
+
+
+@dataclass(frozen=True)
+class Proc:
+    pid: int
+    ppid: int
+    pgid: int
+    age_s: float
+    command: str
+
+
+def read_procs() -> list[Proc]:
+    """Every process of this host with its process group; [] when `ps` fails (then nothing is known and nothing is done)."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,ppid=,pgid=,etime=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if r.returncode != 0:
+        return []
+    out = []
+    for line in r.stdout.splitlines():
+        f = line.split(None, 4)
+        if len(f) != 5:
+            continue
+        try:
+            out.append(Proc(int(f[0]), int(f[1]), int(f[2]), identity.parse_etime(f[3]), f[4]))
+        except ValueError:
+            continue
+    return out
+
+
+def read_tags() -> dict[int, str]:
+    """pid -> the member agent id in that process's environment (only processes whose environment `ps` shows AND carries the tag).
+    {} when `ps` fails. Each line is reduced to the tag at once: the environment holds the hub token."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axwwE", "-o", "pid=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if r.returncode != 0:
+        return {}
+    tags: dict[int, str] = {}
+    for line in r.stdout.splitlines():
+        pid, _, rest = line.strip().partition(" ")
+        if not pid.isdigit():
+            continue
+        m = TAG_RE.search(rest)
+        if m:
+            tags[int(pid)] = m.group(1)
+    return tags
+
+
+def kept(command: str) -> bool:
+    if identity.is_claude(command):
+        return True
+    toks = command.split()
+    return bool(toks) and os.path.basename(toks[0].lstrip("-")) in KEEP
+
+
+def descendants(procs: list[Proc], roots: list[int]) -> list[Proc]:
+    """The roots and everything below them."""
+    kids: dict[int, list[Proc]] = {}
+    for p in procs:
+        kids.setdefault(p.ppid, []).append(p)
+    by_pid = {p.pid: p for p in procs}
+    out, seen, level = [], set(roots), [r for r in roots if r in by_pid]
+    while level:
+        nxt = []
+        for pid in level:
+            out.append(by_pid[pid])
+            for k in kids.get(pid, []):
+                if k.pid not in seen:
+                    seen.add(k.pid)
+                    nxt.append(k.pid)
+        level = nxt
+    return out
+
+
+@dataclass(frozen=True)
+class Orphan:
+    pid: int
+    agent: str
+    team: str
+    age_s: float
+    command: str
+    proof: str  # "group" | "env"
+
+
+class Groups:
+    """The process groups of the members' descendants: pgid -> {agent, first, last} (the span of time it was seen alive), kept in a file
+    so a supervisor restart does not forget a group whose leader is already gone."""
+
+    def __init__(self, path: Path | None = None):
+        self.path, self.g = path, {}
+        if path:
+            try:
+                raw = json.loads(path.read_text())
+                self.g = {
+                    int(k): {
+                        "agent": str(v["agent"]),
+                        "first": float(v["first"]),
+                        "last": float(v["last"]),
+                    }
+                    for k, v in raw.items()
+                }
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self.g = {}
+
+    def see(self, pgid: int, agent: str, now: float) -> None:
+        cur = self.g.get(pgid)
+        if cur and cur["agent"] == agent and now - cur["last"] <= SPAN_GAP_S:
+            cur["last"] = now
+        else:  # new, or the pgid was reused by another member's / a later group: a new span
+            self.g[pgid] = {"agent": agent, "first": now, "last": now}
+
+    def owner(self, pgid: int, started: float) -> str | None:
+        cur = self.g.get(pgid)
+        if cur and cur["first"] - SPAN_SLACK_S <= started <= cur["last"] + SPAN_SLACK_S:
+            return cur["agent"]
+        return None
+
+    def forget(self, now: float) -> None:
+        for k in [k for k, v in self.g.items() if now - v["last"] > GROUP_KEEP_S]:
+            del self.g[k]
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps({str(k): v for k, v in self.g.items()}))
+        os.replace(tmp, self.path)
+
+
+def find_orphans(
+    procs: list[Proc],
+    tags: dict[int, str],
+    owners: dict[str, str],
+    groups: Groups,
+    now: float,
+    min_age_s: float | None = None,
+    me: int | None = None,
+) -> list[Orphan]:
+    """Orphaned processes that provably belong to a member (`owners`: agent id -> team slug of this host's teams)."""
+    me = os.getpid() if me is None else me
+    min_age = ORPHAN_AGE_S if min_age_s is None else min_age_s
+    out = []
+    for p in procs:
+        if p.ppid != 1 or p.pid == me or p.age_s < min_age or kept(p.command):
+            continue
+        agent, proof = tags.get(p.pid), "env"
+        if agent not in owners:
+            agent, proof = groups.owner(p.pgid, now - p.age_s), "group"
+        if agent in owners:
+            out.append(Orphan(p.pid, agent, owners[agent], p.age_s, p.command, proof))
+    return out
+
+
+class Reaper:
+    """One sweep = learn the members' groups, find the orphans, TERM the new ones, KILL those that ignored it. The KILL is by pid after the
+    same pid was found again with the same command (a reused pid is a different process and is left alone)."""
+
+    def __init__(
+        self,
+        procs: Callable[[], list[Proc]] = read_procs,
+        tags: Callable[[], dict[int, str]] = read_tags,
+        kill: Callable[[int, int], None] = os.kill,
+        log: Callable[..., None] | None = None,
+        state: Path | None = None,
+    ):
+        self.procs, self.tags, self.kill, self._log = procs, tags, kill, log
+        self.groups = Groups(state)
+        self._termed: dict[int, tuple[str, float]] = {}  # pid -> (command, when TERM was sent)
+        self._tags: dict[int, str] = {}
+        self._tags_at = -1e9
+        self._no_env: set[int] = set()
+
+    def log(self, event: str, **kw: object) -> None:
+        if self._log:
+            self._log(event, **kw)
+
+    def _read_tags(self, procs: list[Proc], now: float) -> dict[int, str]:
+        claude = {p.pid for p in procs if identity.is_claude(p.command)}
+        if now - self._tags_at >= TAGS_EVERY_S or not claude <= self._tags.keys() | self._no_env:
+            self._tags, self._tags_at = self.tags(), now
+            self._no_env = {
+                pid for pid in claude if pid not in self._tags
+            }  # a claude whose env is hidden is not asked again each sweep
+        return self._tags
+
+    def learn(
+        self, procs: list[Proc], tags: dict[int, str], owners: dict[str, str], now: float
+    ) -> None:
+        """Remember the process group of everything that descends from a member's claude (and of anything else that carries the tag)."""
+        roots: dict[int, str] = {
+            p.pid: tags[p.pid]
+            for p in procs
+            if identity.is_claude(p.command) and tags.get(p.pid) in owners
+        }
+        for pid, agent in roots.items():
+            for p in descendants(procs, [pid]):
+                self.groups.see(p.pgid, agent, now)
+        for p in procs:
+            if tags.get(p.pid) in owners and p.ppid != 1:
+                self.groups.see(p.pgid, tags[p.pid], now)
+
+    def sweep(self, owners: dict[str, str], now: float) -> list[Orphan]:
+        procs = self.procs()
+        if not procs or not owners:
+            self._termed.clear()  # knows nothing: does nothing
+            return []
+        tags = self._read_tags(procs, now)
+        self.learn(procs, tags, owners, now)
+        self.groups.forget(now)
+        found = find_orphans(procs, tags, owners, self.groups, now)
+        self.groups.save()
+        still = {o.pid for o in found}
+        for pid in [p for p in self._termed if p not in still]:
+            del self._termed[pid]  # it ended (or is no longer provably an orphan)
+        done = []
+        for o in found:
+            sent = self._termed.get(o.pid)
+            if sent and sent[0] != o.command:  # same pid, another process: start over
+                del self._termed[o.pid]
+                sent = None
+            if sent is None:
+                self._signal(o, signal.SIGTERM)
+                self._termed[o.pid] = (o.command, now)
+                done.append(o)
+                self._said(o, "TERM")
+            elif now - sent[1] >= KILL_AFTER_S:
+                self._signal(o, signal.SIGKILL)
+                self._said(o, "KILL")
+        return done
+
+    def _said(self, o: Orphan, sig: str) -> None:
+        self.log(
+            "orphan_killed",
+            team=o.team,
+            member=o.agent,
+            pid=o.pid,
+            signal=sig,
+            proof=o.proof,
+            age_s=int(o.age_s),
+            command=o.command[:200],
+        )
+
+    def _signal(self, o: Orphan, sig: int) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            self.kill(o.pid, sig)
