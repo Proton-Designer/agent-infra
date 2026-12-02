@@ -198,6 +198,9 @@ class TeamSupervisor:
         self._refreshed: set[str] = (
             set()
         )  # adopted teams whose member files this process has rewritten
+        self._bin_fresh: set[str] = (
+            set()
+        )  # teams whose .agent-team/bin this process has brought up to date
 
     def _stop_for_teardown(self, spec: TeamSpec) -> None:
         if self.reg.status(spec.slug) is not None:
@@ -1236,9 +1239,20 @@ class TeamSupervisor:
                 self._tell(spec, m, text)
         self.log(f"hosted_{act.kind}", team=spec.slug, reason=act.reason)
 
+    def refresh_bin(self, spec: TeamSpec) -> None:
+        """Once per supervisor start (every deploy restarts it), bring EVERY team's `.agent-team/bin` (agent-job, the message hook, the
+        gates, hub-card) up to this code. Before, only adopted teams were refreshed: a console-made team kept the copies it was launched
+        with, so no later fix to agent-job or the hook ever reached it (ULM ran Dec 1 copies on Dec 2). Unchanged files are not rewritten."""
+        if spec.slug in self._bin_fresh or not spec.team_dir.is_dir():
+            return
+        launcher.install_bin(spec)
+        self._bin_fresh.add(spec.slug)
+        self.log("bin_refreshed", team=spec.slug)
+
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
+        self.refresh_bin(spec)
         if spec.adopted:
             if status == "running":
                 self.restore_adopted(spec, now)

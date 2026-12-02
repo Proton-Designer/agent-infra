@@ -121,3 +121,30 @@ def test_resume_of_a_stopped_team_brings_the_same_members_back(rig):
             for a, b in before.items()
         )
     )
+
+
+@needs_tmux
+def test_a_restarted_supervisor_brings_a_console_made_team_s_bin_up_to_date(rig):
+    """A team made in the console (not adopted) gets the current agent-job, hook and gates when the supervisor starts after a deploy,
+    not only the copies it was launched with."""
+    from hub_teams.supervisor import TeamSupervisor
+
+    assert rig.provision().ok
+    s = rig.spec()
+    assert not s.adopted
+    job = s.team_dir / "bin" / "agent-job"
+    hook = s.team_dir / "bin" / launcher.HOOK_SRC.name
+    rig.sup.tick()  # this supervisor's start: the team's bin is current
+    current_job, current_hook = job.read_bytes(), hook.read_bytes()
+    job.write_text("#!/usr/bin/env python3\n# the copy from launch day\n")
+    hook.write_text("# old hook\n")
+    rig.sup.tick()
+    assert job.read_text().endswith("launch day\n")  # the SAME process does not rewrite every tick
+    restarted = TeamSupervisor(
+        "mini", rig.hub, rig.reg, rig.launcher, rig.prov, rig.tmux, rig.usage, rig.projects, (rig.tmp,),
+        clock=lambda: rig.now, log=lambda e, k: rig.events.append((e, k)),
+    )  # fmt: skip
+    restarted.tick()
+    assert job.read_bytes() == current_job == launcher.JOBS_SRC.read_bytes()
+    assert hook.read_bytes() == current_hook
+    assert ("bin_refreshed", {"team": rig.slug}) in rig.events
