@@ -265,7 +265,7 @@
   drawOrgMaps(); doc.body.addEventListener("htmx:afterSwap", drawOrgMaps);
 
   // ---------------------------------------------------------------- New team wizard
-  var MODELS = ["opus", "sonnet", "haiku"], EFFORTS = ["low", "medium", "high", "max"];
+  var MODELS = ["fable", "opus", "sonnet", "haiku"], EFFORTS = ["low", "medium", "high", "max"];
   function slugify(s) { return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 31).replace(/^[^a-z]+/, ""); }
   function initWizard() {
     var f = $("#wiz"); if (!f || f.getAttribute("data-init")) return; f.setAttribute("data-init", "1");
@@ -380,7 +380,7 @@
       });
       drawPanel();
       var c = TT.counts(members);
-      $("[data-fine-count]", f).textContent = plural(c.total, "agent") + " · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku";
+      $("[data-fine-count]", f).textContent = plural(c.total, "agent") + " · " + c.fable + " Fable · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku";
     }
     function addTo(k) {
       var p = idx(k), r = TT.addChild(members, p, { role_key: "engineer", role_title: "New agent", model: "sonnet" });
@@ -454,7 +454,7 @@
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
       row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       var c = TT.counts(members), tr = el("div", "t-tree"); dl.appendChild(el("dt", null, "Agents"));
-      var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
+      var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.fable + " Fable · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
       drawTree(tr, members, { size: { w: 104, h: 30, gx: 8, gy: 22 }, node: compactNode });
       row("Creates", members.length + " hub identities, charter files in " + home.value + "/.agent-team/, a team room, and a tmux session team-" + slug.value);
       r.appendChild(dl);

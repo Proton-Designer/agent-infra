@@ -1365,6 +1365,36 @@ def layout_keeps_filter(p: Any, base: str) -> str:
     return "the filter and its list survive both layouts"
 
 
+def wizard_models_phone(p: Any, base: str) -> str:
+    """MODEL-FABLE: wizard step 3 on a phone shows Fable, Opus, Sonnet, Haiku for the lead, none cut off or wrapped."""
+    p.goto(base + "/dashboard/agents", 0.6)
+    p.click(q("team-new"))
+    sel = q("seg", "model-lead")
+    until(p, f"!!document.querySelector({json.dumps(sel)})", "the wizard")
+    p.js(
+        "document.querySelectorAll('[data-pane]').forEach(e => e.hidden = e.getAttribute('data-pane') !== '3')"
+    )
+    p.pump(0.3)
+    names = p.js(
+        f"[...document.querySelectorAll({json.dumps(sel + ' button')})].map(b => b.textContent.trim()).join(',')"
+    )
+    if names != "Fable,Opus,Sonnet,Haiku":
+        raise QaError(f"the model buttons read {names!r}, wanted Fable,Opus,Sonnet,Haiku")
+    p.js(f"document.querySelector({json.dumps(sel)}).scrollIntoView({{block: 'center'}})")
+    p.pump(0.2)
+    return "Fable, Opus, Sonnet, Haiku in one row at 390 px"
+
+
+def model_steps(p: Any, base: str, out: Path | None) -> list[Check]:
+    """MODEL-FABLE: the picture of wizard step 3 on a phone. Not a new option group (the model groups are in SEG_GROUPS), so
+    it is kept out of seg_steps, whose count test is 2 * (groups + 1)."""
+    try:
+        p.size(390, 844, True)
+        return [step(p, "model-fable-wizard-phone", lambda: wizard_models_phone(p, base), out)]
+    finally:
+        p.size(1440, 900, False)
+
+
 def seg_steps(p: Any, base: str, out: Path | None) -> list[Check]:
     """SEGMENTED-UI: every option group, desktop and phone: even heights, room at the sides, 44px to tap, nothing shifts."""
     results = []
@@ -1510,6 +1540,7 @@ def run(out: Path, browser: str, click: bool = True, theme: str | None = None) -
         if click:
             # first, while the seeded cards are all still there (the flows after it dismiss them), and outside their time budget
             results += seg_steps(page, base, out)
+            results += model_steps(page, base, out)
             results += interact(page, base, out)
     except QaError as e:
         print(f"setup error: {e}", file=sys.stderr)

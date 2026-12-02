@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 COLORS = ("green", "blue", "violet", "amber", "red", "teal", "slate", "pink")
-MODELS = ("opus", "sonnet", "haiku")
+MODELS = ("fable", "opus", "sonnet", "haiku")
 EFFORTS = ("low", "medium", "high", "max")
 STAGES = ("backlog", "in_progress", "blocked", "review", "complete")
 STAGE_LABEL = {
