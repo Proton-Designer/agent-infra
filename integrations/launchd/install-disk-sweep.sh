@@ -11,29 +11,35 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$REPO/integrations/launchd/lib.sh"
 AGENTS_DIR="${AGENTS_DIR:-$HOME/Library/LaunchAgents}"; LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 UV="${UV:-$(command -v uv || true)}"
-DEST="$AGENTS_DIR/$LABEL.plist"; UID_="$(id -u)"
+UID_="$(id -u)"
+LABELS="$LABEL $LABEL-leaks"  # the daily sweep and the 30-minute leak sweep (DISK-LEAK)
 
 case "${1:-}" in
   "")
     cat <<TXT
 Disk sweep: nothing was changed.
 1. see what it would remove: uv run python scripts/disk_sweep.py
-2. from the deploy checkout: integrations/launchd/install-disk-sweep.sh --load    (04:15 daily)
+2. from the deploy checkout: integrations/launchd/install-disk-sweep.sh --load    (04:15 daily, plus the 30-minute leak sweep)
 TXT
     ;;
   --load)
     [ -n "$UV" ] || { echo "uv not found" >&2; exit 1; }
     mkdir -p "$AGENTS_DIR" "$HOME/Library/Logs/agent-infra"
-    sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__UV__|$UV|g" "$REPO/integrations/launchd/$LABEL.plist" > "$DEST"
-    chmod 644 "$DEST"
-    [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$DEST" >/dev/null
-    launchd_reload "$LABEL" "$DEST" --scheduled || exit 1
-    echo "installed $LABEL (04:15 daily)"
+    for L in $LABELS; do
+      DEST="$AGENTS_DIR/$L.plist"
+      sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__UV__|$UV|g" "$REPO/integrations/launchd/$L.plist" > "$DEST"
+      chmod 644 "$DEST"
+      [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$DEST" >/dev/null
+      launchd_reload "$L" "$DEST" --scheduled || exit 1
+      echo "installed $L"
+    done
     ;;
   --uninstall)
-    "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
-    rm -f "$DEST"
-    echo "removed $LABEL"
+    for L in $LABELS; do
+      "$LAUNCHCTL" bootout "gui/$UID_/$L" 2>/dev/null || true
+      rm -f "$AGENTS_DIR/$L.plist"
+      echo "removed $L"
+    done
     ;;
   *) echo "usage: install-disk-sweep.sh [--load|--uninstall]" >&2; exit 2 ;;
 esac

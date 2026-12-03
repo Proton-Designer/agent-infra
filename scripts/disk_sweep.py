@@ -3,6 +3,9 @@
 
     python scripts/disk_sweep.py [--run]
 
+DISK-LEAK: `--leaks` (every 30 min, com.agent-infra.disk-sweep-leaks) only removes headless Edge's com.microsoft.edgemac.*
+folders and pytest runs (not the newest 3) untouched for an hour.
+
 Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
 pytest's numbered run folders in pytest-of-*, and task worktrees that are merged into main and clean (`git worktree
 remove`, never --force). Also trims colima's disk and ends test processes (fake_claude.py) older than 6 h, each by its pid.
@@ -27,6 +30,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from foundry.ship import worktrees
 
 STALE_S = 24 * 3600
+LEAK_S = (
+    3600  # DISK-LEAK: headless Edge's unpack folders and pytest's runs are rubbish after an hour
+)
+KEEP_RUNS = 3  # ... except the newest pytest runs, which someone may still be reading
+EDGE_PREFIX = "com.microsoft.edgemac."
 ORPHAN_S = 6 * 3600
 REPOS = (
     "dev/agent-infra",
@@ -91,22 +99,29 @@ def our_dirs(root: Path, uid: int) -> list[Path]:
     return out
 
 
-def stale_temp(root: Path, busy: set[str], now: float, uid: int) -> list[tuple[Path, int]]:
+def stale_temp(
+    root: Path, busy: set[str], now: float, uid: int, leaks_only: bool = False
+) -> list[tuple[Path, int]]:
+    """Folders to remove. Edge's unpack folders and pytest runs (not the newest KEEP_RUNS) go after LEAK_S; the rest of ours
+    after STALE_S (skipped when `leaks_only`, the frequent run)."""
     used = used_folders(busy)
-    candidates: list[tuple[Path, bool]] = []  # (folder, a pytest run)
+    candidates: list[tuple[Path, bool, float]] = []  # (folder, a pytest run, idle seconds needed)
     for p in our_dirs(root, uid):
         if p.name.startswith("com.apple"):
             continue
-        # pytest's own folder stays; its runs go one by one
-        if p.name.startswith("pytest-of-"):
-            candidates += [(run, True) for run in our_dirs(p, uid)]
-        else:
-            candidates.append((p, False))
+        if p.name.startswith(EDGE_PREFIX):
+            candidates.append((p, False, LEAK_S))
+        elif p.name.startswith("pytest-of-"):
+            # pytest's own folder stays; its runs go one by one, the newest few stay
+            runs = sorted(our_dirs(p, uid), key=lambda r: r.lstat().st_mtime, reverse=True)
+            candidates += [(run, True, LEAK_S) for run in runs[KEEP_RUNS:]]
+        elif not leaks_only:
+            candidates.append((p, False, STALE_S))
     out = []
-    for p, throwaway in candidates:
+    for p, throwaway, need in candidates:
         if str(p.resolve()) in used or str(p) in used:
             continue
-        size = idle(p, now - STALE_S, throwaway)
+        size = idle(p, now - need, throwaway)
         # an empty folder frees nothing, and macOS services keep empty ones here
         if size is not None and any(p.iterdir()):
             out.append((p, size))
@@ -178,6 +193,7 @@ def sweep(
     kill: Callable[[int, int], None] = os.kill,
     now: float | None = None,
     uid: int | None = None,
+    full: bool = True,
 ) -> None:
     now = time.time() if now is None else now
     uid = os.getuid() if uid is None else uid
@@ -187,7 +203,9 @@ def sweep(
         say("cannot tell what is in use (lsof failed): no folder is touched")
     else:
         freed = count = 0
-        for path, size in stale_temp(temp_root, open_paths, now, uid) if temp_root else []:
+        for path, size in (
+            stale_temp(temp_root, open_paths, now, uid, not full) if temp_root else []
+        ):
             if run_for_real:
                 shutil.rmtree(path, ignore_errors=True)
                 if path.exists():
@@ -196,11 +214,13 @@ def sweep(
             say(f"{verb} temp {path} ({size / 2**20:.0f} MiB)")
             freed, count = freed + size, count + 1
         say(f"temp: {verb} {count} folders, {freed / 2**30:.1f} GiB")
-        for repo in repos:
+        for repo in repos if full else []:
             for wt, why in stale_worktrees(repo, open_paths, now):
                 if not why and run_for_real:
                     why = worktrees.remove(repo, wt)
                 say(f"kept worktree {wt.path}: {why}" if why else f"{verb} worktree {wt.path}")
+    if not full:
+        return
     if command(["colima", "status"]).returncode == 0:
         trim = ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"]
         if not run_for_real:
@@ -224,13 +244,23 @@ def sweep(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="remove what builds leave behind")
     ap.add_argument("--run", action="store_true", help="really remove (default: only list)")
+    ap.add_argument(
+        "--leaks",
+        action="store_true",
+        help="only the quick sweep of Edge and pytest leftovers (every 30 min)",
+    )
     args = ap.parse_args(argv)
     # the system's own answer, never $TMPDIR: a wrong variable must not point a delete at a home folder
     told = _run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"]).stdout.strip()
     temp_root = Path(told).resolve() if "/var/folders/" in told else None
     home = Path.home()
     print(f"disk sweep, {'real run' if args.run else 'dry run: nothing is changed'}, {getpass.getuser()}, {time.strftime('%F %T')}")  # fmt: skip
-    sweep(args.run, temp_root, [home / r for r in REPOS if (home / r / ".git").is_dir()])
+    sweep(
+        args.run,
+        temp_root,
+        [home / r for r in REPOS if (home / r / ".git").is_dir()],
+        full=not args.leaks,
+    )
     return 0
 
 
