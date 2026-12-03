@@ -38,6 +38,13 @@ def make(path: Path, text: str = "x") -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _no_newest_runs_kept(monkeypatch):
+    """The older tests are about the 24 h rule and git checkouts: let every pytest run be a candidate. The keep-newest-3 rule
+    has its own test (DISK-LEAK)."""
+    monkeypatch.setattr(disk_sweep, "KEEP_RUNS", 0)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
@@ -285,3 +292,69 @@ def test_the_command_is_a_dry_run_by_default(monkeypatch, capsys):
     monkeypatch.setattr(disk_sweep, "sweep", lambda run, *a, **k: seen.append(run))
     assert disk_sweep.main([]) == 0 and disk_sweep.main(["--run"]) == 0
     assert seen == [False, True] and "nothing is changed" in capsys.readouterr().out
+
+
+def age(path: Path, hours: float) -> None:
+    """Make a folder and what is in it look `hours` old (its ctime cannot be set, so the test moves the clock instead)."""
+    t = time.time() - hours * 3600
+    for p in [path, *path.rglob("*")]:
+        os.utime(p, (t, t))
+
+
+def test_edge_and_pytest_leftovers_go_after_an_hour_and_the_newest_runs_stay(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk_sweep, "KEEP_RUNS", 3)
+    tmp = tmp_path / "T"
+    edge_old = make(tmp / "com.microsoft.edgemac.msedge_url_fetcher_1" / "unpacked").parent
+    other = make(tmp / "eng1-rot-1" / "hub.db").parent  # not a leak: the 24 h rule
+    runs = [make(tmp / "pytest-of-me" / f"pytest-{n}" / "f").parent for n in range(1, 6)]
+    for n, run in enumerate(
+        runs
+    ):  # pytest-1 oldest ... pytest-5 newest, all but the last long idle
+        age(run, 10 - n)
+    age(edge_old, 5)
+    age(other, 5)
+    # the clock is 2 h on, so everything is past the hour
+    later = time.time() + 2 * 3600
+    lines: list[str] = []
+    quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731
+    disk_sweep.sweep(True, tmp, [], say=lines.append, busy=lambda: set(), command=quiet, now=later, full=False)  # fmt: skip
+    assert not edge_old.exists()
+    assert other.exists()  # a leaks run never touches the 24 h kind
+    kept = sorted(r.name for r in runs if r.exists())
+    assert kept == ["pytest-3", "pytest-4", "pytest-5"]  # the newest 3 stay, the two older go
+    assert (tmp / "pytest-of-me").is_dir()
+
+
+def test_a_leak_touched_within_the_hour_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk_sweep, "KEEP_RUNS", 0)
+    tmp = tmp_path / "T"
+    fresh = make(tmp / "com.microsoft.edgemac.msedge_url_fetcher_9" / "u").parent
+    run = make(tmp / "pytest-of-me" / "pytest-1" / "f").parent
+    lines: list[str] = []
+    quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731
+    disk_sweep.sweep(True, tmp, [], say=lines.append, busy=lambda: set(), command=quiet, now=time.time() + 1800, full=False)  # fmt: skip
+    assert fresh.exists() and run.exists()
+    disk_sweep.sweep(True, tmp, [], say=lines.append, busy=lambda: set(), command=quiet, now=time.time() + 2 * 3600, full=False)  # fmt: skip
+    assert not fresh.exists() and not run.exists()
+
+
+def test_a_leaks_run_skips_worktrees_colima_and_test_processes(repo, tmp_path):
+    done = worktree(repo, "done")
+    calls: list[list[str]] = []
+
+    def command(args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    disk_sweep.sweep(True, tmp_path / "none", [repo], say=lambda _: None, busy=lambda: set(), command=command, now=time.time() + 3 * DAY, full=False)  # fmt: skip
+    assert done.exists() and calls == []
+
+
+def test_the_leaks_plist_is_a_valid_30_minute_job():
+    import plistlib
+
+    p = plistlib.loads(
+        (ROOT / "integrations/launchd/com.agent-infra.disk-sweep-leaks.plist").read_bytes()
+    )
+    assert p["StartInterval"] == 1800 and p["ProgramArguments"][-2:] == ["--run", "--leaks"]
+    assert p["Label"] == "com.agent-infra.disk-sweep-leaks"

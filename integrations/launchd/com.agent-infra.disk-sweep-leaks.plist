@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Quick disk sweep (DISK-LEAK) every 30 min: the quick mode of scripts/disk_sweep.py removes headless Edge unpack folders and
+     old pytest runs only. No KeepAlive: it is a job. Install: integrations/launchd/install-disk-sweep.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.disk-sweep-leaks</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--frozen</string>
+    <string>--no-dev</string>
+    <string>python</string>
+    <string>scripts/disk_sweep.py</string>
+    <string>--run</string>
+    <string>--leaks</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/disk-sweep-leaks.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/disk-sweep-leaks.log</string>
+</dict>
+</plist>

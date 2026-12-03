@@ -569,14 +569,25 @@ class Page:
             self.ws.close()
 
 
+def browser_args(exe: str, prof: Path, port: int) -> list[str]:
+    """DISK-LEAK: without the two --disable flags every launch runs Edge's component updater, which unpacks ~150 MB into a
+    new temp folder that a killed browser never removes."""
+    return [exe, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={prof}", "--no-first-run",
+            "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
+            "--disable-component-update", "--disable-background-networking", "about:blank"]  # fmt: skip
+
+
 def start_browser(exe: str, tmp: Path, port: int) -> subprocess.Popen[bytes]:
     prof = tmp / "profile"
     prof.mkdir()
     log = open(tmp / "browser.log", "wb")  # noqa: SIM115
+    scratch = (
+        tmp / "browser-tmp"
+    )  # DISK-LEAK: the browser's own temp folders land here and go with the test's folder
+    scratch.mkdir(exist_ok=True)
     return subprocess.Popen(  # noqa: S603
-        [exe, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={prof}", "--no-first-run",
-         "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync", "about:blank"],
-        stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+        browser_args(exe, prof, port),
+        stdout=log, stderr=log, stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": str(scratch)},
     )  # fmt: skip
 
 
