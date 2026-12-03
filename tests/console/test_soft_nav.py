@@ -54,7 +54,7 @@ TABS = (("Work", "/dashboard/work"), ("Chat", "/dashboard/channels"), ("Agents",
 H1 = "document.querySelector('.top h1').textContent"
 
 
-def until(p: Any, expr: str, what: str, timeout: float = 20.0) -> Any:
+def until(p: Any, expr: str, what: str, timeout: float = 90.0) -> Any:
     end = time.monotonic() + timeout
     while True:
         got = p.js(expr)
@@ -79,7 +79,9 @@ class Bounded(qa.Page):
     """A page whose scripts lock up (a pile of handlers left behind) answers nothing while network events keep coming: the
     plain client would wait for ever, this one fails after DEADLINE_S."""
 
-    DEADLINE_S = 150.0
+    DEADLINE_S = (
+        900.0  # a lock-up is caught by this; a busy machine (65 load on 12 cores) must not trip it
+    )
 
     def __init__(self, port: int) -> None:
         self.end = time.monotonic() + self.DEADLINE_S
@@ -217,7 +219,7 @@ async def test_tabs_swap_the_content_in_a_browser(live):
     def say() -> None:
         asyncio.run_coroutine_threadsafe(
             add_message(h, "ayman", body="after the swap", publish_to=["ayman"]), loop
-        ).result(10)
+        ).result(90)
 
     await asyncio.to_thread(drive, exe, live.base, h.admin, say)
 
@@ -255,13 +257,15 @@ async def test_the_setup_page_is_not_held_by_its_probe(hub):
     state = hub.app.state
     state.setup_probe = slow
     state._state.pop("setup_remote_state", None)
-    started = time.monotonic()
-    assert (
-        await setup.remote_state(state, setup.PAGE_WAIT_S) == {}
-    )  # nothing known yet: a moment, then "unknown"
-    assert time.monotonic() - started < 2
+    # nothing known yet: a moment, then "unknown". The probe is never released here, so coming back at all proves the
+    # page is not held by it; the wait is for the condition, not a budget sized for an idle machine
+    assert await asyncio.wait_for(setup.remote_state(state, setup.PAGE_WAIT_S), 60) == {}
+    # the probe is still running: the answer did not wait for it (a page held by its probe comes back only when the probe's own
+    # time limit ends it). This is the condition, so it holds on an idle or a busy machine alike
+    assert not state.setup_remote_state["task"].done()
     c = await login(hub)
-    assert (await asyncio.wait_for(c.get("/dashboard/setup"), 3)).status_code == 200
+    assert (await asyncio.wait_for(c.get("/dashboard/setup"), 60)).status_code == 200
+    assert not state.setup_remote_state["task"].done()
     release.set()
     await state.setup_remote_state["task"]
     old = state.setup_remote_state["val"]

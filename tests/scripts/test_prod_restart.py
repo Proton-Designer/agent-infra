@@ -265,6 +265,7 @@ def test_neo4j_is_only_restarted_when_bolt_answers_not_just_http(rig):
     )
 
 
+@pytest.mark.serial
 def test_a_hub_that_stops_cleanly_restarts_in_under_three_seconds_with_the_production_timings(rig):
     """Since eng2-hub-reload the hub stops in <2 s and frees its ports at once, so `prod.sh restart hub` has nothing to wait out: with
     the real poll/verify defaults the script itself must add no hidden sleeps (guard against a regression to the ~35-45 s reloads)."""
