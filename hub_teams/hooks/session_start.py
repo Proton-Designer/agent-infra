@@ -17,13 +17,16 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES = 6000, 6000, 4000, 3000
+CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES, CAP_BRIEF = 8000, 6000, 4000, 3000, 6000
 
 
 def read(p: Path, cap: int) -> str:
     try:
         t = p.read_text()
-    except OSError:
+    except (
+        OSError,
+        ValueError,
+    ):  # unreadable or not UTF-8: that section is left out, never the whole hook
         return ""
     return t if len(t) <= cap else t[:cap] + "\n[...truncated]"
 
@@ -114,6 +117,10 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
             or "(missing: ask your parent for the team charter)"
         )
     )
+    brief = read(team_dir / "OWNER-BRIEF.md", CAP_BRIEF)
+    # TEAM-WORKFLOW rule 6: the owner's words, at every start and after every compaction
+    if brief.strip():
+        parts.append("## OWNER-BRIEF (the owner's orders and remarks, in his words)\n" + brief)
     plan = read(team_dir / f"RESUME_PLAN-{agent}.md", CAP_PLAN)
     parts.append(
         "## Your RESUME_PLAN (continue from its exact next step; idle means stay idle)\n"
@@ -174,11 +181,17 @@ def main() -> int:
     event = payload.get("source") or "startup"
     team_dir = Path(os.environ.get("AGENT_TEAM_DIR", "")).expanduser()
     agent = os.environ.get("AGENT_TEAM_AGENT", "")
-    record_session(team_dir, agent, str(payload.get("session_id") or ""))
-    tasks = open_tasks(
-        os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
-    )
-    text = build(event, team_dir, agent, tasks)
+    try:
+        record_session(team_dir, agent, str(payload.get("session_id") or ""))
+        tasks = open_tasks(
+            os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
+        )
+        text = build(event, team_dir, agent, tasks)
+    except Exception as e:  # noqa: BLE001  one bad file must never leave an agent with no context at all
+        text = (
+            f"TEAM SESSION ({event}). Grounding could not be fully loaded ({type(e).__name__}); call my_role() and "
+            f"list_directives, and re-read .agent-team/TEAM.md yourself.\n\n{RULE}"
+        )
     index = brain_index(event, os.environ.get("HUB_TOKEN", ""))
     if index:
         text += "\n\n" + index

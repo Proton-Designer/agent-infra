@@ -1255,8 +1255,21 @@ class TeamSupervisor:
             launcher.install_bin(spec)
         except OSError as e:
             self.log("bin_refresh_failed", team=spec.slug, error=str(e)[:200])
+        else:
+            self.log("bin_refreshed", team=spec.slug)
+        self.refresh_charter(spec)  # a bin that cannot be refreshed does not hold back the rules
+
+    def refresh_charter(self, spec: TeamSpec) -> None:
+        """TEAM-WORKFLOW: once per supervisor start, regenerate every team's rule files (TEAM.md, ROLE, ADOPTED.md, the managed
+        CLAUDE.md block, a missing OWNER-BRIEF.md; never directives.json or hierarchy.json) so a rule added to the template reaches teams that already exist. Idempotent: nothing
+        changed, nothing rewritten; a failure is logged and never costs the team its supervision."""
+        try:
+            changed = charter.refresh_rules(spec)
+        except (OSError, ValueError) as e:
+            self.log("charter_refresh_failed", team=spec.slug, error=str(e)[:200])
             return
-        self.log("bin_refreshed", team=spec.slug)
+        if changed:
+            self.log("charter_refreshed", team=spec.slug, files=changed[:12])
 
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
