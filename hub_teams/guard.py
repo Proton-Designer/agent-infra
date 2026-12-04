@@ -51,7 +51,12 @@ DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j",
 HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
 BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
 HEADLESS_IDLE_S = 600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
-HEADLESS_NOISE_S = 0.2  # CPU seconds the browser's whole tree may add between two sweeps and still count as idle (a settled Edge ticks)
+# An idle headless Edge is never silent: measured on this Mini, a 27-process tree added 0.2-0.5 CPU s per 5 s even after 9 minutes
+# (about 8% of a core), so "no CPU change" never holds for a browser nobody is using. Use shows as a BURST (a page load, a screenshot) or as
+# a higher average, so: one sweep adding more than HEADLESS_SPIKE_S restarts the clock, and the average over the window must stay under
+# HEADLESS_MEAN_CORES (a busier browser is not idle; its clock restarts at the end of the window).
+HEADLESS_SPIKE_S = 1.0
+HEADLESS_MEAN_CORES = 0.15
 TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
 HEADLESS_RE = re.compile(r"(?:^|\s)--headless(?:=\S*)?(?=\s|$)")
 PROFILE_RE = re.compile(r"--user-data-dir=(.*?)(?=\s--|$)")
@@ -363,9 +368,8 @@ class Reaper:
         ] = {}  # pid -> agent, everything below a member's claude at the last sweep
         self.clients: Callable[[int], set[int] | None] = client_pids
         self.cputime: Callable[[], dict[int, float]] = read_cputime
-        self._hl_idle: dict[
-            int, tuple[float, float, float]
-        ] = {}  # pid -> (start time, idle since, tree CPU at the last sweep)
+        # pid -> (start time, idle since, each tree pid's CPU at the last sweep, CPU the tree spent since "idle since")
+        self._hl_idle: dict[int, tuple[float, float, dict[int, float], float]] = {}
         self._hl_termed: dict[int, tuple[str, float]] = {}
 
     def log(self, event: str, **kw: object) -> None:
@@ -476,8 +480,8 @@ class Reaper:
     def sweep_headless(self, now: float, procs: list[Proc] | None = None) -> list[Headless]:
         """HEADLESS-ORPHAN: end a headless browser (temp profile) that nothing owns any more: parent is launchd, older than
         HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own
-        tree holds a connection to its debugging port and its whole tree adds no CPU beyond HEADLESS_NOISE_S per sweep. Any client or CPU
-        tick restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
+        tree holds a connection to its debugging port and its whole tree shows no burst (HEADLESS_SPIKE_S in one sweep) and averages under HEADLESS_MEAN_CORES. Any
+        client or burst restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
         proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
         procs = self.procs() if procs is None else procs
         if not procs:
@@ -499,20 +503,33 @@ class Reaper:
                 continue
             tree = {q.pid for q in descendants(procs, [p.pid])}
             holders = self.clients(h.port) if h.port else set()
-            if holders is None or holders - tree or not all(pid in cpu for pid in tree):
+            if holders is None or holders - tree or p.pid not in cpu:
                 self._hl_idle.pop(p.pid, None)  # a client is attached, or we cannot tell: in use
                 continue
-            used, start = sum(cpu[pid] for pid in tree), now - p.age_s
+            now_cpu = {
+                pid: cpu[pid] for pid in tree if pid in cpu
+            }  # a helper that ended between the two reads is simply gone
+            start = now - p.age_s
             state = self._hl_idle.get(p.pid)
             if (
                 state is None or abs(state[0] - start) > 30.0
             ):  # first time seen, or a reused pid: the clock starts now
-                state = (start, now, used)
-            elif (
-                used - state[2] > HEADLESS_NOISE_S
-            ):  # it did something since the last sweep: the clock restarts
-                state = (start, now, used)
-            self._hl_idle[p.pid] = (state[0], state[1], used)
+                state = (start, now, now_cpu, 0.0)
+            else:
+                known = {
+                    pid: c for pid, c in state[2].items() if pid in tree
+                } | now_cpu  # a missed read keeps its last value
+                delta = sum(max(0.0, c - state[2].get(pid, 0.0)) for pid, c in now_cpu.items())
+                spent = state[3] + delta
+                if delta > HEADLESS_SPIKE_S:  # a burst: somebody is using it, the clock restarts
+                    state = (start, now, known, 0.0)
+                elif now - state[1] >= HEADLESS_IDLE_S and spent > HEADLESS_MEAN_CORES * (
+                    now - state[1]
+                ):
+                    state = (start, now, known, 0.0)  # busy on average: not idle, a new window
+                else:
+                    state = (start, state[1], known, spent)
+            self._hl_idle[p.pid] = state
             if now - state[1] >= HEADLESS_IDLE_S:
                 found.append(h)
         for pid in [k for k in self._hl_idle if k not in seen]:

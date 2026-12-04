@@ -134,7 +134,9 @@ def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise()
                 if what == "client":
                     attached["on"] = True
                 else:
-                    cpu[86828] += 1.0
+                    cpu[86828] += (
+                        2.0  # a page load or a screenshot: more than guard.HEADLESS_SPIKE_S in one sweep
+                    )
             else:
                 attached["on"] = False
 
@@ -145,15 +147,41 @@ def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise()
         assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, (what, later)
 
 
-def test_cpu_noise_below_the_threshold_does_not_count_as_use():
+def test_an_idle_edge_that_ticks_like_a_real_one_is_still_reaped():
+    """Measured on the Mini: an idle headless Edge tree adds 0.2-0.5 CPU s per 5 s (~8% of a core) even after 9 minutes."""
     sent: list = []
     cpu = {86828: 5.0}
     r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
 
     def tick(t):
-        cpu[86828] += guard.HEADLESS_NOISE_S / 2  # a settled Edge ticks a little each sweep
+        cpu[86828] += 0.4
 
     assert drive(r, T0, 605, each=tick) == [T0 + 600]
+
+
+def test_a_browser_that_is_busy_on_average_is_never_taken_for_idle():
+    """No single burst, but 0.9 CPU s per 5 s (18% of a core) for ever: someone is using it."""
+    sent: list = []
+    cpu = {86828: 5.0}
+    r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
+
+    def work(t):
+        cpu[86828] += 0.9
+
+    assert drive(r, T0, 2400, each=work) == [] and sent == []
+
+
+def test_a_helper_that_ends_between_the_two_reads_does_not_restart_the_clock():
+    sent: list = []
+    procs = [P(7, 1, edge()), P(8, 7, "Microsoft Edge Helper --type=gpu-process")]
+    r = reaper(procs, lambda port: set(), sent)
+    cpus = {7: 3.0, 8: 2.0}
+    r.cputime = lambda: {
+        pid: c
+        for pid, c in cpus.items()
+        if pid == 7 or r.clock["t"] == T0 or r.clock["t"] % 20 != 0
+    }  # the helper's read is missing every 20 s after the first sweep
+    assert drive(r, T0, 605) == [T0 + 600]
 
 
 def test_a_reused_pid_starts_a_new_clock_and_unknown_cpu_or_clients_reap_nothing():
