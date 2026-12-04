@@ -64,7 +64,55 @@ async def test_a_message_the_session_proved_it_displayed_ends_its_ladder_item_an
     got = await items(hub)
     assert got[(E1, shown)]["done_at"] is not None  # carried by the channel: settled
     assert got[(E1, other)]["done_at"] is None  # nothing proved for this one: still climbing
+    assert "1" in got[(E1, shown)]["fired"].split(
+        ","
+    )  # rung 1 is stamped on the proof, never at open
+    assert "1" not in got[(E1, other)]["fired"].split(",")  # and never on a message nothing proved
 
 
 async def _id(hub, seq: int) -> str:
     return (await hub.db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,)))["id"]
+
+
+async def test_a_registered_session_that_never_showed_anything_is_named_once_messages_are_old_enough(
+    hub,
+):
+    """The command line says registered; only a message shown in the session confirms it (a plugin not enabled reads like this)."""
+    base = await ready(hub)
+    room = await dm(hub, LEAD, E1)
+    await add_message(hub, LEAD, room=room)
+    await ladder.sweep(hub.db, base + timedelta(seconds=5))
+    await put_report(hub, E1, base)
+    assert (
+        await channel_state.problems(hub.db, base + timedelta(seconds=60)) == []
+    )  # too soon to say
+    later = base + timedelta(seconds=channel_state.UNCONFIRM_S + 60)
+    await put_report(hub, E1, later)  # a fresh report: it is still alive
+    bad = await channel_state.problems(hub.db, later)
+    assert [p["why"] for p in bad] == [
+        "registered by its command line, but no message was ever shown in it"
+    ]
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,'x')",
+            (f"displayed:{E1}", json.dumps(["01HXXXXXXXXXXXXXXXXXXXXXXX"])),
+        )
+    assert await channel_state.problems(hub.db, later) == []  # one shown message confirms it
+
+
+async def put_report(hub, agent: str, at) -> None:
+    """What PUT /v1/agents/me/channel stores, for an agent this fixture has no token for."""
+    value = json.dumps(
+        {
+            "wanted": True,
+            "registered": True,
+            "via": "plugin",
+            "reason": "",
+            "at": at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        }
+    )
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,'x') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"channel:{agent}", value),
+        )

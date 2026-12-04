@@ -69,7 +69,7 @@ async def test_each_rung_fires_once_in_order_and_ends_in_ayman_s_card(hub):
     assert await ladder.sweep(hub.db, base + timedelta(seconds=5)) == []
     taken = [x for step in await climb(hub, base) for x in step]
     assert taken == [(seq, E1, 2), (seq, E1, 3), (seq, E1, 4), (seq, E1, 5)]
-    assert (await items(hub))[(E1, seq)]["fired"] == "1,2,3,4,5"
+    assert (await items(hub))[(E1, seq)]["fired"] == "2,3,4,5"
     assert await ladder.collect_doorbells(hub.db, [E1], base + timedelta(seconds=RUNGS[1] + 5)) == [
         E1
     ]
@@ -109,7 +109,7 @@ async def test_reading_or_replying_stops_the_ladder(hub):
     await add_message(hub, E1, room=room)  # an answer, though the cursor was never moved
     later = [x for step in await climb(hub, base, RUNGS[1:]) for x in step]
     assert [x for x in later if x[0] == first] == []
-    assert (await items(hub))[(E1, first)]["fired"] == "1,2"
+    assert (await items(hub))[(E1, first)]["fired"] == "2"
 
 
 async def test_only_what_is_for_the_reader_climbs(hub):

@@ -83,3 +83,16 @@ def test_claude_hub_is_a_channel_session_only_when_the_file_allows_it(tmp_path):
         run_wrapper(tmp_path, f).strip()
         == "push=1 args=--channels plugin:agent-hub@agent-infra --model sonnet"
     )
+
+
+def test_the_installer_never_flips_an_explicit_channels_off(tmp_path):
+    f = tmp_path / "managed.json"
+    f.write_text(json.dumps({"channelsEnabled": False, "other": 1}))
+    r = subprocess.run(
+        ["bash", str(INSTALL)],
+        env={**os.environ, "MANAGED_SETTINGS": str(f)},
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 2 and "explicitly false" in r.stdout
+    assert json.loads(f.read_text()) == {"channelsEnabled": False, "other": 1}  # untouched

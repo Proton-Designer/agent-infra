@@ -60,3 +60,19 @@ def test_a_session_that_never_asked_for_push_is_not_wanted():
 def test_a_harness_without_a_claude_above_it_pushes_as_it_always_did():
     r = detect(ON, 10, lambda pid: (0, "some other process"))
     assert (r.wanted, r.registered) == (True, True)
+
+
+def test_a_server_started_by_a_test_runner_inside_an_agent_pane_does_not_read_that_panes_claude():
+    """eng2 MUST: pytest inside a Claude pane: the nearest `claude` has no --channels flag, but it did not start this server."""
+    table = {
+        10: (20, "/venv/bin/python -m pytest tests/hub_channel"),
+        20: (30, "-zsh"),
+        30: (1, "/x/claude --model sonnet"),
+    }
+    r = detect(ON, 10, lambda pid: table.get(pid, (0, "")))
+    assert (r.wanted, r.registered) == (
+        True,
+        True,
+    )  # nothing of Claude Code's started it: it pushes as the harness always did
+    table[10] = (30, "uv run python -m hub_channel")  # the real chain: uv, then Claude
+    assert detect(ON, 10, lambda pid: table.get(pid, (0, ""))).registered is False

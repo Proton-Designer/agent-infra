@@ -50,6 +50,12 @@ def managed_problem(path: Path | None = None) -> str:
     return ""
 
 
+# What may sit between the server and the Claude that started it: the launcher (`uv run ...`) and shell wrappers. Anything else (a pytest
+# process, a script, another service) means something other than Claude Code started us, however far up a `claude` is: a test run inside
+# an agent's pane must not read that pane's own Claude flags as ours.
+WRAPPERS = frozenset({"uv", "uvx", "env", "nice", "sh", "bash", "zsh", "node"})
+
+
 def _claude_command(pid: int, parents: Parents) -> str:
     for _ in range(6):
         if pid <= 1:
@@ -57,6 +63,8 @@ def _claude_command(pid: int, parents: Parents) -> str:
         up, command = parents(pid)
         if _is_claude(command):
             return command
+        if Path((command.split() or [""])[0]).name not in WRAPPERS:
+            break
         pid = up
     return ""
 

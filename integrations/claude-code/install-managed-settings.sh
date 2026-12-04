@@ -12,6 +12,9 @@ import json, os, sys, tempfile
 want = json.load(open(sys.argv[1]))
 path = sys.argv[2]
 have = json.load(open(path)) if os.path.exists(path) else {}
+if have.get("channelsEnabled") is False:  # the owner turned channels off on purpose here: report, never flip it
+    print(f"{path}: channelsEnabled is explicitly false. Not changed (set it to true yourself to allow the agent-hub channel).")
+    sys.exit(2)
 have["channelsEnabled"] = True
 allow = have.setdefault("allowedChannelPlugins", [])
 for entry in want["allowedChannelPlugins"]:

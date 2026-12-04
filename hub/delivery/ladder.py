@@ -110,7 +110,7 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
                 r["sender_id"],
                 r["created_at"],
                 LAST_RUNG - 1 if cloud else 1,  # a pull-only app has no rung but the last
-                "" if cloud else "1",
+                "",  # CHANNEL-PLUGIN: rung 1 (the push) is stamped only on proof that it reached the session (channel_state.settle_shown)
                 _iso(_parse(r["created_at"]) + timedelta(seconds=wait)),
             ),
         )

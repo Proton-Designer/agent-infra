@@ -21,6 +21,9 @@ from hub.db.conn import Database
 from hub.db.util import now
 
 REPORT_S = 60
+UNCONFIRM_S = (
+    600  # messages this old, and none ever shown in the session: the channel is not carrying
+)
 STALE_S = (
     4 * REPORT_S
 )  # a live session reports every REPORT_S: four missed reports = it is gone or wedged
@@ -71,7 +74,33 @@ async def problems(db: Database, at: datetime | None = None) -> list[dict[str, s
             out.append({"agent": agent, "why": s.get("reason") or "not registered"})
         elif at - _t(s["at"]) > timedelta(seconds=STALE_S):
             out.append({"agent": agent, "why": "no report for over 4 minutes"})
+        elif await _unconfirmed(db, agent, at):
+            out.append(
+                {
+                    "agent": agent,
+                    "why": "registered by its command line, but no message was ever shown in it",
+                }
+            )
     return out
+
+
+async def _unconfirmed(db: Database, agent: str, at: datetime) -> bool:
+    """The command line says registered, but the channel never carried anything the session could show: the agent has had messages
+    for UNCONFIRM_S and its hooks never reported one displayed (a plugin that is not enabled or is blocked reads like this)."""
+    shown = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"displayed:{agent}",))
+    if shown and json.loads(shown["value"]):
+        return False
+    old = (
+        (at - timedelta(seconds=UNCONFIRM_S))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    return (
+        await db.fetchone(
+            "SELECT 1 FROM ladder_items WHERE agent_id=? AND created_at < ? LIMIT 1", (agent, old)
+        )
+        is not None
+    )
 
 
 async def line(db: Database, at: datetime | None = None) -> str:
@@ -80,7 +109,10 @@ async def line(db: Database, at: datetime | None = None) -> str:
     if not bad:
         return ""
     names = ", ".join(f"{p['agent']} ({p['why']})" for p in bad[:5])
-    return f"Channel not live where it should be: {names}. Those sessions keep the doorbell and hook drain."
+    return (
+        f"Channel not live where it should be: {names}. Those sessions keep the doorbell and hook drain. "
+        "(Registration is read from the session's command line; a plugin that is not enabled still reads as registered.)"
+    )
 
 
 async def settle_shown(db: Database, c: Any, at: datetime) -> int:
@@ -93,7 +125,8 @@ async def settle_shown(db: Database, c: Any, at: datetime) -> int:
         if not ids:
             continue
         cur = await c.execute(
-            "UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND agent_id=?"
+            "UPDATE ladder_items SET done_at=?, due_at=NULL, fired=CASE WHEN fired='' THEN '1' ELSE fired || ',1' END"
+            " WHERE done_at IS NULL AND agent_id=?"
             " AND seq IN (SELECT seq FROM messages WHERE id IN (SELECT value FROM json_each(?)))",
             (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), agent, json.dumps(ids)),
         )
