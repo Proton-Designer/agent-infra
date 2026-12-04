@@ -27,6 +27,7 @@ class AgentExists(ApiError):
 
 class HubApi(Protocol):
     def list_requested_runs(self, host: str) -> list[dict[str, Any]]: ...
+    def doorbells(self, host: str) -> list[str]: ...
     def get_spec(self, run_id: str) -> dict[str, Any]: ...
     def claim_run(self, run_id: str, claimed_by: str) -> dict[str, Any]: ...
     def step(self, run_id: str, step: str, state: str, detail: str = "") -> None: ...
@@ -96,6 +97,11 @@ class HttpHubApi:
         return self._req(
             "GET", "/v1/provision-runs", params={"state": "requested", "host": host}
         ).get("runs", [])
+
+    def doorbells(self, host: str) -> list[str]:
+        """WAKE-IDLE-FAST: members the hub asks this host to ring now."""
+        got = self._req("GET", "/v1/doorbells", params={"host": host}).get("doorbells", [])
+        return [str(a) for a in got] if isinstance(got, list) else []
 
     def get_spec(self, run_id: str) -> dict[str, Any]:
         return self._req("GET", f"/v1/provision-runs/{quote(run_id, safe='')}/spec")

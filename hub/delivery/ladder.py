@@ -33,6 +33,7 @@ log = logging.getLogger("hub.ladder")
 TIMEOUTS = {1: 30, 2: 120, 3: 300, 4: 600}
 CLOUD_TTL_S = 4 * 3600
 LAST_RUNG = 5
+FAST_REPORT_S = 120  # WAKE-IDLE-FAST: the host's last look at the member's pane is this recent, or it is not "known idle"
 DOORBELL_STALE_S = 120  # a request the host did not collect in time is dropped
 DOORBELL_GAP_S = 300  # at most one doorbell per agent in this window
 QUIET_RETRY_S = 60  # a doorbell held by the agent's rules is tried again
@@ -144,6 +145,45 @@ async def may_ring(db: Any, agent_id: str) -> bool:
     return member["state"] == "idle"
 
 
+async def known_idle_no_channel(db: Any, agent_id: str, at: datetime) -> bool:
+    """WAKE-IDLE-FAST: a team member that is idle (hook beacon or the host's pane reading, both fresh enough to trust) and has no
+    live push channel (team sessions run without channels): rungs 1 and 2 cannot reach it (the push goes nowhere, the hook drain
+    waits for a next turn that never starts), so the doorbell is the only thing that can, and waiting 150 s for it was the delay
+    Ayman saw. Busy members and members with a live channel keep the ladder as it is."""
+    if not await may_ring(db, agent_id):
+        return False
+    row = await db.fetchone(
+        "SELECT s.reported_at, p.connected, p.connection_kind FROM team_members m"
+        " LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
+        " LEFT JOIN presence p ON p.agent_id=m.agent_id WHERE m.agent_id=? AND m.removed_at IS NULL",
+        (agent_id,),
+    )
+    if row is None or (row["connected"] and row["connection_kind"] == "channel"):
+        return False
+    try:
+        seen = _parse(row["reported_at"])
+    except (TypeError, ValueError):
+        return False
+    return (at - seen).total_seconds() <= FAST_REPORT_S
+
+
+async def _fast_track(db: Database, at: datetime) -> None:
+    """Items of known-idle channel-less members skip the two waits that cannot help: they go to rung 2 now, so the next step is the
+    doorbell (still held by may_ring, the gap and the host's own pane check)."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT agent_id FROM ladder_items WHERE done_at IS NULL AND rung=1 AND due_at > ?",
+        (_iso(at),),
+    )
+    for r in rows:
+        if not await known_idle_no_channel(db, r["agent_id"], at):
+            continue
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE ladder_items SET rung=2, fired='1,2', due_at=? WHERE agent_id=? AND done_at IS NULL AND rung=1 AND due_at > ?",
+                (_iso(at), r["agent_id"], _iso(at)),
+            )
+
+
 async def _doorbell_free_at(db: Any, agent_id: str, at: datetime) -> str | None:
     """When the next doorbell may be asked for, or None if now. None also while one is still waiting to be collected."""
     row = await db.fetchone(
@@ -161,6 +201,8 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
     taken: list[tuple[int, str, int]] = []
     async with db.write() as c:
         await _enrol(db, c, at)
+    await _fast_track(db, at)
+    async with db.write() as c:
         await c.execute(
             f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
             (_iso(at),),
@@ -273,6 +315,17 @@ async def collect_doorbells(
     return out
 
 
+async def collect_for_host(db: Database, host: str, at: datetime | None = None) -> list[str]:
+    """WAKE-IDLE-FAST: the doorbells to ring on this machine NOW, for the supervisor's one-second poll (the 30 s state report is
+    too slow for them). The same hand-out as the report's: each request once, judged again at this moment."""
+    rows = await db.fetchall(
+        "SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status='running' AND t.host=?"
+        " WHERE m.removed_at IS NULL",
+        (host,),
+    )
+    return await collect_doorbells(db, sorted({r["agent_id"] for r in rows}), at)
+
+
 async def _retrying(db: Database, agent_id: str) -> bool:
     """A doorbell of this agent was skipped and is waiting for its next try (or is out for one): its items do not climb."""
     row = await db.fetchone(
@@ -374,7 +427,7 @@ async def forget(db: Database) -> None:
         await c.execute("DELETE FROM hub_state WHERE key=?", (CURSOR_KEY,))
 
 
-async def loop(db: Database, every_s: float = 5.0) -> None:
+async def loop(db: Database, every_s: float = 2.0) -> None:
     while True:
         try:
             await sweep(db)

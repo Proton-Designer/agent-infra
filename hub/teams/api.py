@@ -712,6 +712,24 @@ async def pending_runs(
     return {"runs": await provision.pending(db, ctx, state=state, host=host, team=team)}
 
 
+@router.get("/v1/doorbells")
+async def host_doorbells(
+    request: Request,
+    host: str | None = None,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """WAKE-IDLE-FAST: the members of this machine's teams to ring now (polled by the supervisor every second, like the runs)."""
+    if not provision._can_drive(ctx):  # noqa: SLF001
+        raise HubError(403, "only a director/host identity can ask for doorbells")
+    if not _st(request).settings.wake_ladder:
+        return {"doorbells": []}
+    from hub.delivery import ladder
+
+    host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
+    return {"doorbells": await ladder.collect_for_host(db, host) if host else []}
+
+
 @router.get("/v1/provision-runs/{run_id}")
 async def get_run(
     run_id: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
