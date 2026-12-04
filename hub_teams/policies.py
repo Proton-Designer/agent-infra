@@ -49,8 +49,8 @@ TAIL_MAX_BYTES = (
     16 * 1024 * 1024
 )  # never the whole file (they reach 300 MB: read_text + splitlines was 1.9 GB of Python memory per read)
 _memo: dict[
-    str, tuple[int, int, tuple[int, str]]
-] = {}  # path -> (mtime_ns, size, answer): an unchanged transcript is not read again
+    str, tuple[int, int, int, tuple[int, str]]
+] = {}  # path -> (mtime_ns, size, inode, answer): an unchanged transcript is not read again
 MEMO_MAX = 256
 
 
@@ -71,8 +71,12 @@ def context_tokens(transcript: Path) -> tuple[int, str]:
         return 0, ""
     key = str(transcript)
     hit = _memo.get(key)
-    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
-        return hit[2]
+    if hit and hit[:3] == (
+        st.st_mtime_ns,
+        st.st_size,
+        st.st_ino,
+    ):  # a replaced file (same size, same mtime) is another file
+        return hit[3]
     answer, n = (0, ""), TAIL_START_BYTES
     try:
         while True:
@@ -84,7 +88,7 @@ def context_tokens(transcript: Path) -> tuple[int, str]:
         return 0, ""
     if len(_memo) >= MEMO_MAX:
         _memo.clear()
-    _memo[key] = (st.st_mtime_ns, st.st_size, answer)
+    _memo[key] = (st.st_mtime_ns, st.st_size, st.st_ino, answer)
     return answer
 
 

@@ -93,7 +93,9 @@ def test_the_supervisor_records_every_pass_alerts_above_the_soft_limit_and_asks_
     events: list[tuple[str, dict[str, Any]]] = []
     sup._log = lambda e, k: events.append((e, k))
     sup.alert = None
-    sup.mem_watch = selfwatch.SelfWatch(soft_mb=500, hard_mb=1500, hard_passes=3)
+    sup.mem_watch = selfwatch.SelfWatch(
+        soft_mb=500, hard_mb=1500, hard_passes=3, min_age_s=0
+    )  # (the age guard has its own test)
     sizes = iter([300.0, 600.0, 2000.0, 2000.0, 400.0, 2000.0, 2000.0, 2000.0])
     answers = [sup.watch_self(0.0, rss=lambda: next(sizes)) for _ in range(8)]
     assert answers == [
@@ -123,3 +125,37 @@ def test_the_supervisor_records_every_pass_alerts_above_the_soft_limit_and_asks_
 def test_the_rss_reading_is_this_processs_real_resident_memory():
     mb = selfwatch.rss_mb()
     assert 5 < mb < 4000
+
+
+def test_a_young_process_only_alerts_it_never_restarts_so_a_big_state_cannot_loop():
+    w = selfwatch.SelfWatch(soft_mb=500, hard_mb=1500, hard_passes=3, min_age_s=600, born=1000.0)
+    for _ in range(10):  # way over the hard limit on every pass, 2 minutes old
+        assert w.observe(3000.0, 10.0, now=1000.0 + 120) == "ok"
+    assert w.alert and "3000 MB" in w.alert  # it still tells
+    assert (
+        w.observe(3000.0, 10.0, now=1000.0 + 600) == "restart"
+    )  # at 10 minutes the same reading restarts it
+    w2 = selfwatch.SelfWatch(soft_mb=500, hard_mb=1500, hard_passes=3, min_age_s=600, born=0.0)
+    assert [w2.observe(3000.0, 10.0, now=900.0) for _ in range(3)] == [
+        "ok",
+        "ok",
+        "restart",
+    ]  # old enough: after 3 passes
+
+
+def test_a_transcript_replaced_by_another_file_of_the_same_size_and_mtime_is_read_again(tmp_path):
+    import os
+
+    a, b = tmp_path / "a.jsonl", tmp_path / "t.jsonl"
+    a.write_text(assistant(1000) + "\n")
+    b.write_text(assistant(2000) + "\n")
+    assert len(a.read_text()) == len(b.read_text())
+    os.utime(a, ns=(10**18, 10**18))
+    os.utime(b, ns=(10**18, 10**18))
+    policies._memo.clear()
+    link = tmp_path / "live.jsonl"
+    a.rename(link)
+    assert policies.context_tokens(link)[0] == 1000
+    link.unlink()
+    b.rename(link)  # same path, same size, same mtime: only the inode differs
+    assert policies.context_tokens(link)[0] == 2000
