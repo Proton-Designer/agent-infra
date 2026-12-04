@@ -620,10 +620,38 @@ class TeamSupervisor:
                 self.handle_runs()
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+            self.handle_doorbells()
             left = until - clock()
             if left <= 0:
                 return
             sleep(min(max(poll, 0.2), left))
+
+    def handle_doorbells(self) -> None:
+        """WAKE-IDLE-FAST: the hub's doorbell requests are fetched every second like the runs, not with the 30 s state report, so a
+        message to an idle member is typed into its pane within seconds. The same safe ring as always (empty, waiting input box only);
+        its outcome goes to the hub with the next state report."""
+        ask = getattr(getattr(self, "api", None), "doorbells", None)
+        if ask is None:
+            return
+        try:
+            wanted = {str(a) for a in ask(self.host)}
+        except Exception:  # noqa: BLE001  a missed poll is made up by the state report's own list
+            return
+        if not wanted:
+            return
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is None:
+                continue
+            spec, status = loaded
+            mine = {m.agent_id for m in spec.members} & wanted
+            if not mine:
+                continue
+            self._doorbells.setdefault(slug, set()).update(mine)
+            try:
+                self.ring_doorbells(spec, status, self.reg.memory(slug))
+            except Exception as e:  # noqa: BLE001
+                self.log("doorbell_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
 
     def handle_runs(self) -> None:
         try:

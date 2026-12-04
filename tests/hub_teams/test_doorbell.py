@@ -183,3 +183,39 @@ def test_the_reported_ring_reads_the_box_the_way_the_real_cli_draws_it(tmp_path,
     assert ask(E1, FRESH) == "rung"
     assert ask(E1, REAL_TYPED) == "skipped:input_not_empty"
     assert ask(LEAD, TYPED_THEN_FAINT) == "skipped:input_not_empty"
+
+
+def test_the_one_second_poll_rings_at_once_without_waiting_for_the_state_report(
+    tmp_path, monkeypatch
+):
+    """WAKE-IDLE-FAST: the hub's request reaches the host with the runs poll (1 s), not the 30 s report."""
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    for agent in (LEAD, E1, E2):
+        rig.host.claude(agent)
+    rig.host.panes[WIN[E1]] = PROMPT
+    asked: list[str] = []
+    rig.hub.doorbells = lambda host: asked.append(host) or [E1]  # type: ignore[attr-defined]
+    rig.sup.handle_doorbells()
+    assert asked and [t[1:] for t in rig.host.typed] == [(WIN[E1], supervisor.DOORBELL_TEXT)]
+    rig.host.typed.clear()
+    rig.hub.doorbells = lambda host: []  # type: ignore[attr-defined]
+    rig.sup.handle_doorbells()
+    assert rig.host.typed == []  # nothing asked, nothing typed
+    rig.hub.doorbells = lambda host: (_ for _ in ()).throw(RuntimeError("hub down"))  # type: ignore[attr-defined]
+    rig.sup.handle_doorbells()  # a missed poll never raises
+    rig.host.panes[WIN[E1]] = BUSY
+    rig.hub.doorbells = lambda host: [E1]  # type: ignore[attr-defined]
+    rig.sup.handle_doorbells()
+    assert rig.host.typed == []  # the same pane check: a turn in progress is never typed into
+
+
+def test_the_runs_poll_loop_asks_for_doorbells_every_second(tmp_path):
+    rig = IdRig(tmp_path)
+    asked: list[str] = []
+    rig.hub.doorbells = lambda host: asked.append(host) or []  # type: ignore[attr-defined]
+    t = [0.0]
+    rig.sup.await_runs(
+        3.0, poll=1.0, clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s)
+    )
+    assert len(asked) >= 3
