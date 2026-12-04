@@ -33,13 +33,14 @@ async def introspect(
 ) -> dict[str, Any]:
     row = await db.fetchone(
         "SELECT a.id, a.trust_tier, a.scopes, a.kind, t.audience, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
-        " a.expires_at AS a_exp, a.revoked_at AS a_rev FROM tokens t"
+        " a.expires_at AS a_exp, a.revoked_at AS a_rev, (SELECT 1 FROM personas p WHERE p.agent_id = a.id) AS is_persona FROM tokens t"
         " JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
         (hash_token(body.token),),
     )
     ts = now()
     active = (
         row is not None
+        and not row["is_persona"]
         and not row["t_rev"]
         and not row["a_rev"]
         and not (row["t_exp"] and row["t_exp"] <= ts)

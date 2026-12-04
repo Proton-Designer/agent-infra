@@ -59,7 +59,7 @@
 {% if d.protected %}<p class="muted">This identity cannot be revoked here; rotate its token with <code>hub token rotate</code> on the Mini.</p>
 {% else %}
 <div id="drawer-actions" class="actions" data-qa="agent-actions">
-<button class="danger" data-qa="agent-rotate" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>
+{% if d.persona_of %}<p class="muted">A {{ d.persona_of }}: it has no token of its own (it speaks through its connector's token).</p>{% else %}<button class="danger" data-qa="agent-rotate" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>{% endif %}
 <button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/revoke" hx-target="#drawer-actions" hx-swap="innerHTML">Revoke agent…</button>
 </div>{% endif %}
 </section>

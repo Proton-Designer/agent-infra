@@ -14,8 +14,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hub.agents import passport as passports
+from hub.agents import personas, services
 from hub.agents import service as agents
-from hub.agents import services
 from hub.agents.label import owner_label, plain, short_labels, shown_id
 from hub.console.rooms_view import KIND_LABEL
 from hub.console.service import ago
@@ -480,6 +480,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "tier": a["trust_tier"],
         "lifecycle": a["lifecycle"],
         "protected": agent_id in agents.PROTECTED_IDS,
+        "persona_of": (await personas.labels(db)).get(agent_id),  # PERSONA-TOKEN: no Rotate button for a persona
         "sent": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "text": trunc(r["body"], SNIPPET)} for r in sent],
         "received": [{"ago": ago(r["created_at"], now), "at": r["created_at"], "room": trunc(r["room"], 30), "who": r["who"], "text": trunc(r["body"], SNIPPET)} for r in got],
         "wake_log": [{"ago": ago(r["at"], now), "type": trunc(r["type"], 20), "ok": bool(r["ok"]), "error": trunc(r["error"], 60),

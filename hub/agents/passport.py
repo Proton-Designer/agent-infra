@@ -254,12 +254,18 @@ async def verify(db: Database, agent_id: str, number: Any) -> dict[str, Any]:
         state = "expired"
     else:
         state = "active"
-    return {
+    out = {
         "agent_id": agent_id,
         "valid": match and state == "active",
         "number_matches": match,
         "state": state,
     }
+    persona = await db.fetchone("SELECT door_id FROM personas WHERE agent_id=?", (agent_id,))
+    if (
+        persona is not None
+    ):  # PERSONA-TOKEN: said, so nobody takes a chat for an agent that signs in by itself
+        out["persona_of"] = persona["door_id"]
+    return out
 
 
 # ---------------------------------------------------------------- the card
