@@ -323,6 +323,28 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
+def _history(entry: dict, queued: float, started: float, ended: float, rc: int) -> None:
+    """HUB-WAIT-METRICS: one line per finished job in $STATE/waits.jsonl: who queued when, started when, ended when. The hub reads it
+    (this host only) to tell time spent waiting in the queue from time spent working. Nothing about the command beyond its lane."""
+    try:
+        with open(state_dir() / "waits.jsonl", "a") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "who": entry.get("who", "?"),
+                        "lane": entry.get("lane", "?"),
+                        "queued": queued,
+                        "started": started,
+                        "ended": ended,
+                        "rc": rc,
+                    }
+                )
+                + "\n"
+            )
+    except OSError:
+        pass
+
+
 def _leave_result(command: list[str], rc: int, started: float, session: str = "") -> None:
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
     exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here."""
@@ -377,6 +399,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
     # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
     stamp = f"{0:020d}.{time.time_ns():020d}" if urgent else f"{time.time_ns():020d}"
     ticket = state_dir() / f"{slot}.queue" / f"{stamp}.{os.getpid()}"
+    queued_at = entry["since"]
     ticket.write_text(json.dumps(entry))
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
@@ -411,6 +434,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         rc = child.wait()
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
+        _history(entry, queued_at, started, time.time(), rc)
         return rc
     except KeyboardInterrupt:
         return 130

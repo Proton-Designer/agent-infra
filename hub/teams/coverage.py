@@ -25,6 +25,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import tasks as dtasks
 from hub.limits import Limits, get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
@@ -268,6 +269,8 @@ async def unlinked_cards(
     the commit it is no longer found, so this repeats nothing."""
     if await Limits.is_paused(db):
         return []
+    if not await _can_complete(repo):
+        return []  # HUB-WAIT-METRICS: a card made here could only sit in review for ever (nothing is live to complete it)
     made = []
     for u in found[::-1][:MAX_NEW]:  # oldest first
         head = (
@@ -292,3 +295,45 @@ async def unlinked_cards(
         if card:
             made.append(card)
     return made
+
+
+async def _can_complete(repo: str) -> bool:
+    """Can a card bound to a commit of `repo` ever complete? Only when something is live there (a live branch or the deployed
+    checkout); derive never completes a card of a repository with neither, so its cards would pile up in review (ULM: 125)."""
+    head = await derive.heads(repo)
+    return head is not None and bool(head.live)
+
+
+async def archive_dead(db: Database) -> list[str]:
+    """Tidy the cards the hub made (branch `unlinked-<sha>`) that wait in review in a repository where nothing is live: they are
+    archived (state canceled, noted), never deleted. Returns their ids. Idempotent; a card a person or a verdict touched is left."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT t.message_id AS id, t.team_id, b.repo FROM tasks t JOIN card_branches b ON b.task_id=t.message_id"
+        " WHERE t.state='review' AND b.branch LIKE 'unlinked-%' AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id)"
+        " AND NOT EXISTS (SELECT 1 FROM card_branches o WHERE o.task_id=t.message_id AND o.branch NOT LIKE 'unlinked-%')"
+    )
+    out = []
+    cache: dict[str, bool] = {}
+    for r in rows:
+        if r["repo"] not in cache:
+            cache[r["repo"]] = await _can_complete(r["repo"])
+        if cache[r["repo"]]:
+            continue
+        note = "archived: made by the hub for a commit in a repository with no live branch or deploy, so it could never complete"
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='review'",
+                (now(), r["id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            await audit(
+                c,
+                "system",
+                "task.stage",
+                r["id"],
+                {"from": "review", "to": "canceled", "note": note, "by": "archive"},
+            )
+            await dtasks._record_update(c, r["id"], "system", "canceled", note, None)  # noqa: SLF001
+        out.append(r["id"])
+    return out

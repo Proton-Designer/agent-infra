@@ -10,7 +10,7 @@ from typing import Any
 from hub.auth.deps import AuthContext
 from hub.db.conn import Database
 from hub.teams import common as cm
-from hub.teams import service
+from hub.teams import service, waitmetrics
 
 MIN_FINISH_S = 60.0  # claimed -> completed spans shorter than this do not count towards the average
 
@@ -89,6 +89,7 @@ async def team_stats(
         "team_id": tid, "on_time": {"n": n, "m": m}, "late": late, "health": "late" if late else "on_track",
         "finished_4w": len(rows), "finished_series": series, "avg_days_to_finish": avg, "avg_seconds_to_finish": avg_s,
         "capacity": {"busy": busy, "total": len(members), "open_tasks": open_tasks, "limit": pol.get("max_busy") or len(members)},
+        "today": await waitmetrics.team_day(db, tid, t0, now=t0, waits=waitmetrics.waits_path()),
     }  # fmt: skip
 
 

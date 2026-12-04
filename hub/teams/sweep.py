@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from hub.rules import hygiene
-from hub.teams import delivery, discipline, pipeline, provision
+from hub.teams import delivery, discipline, forgotten, pipeline, provision
 
 log = logging.getLogger("hub.teams")
 
@@ -24,6 +24,9 @@ async def sweep_once(state: Any) -> None:
         state.db, state
     )  # TASK-188: active member with no open pipeline task -> session-start line + team-page warning
     await hygiene.sweep(state.db, state)  # RULES.md: stale cards in progress, too many in flight
+    await forgotten.sweep(
+        state.db, state
+    )  # HUB-WAIT-METRICS: a card in progress that nobody works on goes to its lead
     from hub.messages import attachments
 
     await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent

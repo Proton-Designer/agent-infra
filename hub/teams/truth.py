@@ -472,6 +472,9 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         async with db.write() as c:
             await _put(c, SINCE_KEY, marks)
     by_repo: dict[str, int] = {}
+    await coverage.archive_dead(
+        db
+    )  # HUB-WAIT-METRICS: hub-made cards that can never complete (nothing live in their repo)
     for repo in await repos(db):
         name = Path(repo).name
         found = await unlinked(repo, shas, patches, marks.get(name) or marks[""])
