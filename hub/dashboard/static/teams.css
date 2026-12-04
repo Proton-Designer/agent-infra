@@ -326,3 +326,11 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .t-menu { position:absolute; z-index:60; display:flex; flex-direction:column; min-width:170px; padding:4px; background:var(--t-card); border:1px solid var(--t-line); border-radius:10px; box-shadow:var(--t-up); }
 .t-menu button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; padding:7px 10px; border:0; border-radius:7px; background:transparent; color:var(--fg); font-size:13.5px; cursor:pointer; box-shadow:none; min-height:0; }
 .t-menu button:hover:not(:disabled), .t-menu button:focus-visible { background:var(--s2); } .t-menu button:disabled { color:var(--muted); cursor:default; } .t-menu small { font-size:11px; color:var(--muted); }
+
+/* DIRECTIVE-BUTTONS: Pause, Cancel directive and Edit are one row of equal buttons; the form of the one opened spans the full width below it. */
+.dmanage { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; align-items:stretch; }
+.dmanage > form { display:flex; margin:0; }
+.dmanage button { box-sizing:border-box; width:100%; min-height:40px; margin:0; display:flex; align-items:center; justify-content:center; text-align:center; }
+.dmanage button[aria-expanded="true"] { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.dpanel { margin-top:10px; } .dpanel[hidden] { display:none; } .dpanel form { display:flex; flex-direction:column; gap:10px; }
+.dpanel textarea, .dpanel input:not([type=checkbox]):not([type=hidden]), .dpanel button { box-sizing:border-box; max-width:100%; }

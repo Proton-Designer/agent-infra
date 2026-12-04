@@ -185,6 +185,13 @@
   doc.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : null; if (!t) return;
     if (t.closest("[data-tp-close]")) closeTask();
+    var dp = t.closest("[data-dpanel]");  // DIRECTIVE-BUTTONS: Cancel / Edit open their form full width below the button row
+    if (dp) {
+      var box = dp.closest("section"), id = dp.getAttribute("data-dpanel");
+      $$(".dpanel", box).forEach(function (p) { p.hidden = !(p.id === id && p.hidden); });
+      $$("[data-dpanel]", box).forEach(function (b) { var p = doc.getElementById(b.getAttribute("data-dpanel")); b.setAttribute("aria-expanded", p && !p.hidden ? "true" : "false"); });
+      return;
+    }
     var c = t.closest("[data-task-popup]"); if (!c) return;
     if (t.closest("a,button,input,select,textarea") && !t.closest("button[data-task-popup]")) return;
     openTask(c.getAttribute("data-task-popup"), c);

@@ -123,3 +123,28 @@ async def test_a_directive_without_tasks_says_so_and_activity_is_capped_at_five(
     assert "No tasks yet." in h and 'role="progressbar"' not in h
     act = h.split("<h4>Activity</h4>")[1]
     assert act.count("small") <= 5
+
+
+async def test_pause_cancel_and_edit_are_one_row_and_their_forms_open_below_it(hub):
+    """DIRECTIVE-BUTTONS: Edit used to wrap onto its own line (two <details> in different containers); now the three controls are siblings
+    in one grid row and Cancel / Edit open a full-width panel below it."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
+    did, _ = await seed(hub)
+    h = (await c.get(f"/dashboard/work/directives/{did}")).text
+    row = re.search(r'<div class="dmanage">(.*?)</div>\n<div class="dpanel"', h, re.S)
+    assert row, "the three controls sit in one .dmanage row"
+    cells = re.findall(
+        r"<form |<button type=\"button\" class=\"btn\" data-dpanel=\"([^\"]+)\"", row.group(1)
+    )
+    assert cells == [
+        "",
+        f"dp-cancel-{did}",
+        f"dp-edit-{did}",
+    ]  # Pause (a form), then the two openers
+    for pid in (f"dp-cancel-{did}", f"dp-edit-{did}"):
+        assert re.search(
+            rf'<div class="dpanel" id="{pid}" hidden><form', h
+        )  # closed, outside the row, full width
+    assert "<details><summary" not in h.split("Manage this directive")[1]
