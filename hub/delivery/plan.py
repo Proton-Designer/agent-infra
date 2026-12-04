@@ -76,8 +76,11 @@ def window(
     ):  # sign 1: only the newest 5-hour window (the latest requests) speaks for the week
         dated = [r for r in open_ if r["five_hour_resets_at"]]
         newest = max((r["five_hour_resets_at"] for r in dated), default=None)
-        if newest is not None:
-            open_ = [r for r in open_ if (r["five_hour_resets_at"] or "") >= newest]
+        if (
+            newest is not None
+        ):  # sessions of one window stamp its end a little differently: group like the week does
+            floor = _iso(_t(newest) - timedelta(seconds=SAME_WINDOW_S))
+            open_ = [r for r in open_ if (r["five_hour_resets_at"] or "") >= floor]
     open_ = _after_reset(open_, pct)
     undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
     return max((r[pct] for r in open_ + undated), default=None), latest

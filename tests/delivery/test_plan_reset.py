@@ -103,3 +103,20 @@ def test_a_week_that_has_reset_or_no_reading_is_still_none_and_other_windows_are
     gone = [row("a", 50, 20, 0.25, -0.1, week_end="2026-12-04T10:00:00.000Z")]  # its week ended
     assert week_of(gone) is None
     assert week_of([]) is None
+
+
+def test_two_sessions_stamping_one_five_hour_window_a_second_apart_both_speak():
+    """prod shape from the review: the real 45 was shown as 41 because only the later stamp of the same window spoke."""
+    a = row("a", 45, 30, 0.25, -0.05)
+    b = row("b", 41, 31, 0.25, -0.04)
+    b["five_hour_resets_at"] = (
+        (
+            datetime.fromisoformat(a["five_hour_resets_at"].replace("Z", "+00:00"))
+            + timedelta(seconds=0.8)
+        )
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    assert week_of([a, b]) == 45
+    far = row("c", 99, 10, -3.0, -0.01)  # a genuinely older window still does not speak
+    assert week_of([a, b, far]) == 45
