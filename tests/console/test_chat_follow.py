@@ -18,7 +18,6 @@ import sqlite3
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +90,7 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
     tmp = Path(tempfile.mkdtemp(prefix="chat-follow-")).resolve()
     hub = browser = page = None
     try:
-        db, port, cdp = tmp / "hub.db", qa.free_port(), qa.free_port()
+        db = tmp / "hub.db"
         owner = qa.hub_cli(tmp, db, "init")
         tokens = {
             a: qa.hub_cli(
@@ -108,13 +107,8 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
             )
             for a, k, t, m in qa.AGENTS
         }
-        hub = qa.start_hub(tmp, db, port)
+        hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
-        qa.wait_for(
-            lambda: urllib.request.urlopen(base + "/healthz", timeout=2).status == 200,
-            40,
-            "the hub",
-        )
         qa.seed(base, db, owner, tokens)
         api = httpx.Client(base_url=base, timeout=10)
 
@@ -138,15 +132,10 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
         _history(db, "room-general", ("cc-mini-dev", "mini-worker"))
         _history(db, dm_room, ("ayman", "cc-macbook-dev"))
 
-        browser = qa.start_browser(exe, tmp, cdp)
-        qa.wait_for(
-            lambda: (
-                urllib.request.urlopen(f"http://127.0.0.1:{cdp}/json/version", timeout=2).status
-                == 200
-            ),
-            30,
-            "the browser",
-        )
+        browser = qa.start_browser(
+            exe, tmp, 0
+        )  # the browser picks its own debugging port: nobody else can take it
+        cdp = qa.browser_port(tmp, browser)
         page = qa.Page(cdp)
         page.origin = base
         qa.login(page, base, owner)
@@ -188,12 +177,26 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
         def surface(name: str, url: str, feed: str, box: str, poster: Any) -> None:
             f = json.dumps(feed)
             page.goto(base + url, 1.0)
-            qa.until(
-                page,
-                f"!!document.querySelector({f}) && document.querySelector({f}).children.length > 10",
-                f"the {name} feed",
-                ready_s,
-            )
+            try:
+                qa.until(
+                    page,
+                    f"!!document.querySelector({f}) && document.querySelector({f}).children.length > 10",
+                    f"the {name} feed",
+                    ready_s,
+                )
+            except qa.QaError as e:  # say what the page and the hub looked like: a bare timeout told nothing (FLAKE)
+                seen = {
+                    k: page.js(k)
+                    for k in (
+                        "location.href",
+                        "document.title",
+                        "document.readyState",
+                        f"(document.querySelector({f}) || {{children: []}}).children.length",
+                        "document.body.innerText.slice(0, 200)",
+                    )
+                }
+                log = (tmp / "hub.log").read_bytes()[-600:].decode("utf8", "replace")
+                raise qa.QaError(f"{e}: page {seen}; hub.log tail: {log!r}") from e
             if first_surface_only:
                 return
             page.pump(1.0)

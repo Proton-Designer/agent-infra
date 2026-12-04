@@ -623,6 +623,52 @@ def start_browser(exe: str, tmp: Path, port: int) -> subprocess.Popen[bytes]:
     )  # fmt: skip
 
 
+def browser_port(tmp: Path, proc: subprocess.Popen[bytes], timeout: float = LOAD_S) -> int:
+    """The debugging port a browser started with `--remote-debugging-port=0` picked: it writes it to <profile>/DevToolsActivePort.
+    A port chosen beforehand (free_port) and handed over can be taken by another test's browser in between, and then this one drives
+    THAT browser (FLAKE: the team-panel feed never appeared in a run of 12 parallel workers); the browser's own choice cannot collide."""
+    file = tmp / "profile" / "DevToolsActivePort"
+
+    def read() -> int | None:
+        if proc.poll() is not None:
+            raise QaError(
+                f"the browser exited ({proc.returncode}) before it opened a debugging port"
+            )
+        try:
+            return int(file.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    return int(wait_for(read, timeout, "the browser's debugging port", every=0.1))
+
+
+def start_hub_free(tmp: Path, db: Path, attempts: int = 5) -> tuple[subprocess.Popen[bytes], int]:
+    """A throwaway dev hub on a free port, one that is OURS: the port is picked before the hub binds it, so another test may take it
+    in between; then our hub exits (address in use) while theirs answers /healthz. So the health wait also needs our process alive."""
+    last = ""
+    for _ in range(attempts):
+        port = free_port()
+        if port == PROD_PORT:
+            continue
+        proc = start_hub(tmp, db, port)
+
+        def ours(p: subprocess.Popen[bytes] = proc, n: int = port) -> bool:
+            return (
+                p.poll() is None
+                and urllib.request.urlopen(f"http://127.0.0.1:{n}/healthz", timeout=2).status == 200
+            )
+
+        try:
+            wait_for(ours, 60, "the hub", every=0.25)
+            time.sleep(0.3)
+            if proc.poll() is None:
+                return proc, port
+        except QaError as e:
+            last = str(e)
+        stop(proc)
+    raise QaError(f"no throwaway hub came up in {attempts} tries ({last})")
+
+
 def stop(proc: subprocess.Popen[bytes] | None, grace: float = 8.0) -> None:
     if proc is None or proc.poll() is not None:
         return
