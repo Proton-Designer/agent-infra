@@ -287,6 +287,9 @@ case "$cmd" in
     if [ -n "$prev" ] && [ "$prev" != "$want" ] && git -C "$REPO" merge-base --is-ancestor "$prev" "$want"; then
       "$DEPLOY/scripts/prod.sh" hub pipeline-refs deployed --repo "$MAIN" --range "$prev..$want" 2>&1 | tee -a "$dlog" \
         || say "pipeline cards NOT updated (see $dlog)"
+    else
+      # CARD-TRUTH: a re-run of the same sha (or a first deploy) has no range to read, but the cards still follow git: derive anyway
+      "$DEPLOY/scripts/prod.sh" hub pipeline-derive 2>&1 | tee -a "$dlog" || say "pipeline cards NOT updated (see $dlog)"
     fi
     exit "${rc:-0}"
     ;;

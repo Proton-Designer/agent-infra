@@ -21,6 +21,9 @@ from hub.teams import coverage, derive, pipeline, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
+CARD_ID = re.compile(
+    r"(?<![A-Za-z0-9])0[0-9A-HJKMNP-TV-Z]{25}(?![A-Za-z0-9])"
+)  # a card id in a branch name is an explicit binding
 SHA = re.compile(r"[0-9a-f]{40}")
 OPEN_STATES = ("submitted", "working", "input_required", "review")
 _CARD = (
@@ -42,10 +45,12 @@ def _check(repo: str, branch: str, sha: str) -> str:
     return os.path.normpath(repo)
 
 
-async def _card(db: Database, agent_id: str, task_id: str) -> Any:
+async def _card(db: Database, agent_id: str, task_id: str, reopen: bool = True) -> Any:
+    """An open card of this member by id. `reopen`: a finished card of their own counts too (derive on), but only for an id somebody
+    NAMED; an earlier binding never reopens a finished card (CARD-TRUTH)."""
     found = await db.fetchone(f"{_CARD} AND t.message_id=?", (agent_id, task_id))
     if (
-        found is None and derive.ON
+        found is None and reopen and derive.ON
     ):  # PIPELINE-DERIVE: new work on a finished card of their own reopens it
         found = await db.fetchone(
             f"{_DONE} AND t.message_id=? AND t.assignee_id=?", (agent_id, task_id, agent_id)
@@ -154,17 +159,23 @@ async def commit(
     ):
         return quiet
     card = None
-    for task_id in (cards or [])[:5]:
+    # CARD-TRUTH: a branch belongs to a card only by an id somebody WROTE: the commit message (subject or `card:` line), the branch's
+    # name, or an earlier `hub-card bind/new`. Never "the member's one open card": that bound eng1-hub-wait to a card the work was not for.
+    named = [*(cards or [])[:5], *CARD_ID.findall(branch)[:2]]
+    for task_id in named:
         if card := await _card(db, me, task_id):
             break
     had = await _bound(db, repo, branch)
     if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
-        card = await _card(db, me, had["task_id"])
-    if card is None:
-        mine = await db.fetchall(f"{_CARD} AND t.assignee_id=? AND t.state='working'", (me, me))
-        card = mine[0] if len(mine) == 1 else None
+        card = await _card(db, me, had["task_id"], reopen=False)
+    if card is None and had and had["task_id"]:
+        # bound to a card that is finished (or another's): never rebound silently, never unbound; the person says which card
+        return {
+            "task_id": None,
+            "line": f'branch {branch} is bound to a finished card ({had["task_id"]}): name the card in the commit message (`card: <id>`) or run `hub-card new "title"`',
+        }
     if card is None:
         await _keep(db, me, repo, branch, sha, None, "", worked=True)
         if had and had["task_id"] is None:

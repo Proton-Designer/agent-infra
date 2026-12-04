@@ -399,7 +399,48 @@ async def run(
     moved += await rollup(db, state, task_id, after_deploy)
     if task_id is None:  # a whole pass: what the board's badges say
         await _record(db, watched, after_deploy)
+        await chase_reviewers(
+            db, state, watched
+        )  # every pass: a deploy by any path, once per (card, live commit)
     return moved
+
+
+async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) -> list[str]:
+    """CARD-TRUTH A: a card whose work is LIVE but which waits for its reviewer's verdict stays in review on purpose, but nobody was
+    told, and the verdict (sent as a message, or refused) was never recorded: DISK-LEAK and SUPERVISOR-MEM sat there for a day. After a
+    deploy the reviewer gets one system DM per (card, live commit): ids and the command only. Returns the cards chased."""
+    from hub.messages import system_posts  # noqa: PLC0415 (a late import: messages sit above derive)
+
+    chased = []
+    for card in await _cards(db, ("review",), None):
+        move = await derive(db, card, watched)
+        if move.to != "review" or "waiting for its reviewer" not in move.why:
+            continue
+        row = await db.fetchone(
+            "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha='' AND verdict IS NULL",
+            (card.id,),
+        )
+        live = move.why.split("deployed ", 1)[1][:8] if "deployed " in move.why else ""
+        key = f"chase:{card.id}:{live}"
+        if row is None or await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (key,)):
+            continue
+        text = (
+            f"Card {card.id} is live ({live}) and waits for your verdict: "
+            f"`hub-card verdict {card.id} APPROVE|CHANGES <review-file>` (a verdict sent as a message is not recorded)."
+        )
+        async with db.write() as c:
+            room, seq = await system_posts.insert_agent(
+                c, row["reviewer_id"], text, {"kind": "verdict_chase", "card": card.id}
+            )
+            await c.execute(
+                "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
+                (key, "1", now()),
+            )
+        notifier = getattr(state, "notifier", None)
+        if notifier is not None and seq is not None:
+            await system_posts.published(notifier, room, seq)
+        chased.append(card.id)
+    return chased
 
 
 async def _record(db: Database, watched: dict[str, Head], after_deploy: bool) -> None:
