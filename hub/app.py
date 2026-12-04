@@ -43,6 +43,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import digest, hook_presence, ladder, plan, quota
 from hub.delivery.brain_notices import router as brain_notices_router
+from hub.delivery.channel_state import router as channel_state_router
 from hub.delivery.digest_api import router as digest_router
 from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
@@ -314,6 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(messages_router, prefix="/v1")
     app.include_router(limits_router, prefix="/v1")
     app.include_router(inbox_router)
+    app.include_router(channel_state_router)
     app.include_router(handoffs_router)
     app.include_router(permission_asks_router)  # NATIVE-FIRST P3: 404 unless on
     app.include_router(ledger_router)

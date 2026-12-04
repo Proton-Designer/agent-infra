@@ -13,6 +13,7 @@ from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import channel_state
 from hub.gates import service as gates
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
@@ -232,6 +233,10 @@ async def build(
         not agent and not team and (held := await cardtruth.line(db, at))
     ):  # CARD-TRUTH B5: one line for the stopped teams
         text += f"\n{held}"
+    if (
+        not agent and not team and (bad := await channel_state.line(db, at))
+    ):  # CHANNEL-PLUGIN: sessions that should have a channel
+        text += f"\n{bad}"
     if (
         not agent and not team
     ):  # HUB-WAIT-METRICS: yesterday, per team: working vs waiting, features live

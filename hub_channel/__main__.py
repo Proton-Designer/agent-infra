@@ -14,6 +14,7 @@ from hub_channel.config import from_env
 from hub_channel.context import ContextReporter
 from hub_channel.link import HubLink
 from hub_channel.push import Pusher
+from hub_channel.registration import detect, report_forever
 from hub_channel.server import MAX_LINE, ChannelServer
 from hub_channel.standdown import other_server
 from hub_channel.token import resolve_token
@@ -61,15 +62,23 @@ async def amain() -> None:
         await server.serve(reader)
         return
     await link.start()
+    reg = detect()  # CHANNEL-PLUGIN: push only where Claude Code was started to listen; the hub is told either way
     pusher_task = (
-        asyncio.create_task(Pusher(link, server, settings).run()) if settings.push else None
+        asyncio.create_task(Pusher(link, server, settings).run())
+        if settings.push and reg.registered
+        else None
     )
+    report_task = asyncio.create_task(report_forever(link, reg)) if reg.wanted else None
     ctx_task = asyncio.create_task(
         ContextReporter(link, settings).run()
     )  # TASK-194: my own context use, from my own transcript
     try:
         await server.serve(reader)
     finally:
+        if report_task:
+            report_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await report_task
         ctx_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await ctx_task

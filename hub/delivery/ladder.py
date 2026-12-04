@@ -23,7 +23,7 @@ from typing import Any
 
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
-from hub.delivery import admission
+from hub.delivery import admission, channel_state
 from hub.limits.manager import Limits
 from hub.messages import reserved
 from hub.rules import service as rules
@@ -111,7 +111,7 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
                 r["sender_id"],
                 r["created_at"],
                 LAST_RUNG - 1 if cloud else 1,  # a pull-only app has no rung but the last
-                "" if cloud else "1",
+                "",  # CHANNEL-PLUGIN: rung 1 (the push) is stamped only on proof that it reached the session (channel_state.settle_shown)
                 _iso(_parse(r["created_at"]) + timedelta(seconds=wait)),
             ),
         )
@@ -207,6 +207,9 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
             (_iso(at),),
         )
+        await channel_state.settle_shown(
+            db, c, at
+        )  # CHANNEL-PLUGIN: shown in the session (transcript proof) = delivered
         # pushed to a live daemon and out of rungs: settled for good, so a later restart of that daemon (a deploy) neither
         # shows it again nor rings
         await c.execute(

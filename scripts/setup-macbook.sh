@@ -114,6 +114,14 @@ if grep -q agent-infra <<<"$markets"; then echo "ok      marketplace agent-infra
 else act "add marketplace $REPO/integrations/claude-code" claude plugin marketplace add "$REPO/integrations/claude-code"; fi
 if grep -q 'agent-hub@agent-infra' <<<"$plugins"; then echo "ok      plugin agent-hub installed"
 else act "install agent-hub@agent-infra" claude plugin install agent-hub@agent-infra; fi
+# CHANNEL-PLUGIN: the plugin is a Claude Code channel (hub messages pushed into the session, no development flag, no dialog) only when
+# the managed settings file allows it. It needs root: this script never runs sudo, it prints the one command for the owner.
+if why="$(python3 -B "$REPO/scripts/managed_channel_ok.py")"; then echo "ok      managed settings allow the agent-hub channel"
+else
+  echo "NEEDS YOU: the agent-hub channel is not allowed on this Mac ($why). Run once:"
+  echo "  sudo bash $REPO/integrations/claude-code/install-managed-settings.sh"
+  echo "Then start sessions with: HUB_CHANNEL_PUSH=1 claude --channels plugin:agent-hub@agent-infra  (or scripts/claude-hub)"
+fi
 
 # 5. hub-node LaunchAgent
 say "5/6 hub-node LaunchAgent"
