@@ -347,6 +347,45 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
         pass
 
 
+def _group_left(pgid: int) -> list[tuple[int, str]]:
+    """(pid, command) of every process still in this process group (the job's leader is gone: these are what it left behind)."""
+    try:
+        r = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="], capture_output=True, text=True, errors="replace", timeout=15)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in r.stdout.splitlines():
+        f = line.split(None, 2)
+        if (
+            len(f) == 3
+            and f[0].isdigit()
+            and f[1].isdigit()
+            and int(f[1]) == pgid
+            and int(f[0]) != os.getpid()
+        ):
+            out.append((int(f[0]), f[2]))
+    return out
+
+
+def reap_group(pgid: int, slot: str, grace_s: float = 3.0) -> list[int]:
+    """HEADLESS-ORPHAN: when a job ends, what it left running in its process group ends too (a headless browser a test script
+    started and never closed outlived it by a day). A test or build job's whole group; a deploy job's group only for headless
+    browsers (a deploy may leave a service it started). TERM, then KILL by pid after `grace_s`. The pids ended."""
+    left = [(pid, cmd) for pid, cmd in _group_left(pgid) if slot == HEAVY or "--headless" in cmd]
+    for pid, _ in left:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    end = time.monotonic() + grace_s
+    while left and time.monotonic() < end:
+        left = [(p, c) for p, c in left if (p, c) in _group_left(pgid)]
+        if left:
+            time.sleep(0.1)
+    for pid, _ in left:  # still there with the same command: not a reused pid
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    return [pid for pid, _ in left]
+
+
 def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> int:
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
@@ -409,6 +448,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
         rc = child.wait()
+        reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
         return rc

@@ -1080,6 +1080,9 @@ class TeamSupervisor:
         """RUNAWAY-GUARD A + B + C, one `ps` read: reap orphans, hold each team to its share of the cores, watch the machine's load."""
         now, owners = self.clock(), self._owners()
         procs = guard.read_procs()
+        if os.environ.get("HUB_GUARD_HEADLESS", "1") != "0":
+            # needs no owner: orphaned + headless + temp profile + no client
+            self.reaper.sweep_headless(now, procs)
         if os.environ.get("HUB_GUARD_ORPHANS", "1") != "0":
             self.reaper.sweep(owners, now, procs)
         elif owners and procs:
