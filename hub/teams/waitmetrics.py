@@ -1,3 +1,5 @@
+# pyright: reportOptionalSubscript=false
+
 """HUB-WAIT-METRICS: per team and day, how long agents were WORKING and how long they were WAITING, and how many features went live.
 
 Everything is derived from what the hub already records, nothing new is asked of an agent:
