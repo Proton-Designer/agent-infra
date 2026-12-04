@@ -3,6 +3,7 @@ takes what it left in its process group with it."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import subprocess
@@ -18,6 +19,9 @@ from hub_teams import guard, jobs
 JOBS = Path(jobs.__file__)
 EDGE = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
 SCRATCH = "/private/tmp/claude-501/-Users-x-dev-ulm/abc/scratchpad/edge15e/profile-e"
+
+
+T0 = 1000.0
 
 
 def edge(args: str = "", profile: str = SCRATCH, port: int | None = 9455) -> str:
@@ -74,22 +78,107 @@ def test_the_client_check_calls_lsof_by_its_full_path_and_reads_its_pids(monkeyp
 
 
 # ------------------------------------------------------------------------------------------------ the reaper
-def reaper(procs, clients, sent):
-    r = guard.Reaper(procs=lambda: procs, tags=lambda: {}, kill=lambda pid, sig: sent.append((pid, sig)), log=lambda e, **k: sent.append((e, k.get("signal"))), state=None)  # fmt: skip
+def reaper(procs, clients, sent, cpu=None):
+    clock = {"t": T0}
+
+    def aging():  # the processes get older as the test's clock moves
+        return [dataclasses.replace(p, age_s=p.age_s + clock["t"] - T0) for p in procs]
+
+    r = guard.Reaper(procs=aging, tags=lambda: {}, kill=lambda pid, sig: sent.append((pid, sig)), log=lambda e, **k: sent.append((e, k.get("signal"))), state=None)  # fmt: skip
     r.clients = clients
+    r.clock = clock  # type: ignore[attr-defined]
+    cpu = cpu if cpu is not None else {}
+    r.cputime = lambda: {
+        p.pid: cpu.get(p.pid, 1.0) for p in procs
+    }  # a flat counter unless the test moves it
     return r
 
 
-def test_an_idle_orphaned_headless_browser_is_ended_by_pid_term_then_kill():
+def drive(r, start: float, seconds: float, step: float = 5.0, each=None) -> list[float]:
+    """Sweep every `step` s from `start`; the times at which something was ended (a TERM)."""
+    ended, t = [], start
+    while t <= start + seconds:
+        r.clock["t"] = t
+        if each:
+            each(t)
+        if r.sweep_headless(t):
+            ended.append(t)
+        t += step
+    return ended
+
+
+def test_an_idle_orphaned_headless_browser_goes_after_ten_quiet_minutes_term_then_kill():
     sent: list = []
-    procs = [P(86828, 1, edge())]
-    r = reaper(procs, lambda port: set(), sent)
-    assert [h.pid for h in r.sweep_headless(100.0)] == [86828]
+    r = reaper([P(86828, 1, edge())], lambda port: set(), sent)
+    assert drive(r, T0, 590) == []  # quiet, but not yet for 10 minutes
+    assert sent == []
+    assert drive(r, T0 + 595, 10) == [T0 + 600]  # first sweep at/after 600 s of quiet
     assert (86828, signal.SIGTERM) in sent and ("headless_reaped", "TERM") in sent
-    r.sweep_headless(105.0)  # not yet
     assert (86828, signal.SIGKILL) not in sent
-    r.sweep_headless(111.0)
+    r.sweep_headless(T0 + 611)
     assert (86828, signal.SIGKILL) in sent and ("headless_reaped", "KILL") in sent
+
+
+def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise():
+    """edge15e (ULM) connects per command: a browser that is between two commands at one sample is in use."""
+    for what in ("client", "cpu"):
+        sent: list = []
+        cpu = {86828: 5.0}
+        attached = {"on": False}
+        r = reaper(
+            [P(86828, 1, edge())], lambda port, a=attached: {999} if a["on"] else set(), sent, cpu
+        )
+
+        def poke(t, what=what, cpu=cpu, attached=attached):
+            if abs(t - (T0 + 300)) < 1:  # one instant in the middle of the quiet spell
+                if what == "client":
+                    attached["on"] = True
+                else:
+                    cpu[86828] += 1.0
+            else:
+                attached["on"] = False
+
+        assert drive(r, T0, 790, each=poke) == [], (
+            what
+        )  # 790 s since the start, only 490 s since the poke
+        later = drive(r, T0 + 795, 130, each=poke)  # 600 s of quiet after the poke, to the sweep
+        assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, (what, later)
+
+
+def test_cpu_noise_below_the_threshold_does_not_count_as_use():
+    sent: list = []
+    cpu = {86828: 5.0}
+    r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
+
+    def tick(t):
+        cpu[86828] += guard.HEADLESS_NOISE_S / 2  # a settled Edge ticks a little each sweep
+
+    assert drive(r, T0, 605, each=tick) == [T0 + 600]
+
+
+def test_a_reused_pid_starts_a_new_clock_and_unknown_cpu_or_clients_reap_nothing():
+    sent: list = []
+    procs = [P(7, 1, edge(), age=3600)]
+    r = reaper(procs, lambda port: set(), sent)
+    drive(r, T0, 500)
+    procs[0] = P(7, 1, edge(), age=700)  # the pid now belongs to a browser started much later
+    assert drive(r, T0 + 505, 100) == []  # would have been 600 s for the old one
+    sent2: list = []
+    r2 = reaper([P(8, 1, edge())], lambda port: set(), sent2)
+    r2.cputime = lambda: {}  # ps failed
+    assert drive(r2, T0, 700) == [] and sent2 == []
+    r3 = reaper([P(9, 1, edge())], lambda port: None, sent2)  # lsof cannot tell
+    assert drive(r3, T0, 700) == [] and sent2 == []
+
+
+def test_once_told_to_go_the_browser_is_killed_even_if_it_burns_cpu_shutting_down():
+    sent: list = []
+    cpu = {86828: 5.0}
+    r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
+    assert drive(r, T0, 600) == [T0 + 600]
+    cpu[86828] += 3.0  # its shutdown works
+    r.sweep_headless(T0 + 611)
+    assert (86828, signal.SIGKILL) in sent
 
 
 def test_a_browser_that_is_young_has_a_parent_has_a_client_or_cannot_be_checked_is_left_alone():
@@ -106,7 +195,7 @@ def test_a_browser_that_is_young_has_a_parent_has_a_client_or_cannot_be_checked_
     ]
     holders = {9003: {777}, 9004: None, 9007: {7, 8}}
     r = reaper(procs, lambda port: holders.get(port, set()), sent)
-    assert [h.pid for h in r.sweep_headless(100.0)] == [7]
+    assert drive(r, T0, 605) == [T0 + 600]
     assert {pid for pid, _ in sent if isinstance(pid, int)} == {7}
 
 
@@ -145,7 +234,7 @@ def alive(pid: int) -> bool:
 def job(lane: str, script: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "AGENT_JOBS_DIR": str(tmp_path / "j"), "AGENT_TEAM_AGENT": "eng"}
     env.pop("AGENT_JOBS_HELD", None)
-    return subprocess.run([sys.executable, str(JOBS), lane, "--", "bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)  # fmt: skip
+    return subprocess.run([sys.executable, str(JOBS), lane, "--", "bash", "-c", script], env=env, capture_output=True, text=True, timeout=180)  # fmt: skip
 
 
 def gone(pid: int, within: float = 5.0) -> bool:

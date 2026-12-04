@@ -50,6 +50,8 @@ AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
 DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j", "qemu")
 HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
 BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
+HEADLESS_IDLE_S = 600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
+HEADLESS_NOISE_S = 0.2  # CPU seconds the browser's whole tree may add between two sweeps and still count as idle (a settled Edge ticks)
 TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
 HEADLESS_RE = re.compile(r"(?:^|\s)--headless(?:=\S*)?(?=\s|$)")
 PROFILE_RE = re.compile(r"--user-data-dir=(.*?)(?=\s--|$)")
@@ -279,6 +281,36 @@ def headless_browser(p: Proc) -> Headless | None:
     return Headless(p.pid, int(port.group(1)) if port else 0, profile, p.age_s, cmd)
 
 
+def read_cputime() -> dict[int, float]:
+    """pid -> cumulative CPU seconds (`ps` TIME, [dd-][hh:]mm:ss.ss); {} when ps fails (then nothing is known and nothing is reaped)."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,time="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out: dict[int, float] = {}
+    if r.returncode != 0:
+        return out
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) != 2 or not f[0].isdigit():
+            continue
+        days, _, clock = f[1].rpartition("-")
+        try:
+            secs = 0.0
+            for part in clock.split(":"):
+                secs = secs * 60 + float(part)
+            out[int(f[0])] = int(days or 0) * 86400 + secs
+        except ValueError:
+            continue
+    return out
+
+
 def client_pids(port: int) -> set[int] | None:
     """Pids with an ESTABLISHED connection to this local port (both ends show up: the browser's and its client's); None when lsof
     fails, which means "cannot tell" and nothing is reaped."""
@@ -330,6 +362,10 @@ class Reaper:
             int, str
         ] = {}  # pid -> agent, everything below a member's claude at the last sweep
         self.clients: Callable[[int], set[int] | None] = client_pids
+        self.cputime: Callable[[], dict[int, float]] = read_cputime
+        self._hl_idle: dict[
+            int, tuple[float, float, float]
+        ] = {}  # pid -> (start time, idle since, tree CPU at the last sweep)
         self._hl_termed: dict[int, tuple[str, float]] = {}
 
     def log(self, event: str, **kw: object) -> None:
@@ -439,23 +475,48 @@ class Reaper:
 
     def sweep_headless(self, now: float, procs: list[Proc] | None = None) -> list[Headless]:
         """HEADLESS-ORPHAN: end a headless browser (temp profile) that nothing owns any more: parent is launchd, older than
-        HEADLESS_AGE_S, and no process outside its own tree holds a connection to its debugging port. Needs no owner proof: the
-        three conditions are the proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later."""
+        HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own
+        tree holds a connection to its debugging port and its whole tree adds no CPU beyond HEADLESS_NOISE_S per sweep. Any client or CPU
+        tick restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
+        proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
         procs = self.procs() if procs is None else procs
         if not procs:
             self._hl_termed.clear()
             return []
         found: list[Headless] = []
+        cpu = self.cputime()
+        seen: set[int] = set()
         for p in procs:
             h = headless_browser(p)
             if h is None or p.ppid != 1 or p.age_s < HEADLESS_AGE_S:
                 continue
-            if h.port:
-                tree = {q.pid for q in descendants(procs, [p.pid])}
-                holders = self.clients(h.port)
-                if holders is None or holders - tree:
-                    continue  # cannot tell, or a client is attached: in use
-            found.append(h)
+            seen.add(p.pid)
+            sent = self._hl_termed.get(p.pid)
+            if (
+                sent and sent[0] == p.command
+            ):  # already told to go: no idle test any more, only the KILL that follows
+                found.append(h)
+                continue
+            tree = {q.pid for q in descendants(procs, [p.pid])}
+            holders = self.clients(h.port) if h.port else set()
+            if holders is None or holders - tree or not all(pid in cpu for pid in tree):
+                self._hl_idle.pop(p.pid, None)  # a client is attached, or we cannot tell: in use
+                continue
+            used, start = sum(cpu[pid] for pid in tree), now - p.age_s
+            state = self._hl_idle.get(p.pid)
+            if (
+                state is None or abs(state[0] - start) > 30.0
+            ):  # first time seen, or a reused pid: the clock starts now
+                state = (start, now, used)
+            elif (
+                used - state[2] > HEADLESS_NOISE_S
+            ):  # it did something since the last sweep: the clock restarts
+                state = (start, now, used)
+            self._hl_idle[p.pid] = (state[0], state[1], used)
+            if now - state[1] >= HEADLESS_IDLE_S:
+                found.append(h)
+        for pid in [k for k in self._hl_idle if k not in seen]:
+            del self._hl_idle[pid]
         live = {h.pid for h in found}
         for pid in [k for k in self._hl_termed if k not in live]:
             del self._hl_termed[pid]
