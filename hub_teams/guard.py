@@ -50,7 +50,7 @@ AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
 DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j", "qemu")
 HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
 BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
-HEADLESS_IDLE_S = 3600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
+HEADLESS_IDLE_S = 10800.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
 # An idle headless Edge is never silent and never steady: measured on this Mini, its tree bursts every 1-2 minutes (1-11 CPU s in one
 # 5 s sweep, 8 -> 31 processes) and adds 0.2-0.5 CPU s per sweep in between (~9% of a core, 14+ minutes after the start). So NO single sweep
 # says "in use" (a spike rule would keep an unused browser alive for ever). Use shows in three other ways: a client attached, a script that

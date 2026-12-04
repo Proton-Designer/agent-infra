@@ -26,7 +26,7 @@ T0 = 1000.0
 
 @pytest.fixture(autouse=True)
 def _ten_minute_window(monkeypatch):
-    """The tests drive a 600 s window (the mechanism); production waits an hour (test_the_production_window_is_an_hour)."""
+    """The tests drive a 600 s window (the mechanism); production waits three hours (test_the_production_window_is_three_hours)."""
     monkeypatch.setattr(guard, "HEADLESS_IDLE_S", 600.0)
 
 
@@ -125,9 +125,11 @@ def test_an_idle_orphaned_headless_browser_goes_after_ten_quiet_minutes_term_the
     assert (86828, signal.SIGKILL) in sent and ("headless_reaped", "KILL") in sent
 
 
-def test_the_production_window_is_an_hour(monkeypatch):
+def test_the_production_window_is_three_hours(monkeypatch):
     monkeypatch.undo()
-    assert guard.HEADLESS_IDLE_S == 3600.0
+    assert (
+        guard.HEADLESS_IDLE_S == 3 * 3600.0
+    )  # sub-second commands every few minutes are invisible: wait longer than they pause
 
 
 def test_a_script_that_names_the_port_or_the_profile_keeps_the_browser_alive_while_it_runs():
