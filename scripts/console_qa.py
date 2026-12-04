@@ -148,6 +148,10 @@ class QaSkip(Exception):
     """A click-through step that cannot test what it is named for here: reported as SKIP, never as ok."""
 
 
+LOAD_S = 60.0  # how long ONE thing may take to be there: a condition wait, so nothing is slower when the host is quiet; the Mini runs a
+# make check, ULM and Jarvis at once (FLAKE: 8 s / 15 s / 20 s caps and fixed pumps failed browser tests under load)
+
+
 class QaDeadline(Exception):
     """The overall click-through budget is used up: the remaining steps are not started."""
 
@@ -529,11 +533,22 @@ class Page:
             self.problems.append("eval: " + str(r["exceptionDetails"])[:160])
         return r.get("result", {}).get("value")
 
-    def goto(self, url: str, settle: float = 1.2) -> None:
-        self.send("Page.navigate", url=url)
+    def mark_document(self) -> None:
+        """Stamp the document that is showing now: the NEW one (after a navigation, a form submit) is the first that lacks the stamp.
+        `document.readyState` alone says "complete" for the OLD page in the instant after a navigation starts, which on a loaded
+        host is long enough to read the old page, or nothing, as if it were the new one (FLAKE: the tab bar of the new page 'null')."""
+        self.js("window.__qa_old = 1")
+
+    def wait_new_document(self, what: str, timeout: float = LOAD_S) -> None:
         wait_for(
-            lambda: self.js("document.readyState") == "complete", 20, f"{url} to load", every=0.1
-        )
+            lambda: self.js("typeof window.__qa_old === 'undefined' && document.readyState === 'complete'"),
+            timeout, what, every=0.1,
+        )  # fmt: skip
+
+    def goto(self, url: str, settle: float = 1.2) -> None:
+        self.mark_document()
+        self.send("Page.navigate", url=url)
+        self.wait_new_document(f"{url} to load")
         self.pump(settle)  # htmx fragments, SSE connect
 
     def size(self, w: int, h: int, mobile: bool) -> None:
@@ -606,6 +621,52 @@ def start_browser(exe: str, tmp: Path, port: int) -> subprocess.Popen[bytes]:
         browser_args(exe, prof, port),
         stdout=log, stderr=log, stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": str(scratch)},
     )  # fmt: skip
+
+
+def browser_port(tmp: Path, proc: subprocess.Popen[bytes], timeout: float = LOAD_S) -> int:
+    """The debugging port a browser started with `--remote-debugging-port=0` picked: it writes it to <profile>/DevToolsActivePort.
+    A port chosen beforehand (free_port) and handed over can be taken by another test's browser in between, and then this one drives
+    THAT browser (FLAKE: the team-panel feed never appeared in a run of 12 parallel workers); the browser's own choice cannot collide."""
+    file = tmp / "profile" / "DevToolsActivePort"
+
+    def read() -> int | None:
+        if proc.poll() is not None:
+            raise QaError(
+                f"the browser exited ({proc.returncode}) before it opened a debugging port"
+            )
+        try:
+            return int(file.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    return int(wait_for(read, timeout, "the browser's debugging port", every=0.1))
+
+
+def start_hub_free(tmp: Path, db: Path, attempts: int = 5) -> tuple[subprocess.Popen[bytes], int]:
+    """A throwaway dev hub on a free port, one that is OURS: the port is picked before the hub binds it, so another test may take it
+    in between; then our hub exits (address in use) while theirs answers /healthz. So the health wait also needs our process alive."""
+    last = ""
+    for _ in range(attempts):
+        port = free_port()
+        if port == PROD_PORT:
+            continue
+        proc = start_hub(tmp, db, port)
+
+        def ours(p: subprocess.Popen[bytes] = proc, n: int = port) -> bool:
+            return (
+                p.poll() is None
+                and urllib.request.urlopen(f"http://127.0.0.1:{n}/healthz", timeout=2).status == 200
+            )
+
+        try:
+            wait_for(ours, 60, "the hub", every=0.25)
+            time.sleep(0.3)
+            if proc.poll() is None:
+                return proc, port
+        except QaError as e:
+            last = str(e)
+        stop(proc)
+    raise QaError(f"no throwaway hub came up in {attempts} tries ({last})")
 
 
 def stop(proc: subprocess.Popen[bytes] | None, grace: float = 8.0) -> None:
@@ -687,10 +748,17 @@ def nav_links(p: Any, base: str) -> list[str]:
 def login(p: Any, base: str, token: str) -> None:
     p.goto(base + "/dashboard/login", 0.3)
     p.js(
+        "window.__qa_old = 1"
+    )  # the page the form leaves; the landing page is the first without it
+    p.js(
         f"document.querySelector('input[name=token]').value = {json.dumps(token)}; document.querySelector('form').submit()"
     )
     wait_for(
-        lambda: p.js("location.pathname") == "/dashboard", 15, "the login to land on /dashboard"
+        lambda: p.js(
+            "location.pathname === '/dashboard' && typeof window.__qa_old === 'undefined' && document.readyState === 'complete'"
+        ),
+        LOAD_S,
+        "the login to land on /dashboard",
     )
     p.pump(0.5)
 
@@ -733,7 +801,7 @@ def render(results: list[Check]) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the click-through (TASK-078)
-def until(p: Any, expr: str, what: str, timeout: float = 8.0) -> Any:
+def until(p: Any, expr: str, what: str, timeout: float = LOAD_S) -> Any:
     """Wait for a JS expression to turn truthy (htmx swaps, SSE), then fail with what was being waited for."""
     return wait_for(lambda: p.js(expr), timeout, what, every=0.15)
 

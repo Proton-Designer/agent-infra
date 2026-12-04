@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -95,11 +94,11 @@ class Bounded(qa.Page):
 @contextlib.contextmanager
 def browser(exe: str):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        port = qa.free_port()
-        proc: subprocess.Popen[bytes] = qa.start_browser(exe, Path(tmp), port)
+        proc: subprocess.Popen[bytes] = qa.start_browser(
+            exe, Path(tmp), 0
+        )  # its own port: nobody else can take it
         try:
-            url = f"http://127.0.0.1:{port}/json/version"
-            qa.wait_for(lambda: urllib.request.urlopen(url, timeout=2).status == 200, 30, "browser")
+            port = qa.browser_port(Path(tmp), proc)
             yield Bounded(port)
         finally:
             qa.stop(proc)

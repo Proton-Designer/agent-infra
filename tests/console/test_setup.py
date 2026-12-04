@@ -220,7 +220,12 @@ async def test_concurrent_page_loads_share_one_probe_run(hub):
     hub.app.state.setup_probe = slow
     hub.app.state._state.pop("setup_remote_state", None)
     loads = [asyncio.ensure_future(setup.setup_view(hub.db, hub.app.state)) for _ in range(5)]
-    await asyncio.sleep(0.1)
+    for _ in range(
+        400
+    ):  # a CONDITION wait: on a loaded host the first load needs more than 0.1 s to reach the probe (FLAKE)
+        if calls:
+            break
+        await asyncio.sleep(0.05)
     assert len(calls) == 1  # positive control for the mutation below: five waiters, one probe
     gate.set()
     views = await asyncio.gather(*loads)

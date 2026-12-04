@@ -6,7 +6,6 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -38,8 +37,7 @@ def test_clicking_any_option_of_any_group_moves_nothing():
     tmp = Path(tempfile.mkdtemp(prefix="seg-qa-")).resolve()
     hub = browser = page = None
     try:
-        db, port, cdp = tmp / "hub.db", qa.free_port(), qa.free_port()
-        assert port != qa.PROD_PORT
+        db = tmp / "hub.db"
         owner = qa.hub_cli(tmp, db, "init")
         tokens = {
             a: qa.hub_cli(
@@ -56,17 +54,13 @@ def test_clicking_any_option_of_any_group_moves_nothing():
             )
             for a, k, t, m in qa.AGENTS
         }
-        hub = qa.start_hub(tmp, db, port)
+        hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
-        qa.wait_for(
-            lambda: urllib.request.urlopen(base + "/healthz", timeout=2).status == 200,
-            40,
-            "the hub",
-        )
         qa.seed(base, db, owner, tokens)
-        browser = qa.start_browser(exe, tmp, cdp)
-        up = f"http://127.0.0.1:{cdp}/json/version"
-        qa.wait_for(lambda: urllib.request.urlopen(up, timeout=2).status == 200, 30, "the browser")
+        browser = qa.start_browser(
+            exe, tmp, 0
+        )  # the browser picks its own debugging port: nobody else can take it
+        cdp = qa.browser_port(tmp, browser)
         page = qa.Page(cdp)
         page.origin = base
         qa.login(page, base, owner)

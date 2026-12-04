@@ -18,7 +18,6 @@ import sqlite3
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -78,14 +77,20 @@ def _check_send(trace: list[list[int]], where: str) -> None:
     assert abs(trace[-1][1] - trace[-1][2]) <= 2, f"{where}: not at the bottom after the send"
 
 
-def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
+OLD_READY_S = 3.0  # the control's stand-in for the old 8 s cap, scaled to the control's 6 s per-request latency
+READY_S = 90.0  # how long a page may take to show its feed: a CONDITION wait with a generous cap, never a promise about speed
+
+
+def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bool = False) -> None:
+    """The whole scenario. `ready_s` caps every wait for a surface to be there (the Mini runs a make check, ULM and Jarvis at once: a
+    page that needs 12 s is slow, not wrong). `latency_ms` / `first_surface_only` exist for the control that proves the cap matters."""
     exe = find_browser()
     if not exe:
         pytest.skip("no browser")
     tmp = Path(tempfile.mkdtemp(prefix="chat-follow-")).resolve()
     hub = browser = page = None
     try:
-        db, port, cdp = tmp / "hub.db", qa.free_port(), qa.free_port()
+        db = tmp / "hub.db"
         owner = qa.hub_cli(tmp, db, "init")
         tokens = {
             a: qa.hub_cli(
@@ -102,13 +107,8 @@ def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
             )
             for a, k, t, m in qa.AGENTS
         }
-        hub = qa.start_hub(tmp, db, port)
+        hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
-        qa.wait_for(
-            lambda: urllib.request.urlopen(base + "/healthz", timeout=2).status == 200,
-            40,
-            "the hub",
-        )
         qa.seed(base, db, owner, tokens)
         api = httpx.Client(base_url=base, timeout=10)
 
@@ -132,19 +132,24 @@ def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
         _history(db, "room-general", ("cc-mini-dev", "mini-worker"))
         _history(db, dm_room, ("ayman", "cc-macbook-dev"))
 
-        browser = qa.start_browser(exe, tmp, cdp)
-        qa.wait_for(
-            lambda: (
-                urllib.request.urlopen(f"http://127.0.0.1:{cdp}/json/version", timeout=2).status
-                == 200
-            ),
-            30,
-            "the browser",
-        )
+        browser = qa.start_browser(
+            exe, tmp, 0
+        )  # the browser picks its own debugging port: nobody else can take it
+        cdp = qa.browser_port(tmp, browser)
         page = qa.Page(cdp)
         page.origin = base
         qa.login(page, base, owner)
         page.size(1440, 900, False)
+        if (
+            latency_ms
+        ):  # control: every request of the page takes this long, as on a machine starved of CPU
+            page.send(
+                "Network.emulateNetworkConditions",
+                offline=False,
+                latency=latency_ms,
+                downloadThroughput=-1,
+                uploadThroughput=-1,
+            )
 
         def enter() -> None:
             page.send(
@@ -172,11 +177,28 @@ def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
         def surface(name: str, url: str, feed: str, box: str, poster: Any) -> None:
             f = json.dumps(feed)
             page.goto(base + url, 1.0)
-            qa.until(
-                page,
-                f"!!document.querySelector({f}) && document.querySelector({f}).children.length > 10",
-                f"the {name} feed",
-            )
+            try:
+                qa.until(
+                    page,
+                    f"!!document.querySelector({f}) && document.querySelector({f}).children.length > 10",
+                    f"the {name} feed",
+                    ready_s,
+                )
+            except qa.QaError as e:  # say what the page and the hub looked like: a bare timeout told nothing (FLAKE)
+                seen = {
+                    k: page.js(k)
+                    for k in (
+                        "location.href",
+                        "document.title",
+                        "document.readyState",
+                        f"(document.querySelector({f}) || {{children: []}}).children.length",
+                        "document.body.innerText.slice(0, 200)",
+                    )
+                }
+                log = (tmp / "hub.log").read_bytes()[-600:].decode("utf8", "replace")
+                raise qa.QaError(f"{e}: page {seen}; hub.log tail: {log!r}") from e
+            if first_surface_only:
+                return
             page.pump(1.0)
             page.js(SAMPLER)
             bottom = f"(() => {{ const e = document.querySelector({f}); e.style.scrollBehavior = 'auto'; e.scrollTop = e.scrollHeight; e.style.scrollBehavior = ''; }})()"
@@ -233,3 +255,18 @@ def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
         qa.stop(browser)
         qa.stop(hub)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
+    _run_chat_follow(READY_S)
+
+
+def test_a_slow_page_fails_the_old_8_second_wait_and_passes_the_condition_wait():
+    """FLAKE-CHAT-FOLLOW control. The failing make checks said "timed out waiting for the team-panel feed" (the page had 1 s + 8 s):
+    under load the first page of a fresh browser takes longer than that and nothing is wrong with it. With every request slowed down,
+    a budget shorter than the page's load time fails (scaled: 3 s against 6 s per request, as 8 s against a loaded Mini) and READY_S does not."""
+    if not find_browser():
+        pytest.skip("no browser")
+    with pytest.raises(qa.QaError, match="team-panel feed"):
+        _run_chat_follow(OLD_READY_S, latency_ms=6000, first_surface_only=True)
+    _run_chat_follow(READY_S, latency_ms=6000, first_surface_only=True)
