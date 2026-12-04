@@ -78,6 +78,14 @@ def log(tmp_path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in (tmp_path / "state" / "runs.jsonl").read_text().splitlines()]
 
 
+def pin_pressure(tmp_path, monkeypatch) -> None:
+    """The heavy lane holds while the host reports memory pressure (a busy make check reaches warn): these tests are not about that,
+    so the level is pinned to normal (FLAKE-CHAT-FOLLOW, same cause as test_headless)."""
+    level = tmp_path / "pressure"
+    level.write_text("1")
+    monkeypatch.setenv("AGENT_JOBS_PRESSURE_FILE", str(level))
+
+
 @pytest.mark.parametrize("name", ["inbox-triage", "standup"])
 def test_a_read_script_gives_its_golden_answer_and_changes_nothing(name, box, hub, tmp_path):
     case = golden(name)
@@ -368,6 +376,7 @@ def test_ship_check_and_deploy_leave_the_callers_session_a_job_result(
     sessions, seen = tmp_path / "sessions", tmp_path / "seen"
     monkeypatch.setenv("HUB_SESSION_DIR", str(sessions))
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    pin_pressure(tmp_path, monkeypatch)
     monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)  # this test may itself run inside a job
     locks = []
     if (
@@ -430,6 +439,7 @@ def test_ship_skips_the_check_for_a_tree_that_already_passed_and_says_so(
     box, hub, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    pin_pressure(tmp_path, monkeypatch)
     monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     hub.api = LEAD
@@ -451,6 +461,7 @@ def test_ship_runs_the_check_when_main_moved_so_the_merged_tree_was_never_tested
     box, hub, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    pin_pressure(tmp_path, monkeypatch)
     monkeypatch.delenv("AGENT_JOBS_HELD", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     hub.api = LEAD

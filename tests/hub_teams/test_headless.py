@@ -306,10 +306,22 @@ def alive(pid: int) -> bool:
     return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] != "Z"  # fmt: skip
 
 
-def job(lane: str, script: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "AGENT_JOBS_DIR": str(tmp_path / "j"), "AGENT_TEAM_AGENT": "eng"}
+def job(
+    lane: str, script: str, tmp_path: Path, pressure: int = 1, timeout: float = 180
+) -> subprocess.CompletedProcess[str]:
+    """Run `agent-job <lane> -- bash -c script` against a throwaway state dir AND a pinned memory-pressure level: the heavy lanes hold
+    while the machine reports pressure, which is real state of the Mini (a busy make check reaches "warn") and not what these tests are
+    about (FLAKE: the job waited out the 180 s while the host was under pressure)."""
+    level = tmp_path / "pressure"
+    level.write_text(str(pressure))
+    env = {
+        **os.environ,
+        "AGENT_JOBS_DIR": str(tmp_path / "j"),
+        "AGENT_TEAM_AGENT": "eng",
+        "AGENT_JOBS_PRESSURE_FILE": str(level),
+    }
     env.pop("AGENT_JOBS_HELD", None)
-    return subprocess.run([sys.executable, str(JOBS), lane, "--", "bash", "-c", script], env=env, capture_output=True, text=True, timeout=180)  # fmt: skip
+    return subprocess.run([sys.executable, str(JOBS), lane, "--", "bash", "-c", script], env=env, capture_output=True, text=True, timeout=timeout)  # fmt: skip
 
 
 def gone(pid: int, within: float = 5.0) -> bool:
@@ -327,7 +339,9 @@ def left_pid(tmp_path: Path, name: str) -> int:
 
 def test_a_finished_test_job_takes_what_it_left_in_its_group_with_it(tmp_path):
     pidfile = tmp_path / "bg"
-    done = job("test", f"sleep 300 & echo $! > {pidfile}; exit 0", tmp_path)
+    done = job(
+        "test", f"sleep 300 >/dev/null 2>&1 & echo $! > {pidfile}; exit 0", tmp_path
+    )  # not holding our pipe open
     assert done.returncode == 0, done.stderr
     pid = left_pid(tmp_path, "bg")
     try:
@@ -336,6 +350,22 @@ def test_a_finished_test_job_takes_what_it_left_in_its_group_with_it(tmp_path):
         with pytest.MonkeyPatch.context():
             if alive(pid):
                 os.kill(pid, signal.SIGKILL)
+
+
+def test_a_heavy_job_holds_while_the_host_reports_memory_pressure_so_these_tests_pin_it(tmp_path):
+    """The control for the flake: a heavy-lane job does not even start under memory pressure (warn = 2), which is why the helper pins level 1."""
+    with pytest.raises(subprocess.TimeoutExpired):
+        job("test", "exit 0", tmp_path, pressure=2, timeout=4)
+    assert job("test", "exit 0", tmp_path, pressure=1, timeout=60).returncode == 0
+
+
+def test_the_helper_runs_its_jobs_whatever_pressure_the_host_reports(tmp_path, monkeypatch):
+    """Positive control: with the host (the environment) at warn pressure the old helper held for ever; this one pins its own level."""
+    warn = tmp_path / "host-warn"
+    warn.write_text("2")
+    monkeypatch.setenv("AGENT_JOBS_PRESSURE_FILE", str(warn))
+    (tmp_path / "run").mkdir()
+    assert job("test", "exit 0", tmp_path / "run", timeout=60).returncode == 0
 
 
 def test_a_finished_deploy_job_ends_only_a_headless_browser_it_left(tmp_path):
