@@ -87,15 +87,19 @@ start() {
   for b in "$CLAUDE" "$TMUX_CMD"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
   local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
               "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
+  # CHANNEL-PLUGIN: the librarian is a plain (non-strict) session with the agent-hub plugin: where the managed settings file allows it, its hub
+  # messages arrive as the allowlisted channel (no development flag, no dialog); elsewhere it stays as it was (doorbell and hooks)
+  local chan=()
+  if python3 -B "$REPO/scripts/managed_channel_ok.py" >/dev/null 2>&1; then chan=(--channels plugin:agent-hub@agent-infra); envs+=("HUB_CHANNEL_PUSH=1"); fi
   local rc=0; stamp_stale || rc=$?  # 0 stale, 1 fine, 2 no stamp (an older install: continue, do not guess)
   if has_conversation && [ "$rc" != 0 ]; then
     [ "$rc" = 2 ] && mark_fresh
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model "$MODEL" --continue \
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" ${chan[@]+"${chan[@]}"} --model "$MODEL" --continue \
       || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
     echo "librarian: started (continuing the previous conversation)"
   else
     # `--` before the positional prompt: flags such as --allowedTools are variadic
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" --model "$MODEL" -- "$BRIEF" \
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" ${chan[@]+"${chan[@]}"} --model "$MODEL" -- "$BRIEF" \
       || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
     mark_fresh
     echo "librarian: started (new conversation)"
