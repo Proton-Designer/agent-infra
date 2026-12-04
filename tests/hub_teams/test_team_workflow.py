@@ -17,6 +17,7 @@ PHRASES = {
     2: "runs only what the author did NOT run",
     3: "one card building and one card testing at a time",
     4: "**No default stops.**",
+    10: "never overrides a hard rule",
     5: "means tried for real",
     6: "**OWNER-BRIEF.md**",
     7: "say what it costs and what it has caught",
@@ -130,3 +131,23 @@ def test_the_session_start_text_includes_the_owners_words(tmp_path):
     assert "## OWNER-BRIEF" not in hook.build(
         "startup", d, agent, "(none)"
     )  # a team without the file: no empty section
+
+
+def test_a_brief_that_is_not_utf8_leaves_out_that_section_not_the_whole_hook(
+    tmp_path, monkeypatch, capsys
+):
+    spec = spec_for(tmp_path)
+    charter.write_charter(spec)
+    d, agent = spec.team_dir, spec.members[1].agent_id
+    (d / "OWNER-BRIEF.md").write_bytes(b"\xff\xfe not text")
+    text = hook.build("startup", d, agent, "(none)")
+    assert "## TEAM.md" in text and "## OWNER-BRIEF" not in text and agent in text
+    # and main() itself survives any one section blowing up
+    monkeypatch.setenv("AGENT_TEAM_DIR", str(d))
+    monkeypatch.setenv("AGENT_TEAM_AGENT", agent)
+    monkeypatch.setenv("HUB_TOKEN", "")
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("{}"))
+    monkeypatch.setattr(hook, "build", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert hook.main() == 0
+    out = capsys.readouterr().out
+    assert "Grounding could not be fully loaded" in out and "PIPELINE RULE" in out

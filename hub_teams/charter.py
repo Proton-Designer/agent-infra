@@ -33,7 +33,8 @@ WORKFLOW_RULES = (
     "1. **Test once.** Run the normal tests and what your change touches. Planted-bug (mutation) runs ONLY for sign-in, money, deletion and privacy code.\n"
     "2. **A reviewer reads the diff and runs only what the author did NOT run.** No repeat of a check that already passed on that content.\n"
     "3. **Per engineer: one card building and one card testing at a time.** Never idle while a test runs: start the next card. The lead may build too.\n"
-    "4. **No default stops.** Never wait for a go-ahead the owner did not ask for; do the next step.\n"
+    "4. **No default stops.** Never wait for a go-ahead the owner did not ask for; do the next step. This never overrides a hard rule: "
+    "owner-only steps (accounts, sign-ins, buying, anything on the owner's machines he must do), forbidden operations, and anything that needs his approval still wait for it.\n"
     '5. **"Complete" means tried for real** (signed in, real data) by someone. Until then the card is "built", and every status to the owner says which.\n'
     "6. **OWNER-BRIEF.md** (in `.agent-team/`) holds the owner's orders and remarks in his own words. Read it at session start and after every compaction; the lead appends to it.\n"
     "7. **Before adding a recurring check, say what it costs and what it has caught;** drop it when it stops paying off.\n"
