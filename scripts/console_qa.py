@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import glob
 import json
 import os
 import re
@@ -41,6 +42,13 @@ warnings.filterwarnings(
     "ignore", message="connect\\(\\) must be used", category=DeprecationWarning
 )  # websockets' sync client
 REPO = Path(__file__).resolve().parents[1]
+# HEADLESS-ORPHAN: a test browser of its own (Chrome for Testing, Playwright's Chromium) comes first: it has another bundle id than
+# the browser Ayman uses, so a headless one left behind can never be taken for his app when he opens it. Edge/Chrome stay the fallback.
+TEST_BROWSERS = (
+    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+    "~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac*/chrome-headless-shell",
+)
 BROWSERS = (
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -145,6 +153,15 @@ class QaDeadline(Exception):
 
 
 # ------------------------------------------------------------------------------------------------ small helpers
+def _installed_test_browsers() -> list[str]:
+    """TEST_BROWSERS that exist (globs expanded, newest version first)."""
+    found: list[str] = []
+    for pat in TEST_BROWSERS:
+        pat = os.path.expanduser(pat)
+        found += sorted(glob.glob(pat), reverse=True)
+    return found
+
+
 def find_browser(
     explicit: str | None = None,
     env: dict[str, str] | None = None,
@@ -152,7 +169,7 @@ def find_browser(
 ) -> str | None:
     """A Chromium-family executable: --browser, $CONSOLE_QA_BROWSER, then the usual macOS/Linux names."""
     env = os.environ if env is None else env
-    for cand in (explicit, env.get("CONSOLE_QA_BROWSER"), *BROWSERS):
+    for cand in (explicit, env.get("CONSOLE_QA_BROWSER"), *_installed_test_browsers(), *BROWSERS):
         if not cand:
             continue
         p = cand if os.sep in cand else which(cand)

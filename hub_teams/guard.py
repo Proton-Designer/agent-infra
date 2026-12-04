@@ -48,6 +48,14 @@ AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
 # deliberate daemons that this host's own services need and that a member's shell may have started (the Docker/Neo4j VM, ollama): found live
 # by the first sweep on the Mini (colima's limactl, tagged to the lead, 6 days old). Never reaped, however busy. Add more with HUB_GUARD_KEEP.
 DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j", "qemu")
+HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
+BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
+HEADLESS_IDLE_S = 600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
+HEADLESS_NOISE_S = 0.2  # CPU seconds the browser's whole tree may add between two sweeps and still count as idle (a settled Edge ticks)
+TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
+HEADLESS_RE = re.compile(r"(?:^|\s)--headless(?:=\S*)?(?=\s|$)")
+PROFILE_RE = re.compile(r"--user-data-dir=(.*?)(?=\s--|$)")
+PORT_RE = re.compile(r"--remote-debugging-port=(\d+)")
 KEEP = ("tmux", "claude")  # programs that are never reaped, tagged or not
 
 
@@ -239,6 +247,87 @@ def sanctioned(procs: list[Proc], keep: tuple[str, ...] = ()) -> set[int]:
     return out
 
 
+@dataclass(frozen=True)
+class Headless:
+    pid: int
+    port: int  # 0: none (a pipe or no debugging at all)
+    profile: str
+    age_s: float
+    command: str
+
+
+def headless_browser(p: Proc) -> Headless | None:
+    """The main process of a headless Chromium-family browser whose profile is in a temp/scratch folder, else None. A browser
+    without --headless, a helper (--type=...), and any profile outside a temp folder (Ayman's own) are never matched."""
+    cmd = p.command
+    exe = cmd.split(" --", 1)[0].strip()
+    if (
+        " --type=" in cmd
+        or "helper" in exe.lower()
+        or os.path.basename(exe).lower() not in BROWSERS
+    ):
+        return None
+    if not HEADLESS_RE.search(cmd):
+        return None
+    m = PROFILE_RE.search(cmd)
+    profile = os.path.normpath(m.group(1).strip().strip("'\"")) if m else ""
+    if not profile or "/Library/" in profile or ".." in profile.split(os.sep):
+        return None
+    in_temp = profile.startswith(TEMP_ROOTS) or "/scratchpad/" in profile + "/"
+    tmpdir = os.environ.get("TMPDIR", "").rstrip("/")
+    if not (in_temp or (tmpdir and profile.startswith(tmpdir + "/"))):
+        return None
+    port = PORT_RE.search(cmd)
+    return Headless(p.pid, int(port.group(1)) if port else 0, profile, p.age_s, cmd)
+
+
+def read_cputime() -> dict[int, float]:
+    """pid -> cumulative CPU seconds (`ps` TIME, [dd-][hh:]mm:ss.ss); {} when ps fails (then nothing is known and nothing is reaped)."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,time="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out: dict[int, float] = {}
+    if r.returncode != 0:
+        return out
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) != 2 or not f[0].isdigit():
+            continue
+        days, _, clock = f[1].rpartition("-")
+        try:
+            secs = 0.0
+            for part in clock.split(":"):
+                secs = secs * 60 + float(part)
+            out[int(f[0])] = int(days or 0) * 86400 + secs
+        except ValueError:
+            continue
+    return out
+
+
+def client_pids(port: int) -> set[int] | None:
+    """Pids with an ESTABLISHED connection to this local port (both ends show up: the browser's and its client's); None when lsof
+    fails, which means "cannot tell" and nothing is reaped."""
+    try:
+        r = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fp"],
+            capture_output=True, text=True, errors="replace", timeout=20,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    return {
+        int(line[1:]) for line in r.stdout.splitlines() if line[:1] == "p" and line[1:].isdigit()
+    }
+
+
 class Reaper:
     """One sweep = learn the members' groups, find the orphans, TERM the new ones, KILL those that ignored it. The KILL is by pid after the
     same pid was found again with the same command (a reused pid is a different process and is left alone)."""
@@ -272,6 +361,12 @@ class Reaper:
         self._below: dict[
             int, str
         ] = {}  # pid -> agent, everything below a member's claude at the last sweep
+        self.clients: Callable[[int], set[int] | None] = client_pids
+        self.cputime: Callable[[], dict[int, float]] = read_cputime
+        self._hl_idle: dict[
+            int, tuple[float, float, float]
+        ] = {}  # pid -> (start time, idle since, tree CPU at the last sweep)
+        self._hl_termed: dict[int, tuple[str, float]] = {}
 
     def log(self, event: str, **kw: object) -> None:
         if self._log:
@@ -377,6 +472,76 @@ class Reaper:
                 self._signal(o, signal.SIGKILL)
                 self._said(o, "KILL")
         return done
+
+    def sweep_headless(self, now: float, procs: list[Proc] | None = None) -> list[Headless]:
+        """HEADLESS-ORPHAN: end a headless browser (temp profile) that nothing owns any more: parent is launchd, older than
+        HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own
+        tree holds a connection to its debugging port and its whole tree adds no CPU beyond HEADLESS_NOISE_S per sweep. Any client or CPU
+        tick restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
+        proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
+        procs = self.procs() if procs is None else procs
+        if not procs:
+            self._hl_termed.clear()
+            return []
+        found: list[Headless] = []
+        cpu = self.cputime()
+        seen: set[int] = set()
+        for p in procs:
+            h = headless_browser(p)
+            if h is None or p.ppid != 1 or p.age_s < HEADLESS_AGE_S:
+                continue
+            seen.add(p.pid)
+            sent = self._hl_termed.get(p.pid)
+            if (
+                sent and sent[0] == p.command
+            ):  # already told to go: no idle test any more, only the KILL that follows
+                found.append(h)
+                continue
+            tree = {q.pid for q in descendants(procs, [p.pid])}
+            holders = self.clients(h.port) if h.port else set()
+            if holders is None or holders - tree or not all(pid in cpu for pid in tree):
+                self._hl_idle.pop(p.pid, None)  # a client is attached, or we cannot tell: in use
+                continue
+            used, start = sum(cpu[pid] for pid in tree), now - p.age_s
+            state = self._hl_idle.get(p.pid)
+            if (
+                state is None or abs(state[0] - start) > 30.0
+            ):  # first time seen, or a reused pid: the clock starts now
+                state = (start, now, used)
+            elif (
+                used - state[2] > HEADLESS_NOISE_S
+            ):  # it did something since the last sweep: the clock restarts
+                state = (start, now, used)
+            self._hl_idle[p.pid] = (state[0], state[1], used)
+            if now - state[1] >= HEADLESS_IDLE_S:
+                found.append(h)
+        for pid in [k for k in self._hl_idle if k not in seen]:
+            del self._hl_idle[pid]
+        live = {h.pid for h in found}
+        for pid in [k for k in self._hl_termed if k not in live]:
+            del self._hl_termed[pid]
+        done = []
+        for h in found:
+            sent = self._hl_termed.get(h.pid)
+            if sent and sent[0] != h.command:
+                del self._hl_termed[h.pid]
+                sent = None
+            if sent is None:
+                self._send(h.pid, signal.SIGTERM)
+                self._hl_termed[h.pid] = (h.command, now)
+                done.append(h)
+                self._said_headless(h, "TERM")
+            elif now - sent[1] >= KILL_AFTER_S:
+                self._send(h.pid, signal.SIGKILL)
+                self._said_headless(h, "KILL")
+        return done
+
+    def _said_headless(self, h: Headless, sig: str) -> None:
+        self.log("headless_reaped", pid=h.pid, port=h.port, profile=h.profile[:200], signal=sig, age_s=int(h.age_s))  # fmt: skip
+
+    def _send(self, pid: int, sig: int) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            self.kill(pid, sig)
 
     def _said(self, o: Orphan, sig: str) -> None:
         self.log(
