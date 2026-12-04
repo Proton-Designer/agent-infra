@@ -127,3 +127,25 @@ def test_dispatch_takes_the_fields_from_options_and_makes_nothing_up(monkeypatch
         "done_when: given wins" in sent and "may_touch: a b" in sent and "return_format" not in sent
     )
     assert "no return_format" in err
+
+
+def test_dispatch_marks_a_report_card_with_a_kind_line(monkeypatch, tmp_path):
+    from hub.teams import derive
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("HUB_TOKEN", "t")
+    spec = tmp_path / "SPEC.md"
+    spec.write_text("done_when: report sent\nmay_touch: nothing\nreturn_format: a note\n")
+    try:
+        assert (
+            hub_card.main(["dispatch", E2, "Audit it", "--spec", str(spec), "--kind", "report"])
+            == 0
+        )
+        assert hub_card.main(["dispatch", E2, "Build it", "--spec", str(spec)]) == 0
+    finally:
+        server.shutdown()
+    posts = [b for m, _, b in Hub.seen if m == "POST"]
+    marked, plain = posts[-2]["details"], posts[-1]["details"]
+    assert derive._is_report("Audit it", marked) and not derive._is_report("Build it", plain)  # noqa: SLF001

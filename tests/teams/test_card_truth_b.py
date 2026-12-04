@@ -30,8 +30,9 @@ def iso(days: float) -> str:
 
 async def stop_team(hub, days: float) -> None:
     async with hub.db.write() as c:
-        await c.execute(
-            "UPDATE teams SET status='stopped', updated_at=? WHERE id='kg2'", (iso(days),)
+        await c.execute("UPDATE teams SET status='stopped' WHERE id='kg2'")
+        await c.execute(  # the trigger stamped status_at now: put it where the test wants it
+            "UPDATE teams SET updated_at=?, status_at=? WHERE id='kg2'", (iso(days), iso(days))
         )
 
 
@@ -126,7 +127,7 @@ async def test_old_cards_with_no_title_and_no_team_are_archived_not_deleted_and_
         hub, team, 2
     )  # an A2A task of the last days may still be answered: left
     real = await card(hub, team, "a real card", "backlog")
-    assert await cardtruth.junk(hub.db) == [{"id": old, "since": (await hub.db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (old,)))["updated_at"]}]  # fmt: skip
+    assert [j["id"] for j in await cardtruth.junk(hub.db)] == [old]  # fmt: skip
     assert await cardtruth.archive_junk(hub.db) == [old]
     assert await state_of(hub, old) == "canceled"  # archived, still there
     assert await hub.db.fetchone(
@@ -136,7 +137,9 @@ async def test_old_cards_with_no_title_and_no_team_are_archived_not_deleted_and_
     assert await cardtruth.archive_junk(hub.db) == []  # once
 
 
-async def test_a_title_the_sender_wrote_reaches_the_board_and_is_never_junk(hub, repo):
+async def test_a_title_the_sender_wrote_reaches_the_board_and_a_teamless_card_is_archived_whatever_its_title(
+    hub, repo
+):
     """Prod: 65 tasks posted outside a team had their title only in the message; one of them was archived as 'no title'."""
     team = await setup(hub, repo)
     room = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))["room_id"]
@@ -149,11 +152,21 @@ async def test_a_title_the_sender_wrote_reaches_the_board_and_is_never_junk(hub,
             "UPDATE tasks SET title=NULL, team_id=NULL, updated_at=? WHERE message_id=?",
             (iso(10), sent["id"]),
         )
-    ids = [j["id"] for j in await cardtruth.junk(hub.db)]
-    assert ids == [old]  # the card whose message has a title is not junk
-    assert await cardtruth.backfill_titles(hub.db) == 1
+    found = {j["id"]: j["why"] for j in await cardtruth.junk(hub.db)}
+    assert found == {
+        old: "no team",
+        sent["id"]: "no team",
+    }  # CARD-TRUTH C2: nobody's, titled or not
+    assert (
+        await cardtruth.backfill_titles(hub.db) == 1
+    )  # the board still shows the title the sender wrote
     row = await hub.db.fetchone("SELECT title FROM tasks WHERE message_id=?", (sent["id"],))
     assert row["title"] == "v1 step 1"
-    assert await cardtruth.archive_junk(hub.db) == [old]
-    assert await state_of(hub, sent["id"]) != "canceled"
+    assert sorted(await cardtruth.archive_junk(hub.db)) == sorted([old, sent["id"]])
+    assert await state_of(hub, sent["id"]) == "canceled"  # canceled, still there
+    note = await hub.db.fetchone(
+        "SELECT detail FROM audit_log WHERE action='task.stage' AND target=? ORDER BY rowid DESC",
+        (sent["id"],),
+    )
+    assert "no team" in note["detail"] and "not deleted" in note["detail"]
     assert await cardtruth.backfill_titles(hub.db) == 0  # idempotent

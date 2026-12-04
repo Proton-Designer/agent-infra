@@ -31,6 +31,13 @@ def _git(repo: str, *args: str) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def _ok(repo: str, *args: str) -> bool:
+    try:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=TIMEOUT_S, check=False).returncode == 0  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 async def _newest(db: Database, task_id: str) -> tuple[str, str, bool]:
     """(repo, tip, checked) of the card's newest bound branch; ("", "", True) when it has none. Not checked: the hub does not
     know that repository, so no git ran there and the tip is only the last one it was told."""
@@ -42,8 +49,9 @@ async def _newest(db: Database, task_id: str) -> tuple[str, str, bool]:
     )
     if r is None:
         return "", "", True
+    known = await truth.repos(db)
     repo = await asyncio.to_thread(os.path.realpath, r["repo"])
-    if repo not in await truth.repos(db):
+    if repo not in known:
         log.warning(
             "approval: repository not known to the hub", extra={"task": task_id, "repo": repo}
         )
@@ -62,6 +70,12 @@ async def stands(db: Database, task_id: str) -> bool:
     """True when the card's verdict now is APPROVE and it covers the card's current tip (a card with no branch: APPROVE is enough)."""
     rows = await db.fetchall("SELECT sha, verdict FROM card_reviews WHERE task_id=?", (task_id,))
     verdicts = {r["sha"]: r["verdict"] for r in rows}
+    approved = [sha for sha, verdict in verdicts.items() if sha and verdict == "APPROVE"]
+    if verdicts.get("") is None and approved and "" in verdicts:
+        # the card's tip moved after an APPROVE (a second branch, a copy), so its current-state verdict was cleared: it still stands
+        # when that tip is by now on trunk as the very change an approved commit carried (CARD-TRUTH C7)
+        repo, tip, checked = await _newest(db, task_id)
+        return bool(tip and checked and await _landed_copy(repo, tip, approved))
     if verdicts.get("") != "APPROVE":
         return False
     repo, tip, checked = await _newest(db, task_id)
@@ -69,7 +83,6 @@ async def stands(db: Database, task_id: str) -> bool:
         return True
     if not checked:
         return False
-    approved = [sha for sha, verdict in verdicts.items() if sha and verdict == "APPROVE"]
     if any(tip.startswith(sha) for sha in approved):
         return True
     tree = await asyncio.to_thread(
@@ -81,7 +94,55 @@ async def stands(db: Database, task_id: str) -> bool:
         )
         if tree and same == tree:
             return True
+    return await _landed_copy(repo, tip, approved)
+
+
+def _patch_id(repo: str, commit: str) -> str:
+    """The patch-id of one commit (what `git cherry` compares): "" for a merge, an empty commit or anything git cannot read."""
+    try:
+        diff = subprocess.run(
+            ["git", "-C", repo, "diff-tree", "-p", "--no-commit-id", "-r", commit],
+            capture_output=True, timeout=TIMEOUT_S, check=False,
+        )  # fmt: skip
+        if diff.returncode != 0 or not diff.stdout:
+            return ""
+        out = subprocess.run(
+            ["git", "-C", repo, "patch-id", "--stable"], input=diff.stdout, capture_output=True, timeout=TIMEOUT_S, check=False
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.split(b" ", 1)[0].decode() if out.returncode == 0 and out.stdout else ""
+
+
+def _same_patch_as_approved(repo: str, trunk: str, tip: str, approved: list[str]) -> bool:
+    if (
+        len(_git(repo, "rev-list", "--parents", "-n1", tip).split()) != 2
+    ):  # one parent: a plain commit, not a merge
+        return False
+    want = _patch_id(repo, tip)
+    if not want:
+        return False
+    for sha in approved:
+        own = [sha, *_git(repo, "rev-list", "--no-merges", "-n", "50", sha, "--not", trunk).split()]
+        if any(_patch_id(repo, c) == want for c in dict.fromkeys(own)):
+            return True
     return False
+
+
+async def _landed_copy(repo: str, tip: str, approved: list[str]) -> bool:
+    """CARD-TRUTH C7: a card tip that is ALREADY on trunk and is a single commit with the same patch as a commit the reviewer approved
+    (or one of the unmerged commits behind it) is the reviewed change under another sha: a cherry-pick onto another base, as when a
+    fix-forward is carried by a second branch (WAKE-IDLE-FAST sat in review for 30 min after two deploys: the card's newest branch held
+    the copy and the verdict named the original). Before it is on trunk this does not apply: the merge gate stays strict (a rebase needs
+    a new verdict, as above). A copy that changes the patch, or a merge commit, is never covered."""
+    from hub.teams import truth  # noqa: PLC0415
+
+    trunk = await asyncio.to_thread(truth.trunk, repo)
+    if not trunk or not await asyncio.to_thread(
+        _ok, repo, "merge-base", "--is-ancestor", tip, trunk
+    ):
+        return False
+    return await asyncio.to_thread(_same_patch_as_approved, repo, trunk, tip, approved)
 
 
 async def review(db: Database, task_id: str) -> tuple[bool, str | None]:
@@ -92,4 +153,8 @@ async def review(db: Database, task_id: str) -> tuple[bool, str | None]:
         return False, None
     if r["verdict"] == "APPROVE" and not await stands(db, task_id):
         return True, None
+    if r["verdict"] is None and await stands(
+        db, task_id
+    ):  # C7: cleared by a moved tip, covered by an approved copy on trunk
+        return True, "APPROVE"
     return True, r["verdict"]

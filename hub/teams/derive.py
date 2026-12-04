@@ -17,6 +17,7 @@ branch is not derived at all. A card it covers is written by nothing else here: 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +57,7 @@ class Card:
     state: str
     title: str
     blocked: bool
+    report: bool = False  # the card says it is a report (`kind: report` in its details, or a [report] title): no code to deploy
 
 
 @dataclass(frozen=True)
@@ -199,9 +201,20 @@ async def covered(db: Database) -> set[str]:
     return {r["task_id"] for r in rows if r["repo"] in watched} | await parents(db)
 
 
+REPORT_LINE = re.compile(r"^[ \t]*[-*]?[ \t]*kind[ \t]*:[ \t]*report\b", re.M | re.I)
+
+
+def _is_report(title: str, body: str | None) -> bool:
+    """Positive evidence that a card is a report (an audit, a review, a verification: no code to deploy): the dispatcher wrote
+    `kind: report` in its details or opened its title with [report]. A card with no branch row is NOT thereby a report: the code may
+    simply never have been bound."""
+    return title.lstrip().lower().startswith("[report]") or bool(REPORT_LINE.search(body or ""))
+
+
 async def _cards(db: Database, states: tuple[str, ...], task_id: str | None = None) -> list[Card]:
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, COALESCE(t.title, '') AS title,"
+        " (SELECT m.body FROM messages m WHERE m.id=t.message_id) AS body,"
         " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked FROM tasks t"
         f" WHERE t.team_id IS NOT NULL AND t.state IN ({','.join('?' * len(states))}) AND (? IS NULL OR t.message_id=?)"  # noqa: S608
         " ORDER BY t.message_id",
@@ -209,7 +222,7 @@ async def _cards(db: Database, states: tuple[str, ...], task_id: str | None = No
     )
     return [
         Card(r["id"], r["team_id"], r["assignee_id"], r["state"], r["title"],
-             bool(r["blocked"]) or r["state"] == "input_required")
+             bool(r["blocked"]) or r["state"] == "input_required", _is_report(r["title"], r["body"]))
         for r in rows
     ]  # fmt: skip
 
@@ -232,6 +245,15 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
         (card.id,),
     )
     if not rows:
+        # CARD-TRUTH C1: only a card that says it is a report completes on its reviewer's APPROVE (a reviewer's APPROVE often names a
+        # sha, the commit of the review file, so a sha proves nothing either way). Absence of a branch row proves nothing: feature code
+        # whose branch was never bound must still be shipped. A card WITH a branch still needs its deploy.
+        review = await _review(db, card.id)
+        if card.state == "review" and card.report and review.verdict == "APPROVE":
+            held = "blocked" if card.blocked else ""
+            return Move(
+                card, "completed", "approved by its reviewer; a report, no branch to deploy", held
+            )
         return Move(card, None, "no branch")
     if (
         rows[0]["repo"] not in watched

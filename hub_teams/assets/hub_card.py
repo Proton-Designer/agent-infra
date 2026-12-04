@@ -4,7 +4,7 @@
     hub-card hook               (the post-commit git hook: silent unless this branch has no card)
     hub-card new "title"        create a card for you and bind this branch to it
     hub-card bind <card id>     bind this branch to a card you have
-    hub-card dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z]
+    hub-card dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--kind report]
                                                                        (lead) a card for them, which wakes them; the three
                                                                        fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
@@ -311,6 +311,7 @@ def dispatch(
     team: str = "",
     given: dict[str, str] | None = None,
     above: str = "",
+    kind: str = "",
 ) -> int:
     """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
     tok = token()
@@ -338,7 +339,15 @@ def dispatch(
             "the directive check may refuse this",
             file=sys.stderr,
         )
-    details = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
+    # CARD-TRUTH C1: `kind: report` marks a card with no code to ship (an audit, a review, a check); only that card completes on its
+    # reviewer's APPROVE without a deploy
+    details = "\n".join(
+        [
+            f"Spec: {spec}",
+            *(f"{k}: {v}" for k, v in fields.items()),
+            *(["kind: report"] if kind == "report" else []),
+        ]
+    )
     body = {
         "title": title,
         "details": details,
@@ -468,7 +477,13 @@ def main(argv: list[str]) -> int:
         return command(argv[0], argv[1])
     if len(argv) >= 5 and argv[0] == "dispatch" and len(argv) % 2 == 1:
         flags = dict(zip(argv[3::2], argv[4::2], strict=True))
-        known = {"--spec", "--team", "--parent", *("--" + n.replace("_", "-") for n in FIELDS)}
+        known = {
+            "--spec",
+            "--team",
+            "--parent",
+            "--kind",
+            *("--" + n.replace("_", "-") for n in FIELDS),
+        }
         if "--spec" in flags and set(flags) <= known:
             given = {n: flags.get("--" + n.replace("_", "-"), "") for n in FIELDS}
             return dispatch(
@@ -478,6 +493,7 @@ def main(argv: list[str]) -> int:
                 flags.get("--team", ""),
                 given,
                 flags.get("--parent", ""),
+                flags.get("--kind", ""),
             )
     if len(argv) == 3 and argv[0] == "parent":
         return parent(argv[1], argv[2])
@@ -492,7 +508,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2
