@@ -26,6 +26,24 @@ PIPELINE_RULE = (
     "(`hub-card verdict <card> APPROVE|CHANGES <review-file>`). "
     "The hub notices an active member with no open task, says so at your next session start, and shows the gap on the team page and on Ayman's Home."
 )
+# TEAM-WORKFLOW (Ayman approved "all the necessary improvements", 2026-12-03, from a review of 36 h of ULM work: 15 h busy, 16 h waiting
+# on tests). In every team's TEAM.md, managed CLAUDE.md block and ADOPTED.md; refreshed into existing teams at supervisor start.
+WORKFLOW_RULES = (
+    "**HOW WE WORK (owner-approved; strict checks stay where a mistake harms people: sign-in, money, deletion, privacy):**\n"
+    "1. **Test once.** Run the normal tests and what your change touches. Planted-bug (mutation) runs ONLY for sign-in, money, deletion and privacy code.\n"
+    "2. **A reviewer reads the diff and runs only what the author did NOT run.** No repeat of a check that already passed on that content.\n"
+    "3. **Per engineer: one card building and one card testing at a time.** Never idle while a test runs: start the next card. The lead may build too.\n"
+    "4. **No default stops.** Never wait for a go-ahead the owner did not ask for; do the next step.\n"
+    '5. **"Complete" means tried for real** (signed in, real data) by someone. Until then the card is "built", and every status to the owner says which.\n'
+    "6. **OWNER-BRIEF.md** (in `.agent-team/`) holds the owner's orders and remarks in his own words. Read it at session start and after every compaction; the lead appends to it.\n"
+    "7. **Before adding a recurring check, say what it costs and what it has caught;** drop it when it stops paying off.\n"
+    "8. **Ship each feature alone, within 30 minutes of passing.** No stacking on unfinished branches."
+)
+OWNER_BRIEF_HEAD = """# OWNER-BRIEF
+The owner's orders and remarks for this team, in his own words (the lead appends; never paraphrase him, quote and date). Every member reads this
+at session start and after every compaction. Newest at the bottom.
+
+"""
 BEGIN = "<!-- agent-team:begin (managed by hub_teams; edits inside this block are overwritten) -->"
 END = "<!-- agent-team:end -->"
 CREATED_MARKER = "created-by-provisioning"  # in .agent-team/ when provisioning created the (new) home directory: only then may delete remove it
@@ -120,6 +138,9 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 
 {NEVER_BLOCK} {USE_LANES}
 
+## How we work (hard, same in every team)
+{WORKFLOW_RULES}
+
 ## Work rules
 - One task in flight. Move it through the pipeline stages honestly: backlog, in progress, blocked, review, complete.
 - Review by risk: low risk = one review by someone else; high risk (migrations, permissions, process launching, money, deletion) = code
@@ -185,7 +206,7 @@ Agent id `{m.agent_id}` · team `{spec.slug}` · model {m.model}{" · effort " +
 - **State file:** `.agent-team/RESUME_PLAN-{m.agent_id}.md` (yours; current at every task boundary)
 
 ## After a compaction or restart (do this, in order)
-1. Re-read `.agent-team/TEAM.md`, this file, your RESUME_PLAN and LANE.
+1. Re-read `.agent-team/TEAM.md`, `.agent-team/OWNER-BRIEF.md` (the owner's words), this file, your RESUME_PLAN and LANE.
 2. Call `my_role()` and `list_directives`; check your open tasks (`read_inbox`, pipeline).
 3. Continue from the RESUME_PLAN's exact next step. If it says idle, stay idle until tasked.
 """
@@ -217,6 +238,7 @@ def managed_block(spec: TeamSpec) -> str:
 {PIPELINE_RULE}
 
 {NEVER_BLOCK} {USE_LANES}
+{WORKFLOW_RULES}
 Your own role file is `.agent-team/ROLE-<your agent id>.md` (your agent id is in `$AGENT_TEAM_AGENT` and in the SessionStart text); it is
 injected at every session start, and you re-read it after any compaction.
 {END}"""
@@ -295,6 +317,9 @@ def write_charter(spec: TeamSpec) -> list[str]:
             changed.append(rel)
 
     put("TEAM.md", render_team_md(spec))
+    put(
+        "OWNER-BRIEF.md", OWNER_BRIEF_HEAD, create_only=True
+    )  # the lead's to fill; never overwritten
     put("hierarchy.json", hierarchy_json(spec) + "\n")
     put("directives.json", json.dumps(list(spec.directives), indent=1, sort_keys=True) + "\n")
     for m in spec.members:
@@ -309,6 +334,28 @@ def write_charter(spec: TeamSpec) -> list[str]:
             changed.append(p.name + " (retired)")
     if spec.adopted:
         # an adopted team's repo CLAUDE.md is checked in and its sessions already run: no managed block, only a how-to for the restart
+        put("ADOPTED.md", render_adopted_md(spec))
+    elif apply_managed_block(spec.home_dir / "CLAUDE.md", managed_block(spec)):
+        changed.append("../CLAUDE.md")
+    return changed
+
+
+def refresh_rules(spec: TeamSpec) -> list[str]:
+    """The files that carry the team's standing rules, regenerated for a team that already exists (TEAM-WORKFLOW). Unlike
+    write_charter it leaves directives.json and hierarchy.json alone (the hub owns their live state) and creates no RESUME_PLAN/LANE.
+    Returns the names of the files that changed."""
+    d = spec.team_dir
+    changed: list[str] = []
+
+    def put(rel: str, text: str, create_only: bool = False) -> None:
+        if write_if_changed(d / rel, text, create_only):
+            changed.append(rel)
+
+    put("TEAM.md", render_team_md(spec))
+    put("OWNER-BRIEF.md", OWNER_BRIEF_HEAD, create_only=True)
+    for m in spec.members:
+        put(f"ROLE-{m.agent_id}.md", render_role_md(spec, m))
+    if spec.adopted:
         put("ADOPTED.md", render_adopted_md(spec))
     elif apply_managed_block(spec.home_dir / "CLAUDE.md", managed_block(spec)):
         changed.append("../CLAUDE.md")
@@ -353,4 +400,6 @@ The supervisor does the same by itself; these steps are for doing it by hand.
 {PIPELINE_RULE}
 
 {NEVER_BLOCK} {USE_LANES}
+
+{WORKFLOW_RULES}
 """

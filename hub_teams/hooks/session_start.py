@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES = 6000, 6000, 4000, 3000
+CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES, CAP_BRIEF = 8000, 6000, 4000, 3000, 6000
 
 
 def read(p: Path, cap: int) -> str:
@@ -114,6 +114,10 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
             or "(missing: ask your parent for the team charter)"
         )
     )
+    brief = read(team_dir / "OWNER-BRIEF.md", CAP_BRIEF)
+    # TEAM-WORKFLOW rule 6: the owner's words, at every start and after every compaction
+    if brief.strip():
+        parts.append("## OWNER-BRIEF (the owner's orders and remarks, in his words)\n" + brief)
     plan = read(team_dir / f"RESUME_PLAN-{agent}.md", CAP_PLAN)
     parts.append(
         "## Your RESUME_PLAN (continue from its exact next step; idle means stay idle)\n"
