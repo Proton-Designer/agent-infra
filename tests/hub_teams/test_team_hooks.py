@@ -132,3 +132,25 @@ def test_every_supervision_pass_looks_after_the_hooks_for_every_team_not_only_fo
     except Stop:
         pass
     assert launcher.git_hooks_behind(r) == []
+
+
+def test_a_hooks_folder_inside_the_working_tree_is_left_alone_and_said(tmp_path):
+    r = repo(tmp_path)
+    (r / ".husky").mkdir()
+    subprocess.run(["git", "-C", str(r), "config", "core.hooksPath", ".husky"], check=True)
+    rig = Rig()
+    rig.sup.refresh_hooks(team(r))
+    assert list((r / ".husky").iterdir()) == []  # nothing landed as untracked files
+    assert [e for e, _ in rig.events] == ["git_hooks_skipped"]
+    assert launcher.install_git_hooks(r) == []
+
+
+def test_a_commit_that_names_its_card_in_the_subject_binds_in_both_written_forms():
+    """hub-card's reader finds `(card <id>)` and `(<id>)` in the subject; an id only in the body binds nothing."""
+    from hub_teams.assets import hub_card
+
+    cid = "01M91PC615AD6HQ67M0YQPA8GR"
+    assert hub_card.cards_in(f"Phone app: a thing (card {cid})") == [cid]
+    assert hub_card.cards_in(f"Phone app: a thing ({cid})") == [cid]
+    assert hub_card.cards_in(f"A thing\n\ncard: {cid}") == [cid]
+    assert hub_card.cards_in(f"A thing\n\nsee {cid} for why") == []

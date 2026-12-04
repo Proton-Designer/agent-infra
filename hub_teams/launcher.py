@@ -105,20 +105,43 @@ MARK_OURS = (
 )
 
 
-def git_hooks_behind(home: Path) -> list[str]:
-    """The pipeline hooks this repository does not have (or has an older copy of). [] when it is no repository or all are current.
-    Reads where git runs hooks from (core.hooksPath included); never writes."""
-    src = repo_root() / "scripts" / "git-hooks" / "pipeline-refs"
-    if not (home / ".git").exists() or not src.is_file():
-        return []
+def git_hooks_dir(home: Path) -> Path | None:
+    """Where git runs this repository's hooks from (core.hooksPath included), or None when it is no repository."""
+    if not (home / ".git").exists():
+        return None
     try:
         got = subprocess.run(
             ["git", "-C", str(home), "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
             capture_output=True, text=True, timeout=10, check=False,
         )  # fmt: skip
-        folder = Path(got.stdout.strip() or home / ".git" / "hooks")
-        want = src.read_bytes()
     except (OSError, subprocess.SubprocessError):
+        return None
+    return Path(got.stdout.strip() or home / ".git" / "hooks")
+
+
+def hooks_in_working_tree(home: Path) -> bool:
+    """A hooks folder inside the working tree but outside .git (core.hooksPath = .husky and the like) holds files the team tracks:
+    the hooks would land there as untracked files. Left alone."""
+    folder = git_hooks_dir(home)
+    if folder is None:
+        return False
+    try:
+        inside = folder.resolve().is_relative_to(home.resolve())
+        return inside and not folder.resolve().is_relative_to((home / ".git").resolve())
+    except OSError:
+        return False
+
+
+def git_hooks_behind(home: Path) -> list[str]:
+    """The pipeline hooks this repository does not have (or has an older copy of). [] when it is no repository or all are current.
+    Reads where git runs hooks from (core.hooksPath included); never writes."""
+    src = repo_root() / "scripts" / "git-hooks" / "pipeline-refs"
+    folder = git_hooks_dir(home)
+    if folder is None or not src.is_file():
+        return []
+    try:
+        want = src.read_bytes()
+    except OSError:
         return []
     behind = []
     for name in GIT_HOOK_NAMES:
@@ -135,7 +158,7 @@ def install_git_hooks(home: Path) -> list[str]:
     Idempotent: a repository that is current is not touched. Returns the hooks that were behind."""
     script = repo_root() / "scripts" / "install-git-hooks.sh"
     behind = git_hooks_behind(home)
-    if not behind or not script.is_file():
+    if not behind or not script.is_file() or hooks_in_working_tree(home):
         return []
     try:
         subprocess.run(
