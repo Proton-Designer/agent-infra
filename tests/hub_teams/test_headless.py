@@ -24,6 +24,12 @@ SCRATCH = "/private/tmp/claude-501/-Users-x-dev-ulm/abc/scratchpad/edge15e/profi
 T0 = 1000.0
 
 
+@pytest.fixture(autouse=True)
+def _ten_minute_window(monkeypatch):
+    """The tests drive a 600 s window (the mechanism); production waits three hours (test_the_production_window_is_three_hours)."""
+    monkeypatch.setattr(guard, "HEADLESS_IDLE_S", 600.0)
+
+
 def edge(args: str = "", profile: str = SCRATCH, port: int | None = 9455) -> str:
     flags = [] if "nohead" in args else ["--headless=new"]
     if port:
@@ -119,41 +125,104 @@ def test_an_idle_orphaned_headless_browser_goes_after_ten_quiet_minutes_term_the
     assert (86828, signal.SIGKILL) in sent and ("headless_reaped", "KILL") in sent
 
 
-def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise():
-    """edge15e (ULM) connects per command: a browser that is between two commands at one sample is in use."""
-    for what in ("client", "cpu"):
+def test_the_production_window_is_three_hours(monkeypatch):
+    monkeypatch.undo()
+    assert (
+        guard.HEADLESS_IDLE_S == 3 * 3600.0
+    )  # sub-second commands every few minutes are invisible: wait longer than they pause
+
+
+def test_a_script_that_names_the_port_or_the_profile_keeps_the_browser_alive_while_it_runs():
+    """ULM's edge15e: a detached browser driven by light commands (0.2-0.4 CPU s, rarely connected at a sample). No burst, no client at any
+    sample, but a long-running script's command line names the port / the profile: the browser is in use until the script is gone."""
+    for naming in (
+        "python3 edge15e.py --port 9455 --cmd shot",
+        f"node drive.js --user-data-dir={SCRATCH} shot",
+    ):
         sent: list = []
-        cpu = {86828: 5.0}
-        attached = {"on": False}
-        r = reaper(
-            [P(86828, 1, edge())], lambda port, a=attached: {999} if a["on"] else set(), sent, cpu
-        )
-
-        def poke(t, what=what, cpu=cpu, attached=attached):
-            if abs(t - (T0 + 300)) < 1:  # one instant in the middle of the quiet spell
-                if what == "client":
-                    attached["on"] = True
-                else:
-                    cpu[86828] += 1.0
-            else:
-                attached["on"] = False
-
-        assert drive(r, T0, 790, each=poke) == [], (
-            what
-        )  # 790 s since the start, only 490 s since the poke
-        later = drive(r, T0 + 795, 130, each=poke)  # 600 s of quiet after the poke, to the sweep
-        assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, (what, later)
+        script = P(5000, 4000, naming)
+        procs = [
+            P(86828, 1, edge()),
+            P(86829, 86828, f"{EDGE} Helper --type=renderer --user-data-dir={SCRATCH}"),
+            script,
+        ]
+        r = reaper(procs, lambda port: set(), sent)
+        assert drive(r, T0, 3 * 600) == [], naming  # three windows, and the script is still there
+        assert sent == []
+        procs.remove(script)  # the test is over
+        later = drive(r, T0 + 3 * 600 + 5, 700)
+        assert len(later) == 1 and later[0] - (T0 + 3 * 600 + 5) == 600, (
+            naming,
+            later,
+        )  # a fresh window from then
 
 
-def test_cpu_noise_below_the_threshold_does_not_count_as_use():
+def test_the_browsers_own_helpers_and_unrelated_processes_do_not_count_as_users():
+    sent: list = []
+    procs = [
+        P(86828, 1, edge()),
+        P(
+            86829,
+            86828,
+            f"{EDGE} Helper --type=renderer --user-data-dir={SCRATCH} --remote-debugging-port=9455",
+        ),
+        P(5000, 4000, "python3 other.py --port 94550"),  # another number
+        P(5001, 4000, "node server.js 19455"),
+    ]
+    r = reaper(procs, lambda port: set(), sent)
+    assert len(drive(r, T0, 605)) == 1
+
+
+def test_an_attached_client_at_one_sample_restarts_the_window():
+    """edge15e (ULM) connects per command: a browser with a client attached at one sample is in use."""
+    sent: list = []
+    attached = {"on": False}
+    r = reaper([P(86828, 1, edge())], lambda port: {999} if attached["on"] else set(), sent)
+
+    def poke(t):
+        attached["on"] = abs(t - (T0 + 300)) < 1  # one instant in the middle of the quiet spell
+
+    assert drive(r, T0, 790, each=poke) == []  # 790 s since the start, only 490 s since the poke
+    later = drive(r, T0 + 795, 130, each=poke)
+    assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, later
+
+
+def test_an_idle_edge_that_bursts_like_a_real_one_is_still_reaped():
+    """Measured on the Mini (eng1 + eng2): an unused headless Edge adds 0.2-0.5 CPU s per 5 s sweep and bursts 1-11 CPU s in a sweep every
+    1-2 minutes (tree 8 -> 31 processes). Mean ~0.1 core. No single sweep may keep it alive: it is reaped at the end of the window."""
     sent: list = []
     cpu = {86828: 5.0}
     r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
 
     def tick(t):
-        cpu[86828] += guard.HEADLESS_NOISE_S / 2  # a settled Edge ticks a little each sweep
+        cpu[86828] += 0.25 + (5.0 if int(t - T0) % 90 == 0 else 0.0)  # a 5 CPU-s burst every 90 s
 
     assert drive(r, T0, 605, each=tick) == [T0 + 600]
+
+
+def test_a_browser_that_is_busy_on_average_is_never_taken_for_idle():
+    """No single burst, but 0.9 CPU s per 5 s (18% of a core) for ever: someone is using it."""
+    sent: list = []
+    cpu = {86828: 5.0}
+    r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
+
+    def work(t):
+        cpu[86828] += 0.9
+
+    assert drive(r, T0, 2400, each=work) == [] and sent == []
+
+
+def test_a_helper_that_ends_between_the_two_reads_does_not_restart_the_clock():
+    sent: list = []
+    procs = [P(7, 1, edge()), P(8, 7, "Microsoft Edge Helper --type=gpu-process")]
+    r: Any = reaper(procs, lambda port: set(), sent)
+    cpus = {7: 3.0, 8: 2.0}
+    r.cputime = lambda: {
+        pid: c
+        for pid, c in cpus.items()
+        if pid == 7 or r.clock["t"] == T0 or r.clock["t"] % 20 != 0
+    }  # the helper's read is missing every 20 s after the first sweep
+    assert drive(r, T0, 605) == [T0 + 600]
 
 
 def test_a_reused_pid_starts_a_new_clock_and_unknown_cpu_or_clients_reap_nothing():
@@ -184,13 +253,19 @@ def test_once_told_to_go_the_browser_is_killed_even_if_it_burns_cpu_shutting_dow
 def test_a_browser_that_is_young_has_a_parent_has_a_client_or_cannot_be_checked_is_left_alone():
     sent: list = []
     procs = [
-        P(1, 1, edge(port=9001), age=60),  # younger than the grace period
-        P(2, 4000, edge(port=9002)),  # its parent (a running script) is alive
-        P(3, 1, edge(port=9003)),  # a client is attached
-        P(4, 1, edge(port=9004)),  # lsof cannot tell
-        P(5, 1, edge("nohead", port=9005)),  # has a window
+        P(
+            1, 1, edge(port=9001, profile="/private/tmp/q/a1x"), age=60
+        ),  # younger than the grace period
+        P(
+            2, 4000, edge(port=9002, profile="/private/tmp/q/a2x")
+        ),  # its parent (a running script) is alive
+        P(3, 1, edge(port=9003, profile="/private/tmp/q/a3x")),  # a client is attached
+        P(4, 1, edge(port=9004, profile="/private/tmp/q/a4x")),  # lsof cannot tell
+        P(5, 1, edge("nohead", port=9005, profile="/private/tmp/q/a5x")),  # has a window
         P(6, 1, edge(profile="/Users/ayman/Library/Application Support/Microsoft Edge", port=9006)),
-        P(7, 1, edge(port=9007)),  # only its own helper holds the port: idle -> the one that goes
+        P(
+            7, 1, edge(port=9007, profile="/private/tmp/q/a7x")
+        ),  # only its own helper holds the port: idle -> the one that goes
         P(8, 7, "Microsoft Edge Helper --type=gpu-process"),
     ]
     holders = {9003: {777}, 9004: None, 9007: {7, 8}}
