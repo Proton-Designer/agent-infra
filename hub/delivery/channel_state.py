@@ -1,0 +1,101 @@
+"""CHANNEL-PLUGIN: what each session says about its channel, and what the hub does with it.
+
+A session's hub_channel reports `{wanted, registered, via, reason}` (PUT /v1/agents/me/channel, command-line facts only, never content)
+at start and every REPORT_S. The hub keeps the last report per agent (hub_state `channel:<agent>`).
+- Rung 1 of the wake ladder is "the push at send time". It counts as delivered only when the session PROVED it showed the message:
+  its hooks read the transcript for channel-displayed ids and tell the hub (inbox.record_displayed). `settle_shown` ends the ladder
+  item of such a message; everything else keeps climbing (doorbell and hook drain are the fallback, never assumed away).
+- Health: a session that wanted a channel and is not registered, or whose report went stale, is named by `problems` and `line`."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field
+
+from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.db.conn import Database
+from hub.db.util import now
+
+REPORT_S = 60
+STALE_S = (
+    4 * REPORT_S
+)  # a live session reports every REPORT_S: four missed reports = it is gone or wedged
+router = APIRouter(prefix="/v1/agents", tags=["channel"])
+
+
+class ChannelReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wanted: bool
+    registered: bool
+    via: str = Field(default="", max_length=12, pattern=r"^(plugin|dev)?$")
+    reason: str = Field(default="", max_length=80)
+
+
+@router.put("/me/channel")
+async def report(
+    body: ChannelReport,
+    ctx: AuthContext = Depends(require_scope("hub:read")),
+    db: Database = Depends(get_db),
+) -> dict[str, bool]:
+    value = json.dumps({**body.model_dump(), "at": now()})
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (f"channel:{ctx.agent_id}", value, now()),
+        )
+    return {"ok": True}
+
+
+def _t(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+async def states(db: Database) -> dict[str, dict[str, Any]]:
+    rows = await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE 'channel:%'")
+    return {r["key"].split(":", 1)[1]: json.loads(r["value"]) for r in rows}
+
+
+async def problems(db: Database, at: datetime | None = None) -> list[dict[str, str]]:
+    """Sessions that should have a channel and do not: [{agent, why}]. Ordered by agent."""
+    at = at or datetime.now(UTC)
+    out = []
+    for agent, s in sorted((await states(db)).items()):
+        if not s.get("wanted"):
+            continue
+        if not s.get("registered"):
+            out.append({"agent": agent, "why": s.get("reason") or "not registered"})
+        elif at - _t(s["at"]) > timedelta(seconds=STALE_S):
+            out.append({"agent": agent, "why": "no report for over 4 minutes"})
+    return out
+
+
+async def line(db: Database, at: datetime | None = None) -> str:
+    """One line for the briefing ("" when every session that wants a channel has one)."""
+    bad = await problems(db, at)
+    if not bad:
+        return ""
+    names = ", ".join(f"{p['agent']} ({p['why']})" for p in bad[:5])
+    return f"Channel not live where it should be: {names}. Those sessions keep the doorbell and hook drain."
+
+
+async def settle_shown(db: Database, c: Any, at: datetime) -> int:
+    """End the ladder item of every message its reader proved it displayed (hub_state `displayed:<agent>`, written from the session's
+    own transcript). Returns how many items were settled. Runs inside the caller's transaction `c`."""
+    rows = await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE 'displayed:%'")
+    settled = 0
+    for r in rows:
+        agent, ids = r["key"].split(":", 1)[1], json.loads(r["value"])
+        if not ids:
+            continue
+        cur = await c.execute(
+            "UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND agent_id=?"
+            " AND seq IN (SELECT seq FROM messages WHERE id IN (SELECT value FROM json_each(?)))",
+            (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), agent, json.dumps(ids)),
+        )
+        settled += cur.rowcount
+    return settled

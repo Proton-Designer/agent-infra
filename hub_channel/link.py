@@ -210,6 +210,22 @@ class HubLink:
         self._worked = True
         return r.json()
 
+    async def put_channel(self, body: dict[str, Any]) -> None:
+        """`PUT /v1/agents/me/channel` (CHANNEL-PLUGIN): whether this session carries a channel (facts about the command line only)."""
+        try:
+            token = self._token_source()
+        except TokenError:
+            raise HubUnavailable("token file unusable (see the hub_channel log)") from None
+        if not token:
+            raise HubUnavailable("no session token yet")
+        try:
+            async with self._http_factory({"authorization": f"Bearer {token}"}) as http:
+                r = await http.put(self.base_url + "/v1/agents/me/channel", json=body)
+        except Exception as e:
+            raise HubUnavailable(f"hub call failed: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise HubUnavailable(f"hub answered {r.status_code}")
+
     async def put_context(self, body: dict[str, Any]) -> None:
         """`PUT /v1/agents/me/context` (TASK-194): this session's own context-window use (numbers only). Raises HubUnavailable."""
         try:
