@@ -41,9 +41,13 @@ async def test_a_card_without_a_branch_completes_on_its_approve_and_one_with_a_b
     team, branched, _ = await approved_branch(
         hub, repo
     )  # a card WITH a branch: approved, merged nowhere, deployed nowhere
-    report = await card(hub, team, "A report", "in_progress")
+    report = await card(hub, team, "[report] A report", "in_progress")
     assert (await stage(team, report, "review", reviewer=LEAD)).status_code == 200
     assert (await say(team, report, "lead", "APPROVE")).status_code == 200
+    # no branch row is not evidence of a report: feature code whose branch was never bound stays in review on APPROVE alone
+    unbound = await card(hub, team, "A feature whose branch was never bound", "in_progress")
+    assert (await stage(team, unbound, "review", reviewer=LEAD)).status_code == 200
+    assert (await say(team, unbound, "lead", "APPROVE")).status_code == 200
     changes = await card(hub, team, "A report with changes asked", "in_progress")
     assert (await stage(team, changes, "review", reviewer=LEAD)).status_code == 200
     assert (await say(team, changes, "lead", "CHANGES")).status_code == 200
@@ -62,6 +66,9 @@ async def test_a_card_without_a_branch_completes_on_its_approve_and_one_with_a_b
     )  # changes asked: back with its author, nothing to complete
     assert await state_of(hub, unreviewed) == "review"  # no verdict: nothing to complete
     assert await state_of(hub, branched) == "review"  # a branch needs its deploy
+    assert (
+        await state_of(hub, unbound) == "review"
+    )  # not marked a report: absence of a branch proves nothing
 
 
 # ------------------------------------------------------------------------------------------------ C2 orphans
