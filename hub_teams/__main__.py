@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 from hub_teams import runtime
 from hub_teams.registry import Registry
@@ -34,10 +35,15 @@ def main(argv: list[str]) -> int:
         tick = float(os.environ.get("TEAM_TICK_S", "5"))
         poll = float(os.environ.get("TEAM_RUN_POLL_S", "1"))
         while True:
+            began = time.monotonic()
             try:
                 sup.tick()
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 sup.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+            if sup.watch_self(
+                began
+            ):  # SUPERVISOR-MEM: too much memory for too long: leave cleanly, launchd KeepAlive restarts us
+                return 0
             sup.await_runs(tick, poll)
     if cmd == "teardown" and len(argv) >= 2 and set(argv[2:]) <= {"--delete", "--confirm"}:
         sup = runtime.build()
