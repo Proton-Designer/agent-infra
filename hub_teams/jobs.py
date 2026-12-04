@@ -341,7 +341,7 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
                 )
                 + "\n"
             )
-    except OSError:
+    except Exception:  # noqa: BLE001  a history line must never fail a job
         pass
 
 

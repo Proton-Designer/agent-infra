@@ -154,7 +154,8 @@ async def test_a_card_is_still_made_when_something_is_live_and_old_dead_ones_are
     async with hub.db.write() as c:
         await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (made["id"],))
     monkeypatch.setattr(truth, "DEPLOY_DIR", tmp_path / "no-deploy-any-more")
-    assert (await coverage.archive_dead(hub.db)) == [made["id"]]
+    assert await coverage.archive_dead(hub.db) == []  # nothing live on ONE sweep is not enough
+    assert (await coverage.archive_dead(hub.db)) == [made["id"]]  # the second in a row archives it
     row = await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (made["id"],))
     assert row["state"] == "canceled"  # archived, still there
     assert await hub.db.fetchone(
@@ -233,3 +234,80 @@ async def test_not_flagged_when_the_assignee_is_in_a_turn_blocked_or_it_is_recen
     assert (
         await forgotten.sweep(hub.db, None, later) == []
     )  # the lead's own card is not the lead's to chase
+
+
+async def hub_card_in_review(hub, repo, tmp_path, monkeypatch):
+    from hub.teams import truth
+
+    await setup(hub, repo)
+    await switched_on_long_ago(hub)
+    deployed(repo, tmp_path, monkeypatch)
+    commit(repo, "w", "hub card source")
+    await truth.sweep(hub.db, None)
+    (made,) = await unlinked_cards(hub)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (made["id"],))
+    return made["id"]
+
+
+async def test_a_card_an_agent_made_is_never_archived_whatever_its_branch_is_called(
+    hub, repo, tmp_path, monkeypatch
+):
+    from hub.teams import truth
+
+    team = await setup(hub, repo)
+    await switched_on_long_ago(hub)
+    mine = await card(
+        hub, team, "an agent's own card", "backlog"
+    )  # made by the lead, not by the hub
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (mine,))
+        await c.execute(
+            "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip) VALUES (?,?,?,?,?,?,?)",
+            (str(repo), "unlinked-looks-hub-made", mine, E1, "abc", "2026-12-01T00:00:00Z", "abc"),
+        )
+    monkeypatch.setattr(truth, "DEPLOY_DIR", tmp_path / "nothing-live")
+    for _ in range(3):
+        assert await coverage.archive_dead(hub.db) == []
+    assert (await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mine,)))[
+        "state"
+    ] == "review"
+
+
+async def test_a_git_that_does_not_answer_or_a_single_dead_sweep_never_archives_a_card_in_a_live_repository(
+    hub, repo, tmp_path, monkeypatch
+):
+    from hub.teams import derive, truth
+
+    task = await hub_card_in_review(hub, repo, tmp_path, monkeypatch)
+    real = derive.heads
+
+    async def silent(_repo, after_deploy=False):
+        return None  # git did not answer
+
+    monkeypatch.setattr(derive, "heads", silent)
+    for _ in range(4):
+        assert await coverage.archive_dead(hub.db) == []  # unknown is not dead, however often
+    monkeypatch.setattr(derive, "heads", real)
+    assert await coverage.archive_dead(hub.db) == []  # live again: the count is at zero
+    live = truth.DEPLOY_DIR
+    monkeypatch.setattr(
+        truth, "DEPLOY_DIR", tmp_path / "gone"
+    )  # one sweep with nothing live (a deploy being checked) ...
+    assert await coverage.archive_dead(hub.db) == []
+    monkeypatch.setattr(truth, "DEPLOY_DIR", live)  # ... then live again: the count starts over
+    assert await coverage.archive_dead(hub.db) == []
+    monkeypatch.setattr(truth, "DEPLOY_DIR", tmp_path / "gone")
+    assert await coverage.archive_dead(hub.db) == []
+    assert (await hub.db.fetchone("SELECT state FROM tasks WHERE message_id=?", (task,)))[
+        "state"
+    ] == "review"
+    assert await coverage.archive_dead(hub.db) == [task]  # two dead sweeps in a row, git answering
+
+
+def test_a_history_line_that_cannot_be_written_never_fails_a_job(monkeypatch, tmp_path):
+    from hub_teams import jobs
+
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "not" / "a" / "dir"))
+    monkeypatch.setattr(jobs, "state_dir", lambda: (_ for _ in ()).throw(ValueError("odd")))
+    jobs._history({"who": "x", "lane": "test"}, 1.0, 2.0, 3.0, 0)  # no exception, whatever it is
