@@ -217,11 +217,18 @@
 
   // ---------------------------------------------------------------- taps
   var TABS = ".tabbar a[href], .side .nav a[href], .sheet a[href]";
-  function target(e) {  // the console path a tap on a menu entry goes to, or nothing
-    var a = e.target && e.target.closest && e.target.closest(TABS);
+  // INPAGE-NAV: a link inside a screen (Rules presets and chips, list rows, the mode pill) goes the same way as a tab: the content is swapped,
+  // not the page. Left alone on purpose: a link that has its own behaviour (htmx, a download, a new window), data-load="full" on the link or
+  // anything around it, a jump inside the page (#), and every path that is not a console screen.
+  var IN_PAGE = "main.page a[href], .mode-host a[href]";
+  var FILES = /^\/dashboard\/(attachments\/|work\/directives\/[^?]*\/files\/)/i;  // what a link there opens is a file, not a screen: it loads whole
+  function target(e) {  // the console path a tap on a menu entry or an in-page link goes to, or nothing
+    var a = e.target && e.target.closest && e.target.closest(TABS + ", " + IN_PAGE);
     if (!a || a.target || a.getAttribute("data-load") === "full" || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
+    if (a.closest('[data-load="full"]') || a.hasAttribute("download") || a.hasAttribute("hx-get") || a.hasAttribute("hx-post") || a.hasAttribute("hx-boost") || a.closest("[hx-boost]")) return null;
     var href = a.getAttribute("href");
-    return /^\/dashboard(\/(?!classic)[a-z0-9\/_-]*)?$/i.test(href) ? { a: a, url: href } : null;
+    if (FILES.test(href)) return null;
+    return /^\/dashboard(\/(?!classic)[a-z0-9\/_-]*)?(\?[A-Za-z0-9_.~%:=&+,\/-]*)?$/i.test(href) ? { a: a, url: href, tab: a.matches(TABS) } : null;
   }
   var lit = null;
   function light(a) {
@@ -236,7 +243,8 @@
   doc.addEventListener("pointerdown", function (e) {
     var t = target(e); if (!t || !shell) return;
     if (waiting) clearTimeout(waiting);
-    light(t.a); prefetch(t.url);
+    if (t.tab) light(t.a);
+    prefetch(t.url);
   }, true);
   doc.addEventListener("pointercancel", function () { unlight(); }, true);  // the finger turned out to be scrolling
   doc.addEventListener("pointerup", function () {
@@ -246,7 +254,7 @@
     var t = target(e); if (!t || e.defaultPrevented || !shell) return;
     e.preventDefault();
     if (waiting) clearTimeout(waiting);
-    if (!lit) light(t.a);
+    if (t.tab && !lit) light(t.a);
     lit = null;
     doc.body.classList.remove("sheet-open");
     go(t.url, "push");
