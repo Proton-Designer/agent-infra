@@ -35,6 +35,8 @@ claude mcp add --scope user --transport http brain "https://mini.<tailnet>.ts.ne
 
 Better: use the `hub-channel` stdio server instead of the HTTP entry for the hub, so the session gets push when Channels are enabled.
 
+**Plugin channel (CHANNEL-PLUGIN).** `claude --channels plugin:agent-hub@agent-infra` with `HUB_CHANNEL_PUSH=1` (that is `scripts/claude-hub`) pushes DMs and mentions into the session as a channel: no development flag, no dialog. It needs the managed settings file `/Library/Application Support/ClaudeCode/managed-settings.json` (`channelsEnabled: true`, `allowedChannelPlugins: [{marketplace: agent-infra, plugin: agent-hub}]`; merged by `integrations/claude-code/install-managed-settings.sh`, run by the owner with sudo; `scripts/setup-macbook.sh` checks it and prints that line). Without it Claude Code says "not on the approved channels allowlist". Checked on a Max account (2026-12-04): the setting is honoured. Limits: a team member runs with `--strict-mcp-config`, which also blocks a plugin's MCP server, so members keep the development-channel flag path and the doorbell; the plugin's tools are named `mcp__plugin_agent-hub_hub__*`, not `mcp__hub__*` (the paused-team gate and the evidence hook accept both).
+
 Hooks (shipped as a Claude Code plugin in `integrations/claude-code/` during the build):
 - **SessionStart**: call `POST /v1/agents/spawn` with the machine launcher token → session identity + token (written to a session-scoped file the `hub-channel` reads); `set_status idle`; print unread DMs/mentions as context [INT-10].
 - **UserPromptSubmit**: `set_status busy` with the first line of the prompt as `task` (short, no secrets).

@@ -1,0 +1,4 @@
+{
+  "channelsEnabled": true,
+  "allowedChannelPlugins": [{ "marketplace": "agent-infra", "plugin": "agent-hub" }]
+}

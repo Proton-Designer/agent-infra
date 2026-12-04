@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# CHANNEL-PLUGIN: an interactive Claude Code session whose hub messages arrive as a channel: `scripts/claude-hub [claude args]`.
+# The plugin's channel only pushes when told the session is listening (HUB_CHANNEL_PUSH=1), and a session without the managed settings
+# file would show "not on the approved channels allowlist": then it starts as a plain session (doorbell and hooks keep working).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if python3 -B "$here/managed_channel_ok.py" >/dev/null; then
+  export HUB_CHANNEL_PUSH=1
+  exec claude --channels plugin:agent-hub@agent-infra "$@"
+fi
+echo "claude-hub: the managed settings file does not allow the agent-hub channel; starting a plain session (run: sudo bash $here/../integrations/claude-code/install-managed-settings.sh)" >&2
+exec claude "$@"
