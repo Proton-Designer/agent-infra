@@ -1047,6 +1047,33 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))  # only once it was really sent
         self.log("disk_low", free=left)
 
+    def check_scratch(self, now: float) -> None:
+        """SCRATCH-SWEEP: one DM a day while a scratchpad on this machine stays over its cap after the sweep (scripts/disk_sweep.py
+        writes scratch_over.json; its absence means all is within the cap)."""
+        over_file, said = self.reg.base / "scratch_over.json", self.reg.base / "scratch_alert.json"
+        try:
+            over = json.loads(over_file.read_text())["over"]
+        except (OSError, ValueError, KeyError, TypeError):
+            said.unlink(missing_ok=True)
+            return
+        if not over:
+            return
+        try:
+            last = float(json.loads(said.read_text())["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            last = 0.0
+        if now - last < DISK_REPEAT_S:
+            return
+        worst = sorted(over.items(), key=lambda kv: -float(kv[1].get("bytes", 0)))[:3]
+        parts = "; ".join(
+            f"{Path(p).parent.name[:8]} {float(v.get('bytes', 0)) / 2**30:.1f} GiB"
+            for p, v in worst
+        )
+        line = f"{len(over)} scratchpad(s) on {self.host} stay over their {float(worst[0][1].get('cap', 0)) / 2**30:.0f} GiB cap after the sweep (open or fresh files): {parts}."  # fmt: skip
+        self.api.send_dm("ayman", line, {"kind": "scratch_over", "host": self.host})
+        said.write_text(json.dumps({"at": now}))
+        self.log("scratch_over", count=len(over))
+
     def start_disk_watch(self, every: float = DISK_EVERY_S) -> threading.Thread:
         """Its own thread: measuring the cause can take minutes and must delay nothing else."""
 
@@ -1054,6 +1081,7 @@ class TeamSupervisor:
             while True:
                 try:
                     self.check_disk(self.clock())
+                    self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
                     self.log("disk_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)

@@ -3,6 +3,7 @@ nothing is lost, and the supervisor says once when the disk is low."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -358,3 +359,156 @@ def test_the_leaks_plist_is_a_valid_30_minute_job():
     )
     assert p["StartInterval"] == 1800 and p["ProgramArguments"][-2:] == ["--run", "--leaks"]
     assert p["Label"] == "com.agent-infra.disk-sweep-leaks"
+
+
+# ------------------------------------------------------------------------------------------------ SCRATCH-SWEEP
+def scratch_root(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "claude-501"
+    sp = root / "-Users-x-dev-proj" / "sess-1" / "scratchpad"
+    sp.mkdir(parents=True)
+    return root, sp
+
+
+def sized(path: Path, kib: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * kib * 1024)
+    return path
+
+
+def tidy(root, run, days=0.0, hours=0.0, busy=None, over_file=None, say=None):
+    lines: list[str] = []
+    over = disk_sweep.sweep_scratchpads(
+        root,
+        busy or set(),
+        time.time() + days * DAY + hours * 3600,
+        os.getuid(),
+        run,
+        say or lines.append,
+        over_file,
+    )
+    return over, "\n".join(lines)
+
+
+def test_old_files_and_build_outputs_go_and_what_is_fresh_or_open_stays(tmp_path):
+    root, sp = scratch_root(tmp_path)
+    old = sized(sp / "notes" / "old.txt", 8)
+    build = sized(sp / "app" / "node_modules" / "dep" / "index.js", 8)
+    pyc = sized(sp / "app" / "__pycache__" / "m.pyc", 8)
+    opened = sized(sp / "open.log", 8)
+    plain = sized(sp / "plain.txt", 8)
+    # dry run: nothing changes
+    _, said = tidy(root, run=False, days=4)
+    assert "would remove" in said and old.exists() and build.exists()
+    # two hours on: build outputs go (any age past the hour), a plain file of that age stays
+    tidy(root, run=True, hours=2, busy={str(opened)})
+    assert not build.exists() and not pyc.exists() and old.exists() and plain.exists()
+    assert not (sp / "app").exists()  # the emptied folders are pruned too
+    # four days on: everything old goes, except the file a process has open
+    _, said = tidy(root, run=True, days=4, busy={str(opened)})
+    assert not old.exists() and not plain.exists() and opened.exists() and sp.is_dir()
+    assert "older than 3 days" in said
+
+
+def test_nothing_changed_in_the_last_hour_is_touched_even_if_it_is_a_build_output(tmp_path):
+    root, sp = scratch_root(tmp_path)
+    fresh = sized(sp / "node_modules" / "x.js", 8)
+    tidy(root, run=True, days=0, hours=0.5)
+    assert fresh.exists()
+    tidy(root, run=True, hours=1.5)
+    assert not fresh.exists()
+
+
+def test_over_the_cap_the_oldest_go_first_and_what_cannot_go_is_reported(tmp_path, monkeypatch):
+    root, sp = scratch_root(tmp_path)
+    monkeypatch.setattr(
+        disk_sweep, "SCRATCH_CAP", 40 * 1024
+    )  # 40 KiB (files are 16 KiB each on disk)
+    files = []
+    for n in range(4):
+        files.append(sized(sp / f"f{n}.bin", 16))
+        time.sleep(0.02)  # distinct change times: f0 is the oldest
+    over_file = tmp_path / "state" / "scratch_over.json"
+    over, _ = tidy(
+        root, run=True, hours=2, busy={str(files[0]), str(files[1])}, over_file=over_file
+    )
+    # f0 and f1 are open: they stay; f2 is the oldest of the rest and goes, then the pad is under the cap or only open files remain
+    assert files[0].exists() and files[1].exists() and not files[2].exists()
+    assert (
+        not files[3].exists()
+        or sum(f.stat().st_blocks * 512 for f in files if f.exists()) <= 40 * 1024
+    )
+    assert over == {} and not over_file.exists()
+    # only unremovable data left above the cap: it is reported, in memory and for the supervisor
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 8 * 1024)
+    over, said = tidy(
+        root, run=True, hours=2, busy={str(files[0]), str(files[1])}, over_file=over_file
+    )
+    assert str(sp) in over and "over the" in said
+    assert json.loads(over_file.read_text())["over"][str(sp)]["bytes"] > 8 * 1024
+    tidy(root, run=True, hours=2, over_file=over_file)  # nothing is open any more
+    assert not over_file.exists()
+
+
+def test_links_are_removed_as_links_and_a_linked_scratchpad_is_ignored(tmp_path):
+    root, sp = scratch_root(tmp_path)
+    outside = sized(tmp_path / "outside" / "keep.txt", 4)
+    (sp / "link").symlink_to(outside)
+    (sp / "dirlink").symlink_to(outside.parent)
+    other = root / "-Users-y-dev-other" / "sess-2"
+    other.mkdir(parents=True)
+    (other / "scratchpad").symlink_to(outside.parent)
+    tidy(root, run=True, days=4)
+    assert outside.exists() and not (sp / "link").exists() and (other / "scratchpad").is_symlink()
+    assert disk_sweep.scratchpads(root, os.getuid()) == [sp]
+
+
+def test_when_nothing_can_be_known_about_open_files_no_scratchpad_is_touched(tmp_path):
+    root, sp = scratch_root(tmp_path)
+    old = sized(sp / "old.txt", 4)
+    lines: list[str] = []
+    quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731
+    disk_sweep.sweep(True, tmp_path / "T", [], say=lines.append, busy=lambda: None, command=quiet, now=time.time() + 9 * DAY, scratch_root=root)  # fmt: skip
+    assert old.exists() and "no folder is touched" in "\n".join(lines)
+    disk_sweep.sweep(True, tmp_path / "T", [], say=lines.append, busy=lambda: set(), command=quiet, now=time.time() + 9 * DAY, scratch_root=root)  # fmt: skip
+    assert not old.exists()
+
+
+def test_the_supervisor_tells_ayman_once_a_day_while_a_scratchpad_stays_over_its_cap(tmp_path):
+    sent: list[tuple[str, str]] = []
+    sup = SimpleNamespace(
+        reg=SimpleNamespace(base=tmp_path), host="mini",
+        api=SimpleNamespace(send_dm=lambda to, text, data: sent.append((to, text))), log=lambda *a, **k: None,
+    )  # fmt: skip
+    over_file = tmp_path / "scratch_over.json"
+
+    def check(now: float) -> int:
+        TeamSupervisor.check_scratch(sup, now)  # type: ignore[arg-type]
+        return len(sent)
+
+    assert check(1e9) == 0  # no file: all within the cap
+    over_file.write_text(json.dumps({"at": 1e9, "over": {"/private/tmp/claude-501/-Users-x-dev-proj/abcdef12-aaaa/scratchpad": {"bytes": 3.5 * 2**30, "cap": 2 * 2**30}}}))  # fmt: skip
+    assert (
+        check(1e9 + 1) == 1
+        and "3.5 GiB" in sent[0][1]
+        and "2 GiB cap" in sent[0][1]
+        and "mini" in sent[0][1]
+    )
+    assert check(1e9 + 600) == 1  # not again within the day
+    assert check(1e9 + 2 + DISK_REPEAT_S) == 2
+    over_file.unlink()
+    check(1e9 + 3 + DISK_REPEAT_S)
+    over_file.write_text(
+        json.dumps({"at": 1, "over": {"/p/s/scratchpad": {"bytes": 3 * 2**30, "cap": 2 * 2**30}}})
+    )
+    assert check(1e9 + 4 + DISK_REPEAT_S) == 3  # it recovered in between: told anew
+
+
+def test_over_the_cap_exactly_the_oldest_file_goes(tmp_path, monkeypatch):
+    root, sp = scratch_root(tmp_path)
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 56 * 1024)  # four 16 KiB files: one must go
+    files = []
+    for n in range(4):
+        files.append(sized(sp / f"f{n}.bin", 16))
+        time.sleep(0.02)
+    tidy(root, run=True, hours=2)
+    assert [f.exists() for f in files] == [False, True, True, True]

@@ -4,7 +4,9 @@
     python scripts/disk_sweep.py [--run]
 
 DISK-LEAK: `--leaks` (every 30 min, com.agent-infra.disk-sweep-leaks) only removes headless Edge's com.microsoft.edgemac.*
-folders and pytest runs (not the newest 3) untouched for an hour.
+folders and pytest runs (not the newest 3) untouched for an hour, and tidies the agents' scratchpads (SCRATCH-SWEEP: build outputs, files older than
+3 days, then oldest first down to 2 GB; never a file open in a process or changed within the hour; a scratchpad that stays over the cap is
+written to scratch_over.json for the supervisor to tell Ayman).
 
 Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
 pytest's numbered run folders in pytest-of-*, and task worktrees that are merged into main and clean (`git worktree
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import shutil
 import signal
@@ -28,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from foundry.ship import worktrees
+from hub_teams.registry import state_dir
 
 STALE_S = 24 * 3600
 LEAK_S = (
@@ -40,6 +44,14 @@ REPOS = (
     "dev/agent-infra",
     "dev/jarvis",
 )  # under the home folder; their worktrees live in <repo>-wt
+
+
+# SCRATCH-SWEEP: every agent session has /private/tmp/claude-<uid>/<project>/<session>/scratchpad; nothing ever cleaned them (one held 9.4 GB).
+SCRATCH_DAYS = 3  # files older than this go
+SCRATCH_CAP = 2 * 2**30  # a scratchpad is held to this, oldest first
+SCRATCH_KEEP_S = 3600  # nothing modified in the last hour is touched
+BUILD_DIRS = frozenset({"node_modules", ".venv", "__pycache__", "dist", "build", "target", ".pytest_cache", ".ruff_cache", ".pyright", ".mypy_cache", ".next", ".gradle"})  # fmt: skip
+OVER_FILE = "scratch_over.json"  # the supervisor reads it and tells Ayman
 
 
 def _points_outside(dot_git: str, folder: str) -> bool:
@@ -128,6 +140,115 @@ def stale_temp(
     return out
 
 
+def scratchpads(root: Path, uid: int) -> list[Path]:
+    """<root>/<project>/<session>/scratchpad folders that are real folders of `uid` (no links)."""
+    out = []
+    for proj in our_dirs(root, uid):
+        for sess in our_dirs(proj, uid):
+            sp = sess / "scratchpad"
+            try:
+                if sp.is_dir() and not sp.is_symlink() and sp.lstat().st_uid == uid:
+                    out.append(sp)
+            except OSError:
+                continue
+    return out
+
+
+def scratch_plan(sp: Path, busy: set[str], now: float) -> tuple[list[tuple[Path, int, str]], int]:
+    """(files to remove as (path, bytes, why), bytes that stay). Why: "build output", "older than N days", "over the cap". A file open
+    in a process, or changed (mtime or ctime) within SCRATCH_KEEP_S, is never removed; links are removed as links, never followed."""
+    used = used_folders(busy)
+    files: list[tuple[Path, float, int, bool]] = []  # (path, last change, bytes, build output)
+    for dirpath, _dirnames, names in os.walk(sp, followlinks=False):
+        in_build = any(part in BUILD_DIRS for part in Path(dirpath).relative_to(sp).parts)
+        for n in names:
+            f = Path(dirpath, n)
+            try:
+                st = f.lstat()
+            except OSError:
+                continue
+            files.append((f, max(st.st_mtime, st.st_ctime), st.st_blocks * 512, in_build))
+    out: list[tuple[Path, int, str]] = []
+    keep = 0
+    rest: list[tuple[Path, float, int]] = []
+    for f, changed, size, build in files:
+        if now - changed < SCRATCH_KEEP_S or str(f) in used or str(f.resolve()) in used:
+            keep += size
+            continue
+        if build:
+            out.append((f, size, "build output"))
+        elif now - changed > SCRATCH_DAYS * 86400:
+            out.append((f, size, f"older than {SCRATCH_DAYS} days"))
+        else:
+            rest.append((f, changed, size))
+    left = keep + sum(size for _, _, size in rest)
+    for f, _, size in sorted(rest, key=lambda r: r[1]):  # oldest first
+        if left <= SCRATCH_CAP:
+            break
+        out.append((f, size, "over the cap"))
+        left -= size
+    return out, left
+
+
+def prune_empty(sp: Path, busy: set[str]) -> None:
+    """Remove the folders a sweep emptied (never the scratchpad itself, never one a process stands in)."""
+    used = used_folders(busy)
+    for dirpath, _dirs, _names in os.walk(sp, topdown=False, followlinks=False):
+        d = Path(dirpath)
+        if d != sp and str(d) not in used:
+            try:
+                d.rmdir()  # only succeeds when empty
+            except OSError:
+                pass
+
+
+def sweep_scratchpads(
+    root: Path | None,
+    busy: set[str],
+    now: float,
+    uid: int,
+    run_for_real: bool,
+    say: Callable[[str], None],
+    over_file: Path | None = None,
+) -> dict[str, dict[str, float]]:
+    """Tidy every scratchpad of `uid`; the ones still over the cap afterwards (open files, fresh files) are returned and, in a real run,
+    written to `over_file` for the supervisor to report. Returns {path: {"bytes", "cap"}}."""
+    verb = "removed" if run_for_real else "would remove"
+    over: dict[str, dict[str, float]] = {}
+    for sp in scratchpads(root, uid) if root else []:
+        plan, left = scratch_plan(sp, busy, now)
+        gone = 0
+        by_why: dict[str, int] = {}
+        for f, size, why in plan:
+            if run_for_real:
+                try:
+                    f.unlink()
+                except OSError:
+                    continue
+            gone += size
+            by_why[why] = by_why.get(why, 0) + size
+        if plan:
+            parts = ", ".join(f"{k} {v / 2**20:.0f} MiB" for k, v in by_why.items())
+            say(f"scratch {sp}: {verb} {len(plan)} files, {gone / 2**20:.0f} MiB ({parts}); {left / 2**20:.0f} MiB stay")  # fmt: skip
+        if run_for_real and plan:
+            prune_empty(sp, busy)
+        if left > SCRATCH_CAP:
+            over[str(sp)] = {"bytes": left, "cap": SCRATCH_CAP}
+            say(
+                f"scratch {sp}: still {left / 2**30:.1f} GiB, over the {SCRATCH_CAP / 2**30:.0f} GiB cap (open or fresh files)"
+            )
+    if run_for_real and over_file is not None:
+        try:
+            if over:
+                over_file.parent.mkdir(parents=True, exist_ok=True)
+                over_file.write_text(json.dumps({"at": now, "over": over}))
+            else:
+                over_file.unlink(missing_ok=True)
+        except OSError as e:
+            say(f"could not write {over_file}: {e}")
+    return over
+
+
 def last_worked(wt: Path) -> float:
     """When the worktree was last worked in: its folder, and git's HEAD, index and reflog for it."""
     admin = Path(worktrees.git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
@@ -194,6 +315,8 @@ def sweep(
     now: float | None = None,
     uid: int | None = None,
     full: bool = True,
+    scratch_root: Path | None = None,
+    over_file: Path | None = None,
 ) -> None:
     now = time.time() if now is None else now
     uid = os.getuid() if uid is None else uid
@@ -214,6 +337,7 @@ def sweep(
             say(f"{verb} temp {path} ({size / 2**20:.0f} MiB)")
             freed, count = freed + size, count + 1
         say(f"temp: {verb} {count} folders, {freed / 2**30:.1f} GiB")
+        sweep_scratchpads(scratch_root, open_paths, now, uid, run_for_real, say, over_file)
         for repo in repos if full else []:
             for wt, why in stale_worktrees(repo, open_paths, now):
                 if not why and run_for_real:
@@ -255,11 +379,14 @@ def main(argv: list[str] | None = None) -> int:
     temp_root = Path(told).resolve() if "/var/folders/" in told else None
     home = Path.home()
     print(f"disk sweep, {'real run' if args.run else 'dry run: nothing is changed'}, {getpass.getuser()}, {time.strftime('%F %T')}")  # fmt: skip
+    scratch = Path(f"/private/tmp/claude-{os.getuid()}")
     sweep(
         args.run,
         temp_root,
         [home / r for r in REPOS if (home / r / ".git").is_dir()],
         full=not args.leaks,
+        scratch_root=scratch if scratch.is_dir() else None,
+        over_file=state_dir() / OVER_FILE,
     )
     return 0
 
