@@ -30,6 +30,7 @@ from hub_teams import (
     identity,
     launcher,
     policies,
+    selfwatch,
 )
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
@@ -183,6 +184,7 @@ class TeamSupervisor:
         self.budget = budget.Budget()
         self.loadwatch = budget.LoadWatch()
         self.alert: dict[str, Any] | None = None
+        self.mem_watch = selfwatch.SelfWatch()
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1190,12 +1192,37 @@ class TeamSupervisor:
         self.alert = {"text": text, "hogs": hogs}
 
     def guard_metrics(self) -> dict[str, Any]:
-        """What the machine report carries for the hub: the overload alert (None when the load is fine)."""
-        return (
+        """What the machine report carries for the hub: the overload alert and the supervisor's own memory alert (nothing when fine)."""
+        out: dict[str, Any] = (
             {"alert": self.alert["text"], "hogs": self.alert["hogs"][: budget.TOP_N]}
             if self.alert
             else {}
         )
+        watch = getattr(
+            self, "mem_watch", None
+        )  # SUPERVISOR-MEM (a supervisor built without __init__ has none)
+        if watch is not None and watch.alert:
+            out["alert"] = f"{out['alert']} {watch.alert}" if "alert" in out else watch.alert
+        return out
+
+    def watch_self(self, began: float, rss: Callable[[], float] = selfwatch.rss_mb) -> bool:
+        """SUPERVISOR-MEM: record this pass (rss_mb, ms) in the log, keep the memory alert, and say True when the hard limit has held
+        for too long and the process must exit (launchd restarts it)."""
+        ms = (time.monotonic() - began) * 1000.0
+        mb = rss()
+        had = self.mem_watch.alert
+        action = self.mem_watch.observe(mb, ms)
+        self.log("pass", rss_mb=round(mb), ms=round(ms))
+        if self.mem_watch.alert and not had:
+            self.log(
+                "supervisor_mem_high", rss_mb=round(mb), limit_mb=round(self.mem_watch.soft_mb)
+            )
+        if action == "restart":
+            self.log(
+                "supervisor_restart_rss", rss_mb=round(mb), limit_mb=round(self.mem_watch.hard_mb)
+            )
+            return True
+        return False
 
     def start_guard_watch(self, every: float = guard.SWEEP_EVERY_S) -> threading.Thread:
         """Its own thread: a slow `ps` must delay nothing else."""

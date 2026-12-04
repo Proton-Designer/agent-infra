@@ -42,13 +42,54 @@ def context_from_lines(lines: list[str]) -> tuple[int, str]:
     return 0, ""
 
 
+TAIL_START_BYTES = (
+    256 * 1024
+)  # SUPERVISOR-MEM: the newest reply is at the END of a transcript: read from there backwards,
+TAIL_MAX_BYTES = (
+    16 * 1024 * 1024
+)  # never the whole file (they reach 300 MB: read_text + splitlines was 1.9 GB of Python memory per read)
+_memo: dict[
+    str, tuple[int, int, int, tuple[int, str]]
+] = {}  # path -> (mtime_ns, size, inode, answer): an unchanged transcript is not read again
+MEMO_MAX = 256
+
+
+def _tail_lines(path: Path, nbytes: int, size: int) -> list[str]:
+    with path.open("rb") as f:
+        f.seek(max(0, size - nbytes))
+        data = f.read(nbytes)
+    lines = data.decode("utf-8", errors="ignore").splitlines()
+    return lines[1:] if size > nbytes and lines else lines  # the first line is cut in the middle
+
+
 def context_tokens(transcript: Path) -> tuple[int, str]:
-    """(context size, model) of a whole transcript file."""
+    """(context size, model) of a transcript file, from its tail: the last real assistant reply. The tail grows (x4, up to TAIL_MAX_BYTES)
+    only while it holds no real reply; an unchanged file (same mtime and size) answers from memory."""
     try:
-        lines = transcript.read_text(errors="ignore").splitlines()
+        st = transcript.stat()
     except OSError:
         return 0, ""
-    return context_from_lines(lines)
+    key = str(transcript)
+    hit = _memo.get(key)
+    if hit and hit[:3] == (
+        st.st_mtime_ns,
+        st.st_size,
+        st.st_ino,
+    ):  # a replaced file (same size, same mtime) is another file
+        return hit[3]
+    answer, n = (0, ""), TAIL_START_BYTES
+    try:
+        while True:
+            answer = context_from_lines(_tail_lines(transcript, n, st.st_size))
+            if answer[0] or n >= min(st.st_size, TAIL_MAX_BYTES):
+                break
+            n *= 4
+    except OSError:
+        return 0, ""
+    if len(_memo) >= MEMO_MAX:
+        _memo.clear()
+    _memo[key] = (st.st_mtime_ns, st.st_size, st.st_ino, answer)
+    return answer
 
 
 # THE one table of model -> real context window (TASK-194), shared by the supervisor and by hub_channel's self-report. Checked against
