@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from hub.rules import hygiene
-from hub.teams import delivery, discipline, forgotten, pipeline, provision
+from hub.teams import cardtruth, delivery, discipline, forgotten, pipeline, provision
 
 log = logging.getLogger("hub.teams")
 
@@ -26,7 +26,13 @@ async def sweep_once(state: Any) -> None:
     await hygiene.sweep(state.db, state)  # RULES.md: stale cards in progress, too many in flight
     await forgotten.sweep(
         state.db, state
-    )  # HUB-WAIT-METRICS: a card in progress that nobody works on goes to its lead
+    )  # HUB-WAIT-METRICS + CARD-TRUTH B7: a forgotten card in progress, a review with no verdict for a day: to the lead
+    await cardtruth.backfill_titles(
+        state.db
+    )  # first: a card with a title in its message is never junk
+    await cardtruth.archive_junk(
+        state.db
+    )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
     from hub.messages import attachments
 
     await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent

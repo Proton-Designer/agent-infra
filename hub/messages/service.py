@@ -298,6 +298,18 @@ async def send_message(
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
     if client_msg_id is not None and not 0 < len(client_msg_id) <= CLIENT_ID_MAX:
         raise HubError(422, f"client_msg_id must be 1-{CLIENT_ID_MAX} characters")
+    # CARD-TRUTH B6: a task with no title is nobody's; refused here, whoever makes it
+    if task or kind == "task":
+        said = (
+            ((data or {}).get("task") or {}).get("title")
+            if isinstance((data or {}).get("task"), dict)
+            else None
+        )
+        if not isinstance(said, str) or not said.strip():
+            raise HubError(
+                422,
+                "a task needs a title (data.task.title): max 60 characters, the rest goes in the spec",
+            )
     # before every limit: a retry of something already stored costs nothing and cannot be refused for having been sent
     if client_msg_id and (first := await _sent_committed(db, ctx.agent_id, client_msg_id)):
         return first
@@ -561,7 +573,17 @@ async def _insert(
         if att_ids:
             await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
-            await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
+            said = ((json.loads(data_json) if data_json else {}).get("task") or {}).get(
+                "title"
+            )  # CARD-TRUTH: the board shows the title the sender wrote
+            await c.execute(
+                "INSERT INTO tasks(message_id, updated_at, title) VALUES (?,?,?)",
+                (
+                    msg_id,
+                    ts,
+                    said.strip()[:200] if isinstance(said, str) and said.strip() else None,
+                ),
+            )
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
         # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:

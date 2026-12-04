@@ -137,15 +137,32 @@ async def verdict(
     current = value == "CHANGES" or not stale  # does it change the card's own state?
     ts = now()
     new = "working" if value == "CHANGES" else "review"
-    said = f"{value}: {note}"[:SAID_MAX]
-    async with db.write() as c:
-        cur = await c.execute(
-            "UPDATE tasks SET state=?, updated_at=? WHERE message_id=? AND state='review' AND NOT EXISTS"
-            " (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
-            (new, ts, task_id),
+    before = r["state"]
+    finished = before in ("completed", "canceled", "failed")
+    if not finished and before not in ("review", "working"):
+        raise HubError(
+            409,
+            f"the card is in {pipeline.stage_of(before, False)}, with nothing handed in: a verdict needs work in progress or in review",
         )
-        if cur.rowcount != 1:
-            raise HubError(409, "the card is not waiting in review (moved, blocked or finished)")
+    if before == "working" and new == "review" and not current:
+        new = before  # APPROVE of an older commit than the tip: the work after it was not handed in, the card stays in progress
+    moved = (
+        not finished and before != new
+    )  # CARD-TRUTH B4: a verdict on a card in progress puts it in review (APPROVE) itself
+    said = f"{value}: {note}"[:SAID_MAX]
+    if moved and before == "working" and new == "review":
+        said = f"{said}\n(moved to review by this verdict)"[:SAID_MAX]
+    async with db.write() as c:
+        if not finished:
+            cur = await c.execute(
+                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=? AND state IN ('review','working') AND NOT EXISTS"
+                " (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
+                (new, ts, task_id),
+            )
+            if cur.rowcount != 1:
+                raise HubError(
+                    409, "the card is blocked: unblock it first, then the verdict can be given"
+                )
         named = row["reviewer_id"] if row is not None else ctx.agent_id
         # '' = the card's current state; the commit's own row is what was said about it, kept
         for key in ([""] if current else []) + ([judged] if judged else []):
@@ -158,11 +175,17 @@ async def verdict(
         await audit(
             c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value, "sha": judged}
         )
-        if new == "working":
+        if moved:
             await audit(
-                c, ctx.agent_id, "task.stage", task_id, {"from": "review", "to": new, "note": said}
+                c,
+                ctx.agent_id,
+                "task.stage",
+                task_id,
+                {"from": "review" if before == "review" else before, "to": new, "note": said},
             )
-        posted = await dtasks._record_update(c, task_id, ctx.agent_id, new, said, None)  # noqa: SLF001
+        posted = await dtasks._record_update(
+            c, task_id, ctx.agent_id, new if not finished else before, said, None
+        )  # noqa: SLF001
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
     if r["assignee_id"]:
         await pipeline._dm(  # noqa: SLF001
@@ -176,7 +199,14 @@ async def verdict(
              "assignee_id": r["assignee_id"]},
             team["id"],
         )  # fmt: skip
-    out = {"message_id": task_id, "verdict": value, "state": new, "sha": judged}
+    out = {
+        "message_id": task_id,
+        "verdict": value,
+        "state": before if finished else new,
+        "sha": judged,
+    }
+    if finished:
+        warning = f"{warning} the card is already {before}: the verdict is recorded, the card is not moved".strip()
     if stale:
         moved = f"the card's tip is now {tip[:12]}: this verdict is about {judged[:12]} only"
         warning = f"{warning} {moved}".strip()

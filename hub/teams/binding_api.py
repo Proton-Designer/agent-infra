@@ -135,7 +135,9 @@ class Dispatch(BaseModel):
 
 
 async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> dict[str, Any]:
-    """`--review`: the member is named the card's reviewer, whatever its stage. The card is not moved or reassigned."""
+    """`--review`: the member is named the card's reviewer. A card in progress is put in review by the request itself (CARD-TRUTH B4: the
+    reviewer's verdict used to be refused "card not waiting in review" because nobody moved it); a card in backlog or blocked is not moved
+    (nothing handed in), and nothing is reassigned."""
     if not body.card_id:
         raise HubError(422, "a review is of a card: give its id")
     card, team = await pipeline._load(db, ctx, body.card_id)  # noqa: SLF001
@@ -146,12 +148,22 @@ async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> di
     await reviews.check_reviewer(db, team["id"], card["assignee_id"], member)  # never its own
     stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
     line = f"{member} is its reviewer"
-    if not await reviews.pending(db, body.card_id, member):  # asked once is asked
+    asked = await reviews.pending(db, body.card_id, member)
+    if stage == "in_progress":
+        await get_limits(state).guard_paused(db, ctx)
+        await pipeline.move_task(
+            db, state, ctx, body.card_id, "review", reviewer=None if asked else member
+        )  # moves it, and asks unless this reviewer was already asked
+        stage = "review"
+        line = f"{member} is named its reviewer; the card is now in review"
+        if asked:
+            line = f"{member} is its reviewer; the card is now in review"
+    elif not asked:  # asked once is asked
         await get_limits(state).guard_paused(db, ctx)
         await pipeline._ask_review(db, state, ctx, team, card, member)  # noqa: SLF001
         line = f"{member} is named its reviewer"
-    if stage != "review":
-        line = f"{line}; the card is {stage}, a verdict is recorded once it is in review"
+    if stage not in ("review", "complete"):
+        line = f"{line}; the card is {stage}: nothing is handed in, a verdict is refused until it is in progress or in review"
     return {
         "task_id": body.card_id,
         "stage": stage,
