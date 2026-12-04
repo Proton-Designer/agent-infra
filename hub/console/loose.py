@@ -123,6 +123,16 @@ def changes_asked(note: str) -> bool:
     return asked and not re.search(r"\bAPPROVE\b", note)
 
 
+def _days_since(stamp: str | None) -> int:
+    try:
+        then = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    return max(0, int((datetime.now(UTC) - then).total_seconds() // 86400))
+
+
 def _row(r: Any) -> dict[str, Any]:
     title = reveal(r["title"] or _task_title(r["body"], r["data"])) or "(untitled)"
     room = "direct message" if r["room_kind"] == "dm" else (r["room_name"] or r["room_id"])
@@ -136,7 +146,9 @@ def _row(r: Any) -> dict[str, Any]:
         "name": name,
         "initials": initials(who),
         "avatar": AVATARS[sum(map(ord, who)) % len(AVATARS)] if who else "slate",
-        "needs_you": bool(r["owner_blocked"]) and not done,
+        "needs_you": bool(r["waits_on_you"])
+        and not done,  # CARD-TRUTH C5: blocked on him, or his own card up for review
+        "waiting_days": _days_since(r["wait_since"]) if r["waits_on_you"] and not done else 0,
         "changes": changes_asked(str(r["note"] or "")) and not done,
         "stage": stage_of(r["state"], bool(r["blocked"])) if r["team_id"] else STAGE_OF[r["state"]],
         "team": r["team_id"] or NO_TEAM,
@@ -165,8 +177,10 @@ _SELECT = (
     " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived,"
     " tm.name AS team_name, tm.color AS team_color,"
     " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked,"
-    " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL AND b.on_kind = 'owner')"
-    " AS owner_blocked,"
+    " (EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL AND b.on_kind = 'owner')"
+    "  OR (t.state = 'review' AND EXISTS (SELECT 1 FROM agents o WHERE o.id = m.sender_id AND o.trust_tier = 'owner'))) AS waits_on_you,"
+    " COALESCE((SELECT MIN(b.created_at) FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL"
+    "  AND b.on_kind = 'owner'), t.updated_at) AS wait_since,"
     " (SELECT json_extract(u.data, '$.note') FROM messages u WHERE u.thread_root = t.message_id AND u.kind = 'task_update'"
     "  ORDER BY u.seq DESC LIMIT 1) AS note"
     " FROM tasks t JOIN messages m ON m.id = t.message_id LEFT JOIN rooms r ON r.id = m.room_id"
@@ -183,7 +197,10 @@ def column(cards: list[dict[str, Any]], stage: str, cutoff: str, fold: bool) -> 
     if stage == "complete":
         mine = mine[:DONE_CARDS]
     folds = stage in FOLDS
-    old = {c["id"] for c in mine if fold and folds and c["updated_at"] < cutoff}
+    # CARD-TRUTH C5: a card waiting on Ayman is not forgotten, he is the one it waits for: never folded as "untouched" (it says how long)
+    old = {
+        c["id"] for c in mine if fold and folds and c["updated_at"] < cutoff and not c["needs_you"]
+    }
     groups: dict[str, list[dict[str, Any]]] = {}
     for c in mine:
         if c["id"] not in old:

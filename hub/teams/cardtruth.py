@@ -6,8 +6,9 @@ blocked, review) are HELD, nothing is marked in the database: it is derived from
 gets ONE line (`line`, in the daily briefing) naming each stopped team and its held cards. The day the team runs again they are
 simply back. The team's own pipeline view still lists them, flagged `held`.
 
-JUNK. A card with no title and no team that has been open for JUNK_S (7 days) is nobody's: it is archived (state canceled, noted, never
-deleted). New ones cannot be made: a task needs a title (hub.messages.service), a team card needs a team (pipeline.add_task)."""
+JUNK. A card with no team, or whose team no longer exists, that has been open and untouched for JUNK_S (7 days) is nobody's: it is
+archived (state canceled, noted, never deleted). New titleless ones cannot be made (hub.messages.service), a team card needs a team
+(pipeline.add_task), and tasks posted without a team get their title written at creation."""
 
 from __future__ import annotations
 
@@ -38,13 +39,13 @@ async def held_teams(db: Database, at: datetime | None = None) -> list[dict[str,
     at = at or datetime.now(UTC)
     cut = _iso(at - timedelta(seconds=HELD_AFTER_S))
     rows = await db.fetchall(
-        "SELECT m.id, m.name, m.updated_at, COUNT(t.message_id) AS cards FROM teams m JOIN tasks t ON t.team_id=m.id"
-        f" WHERE m.status IN ('stopped','archived') AND m.updated_at < ? AND t.state IN {OPEN}"
+        "SELECT m.id, m.name, COALESCE(m.status_at, m.updated_at) AS since, COUNT(t.message_id) AS cards FROM teams m JOIN tasks t ON t.team_id=m.id"
+        f" WHERE m.status IN ('stopped','archived') AND COALESCE(m.status_at, m.updated_at) < ? AND t.state IN {OPEN}"
         " GROUP BY m.id ORDER BY cards DESC",
         (cut,),
     )
     return [
-        {"id": r["id"], "name": r["name"], "days": _days(r["updated_at"], at), "cards": r["cards"]}
+        {"id": r["id"], "name": r["name"], "days": _days(r["since"], at), "cards": r["cards"]}
         for r in rows
     ]
 
@@ -52,13 +53,13 @@ async def held_teams(db: Database, at: datetime | None = None) -> list[dict[str,
 async def is_held(db: Database, team_id: str, at: datetime | None = None) -> bool:
     at = at or datetime.now(UTC)
     row = await db.fetchone(
-        "SELECT 1 FROM teams WHERE id=? AND status IN ('stopped','archived') AND updated_at < ?",
+        "SELECT 1 FROM teams WHERE id=? AND status IN ('stopped','archived') AND COALESCE(status_at, updated_at) < ?",
         (team_id, _iso(at - timedelta(seconds=HELD_AFTER_S))),
     )
     return row is not None
 
 
-HELD_SQL = "t.team_id NOT IN (SELECT id FROM teams WHERE status IN ('stopped','archived') AND updated_at < ?)"  # for a query on tasks t that lists OPEN cards across teams: bind _iso(at - HELD_AFTER_S)
+HELD_SQL = "t.team_id NOT IN (SELECT id FROM teams WHERE status IN ('stopped','archived') AND COALESCE(status_at, updated_at) < ?)"  # for a query on tasks t that lists OPEN cards across teams: bind _iso(at - HELD_AFTER_S)
 
 
 def held_cut(at: datetime | None = None) -> str:
@@ -75,13 +76,14 @@ async def line(db: Database, at: datetime | None = None) -> str:
 
 
 async def junk(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
-    """Open cards with no title and no team for JUNK_S: [{id, since}]."""
+    """Open cards that belong to nobody for JUNK_S: no team at all, or a team that no longer exists (a scratch team that was torn
+    down). [{id, since, why}]. A card of a team that exists (stopped or not) is never here: the hold above is for those."""
     at = at or datetime.now(UTC)
     rows = await db.fetchall(
-        f"SELECT t.message_id AS id, t.updated_at AS since FROM tasks t WHERE t.state IN {OPEN}"
-        " AND t.team_id IS NULL AND (t.title IS NULL OR TRIM(t.title)='')"
-        " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=t.message_id AND TRIM(COALESCE(json_extract(m.data, '$.task.title'), ''))<>'')"
-        " AND t.updated_at < ? ORDER BY t.updated_at",
+        "SELECT t.message_id AS id, t.updated_at AS since,"
+        " CASE WHEN t.team_id IS NULL THEN 'no team' ELSE 'its team no longer exists' END AS why"
+        f" FROM tasks t WHERE t.state IN {OPEN} AND t.updated_at < ?"
+        " AND (t.team_id IS NULL OR NOT EXISTS (SELECT 1 FROM teams x WHERE x.id=t.team_id)) ORDER BY t.updated_at",
         (_iso(at - timedelta(seconds=JUNK_S)),),
     )
     return [dict(r) for r in rows]
@@ -102,8 +104,8 @@ async def backfill_titles(db: Database) -> int:
 async def archive_junk(db: Database, at: datetime | None = None) -> list[str]:
     """Archive them (canceled, noted, audited; never deleted). Returns their ids. Idempotent."""
     out = []
-    note = "archived: a card with no title and no team, open for over a week: it belonged to nobody"
     for j in await junk(db, at):
+        note = f"archived: {j['why']}, untouched for over a week: it belonged to nobody (canceled, not deleted)"
         async with db.write() as c:
             cur = await c.execute(
                 "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state IN "

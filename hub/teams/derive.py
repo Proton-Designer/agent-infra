@@ -232,6 +232,12 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
         (card.id,),
     )
     if not rows:
+        # CARD-TRUTH C1: a card with no bound branch (a report, a review, an audit: PERSONA-E2E sat 75 h approved) has nothing to deploy; its
+        # reviewer's APPROVE (which still covers it: no tip to go stale) completes it. A card WITH a branch still needs its deploy.
+        review = await _review(db, card.id)
+        if card.state == "review" and review.verdict == "APPROVE":
+            held = "blocked" if card.blocked else ""
+            return Move(card, "completed", "approved by its reviewer; no branch to deploy", held)
         return Move(card, None, "no branch")
     if (
         rows[0]["repo"] not in watched
