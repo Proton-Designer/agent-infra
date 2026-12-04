@@ -39,6 +39,17 @@ def test_paused_team_can_resume_and_reply_but_nothing_else(tmp_path):
     for name in ("resume_team", "send", "read_inbox", "wait_for_message"):
         assert not run(pause, {"tool_name": f"mcp__hub__{name}", "tool_input": {}}), name
     for name in (
+        "resume_team",
+        "send",
+        "read_inbox",
+        "wait_for_message",
+    ):  # CHANNEL-PLUGIN: the plugin's own prefix
+        assert not run(
+            pause, {"tool_name": f"mcp__plugin_agent-hub_hub__{name}", "tool_input": {}}
+        ), name
+    for name in (
+        "mcp__plugin_agent-hub_hub__pause_team",
+        "mcp__plugin_agent-hub_hub__team_post",
         "mcp__hub__pause_team",
         "mcp__hub__team_post",
         "mcp__hub__add_pipeline_task",

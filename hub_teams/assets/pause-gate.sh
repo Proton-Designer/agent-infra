@@ -31,7 +31,8 @@ gate() { # $1 = pause file; reads the hook JSON on stdin; prints a deny decision
 
   input="$(cat)"
   tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
-  case "$tool" in mcp__hub__resume_team | mcp__hub__send | mcp__hub__read_inbox | mcp__hub__wait_for_message) return 0 ;; esac
+  # the hub server is `hub` for a launcher-wired member and `plugin:agent-hub:hub` (tools mcp__plugin_agent-hub_hub__*) when the plugin carries it
+  case "$tool" in mcp__hub__resume_team | mcp__hub__send | mcp__hub__read_inbox | mcp__hub__wait_for_message | mcp__plugin_agent-hub_hub__resume_team | mcp__plugin_agent-hub_hub__send | mcp__plugin_agent-hub_hub__read_inbox | mcp__plugin_agent-hub_hub__wait_for_message) return 0 ;; esac
   run_dir=$(canon_dir_lc "$(dirname "$pause_file")")
   file=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
   cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
@@ -92,6 +93,10 @@ self_test() {
   check "paused: add_pipeline_task is not exempt"   deny  "{\"tool_name\":\"mcp__hub__add_pipeline_task\",\"tool_input\":{}}"
   check "paused: another server's resume_team"      deny  "{\"tool_name\":\"mcp__other__resume_team\",\"tool_input\":{}}"
   check "paused: a longer name is not a match"      deny  "{\"tool_name\":\"mcp__hub__resume_team_all\",\"tool_input\":{}}"
+  for t in resume_team send read_inbox wait_for_message; do
+    check "paused: plugin hub tool $t is allowed"   allow "{\"tool_name\":\"mcp__plugin_agent-hub_hub__$t\",\"tool_input\":{}}"
+  done
+  check "paused: plugin pause_team is not exempt"   deny  "{\"tool_name\":\"mcp__plugin_agent-hub_hub__pause_team\",\"tool_input\":{}}"
   check "paused: Bash named like a hub tool input"  deny  "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"mcp__hub__send\"}}"
   rm -f "$dir/PAUSE"
   check "no PAUSE file -> everything allowed"       allow "{\"tool_input\":{\"command\":\"ls -la\"}}"

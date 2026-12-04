@@ -180,7 +180,7 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
             **{
                 event: [
                     {
-                        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|mcp__hub__.*",
+                        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|mcp__hub__.*|mcp__plugin_agent-hub_hub__.*",
                         "hooks": [
                             {"type": "command", "command": f"{rules} member-evidence", "timeout": 5}
                         ],
