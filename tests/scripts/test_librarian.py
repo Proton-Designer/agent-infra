@@ -82,7 +82,8 @@ class Rig:
         e.update(HOME=str(self.home), PATH=f"{self.bin}:/usr/bin:/bin", FAKE_TMUX_DIR=str(self.ft),
                  TMUX_BIN=str(self.bin / "tmux"), CLAUDE_BIN=str(self.claude), SECURITY=str(self.security),
                  LAUNCHCTL=str(self.bin / "launchctl"), RESOLVER_SHELL="sh -c", RESOLVE_DIRS=str(self.local),
-                 USER="tester", LIBRARIAN_COMPACT_CMD="true")  # fmt: skip
+                 USER="tester", LIBRARIAN_COMPACT_CMD="true",
+                 MANAGED_SETTINGS=str(self.tmp / "no-managed-settings.json"))  # fmt: skip
         e.update(kw)
         return e
 
@@ -506,3 +507,18 @@ def test_librarian_settings_turn_idle_compaction_off_and_claude_md_has_the_conte
         and "before any long step" in sect
     )
     assert "without waiting to be nudged" in sect and "55 %" in sect
+
+
+def test_where_the_managed_file_allows_it_the_librarian_starts_with_the_plugin_channel(rig):
+    """CHANNEL-PLUGIN: --channels plugin:agent-hub@agent-infra and HUB_CHANNEL_PUSH=1, no development flag; without the file nothing changes."""
+    good = rig.tmp / "managed.json"
+    good.write_text(
+        '{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "agent-infra", "plugin": "agent-hub"}]}'
+    )
+    assert rig.lib("ensure", MANAGED_SETTINGS=str(good)).returncode == 0
+    (line,) = rig.starts()
+    assert (
+        "HUB_CHANNEL_PUSH=1" in line
+        and f"{rig.claude} --channels plugin:agent-hub@agent-infra --model sonnet -- " in line
+    )
+    assert "dangerously" not in line
