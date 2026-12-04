@@ -563,3 +563,19 @@ def test_a_narrowed_pytest_run_is_never_recorded_as_a_green_tree(env):
     assert passes(env, repo, "check", tree).returncode == 1  # nothing remembered
     env.env.pop("PYTEST_ADDOPTS")
     assert passes(env, repo, "record").returncode == 0
+
+
+def test_a_finished_job_leaves_one_line_of_who_queued_when_and_started_when(env):
+    """HUB-WAIT-METRICS: the hub tells time queued for a test from time working by this file (this host only)."""
+    before = time.time()
+    r = subprocess.run(
+        [sys.executable, str(JOBS), "test", "--", sys.executable, "-c", "pass"],
+        env={**env.env, "AGENT_TEAM_AGENT": "agent-hub-eng9"},
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    (line,) = (env.dir / "jobs" / "waits.jsonl").read_text().splitlines()
+    e = json.loads(line)
+    assert (e["who"], e["lane"], e["rc"]) == ("agent-hub-eng9", "test", 0)
+    assert before - 1 <= e["queued"] <= e["started"] <= e["ended"] <= time.time() + 1
+    assert set(e) == {"who", "lane", "queued", "started", "ended", "rc"}  # nothing of the command

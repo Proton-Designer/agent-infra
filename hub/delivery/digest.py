@@ -17,7 +17,7 @@ from hub.gates import service as gates
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
-from hub.teams import ledger, truth
+from hub.teams import ledger, truth, waitmetrics
 
 log = logging.getLogger("hub.digest")
 MAX_CHARS = 6000
@@ -228,6 +228,11 @@ async def build(
             text += f"\n{line}"
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
         text += f"\n{line}"
+    if (
+        not agent and not team
+    ):  # HUB-WAIT-METRICS: yesterday, per team: working vs waiting, features live
+        for wait_line in await waitmetrics.digest_lines(db, now=at):
+            text += f"\n{wait_line}"
     return {"since": start, "agents": rows, "text": text}
 
 

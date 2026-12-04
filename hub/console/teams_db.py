@@ -339,6 +339,7 @@ class DbTeams(td.TeamsSource):
             "capacity_total": cap.get("limit") or cap.get("total", 0),
             "late": s.get("late", 0),
             "active": 0,
+            "today": s.get("today"),
         }
 
     # ---- reads -------------------------------------------------------------------------------------------

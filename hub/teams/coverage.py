@@ -25,6 +25,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import tasks as dtasks
 from hub.limits import Limits, get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
@@ -268,6 +269,8 @@ async def unlinked_cards(
     the commit it is no longer found, so this repeats nothing."""
     if await Limits.is_paused(db):
         return []
+    if not await _can_complete(repo):
+        return []  # HUB-WAIT-METRICS: a card made here could only sit in review for ever (nothing is live to complete it)
     made = []
     for u in found[::-1][:MAX_NEW]:  # oldest first
         head = (
@@ -292,3 +295,73 @@ async def unlinked_cards(
         if card:
             made.append(card)
     return made
+
+
+async def _liveness(repo: str) -> bool | None:
+    """True: something is live in `repo` (a live branch, or the deployed checkout). False: the repository is readable (main
+    resolves) and nothing is live. None: git did not answer, so nothing is known. Derive never completes a card of a repository
+    with nothing live, so its cards would pile up in review (ULM: 125)."""
+    head = await derive.heads(repo)
+    if head is None:
+        return None
+    return bool(head.live)
+
+
+async def _can_complete(repo: str) -> bool:
+    return await _liveness(repo) is True
+
+
+DEAD_KEY = "unlinked-dead:"  # hub_state: how many sweeps in a row found nothing live in this (readable) repository
+
+
+async def _dead_twice(db: Database, repo: str, state: bool | None) -> bool:
+    """One sweep that sees nothing live is not enough (a deploy being checked, a git that did not answer): archive only after two in
+    a row. Any other answer starts the count again."""
+    key = DEAD_KEY + repo
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+    seen = int(row["value"]) if row and str(row["value"]).isdigit() else 0
+    n = seen + 1 if state is False else 0
+    if n != seen:
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, str(n), now()),
+            )
+    return n >= 2
+
+
+async def archive_dead(db: Database) -> list[str]:
+    """Tidy the cards the hub itself made (its own message, branch `unlinked-<sha>`) that wait in review in a repository where nothing
+    is live, on two sweeps in a row while git answers: archived (state canceled, noted), never deleted. Returns their ids. Idempotent;
+    a card made by a person or an agent, or one a verdict touched, is left alone whatever its branch is called."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT t.message_id AS id, t.team_id, b.repo FROM tasks t JOIN card_branches b ON b.task_id=t.message_id"
+        " JOIN messages m ON m.id=t.message_id AND m.sender_id='system'"
+        " WHERE t.state='review' AND b.branch LIKE 'unlinked-%' AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id)"
+        " AND NOT EXISTS (SELECT 1 FROM card_branches o WHERE o.task_id=t.message_id AND o.branch NOT LIKE 'unlinked-%')"
+    )
+    repos = {r["repo"] for r in rows}
+    ripe = {repo: await _dead_twice(db, repo, await _liveness(repo)) for repo in sorted(repos)}
+    out = []
+    for r in rows:
+        if not ripe[r["repo"]]:
+            continue
+        note = "archived: made by the hub for a commit in a repository with no live branch or deploy, so it could never complete"
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='review'",
+                (now(), r["id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            await audit(
+                c,
+                "system",
+                "task.stage",
+                r["id"],
+                {"from": "review", "to": "canceled", "note": note, "by": "archive"},
+            )
+            await dtasks._record_update(c, r["id"], "system", "canceled", note, None)  # noqa: SLF001
+        out.append(r["id"])
+    return out
