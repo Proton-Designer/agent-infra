@@ -464,7 +464,9 @@ def test_build_output_goes_whole_only_when_the_session_has_ended(tmp_path, aged)
     tidy(root, run=True, home=home)
     assert all(f.exists() for f in nm) and src.exists()
     # a process has something of the pad open: alive, however old the transcript
-    os.utime(home / "projects" / "-Users-x-dev-proj" / "sess-1.jsonl", (NOW - 30 * HOUR,) * 2)
+    os.utime(
+        home / "projects" / "-Users-x-dev-proj" / "sess-1.jsonl", (NOW - 30 * HOUR, NOW - 30 * HOUR)
+    )
     elsewhere = sized(sp / "other.log", 4)
     aged(elsewhere, 2 * 86400)
     tidy(
