@@ -2,9 +2,17 @@
 that the plugin and team hosts already post (hub/delivery/quota.py, only with HUB_QUOTA_AWARE=1).
 
 With no reading newer than STALE_S, or only windows that have reset, it is UNKNOWN, never "plenty". Use only rises
-inside a window, and an idle session keeps posting old figures: of the readings of the latest open window, the highest
-speaks, whichever session sent it and whenever. Weekly pace = used % of the week over
-elapsed % of the week. States:
+inside a window, and an idle session keeps posting old figures (a status line redrawn from its LAST response, with a fresh
+captured_at): of the readings of the latest open window, the highest speaks, whichever session sent it and whenever, EXCEPT after a
+reset inside the window (PLAN-RESET: the owner resets his usage mid-week; the window's reset time does not change, so "the highest"
+would keep the pre-reset figure for ever, and a long-dead session's old reading with it). Two signs of a reset, both from agent_usage:
+  1. LATER REQUEST. A session's `five_hour_resets_at` is the 5-hour window of its last API response; it only moves forward. The week
+     figure of a LATER request is never below an earlier one unless usage was reset. So for the week, only the readings of the newest
+     5-hour window speak (older ones are older requests: a stale 94 from a session that went quiet, or a stale low one, is not heard).
+  2. AGREEMENT, inside one 5-hour window (requests cannot be ordered there): when at least RESET_AGREE distinct sessions report a lower
+     figure, captured after the highest reading, the highest reading predates a reset and is dropped (an idle session re-posting an old
+     lower figure is one session: it does not lower the meter; a lone active session is believed only through sign 1).
+Weekly pace = used % of the week over elapsed % of the week. States:
   EXHAUSTED  week >= 95 % or 5-hour >= 95 %
   CONSERVE   5-hour >= 80 %, or the week is at or ahead of even pace (only once PACE_MIN_USED % is used: on the first day a few
              percent is many times "pace" and says nothing)
@@ -32,8 +40,9 @@ FIVE_CONSERVE, FIVE_EXHAUSTED, WEEK_EXHAUSTED = 80.0, 95.0, 95.0
 CALM_S = 1800  # an easing is only said once the louder state is this old: no line per wobble around a threshold
 DEFAULT_ACCOUNT = "main"
 SAME_WINDOW_S = 120  # sessions of one account name the same reset a little differently
+RESET_AGREE = 2  # distinct sessions that must report the lower figure (inside one 5-hour window) for it to be a reset
 _READINGS = (
-    "SELECT five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
+    "SELECT agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
     " WHERE account=?"
 )
 UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
@@ -53,8 +62,8 @@ def _t(s: str) -> datetime:
 def window(
     rows: list[Any], pct: str, resets: str, now: datetime
 ) -> tuple[float | None, str | None]:
-    """(highest %, reset time) of the latest window still open among `rows`. A figure without a reset time counts only
-    while fresh."""
+    """(the figure that speaks, reset time) of the latest window still open among `rows`. A figure without a reset time counts only
+    while fresh. See the module docstring for what speaks inside the window (PLAN-RESET)."""
     ts, fresh = _iso(now), _iso(now - timedelta(seconds=STALE_S))
     have = [r for r in rows if r[pct] is not None]
     open_ = [r for r in have if r[resets] is not None and r[resets] > ts]
@@ -62,8 +71,31 @@ def window(
     if latest is not None:
         floor = _iso(_t(latest) - timedelta(seconds=SAME_WINDOW_S))
         open_ = [r for r in open_ if r[resets] >= floor]
+    if (
+        pct == "seven_day_pct"
+    ):  # sign 1: only the newest 5-hour window (the latest requests) speaks for the week
+        dated = [r for r in open_ if r["five_hour_resets_at"]]
+        newest = max((r["five_hour_resets_at"] for r in dated), default=None)
+        if (
+            newest is not None
+        ):  # sessions of one window stamp its end a little differently: group like the week does
+            floor = _iso(_t(newest) - timedelta(seconds=SAME_WINDOW_S))
+            open_ = [r for r in open_ if (r["five_hour_resets_at"] or "") >= floor]
+    open_ = _after_reset(open_, pct)
     undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
     return max((r[pct] for r in open_ + undated), default=None), latest
+
+
+def _after_reset(rows: list[Any], pct: str) -> list[Any]:
+    """Sign 2: drop the readings that predate a reset that RESET_AGREE distinct sessions agree on (lower, captured after the highest)."""
+    if len(rows) < 1 + RESET_AGREE:
+        return rows
+    top = max(rows, key=lambda r: (r[pct], r["captured_at"]))
+    lower = [r for r in rows if r[pct] < top[pct] and r["captured_at"] > top["captured_at"]]
+    if len({r["agent_id"] for r in lower}) < RESET_AGREE:
+        return rows
+    since = min(r["captured_at"] for r in lower)
+    return [r for r in rows if r["captured_at"] >= since and r[pct] <= max(x[pct] for x in lower)]
 
 
 async def record_series(c: Any, row: dict[str, Any], account: str, now: datetime) -> None:
