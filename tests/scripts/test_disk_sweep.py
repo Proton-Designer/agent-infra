@@ -3,6 +3,7 @@ nothing is lost, and the supervisor says once when the disk is low."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -358,3 +359,198 @@ def test_the_leaks_plist_is_a_valid_30_minute_job():
     )
     assert p["StartInterval"] == 1800 and p["ProgramArguments"][-2:] == ["--run", "--leaks"]
     assert p["Label"] == "com.agent-infra.disk-sweep-leaks"
+
+
+# ------------------------------------------------------------------------------------------------ SCRATCH-SWEEP
+NOW = time.time()
+HOUR = 3600
+
+
+@pytest.fixture
+def aged(monkeypatch):
+    """age(path, seconds): pretend this file/folder last changed that long before NOW (ctime cannot be set; reads never change it)."""
+    table: dict[int, float] = {}
+    monkeypatch.setattr(
+        disk_sweep, "_changed", lambda st: table.get(st.st_ino, max(st.st_mtime, st.st_ctime))
+    )
+
+    def age(path: Path, seconds: float) -> None:
+        for p in [path, *(path.rglob("*") if path.is_dir() and not path.is_symlink() else [])]:
+            table[p.lstat().st_ino] = NOW - seconds
+
+    return age
+
+
+def scratch_root(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "claude-501"
+    sp = root / "-Users-x-dev-proj" / "sess-1" / "scratchpad"
+    sp.mkdir(parents=True)
+    return root, sp
+
+
+def sized(path: Path, kib: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * kib * 1024)
+    return path
+
+
+def tidy(root, run, busy=None, over_file=None, home=None, now=None):
+    lines: list[str] = []
+    over = disk_sweep.sweep_scratchpads(
+        root, busy or set(), NOW if now is None else now, os.getuid(), run, lines.append, over_file, claude_home=home or root.parent / "no-claude"
+    )  # fmt: skip
+    return over, "\n".join(lines)
+
+
+def test_a_live_pad_keeps_its_node_modules_and_any_tree_with_a_fresh_file_whole(tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    nm = [sized(sp / "app" / "node_modules" / "dep" / f"f{n}.js", 4) for n in range(3)]
+    aged(
+        sp / "app", 2 * HOUR
+    )  # a build output two hours old: reading it never touched its mtime, the app is in use
+    tree = [sized(sp / "report" / f"part{n}.txt", 4) for n in range(3)]
+    aged(sp / "report", 5 * 86400)
+    fresh = sized(sp / "report" / "today.txt", 4)  # one fresh file keeps the whole tree
+    aged(fresh, 10)
+    tidy(root, run=True)
+    assert all(f.exists() for f in [*nm, *tree, fresh])
+
+
+def test_an_old_tree_goes_whole_and_a_dry_run_changes_nothing(tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    old = [sized(sp / "old-tree" / "a" / f"f{n}.bin", 4) for n in range(3)]
+    aged(sp / "old-tree", 4 * 86400)
+    newer = sized(sp / "newer.txt", 4)
+    aged(newer, 2 * 86400)  # not old enough
+    _, said = tidy(root, run=False)
+    assert "would remove" in said and all(f.exists() for f in old)
+    _, said = tidy(root, run=True)
+    assert (
+        not (sp / "old-tree").exists()
+        and newer.exists()
+        and "older than 3 days" in said
+        and sp.is_dir()
+    )
+
+
+def test_a_file_open_in_a_process_keeps_its_whole_tree_however_old(tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    held = sized(sp / "profile" / "Default" / "cache.bin", 4)
+    other = sized(sp / "profile" / "Default" / "other.bin", 4)
+    aged(sp / "profile", 9 * 86400)
+    tidy(root, run=True, busy={str(held)})
+    assert held.exists() and other.exists()
+    tidy(root, run=True)
+    assert not (sp / "profile").exists()
+
+
+def ended_session(tmp_path, root, aged, transcript_hours):
+    """A session that has ended: transcript idle for `transcript_hours`, the pad's files 2 days old (too young for the age rule)."""
+    home = tmp_path / "claude-home"
+    transcript = home / "projects" / "-Users-x-dev-proj" / "sess-1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("{}")
+    os.utime(transcript, (NOW - transcript_hours * HOUR, NOW - transcript_hours * HOUR))
+    return home
+
+
+def test_build_output_goes_whole_only_when_the_session_has_ended(tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    nm = [sized(sp / "app" / "node_modules" / "dep" / f"f{n}.js", 4) for n in range(2)]
+    src = sized(sp / "app" / "src" / "main.js", 4)
+    aged(sp / "app", 2 * 86400)
+    # transcript touched 3 h ago: the session is alive
+    home = ended_session(tmp_path, root, aged, 3)
+    tidy(root, run=True, home=home)
+    assert all(f.exists() for f in nm) and src.exists()
+    # a process has something of the pad open: alive, however old the transcript
+    os.utime(
+        home / "projects" / "-Users-x-dev-proj" / "sess-1.jsonl", (NOW - 30 * HOUR, NOW - 30 * HOUR)
+    )
+    elsewhere = sized(sp / "other.log", 4)
+    aged(elsewhere, 2 * 86400)
+    tidy(
+        root, run=True, home=home, busy={str(elsewhere)}
+    )  # a process holds another entry of the pad: the session is alive
+    assert all(f.exists() for f in nm)
+    # ended: no process in the pad and transcript idle for over a day: the build folder goes, as a whole, and nothing else
+    tidy(root, run=True, home=home)
+    assert not (sp / "app" / "node_modules").exists() and src.exists()
+
+
+def test_over_the_cap_whole_entries_go_oldest_first_and_what_cannot_go_is_reported(
+    tmp_path, aged, monkeypatch
+):
+    root, sp = scratch_root(tmp_path)
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 56 * 1024)  # four 16 KiB entries: one must go
+    entries = []
+    for n in range(4):
+        entries.append(sized(sp / f"e{n}" / "data.bin", 16))
+        aged(sp / f"e{n}", (10 - n) * HOUR)  # e0 is the oldest
+    tidy(root, run=True)
+    assert [e.exists() for e in entries] == [False, True, True, True]
+    assert not (sp / "e0").exists()  # the whole entry, not just its file
+    # only open or fresh data above the cap: reported in memory and for the supervisor
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 8 * 1024)
+    over_file = tmp_path / "state" / "scratch_over.json"
+    over, said = tidy(root, run=True, busy={str(e) for e in entries}, over_file=over_file)
+    assert str(sp) in over and "over the" in said
+    assert json.loads(over_file.read_text())["over"][str(sp)]["bytes"] > 8 * 1024
+    tidy(root, run=True, over_file=over_file)  # nothing is open any more
+    assert not over_file.exists()
+
+
+def test_a_link_is_removed_as_a_link_and_a_linked_scratchpad_is_ignored(tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    outside = sized(tmp_path / "outside" / "keep.txt", 4)
+    (sp / "link").symlink_to(outside)
+    (sp / "dirlink").symlink_to(outside.parent)
+    aged(sp / "link", 5 * 86400)
+    aged(sp / "dirlink", 5 * 86400)
+    other = root / "-Users-y-dev-other" / "sess-2"
+    other.mkdir(parents=True)
+    (other / "scratchpad").symlink_to(outside.parent)
+    tidy(root, run=True)
+    assert outside.exists() and not (sp / "link").is_symlink() and not (sp / "dirlink").is_symlink()
+    assert (other / "scratchpad").is_symlink() and disk_sweep.scratchpads(root, os.getuid()) == [sp]
+
+
+def test_when_nothing_can_be_known_about_open_files_no_scratchpad_is_touched(tmp_path):
+    root, sp = scratch_root(tmp_path)
+    old = sized(sp / "old.txt", 4)
+    lines: list[str] = []
+    quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731
+    disk_sweep.sweep(True, tmp_path / "T", [], say=lines.append, busy=lambda: None, command=quiet, now=time.time() + 9 * DAY, scratch_root=root)  # fmt: skip
+    assert old.exists() and "no folder is touched" in "\n".join(lines)
+    disk_sweep.sweep(True, tmp_path / "T", [], say=lines.append, busy=lambda: set(), command=quiet, now=time.time() + 9 * DAY, scratch_root=root)  # fmt: skip
+    assert not old.exists()
+
+
+def test_the_supervisor_tells_ayman_once_a_day_while_a_scratchpad_stays_over_its_cap(tmp_path):
+    sent: list[tuple[str, str]] = []
+    sup = SimpleNamespace(
+        reg=SimpleNamespace(base=tmp_path), host="mini",
+        api=SimpleNamespace(send_dm=lambda to, text, data: sent.append((to, text))), log=lambda *a, **k: None,
+    )  # fmt: skip
+    over_file = tmp_path / "scratch_over.json"
+
+    def check(now: float) -> int:
+        TeamSupervisor.check_scratch(sup, now)  # type: ignore[arg-type]
+        return len(sent)
+
+    assert check(1e9) == 0  # no file: all within the cap
+    over_file.write_text(json.dumps({"at": 1e9, "over": {"/private/tmp/claude-501/-Users-x-dev-proj/abcdef12-aaaa/scratchpad": {"bytes": 3.5 * 2**30, "cap": 2 * 2**30}}}))  # fmt: skip
+    assert (
+        check(1e9 + 1) == 1
+        and "3.5 GiB" in sent[0][1]
+        and "2 GiB cap" in sent[0][1]
+        and "mini" in sent[0][1]
+    )
+    assert check(1e9 + 600) == 1  # not again within the day
+    assert check(1e9 + 2 + DISK_REPEAT_S) == 2
+    over_file.unlink()
+    check(1e9 + 3 + DISK_REPEAT_S)
+    over_file.write_text(
+        json.dumps({"at": 1, "over": {"/p/s/scratchpad": {"bytes": 3 * 2**30, "cap": 2 * 2**30}}})
+    )
+    assert check(1e9 + 4 + DISK_REPEAT_S) == 3  # it recovered in between: told anew
