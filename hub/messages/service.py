@@ -298,6 +298,18 @@ async def send_message(
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
     if client_msg_id is not None and not 0 < len(client_msg_id) <= CLIENT_ID_MAX:
         raise HubError(422, f"client_msg_id must be 1-{CLIENT_ID_MAX} characters")
+    # CARD-TRUTH B6: a task with no title is nobody's; refused here, whoever makes it
+    if task or kind == "task":
+        said = (
+            ((data or {}).get("task") or {}).get("title")
+            if isinstance((data or {}).get("task"), dict)
+            else None
+        )
+        if not isinstance(said, str) or not said.strip():
+            raise HubError(
+                422,
+                "a task needs a title (data.task.title): max 60 characters, the rest goes in the spec",
+            )
     # before every limit: a retry of something already stored costs nothing and cannot be refused for having been sent
     if client_msg_id and (first := await _sent_committed(db, ctx.agent_id, client_msg_id)):
         return first

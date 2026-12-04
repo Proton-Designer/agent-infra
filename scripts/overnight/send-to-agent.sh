@@ -4,8 +4,9 @@
 #
 # Usage: send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
 #        send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
-# - EVERY REVIEW REQUEST uses --review <id>: the member is named that card's reviewer (any stage); the card is never
-#   reassigned or moved, and its assignee is refused.
+# - EVERY REVIEW REQUEST uses --review <id>: the member is named that card's reviewer and a card in progress is put in review by
+#   the request itself (CARD-TRUTH B4: the verdict is refused on a card that is not in review); a card in backlog or blocked is not
+#   moved; nothing is reassigned, and the assignee is refused as reviewer.
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
 #   three is required. --card sent to another member than its assignee: a card in backlog or in

@@ -1,4 +1,6 @@
-"""HUB-WAIT-METRICS 3: a card in progress that nobody is working on is told to the team's lead, once, then again every REPEAT_S.
+"""HUB-WAIT-METRICS 3 + CARD-TRUTH B7: a card in progress that nobody is working on, and a card in review that nobody answers, are told
+to the team's lead, once, then again every REPEAT_S. Every team (adopted ones too) and the lead's OWN cards as well (the lead is told
+about his own: nobody else would be).
 
 Forgotten = a card in `working`, not blocked, not touched (tasks.updated_at) for FORGOTTEN_S, whose assignee shows no sign of
 life (receipts.activity_at) for as long AND is idle now (no open turn). A card whose assignee is busy on something else is the
@@ -33,7 +35,7 @@ async def scan(db: Database, at: datetime) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
         " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status IN ('running','paused')"
-        " AND m.lead_agent_id IS NOT NULL AND m.lead_agent_id != t.assignee_id"
+        " AND m.lead_agent_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (cut,),
@@ -51,35 +53,75 @@ async def scan(db: Database, at: datetime) -> list[dict[str, Any]]:
     return out
 
 
+REVIEW_S = 24 * 3600
+REVIEW_KEY = "review-waiting:"
+
+
+async def scan_reviews(db: Database, at: datetime) -> list[dict[str, Any]]:
+    """Cards in review for REVIEW_S with no verdict at all (nobody answered, or nobody was asked), in running or paused teams."""
+    cut = _iso(at - timedelta(seconds=REVIEW_S))
+    rows = await db.fetchall(
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead,"
+        " (SELECT r.reviewer_id FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha='') AS reviewer"
+        " FROM tasks t JOIN teams m ON m.id=t.team_id"
+        " WHERE t.state='review' AND t.updated_at < ? AND m.status IN ('running','paused') AND m.lead_agent_id IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id AND r.verdict IS NOT NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+        " ORDER BY t.updated_at",
+        (cut,),
+    )
+    return [dict(r) for r in rows]
+
+
+async def _tell(
+    db: Database, state: Any, at: datetime, key: str, lead: str, text: str, data: dict[str, Any]
+) -> bool:
+    """One DM to the lead, at most once per REPEAT_S for this key (hub_state, written in the same transaction as the DM)."""
+    last = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+    if last and at.timestamp() - _t(last["value"]) < REPEAT_S:
+        return False
+    async with db.write() as c:
+        room, seq = await system_posts.insert_agent(c, lead, text, data)
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, _iso(at), _iso(at)),
+        )
+    notifier = getattr(state, "notifier", None)
+    if notifier is not None and seq is not None:
+        await notifier.publish(room, seq, [lead])
+    return True
+
+
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[str]:
-    """Flag what is forgotten and not yet flagged. Returns the card ids flagged."""
+    """Flag what is forgotten (a card in progress nobody works on) or unanswered (a card in review with no verdict for REPEAT-able 24 h)
+    and not yet flagged. Returns the card ids flagged. Ids only in every line: card, assignee, reviewer, hours."""
     at = at or datetime.now(UTC)
     flagged = []
-    found = await scan(db, at)
-    for r in found:
-        key = KEY + r["id"]
-        last = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
-        if last and at.timestamp() - _t(last["value"]) < REPEAT_S:
-            continue
+    for r in await scan(db, at):
         hours = int((at.timestamp() - _t(r["updated_at"])) // 3600)
-        text = (
-            f"Forgotten card {r['id']}: assigned to {r['assignee_id']}, in progress, no activity on it for {hours} h and "
-            f"{r['assignee_id']} is idle. Ask them for the state, move it, or reassign it."
+        if r["assignee_id"] == r["lead"]:
+            text = (
+                f"Forgotten card {r['id']}: yours, in progress, no activity on it for {hours} h and you are idle. "
+                "Move it, say what it waits for (block it), or hand it on."
+            )
+        else:
+            text = (
+                f"Forgotten card {r['id']}: assigned to {r['assignee_id']}, in progress, no activity on it for {hours} h and "
+                f"{r['assignee_id']} is idle. Ask them for the state, move it, or reassign it."
+            )
+        data = {"kind": "forgotten_card", "card": r["id"], "assignee": r["assignee_id"]}
+        if await _tell(db, state, at, KEY + r["id"], r["lead"], text, data):
+            flagged.append(r["id"])
+    for r in await scan_reviews(db, at):
+        hours = int((at.timestamp() - _t(r["updated_at"])) // 3600)
+        who = (
+            f"{r['reviewer']} was asked and has not answered"
+            if r["reviewer"]
+            else "no reviewer is named: name one"
         )
-        async with db.write() as c:
-            room, seq = await system_posts.insert_agent(
-                c,
-                r["lead"],
-                text,
-                {"kind": "forgotten_card", "card": r["id"], "assignee": r["assignee_id"]},
-            )
-            await c.execute(
-                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
-                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (key, _iso(at), _iso(at)),
-            )
-        notifier = getattr(state, "notifier", None)
-        if notifier is not None and seq is not None:
-            await notifier.publish(room, seq, [r["lead"]])
-        flagged.append(r["id"])
+        text = f"Review waiting: card {r['id']} (author {r['assignee_id'] or 'nobody'}) has been in review for {hours} h with no verdict; {who}."
+        data = {"kind": "review_waiting", "card": r["id"], "reviewer": r["reviewer"]}
+        if await _tell(db, state, at, REVIEW_KEY + r["id"], r["lead"], text, data):
+            flagged.append(r["id"])
     return flagged

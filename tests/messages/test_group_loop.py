@@ -191,6 +191,8 @@ def who(agent: str) -> AuthContext:
 
 async def say(db, rid, sender, to, body="x", **kw):
     limits = cast(Any, Free())
+    if kw.get("task") or kw.get("kind") == "task":  # CARD-TRUTH B6: a task needs a title
+        kw.setdefault("data", {"task": {"title": body[:60]}})
     return await messages.send_message(
         db, who(sender), rid, body, mentions=[to], limits=limits, **kw
     )

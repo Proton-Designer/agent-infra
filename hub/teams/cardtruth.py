@@ -1,0 +1,110 @@
+"""CARD-TRUTH B (Ayman 2026-12-04: root causes, not symptoms): which cards are not part of the active board and why.
+
+HELD. A team that has been stopped for HELD_AFTER_S (7 days; archived ones too) is not working: its open cards (backlog, in progress,
+blocked, review) are HELD, nothing is marked in the database: it is derived from the team's status, so they leave the aggregate boards
+(`list_tasks` across teams), nobody is nagged about them (the forgotten/review sweeps only look at running and paused teams), and Ayman
+gets ONE line (`line`, in the daily briefing) naming each stopped team and its held cards. The day the team runs again they are
+simply back. The team's own pipeline view still lists them, flagged `held`.
+
+JUNK. A card with no title and no team that has been open for JUNK_S (7 days) is nobody's: it is archived (state canceled, noted, never
+deleted). New ones cannot be made: a task needs a title (hub.messages.service), a team card needs a team (pipeline.add_task)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.db.util import now
+from hub.delivery import tasks as dtasks
+
+HELD_AFTER_S = 7 * 86400
+JUNK_S = 7 * 86400
+OPEN = "('submitted','working','input_required','review')"
+HELD_STATUSES = ("stopped", "archived")
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _days(since: str, at: datetime) -> int:
+    return int((at - datetime.fromisoformat(since.replace("Z", "+00:00"))).total_seconds() // 86400)
+
+
+async def held_teams(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
+    """Teams stopped for HELD_AFTER_S that still hold open cards: [{id, name, days, cards}], most cards first."""
+    at = at or datetime.now(UTC)
+    cut = _iso(at - timedelta(seconds=HELD_AFTER_S))
+    rows = await db.fetchall(
+        "SELECT m.id, m.name, m.updated_at, COUNT(t.message_id) AS cards FROM teams m JOIN tasks t ON t.team_id=m.id"
+        f" WHERE m.status IN ('stopped','archived') AND m.updated_at < ? AND t.state IN {OPEN}"
+        " GROUP BY m.id ORDER BY cards DESC",
+        (cut,),
+    )
+    return [
+        {"id": r["id"], "name": r["name"], "days": _days(r["updated_at"], at), "cards": r["cards"]}
+        for r in rows
+    ]
+
+
+async def is_held(db: Database, team_id: str, at: datetime | None = None) -> bool:
+    at = at or datetime.now(UTC)
+    row = await db.fetchone(
+        "SELECT 1 FROM teams WHERE id=? AND status IN ('stopped','archived') AND updated_at < ?",
+        (team_id, _iso(at - timedelta(seconds=HELD_AFTER_S))),
+    )
+    return row is not None
+
+
+HELD_SQL = "t.team_id NOT IN (SELECT id FROM teams WHERE status IN ('stopped','archived') AND updated_at < ?)"  # for a query on tasks t that lists OPEN cards across teams: bind _iso(at - HELD_AFTER_S)
+
+
+def held_cut(at: datetime | None = None) -> str:
+    return _iso((at or datetime.now(UTC)) - timedelta(seconds=HELD_AFTER_S))
+
+
+async def line(db: Database, at: datetime | None = None) -> str:
+    """The one line for Ayman ("" when nothing is held)."""
+    held = await held_teams(db, at)
+    if not held:
+        return ""
+    parts = ", ".join(f"{h['name']} ({h['cards']} cards, stopped {h['days']} d)" for h in held[:5])
+    return f"Stopped teams, their cards are held off the board: {parts}. They come back when the team runs."
+
+
+async def junk(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
+    """Open cards with no title and no team for JUNK_S: [{id, since}]."""
+    at = at or datetime.now(UTC)
+    rows = await db.fetchall(
+        f"SELECT t.message_id AS id, t.updated_at AS since FROM tasks t WHERE t.state IN {OPEN}"
+        " AND t.team_id IS NULL AND (t.title IS NULL OR TRIM(t.title)='') AND t.updated_at < ? ORDER BY t.updated_at",
+        (_iso(at - timedelta(seconds=JUNK_S)),),
+    )
+    return [dict(r) for r in rows]
+
+
+async def archive_junk(db: Database, at: datetime | None = None) -> list[str]:
+    """Archive them (canceled, noted, audited; never deleted). Returns their ids. Idempotent."""
+    out = []
+    note = "archived: a card with no title and no team, open for over a week: it belonged to nobody"
+    for j in await junk(db, at):
+        async with db.write() as c:
+            cur = await c.execute(
+                "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state IN "
+                + OPEN,
+                (now(), j["id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            await audit(
+                c,
+                "system",
+                "task.stage",
+                j["id"],
+                {"to": "canceled", "note": note, "by": "archive"},
+            )
+            await dtasks._record_update(c, j["id"], "system", "canceled", note, None)  # noqa: SLF001
+        out.append(j["id"])
+    return out

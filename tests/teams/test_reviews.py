@@ -79,7 +79,7 @@ async def test_changes_reopens_even_merged_work_and_a_new_hand_in_needs_a_new_ve
     git(deploy, "pull", "-q")
     await truth.sweep(hub.db, None)
     assert await state_of(hub, task) == "working"
-    assert (await say(team, task, "lead", "APPROVE")).status_code == 409  # not in review
+    # (CARD-TRUTH B4: a verdict on a card in progress is no longer refused, see the tests at the end of this file)
     assert (await stage(team, task, "review", note=note)).status_code == 200  # same reviewer
     row = await hub.db.fetchone("SELECT * FROM card_reviews WHERE task_id=? AND sha=''", (task,))
     assert row["reviewer_id"] == LEAD and row["verdict"] is None
@@ -405,3 +405,81 @@ async def test_the_recorded_lines_never_push_the_reviewers_findings_out(hub, rep
         "SELECT body FROM messages WHERE json_extract(data,'$.kind')='task_verdict'"
     )
     assert "LAST FINDING" in told["body"]
+
+
+# ------------------------------------------------------------------------------------------------ CARD-TRUTH B4
+async def test_a_verdict_on_a_card_in_progress_is_recorded_and_puts_it_in_review(hub, repo):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Built but never handed in", "in_progress")
+    await team.call(
+        "lead", "POST", "/v1/pipeline/dispatch", json={"to": LEAD, "card_id": task, "review": True}
+    )
+    assert (
+        await state_of(hub, task) == "review"
+    )  # B4: the review request moves the card itself (see below)
+    await stage(
+        team, task, "in_progress", who="e1"
+    )  # sent back by hand: in progress again, the reviewer still named
+    assert await state_of(hub, task) == "working"
+    r = await say(team, task, "lead", "APPROVE")
+    assert r.status_code == 200 and r.json()["state"] == "review", (
+        r.text
+    )  # recorded and moved, never refused
+    row = await hub.db.fetchone(
+        "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+    )
+    assert row["verdict"] == "APPROVE"
+    moved = await hub.db.fetchone(
+        "SELECT detail FROM audit_log WHERE target=? AND action='task.stage' ORDER BY at DESC LIMIT 1",
+        (task,),
+    )
+    assert "moved to review by this verdict" in moved["detail"]
+
+
+async def test_changes_on_a_card_in_progress_is_recorded_and_stays_there(hub, repo):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Still being built", "in_progress")
+    await team.call(
+        "lead", "POST", "/v1/pipeline/dispatch", json={"to": LEAD, "card_id": task, "review": True}
+    )
+    await stage(team, task, "in_progress", who="e1")
+    r = await say(team, task, "lead", "CHANGES", "not like this")
+    assert r.status_code == 200 and r.json()["state"] == "working"
+    row = await hub.db.fetchone(
+        "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+    )
+    assert row["verdict"] == "CHANGES"
+
+
+async def test_a_verdict_on_a_blocked_or_backlog_card_is_refused_with_the_reason(hub, repo):
+    team = await setup(hub, repo)
+    backlog = await card(hub, team, "Not started", "backlog")
+    await team.call(
+        "lead",
+        "POST",
+        "/v1/pipeline/dispatch",
+        json={"to": LEAD, "card_id": backlog, "review": True},
+    )
+    r = await say(team, backlog, "lead", "APPROVE")
+    assert r.status_code == 409 and "nothing handed in" in r.text
+
+
+async def test_a_verdict_on_a_finished_card_is_recorded_without_moving_it(hub, repo):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Done already", "in_progress")
+    await team.call(
+        "lead", "POST", "/v1/pipeline/dispatch", json={"to": LEAD, "card_id": task, "review": True}
+    )
+    await team.call(
+        "lead",
+        "PUT",
+        f"/v1/tasks/{task}/stage",
+        json={"stage": "complete", "note": "owner closed it"},
+    )
+    assert await state_of(hub, task) == "completed"
+    r = await say(team, task, "lead", "APPROVE", "late but true")
+    assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+    row = await hub.db.fetchone(
+        "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
+    )
+    assert row["verdict"] == "APPROVE" and await state_of(hub, task) == "completed"

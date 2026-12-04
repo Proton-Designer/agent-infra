@@ -18,8 +18,8 @@ from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
+from hub.teams import cardtruth, reviews
 from hub.teams import common as cm
-from hub.teams import reviews
 
 VOICE_MAX_AGE_S = (
     12 * 3600
@@ -140,7 +140,12 @@ async def list_pipeline(
             out[j["stage"]].append(j)
     if include_complete != "all":
         out["complete"] = out["complete"][:20]
-    return {"stages": out, "counts": counts}
+    result: dict[str, Any] = {"stages": out, "counts": counts}
+    if await cardtruth.is_held(
+        db, team["id"]
+    ):  # CARD-TRUTH B5: this team is stopped: its open cards are held off the active board
+        result["held"] = "team stopped: these cards are held until the team runs"
+    return result
 
 
 async def list_tasks(
@@ -153,6 +158,9 @@ async def list_tasks(
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     q, args = PIPELINE_SELECT + " WHERE t.team_id IS NOT NULL", []
+    if not team:  # CARD-TRUTH B5: across teams, what a long-stopped team holds is off the board (see hub.teams.cardtruth)
+        q += f" AND (t.state NOT IN {cardtruth.OPEN} OR {cardtruth.HELD_SQL})"
+        args.append(cardtruth.held_cut())
     if team:
         t = await cm.visible_team(db, ctx, team)
         q += " AND t.team_id=?"

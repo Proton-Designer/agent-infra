@@ -231,9 +231,11 @@ async def test_not_flagged_when_the_assignee_is_in_a_turn_blocked_or_it_is_recen
     async with hub.db.write() as c:
         await c.execute("UPDATE agent_turns SET ended_at=? WHERE agent_id=?", (now.isoformat(), E1))
         await c.execute("UPDATE tasks SET assignee_id='kg2-lead-1' WHERE message_id=?", (task,))
-    assert (
-        await forgotten.sweep(hub.db, None, later) == []
-    )  # the lead's own card is not the lead's to chase
+    flagged = await forgotten.sweep(
+        hub.db, None, later
+    )  # CARD-TRUTH B7: the lead's OWN forgotten card is told to the lead too
+    assert flagged == [task]
+    assert any("yours" in said and task in said for said in await lead_dms(hub))
 
 
 async def hub_card_in_review(hub, repo, tmp_path, monkeypatch):
@@ -311,3 +313,58 @@ def test_a_history_line_that_cannot_be_written_never_fails_a_job(monkeypatch, tm
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "not" / "a" / "dir"))
     monkeypatch.setattr(jobs, "state_dir", lambda: (_ for _ in ()).throw(ValueError("odd")))
     jobs._history({"who": "x", "lane": "test"}, 1.0, 2.0, 3.0, 0)  # no exception, whatever it is
+
+
+# ------------------------------------------------------------------------------------------------ CARD-TRUTH B7
+async def review_card(hub, team, reviewer: str | None = "kg2-lead-1") -> str:
+    task = await card(hub, team, "needs a verdict", "review")
+    if reviewer:
+        async with hub.db.write() as c:
+            await c.execute("INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,?)", (task, reviewer, "2026-12-01T00:00:00.000Z"))  # fmt: skip
+    return task
+
+
+async def review_dms(hub) -> list[str]:
+    rows = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE kind='system' AND sender_id='system' AND body LIKE 'Review waiting%'"
+    )
+    return [r["body"] for r in rows]
+
+
+async def test_a_card_in_review_with_no_verdict_for_a_day_is_told_to_the_lead_once_per_12_hours(
+    hub, repo
+):
+    team = await setup(hub, repo)
+    task = await review_card(hub, team)
+    now = datetime.now(UTC)
+    assert await forgotten.sweep(hub.db, None, now + timedelta(hours=23)) == []  # not yet 24 h
+    later = now + timedelta(hours=25)
+    assert await forgotten.sweep(hub.db, None, later) == [task]
+    (said,) = await review_dms(hub)
+    assert (
+        task in said and "kg2-lead-1" in said and "needs a verdict" not in said
+    )  # ids only, never a title
+    assert await forgotten.sweep(hub.db, None, later + timedelta(hours=1)) == []  # once
+    assert await forgotten.sweep(
+        hub.db, None, later + timedelta(seconds=forgotten.REPEAT_S + 60)
+    ) == [task]  # again after 12 h
+
+
+async def test_a_review_with_a_verdict_or_in_a_stopped_team_or_no_reviewer_named_is_handled_right(
+    hub, repo
+):
+    team = await setup(hub, repo)
+    answered = await review_card(hub, team)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE card_reviews SET verdict='APPROVE' WHERE task_id=?", (answered,))
+    unasked = await review_card(hub, team, reviewer=None)
+    later = datetime.now(UTC) + timedelta(hours=30)
+    assert await forgotten.sweep(hub.db, None, later) == [
+        unasked
+    ]  # a verdict ends it; nobody named is said so
+    assert any("no reviewer is named" in said for said in await review_dms(hub))
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status='stopped' WHERE id='kg2'")
+    assert (
+        await forgotten.sweep(hub.db, None, later + timedelta(days=2)) == []
+    )  # a stopped team is not nagged

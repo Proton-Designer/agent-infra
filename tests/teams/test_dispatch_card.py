@@ -142,11 +142,16 @@ def test_hub_card_sent_says_whether_the_message_may_go(monkeypatch, capsys, stat
     assert capsys.readouterr().out.strip() == ("01CARD" if code == 0 else "")
 
 
-async def test_a_review_send_names_the_reviewer_at_any_stage_and_never_moves_the_card(hub, repo):
+async def test_a_review_send_names_the_reviewer_puts_a_card_in_progress_in_review_and_reassigns_nothing(
+    hub, repo
+):
     team = await setup(hub, repo)
     for stage, state in (
         ("backlog", "submitted"),
-        ("in_progress", "working"),
+        (
+            "in_progress",
+            "review",
+        ),  # CARD-TRUTH B4: the request moves a card in progress into review itself
         ("review", "review"),
     ):
         task = await card(hub, team, f"At {stage}", stage)
