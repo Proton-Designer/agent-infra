@@ -183,6 +183,47 @@ def drive(exe: str, base: str, token: str, say: Any) -> None:
         until(p, "location.pathname === '/dashboard/security' && !!document.getElementById('drawer')", "Security")  # fmt: skip
         assert p.js("window.__same") == 1 and not p.js("document.body.classList.contains('sheet-open')")  # fmt: skip
 
+        # INPAGE-NAV: a link inside a screen (a Rules preset) is swapped like a tab: the URL and the detail change, the document stays,
+        # and Back returns. Conditions only: the page is never waited on by time.
+        p.click('.tabbar button[data-act="more"]')
+        p.pump(0.5)
+        p.click('.sheet a[href="/dashboard/rules"]')
+        until(
+            p,
+            "location.pathname === '/dashboard/rules' && !!document.querySelector('a.r-navi')",
+            "Rules",
+        )
+        before = p.js("location.search")
+        other = p.js("(() => { const a = [...document.querySelectorAll('a.r-navi[href^=\"/dashboard/rules?item=\"]')].find(x => !x.hasAttribute('aria-current')); return a ? a.getAttribute('href') : ''; })()")  # fmt: skip
+        assert other.startswith("/dashboard/rules?item="), other
+        p.js("window.__same = 1")
+        p.js(
+            f"document.querySelector('a.r-navi[href=\"{other}\"]').click()"
+        )  # a click event: at 390 px the preset list may sit off screen
+        until(p, f"location.pathname + location.search === '{other}' && document.querySelector('a.r-navi[aria-current]').getAttribute('href') === '{other}'", "the preset's detail")  # fmt: skip
+        assert p.js("window.__same") == 1, "an in-page link loaded a whole page"
+        p.js("history.back()")
+        until(p, f"location.search === '{before}' && !document.querySelector('a.r-navi[href=\"{other}\"][aria-current]')", "Back to the first preset")  # fmt: skip
+        assert p.js("window.__same") == 1
+
+        # INPAGE-NAV: what must load whole is left alone (files, htmx links, anything marked data-load="full" or around), a screen link is not
+        p.js("""(() => { const m = document.querySelector('main.page'); window.__pd = {};
+          const add = (id, html) => { const d = document.createElement('div'); d.innerHTML = html; d.firstChild.id = id; m.appendChild(d); };
+          add('x-att', '<a href="/dashboard/attachments/abc">a file</a>'); add('x-dl', '<a href="/dashboard/work/directives/D1/files/F1">a file</a>');
+          add('x-full', '<a href="/dashboard/work" data-load="full">whole</a>'); add('x-hx', '<a href="/dashboard/work" hx-get="/dashboard/work">htmx</a>');
+          add('x-around', '<div data-load="full"><a href="/dashboard/work">around</a></div>'); add('x-screen', '<a href="/dashboard/agents?q=1">screen</a>');
+          document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('main.page a'); if (a) { window.__pd[a.id || a.closest('[id]').id] = e.defaultPrevented; e.preventDefault(); } });
+        })()""")  # fmt: skip
+        for sel in ("#x-att", "#x-dl", "#x-full", "#x-hx", "#x-around a", "#x-screen"):
+            p.js(f"document.querySelector('{sel}').click()")
+        got = p.js("window.__pd")
+        assert [got[k] for k in ("x-att", "x-dl", "x-full", "x-hx", "x-around")] == [False] * 5, (
+            got
+        )  # left to load whole
+        assert got["x-screen"] is True, got  # a screen link is taken by the soft navigation
+        until(p, "location.pathname === '/dashboard/agents' && location.search === '?q=1'", "the screen link's page")  # fmt: skip
+        assert p.js("window.__same") == 1
+
         # Brain has its own content policy: into it and out of it are whole loads
         p.click('.tabbar button[data-act="more"]')
         p.pump(0.5)
