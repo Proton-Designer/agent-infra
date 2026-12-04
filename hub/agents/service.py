@@ -486,6 +486,15 @@ async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
     return ids
 
 
+async def _no_persona_token(c: Any, agent_id: str) -> None:
+    """PERSONA-TOKEN: a persona is a chat behind a connector, never an identity that signs in by itself."""
+    from hub.auth.tokens import PERSONA_RULE  # noqa: PLC0415
+
+    async with c.execute("SELECT 1 FROM personas WHERE agent_id=?", (agent_id,)) as cur:
+        if await cur.fetchone() is not None:
+            raise AgentError(409, "persona_no_token", PERSONA_RULE)
+
+
 async def rotate_token(db: Database, actor: str | None, agent_id: str) -> Created:
     """Revoke all live tokens of the agent and issue a fresh one (shown once)."""
     ts = now()
@@ -496,6 +505,7 @@ async def rotate_token(db: Database, actor: str | None, agent_id: str) -> Create
             a = await cur.fetchone()
         if a is None or a["revoked_at"]:
             raise AgentError(404, "not_found", "no such active agent")
+        await _no_persona_token(c, agent_id)
         await c.execute(
             "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, agent_id)
         )
@@ -697,6 +707,7 @@ async def issue_extra_token(db: Database, actor: str | None, agent_id: str, ttl_
         ) as cur:
             if await cur.fetchone() is None:
                 raise AgentError(404, "not_found", "no such active agent")
+        await _no_persona_token(c, agent_id)
         _, token = await issue_token(c, agent_id, exp)
         await audit(c, actor, "token.issue", agent_id, {"ttl_s": ttl_s})
     return Created(id=agent_id, token=token, expires_at=exp)

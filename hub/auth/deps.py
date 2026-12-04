@@ -116,7 +116,7 @@ async def authenticate_token(
     row = await db.fetchone(
         "SELECT t.id AS token_id, t.audience AS t_aud, t.expires_at AS t_exp, t.last_used_at AS t_used, t.revoked_at AS t_rev,"
         " a.id AS agent_id, a.kind, a.trust_tier, a.lifecycle, a.parent_id, a.scopes,"
-        " a.expires_at AS a_exp, a.revoked_at AS a_rev"
+        " a.expires_at AS a_exp, a.revoked_at AS a_rev, (SELECT 1 FROM personas p WHERE p.agent_id = a.id) AS is_persona"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
         (hash_token(token),),
     )
@@ -125,7 +125,9 @@ async def authenticate_token(
         raise _unauthorized()
     ts = now()
     reason = None
-    if row["t_rev"] or row["a_rev"]:
+    if row["is_persona"]:
+        reason = "persona_token"  # PERSONA-TOKEN: a persona speaks through its connector's token only, never a token of its own
+    elif row["t_rev"] or row["a_rev"]:
         reason = "revoked"
     elif (row["t_exp"] and row["t_exp"] <= ts) or (row["a_exp"] and row["a_exp"] <= ts):
         reason = "expired"
