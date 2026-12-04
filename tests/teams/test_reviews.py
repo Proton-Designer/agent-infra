@@ -125,7 +125,7 @@ async def test_a_deploy_that_names_the_card_still_waits_for_the_verdict(hub, rep
 async def test_a_commit_after_approve_needs_a_new_verdict(hub, repo):
     team = await setup(hub, repo)
     task = await card(hub, team, "More work", "in_progress")
-    body = {"repo": str(repo), "branch": "engineer-1-more", "sha": "a" * 40}
+    body = {"repo": str(repo), "branch": "engineer-1-more", "sha": "a" * 40, "cards": [task]}
     await team.call("e1", "POST", "/v1/pipeline/branch", json=body)
     await stage(team, task, "review", reviewer=LEAD)
     await say(team, task, "lead", "APPROVE")
@@ -154,7 +154,7 @@ OLD, NEW = "a" * 40, "b" * 40
 async def reviewed(hub, repo, reviewer: str | None = LEAD):
     team = await setup(hub, repo)
     task = await card(hub, team, "Per commit", "in_progress")
-    push = {"repo": str(repo), "branch": "engineer-1-v", "sha": OLD}
+    push = {"repo": str(repo), "branch": "engineer-1-v", "sha": OLD, "cards": [task]}
     assert (await team.call("e1", "POST", "/v1/pipeline/branch", json=push)).status_code == 200
     extra = {"reviewer": reviewer} if reviewer else {}
     assert (await stage(team, task, "review", **extra)).status_code == 200
@@ -278,7 +278,7 @@ async def approved_branch(hub, repo):
     team = await setup(hub, repo)
     tip = branch_with(repo, "engineer-1-a", "a")
     task = await card(hub, team, "Approved work", "in_progress")
-    push = {"repo": str(repo), "branch": "engineer-1-a", "sha": tip}
+    push = {"repo": str(repo), "branch": "engineer-1-a", "sha": tip, "cards": [task]}
     assert (await team.call("e1", "POST", "/v1/pipeline/branch", json=push)).status_code == 200
     r = await stage(team, task, "review", note=f"engineer-1-a @{tip[:10]}", reviewer=LEAD)
     assert r.status_code == 200, r.text

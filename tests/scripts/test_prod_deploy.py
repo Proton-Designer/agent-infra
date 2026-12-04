@@ -304,3 +304,22 @@ def test_a_deploy_asks_the_pipeline_gate_about_its_range(rig):
         if "-m hub pipeline-check-deploy" in x
     ]
     assert len(asked) == 1 and asked[0].endswith(f"--range {rig.a}..{rig.b}")
+
+
+def test_a_deploy_with_no_range_still_derives_the_cards_from_git(rig):
+    """CARD-TRUTH: a first deploy or a re-run of the same sha has no prev..want to name, but the cards must still follow git."""
+    (rig.data / "hub").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    (rig.data / "hub").chmod(0o700)
+    (rig.data / "hub" / "hub.db").write_text("")
+    r = rig.run("deploy", rig.a)  # nothing was live before: no range
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (rig.tmp / "uvlog").read_text()
+    assert "-m hub pipeline-derive" in log and "pipeline-refs" not in log
+    assert rig.run("deploy", rig.a).returncode == 0  # the same sha again
+    assert (rig.tmp / "uvlog").read_text().count("-m hub pipeline-derive") == 2
+    assert (
+        rig.run("deploy", rig.b).returncode == 0
+    )  # a range: refs (which derives itself), no extra call
+    after = (rig.tmp / "uvlog").read_text()
+    assert after.count("-m hub pipeline-derive") == 2 and after.count("-m hub pipeline-refs") == 1

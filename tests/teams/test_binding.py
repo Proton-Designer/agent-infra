@@ -41,15 +41,19 @@ async def bound(hub, repo: Path, branch: str) -> str | None:
     return r["task_id"] if r else None
 
 
-async def test_a_commit_binds_the_one_card_in_progress_and_asks_only_once_without_one(hub, repo):
+async def test_a_commit_binds_only_a_card_it_names_and_asks_only_once_without_one(hub, repo):
+    """CARD-TRUTH: the member's one card in progress is NOT a source (it bound eng1-hub-wait to an old card)."""
     team = await setup(hub, repo)
     r = await send(team, repo, "engineer-1-a")
     assert r.status_code == 200 and "hub-card new" in r.json()["line"], r.text
     assert (await send(team, repo, "engineer-1-a")).json()["line"] == ""  # once per branch
     task = await card(hub, team, "Build A", "in_progress")
     r = await send(team, repo, "engineer-1-a")
+    assert r.json() == {"task_id": None, "line": ""}  # one open card is no reason to bind
+    assert await bound(hub, repo, "engineer-1-a") is None
+    r = await send(team, repo, "engineer-1-a", cards=[task])
     assert r.json() == {"task_id": task, "line": ""}
-    await card(hub, team, "Build B", "in_progress")  # two candidates: the branch keeps its own
+    await card(hub, team, "Build B", "in_progress")
     assert (await send(team, repo, "engineer-1-a")).json()["task_id"] == task
     assert (await send(team, repo, "engineer-1-b")).json()["task_id"] is None
     assert (await send(team, repo, "main")).json() == {"task_id": None, "line": ""}
@@ -111,7 +115,7 @@ async def test_a_review_card_that_names_no_commit_follows_its_branch_through_a_r
     commit(repo, "r1")
     git(repo, "switch", "-q", "main")
     task = await card(hub, team, "Build R", "in_progress")
-    await send(team, repo, "engineer-1-r", **at(repo, "engineer-1-r"))
+    await send(team, repo, "engineer-1-r", cards=[task], **at(repo, "engineer-1-r"))
     r = await team.call(
         "e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "review", "note": "ready"}
     )
