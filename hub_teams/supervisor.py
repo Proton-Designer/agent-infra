@@ -1354,6 +1354,15 @@ class TeamSupervisor:
         if spec.slug in self._hooks_fresh or not self.launcher.pipeline_truth:
             return
         self._hooks_fresh.add(spec.slug)
+        if launcher.hooks_in_working_tree(Path(spec.home_dir)) and launcher.git_hooks_behind(
+            Path(spec.home_dir)
+        ):
+            self.log(
+                "git_hooks_skipped",
+                team=spec.slug,
+                why="its hooks folder is inside the working tree (core.hooksPath)",
+            )
+            return
         try:
             behind = launcher.install_git_hooks(Path(spec.home_dir))
             left = launcher.git_hooks_behind(Path(spec.home_dir)) if behind else []
