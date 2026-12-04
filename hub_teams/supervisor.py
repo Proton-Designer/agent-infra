@@ -184,7 +184,7 @@ class TeamSupervisor:
         self.budget = budget.Budget()
         self.loadwatch = budget.LoadWatch()
         self.alert: dict[str, Any] | None = None
-        self.selfwatch = selfwatch.SelfWatch()
+        self.mem_watch = selfwatch.SelfWatch()
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1170,10 +1170,11 @@ class TeamSupervisor:
             if self.alert
             else {}
         )
-        if self.selfwatch.alert:  # SUPERVISOR-MEM
-            out["alert"] = (
-                f"{out['alert']} {self.selfwatch.alert}" if "alert" in out else self.selfwatch.alert
-            )
+        watch = getattr(
+            self, "mem_watch", None
+        )  # SUPERVISOR-MEM (a supervisor built without __init__ has none)
+        if watch is not None and watch.alert:
+            out["alert"] = f"{out['alert']} {watch.alert}" if "alert" in out else watch.alert
         return out
 
     def watch_self(self, began: float, rss: Callable[[], float] = selfwatch.rss_mb) -> bool:
@@ -1181,16 +1182,16 @@ class TeamSupervisor:
         for too long and the process must exit (launchd restarts it)."""
         ms = (time.monotonic() - began) * 1000.0
         mb = rss()
-        had = self.selfwatch.alert
-        action = self.selfwatch.observe(mb, ms)
+        had = self.mem_watch.alert
+        action = self.mem_watch.observe(mb, ms)
         self.log("pass", rss_mb=round(mb), ms=round(ms))
-        if self.selfwatch.alert and not had:
+        if self.mem_watch.alert and not had:
             self.log(
-                "supervisor_mem_high", rss_mb=round(mb), limit_mb=round(self.selfwatch.soft_mb)
+                "supervisor_mem_high", rss_mb=round(mb), limit_mb=round(self.mem_watch.soft_mb)
             )
         if action == "restart":
             self.log(
-                "supervisor_restart_rss", rss_mb=round(mb), limit_mb=round(self.selfwatch.hard_mb)
+                "supervisor_restart_rss", rss_mb=round(mb), limit_mb=round(self.mem_watch.hard_mb)
             )
             return True
         return False

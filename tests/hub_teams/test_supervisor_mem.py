@@ -93,7 +93,7 @@ def test_the_supervisor_records_every_pass_alerts_above_the_soft_limit_and_asks_
     events: list[tuple[str, dict[str, Any]]] = []
     sup._log = lambda e, k: events.append((e, k))
     sup.alert = None
-    sup.selfwatch = selfwatch.SelfWatch(soft_mb=500, hard_mb=1500, hard_passes=3)
+    sup.mem_watch = selfwatch.SelfWatch(soft_mb=500, hard_mb=1500, hard_passes=3)
     sizes = iter([300.0, 600.0, 2000.0, 2000.0, 400.0, 2000.0, 2000.0, 2000.0])
     answers = [sup.watch_self(0.0, rss=lambda: next(sizes)) for _ in range(8)]
     assert answers == [
@@ -115,7 +115,7 @@ def test_the_supervisor_records_every_pass_alerts_above_the_soft_limit_and_asks_
     assert sum(1 for e, _ in events if e == "supervisor_mem_high") == 2
     assert ("supervisor_restart_rss", {"rss_mb": 2000, "limit_mb": 1500}) in events
     assert "Team supervisor is using 2000 MB" in sup.guard_metrics()["alert"]
-    sup.selfwatch = selfwatch.SelfWatch()
+    sup.mem_watch = selfwatch.SelfWatch()
     sup.watch_self(0.0, rss=lambda: 100.0)
     assert sup.guard_metrics() == {}  # back under the limit: nothing to say
 
