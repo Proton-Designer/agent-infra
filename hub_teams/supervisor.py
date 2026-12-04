@@ -200,6 +200,9 @@ class TeamSupervisor:
         self._refreshed: set[str] = (
             set()
         )  # adopted teams whose member files this process has rewritten
+        self._hooks_fresh: set[str] = (
+            set()
+        )  # teams whose repository's git hooks were looked at since this start
         self._bin_fresh: set[str] = (
             set()
         )  # teams whose .agent-team/bin this process has brought up to date
@@ -1342,6 +1345,24 @@ class TeamSupervisor:
             self.log("bin_refreshed", team=spec.slug)
         self.refresh_charter(spec)  # a bin that cannot be refreshed does not hold back the rules
 
+    def refresh_hooks(self, spec: TeamSpec) -> None:
+        """Team provisioning never installed the pipeline git hooks into a team's repository (only a member window opened afterwards
+        did, so a team whose windows were already open, or made before the hooks existed, never got them: ULM's commits bound no
+        card). Once per supervisor start, for EVERY team, once the hub says the pipeline is on: install what is behind. The commit
+        gate stays as the hub's setting has it (observe until switched), so nothing is refused here; binding is active. A hook that is
+        not ours is left alone and logged. Never costs the team its supervision."""
+        if spec.slug in self._hooks_fresh or not self.launcher.pipeline_truth:
+            return
+        self._hooks_fresh.add(spec.slug)
+        try:
+            behind = launcher.install_git_hooks(Path(spec.home_dir))
+            left = launcher.git_hooks_behind(Path(spec.home_dir)) if behind else []
+        except OSError as e:
+            self.log("git_hooks_failed", team=spec.slug, error=str(e)[:200])
+            return
+        if behind:
+            self.log("git_hooks_installed", team=spec.slug, hooks=behind, still_behind=left)
+
     def refresh_charter(self, spec: TeamSpec) -> None:
         """TEAM-WORKFLOW: once per supervisor start, regenerate every team's rule files (TEAM.md, ROLE, ADOPTED.md, the managed
         CLAUDE.md block, a missing OWNER-BRIEF.md; never directives.json or hierarchy.json) so a rule added to the template reaches teams that already exist. Idempotent: nothing
@@ -1358,6 +1379,7 @@ class TeamSupervisor:
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
         self.refresh_bin(spec)
+        self.refresh_hooks(spec)
         if spec.adopted:
             if status == "running":
                 self.restore_adopted(spec, now)

@@ -99,17 +99,51 @@ def install_bin(spec: TeamSpec) -> Path:
     return b
 
 
-def install_git_hooks(home: Path) -> None:
-    """PIPELINE-TRUTH: the tracked git hooks in the team's repository (a hook that is not ours is left alone). Never fails a launch."""
+GIT_HOOK_NAMES = ("post-merge", "post-commit", "commit-msg")
+MARK_OURS = (
+    "installed by scripts/install-git-hooks.sh"  # in the hook file; a hook without it is not ours
+)
+
+
+def git_hooks_behind(home: Path) -> list[str]:
+    """The pipeline hooks this repository does not have (or has an older copy of). [] when it is no repository or all are current.
+    Reads where git runs hooks from (core.hooksPath included); never writes."""
+    src = repo_root() / "scripts" / "git-hooks" / "pipeline-refs"
+    if not (home / ".git").exists() or not src.is_file():
+        return []
+    try:
+        got = subprocess.run(
+            ["git", "-C", str(home), "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )  # fmt: skip
+        folder = Path(got.stdout.strip() or home / ".git" / "hooks")
+        want = src.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    behind = []
+    for name in GIT_HOOK_NAMES:
+        try:
+            if (folder / name).read_bytes() != want:
+                behind.append(name)
+        except OSError:
+            behind.append(name)
+    return behind
+
+
+def install_git_hooks(home: Path) -> list[str]:
+    """PIPELINE-TRUTH: the tracked git hooks in the team's repository (a hook that is not ours is left alone). Never fails a launch.
+    Idempotent: a repository that is current is not touched. Returns the hooks that were behind."""
     script = repo_root() / "scripts" / "install-git-hooks.sh"
-    if not (home / ".git").exists() or not script.is_file():
-        return
+    behind = git_hooks_behind(home)
+    if not behind or not script.is_file():
+        return []
     try:
         subprocess.run(
             ["bash", str(script), str(home)], capture_output=True, timeout=20, check=False
         )
     except (OSError, subprocess.SubprocessError):
-        return
+        return behind
+    return behind
 
 
 def member_dir(spec: TeamSpec, m: Member) -> Path:
