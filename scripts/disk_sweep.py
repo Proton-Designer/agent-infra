@@ -154,52 +154,120 @@ def scratchpads(root: Path, uid: int) -> list[Path]:
     return out
 
 
-def scratch_plan(sp: Path, busy: set[str], now: float) -> tuple[list[tuple[Path, int, str]], int]:
-    """(files to remove as (path, bytes, why), bytes that stay). Why: "build output", "older than N days", "over the cap". A file open
-    in a process, or changed (mtime or ctime) within SCRATCH_KEEP_S, is never removed; links are removed as links, never followed."""
+def _changed(st: os.stat_result) -> float:
+    """When a file last changed: mtime or ctime, whichever is later (a copy that keeps old mtimes is still new). Reads do not count."""
+    return max(st.st_mtime, st.st_ctime)
+
+
+class Unit:
+    """A top-level entry of a scratchpad (a file, a link, or a whole folder tree): the only thing ever removed. Never single files out of
+    a tree, which would leave a live node_modules or profile half deleted (reading a file does not touch its mtime)."""
+
+    def __init__(self, path: Path, used: set[str]):
+        self.path, self.newest, self.size, self.open = path, 0.0, 0, False
+        try:
+            st = path.lstat()
+        except OSError:
+            self.open = True  # cannot tell: leave it
+            return
+        self.newest, self.size = _changed(st), st.st_blocks * 512
+        self.open = str(path) in used
+        if path.is_dir() and not path.is_symlink():
+            for dirpath, dirnames, names in os.walk(path, followlinks=False):
+                for n in [*dirnames, *names]:
+                    f = Path(dirpath, n)
+                    try:
+                        fs = f.lstat()
+                    except OSError:
+                        continue
+                    self.newest = max(self.newest, _changed(fs))
+                    if n in names:
+                        self.size += fs.st_blocks * 512
+
+
+def session_ended(
+    sp: Path, units: list[Unit], busy: set[str], now: float, transcript: Path | None
+) -> bool:
+    """No process stands in or has a file open in the pad, and neither the pad nor the session's transcript changed for a day."""
+    root = str(sp)
+    if any(b == root or b.startswith(root + "/") for b in busy):
+        return False
+    last = max((u.newest for u in units), default=0.0)
+    try:
+        last = max(last, transcript.stat().st_mtime) if transcript else last
+    except OSError:
+        pass
+    return now - last >= 86400
+
+
+def build_dirs(unit: Unit) -> list[Path]:
+    """The outermost build-output folders inside a unit (or the unit itself when it is one)."""
+    if unit.path.name in BUILD_DIRS and unit.path.is_dir() and not unit.path.is_symlink():
+        return [unit.path]
+    found: list[Path] = []
+    if unit.path.is_dir() and not unit.path.is_symlink():
+        for dirpath, dirnames, _names in os.walk(unit.path, followlinks=False):
+            for d in list(dirnames):
+                if d in BUILD_DIRS:
+                    found.append(Path(dirpath, d))
+                    dirnames.remove(d)  # outermost only
+    return found
+
+
+def scratch_plan(
+    sp: Path, busy: set[str], now: float, transcript: Path | None = None
+) -> tuple[list[tuple[Path, int, str]], int]:
+    """(things to remove as (path, bytes, why), bytes that stay). Only whole units go: a top-level entry whose NEWEST file is older than
+    SCRATCH_DAYS ("older than N days"), the oldest such units while the pad is over SCRATCH_CAP ("over the cap"), and, once the session has
+    ended (session_ended), whole build-output folders inside the rest ("build output of an ended session"). A unit with a file open in a
+    process, or anything changed within SCRATCH_KEEP_S, is never touched, nor is anything of it."""
     used = used_folders(busy)
-    files: list[tuple[Path, float, int, bool]] = []  # (path, last change, bytes, build output)
-    for dirpath, _dirnames, names in os.walk(sp, followlinks=False):
-        in_build = any(part in BUILD_DIRS for part in Path(dirpath).relative_to(sp).parts)
-        for n in names:
-            f = Path(dirpath, n)
-            try:
-                st = f.lstat()
-            except OSError:
-                continue
-            files.append((f, max(st.st_mtime, st.st_ctime), st.st_blocks * 512, in_build))
+    try:
+        names = sorted(os.listdir(sp))
+    except OSError:
+        return [], 0
+    units = [Unit(sp / n, used) for n in names]
+    ended = session_ended(sp, units, busy, now, transcript)
     out: list[tuple[Path, int, str]] = []
-    keep = 0
-    rest: list[tuple[Path, float, int]] = []
-    for f, changed, size, build in files:
-        if now - changed < SCRATCH_KEEP_S or str(f) in used or str(f.resolve()) in used:
-            keep += size
-            continue
-        if build:
-            out.append((f, size, "build output"))
-        elif now - changed > SCRATCH_DAYS * 86400:
-            out.append((f, size, f"older than {SCRATCH_DAYS} days"))
+    rest: list[Unit] = []
+    for u in units:
+        if u.open or now - u.newest < SCRATCH_KEEP_S:
+            rest.append(u)
+        elif now - u.newest > SCRATCH_DAYS * 86400:
+            out.append((u.path, u.size, f"older than {SCRATCH_DAYS} days"))
         else:
-            rest.append((f, changed, size))
-    left = keep + sum(size for _, _, size in rest)
-    for f, _, size in sorted(rest, key=lambda r: r[1]):  # oldest first
+            rest.append(u)
+    left = sum(u.size for u in rest)
+    for u in sorted(rest, key=lambda u: u.newest):  # oldest first
         if left <= SCRATCH_CAP:
             break
-        out.append((f, size, "over the cap"))
-        left -= size
+        if u.open or now - u.newest < SCRATCH_KEEP_S:
+            continue
+        out.append((u.path, u.size, "over the cap"))
+        left -= u.size
+    gone = {p for p, _, _ in out}
+    if ended:
+        for u in rest:
+            if u.path in gone or u.open:
+                continue
+            for d in build_dirs(u):
+                inner = Unit(d, used)
+                if not inner.open and now - inner.newest >= SCRATCH_KEEP_S:
+                    out.append((d, inner.size, "build output of an ended session"))
+                    left -= inner.size
     return out, left
 
 
-def prune_empty(sp: Path, busy: set[str]) -> None:
-    """Remove the folders a sweep emptied (never the scratchpad itself, never one a process stands in)."""
-    used = used_folders(busy)
-    for dirpath, _dirs, _names in os.walk(sp, topdown=False, followlinks=False):
-        d = Path(dirpath)
-        if d != sp and str(d) not in used:
-            try:
-                d.rmdir()  # only succeeds when empty
-            except OSError:
-                pass
+def remove_unit(path: Path) -> bool:
+    """Delete a file, a link (never what it points to) or a whole folder tree. True when it is gone."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink()
+    except OSError:
+        pass
+    return not os.path.lexists(path)
 
 
 def sweep_scratchpads(
@@ -210,28 +278,27 @@ def sweep_scratchpads(
     run_for_real: bool,
     say: Callable[[str], None],
     over_file: Path | None = None,
+    claude_home: Path | None = None,
 ) -> dict[str, dict[str, float]]:
-    """Tidy every scratchpad of `uid`; the ones still over the cap afterwards (open files, fresh files) are returned and, in a real run,
+    """Tidy every scratchpad of `uid`; the ones still over the cap afterwards (open or fresh data) are returned and, in a real run,
     written to `over_file` for the supervisor to report. Returns {path: {"bytes", "cap"}}."""
     verb = "removed" if run_for_real else "would remove"
+    claude_home = claude_home if claude_home is not None else Path.home() / ".claude"
     over: dict[str, dict[str, float]] = {}
     for sp in scratchpads(root, uid) if root else []:
-        plan, left = scratch_plan(sp, busy, now)
+        transcript = claude_home / "projects" / sp.parent.parent.name / f"{sp.parent.name}.jsonl"
+        plan, left = scratch_plan(sp, busy, now, transcript)
         gone = 0
         by_why: dict[str, int] = {}
         for f, size, why in plan:
-            if run_for_real:
-                try:
-                    f.unlink()
-                except OSError:
-                    continue
+            if run_for_real and not remove_unit(f):
+                left += size
+                continue
             gone += size
             by_why[why] = by_why.get(why, 0) + size
-        if plan:
+        if plan and gone:
             parts = ", ".join(f"{k} {v / 2**20:.0f} MiB" for k, v in by_why.items())
-            say(f"scratch {sp}: {verb} {len(plan)} files, {gone / 2**20:.0f} MiB ({parts}); {left / 2**20:.0f} MiB stay")  # fmt: skip
-        if run_for_real and plan:
-            prune_empty(sp, busy)
+            say(f"scratch {sp}: {verb} {len(plan)} entries, {gone / 2**20:.0f} MiB ({parts}); {left / 2**20:.0f} MiB stay")  # fmt: skip
         if left > SCRATCH_CAP:
             over[str(sp)] = {"bytes": left, "cap": SCRATCH_CAP}
             say(
