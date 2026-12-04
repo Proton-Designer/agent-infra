@@ -226,7 +226,7 @@ def test_a_browser_that_is_busy_on_average_is_never_taken_for_idle():
 def test_a_helper_that_ends_between_the_two_reads_does_not_restart_the_clock():
     sent: list = []
     procs = [P(7, 1, edge()), P(8, 7, "Microsoft Edge Helper --type=gpu-process")]
-    r = reaper(procs, lambda port: set(), sent)
+    r: Any = reaper(procs, lambda port: set(), sent)
     cpus = {7: 3.0, 8: 2.0}
     r.cputime = lambda: {
         pid: c
