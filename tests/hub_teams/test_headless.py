@@ -24,6 +24,12 @@ SCRATCH = "/private/tmp/claude-501/-Users-x-dev-ulm/abc/scratchpad/edge15e/profi
 T0 = 1000.0
 
 
+@pytest.fixture(autouse=True)
+def _ten_minute_window(monkeypatch):
+    """The tests drive a 600 s window (the mechanism); production waits an hour (test_the_production_window_is_an_hour)."""
+    monkeypatch.setattr(guard, "HEADLESS_IDLE_S", 600.0)
+
+
 def edge(args: str = "", profile: str = SCRATCH, port: int | None = 9455) -> str:
     flags = [] if "nohead" in args else ["--headless=new"]
     if port:
@@ -119,6 +125,52 @@ def test_an_idle_orphaned_headless_browser_goes_after_ten_quiet_minutes_term_the
     assert (86828, signal.SIGKILL) in sent and ("headless_reaped", "KILL") in sent
 
 
+def test_the_production_window_is_an_hour(monkeypatch):
+    monkeypatch.undo()
+    assert guard.HEADLESS_IDLE_S == 3600.0
+
+
+def test_a_script_that_names_the_port_or_the_profile_keeps_the_browser_alive_while_it_runs():
+    """ULM's edge15e: a detached browser driven by light commands (0.2-0.4 CPU s, rarely connected at a sample). No burst, no client at any
+    sample, but a long-running script's command line names the port / the profile: the browser is in use until the script is gone."""
+    for naming in (
+        "python3 edge15e.py --port 9455 --cmd shot",
+        f"node drive.js --user-data-dir={SCRATCH} shot",
+    ):
+        sent: list = []
+        script = P(5000, 4000, naming)
+        procs = [
+            P(86828, 1, edge()),
+            P(86829, 86828, f"{EDGE} Helper --type=renderer --user-data-dir={SCRATCH}"),
+            script,
+        ]
+        r = reaper(procs, lambda port: set(), sent)
+        assert drive(r, T0, 3 * 600) == [], naming  # three windows, and the script is still there
+        assert sent == []
+        procs.remove(script)  # the test is over
+        later = drive(r, T0 + 3 * 600 + 5, 700)
+        assert len(later) == 1 and later[0] - (T0 + 3 * 600 + 5) == 600, (
+            naming,
+            later,
+        )  # a fresh window from then
+
+
+def test_the_browsers_own_helpers_and_unrelated_processes_do_not_count_as_users():
+    sent: list = []
+    procs = [
+        P(86828, 1, edge()),
+        P(
+            86829,
+            86828,
+            f"{EDGE} Helper --type=renderer --user-data-dir={SCRATCH} --remote-debugging-port=9455",
+        ),
+        P(5000, 4000, "python3 other.py --port 94550"),  # another number
+        P(5001, 4000, "node server.js 19455"),
+    ]
+    r = reaper(procs, lambda port: set(), sent)
+    assert len(drive(r, T0, 605)) == 1
+
+
 def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise():
     """edge15e (ULM) connects per command: a browser that is between two commands at one sample is in use."""
     for what in ("client", "cpu"):
@@ -212,13 +264,19 @@ def test_once_told_to_go_the_browser_is_killed_even_if_it_burns_cpu_shutting_dow
 def test_a_browser_that_is_young_has_a_parent_has_a_client_or_cannot_be_checked_is_left_alone():
     sent: list = []
     procs = [
-        P(1, 1, edge(port=9001), age=60),  # younger than the grace period
-        P(2, 4000, edge(port=9002)),  # its parent (a running script) is alive
-        P(3, 1, edge(port=9003)),  # a client is attached
-        P(4, 1, edge(port=9004)),  # lsof cannot tell
-        P(5, 1, edge("nohead", port=9005)),  # has a window
+        P(
+            1, 1, edge(port=9001, profile="/private/tmp/q/a1x"), age=60
+        ),  # younger than the grace period
+        P(
+            2, 4000, edge(port=9002, profile="/private/tmp/q/a2x")
+        ),  # its parent (a running script) is alive
+        P(3, 1, edge(port=9003, profile="/private/tmp/q/a3x")),  # a client is attached
+        P(4, 1, edge(port=9004, profile="/private/tmp/q/a4x")),  # lsof cannot tell
+        P(5, 1, edge("nohead", port=9005, profile="/private/tmp/q/a5x")),  # has a window
         P(6, 1, edge(profile="/Users/ayman/Library/Application Support/Microsoft Edge", port=9006)),
-        P(7, 1, edge(port=9007)),  # only its own helper holds the port: idle -> the one that goes
+        P(
+            7, 1, edge(port=9007, profile="/private/tmp/q/a7x")
+        ),  # only its own helper holds the port: idle -> the one that goes
         P(8, 7, "Microsoft Edge Helper --type=gpu-process"),
     ]
     holders = {9003: {777}, 9004: None, 9007: {7, 8}}

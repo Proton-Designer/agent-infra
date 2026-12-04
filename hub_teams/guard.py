@@ -50,7 +50,7 @@ AGENT_JOB_RE = re.compile(r"(?:^|[\s/'\"(;])agent-job(?:\s|$)")
 DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j", "qemu")
 HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
 BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
-HEADLESS_IDLE_S = 600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
+HEADLESS_IDLE_S = 3600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
 # An idle headless Edge is never silent: measured on this Mini, a 27-process tree added 0.2-0.5 CPU s per 5 s even after 9 minutes
 # (about 8% of a core), so "no CPU change" never holds for a browser nobody is using. Use shows as a BURST (a page load, a screenshot) or as
 # a higher average, so: one sweep adding more than HEADLESS_SPIKE_S restarts the clock, and the average over the window must stay under
@@ -316,6 +316,19 @@ def read_cputime() -> dict[int, float]:
     return out
 
 
+def named_by_outsider(procs: list[Proc], tree: set[int], port: int, profile: str, me: int) -> bool:
+    """Does any process outside the browser's own tree name its debugging port or its profile folder on its command line? A test
+    script that drives a detached browser with light commands (/json, evaluate, a screenshot: 0.2-0.4 CPU s, a connection that is
+    rarely open at a sample) is such a process: while it runs the browser is in use. Errs towards "in use"."""
+    port_re = re.compile(rf"(?<![\w.]){port}(?!\w)") if port else None
+    for q in procs:
+        if q.pid in tree or q.pid == me:
+            continue
+        if profile in q.command or (port_re and port_re.search(q.command)):
+            return True
+    return False
+
+
 def client_pids(port: int) -> set[int] | None:
     """Pids with an ESTABLISHED connection to this local port (both ends show up: the browser's and its client's); None when lsof
     fails, which means "cannot tell" and nothing is reaped."""
@@ -480,7 +493,7 @@ class Reaper:
     def sweep_headless(self, now: float, procs: list[Proc] | None = None) -> list[Headless]:
         """HEADLESS-ORPHAN: end a headless browser (temp profile) that nothing owns any more: parent is launchd, older than
         HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own
-        tree holds a connection to its debugging port and its whole tree shows no burst (HEADLESS_SPIKE_S in one sweep) and averages under HEADLESS_MEAN_CORES. Any
+        tree holds a connection to its debugging port or names its port or profile on its command line, and its whole tree shows no burst (HEADLESS_SPIKE_S in one sweep) and averages under HEADLESS_MEAN_CORES. Any
         client or burst restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
         proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
         procs = self.procs() if procs is None else procs
@@ -503,8 +516,15 @@ class Reaper:
                 continue
             tree = {q.pid for q in descendants(procs, [p.pid])}
             holders = self.clients(h.port) if h.port else set()
-            if holders is None or holders - tree or p.pid not in cpu:
-                self._hl_idle.pop(p.pid, None)  # a client is attached, or we cannot tell: in use
+            if (
+                holders is None
+                or holders - tree
+                or p.pid not in cpu
+                or named_by_outsider(procs, tree, h.port, h.profile, os.getpid())
+            ):
+                self._hl_idle.pop(
+                    p.pid, None
+                )  # a client is attached, a script names it, or we cannot tell: in use
                 continue
             now_cpu = {
                 pid: cpu[pid] for pid in tree if pid in cpu
