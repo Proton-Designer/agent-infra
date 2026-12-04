@@ -171,42 +171,29 @@ def test_the_browsers_own_helpers_and_unrelated_processes_do_not_count_as_users(
     assert len(drive(r, T0, 605)) == 1
 
 
-def test_one_sign_of_use_restarts_the_ten_minutes_a_client_or_cpu_beyond_noise():
-    """edge15e (ULM) connects per command: a browser that is between two commands at one sample is in use."""
-    for what in ("client", "cpu"):
-        sent: list = []
-        cpu = {86828: 5.0}
-        attached = {"on": False}
-        r = reaper(
-            [P(86828, 1, edge())], lambda port, a=attached: {999} if a["on"] else set(), sent, cpu
-        )
+def test_an_attached_client_at_one_sample_restarts_the_window():
+    """edge15e (ULM) connects per command: a browser with a client attached at one sample is in use."""
+    sent: list = []
+    attached = {"on": False}
+    r = reaper([P(86828, 1, edge())], lambda port: {999} if attached["on"] else set(), sent)
 
-        def poke(t, what=what, cpu=cpu, attached=attached):
-            if abs(t - (T0 + 300)) < 1:  # one instant in the middle of the quiet spell
-                if what == "client":
-                    attached["on"] = True
-                else:
-                    cpu[86828] += (
-                        2.0  # a page load or a screenshot: more than guard.HEADLESS_SPIKE_S in one sweep
-                    )
-            else:
-                attached["on"] = False
+    def poke(t):
+        attached["on"] = abs(t - (T0 + 300)) < 1  # one instant in the middle of the quiet spell
 
-        assert drive(r, T0, 790, each=poke) == [], (
-            what
-        )  # 790 s since the start, only 490 s since the poke
-        later = drive(r, T0 + 795, 130, each=poke)  # 600 s of quiet after the poke, to the sweep
-        assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, (what, later)
+    assert drive(r, T0, 790, each=poke) == []  # 790 s since the start, only 490 s since the poke
+    later = drive(r, T0 + 795, 130, each=poke)
+    assert len(later) == 1 and 600 <= later[0] - (T0 + 300) <= 605, later
 
 
-def test_an_idle_edge_that_ticks_like_a_real_one_is_still_reaped():
-    """Measured on the Mini: an idle headless Edge tree adds 0.2-0.5 CPU s per 5 s (~8% of a core) even after 9 minutes."""
+def test_an_idle_edge_that_bursts_like_a_real_one_is_still_reaped():
+    """Measured on the Mini (eng1 + eng2): an unused headless Edge adds 0.2-0.5 CPU s per 5 s sweep and bursts 1-11 CPU s in a sweep every
+    1-2 minutes (tree 8 -> 31 processes). Mean ~0.1 core. No single sweep may keep it alive: it is reaped at the end of the window."""
     sent: list = []
     cpu = {86828: 5.0}
     r = reaper([P(86828, 1, edge())], lambda port: set(), sent, cpu)
 
     def tick(t):
-        cpu[86828] += 0.4
+        cpu[86828] += 0.25 + (5.0 if int(t - T0) % 90 == 0 else 0.0)  # a 5 CPU-s burst every 90 s
 
     assert drive(r, T0, 605, each=tick) == [T0 + 600]
 

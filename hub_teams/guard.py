@@ -51,11 +51,11 @@ DEFAULT_KEEP = ("limactl", "colima", "com.docker", "dockerd", "ollama", "neo4j",
 HEADLESS_AGE_S = 600.0  # HEADLESS-ORPHAN: an orphaned headless browser is reaped after this long
 BROWSERS = ("microsoft edge", "msedge", "google chrome", "chromium", "chrome", "google chrome for testing", "headless_shell", "chrome-headless-shell")  # fmt: skip
 HEADLESS_IDLE_S = 3600.0  # ... and only after it has shown no sign of use for this long, continuously (see sweep_headless)
-# An idle headless Edge is never silent: measured on this Mini, a 27-process tree added 0.2-0.5 CPU s per 5 s even after 9 minutes
-# (about 8% of a core), so "no CPU change" never holds for a browser nobody is using. Use shows as a BURST (a page load, a screenshot) or as
-# a higher average, so: one sweep adding more than HEADLESS_SPIKE_S restarts the clock, and the average over the window must stay under
-# HEADLESS_MEAN_CORES (a busier browser is not idle; its clock restarts at the end of the window).
-HEADLESS_SPIKE_S = 1.0
+# An idle headless Edge is never silent and never steady: measured on this Mini, its tree bursts every 1-2 minutes (1-11 CPU s in one
+# 5 s sweep, 8 -> 31 processes) and adds 0.2-0.5 CPU s per sweep in between (~9% of a core, 14+ minutes after the start). So NO single sweep
+# says "in use" (a spike rule would keep an unused browser alive for ever). Use shows in three other ways: a client attached, a script that
+# names its port or profile, and a higher AVERAGE: over the whole window the tree must stay under HEADLESS_MEAN_CORES (a busier browser
+# is not idle; its window restarts).
 HEADLESS_MEAN_CORES = 0.15
 TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
 HEADLESS_RE = re.compile(r"(?:^|\s)--headless(?:=\S*)?(?=\s|$)")
@@ -492,10 +492,11 @@ class Reaper:
 
     def sweep_headless(self, now: float, procs: list[Proc] | None = None) -> list[Headless]:
         """HEADLESS-ORPHAN: end a headless browser (temp profile) that nothing owns any more: parent is launchd, older than
-        HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own
-        tree holds a connection to its debugging port or names its port or profile on its command line, and its whole tree shows no burst (HEADLESS_SPIKE_S in one sweep) and averages under HEADLESS_MEAN_CORES. Any
-        client or burst restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the
-        proof (a browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
+        HEADLESS_AGE_S, and for a CONTINUOUS HEADLESS_IDLE_S (state kept per pid and start time, in memory) no process outside its own tree
+        holds a connection to its debugging port or names its port or profile on its command line, and its whole tree averages under
+        HEADLESS_MEAN_CORES over the window (single bursts do not count: an unused Edge bursts every minute or two). A client or a script naming
+        it restarts the clock: a test that connects per command is never idle for long. Needs no owner proof: the conditions are the proof (a
+        browser with a window, or on Ayman's profile, never matches). TERM, KILL 10 s later by pid."""
         procs = self.procs() if procs is None else procs
         if not procs:
             self._hl_termed.clear()
@@ -541,9 +542,7 @@ class Reaper:
                 } | now_cpu  # a missed read keeps its last value
                 delta = sum(max(0.0, c - state[2].get(pid, 0.0)) for pid, c in now_cpu.items())
                 spent = state[3] + delta
-                if delta > HEADLESS_SPIKE_S:  # a burst: somebody is using it, the clock restarts
-                    state = (start, now, known, 0.0)
-                elif now - state[1] >= HEADLESS_IDLE_S and spent > HEADLESS_MEAN_CORES * (
+                if now - state[1] >= HEADLESS_IDLE_S and spent > HEADLESS_MEAN_CORES * (
                     now - state[1]
                 ):
                     state = (start, now, known, 0.0)  # busy on average: not idle, a new window
