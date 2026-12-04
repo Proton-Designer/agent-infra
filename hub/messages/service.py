@@ -573,7 +573,17 @@ async def _insert(
         if att_ids:
             await atts.claim(c, ctx, room["id"], msg_id, att_ids)
         if task:
-            await c.execute("INSERT INTO tasks(message_id, updated_at) VALUES (?,?)", (msg_id, ts))
+            said = ((json.loads(data_json) if data_json else {}).get("task") or {}).get(
+                "title"
+            )  # CARD-TRUTH: the board shows the title the sender wrote
+            await c.execute(
+                "INSERT INTO tasks(message_id, updated_at, title) VALUES (?,?,?)",
+                (
+                    msg_id,
+                    ts,
+                    said.strip()[:200] if isinstance(said, str) and said.strip() else None,
+                ),
+            )
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
         # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:

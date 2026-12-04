@@ -79,10 +79,24 @@ async def junk(db: Database, at: datetime | None = None) -> list[dict[str, Any]]
     at = at or datetime.now(UTC)
     rows = await db.fetchall(
         f"SELECT t.message_id AS id, t.updated_at AS since FROM tasks t WHERE t.state IN {OPEN}"
-        " AND t.team_id IS NULL AND (t.title IS NULL OR TRIM(t.title)='') AND t.updated_at < ? ORDER BY t.updated_at",
+        " AND t.team_id IS NULL AND (t.title IS NULL OR TRIM(t.title)='')"
+        " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=t.message_id AND TRIM(COALESCE(json_extract(m.data, '$.task.title'), ''))<>'')"
+        " AND t.updated_at < ? ORDER BY t.updated_at",
         (_iso(at - timedelta(seconds=JUNK_S)),),
     )
     return [dict(r) for r in rows]
+
+
+async def backfill_titles(db: Database) -> int:
+    """Cards whose message carries a title but whose tasks.title is empty (tasks posted outside a team never had the column set):
+    the board shows the title the sender wrote. Idempotent; returns how many rows were filled."""
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE tasks SET title=(SELECT SUBSTR(TRIM(json_extract(m.data, '$.task.title')), 1, 200) FROM messages m WHERE m.id=tasks.message_id)"
+            " WHERE (title IS NULL OR TRIM(title)='') AND EXISTS (SELECT 1 FROM messages m WHERE m.id=tasks.message_id"
+            " AND TRIM(COALESCE(json_extract(m.data, '$.task.title'), ''))<>'')"
+        )
+        return cur.rowcount
 
 
 async def archive_junk(db: Database, at: datetime | None = None) -> list[str]:

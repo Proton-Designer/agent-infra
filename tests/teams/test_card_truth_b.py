@@ -87,6 +87,9 @@ async def junk_card(hub, team, days: float) -> str:
             "UPDATE tasks SET title=NULL, team_id=NULL, updated_at=? WHERE message_id=?",
             (iso(days), task),
         )
+        await c.execute(  # no title anywhere: the message did not carry one either
+            "UPDATE messages SET data=json_remove(data, '$.task.title') WHERE id=?", (task,)
+        )
     return task
 
 
@@ -131,3 +134,26 @@ async def test_old_cards_with_no_title_and_no_team_are_archived_not_deleted_and_
     )
     assert await state_of(hub, recent) == "submitted" and await state_of(hub, real) == "submitted"
     assert await cardtruth.archive_junk(hub.db) == []  # once
+
+
+async def test_a_title_the_sender_wrote_reaches_the_board_and_is_never_junk(hub, repo):
+    """Prod: 65 tasks posted outside a team had their title only in the message; one of them was archived as 'no title'."""
+    team = await setup(hub, repo)
+    room = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))["room_id"]
+    sent = await messages.send_message(hub.db, OWNER, room, "x", data={"task": {"title": "  v1 step 1  ", "spec": "s", "inputs": []}}, kind="task", task=True, limits=Limits())  # fmt: skip
+    row = await hub.db.fetchone("SELECT title FROM tasks WHERE message_id=?", (sent["id"],))
+    assert row["title"] == "v1 step 1"  # the write path sets the column
+    old = await junk_card(hub, team, 10)
+    async with hub.db.write() as c:  # the old rows: title only in the message
+        await c.execute(
+            "UPDATE tasks SET title=NULL, team_id=NULL, updated_at=? WHERE message_id=?",
+            (iso(10), sent["id"]),
+        )
+    ids = [j["id"] for j in await cardtruth.junk(hub.db)]
+    assert ids == [old]  # the card whose message has a title is not junk
+    assert await cardtruth.backfill_titles(hub.db) == 1
+    row = await hub.db.fetchone("SELECT title FROM tasks WHERE message_id=?", (sent["id"],))
+    assert row["title"] == "v1 step 1"
+    assert await cardtruth.archive_junk(hub.db) == [old]
+    assert await state_of(hub, sent["id"]) != "canceled"
+    assert await cardtruth.backfill_titles(hub.db) == 0  # idempotent
