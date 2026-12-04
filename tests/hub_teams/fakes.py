@@ -35,6 +35,11 @@ class FakeHub:
     def list_requested_runs(self, host: str):
         return [r for r in self.requested if r["id"] not in self.claimed]
 
+    def doorbells(
+        self, host: str
+    ) -> list[str]:  # WAKE-IDLE-FAST: nobody asks for a ring unless a test says so
+        return []
+
     def get_spec(self, run_id):
         return self.payloads[run_id]
 
