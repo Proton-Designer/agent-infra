@@ -45,14 +45,9 @@ async def commit(
         if await binding._card(db, agent_id, task_id):  # noqa: SLF001
             return passed
     had = await binding._bound(db, repo, branch)  # noqa: SLF001
-    if had and had["task_id"] and await binding._card(db, agent_id, had["task_id"]):  # noqa: SLF001
+    if had and had["task_id"] and await binding._card(db, agent_id, had["task_id"], reopen=False):  # noqa: SLF001
         return passed
-    mine = await db.fetchall(
-        f"{binding._CARD} AND t.assignee_id=? AND t.state='working'",
-        (agent_id, agent_id),  # noqa: SLF001
-    )
-    if len(mine) == 1:
-        return passed
+    # CARD-TRUTH: the member's one working card is no longer a binding source, so it no longer passes the gate either
     verdict = await gates.check(
         db,
         notifier,

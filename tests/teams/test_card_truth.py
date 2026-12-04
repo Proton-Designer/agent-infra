@@ -31,7 +31,10 @@ async def test_the_card_id_in_the_branch_name_or_a_trailer_binds_that_card(hub, 
     assert await bound(hub, repo, "eng1-other") == b
 
 
-async def test_a_branch_bound_to_a_finished_card_is_not_rebound_or_nulled(hub, repo):
+async def test_a_branch_bound_to_a_finished_card_is_not_rebound_or_nulled(hub, repo, monkeypatch):
+    monkeypatch.setattr(
+        derive, "ON", True
+    )  # production: a NAMED finished card reopens, an earlier binding must not
     team = await setup(hub, repo)
     done = await card(hub, team, "Shipped", "in_progress")
     await send(team, repo, "engineer-1-d", cards=[done])
@@ -42,6 +45,7 @@ async def test_a_branch_bound_to_a_finished_card_is_not_rebound_or_nulled(hub, r
     assert r.json()["task_id"] is None and "finished card" in r.json()["line"], r.text
     assert await bound(hub, repo, "engineer-1-d") == done  # still the finished card, no silent move
     assert await state_of(hub, fresh) == "working"
+    assert await state_of(hub, done) == "completed"  # not reopened by a commit that names nothing
     assert (await send(team, repo, "engineer-1-d", cards=[fresh])).json()["task_id"] == fresh
 
 

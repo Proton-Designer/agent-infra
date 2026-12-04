@@ -52,8 +52,11 @@ async def test_a_commit_with_no_card_is_recorded_then_refused_when_enforced(hub,
     got = await ask()
     assert got["block"] and "hub-card new" in got["line"] and "card: none" in got["line"]
     assert await ask(none=True) == {"block": False, "line": ""}
-    await card(hub, team, "Now there is one", "in_progress")
-    assert await ask() == {"block": False, "line": ""}
+    one = await card(hub, team, "Now there is one", "in_progress")
+    assert (await ask())[
+        "block"
+    ]  # CARD-TRUTH: one open card is not a binding source, so it does not pass either
+    assert await ask(cards=[one]) == {"block": False, "line": ""}  # naming it does
     assert await ask(branch="main") == {"block": False, "line": ""}
 
 

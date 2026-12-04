@@ -45,10 +45,12 @@ def _check(repo: str, branch: str, sha: str) -> str:
     return os.path.normpath(repo)
 
 
-async def _card(db: Database, agent_id: str, task_id: str) -> Any:
+async def _card(db: Database, agent_id: str, task_id: str, reopen: bool = True) -> Any:
+    """An open card of this member by id. `reopen`: a finished card of their own counts too (derive on), but only for an id somebody
+    NAMED; an earlier binding never reopens a finished card (CARD-TRUTH)."""
     found = await db.fetchone(f"{_CARD} AND t.message_id=?", (agent_id, task_id))
     if (
-        found is None and derive.ON
+        found is None and reopen and derive.ON
     ):  # PIPELINE-DERIVE: new work on a finished card of their own reopens it
         found = await db.fetchone(
             f"{_DONE} AND t.message_id=? AND t.assignee_id=?", (agent_id, task_id, agent_id)
@@ -167,7 +169,7 @@ async def commit(
     if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
-        card = await _card(db, me, had["task_id"])
+        card = await _card(db, me, had["task_id"], reopen=False)
     if card is None and had and had["task_id"]:
         # bound to a card that is finished (or another's): never rebound silently, never unbound; the person says which card
         return {
