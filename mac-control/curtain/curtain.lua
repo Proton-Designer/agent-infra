@@ -4,6 +4,9 @@
 -- Lift it:  type the secret passphrase blind on the Mini's keyboard, or
 --           run `curtain off` (locally, or over SSH/Tailscale from the phone or MacBook).
 -- Arms:     at boot/login, and after IDLE_ARM_SECONDS without physical input.
+-- Pause:    Option(Alt)+X on the Mini's keyboard, while the curtain is DOWN, stops the idle
+--           auto-arm (screen stays on, no curtain); press it again to resume. `curtain pause|resume`
+--           does the same from a shell. It never lifts a curtain that is up (the passphrase does).
 --
 -- This is a deterrent for someone sitting at the Mini, not a security boundary:
 -- a forced reboot, Recovery, or an app holding Secure Input can get around it.
@@ -24,6 +27,7 @@ local types = hs.eventtap.event.types
 local props = hs.eventtap.event.properties
 
 M.active = false
+M.paused = false       -- Option+X / `curtain pause`: no idle auto-arm until resumed
 M.debug = false        -- true: log the source of every physical-looking event (for calibration)
 
 local canvases = {}
@@ -40,6 +44,7 @@ local function writeState()
   if not f then return end
   f:write(hs.json.encode({
     active = M.active,
+    paused = M.paused,
     reason = lastChange.reason,
     changed_at = os.date("!%Y-%m-%dT%H:%M:%SZ", lastChange.at),
     passphrase_set = secret ~= nil,
@@ -120,9 +125,35 @@ function M.off(reason)
   return "off"
 end
 
+-- Pause stops only the idle auto-arm. `curtain on` and the boot arm still work, and a curtain
+-- that is up stays up: pausing never lifts it.
+function M.pause(reason)
+  if M.paused then return "already paused" end
+  M.paused = true
+  log.i("curtain auto-arm PAUSED (" .. (reason or "manual") .. ")")
+  hs.alert.show("Curtain paused: screen stays on (Option+X to resume)", 2)
+  writeState()
+  return "paused"
+end
+
+function M.resume(reason)
+  if not M.paused then return "already running" end
+  M.paused = false
+  lastActivity = os.time()   -- the idle countdown starts again from now
+  log.i("curtain auto-arm RESUMED (" .. (reason or "manual") .. ")")
+  hs.alert.show("Curtain resumed: it comes down after " .. (IDLE_ARM_SECONDS // 60) .. " min idle", 2)
+  writeState()
+  return "resumed"
+end
+
+function M.togglePause(reason)
+  if M.paused then return M.resume(reason) end
+  return M.pause(reason)
+end
+
 function M.status()
   writeState()
-  return hs.json.encode({ active = M.active, reason = lastChange.reason,
+  return hs.json.encode({ active = M.active, paused = M.paused, reason = lastChange.reason,
                           passphrase_set = loadSecret() ~= nil,
                           tap_enabled = tap ~= nil and tap:isEnabled() or false })
 end
@@ -177,6 +208,18 @@ local function onEvent(e)
       f:close()
     end
   end
+  -- Option+X (exactly Option, no other modifier) from the Mini's own keyboard toggles the pause.
+  -- Only while the curtain is down: when it is up, every physical key is swallowed below.
+  if not M.active and physical and e:getType() == types.keyDown
+      and e:getKeyCode() == hs.keycodes.map["x"] then
+    local f = e:getFlags()
+    if f.alt and not (f.cmd or f.ctrl or f.shift or f.fn) then
+      if (e:getProperty(props.keyboardEventAutorepeat) or 0) == 0 then
+        M.togglePause("Option+X")
+      end
+      return true                                           -- don't type "≈"
+    end
+  end
   if not M.active or not physical then return false end   -- pass through
   if e:getType() == types.keyDown then
     local ch = e:getCharacters(false)
@@ -214,7 +257,7 @@ function M.start()
 
   -- Auto-arm after IDLE_ARM_SECONDS without physical (or Screen Sharing) input.
   idleTimer = hs.timer.doEvery(15, function()
-    if not M.active and (os.time() - lastActivity) >= IDLE_ARM_SECONDS then
+    if not M.active and not M.paused and (os.time() - lastActivity) >= IDLE_ARM_SECONDS then
       M.on("idle")
     end
     writeState()
@@ -227,6 +270,8 @@ function M.start()
     local cmd = (h:read("*l") or ""):gsub("%s+", ""); h:close()
     if cmd == "on" then M.on("remote")
     elseif cmd == "off" then M.off("remote")
+    elseif cmd == "pause" then M.pause("remote")
+    elseif cmd == "resume" then M.resume("remote")
     elseif cmd == "debug" then
       -- log event sources (never key characters) for 120 s, to calibrate isPhysical()
       M.debug = true

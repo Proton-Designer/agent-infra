@@ -17,6 +17,11 @@ Built on Hammerspoon 1.1.1: Developer ID Chris Jones (VQCYSNZB89), notarized, pi
 ## When it comes down by itself
 - At login, if Hammerspoon starts within 10 minutes of boot.
 - After 5 minutes without physical or Screen Sharing input. Cua's input doesn't count as activity.
+
+## Pausing it (screen stays on)
+- **Option (Alt) + X** on the Mini's keyboard, while the curtain is down: the idle auto-arm stops, so the screen stays on and the curtain doesn't come down. A short on-screen note confirms it. Press Option+X again to resume; the 5-minute idle countdown restarts from then.
+- `curtain pause` / `curtain resume` do the same from a shell or over SSH; `curtain status` shows `"paused"`.
+- Pause never lifts a curtain that is already up (use the passphrase or `curtain off`), and `curtain on` still works while paused. The pause is not kept across a Hammerspoon restart or reboot: it starts unpaused.
 - Never without a passphrase set: `curtain on` refuses until `set-passphrase.sh` has run, so it can't lock you out.
 
 ## Setup
