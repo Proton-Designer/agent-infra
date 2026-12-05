@@ -77,13 +77,26 @@ def _check_send(trace: list[list[int]], where: str) -> None:
     assert abs(trace[-1][1] - trace[-1][2]) <= 2, f"{where}: not at the bottom after the send"
 
 
-OLD_READY_S = 3.0  # the control's stand-in for the old 8 s cap, scaled to the control's 6 s per-request latency
+OLD_READY_S = 3.0  # the control's stand-in for the old 8 s cap: shorter than the held page takes by construction
+
+
+class HeldPage(qa.Page):
+    """A page that remembers the request the browser is holding (CDP Fetch.requestPaused)."""
+
+    held: str | None = None
+
+    def _event(self, m: dict[str, Any]) -> None:
+        if m.get("method") == "Fetch.requestPaused":
+            self.held = m["params"]["requestId"]
+        super()._event(m)
+
+
 READY_S = 90.0  # how long a page may take to show its feed: a CONDITION wait with a generous cap, never a promise about speed
 
 
-def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bool = False) -> None:
+def _run_chat_follow(ready_s: float, hold: bool = False, first_surface_only: bool = False) -> None:
     """The whole scenario. `ready_s` caps every wait for a surface to be there (the Mini runs a make check, ULM and Jarvis at once: a
-    page that needs 12 s is slow, not wrong). `latency_ms` / `first_surface_only` exist for the control that proves the cap matters."""
+    page that needs 12 s is slow, not wrong). `hold` / `first_surface_only` exist for the control that proves the cap matters."""
     exe = find_browser()
     if not exe:
         pytest.skip("no browser")
@@ -136,20 +149,10 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
             exe, tmp, 0
         )  # the browser picks its own debugging port: nobody else can take it
         cdp = qa.browser_port(tmp, browser)
-        page = qa.Page(cdp)
+        page = HeldPage(cdp)
         page.origin = base
         qa.login(page, base, owner)
         page.size(1440, 900, False)
-        if (
-            latency_ms
-        ):  # control: every request of the page takes this long, as on a machine starved of CPU
-            page.send(
-                "Network.emulateNetworkConditions",
-                offline=False,
-                latency=latency_ms,
-                downloadThroughput=-1,
-                uploadThroughput=-1,
-            )
 
         def enter() -> None:
             page.send(
@@ -176,7 +179,25 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
 
         def surface(name: str, url: str, feed: str, box: str, poster: Any) -> None:
             f = json.dumps(feed)
-            page.goto(base + url, 1.0)
+            if hold:
+                # control: the request that fills the feed (the page's htmx fragment) is HELD by the browser until this test lets it
+                # go, so the page is "slow" by construction, not by racing a clock: no load can change the outcome of either wait
+                page.send("Fetch.enable", patterns=[{"urlPattern": "*/fragments/work/teams/*/messages*", "requestStage": "Request"}])  # fmt: skip
+                page.goto(base + url, 1.0)
+                qa.wait_for(
+                    lambda: (page.js("0"), page.held)[1],
+                    60,
+                    "the feed request to be held",
+                    every=0.1,
+                )
+                with pytest.raises(
+                    qa.QaError, match=f"{name} feed"
+                ):  # a budget shorter than the page's load time fails
+                    qa.until(page, f"!!document.querySelector({f}) && document.querySelector({f}).children.length > 10", f"the {name} feed", OLD_READY_S)  # fmt: skip
+                page.send("Fetch.continueRequest", requestId=page.held)
+                page.send("Fetch.disable")
+            else:
+                page.goto(base + url, 1.0)
             try:
                 qa.until(
                     page,
@@ -241,6 +262,8 @@ def _run_chat_follow(ready_s: float, latency_ms: int = 0, first_surface_only: bo
         surface(
             "team-panel", "/dashboard/work/teams/qa-team", "#msgfeed", "#msgform textarea", post_dm
         )
+        if first_surface_only:  # the control needs the first page only
+            return
         surface(
             "channels-room",
             "/dashboard/channels/room-general",
@@ -261,12 +284,11 @@ def test_every_chat_surface_follows_new_messages_and_never_jumps_on_send():
     _run_chat_follow(READY_S)
 
 
-def test_a_slow_page_fails_the_old_8_second_wait_and_passes_the_condition_wait():
+def test_a_page_held_longer_than_a_short_wait_fails_that_wait_and_passes_the_condition_wait():
     """FLAKE-CHAT-FOLLOW control. The failing make checks said "timed out waiting for the team-panel feed" (the page had 1 s + 8 s):
-    under load the first page of a fresh browser takes longer than that and nothing is wrong with it. With every request slowed down,
-    a budget shorter than the page's load time fails (scaled: 3 s against 6 s per request, as 8 s against a loaded Mini) and READY_S does not."""
+    under load the first page of a fresh browser takes longer than that and nothing is wrong with it. Here the page's document is
+    held by the browser until the test releases it (no clock decides anything): a wait with the short cap fails because nothing can
+    show yet, and the condition wait with READY_S then passes once the page is let through."""
     if not find_browser():
         pytest.skip("no browser")
-    with pytest.raises(qa.QaError, match="team-panel feed"):
-        _run_chat_follow(OLD_READY_S, latency_ms=6000, first_surface_only=True)
-    _run_chat_follow(READY_S, latency_ms=6000, first_surface_only=True)
+    _run_chat_follow(READY_S, hold=True, first_surface_only=True)
