@@ -370,3 +370,19 @@ async def test_a_paused_hub_wakes_nobody_at_the_end_and_the_wake_follows_the_res
     await Limits.set_paused(db, "ayman", False)
     await tick.once(state_of(rig))
     assert len(rig.posts) == 1 and await listed(db) == []
+
+
+async def test_his_thread_reply_to_a_thread_the_agent_started_keeps_the_quiet_rule_off(hub):
+    """THREAD-RING: Ayman answering in a thread bob started is waiting for bob, exactly like his DM or mention."""
+    db = hub.db
+    await hub.make("bob")
+    await quiet(db, "bob")
+    root, _ = await add_message(hub, "bob", room="room-general", body="my thread")
+    assert await rules.hold_wake(db, "bob")  # nothing waits for him yet
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, thread_root, created_at)"
+            " VALUES ('01HZTHREADREPLY0000000000A', 'room-general', 'ayman', 'text', 'an answer', '[]', ?, ?)",
+            (root, now()),
+        )
+    assert not await rules.hold_wake(db, "bob")

@@ -532,7 +532,7 @@ class WakeDispatcher:
     async def on_message(self, seq: int) -> None:
         """Decide wakes for one committed message."""
         row = await self.db.fetchone(
-            "SELECT m.sender_id, m.mentions, m.kind, m.data, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            "SELECT m.sender_id, m.mentions, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
             (seq,),
         )
@@ -580,7 +580,10 @@ class WakeDispatcher:
                 row["rkind"] == "dm"
                 or m["agent_id"] in mentions
                 or m["notify"] == "all"
-                or await addressed.thread_reply_for(self.db, seq, m["agent_id"])  # THREAD-RING
+                or (  # THREAD-RING: only a reply can be for someone through its thread
+                    row["thread_root"] is not None
+                    and await addressed.thread_reply_for(self.db, seq, m["agent_id"])
+                )
             )
             if not matters:
                 continue

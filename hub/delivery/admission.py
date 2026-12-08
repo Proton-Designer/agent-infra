@@ -14,7 +14,7 @@ import os
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery.addressed import thread_sql
+from hub.delivery.addressed import mention_sql, thread_sql
 from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
@@ -24,7 +24,7 @@ KEEP_WHOLE = 160  # body + data bytes: this little costs less than the header an
 # SQL over `m` (messages), `r` (rooms) and `mem` (my membership); :me is the reader. Fixed text only.
 FULL_SQL = (
     "(m.sender_id='ayman' OR r.kind='dm'"
-    " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
+    f" OR {mention_sql(':me')}"
     " OR json_extract(m.data,'$.to')=:me"
     f" OR {directive_sql()}"  # from the hub's delivery table, never from data
     # a new task's caused_by is its lineage (service._lineage: the loop breaker's bookkeeping), not a reply to anyone
