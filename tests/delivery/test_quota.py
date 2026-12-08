@@ -294,3 +294,30 @@ async def test_nobody_reads_a_message_before_its_hold_is_stored(on, monkeypatch)
     assert "must be held" not in await texts(on, w1)
     await job
     assert "must be held" not in await texts(on, w1)
+
+
+async def test_a_thread_reply_asking_for_work_is_held_from_an_over_quota_member_of_the_thread(on):
+    """THREAD-RING: a reply in a thread I started is for me, so the over-quota hold applies to it like a DM or a mention."""
+    boss, w1 = await pair(on)
+    bystander = await on.make("bystander")
+    root = (
+        await on.client.post(
+            "/v1/rooms/room-general/messages", headers=on.h(w1), json={"body": "my thread"}
+        )
+    ).json()["id"]
+    for token in (w1, bystander):
+        assert (await usage(on, token, 99)).status_code == 200
+    r = await on.client.post(
+        "/v1/rooms/room-general/messages",
+        headers=on.h(boss),
+        json={"body": "please do this in your thread", "thread_root": root, "requires_ack": True},
+    )
+    assert r.status_code in (200, 201), r.text
+    seq = r.json()["seq"]
+    held = {
+        x["agent_id"]
+        for x in await on.db.fetchall("SELECT agent_id FROM quota_holds WHERE seq=?", (seq,))
+    }
+    assert held == {
+        "w1"
+    }  # the thread's author; the over-quota bystander is not addressed and is not held

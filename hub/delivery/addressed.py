@@ -36,6 +36,15 @@ def addressed_sql(me: str = ":me") -> str:
     return f"(r.kind='dm' OR {mention_sql(me)} OR {thread_sql(me)})"
 
 
+async def thread_reply_in(c: Any, seq: int, agent_id: str) -> bool:
+    """`thread_sql` for one message and one agent inside an open write transaction (the quota hold runs in the sender's)."""
+    async with c.execute(
+        f"SELECT 1 FROM messages m WHERE m.seq=:seq AND {thread_sql(':me')}",  # noqa: S608 (fixed text)
+        {"seq": seq, "me": agent_id},
+    ) as cur:
+        return await cur.fetchone() is not None
+
+
 async def thread_reply_for(db: Database, seq: int, agent_id: str) -> bool:
     """The same `thread_sql`, for one message and one agent (the wake dispatcher decides per member)."""
     row: Any = await db.fetchone(

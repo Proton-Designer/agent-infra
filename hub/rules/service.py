@@ -17,6 +17,7 @@ import aiosqlite
 
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import addressed
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from hub.rules import schedule
@@ -346,8 +347,9 @@ async def hold_wake(db: Database, agent_id: str) -> bool:
         owner = await db.fetchone(
             "SELECT 1 FROM members mem JOIN rooms r ON r.id=mem.room_id"
             " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-            " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (r.kind='dm' OR mem.notify='all'"
-            " OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=mem.agent_id)) LIMIT 1",
+            " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (mem.notify='all' OR "
+            + addressed.addressed_sql("mem.agent_id")
+            + ") LIMIT 1",
             (agent_id, since),
         )
         if owner is not None:

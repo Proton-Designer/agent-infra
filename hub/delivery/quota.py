@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
-from hub.delivery import plan
+from hub.delivery import addressed, plan
 from hub.messages import system_posts
 
 log = logging.getLogger("hub.quota")
@@ -189,7 +189,12 @@ async def hold_new(
     for r in over:
         agent = r["agent_id"]
         if agent == OWNER or not (
-            room_kind == "dm" or agent in mentions or data.get("to") == agent
+            room_kind == "dm"
+            or agent in mentions
+            or data.get("to") == agent
+            or await addressed.thread_reply_in(
+                c, seq, agent
+            )  # THREAD-RING: a reply in a thread it is part of
         ):
             continue
         await c.execute(
