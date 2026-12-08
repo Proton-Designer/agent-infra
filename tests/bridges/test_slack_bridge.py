@@ -636,7 +636,7 @@ async def test_s1_the_real_instinct_shape_is_accepted_and_a_different_app_or_bot
         await hub.db.fetchone("SELECT slack_ts FROM slack_out WHERE hub_message_id=?", (mid,))
     )["slack_ts"]
     slack.add(PEER, "wrong app", thread_ts=parent, bot_id="B0CLV4JF9UG", app_id="A0OTHERAPP1")
-    slack.add(PEER, "wrong bot", thread_ts=parent, bot_id="B0OTHERBOT1", app_id="A0AB2JKV29L")
+    # SLACK-PEER: a different bot id under the same app is the same peer (a reinstall): see tests/bridges/test_slack_peer.py
     slack.add(PEER, "no bot or app (a human with the same user id)", thread_ts=parent)
     assert await bridge.poll_once() == 0
     assert await spectre_messages(hub) == []

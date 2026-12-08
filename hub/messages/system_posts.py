@@ -40,6 +40,8 @@ SHARED_TEXT = {
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
     "slack_ring_expired": "Slack session expired: refresh the ring session",
+    "slack_peer_changed": "Spectre's Slack bot identity changed (same app, accepted): the ids are in Ayman's notice and the audit log (bridge.slack.peer_changed).",
+    "slack_reply_dropped": "A reply from a Slack app in a bridged Spectre thread was dropped: see the audit log (bridge.slack.drop_alert).",
     # PLAN-METER: said once per change of state
     "plan_normal": "Plan usage is back to NORMAL.",
     "plan_conserve": "Plan usage: CONSERVE (at or ahead of the weekly pace, or the 5-hour window is nearly full). Check plan_usage before big work.",

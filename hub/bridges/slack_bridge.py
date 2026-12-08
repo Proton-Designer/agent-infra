@@ -11,9 +11,11 @@ PLAIN text with &, <, > escaped (a body cannot @channel/@here or fake a mention)
 redacted. Queued in the db (survives restarts), one per second, capped per hour, held for the global pause
 and quiet hours. slack ts <-> hub message id is kept so a thread reply maps back.
 
-INBOUND (Slack -> hub). conversations.history/replies are polled. ONLY a message whose `user` equals the
-configured Instinct member id (HUB_SLACK_BRIDGE_PEER_USER) is accepted: never Ayman's, never another bot's
-(including our own), never edits/joins/other subtypes. A reply in the thread of a bridged message is posted
+INBOUND (Slack -> hub). conversations.history/replies are polled. ONLY the configured peer is accepted: a message whose
+`user` equals the Instinct member id (HUB_SLACK_BRIDGE_PEER_USER), or, when HUB_SLACK_BRIDGE_PEER_APP_ID is set, one that
+carries that APP id and a bot id (the app survives a reinstall; the user and bot ids then become the last-known values,
+recorded in slack_state, a change said once in #ops). Never Ayman's, never another app's or bot's (including our own),
+never edits/joins/other subtypes. A reply in the thread of a bridged message is posted
 as the bridged agent into that message's room as a thread reply; a top-level message goes to the default room
 (HUB_SLACK_BRIDGE_DEFAULT_ROOM, default the DM with `ayman`). It is posted through the NORMAL service path
 as an external-tier agent: rate limits, size cap, hop breaker and the untrusted envelope all apply, the sender
@@ -50,6 +52,7 @@ from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.limits import Limits
 from hub.messages import service as messages
+from hub.messages import system_posts
 from hub.rooms import perms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
@@ -65,6 +68,12 @@ MAX_RETRY_AFTER_S = 3600.0
 THREAD_WINDOW = timedelta(days=3)  # a thread reply is looked for this long after our message
 SEEN_RETENTION = timedelta(days=14)
 MAX_POST_ATTEMPTS = 10
+REPLAY_VERSION = "peer-by-app-1"  # bump to run the one-off re-check of dropped:not_peer rows again at the next start
+REPLAY_WINDOW = timedelta(days=7)
+DROP_ALERT_EVERY = timedelta(hours=1)
+DUPLICATE_WINDOW_S = (
+    120.0  # the peer's identical reply in the same thread within this long is one reply, not two
+)
 PERSIST_WARN_EVERY_S = 60.0  # a down db is logged once a minute (with a count), not on every flush
 MAX_INBOUND_CHARS = 4000
 SECRET_SHAPES = re.compile(
@@ -218,6 +227,7 @@ class SlackBridge(DoorbellCore):
         self._persist_failures = 0
         self._persist_warned = -1e18
         self.bot_user_id = ""
+        self._replay_poll = False  # the first poll after a replay: looks back the whole replay window, raises no drop alert
         self.ringer: Any = None  # SlackRinger (TASK-036) when HUB_SLACK_RING_ENABLED
 
     async def status(self) -> dict[str, Any]:
@@ -585,12 +595,13 @@ class SlackBridge(DoorbellCore):
             )
             return 0
         self._poll_failures = 0
-        posted, summary = 0, {}
+        replaying, posted, summary = self._replay_poll, 0, {}
         for ts, msg, parent in sorted(cands, key=lambda c: ts_key(c[0])):
             if await self._was_seen(ts):
                 continue
             outcome = await self._handle(ctx, ts, msg, parent, start, summary)
             if outcome == "retry":
+                replaying = False  # the replay is not finished: the next poll looks again
                 break  # keep order: the next poll tries this one first
             if outcome == "posted":
                 posted += 1
@@ -600,6 +611,8 @@ class SlackBridge(DoorbellCore):
                         "UPDATE slack_out SET last_reply_ts=? WHERE hub_message_id=? AND (last_reply_ts IS NULL OR last_reply_ts < ?)",
                         (ts, parent["hub_message_id"], ts),
                     )
+        if replaying:
+            self._replay_poll = False
         if summary:
             await self._audit("bridge.slack.drop_summary", self.s.channel, summary, False)
         cutoff = self._ts(self._clock() - SEEN_RETENTION)
@@ -610,7 +623,8 @@ class SlackBridge(DoorbellCore):
     async def _collect(self, token: str, start: str) -> list[tuple[str, dict, Any]]:
         """(ts, message, parent slack_out row or None): new top-level messages and new replies in the
         threads of our own messages, from one history call (+ one replies call per thread with news)."""
-        oldest = max(ts_key(start), ts_key(slack_ts(self._clock() - THREAD_WINDOW)))
+        look = REPLAY_WINDOW if self._replay_poll else THREAD_WINDOW
+        oldest = max(ts_key(start), ts_key(slack_ts(self._clock() - look)))
         params: dict[str, Any] = {"channel": self.s.channel, "oldest": str(oldest), "limit": 200}
         msgs: list[dict] = []
         for _ in range(3):
@@ -653,15 +667,107 @@ class SlackBridge(DoorbellCore):
         return cands
 
     def _is_peer(self, m: dict) -> bool:
-        """The configured member id, and when set the app id (+ a bot id): a user-id typo or another app
-        that ends up with the same id is not enough."""
-        if str(m.get("user") or "") != self.s.peer_user:
-            return False
-        if self.s.peer_app_id and (
-            str(m.get("app_id") or "") != self.s.peer_app_id or not m.get("bot_id")
-        ):
+        """With HUB_SLACK_BRIDGE_PEER_APP_ID set the peer is the APP: a message with that app_id AND a bot_id (Slack stamps both; nobody
+        in our workspace can forge them) from a user that is neither Ayman nor our own bot. A reinstalled app has a new bot user and
+        bot id under the same app: still the peer (`_note_identity` records the change). Without an app id: the configured member
+        id (and the bot id when set), as before."""
+        user = str(m.get("user") or "")
+        if user and user in (self.s.owner_user, self.bot_user_id):
+            return False  # never Ayman, never our own bot
+        if self.s.peer_app_id:
+            return str(m.get("app_id") or "") == self.s.peer_app_id and bool(m.get("bot_id"))
+        if user != self.s.peer_user:
             return False
         return not (self.s.peer_bot_id and str(m.get("bot_id") or "") != self.s.peer_bot_id)
+
+    async def _note_identity(self, m: dict) -> None:
+        """The peer is accepted by app: remember its user and bot ids as the last-known ones, and say ONCE, when they change, that
+        they did (audit with the ids; #ops a fixed line; the owner a DM with the ids)."""
+        if not self.s.peer_app_id:
+            return
+        user, bot = str(m.get("user") or ""), str(m.get("bot_id") or "")
+        old_user = await self._state("peer_user") or self.s.peer_user
+        old_bot = await self._state("peer_bot") or self.s.peer_bot_id
+        if (not user or user == old_user) and (not bot or bot == old_bot):
+            return
+        user, bot = user or old_user, bot or old_bot
+        await self._set_state("peer_user", user)
+        await self._set_state("peer_bot", bot)
+        detail = {
+            "user_from": old_user,
+            "user_to": user,
+            "bot_from": old_bot,
+            "bot_to": bot,
+            "app": self.s.peer_app_id,
+        }
+        await self._audit("bridge.slack.peer_changed", self.s.channel, detail, True)
+        log.warning("slack bridge: the peer's Slack identity changed (same app): accepted")
+        await self._ops("slack_peer_changed")
+        with contextlib.suppress(Exception):
+            await system_posts.notify_owner(
+                self.db, self.notifier,
+                f"Spectre's Slack bot identity changed: user {old_user}->{user}, bot {old_bot}->{bot} (accepted: same app {self.s.peer_app_id}).",
+                {"alert": "slack_peer_changed"}, cls="report",
+            )  # fmt: skip
+
+    async def _ops(self, key: str) -> None:
+        """One fixed line in #ops (every agent reads it: no ids, no content) and one notifier event."""
+        seq = None
+        with contextlib.suppress(Exception):
+            async with self.db.write() as c:
+                seq = await system_posts.insert_shared(c, key, at=self._ts())
+        if self.notifier is not None and seq is not None:
+            with contextlib.suppress(Exception):
+                await self.notifier.publish("room-ops", seq, [])
+
+    async def _drop_alert(self, reason: str, ts: str, m: dict, parent: Any) -> None:
+        """A drop is never silent: a message that looks like a reply in a bridged thread (it comes from an app, or the peer's own
+        message was dropped) raises ONE #ops line and notifier event per hour, with the reason and Slack ids in the audit log, never
+        the content. Ayman's own words and our own bot's are the normal case and say nothing."""
+        if self._replay_poll or parent is None or isinstance(parent, str):
+            return
+        user = str(m.get("user") or "")
+        if user and user in (self.s.owner_user, self.bot_user_id):
+            return
+        if reason == "not_peer" and not (m.get("bot_id") or m.get("app_id")):
+            return  # a person: not a bridged app that is being dropped
+        last = await self._state("drop_alert_at")
+        if (
+            last is not None
+            and self._clock().timestamp() - float(last) < DROP_ALERT_EVERY.total_seconds()
+        ):
+            return
+        await self._set_state("drop_alert_at", str(self._clock().timestamp()))
+        await self._audit(
+            "bridge.slack.drop_alert", self.s.channel,
+            {"reason": reason, "slack_ts": ts, "user": user, "bot_id": str(m.get("bot_id") or ""), "app_id": str(m.get("app_id") or "")}, False,
+        )  # fmt: skip
+        await self._ops("slack_reply_dropped")
+
+    async def _replay(self) -> None:
+        """Once after a change of the acceptance rule (REPLAY_VERSION): the replies dropped as not_peer in the last week are looked at
+        again with the rule as it is now. Their rows are forgotten and the threads they were in are re-read from the start, so those
+        that pass are posted into their threads; the rest are dropped again. Nothing posts twice: what was posted is remembered by
+        ts (slack_seen and the message's own bridge.slack_ts)."""
+        if await self._state("replay_v") == REPLAY_VERSION:
+            return
+        cutoff = self._ts(self._clock() - REPLAY_WINDOW)
+        oldest = str(ts_key(slack_ts(self._clock() - REPLAY_WINDOW)))
+        async with self.db.write() as c:
+            cur = await c.execute(
+                "DELETE FROM slack_seen WHERE outcome='dropped:not_peer' AND at >= ?", (cutoff,)
+            )
+            rows = cur.rowcount
+            await c.execute(
+                "UPDATE slack_out SET last_reply_ts=NULL WHERE state='sent' AND slack_ts > ?",
+                (oldest,),
+            )
+        self._seen.clear()
+        self._replay_poll = True
+        await self._set_state("replay_v", REPLAY_VERSION)
+        await self._audit(
+            "bridge.slack.replay", self.s.channel, {"rows": rows, "version": REPLAY_VERSION}, True
+        )
 
     async def _handle(
         self, ctx: AuthContext, ts: str, m: dict, parent: Any, start: str, summary: dict
@@ -674,10 +780,13 @@ class SlackBridge(DoorbellCore):
         if not self._is_peer(m):
             await self._mark_seen(ts, "dropped:not_peer")  # Ayman, our own bot, other apps, joins
             count("not_peer")
+            await self._drop_alert("not_peer", ts, m, parent)
             return "dropped"
+        await self._note_identity(m)
         if m.get("subtype") not in (None, "thread_broadcast", "file_share"):
             await self._mark_seen(ts, "dropped:subtype")
             count("subtype")
+            await self._drop_alert("subtype", ts, m, parent)
             return "dropped"
         if ts_key(ts) <= ts_key(start):
             await self._mark_seen(ts, "dropped:before_start")
@@ -719,6 +828,16 @@ class SlackBridge(DoorbellCore):
                             False,
                         )
                         return "dropped"
+                    if await self._duplicate(row["thread_root"] or row["id"], text, ts):
+                        await self._mark_seen(ts, "dropped:duplicate")
+                        count("duplicate")
+                        await self._audit(
+                            "bridge.slack.drop",
+                            self.s.channel,
+                            {"reason": "duplicate", "slack_ts": ts},
+                            False,
+                        )
+                        return "dropped"
                     sent = await messages.send_message(
                         self.db, ctx, row["room_id"], text, thread_root=row["thread_root"] or row["id"],
                         data=data, limits=self.limits,
@@ -742,6 +861,7 @@ class SlackBridge(DoorbellCore):
                     if n < MAX_POST_ATTEMPTS:
                         return "retry"
                 await self._mark_seen(ts, f"dropped:post_refused_{e.status_code}")
+                await self._drop_alert(f"post_refused_{e.status_code}", ts, m, parent)
                 await self._audit(
                     "bridge.slack.drop",
                     self.s.channel,
@@ -756,6 +876,20 @@ class SlackBridge(DoorbellCore):
             if self.app_state is not None:
                 await messages.notify_committed(self.app_state, self.db, sent, self.agent_id)
         return "posted" if sent is not None else "dropped"
+
+    async def _duplicate(self, thread_root: str, text: str, ts: str) -> bool:
+        """The peer posts the same reply twice in one thread (Instinct does, a second apart): an identical body from it in this thread
+        within DUPLICATE_WINDOW_S of this one (by Slack time) is the same reply."""
+        rows = await self.db.fetchall(
+            "SELECT json_extract(data, '$.bridge.slack_ts') AS st FROM messages"
+            " WHERE sender_id = ? AND thread_root = ? AND body = ? AND json_extract(data, '$.bridge.slack_ts') IS NOT NULL",
+            (self.agent_id, thread_root, text),
+        )
+        return any(
+            abs(float(ts_key(r["st"])) - float(ts_key(ts))) <= DUPLICATE_WINDOW_S
+            for r in rows
+            if r["st"] and r["st"] != ts
+        )
 
     async def _send_addressed(
         self, ctx: AuthContext, target: str, rest: str, text: str, data: dict[str, Any]
@@ -888,6 +1022,8 @@ class SlackBridge(DoorbellCore):
             )
         await self._start_ts()
         await self._catch_up()
+        with contextlib.suppress(Exception):
+            await self._replay()
         poll = asyncio.create_task(self._poll_loop())
         try:
             await self._pump(notifier)

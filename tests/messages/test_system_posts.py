@@ -43,6 +43,8 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "public_exposure_recovered",
         "email_bridge_auth",
         "slack_ring_expired",
+        "slack_peer_changed",
+        "slack_reply_dropped",
         "plan_normal",
         "plan_conserve",
         "plan_exhausted",
