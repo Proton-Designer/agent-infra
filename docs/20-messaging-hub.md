@@ -138,7 +138,7 @@ Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selft
 - **Push**: authenticated WebSocket `GET /v1/ws` (or SSE `GET /v1/stream`). Events: `message`, `member_joined/left`, `presence`, `task_update`. Used by `hub-node`, `hub-channel`, SDK workers, the dashboard.
 - **Long-poll**: `GET /v1/inbox?since=<seq>&wait=<s>` holds up to `wait` seconds (max 50) and returns as soon as anything arrives. MCP `wait_for_message` is this. 50 s stays under Claude Code's 60 s first-byte timer for HTTP MCP servers and claude.ai's 240 s cap, with no client config [HUB-58][HUB-60][INT-3].
 - **Cursor**: each member keeps `last_read_seq` per room; `read_inbox` returns messages with `seq > cursor` across rooms; `mark_read(up_to_seq)` advances it. Delivery is at-least-once; agents dedupe by `id`.
-- **Wake**: after a message commits, the dispatcher looks at each recipient. If the recipient has a live connection, push is enough. If not, and `notify` says this message matters (DM, mention, task assigned, or `notify=all`), fire the agent's wake (section 8), subject to rate limits.
+- **Wake**: after a message commits, the dispatcher looks at each recipient. If the recipient has a live connection, push is enough. If not, and `notify` says this message matters (DM, mention, task assigned, a reply in a thread the agent started, replied in or is assigned, or `notify=all`; one definition, `hub/delivery/addressed.py`, shared by the dispatcher, doorbell, ladder, inbox, hook counts and briefing), fire the agent's wake (section 8), subject to rate limits.
 
 ### Role addressing (HUB_ROLES=1)
 

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import quota
+from hub.delivery import addressed, quota
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.queue")
@@ -154,11 +154,11 @@ async def availability(db: Database, agent_id: str, now: datetime | None = None)
 async def position(db: Database, agent_id: str, seq: int) -> int:
     """How many unread DMs and mentions are ahead of message `seq` in that agent's queue."""
     row = await db.fetchone(
-        f"SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=?"
-        f" JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.seq < ? AND m.sender_id != ?"
-        f" AND m.kind IN ({','.join('?' * len(QUEUE_KINDS))})"
-        " AND (r.kind='dm' OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions,'[]')) j WHERE j.value=?))",
-        (agent_id, seq, agent_id, *QUEUE_KINDS, agent_id),
+        "SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
+        " JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.seq < :seq AND m.sender_id != :me"
+        f" AND m.kind IN ({','.join(f':k{i}' for i in range(len(QUEUE_KINDS)))})"
+        f" AND {addressed.addressed_sql(':me')}",
+        {"me": agent_id, "seq": seq, **{f"k{i}": k for i, k in enumerate(QUEUE_KINDS)}},
     )
     return int(row["n"]) if row else 0
 

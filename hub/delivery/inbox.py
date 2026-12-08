@@ -15,6 +15,7 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import admission, notices, quota
+from hub.delivery.addressed import addressed_sql
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
@@ -98,12 +99,7 @@ async def fetch_inbox(
         sql += f" AND {quota.NOT_HELD_SQL}"
     params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
     if addressed:  # TASK-223 scoped wait: only what is for ME: a DM, an @mention, Ayman's own words, a reply on a task of mine
-        sql += (
-            " AND m.seq > mem.wait_seq AND (r.kind='dm' OR m.sender_id='ayman'"
-            " OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
-            " OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
-            " AND (t.assignee_id=:me OR root.sender_id=:me)))"
-        )
+        sql += f" AND m.seq > mem.wait_seq AND (m.sender_id='ayman' OR {addressed_sql(':me')})"
     if addressed or mentions_only:  # these two ring a turn (channel push, doorbells, scoped wait)
         sql += f" AND {notices.rings_sql(':me')}"
     if room:
@@ -112,10 +108,7 @@ async def fetch_inbox(
     if mentions_only:
         # a DM, an @mention, or (TASK-172) ANY message in a room where I hear everything (members.notify='all': team rooms, the
         # librarian room), whoever sent it. Shared channels (#general, #ops, ...) stay 'mentions', so they only push @mentions.
-        sql += (
-            " AND (r.kind = 'dm' OR mem.notify = 'all' OR EXISTS"
-            " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value = :me))"
-        )
+        sql += f" AND (mem.notify = 'all' OR {addressed_sql(':me')})"
     filtered = admission.active(agent_id) and not show_all
     if filtered:  # TASK-230: muted messages are not selected at all, so they can never fill a page
         sql += f" AND {admission.ADMIT_SQL}"
@@ -161,11 +154,7 @@ async def peek_counts(
     (nothing would ever mark that read)."""
     admitted = f" AND {admission.ADMIT_SQL}" if admission.active(agent_id) else ""
     unshown = "m.id NOT IN (SELECT value FROM json_each(:shown))"
-    mine = (
-        "(r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me)"
-        " OR EXISTS (SELECT 1 FROM tasks t JOIN messages root ON root.id=t.message_id WHERE root.id=m.thread_root"
-        f" AND (t.assignee_id=:me OR root.sender_id=:me))) AND {notices.rings_sql(':me')} AND {unshown}"
-    )
+    mine = f"(m.sender_id='ayman' OR {addressed_sql(':me')}) AND {notices.rings_sql(':me')} AND {unshown}"
     r = await db.fetchone(
         "SELECT COUNT(*) AS unread,"
         f" COALESCE(SUM({mine}), 0) AS for_me, COALESCE(MAX(CASE WHEN {mine} THEN m.seq END), 0) AS top,"

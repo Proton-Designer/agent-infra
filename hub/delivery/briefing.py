@@ -8,7 +8,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import quota
+from hub.delivery import addressed, quota
 from hub.mcp import compact
 
 MAX_ITEMS = 15
@@ -39,7 +39,7 @@ _MESSAGES = (
     " FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
     " JOIN rooms r ON r.id=m.room_id JOIN agents a ON a.id=m.sender_id LEFT JOIN tasks t ON t.message_id=m.id"
     " WHERE m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
-    " AND (r.kind='dm' OR m.sender_id='ayman' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me))"
+    f" AND (m.sender_id='ayman' OR {addressed.addressed_sql(':me')})"
     " AND (m.seq > mem.last_read_seq OR " + "{wants_ack}" + " OR t.state='submitted')"
 )
 _WANTS_ACK = "(m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me))"

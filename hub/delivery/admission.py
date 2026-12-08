@@ -14,6 +14,7 @@ import os
 from typing import Any
 
 from hub.db.conn import Database
+from hub.delivery.addressed import thread_sql
 from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
@@ -27,10 +28,8 @@ FULL_SQL = (
     " OR json_extract(m.data,'$.to')=:me"
     f" OR {directive_sql()}"  # from the hub's delivery table, never from data
     # a new task's caused_by is its lineage (service._lineage: the loop breaker's bookkeeping), not a reply to anyone
-    " OR EXISTS (SELECT 1 FROM messages p WHERE p.sender_id=:me AND (p.id=m.thread_root"
-    " OR (p.id=m.caused_by AND m.kind NOT IN ('task','handoff'))))"
-    " OR EXISTS (SELECT 1 FROM messages mine WHERE mine.thread_root=m.thread_root AND mine.sender_id=:me)"  # I replied in it
-    " OR EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=m.thread_root AND t.assignee_id=:me))"
+    " OR EXISTS (SELECT 1 FROM messages p WHERE p.sender_id=:me AND p.id=m.caused_by AND m.kind NOT IN ('task','handoff'))"
+    f" OR {thread_sql(':me')})"  # THREAD-RING: a thread I started, replied in or am assigned: the one definition
 )
 # TASK-243: a ledger's decision message also reaches its task's assignee (header only, unless it is theirs for another reason)
 LEDGER_SQL = (

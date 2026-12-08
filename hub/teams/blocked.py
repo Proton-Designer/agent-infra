@@ -7,6 +7,7 @@ from typing import Any
 
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
+from hub.delivery import addressed
 
 
 async def waiting_since(db: Database, agent_id: str, since: str) -> int:
@@ -14,7 +15,7 @@ async def waiting_since(db: Database, agent_id: str, since: str) -> int:
     r = await db.fetchone(
         "SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
         " JOIN rooms r ON r.id=m.room_id WHERE m.created_at>:since AND m.seq>mem.last_read_seq AND m.sender_id NOT IN (:me, 'system')"
-        " AND (r.kind='dm' OR mem.notify='all' OR EXISTS (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=:me))",
+        f" AND (mem.notify='all' OR {addressed.addressed_sql(':me')})",
         {"me": agent_id, "since": since},
     )
     return int(r["n"]) if r else 0
