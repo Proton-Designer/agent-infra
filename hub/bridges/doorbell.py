@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import notices
+from hub.delivery import addressed, notices
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
 from hub.rules import service as rules
@@ -128,7 +128,11 @@ class DoorbellCore:
             mentions = set()
         carried = row["room_id"] in extra_rooms or (row["rname"] or "\0") in extra_rooms
         if not (
-            row["rkind"] == "dm" or self.agent_id in mentions or mem["notify"] == "all" or carried
+            row["rkind"] == "dm"
+            or self.agent_id in mentions
+            or mem["notify"] == "all"
+            or carried
+            or await addressed.thread_reply_for(self.db, seq, self.agent_id)  # THREAD-RING
         ):
             return None
         if not await notices.rings(self.db, seq, self.agent_id):

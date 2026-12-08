@@ -53,7 +53,7 @@ from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import hook_presence, notices, quota
+from hub.delivery import addressed, hook_presence, notices, quota
 from hub.delivery.notify import Notifier
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
@@ -576,7 +576,12 @@ class WakeDispatcher:
                 if why:
                     await self._skip(m["agent_id"], "notify_off")
                 continue
-            matters = row["rkind"] == "dm" or m["agent_id"] in mentions or m["notify"] == "all"
+            matters = (
+                row["rkind"] == "dm"
+                or m["agent_id"] in mentions
+                or m["notify"] == "all"
+                or await addressed.thread_reply_for(self.db, seq, m["agent_id"])  # THREAD-RING
+            )
             if not matters:
                 continue
             # rule quiet_hours_no_wakes, asked before anything else: also an agent that is listening now may not be later
@@ -639,7 +644,8 @@ class WakeDispatcher:
             return
         already = await self.db.fetchone(  # a member who already got this one via the room loop
             "SELECT 1 FROM members mem JOIN messages m ON m.seq = ? WHERE mem.room_id = ? AND mem.agent_id = ?"
-            f" AND (mem.notify = 'all' OR ? = 'dm') AND {notices.rings_sql('mem.agent_id')}",  # noqa: S608 (fixed text)
+            f" AND (mem.notify = 'all' OR ? = 'dm' OR {addressed.thread_sql('mem.agent_id')})"
+            f" AND {notices.rings_sql('mem.agent_id')}",  # noqa: S608 (fixed text)
             (seq, row["rid"], OWNER_ID, row["rkind"]),
         )
         if already is not None:
@@ -888,8 +894,7 @@ class WakeDispatcher:
             "SELECT m.seq, m.sender_id, r.id AS rid, r.name AS rname, r.kind AS rkind FROM members mem"
             " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
             " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
-            " AND (m.expires_at IS NULL OR m.expires_at > :now) AND (r.kind='dm' OR mem.notify='all' OR EXISTS"
-            " (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) j WHERE j.value=:me))"
+            f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND (mem.notify='all' OR {addressed.addressed_sql(':me')})"
             f" AND {quota.NOT_HELD_SQL} AND {notices.rings_sql(':me')} ORDER BY m.seq DESC LIMIT 100",
             {"me": agent_id, "now": utc_now()},
         )

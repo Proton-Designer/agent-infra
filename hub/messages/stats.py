@@ -9,6 +9,7 @@ from typing import Any
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import addressed
 
 
 async def record(db: Database, agent_id: str, tool: str, result: Any) -> None:
@@ -48,8 +49,8 @@ async def report(db: Database, days: int = 7) -> dict[str, Any]:
         "SELECT a.kind, (julianday((SELECT MIN(e.at) FROM receipt_events e WHERE e.agent_id=mem.agent_id AND e.room_id=m.room_id"
         " AND e.seq>=m.seq AND e.kind IN ('read','delivered'))) - julianday(m.created_at)) * 86400.0 AS s"
         " FROM messages m JOIN rooms r ON r.id=m.room_id JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id!=m.sender_id"
-        " JOIN agents a ON a.id=mem.agent_id WHERE m.created_at>? AND a.kind NOT IN ('human','system') AND (r.kind='dm' OR EXISTS"
-        " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=mem.agent_id))",
+        " JOIN agents a ON a.id=mem.agent_id WHERE m.created_at>? AND a.kind NOT IN ('human','system') AND "
+        + addressed.addressed_sql("mem.agent_id"),
         (since,),
     )
     by_kind: dict[str, list[float | None]] = {}
@@ -83,8 +84,8 @@ async def read_latency(db: Database, since: str) -> dict[str, dict[str, Any]]:
         "SELECT a.kind, (julianday((SELECT MIN(e.at) FROM receipt_events e WHERE e.agent_id=mem.agent_id AND e.room_id=m.room_id"
         " AND e.seq>=m.seq AND e.kind='read')) - julianday(m.created_at)) * 86400.0 AS s"
         " FROM messages m JOIN rooms r ON r.id=m.room_id JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id!=m.sender_id"
-        " JOIN agents a ON a.id=mem.agent_id WHERE m.created_at>? AND a.kind NOT IN ('human','system') AND (r.kind='dm' OR EXISTS"
-        " (SELECT 1 FROM json_each(m.mentions) j WHERE j.value=mem.agent_id))",
+        " JOIN agents a ON a.id=mem.agent_id WHERE m.created_at>? AND a.kind NOT IN ('human','system') AND "
+        + addressed.addressed_sql("mem.agent_id"),
         (since,),
     )
     by_kind: dict[str, list[float | None]] = {}
