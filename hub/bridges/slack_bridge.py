@@ -68,8 +68,8 @@ MAX_RETRY_AFTER_S = 3600.0
 THREAD_WINDOW = timedelta(days=3)  # a thread reply is looked for this long after our message
 SEEN_RETENTION = timedelta(days=14)
 MAX_POST_ATTEMPTS = 10
-REPLAY_VERSION = "peer-by-app-1"  # bump to run the one-off re-check of dropped:not_peer rows again at the next start
-REPLAY_WINDOW = timedelta(days=7)
+REPLAY_VERSION = "owner-app-1"  # bump to run the one-off re-check of dropped:not_peer rows again at the next start
+REPLAY_WINDOW = timedelta(days=21)
 DROP_ALERT_EVERY = timedelta(hours=1)
 DUPLICATE_WINDOW_S = (
     120.0  # the peer's identical reply in the same thread within this long is one reply, not two
@@ -672,8 +672,16 @@ class SlackBridge(DoorbellCore):
         bot id under the same app: still the peer (`_note_identity` records the change). Without an app id: the configured member
         id (and the bot id when set), as before."""
         user = str(m.get("user") or "")
-        if user and user in (self.s.owner_user, self.bot_user_id):
-            return False  # never Ayman, never our own bot
+        if user and user == self.bot_user_id:
+            return False  # never our own bot
+        if user and user == self.s.owner_user:
+            # Instinct may be authorised under Ayman's own Slack account: then it posts as his user id, but with the app's stamp.
+            # What Ayman types himself has no app_id/bot_id and stays refused; so does any other app under his user.
+            return bool(
+                self.s.peer_app_id
+                and str(m.get("app_id") or "") == self.s.peer_app_id
+                and m.get("bot_id")
+            )
         if self.s.peer_app_id:
             return str(m.get("app_id") or "") == self.s.peer_app_id and bool(m.get("bot_id"))
         if user != self.s.peer_user:
@@ -703,10 +711,16 @@ class SlackBridge(DoorbellCore):
         await self._audit("bridge.slack.peer_changed", self.s.channel, detail, True)
         log.warning("slack bridge: the peer's Slack identity changed (same app): accepted")
         await self._ops("slack_peer_changed")
+        if user == self.s.owner_user:
+            text = (
+                f"Instinct now posts under your Slack account ({user}, bot {old_bot}->{bot}); accepted as Spectre because it "
+                f"carries Instinct's app stamp ({self.s.peer_app_id}). Its messages stay untrusted peer content, never yours."
+            )
+        else:
+            text = f"Spectre's Slack bot identity changed: user {old_user}->{user}, bot {old_bot}->{bot} (accepted: same app {self.s.peer_app_id})."
         with contextlib.suppress(Exception):
             await system_posts.notify_owner(
-                self.db, self.notifier,
-                f"Spectre's Slack bot identity changed: user {old_user}->{user}, bot {old_bot}->{bot} (accepted: same app {self.s.peer_app_id}).",
+                self.db, self.notifier, text,
                 {"alert": "slack_peer_changed"}, cls="report",
             )  # fmt: skip
 

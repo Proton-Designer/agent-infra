@@ -88,7 +88,7 @@ async def test_the_original_identity_changes_nothing_and_says_nothing(hub, tmp_p
     assert await ops_lines(hub) == [] and await state(hub, "peer_user") is None
 
 
-async def test_another_app_the_owner_and_our_own_bot_are_never_the_peer(hub, tmp_path):
+async def test_another_app_a_person_and_our_own_bot_are_never_the_peer(hub, tmp_path):
     bridge, slack, _ = await app_bridge(hub, tmp_path, owner_user=AYMAN)
     await bridge._identify()
     parent = await parent_of(hub, await ring(hub, bridge))
@@ -102,7 +102,7 @@ async def test_another_app_the_owner_and_our_own_bot_are_never_the_peer(hub, tmp
     slack.add(
         NEW_USER, "same app id but no bot id (not stamped by Slack)", thread_ts=parent, app_id=APP
     )
-    slack.add(AYMAN, "the owner, even carrying the app's ids", thread_ts=parent, **NEW)
+    slack.add(AYMAN, "the owner typing, no app stamp", thread_ts=parent)
     slack.add(
         bridge.bot_user_id, "our own bot, even carrying the app's ids", thread_ts=parent, **NEW
     )
@@ -110,6 +110,39 @@ async def test_another_app_the_owner_and_our_own_bot_are_never_the_peer(hub, tmp
     assert await spectre_messages(hub) == [] and await state(hub, "peer_user") is None
     slack.add(NEW_USER, "positive control: the app", thread_ts=parent, **NEW)
     assert await bridge.poll_once() == 1
+
+
+async def test_the_app_under_the_owners_own_user_is_the_peer_but_never_the_owner(hub, tmp_path):
+    bridge, slack, clock = await app_bridge(hub, tmp_path, owner_user=AYMAN)
+    await bridge._identify()
+    mid = await ring(hub, bridge)
+    parent = await parent_of(hub, mid)
+    slack.add(AYMAN, "Ayman typing himself", thread_ts=parent)  # no app_id, no bot_id
+    slack.add(AYMAN, "bot id only", thread_ts=parent, bot_id=NEW_BOT)
+    slack.add(
+        AYMAN,
+        "another app under his user",
+        thread_ts=parent,
+        bot_id="B0OTHERBOT1",
+        app_id="A0OTHERAPP1",
+    )
+    slack.add(AYMAN, "app id only, no bot stamp", thread_ts=parent, app_id=APP)
+    slack.add(bridge.bot_user_id, "our own bot with the app ids", thread_ts=parent, **NEW)
+    assert await bridge.poll_once() == 0
+    assert await spectre_messages(hub) == []
+    slack.add(AYMAN, "Instinct under his account", thread_ts=parent, **NEW)
+    assert await bridge.poll_once() == 1
+    got = await spectre_messages(hub)
+    assert [m["body"] for m in got] == ["Instinct under his account"]
+    sender = await hub.db.fetchone(
+        "SELECT sender_id FROM messages WHERE body=?", ("Instinct under his account",)
+    )
+    assert sender["sender_id"] == "spectre"  # the peer's agent (untrusted tier), never the owner's
+    assert await state(hub, "peer_user") == AYMAN
+    notes = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE body LIKE '%under your Slack account%'"
+    )
+    assert len(notes) == 1 and "never yours" in notes[0]["body"]
 
 
 async def test_without_an_app_id_the_member_id_check_is_unchanged(hub, tmp_path):
@@ -244,3 +277,27 @@ async def test_the_peers_identical_reply_twice_in_a_thread_is_one_reply(hub, tmp
     slack.add(PEER, "On it, will report back.", thread_ts=parent, **OLD)
     assert await bridge.poll_once() == 2
     assert len(await spectre_messages(hub)) == 3
+
+
+async def test_replay_reaches_ten_days_back_once_for_the_owner_app_rule(hub, tmp_path):
+    old, slack, clock = await setup(
+        hub, tmp_path, default_room="room-general", peer_app_id=APP, owner_user=AYMAN
+    )
+    await old._identify()
+    parent = await parent_of(hub, await ring(hub, old))
+    slack.add(AYMAN, "Instinct as Ayman, ten days ago", thread_ts=parent, **NEW)
+    clock.advance(60)
+    old._is_peer = lambda m: False  # the rule before this change, which dropped it
+    assert await old.poll_once() == 0
+    del old._is_peer
+    clock.advance(10 * 86400)
+    await old._state("replay_v")
+    await old._set_state(
+        "replay_v", "peer-by-app-1"
+    )  # replay already ran once under the earlier rule
+    await old._replay()
+    assert await old.poll_once() == 1
+    clock.advance(600)
+    await old._replay()
+    assert await old.poll_once() == 0
+    assert [m["body"] for m in await spectre_messages(hub)] == ["Instinct as Ayman, ten days ago"]
