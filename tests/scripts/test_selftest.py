@@ -400,3 +400,16 @@ def test_the_summary_says_sleep_without_counting_it():
     text = sp.compose(items, slept=True)
     assert "FAIL (1/2)" in text and text.endswith(" · ran during sleep")
     assert "sleep" not in sp.compose(items)
+
+
+def test_stale_and_retired_are_said_in_the_line_and_never_make_it_red():
+    results = "dod-check PASS\nbackup-drill PASS\nSTALE 8\nRETIRED 3\n"
+    items = sp.parse_results(results)
+    assert items == [("dod-check", True), ("backup-drill", True)]  # counts are not items
+    text = sp.compose(
+        items, datetime(2026, 12, 17, 10, 30, tzinfo=UTC), counts=sp.parse_counts(results)
+    )
+    assert "PASS (2/2)" in text and text.endswith("· stale: 8 · retired: 3")
+    assert "stale" not in sp.compose(items, counts=sp.parse_counts("dod-check PASS\nSTALE 0\n"))
+    with pytest.raises(ValueError):
+        sp.parse_results("dod-check PASS\nSTALE lots\n")

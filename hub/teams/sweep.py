@@ -33,6 +33,11 @@ async def sweep_once(state: Any) -> None:
     await cardtruth.archive_junk(
         state.db
     )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
+    from hub.machines import vitals
+
+    await vitals.sweep(
+        state.db, state
+    )  # SELFTEST-SPLIT: a machine silent for an hour is told at once, once; and once when it recovers
     from hub.messages import attachments
 
     await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent

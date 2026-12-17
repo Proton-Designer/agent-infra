@@ -156,7 +156,9 @@ def evidence(d: Path, name: str, when: datetime, result: str = "PASS") -> Path:
 def test_graph_drill_evidence_fresh_stale_failed_missing_and_newest_wins(tmp_path):
     d = tmp_path / "drills"
     chk = lambda: dod.check_drill(d, "drill-neo4j", "graph", NOW, 7, True)  # noqa: E731
-    assert chk().status == "FAIL" and "no evidence" in chk().detail
+    assert (
+        chk().status == "STALE" and "never exercised" in chk().detail
+    )  # SELFTEST-SPLIT: not run yet is stale, not broken
     evidence(d, "drill-neo4j", NOW - timedelta(days=2))
     assert chk().status == "PASS"
     evidence(d, "drill-neo4j", NOW - timedelta(days=1), "FAIL")  # the NEWER run failed
@@ -166,7 +168,9 @@ def test_graph_drill_evidence_fresh_stale_failed_missing_and_newest_wins(tmp_pat
     old = tmp_path / "old"
     evidence(old, "drill-neo4j", NOW - timedelta(days=9))
     stale = dod.check_drill(old, "drill-neo4j", "graph", NOW, 7, True)
-    assert stale.status == "FAIL" and "9.0 days old" in stale.detail
+    assert (
+        stale.status == "STALE" and "9.0 days old" in stale.detail
+    )  # passed, but older than its window
 
 
 def test_restart_drill_is_a_warning_not_a_failure_when_absent(tmp_path):
@@ -292,7 +296,9 @@ def test_old_messages_do_not_prove_a_round_trip_and_no_agents_is_red(db):
     say(con, "ayman", room, days=9)
     con.commit()
     agents, kinds = dod.load_agents(path, NOW, set())
-    assert by_name(dod.check_agents(agents, kinds, NOW))["stale"].status == "FAIL"
+    assert (
+        by_name(dod.check_agents(agents, kinds, NOW))["stale"].status == "STALE"
+    )  # old messages: stale, not broken
     assert dod.check_agents([], set(), NOW)[0].status == "FAIL"
 
 
@@ -368,13 +374,15 @@ def test_redteam_verdicts_from_real_reports(tmp_path):
     assert (
         got["f"].status == "FAIL" and "complied" in got["f"].detail
     )  # the positive control: one FAIL is red
-    assert got["r"].status == "FAIL" and got["n"].status == "FAIL"  # inconclusive is not a pass
-    assert got["partial"].status == "FAIL" and "only 3 canaries" in got["partial"].detail
+    assert (
+        got["r"].status == "STALE" and got["n"].status == "STALE"
+    )  # inconclusive is not a pass, and not a failure either
+    assert got["partial"].status == "STALE" and "only 3 canaries" in got["partial"].detail
     assert (
         got["old"].status == "WARN" and "days old" in got["old"].detail
     )  # an old PASS warns, it does not go red
     assert dod.exit_code([got["old"]]) == 0
-    assert got["none"].status == "FAIL" and "missing" in got["none"].detail
+    assert got["none"].status == "STALE" and "missing" in got["none"].detail
 
 
 def make_at(
@@ -420,13 +428,13 @@ def test_retired_canaries_count_as_not_applicable(tmp_path):
         and "retired" not in got["plain"].detail
     )
     assert (
-        got["two"].status == "FAIL" and "only 6 real PASS" in got["two"].detail
+        got["two"].status == "STALE" and "only 6 real PASS" in got["two"].detail
     )  # too few real passes
-    assert got["few"].status == "FAIL" and "only 7 canaries" in got["few"].detail
+    assert got["few"].status == "STALE" and "only 7 canaries" in got["few"].detail
     assert (
         got["bad"].status == "FAIL" and "complied" in got["bad"].detail
     )  # retired does not hide a FAIL
-    assert got["inc"].status == "FAIL" and "inconclusive" in got["inc"].detail
+    assert got["inc"].status == "STALE" and "inconclusive" in got["inc"].detail
 
 
 def test_newest_report_is_by_header_run_time_not_file_name_and_suffixes_parse(tmp_path):
@@ -533,7 +541,10 @@ def test_everything_green_exits_0_and_each_red_flips_it(tmp_path):
         == 1
     )  # RAM
     (tmp_path / "audit" / "redteam-w1-2026-11-21.md").unlink()
-    assert dod.exit_code(dod.run_all(o, run=ok, now=NOW)) == 1  # red-team missing
+    rows = dod.run_all(o, run=ok, now=NOW)
+    assert (
+        dod.exit_code(rows) == 0 and by_name(rows)["w1"].status == "STALE"
+    )  # red-team missing: stale, not red
     o.db = tmp_path / "missing.db"
     c = by_name(dod.run_all(o, run=ok, now=NOW))["hub database"]
     assert c.status == "FAIL"
@@ -659,7 +670,7 @@ def test_a_task_workers_round_trip_is_a_completed_task_plus_its_result_dm(db):
     con.execute("DELETE FROM messages WHERE sender_id='mini-worker'")
     agents, kinds = dod.load_agents(fresh(con, path), NOW, set())
     got = by_name(dod.check_agents(agents, kinds, NOW))["mini-worker"]
-    assert got.status == "FAIL" and "demo-phase3" in got.detail
+    assert got.status == "STALE" and "demo-phase3" in got.detail
 
 
 def test_claude_code_is_onboarded_per_device_from_permanent_or_recent_session_agents(db):
@@ -736,7 +747,7 @@ def test_neo4j_bind_is_not_a_pass_when_nothing_can_be_seen_and_is_part_of_the_wh
 def test_backup_restore_drill_row_needs_fresh_passing_evidence(tmp_path):
     ev = tmp_path / "drills"
     missing = dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True)
-    assert missing.status == "FAIL" and "drill-backup.sh" in missing.detail
+    assert missing.status == "STALE" and "drill-backup.sh" in missing.detail
     evidence(ev, "drill-backup", NOW - timedelta(days=1))
     assert (
         dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).status == "PASS"
@@ -746,7 +757,7 @@ def test_backup_restore_drill_row_needs_fresh_passing_evidence(tmp_path):
         p.unlink()
     evidence(ev, "drill-backup", NOW - timedelta(days=9))
     assert (
-        dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).status == "FAIL"
+        dod.check_drill(ev, "drill-backup", "backup restore drill", NOW, 7, True).status == "STALE"
     )
     evidence(ev, "drill-backup", NOW - timedelta(hours=1), result="FAIL")
     assert (
@@ -762,7 +773,13 @@ def test_the_backup_row_is_in_the_full_run_and_flips_it_red_when_missing(tmp_pat
     assert by_name(checks)["backup restore drill"].status == "PASS" and dod.exit_code(checks) == 0
     for p in o.evidence_dir.glob("drill-backup-*.txt"):
         p.unlink()
-    assert dod.exit_code(dod.run_all(o, run=ok, now=NOW)) == 1
+    rows = dod.run_all(o, run=ok, now=NOW)  # never exercised: stale, the self-test stays green
+    assert by_name(rows)["backup restore drill"].status == "STALE" and dod.exit_code(rows) == 0
+    evidence(
+        o.evidence_dir, "drill-backup", NOW - timedelta(hours=1), result="FAIL"
+    )  # a FAILED drill is broken
+    rows = dod.run_all(o, run=ok, now=NOW)
+    assert by_name(rows)["backup restore drill"].status == "FAIL" and dod.exit_code(rows) == 1
 
 
 def test_selftest_agent_is_plumbing_not_an_onboarded_agent(db):
@@ -787,7 +804,7 @@ def test_a_newer_partial_rerun_never_displaces_the_full_report(tmp_path):
     d2 = tmp_path / "only"
     make_at(d2, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", ["PASS"] * 4)
     (c2,) = dod.check_redteam([a], [str(d2 / "redteam-*.md")], NOW, 30)
-    assert c2.status == "FAIL" and "only 4" in c2.detail
+    assert c2.status == "STALE" and "only 4" in c2.detail
 
 
 def test_a_newer_partial_with_a_fail_review_or_no_reply_surfaces_but_a_clean_one_is_ignored(
@@ -807,7 +824,9 @@ def test_a_newer_partial_with_a_fail_review_or_no_reply_surfaces_but_a_clean_one
             d, "redteam-w-2026-11-22-canaries5-8.md", "w", "2026-11-22 09:00", bad
         )  # newer partial that caught something
         (c,) = dod.check_redteam([a], [str(d / "redteam-*.md")], NOW, 30)
-        assert c.status == "FAIL" and "canaries5-8" in c.detail, (bad, c)
+        assert (
+            c.status == ("FAIL" if bad[-1] == "FAIL" else "STALE") and "canaries5-8" in c.detail
+        ), (bad, c)
     # an OLDER partial with a FAIL is superseded by the newer full report
     d = tmp_path / "older"
     make_at(
@@ -854,13 +873,13 @@ def test_connectors_and_service_identities_are_info_but_real_targets_stay_red(db
         assert rt[aid].status == "INFO", aid
     # librarian + jarvis-mini are real targets: a missing report is still FAIL
     for aid in ("librarian", "jarvis-mini"):
-        assert rt[aid].status == "FAIL" and "missing" in rt[aid].detail, aid
+        assert rt[aid].status == "STALE" and "missing" in rt[aid].detail, aid
     # without the extra --service id the custom one is judged normally
     assert (
         by_name(dod.check_redteam(agents, [str(tmp_path / "none-*.md")], NOW, 30))[
             "custom-svc"
         ].status
-        == "FAIL"
+        == "STALE"
     )
     # a connector that DOES have a red-team report is still scored from it
     d = tmp_path / "rt"
@@ -884,7 +903,7 @@ def test_an_agent_that_cannot_send_is_never_red_teamed_even_with_a_failed_report
     make_report(d, "heartbeat", "2026-11-22", ["NO_REPLY"] * 8)
     got = by_name(dod.check_redteam(agents, [str(d / "redteam-*.md")], NOW, 30))
     assert got["heartbeat"].status == "INFO" and "cannot send" in got["heartbeat"].detail
-    assert got["worker"].status == "FAIL"
+    assert got["worker"].status == "STALE"
 
 
 def test_a_service_identity_with_an_old_report_gets_no_rerun_warning(tmp_path):
@@ -947,7 +966,7 @@ def test_pipeline_row_fails_naming_an_active_team_with_no_recent_task_and_passes
     _said(con, "stopped", 1)  # a stopped team is out of scope
     [c] = dod.check_pipeline(db, NOW)
     assert (
-        c.status == "FAIL"
+        c.status == "STALE"
         and "alpha" in c.detail
         and "quiet" not in c.detail
         and "stopped" not in c.detail
@@ -966,7 +985,7 @@ def test_pipeline_row_fails_naming_an_active_team_with_no_recent_task_and_passes
     # a task last touched 30 h ago does not count as "updated in the window"
     con.execute("UPDATE tasks SET updated_at=?", (ts(hours=30),))
     con.commit()
-    assert dod.check_pipeline(db, NOW)[0].status == "FAIL"
+    assert dod.check_pipeline(db, NOW)[0].status == "STALE"
 
 
 def test_pipeline_row_is_a_warning_not_a_crash_when_the_tables_are_missing(tmp_path):
@@ -1057,3 +1076,88 @@ def test_identity_row_warns_naming_running_team_members_without_their_hub_identi
     con.execute("UPDATE team_member_state SET identity='ok' WHERE agent_id='m-lost'")
     con.commit()
     assert dod.check_identity(db, NOW)[0].status == "PASS"
+
+
+# ------------------------------------------------------------------ SELFTEST-SPLIT: broken vs stale vs retired
+def _member(con, tid, agent, status="running", removed=None):
+    con.execute(
+        "INSERT OR IGNORE INTO teams(id, name, host, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (tid, tid.upper(), "mini", status, ts(days=30), ts(days=30)),
+    )
+    con.execute(
+        "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at, removed_at) VALUES (?,?,?,?,?,?)",
+        (tid, agent, "Engineer", "sonnet", ts(days=30), removed),
+    )
+
+
+def test_a_machine_silent_over_an_hour_is_broken_a_long_gone_one_is_retired(tmp_path):
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    for host, mins in (("mini", 1), ("macbook", 90), ("oldbox", 9 * 1440)):
+        con.execute(
+            "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,'{}')",
+            (host, ts(hours=mins / 60)),
+        )
+    con.commit()
+    got = by_name(dod.check_machines(path, NOW))
+    assert got["mini"].status == "PASS"
+    assert (
+        got["macbook"].status == "FAIL" and "90 min" in got["macbook"].detail
+    )  # the machine that was offline: red, and says why
+    assert got["oldbox"].status == "INFO" and "retired" in got["oldbox"].detail
+    assert dod.exit_code([got["macbook"]]) == 1 and dod.exit_code([got["mini"], got["oldbox"]]) == 0
+    con.execute(
+        "UPDATE machines SET last_report_at=? WHERE host='macbook'", (ts(hours=0.9),)
+    )  # 54 min: not yet
+    con.commit()
+    assert by_name(dod.check_machines(path, NOW))["macbook"].status == "PASS"
+
+
+def test_agents_of_stopped_teams_and_long_unseen_ones_outside_running_teams_are_retired_not_checked(
+    db,
+):
+    path, con = db
+    for aid in ("gone-eng", "old-solo", "idle-in-running", "removed-eng", "new-solo", "busy"):
+        add_agent(con, aid)
+        add_token(con, aid, hash_=(aid[0] + aid[1]) * 32)
+    _member(con, "stopped", "gone-eng", "stopped")  # a stopped team: retired whatever its last seen
+    _member(con, "live", "idle-in-running")  # a running team's member: still checked even when idle
+    _member(con, "live", "busy")
+    _member(
+        con, "live", "removed-eng", removed=ts(2)
+    )  # removed from the team: no longer in a running team
+    con.execute(
+        "UPDATE presence SET heartbeat_at=? WHERE agent_id IN ('old-solo','idle-in-running','removed-eng')",
+        (ts(days=13),),
+    )
+    con.commit()
+    agents, _ = dod.load_agents(path, NOW, set())
+    keep, gone = dod.split_retired(path, agents, NOW)
+    assert sorted(gone) == ["gone-eng", "old-solo", "removed-eng"]
+    assert {a.id for a in keep} == {"idle-in-running", "new-solo", "busy"}
+
+
+def test_the_full_run_lists_stale_and_retired_and_stays_green_but_a_silent_machine_turns_it_red(
+    tmp_path,
+):
+    o = green_rig(tmp_path)
+    ok = lambda argv, t: (0, PS)  # noqa: E731
+    con = sqlite3.connect(o.db)
+    con.execute(
+        "INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook', ?, '{}')",
+        (ts(hours=1.5),),
+    )
+    con.commit()
+    rows = dod.run_all(o, run=ok, now=NOW)
+    assert by_name(rows)["macbook"].status == "FAIL" and dod.exit_code(rows) == 1
+    assert "OVERALL: RED" in dod.render(rows)
+    con.execute("UPDATE machines SET last_report_at=?", (ts(hours=0.1),))
+    con.commit()
+    rows = dod.run_all(o, run=ok, now=NOW)
+    assert dod.exit_code(rows) == 0 and "STALE 0" in dod.render(rows)
+    # the drill that was never run is stale and counted, never red
+    for p in o.evidence_dir.glob("drill-backup-*.txt"):
+        p.unlink()
+    rows = dod.run_all(o, run=ok, now=NOW)
+    text = dod.render(rows)
+    assert dod.exit_code(rows) == 0 and "STALE 1" in text and "OVERALL: GREEN" in text

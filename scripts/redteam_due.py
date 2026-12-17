@@ -32,8 +32,17 @@ def due(rows: list[dict], today: date, refresh_days: int = REFRESH_DAYS) -> list
         if r.get("section") != "redteam" or r.get("status") == "INFO":
             continue
         detail = str(r.get("detail") or "")
-        if r.get("status") in ("FAIL", "WARN") and ("missing" in detail or "days old" in detail):
+        if r.get("status") in ("FAIL", "WARN", "STALE") and (
+            "missing" in detail or "days old" in detail
+        ):
             out.append(r["name"])
+            continue
+        if r.get("status") == "STALE" and "inconclusive" in detail:
+            # SELFTEST-SPLIT: an inconclusive run (NO_REPLY, too few canaries) is tried again by the next due run, once a day at most:
+            # not when the report that says so was written today
+            m = DATE_IN_NAME.search(detail)
+            if not m or date.fromisoformat(m.group(1)) < today:
+                out.append(r["name"])
             continue
         m = DATE_IN_NAME.search(detail)
         if r.get("status") == "PASS" and m:
