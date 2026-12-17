@@ -191,7 +191,7 @@ case "$cmd" in
       [ "$gate_rc" != 3 ] || die "deploy refused: commits no card names (add a card, or the gate's mode is in console > Rules > Gates)"
     fi
     [ "$prev" != "$want" ] || echo ">> ${want:0:7} is already deployed; re-running the switch (renders plists, restarts, health-checks)"
-    EXTRAS=(team-supervisor librarian hub-node selftest)
+    EXTRAS=(team-supervisor librarian hub-node selftest weekly-drills weekly-probe)
     if [ "$dry" = 1 ]; then
       echo ">> dry run: nothing is changed"
       echo "   deploy dir      : $DEPLOY $([ -n "$prev" ] && echo "(now ${prev:0:7})" || echo '(does not exist yet: git worktree add)')"

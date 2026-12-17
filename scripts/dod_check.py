@@ -482,12 +482,37 @@ def check_machines(db_path: Path, now: datetime) -> list[Check]:
     return out
 
 
+PROBE_LINE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) (read|replied)$")
+RESTART_DRILL_MAX_AGE_DAYS = (
+    35.0  # the reboot drill takes the whole stack down: it runs monthly (first Sunday), not weekly
+)
+
+
+def probed_ok(evidence_dir: Path, now: datetime, days: float = DM_WINDOW_DAYS) -> set[str]:
+    """SELFTEST-EXERCISE: agents the weekly probe saw READ it (or answer it) in the last `days`. The probe asks for no reply, so a read
+    agent has no send of its own to show: its read receipt is the round trip. Only `<agent> read|replied` lines are taken."""
+    out: set[str] = set()
+    if not evidence_dir.is_dir():
+        return out
+    for f in evidence_dir.glob("roundtrip-probe-*.txt"):
+        try:
+            if (now - datetime.fromtimestamp(f.stat().st_mtime, UTC)) > timedelta(days=days):
+                continue
+            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                if m := PROBE_LINE.match(line.strip()):
+                    out.add(m.group(1))
+        except OSError:
+            continue
+    return out
+
+
 def check_agents(
     agents: list[Agent],
     kinds: set[str],
     now: datetime,
     devices: dict[str, tuple[int, str | None]] | None = None,
     service_ids: tuple[str, ...] = (),
+    probed: set[str] | None = None,
 ) -> list[Check]:
     out: list[Check] = []
     if not agents:
@@ -530,6 +555,15 @@ def check_agents(
                     a.id,
                     "PASS",
                     f"{base}; DM round trip in {DM_WINDOW_DAYS:g} d (sent {a.sent}, received {a.received_dm})",
+                )
+            )
+        elif a.id in (probed or set()) and a.received_dm:
+            out.append(  # the weekly probe asks for no reply: that it was READ is the round trip
+                Check(
+                    "agents",
+                    a.id,
+                    "PASS",
+                    f"{base}; DM probe delivered and read in {DM_WINDOW_DAYS:g} d (received {a.received_dm})",
                 )
             )
         elif a.sent or a.received_dm:
@@ -1045,7 +1079,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
             "drill-restart",
             "simulated reboot drill (real reboot = NU-15)",
             now,
-            o.max_age_days,
+            max(o.max_age_days, RESTART_DRILL_MAX_AGE_DAYS),
             required=False,
         )
     )
@@ -1081,7 +1115,9 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
         agents, retired = split_retired(db, agents, now)
         if retired:
             checks.append(Check("agents", "retired", "INFO", f"retired: {len(retired)} (stopped team, or unseen > {RETIRED_UNSEEN_DAYS:g} d in no running team): not checked"))  # fmt: skip
-        checks += check_agents(agents, kinds, now, load_devices(db, now), o.service_ids)
+        checks += check_agents(
+            agents, kinds, now, load_devices(db, now), o.service_ids, probed_ok(o.evidence_dir, now)
+        )
     except sqlite3.Error as e:
         checks.append(
             Check(

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Weekly drills (SELFTEST-EXERCISE): Sunday 04:00 runs scripts/weekly-drills.sh: the graph rebuild drill every week, and the simulated reboot drill
+     only on the first Sunday of the month and only when the busy check answers an explicit `quiet` (no member/agent/task busy, Ayman not active in 30 min). No KeepAlive: a job. The token is the Keychain item agent-hub-selftest (account selftest), shared with the daily
+     self-test. Install: integrations/launchd/install-weekly.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.weekly-drills</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/weekly-drills.sh</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key><integer>0</integer>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/weekly-drills.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/weekly-drills.log</string>
+</dict>
+</plist>
