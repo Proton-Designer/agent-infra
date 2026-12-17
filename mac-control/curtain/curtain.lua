@@ -1,7 +1,7 @@
 -- Curtain: black out the Mini's displays and block physical keyboard/mouse input,
 -- while the session stays logged in, unlocked and awake so agents (Cua Driver) keep working.
 --
--- Lift it:  type the secret passphrase blind on the Mini's keyboard, or
+-- Lift it:  type the secret passphrase blind on the Mini's keyboard (or over Screen Sharing), or
 --           run `curtain off` (locally, or over SSH/Tailscale from the phone or MacBook).
 -- Arms:     at boot/login, and after IDLE_ARM_SECONDS without physical input.
 -- Pause:    Option(Alt)+X on the Mini's keyboard, while the curtain is DOWN, stops the idle
@@ -194,9 +194,24 @@ local function fromCua(pid)
   return pidIsCua[pid]
 end
 
+-- Screen Sharing (VNC) input is posted by Apple's Remote Management processes (ScreensharingAgent,
+-- screensharingd), which run from /System/Library/CoreServices/RemoteManagement/. A viewer only gets
+-- there after logging in with the Mac's own password, so its keys count like the Mini's keyboard:
+-- they can type the passphrase and Option+X, and they are swallowed while the curtain is up.
+local pidIsRemote = {}
+local function fromScreenSharing(pid)
+  if pid == nil or pid == 0 then return false end
+  if pidIsRemote[pid] == nil then
+    local out = hs.execute("/bin/ps -p " .. math.floor(pid) .. " -o comm=") or ""
+    pidIsRemote[pid] = out:find("/CoreServices/RemoteManagement/", 1, true) ~= nil
+  end
+  return pidIsRemote[pid]
+end
+
 local function onEvent(e)
-  local physical = isPhysical(e)
-  if physical or not fromCua(e:getProperty(props.eventSourceUnixProcessID)) then
+  local pid = e:getProperty(props.eventSourceUnixProcessID)
+  local physical = isPhysical(e) or fromScreenSharing(pid)
+  if physical or not fromCua(pid) then
     lastActivity = os.time()
   end
   if M.debug and e:getType() ~= types.mouseMoved then

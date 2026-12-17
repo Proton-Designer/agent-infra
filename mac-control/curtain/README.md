@@ -34,6 +34,6 @@ bash mac-control/curtain/set-passphrase.sh # you type it; Claude never sees it
 ## Limits (it's a deterrent, not a lock)
 - Holding the power button forces a reboot. With FileVault on, the Mini then waits at the FileVault screen and agents are down until you unlock it. With auto-login, the curtain comes back up at login.
 - **Secure Input:** while an app has Secure Keyboard Entry on (a focused password field, Terminal's "Secure Keyboard Entry"), macOS hides keystrokes from event taps. During that time typing is **not** blocked, and the passphrase can't be detected. Check with `ioreg -l -w 0 | grep -c kCGSSessionSecureInputPID`.
-- Unverified: whether Screen Sharing input gets through. It should, because its events carry a nonzero PID, but test it with `curtain debug`. The remote viewer also sees the black cover, so lift it remotely first.
+- Screen Sharing: a remote viewer can lift the curtain by typing the passphrase in the Screen Sharing window, and Option+X works too (its input comes from Apple's Remote Management processes and only after logging in with the Mac password). The viewer sees the black cover until it lifts. Over SSH, `curtain off` still works.
 - If Hammerspoon crashes or quits, the curtain is gone. Hammerspoon is set to launch at login; check with `curtain status`.
 - Emergency: `ssh <mini> killall Hammerspoon` removes it immediately.
