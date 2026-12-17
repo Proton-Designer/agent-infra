@@ -17,5 +17,6 @@ Admin-configured only. The URL host must be on `HUB_WAKE_HTTP_HOSTS`; the secret
 2. Store the secret: `security add-generic-password -a mini -s <ITEM> -w` (prompts; do not put it on the command line).
 3. `scripts/muse-halford.sh --webhook-url https://<HOST>/<PATH> --token-item <ITEM>` creates `halford`, joins spectre-desk and agents-direct,
    and writes the token ONCE to `~/Documents/Muse-Halford-Hub-Access.md` (mode 600). It never prints the token.
+   If the file write ever fails after the agent was created, the token is lost: run again with `--rotate` (it issues a new token and writes the file).
    Without the two webhook flags the agent is created with no doorbell. Re-running keeps the token; `--rotate` issues a new one.
 4. Revoke: `scripts/prod.sh hub agent revoke halford`.
