@@ -24,6 +24,10 @@
 {% if c.task_full %}<dt>Doing</dt><dd>{{ c.task_full }}</dd>{% endif %}
 {% if c.linked_task %}<dt>Hub task</dt><dd>{{ c.linked_task.title }} <span class="muted">({{ c.linked_task.state }})</span></dd>{% endif %}
 </dl></section>{% endif %}
+{% if d.kind in ("claude_app", "chatgpt", "gemini", "perplexity") and not d.protected %}<section class="dc" data-qa="drawer-rename"><h4>Shown name</h4>
+{% if rename_error %}<p class="err" role="alert">{{ rename_error }}</p>{% endif %}
+<form class="ad-give" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rename" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="display_name" required maxlength="60" value="{{ d.head.name or "" }}" aria-label="Shown name" autocomplete="off"><button type="submit">Rename</button></form>
+<p class="muted ad-note">Only the label changes: the id, token and grants stay.</p></section>{% endif %}
 {% if held_roles is not none and not d.protected %}<section class="dc" data-qa="drawer-roles"><h4>Roles</h4>
 {% if role_error %}<p class="err" role="alert">{{ role_error }}</p>{% endif %}
 <div class="ad-chips">{% for r in held_roles %}<form class="ad-chip" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input type="hidden" name="role" value="{{ r }}"><input type="hidden" name="remove" value="1"><span>{{ r }}@</span><button type="submit" aria-label="Remove the role {{ r }}" title="Remove the role {{ r }}">&times;</button></form>{% else %}<span class="muted">No roles.</span>{% endfor %}</div>

@@ -193,6 +193,24 @@ async def change_role(
     return await _drawer(request, agent_id, role_error=error)
 
 
+@router.post("/agents/{agent_id}/rename", response_class=HTMLResponse)
+async def rename_connector(
+    agent_id: str,
+    request: Request,
+    display_name: str = Form(max_length=60),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """CONNECTOR-RENAME: Ayman changes the shown name of a connector agent (owner session and CSRF). Labels only."""
+    auth.check_csrf(request)
+    agent_id = _id(agent_id)
+    error = None
+    try:
+        await agents.rename_connector(get_db(request), ctx.agent_id, agent_id, display_name)
+    except agents.AgentError as e:
+        error = e.message
+    return await _drawer(request, agent_id, rename_error=error)
+
+
 def _guard(agent_id: str, action: str) -> None:
     if agent_id in agents.PROTECTED_IDS:
         raise HTTPException(

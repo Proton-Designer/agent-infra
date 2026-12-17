@@ -1045,7 +1045,7 @@ class TeamSupervisor:
         self, every: float = REPORT_EVERY_S, collector: host_metrics.Collector | None = None
     ) -> threading.Thread:
         """Its own thread: a slow command or an unreachable hub can never delay the supervisor loop or the heartbeat."""
-        col = collector or host_metrics.Collector()
+        col = collector or host_metrics.Collector(host=self.host)
 
         def loop() -> None:
             while True:

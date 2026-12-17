@@ -138,9 +138,12 @@ def test_collect_survives_every_command_failing_and_is_complete_with_captured_te
         if args[0].endswith("sysctl"):
             return answers.get(args[-1], "")
         return {"vm_stat": VM, "sw_vers": "27.2.1\n", "memory_pressure": "System-wide memory free percentage: 40%", "pmset": "Now drawing from 'AC Power'",
-                "ps": "  10  2000 claude --x\n  11  3000 /x/whisper-server\n"}[args[0].rsplit("/", 1)[-1]]  # fmt: skip
+                "ps": "  10  2000 claude --x\n  11  3000 /x/whisper-server\n", "launchctl": LAUNCHCTL}[args[0].rsplit("/", 1)[-1]]  # fmt: skip
 
-    out = h.Collector(run=run, clock=lambda: 5000.0).collect()
+    out = h.Collector(run=run, clock=lambda: 5000.0, host="mini").collect()
+    assert out["services"] == {
+        "down": ["hub", "brain-mcp", "brain-indexer", "librarian", "tailscaled"]
+    }
     assert (
         out["chip"] == "Apple M6"
         and out["os"] == "macOS 27.2.1"
@@ -196,3 +199,36 @@ def test_no_path_or_argument_text_ever_names_a_process(monkeypatch, args, exe, s
     monkeypatch.setattr(h, "footprint_of", lambda _pid: None)
     run = lambda argv: f"  7  4000 {args}\n" if argv[0].endswith("/ps") else ""  # noqa: E731
     assert [t["name"] for t in h.Collector(run=run).collect()["top"]] == [shown]
+
+
+# ----- CONNECTOR-RENAME: the core LaunchAgents the report says are down
+LAUNCHCTL = "PID\tStatus\tLabel\n74992\t143\tcom.agent-infra.team-supervisor\n-\t0\tcom.agent-infra.librarian\n10765\t0\tcom.agent-infra.neo4j\n53061\t0\tcom.agent-infra.hub-node\n"
+
+
+def test_services_down_is_loaded_and_running_not_just_loaded():
+    got = h.parse_launchctl_list(LAUNCHCTL)
+    assert (
+        got["com.agent-infra.neo4j"] is True and got["com.agent-infra.librarian"] is False
+    )  # '-' = loaded, not running
+    down = h.services_down("mini", got)
+    assert down == [
+        "hub",
+        "brain-mcp",
+        "brain-indexer",
+        "librarian",
+        "tailscaled",
+    ]  # not listed at all = down too
+    assert h.services_down("macbook", got) == []  # hub-node and the supervisor run
+    assert h.services_down("elsewhere", got) is None and h.services_down("mini", {}) is None
+
+
+def test_the_hub_keeps_exactly_the_names_the_supervisor_can_report():
+    from hub.machines import service
+
+    names = {n for core in h.CORE_SERVICES.values() for n, _ in core}
+    assert names == set(service.CORE_NAMES)
+    assert service.clean({"services": {"down": ["neo4j", "rm -rf", 5, "hub"]}})["services"] == {
+        "down": ["hub", "neo4j"]
+    }
+    assert service.clean({"services": {"down": []}})["services"] == {"down": []}
+    assert "services" not in service.clean({"services": "x"})
