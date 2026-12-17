@@ -33,6 +33,12 @@ async def sweep_once(state: Any) -> None:
     await cardtruth.archive_junk(
         state.db
     )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
+    from hub.machines import vitals
+
+    try:  # SELFTEST-SPLIT: a machine silent for an hour is told at once, once; and once when it recovers. Its own guard: a raise here
+        await vitals.sweep(state.db, state)  # must never skip the sweeps after it
+    except Exception:
+        log.exception("machine vitals sweep failed")
     from hub.messages import attachments
 
     await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent

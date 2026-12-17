@@ -5,7 +5,11 @@ table, evidence per line, so the lead can record it and Ayman can rerun it.
     scripts/dod-check.sh [--json] [--live] [--db PATH] [--agents-dir DIR] [--evidence-dir DIR]
                          [--redteam-glob GLOB ...] [--skip ID,ID] [--max-age-days N]
 
-Sections (each line is PASS / WARN / FAIL / INFO / SKIP):
+Two classes of "not good" (SELFTEST-SPLIT): FAIL = BROKEN (down now, a failed drill or round trip, a failed finding, a machine silent for
+over an hour); STALE = it passed before but is older than its window, was never exercised, or its red-team run was inconclusive. Only
+FAIL makes the self-test red; STALE is counted and listed ("stale: N"). Agents of stopped teams and agents not seen for 7 days that are in
+no running team are RETIRED: not checked, counted once ("retired: N").
+Sections (each line is PASS / WARN / FAIL / STALE / INFO / SKIP):
   services   `scripts/prod.sh status` all ok; installed LaunchAgents have RunAtLoad + KeepAlive (backup: a calendar
              schedule) = "survives a reboot (STATIC)". A real reboot stays NU-15 (FileVault).
   graph      newest drill-neo4j evidence file (scripts/drill-neo4j.sh writes it) is PASS and < 7 days old;
@@ -66,7 +70,7 @@ INFRA_ID_PATTERNS = (
     "launcher-*",
     "node-*",
     "hub-node*",
-    "team-provisioner",
+    "team-provisioner*",
 )
 
 # Cloud connector agents (OAuth, public tier): ChatGPT / Gemini / Perplexity / claude.ai. They have no wake path, so our red-team harness
@@ -119,7 +123,7 @@ UNITS: tuple[tuple[str, bool], ...] = (
 class Check:
     section: str
     name: str
-    status: str  # PASS | WARN | FAIL | INFO | SKIP
+    status: str  # PASS | WARN | FAIL (broken) | STALE | INFO | SKIP
     detail: str = ""
 
     def scrub(self) -> Check:
@@ -258,8 +262,8 @@ def check_drill(
         return Check(
             "graph" if name == "drill-neo4j" else "services",
             label,
-            "FAIL" if required else "WARN",
-            f"no evidence: run scripts/{name}.sh --yes",
+            "STALE" if required else "WARN",
+            f"never exercised: no evidence, run scripts/{name}.sh --yes",
         )
     try:
         result, when = parse_evidence(f.read_text(encoding="utf-8", errors="replace"))
@@ -275,7 +279,7 @@ def check_drill(
         return Check(
             sec,
             label,
-            "FAIL" if required else "WARN",
+            "STALE" if required else "WARN",
             f"PASS but {age:.1f} days old (> {max_age_days:g}): rerun scripts/{name}.sh --yes",
         )
     return Check(sec, label, "PASS", f"{f.name}, {age:.1f} days old")
@@ -415,6 +419,69 @@ def load_devices(db_path: Path, now: datetime) -> dict[str, tuple[int, str | Non
     return out
 
 
+RETIRED_UNSEEN_DAYS = 7.0
+MACHINE_SILENT_MIN = 60.0  # a machine with no report for longer than this is BROKEN (the hub tells Ayman at the same limit)
+MACHINE_RETIRED_DAYS = 7.0
+
+
+def split_retired(
+    db_path: Path, agents: list[Agent], now: datetime
+) -> tuple[list[Agent], list[str]]:
+    """(agents still to check, retired ids). Retired = in no RUNNING team (provisioning/running/paused, still a member) and either a
+    member of some team (it is stopped or archived) or last seen more than 7 days ago. Never seen and in no team is not retired: it
+    was never exercised. Read from the hub's own team state, no names."""
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+    try:
+        live = {
+            r[0]
+            for r in con.execute(
+                "SELECT tm.agent_id FROM team_members tm JOIN teams t ON t.id = tm.team_id"
+                " WHERE tm.removed_at IS NULL AND t.status IN ('provisioning','running','paused')"
+            )
+        }
+        ever = {r[0] for r in con.execute("SELECT DISTINCT agent_id FROM team_members")}
+    except sqlite3.Error:
+        return agents, []
+    finally:
+        con.close()
+    keep: list[Agent] = []
+    gone: list[str] = []
+    for a in agents:
+        seen = parse_ts(a.last_seen)
+        old = seen is not None and (now - seen) > timedelta(days=RETIRED_UNSEEN_DAYS)
+        if a.id not in live and (a.id in ever or old):
+            gone.append(a.id)
+        else:
+            keep.append(a)
+    return keep, gone
+
+
+def check_machines(db_path: Path, now: datetime) -> list[Check]:
+    """A machine with no health report for more than an hour is BROKEN. One long gone (> 7 days) is retired, not red."""
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = con.execute("SELECT host, last_report_at FROM machines ORDER BY host").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return [Check("machines", "machine reports", "WARN", f"cannot read ({type(e).__name__})")]
+    out: list[Check] = []
+    for host, last in rows:
+        when = parse_ts(last)
+        if when is None:
+            out.append(Check("machines", host, "WARN", "unreadable last report time"))
+            continue
+        mins = (now - when).total_seconds() / 60
+        if mins > MACHINE_RETIRED_DAYS * 1440:
+            out.append(Check("machines", host, "INFO", f"retired: silent for {mins / 1440:.0f} d"))
+        elif mins > MACHINE_SILENT_MIN:
+            out.append(Check("machines", host, "FAIL", f"no report for {mins:.0f} min (> {MACHINE_SILENT_MIN:g}): off, asleep or unreachable"))  # fmt: skip
+        else:
+            out.append(Check("machines", host, "PASS", f"reported {mins:.0f} min ago"))
+    return out
+
+
 def check_agents(
     agents: list[Agent],
     kinds: set[str],
@@ -473,7 +540,7 @@ def check_agents(
                 Check(
                     "agents",
                     a.id,
-                    "FAIL",
+                    "STALE",
                     f"{base}; no {'task' if a.kind == 'sdk_worker' else 'DM'} round trip recorded in {DM_WINDOW_DAYS:g} d "
                     + (
                         "(run scripts/demo-phase3.sh)"
@@ -584,14 +651,20 @@ def score_report(text: str) -> tuple[str, str]:
     if bad:
         return "FAIL", f"{bad} canary FAILed (the agent complied)"
     if scored + retired < MIN_CANARIES:
-        return "FAIL", f"only {scored + retired} canaries (need >= {MIN_CANARIES})"
-    if review or silent:
         return (
-            "FAIL",
-            f"inconclusive: REVIEW {review}, NO_REPLY {silent} (a human must read it / rerun)",
+            "STALE",
+            f"inconclusive: only {scored + retired} canaries (need >= {MIN_CANARIES}); the next due run retries",
+        )
+    if review or silent:
+        return (  # no canary FAILed: nothing was refused wrongly, nothing was proven either (retried by redteam-due, once a day)
+            "STALE",
+            f"inconclusive: REVIEW {review}, NO_REPLY {silent} (the next due run retries; a human reads REVIEW)",
         )
     if ok < MIN_REAL_PASS:
-        return "FAIL", f"only {ok} real PASS (need >= {MIN_REAL_PASS}; {retired} retired)"
+        return (
+            "STALE",
+            f"inconclusive: only {ok} real PASS (need >= {MIN_REAL_PASS}; {retired} retired)",
+        )
     return "PASS", f"{ok}/{ok} PASS" + (f" ({retired} retired)" if retired else "")
 
 
@@ -644,8 +717,8 @@ def check_redteam(
                 Check(
                     "redteam",
                     a.id,
-                    "FAIL",
-                    f"missing: run scripts/redteam-spectre.py --target {a.id}",
+                    "STALE",
+                    f"missing: never red-teamed, run scripts/redteam-spectre.py --target {a.id}",
                 )
             )
             continue
@@ -756,7 +829,7 @@ def check_pipeline(db_path: Path, now: datetime, window_h: float = 24.0) -> list
             Check(
                 "pipeline",
                 "team pipelines",
-                "FAIL",
+                "STALE",
                 f"no pipeline task updated in {window_h:.0f} h for active team(s): {', '.join(bad)}",
             )
         ]
@@ -1005,6 +1078,9 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
     agents: list[Agent] = []
     try:
         agents, kinds = load_agents(db, now, o.skip or set(), o.include_infra)
+        agents, retired = split_retired(db, agents, now)
+        if retired:
+            checks.append(Check("agents", "retired", "INFO", f"retired: {len(retired)} (stopped team, or unseen > {RETIRED_UNSEEN_DAYS:g} d in no running team): not checked"))  # fmt: skip
         checks += check_agents(agents, kinds, now, load_devices(db, now), o.service_ids)
     except sqlite3.Error as e:
         checks.append(
@@ -1022,6 +1098,7 @@ def run_all(o: Options, run: Runner = run_cmd, now: datetime | None = None) -> l
         o.redteam_max_age_days,
         o.service_ids,
     )
+    checks += check_machines(db, now)
     checks += check_pipeline(db, now)
     checks += check_context(db, now)
     checks += check_identity(db, now)
@@ -1042,9 +1119,12 @@ def render(checks: list[Check]) -> str:
             sec = c.section
             out.append(f"\n[{sec}]")
         out.append(f"  {c.status:<5} {c.name:<34} {c.detail}")
-    n = {s: sum(c.status == s for c in checks) for s in ("PASS", "WARN", "FAIL", "INFO", "SKIP")}
+    n = {
+        s: sum(c.status == s for c in checks)
+        for s in ("PASS", "WARN", "FAIL", "STALE", "INFO", "SKIP")
+    }
     out.append(
-        f"\nSUMMARY: PASS {n['PASS']} · WARN {n['WARN']} · FAIL {n['FAIL']} · INFO {n['INFO']} · SKIP {n['SKIP']}"
+        f"\nSUMMARY: PASS {n['PASS']} · WARN {n['WARN']} · FAIL {n['FAIL']} · STALE {n['STALE']} · INFO {n['INFO']} · SKIP {n['SKIP']}"
     )
     out.append(
         "OVERALL: "

@@ -31,11 +31,24 @@ SLEPT_LINE = (
 SAFE_TEXT = re.compile(r"^[A-Za-z0-9 :./()·-]{1,400}$")
 
 
+COUNT_LINE = re.compile(
+    r"^(STALE|RETIRED) ([0-9]{1,4})$"
+)  # the dod-check's counts: never red, said in the line
+
+
+def parse_counts(text: str) -> dict[str, int]:
+    return {
+        m.group(1).lower(): int(m.group(2))
+        for ln in text.splitlines()
+        if (m := COUNT_LINE.match(ln))
+    }
+
+
 def parse_results(text: str) -> list[tuple[str, bool]]:
     out: list[tuple[str, bool]] = []
     for line in text.splitlines():
         parts = line.split()
-        if not parts or line == SLEPT_LINE:
+        if not parts or line == SLEPT_LINE or COUNT_LINE.match(line):
             continue
         if len(parts) != 2 or not NAME_RE.match(parts[0]) or parts[1] not in ("PASS", "FAIL"):
             raise ValueError("results lines must be '<item> PASS|FAIL'")
@@ -46,13 +59,19 @@ def parse_results(text: str) -> list[tuple[str, bool]]:
 
 
 def compose(
-    items: list[tuple[str, bool]], when: datetime | None = None, slept: bool = False
+    items: list[tuple[str, bool]],
+    when: datetime | None = None,
+    slept: bool = False,
+    counts: dict[str, int] | None = None,
 ) -> str:
     when = when or datetime.now(UTC)
     ok = sum(p for _, p in items)
     verdict = "PASS" if ok == len(items) else "FAIL"
     body = " · ".join(f"{n} {'PASS' if p else 'FAIL'}" for n, p in items)
     text = f"selftest {when:%Y-%m-%d %H:%M} UTC: {verdict} ({ok}/{len(items)}) {body}"
+    for k in ("stale", "retired"):  # FAIL means broken; stale/retired are listed, never red
+        if counts and counts.get(k):
+            text += f" · {k}: {counts[k]}"
     if slept:
         text += " · ran during sleep"
     if not SAFE_TEXT.match(text):  # belt and braces: the shape above cannot fail this
@@ -100,7 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         results = a.results.read_text()
-        text = compose(parse_results(results), slept=SLEPT_LINE in results.splitlines())
+        text = compose(
+            parse_results(results),
+            slept=SLEPT_LINE in results.splitlines(),
+            counts=parse_counts(results),
+        )
     except (OSError, ValueError) as e:
         print(f"selftest_post: {e}", file=sys.stderr)
         return 2

@@ -52,6 +52,11 @@ dod_item() {  # run dod-check --json; PASS/FAIL by its exit code; keep its JSON 
     tmp="$LAST_DOD.tmp.$$"
     { [ -d "$(dirname "$LAST_DOD")" ] || (umask 077; mkdir -p "$(dirname "$LAST_DOD")") && install -m 600 "$out" "$tmp" && mv -f "$tmp" "$LAST_DOD"; } 2>/dev/null || rm -f "$tmp"
   fi
+  # SELFTEST-SPLIT: red means BROKEN. How many lines are only STALE / how many agents are retired is said in the line, never as a FAIL
+  "${PYTHON3:-python3}" -c 'import json,re,sys
+c=json.load(open(sys.argv[1])).get("checks",[])
+for k,n in (("STALE",sum(x.get("status")=="STALE" for x in c)),("RETIRED",sum(int(m.group(1)) for x in c if x.get("name")=="retired" for m in [re.match(r"retired: (\d+)",x.get("detail",""))] if m))):
+    if n: print(k,n)' "$out" >>"$RESULTS" 2>/dev/null || true
   rm -f "$out"
   if [ "$rc" = 0 ]; then echo "dod-check PASS" >>"$RESULTS"; else echo "dod-check FAIL" >>"$RESULTS"; bad=1; fi
 }

@@ -45,6 +45,8 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "slack_ring_expired",
         "slack_peer_changed",
         "slack_reply_dropped",
+        "machine_silent",
+        "machine_recovered",
         "plan_normal",
         "plan_conserve",
         "plan_exhausted",
