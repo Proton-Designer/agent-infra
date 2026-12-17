@@ -94,13 +94,18 @@ def test_the_probe_goes_to_live_agents_of_running_teams_and_the_named_ones_only(
         )
     con.commit()
     who, skipped = sw.pick(path, NOW)
-    assert who == ["jarvis-orch", "librarian", "run-eng", "team-provisioner-mac"]
+    assert who == [
+        "jarvis-orch",
+        "librarian",
+        "run-eng",
+    ]  # a provisioner is a supervisor: no DM, ever
     assert skipped == {
         "idle-eng": "not live",
         "done-eng": "has a round trip already",
         "paused-eng": "its team is not running",
     }
     for never in (
+        "team-provisioner-mac",
         "voice-agent",
         "spectre",
         "oauth-claude-ai-1",
@@ -143,41 +148,79 @@ def test_busy_names_a_busy_member_agent_or_working_task_and_ignores_old_signs(wo
     con.execute("UPDATE tasks SET state='completed'")
     con.commit()
     assert sw.busy(path, NOW) is None
+    # Ayman is in a session: a message from him in the last 30 min, or his console presence
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('am','room-general','ayman','text','x',?)",
+        (stamp(45),),
+    )
+    con.commit()
+    assert sw.busy(path, NOW) is None  # 45 min ago: not active
+    con.execute("UPDATE messages SET created_at=? WHERE id='am'", (stamp(10),))
+    con.commit()
+    assert sw.busy(path, NOW) == "Ayman is active"
+    con.execute("UPDATE messages SET created_at=? WHERE id='am'", (stamp(300),))
+    con.execute(
+        "INSERT OR REPLACE INTO presence(agent_id, status, heartbeat_at) VALUES ('ayman','idle',?)",
+        (stamp(5),),
+    )
+    con.commit()
+    assert sw.busy(path, NOW) == "Ayman is active"
 
 
 # ------------------------------------------------------------------ the round trip against a fake hub
 class FakeHub:
-    def __init__(self, db: Path, answer: set[str]) -> None:
-        self.db, self.answer, self.got = db, answer, []
+    """A loopback hub: stores the probe DM like the real one (returns its id and seq) and then behaves per agent: `answer` replies,
+    `read` moves the read cursor past it, `displayed` reports it displayed, `acked` acks it; anyone else leaves it alone."""
+
+    def __init__(self, db: Path, answer=(), read=(), displayed=(), acked=()) -> None:
+        self.db, self.got = db, []
+        self.answer, self.read, self.displayed, self.acked = (
+            set(answer),
+            set(read),
+            set(displayed),
+            set(acked),
+        )
         outer = self
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n))
-                agent_id = self.path.split("/")[3]
+                who = self.path.split("/")[3]
                 outer.got.append((self.path, self.headers.get("Authorization"), body))
-                if (
-                    agent_id in outer.answer
-                ):  # the agent's one-word answer, sent into the DM room with selftest
-                    con = sqlite3.connect(outer.db)
-                    con.execute("PRAGMA busy_timeout=5000")
+                room, mid = f"dm-selftest-{who}", f"probe-{who}"
+                con = sqlite3.connect(outer.db)
+                con.execute("PRAGMA busy_timeout=5000")
+                cur = con.execute(
+                    "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
+                    (mid, room, "selftest", "text", body["body"], sw.iso(datetime.now(UTC))),
+                )
+                seq = cur.lastrowid
+                if who in outer.answer:
                     con.execute(
                         "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
-                        (
-                            f"ans-{agent_id}",
-                            f"dm-selftest-{agent_id}",
-                            agent_id,
-                            "text",
-                            "ok",
-                            sw.iso(datetime.now(UTC)),
-                        ),
+                        (f"ans-{who}", room, who, "text", "ok", sw.iso(datetime.now(UTC))),
                     )
-                    con.commit()
-                    con.close()
+                if who in outer.read:
+                    con.execute(
+                        "UPDATE members SET last_read_seq=? WHERE room_id=? AND agent_id=?",
+                        (seq, room, who),
+                    )
+                if who in outer.displayed:
+                    con.execute(
+                        "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
+                        (f"displayed:{who}", json.dumps([mid]), sw.iso(datetime.now(UTC))),
+                    )
+                if who in outer.acked:
+                    con.execute(
+                        "INSERT INTO acks(message_id, agent_id, at) VALUES (?,?,?)",
+                        (mid, who, sw.iso(datetime.now(UTC))),
+                    )
+                con.commit()
+                con.close()
                 self.send_response(201)
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps({"id": mid, "seq": seq}).encode())
 
             def log_message(self, *a):
                 pass
@@ -200,40 +243,55 @@ def probe_world(world):
     return path
 
 
-def test_the_probe_sends_the_fixed_text_records_who_answered_and_fails_on_silence(
+def test_the_probe_says_no_reply_is_needed_and_counts_a_reply_or_a_read_but_not_silence(
     world, tmp_path, monkeypatch
 ):
-    path = probe_world(world)
+    path, con = world
+    for a in ("alice", "bob", "carol", "dave"):
+        agent(con, a)
+        dm_room(con, "selftest", a)
+    team(con, "t1", "running", ["alice", "bob", "carol", "dave"])
+    con.commit()
     monkeypatch.setenv("HUB_TOKEN_SELFTEST", "ahk_TESTTOKEN_do_not_leak_123")
-    hub = FakeHub(path, answer={"alice"})
+    hub = FakeHub(path, answer={"alice"}, read={"bob"})  # carol and dave never touch it
     try:
         rc = sw.probe(path, hub.url, 1.0, False, tmp_path / "ev")
     finally:
         hub.close()
-    assert rc == 1  # bob stayed silent
-    assert sorted(p for p, _, _ in hub.got) == ["/v1/dm/alice/messages", "/v1/dm/bob/messages"]
+    assert rc == 1  # carol and dave: delivered but never read
+    assert sorted(p for p, _, _ in hub.got) == [
+        f"/v1/dm/{a}/messages" for a in ("alice", "bob", "carol", "dave")
+    ]
     assert {b["body"] for _, _, b in hub.got} == {sw.PROBE_TEXT}  # fixed, content-free
+    assert "No reply" in sw.PROBE_TEXT and "reply to this" not in sw.PROBE_TEXT.lower()
     assert all(a == "Bearer ahk_TESTTOKEN_do_not_leak_123" for _, a, _ in hub.got)
     [ev] = list((tmp_path / "ev").glob("roundtrip-probe-*.txt"))
     lines = ev.read_text().splitlines()
-    assert lines[0] == "RESULT: FAIL" and "alice replied" in lines and "bob silent" in lines
+    assert lines[0] == "RESULT: FAIL"
+    assert {"alice replied", "bob read", "carol unread", "dave unread"} <= set(lines)
     assert "ahk_" not in ev.read_text()
 
 
-def test_everyone_answering_is_a_pass_and_a_dry_run_sends_nothing(
-    world, tmp_path, monkeypatch, capsys
+def test_displayed_acked_or_read_each_prove_the_probe_was_read_and_all_of_them_pass(
+    world, tmp_path, monkeypatch
 ):
-    path = probe_world(world)
+    path, con = world
+    for a in ("alice", "bob", "carol"):
+        agent(con, a)
+        dm_room(con, "selftest", a)
+    team(con, "t1", "running", ["alice", "bob", "carol"])
+    con.commit()
     monkeypatch.setenv("HUB_TOKEN_SELFTEST", "tok")
-    hub = FakeHub(path, answer={"alice", "bob"})
+    hub = FakeHub(path, read={"alice"}, displayed={"bob"}, acked={"carol"})
     try:
-        assert sw.probe(path, hub.url, 0.0, True, tmp_path / "ev") == 0
-        assert hub.got == [] and not (tmp_path / "ev").exists()  # dry run
+        assert sw.probe(path, hub.url, 0.0, True, tmp_path / "ev") == 0  # dry run sends nothing
+        assert hub.got == [] and not (tmp_path / "ev").exists()
         assert sw.probe(path, hub.url, 10.0, False, tmp_path / "ev") == 0
     finally:
         hub.close()
     [ev] = list((tmp_path / "ev").glob("roundtrip-probe-*.txt"))
-    assert ev.read_text().splitlines()[0] == "RESULT: PASS"
+    lines = ev.read_text().splitlines()
+    assert lines[0] == "RESULT: PASS" and {"alice read", "bob read", "carol read"} <= set(lines)
 
 
 def test_nobody_to_probe_is_not_a_failure_no_token_is_exit_2_and_the_url_must_be_safe(

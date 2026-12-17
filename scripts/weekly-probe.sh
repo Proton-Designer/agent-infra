@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SELFTEST-EXERCISE: the weekly DM round trip (Monday 10:30, a LaunchAgent: integrations/launchd/install-weekly.sh). See selftest_weekly.py:
-# a content-free one-word probe to each LIVE agent that has no round trip in the last 5 days; waits up to 10 min for the answers and writes
-# the evidence file dod-check's friends read. Exit 0 = all answered (or nobody to probe), 1 = silent or failed sends, 2 = not set up.
+# a content-free probe (no reply asked) to each LIVE agent that has no round trip in the last 5 days; waits up to 10 min for the hub to see it
+# READ (read cursor, displayed, ack) or answered, and writes the evidence file. Exit 0 = all read or answered (or nobody to probe), 1 = unread or failed sends, 2 = not set up.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 SECURITY="${SECURITY:-security}"

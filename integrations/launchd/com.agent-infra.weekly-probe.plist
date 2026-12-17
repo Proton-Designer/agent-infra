@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Weekly DM round trip (SELFTEST-EXERCISE): Monday 10:30 runs scripts/weekly-probe.sh: a content-free one-word DM to each LIVE agent with
+<!-- Weekly DM round trip (SELFTEST-EXERCISE): Monday 10:30 runs scripts/weekly-probe.sh: a content-free DM (no reply asked) to each LIVE agent with
      no round trip in 5 days (daytime, so nobody is woken at night). No KeepAlive: a job. Token: Keychain item agent-hub-selftest.
      Install: integrations/launchd/install-weekly.sh -->
 <plist version="1.0">

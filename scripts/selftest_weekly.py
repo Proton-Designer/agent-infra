@@ -9,9 +9,12 @@
 answer is the send; the hub's own messages are the record, dod-check reads those. Who is probed: a permanent, non-revoked claude_code agent
 that is a member of a RUNNING team, or jarvis-orch, librarian, team-provisioner-*; only when it is live (a heartbeat in the last 90 min) and
 has no round trip in the last 5 days already (so a healthy agent is not woken for nothing). Never: connectors, voice, Spectre, revoked or
-retired agents, members of paused or stopped teams, service and plumbing identities. The probe text is fixed (no hub content, no ids).
+retired agents, members of paused or stopped teams, service and plumbing identities, supervisors and provisioners (no LLM: their liveness
+is their machine/presence reports, never a DM). The probe text is fixed (no hub content, no ids) and says plainly that NO REPLY is needed.
+A probe counts as a round trip when the hub sees it DELIVERED AND READ by the agent (its read cursor passed it, a displayed/channel record
+names it, or an ack), or when the agent answers it: an agent that rightly does not obey a peer's message is not a failure.
 The token is HUB_TOKEN_SELFTEST (environment only, never argv, never printed); the hub URL must be https or loopback http.
-Evidence: <drills>/roundtrip-probe-<UTC>.txt, first line `RESULT: PASS|FAIL`, then one `<agent> replied|silent|sent` line each."""
+Evidence: <drills>/roundtrip-probe-<UTC>.txt, first line `RESULT: PASS|FAIL`, then one `<agent> replied|read|unread|send-failed` line each."""
 
 from __future__ import annotations
 
@@ -32,12 +35,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dod_check  # noqa: E402  (the same service / plumbing classification the check itself uses)
 
-PROBE_TEXT = (
-    "Weekly self-test probe (automatic, nothing to do): reply to this DM with the single word ok."
-)
+PROBE_TEXT = "Weekly self-test probe (automatic). No reply and no action are needed: the hub only checks that this message reached you and was read."
 LIVE_MIN = 90  # a heartbeat this recent = live
 HAVE_TRIP_DAYS = 5.0  # a round trip this recent = nothing to probe
-ALWAYS = ("jarvis-orch", "librarian", "team-provisioner-*")
+ALWAYS = ("jarvis-orch", "librarian")
+NO_LLM = ("team-provisioner*",)  # supervisors: alive = their machine reports, not a DM
+AYMAN_ACTIVE_MIN = 30  # the reboot drill never runs within this long of Ayman being active
 BUSY_STATES = ("busy", "compacting")
 BUSY_WINDOW_MIN = 10
 WORKING_WINDOW_MIN = 15
@@ -79,6 +82,18 @@ def busy(db: Path, now: datetime) -> str | None:
             (iso(now - timedelta(minutes=WORKING_WINDOW_MIN)),),
         ).fetchone():
             return "a task is being worked on"
+        mins = iso(now - timedelta(minutes=AYMAN_ACTIVE_MIN))
+        if (
+            con.execute(
+                "SELECT 1 FROM messages WHERE sender_id = 'ayman' AND created_at >= ? LIMIT 1",
+                (mins,),
+            ).fetchone()
+            or con.execute(
+                "SELECT 1 FROM presence WHERE agent_id = 'ayman' AND heartbeat_at >= ? LIMIT 1",
+                (mins,),
+            ).fetchone()
+        ):
+            return "Ayman is active"
         return None
     finally:
         con.close()
@@ -114,7 +129,11 @@ def pick(db: Path, now: datetime) -> tuple[list[str], dict[str, str]]:
             (trip_since, trip_since),
         ):
             aid = a["id"]
-            if dod_check.is_plumbing(aid) or dod_check.is_service(aid):
+            if (
+                dod_check.is_plumbing(aid)
+                or dod_check.is_service(aid)
+                or any(fnmatch.fnmatchcase(aid, p) for p in NO_LLM)
+            ):
                 continue
             named = any(fnmatch.fnmatchcase(aid, p) for p in ALWAYS)
             if not named and aid not in every_member:
@@ -139,7 +158,8 @@ def check_url(url: str) -> str:
     raise SystemExit("selftest_weekly: the hub URL must be https or loopback http")
 
 
-def send_dm(hub: str, token: str, agent: str) -> bool:
+def send_dm(hub: str, token: str, agent: str) -> dict | None:
+    """The hub's answer ({id, seq, ...}) or None when the send failed."""
     req = urllib.request.Request(
         f"{hub}/v1/dm/{agent}/messages",
         data=json.dumps({"body": PROBE_TEXT}).encode(),
@@ -148,9 +168,12 @@ def send_dm(hub: str, token: str, agent: str) -> bool:
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as r:  # noqa: S310 (scheme checked above)
-            return 200 <= r.status < 300
-    except (urllib.error.URLError, OSError):
-        return False
+            if not 200 <= r.status < 300:
+                return None
+            got = json.loads(r.read() or b"{}")
+            return got if isinstance(got, dict) else {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
 
 
 def answered(db: Path, agent: str, since: str) -> bool:
@@ -165,6 +188,34 @@ def answered(db: Path, agent: str, since: str) -> bool:
             ).fetchone()
             is not None
         )
+    finally:
+        con.close()
+
+
+def read_by(db: Path, agent: str, msg_id: str) -> bool:
+    """The hub saw the probe DELIVERED AND READ by `agent`: its read cursor in that DM passed it, its session reported it displayed
+    (hub_state displayed:<agent>), or it acked it."""
+    con = connect(db)
+    try:
+        m = con.execute("SELECT room_id, seq FROM messages WHERE id = ?", (msg_id,)).fetchone()
+        if m is None:
+            return False
+        if con.execute(
+            "SELECT 1 FROM members WHERE room_id = ? AND agent_id = ? AND last_read_seq >= ?",
+            (m["room_id"], agent, m["seq"]),
+        ).fetchone():
+            return True
+        if con.execute(
+            "SELECT 1 FROM acks WHERE message_id = ? AND agent_id = ?", (msg_id, agent)
+        ).fetchone():
+            return True
+        row = con.execute(
+            "SELECT value FROM hub_state WHERE key = ?", (f"displayed:{agent}",)
+        ).fetchone()
+        try:
+            return bool(row) and msg_id in json.loads(row["value"])
+        except ValueError:
+            return False
     finally:
         con.close()
 
@@ -189,20 +240,24 @@ def probe(db: Path, hub: str, wait_s: float, dry: bool, out: Path) -> int:
         print("selftest_weekly: no HUB_TOKEN_SELFTEST", file=sys.stderr)
         return 2
     started = iso(now)
-    state = {a: ("sent" if send_dm(hub, token, a) else "send-failed") for a in who}
+    sent = {a: send_dm(hub, token, a) for a in who}
+    state = {a: ("sent" if r is not None else "send-failed") for a, r in sent.items()}
     deadline = time.time() + wait_s
     while time.time() < deadline and any(s == "sent" for s in state.values()):
         for a, s in state.items():
-            if s == "sent" and answered(db, a, started):
+            if s != "sent":
+                continue
+            if answered(db, a, started):
                 state[a] = "replied"
+            elif read_by(db, a, str((sent[a] or {}).get("id") or "")):
+                state[a] = "read"
         if any(s == "sent" for s in state.values()):
             time.sleep(5)
     lines = [
-        f"{a} {'replied' if s == 'replied' else 'silent' if s == 'sent' else s}"
-        for a, s in state.items()
-    ]
+        f"{a} {'unread' if s == 'sent' else s}" for a, s in state.items()
+    ]  # replied | read | unread | send-failed
     lines += [f"{a} skipped: {why}" for a, why in skipped.items()]
-    ok = all(s == "replied" for s in state.values())
+    ok = all(s in ("replied", "read") for s in state.values())
     path = evidence(out, datetime.now(UTC), lines, ok)
     print(f"selftest_weekly: {'PASS' if ok else 'FAIL'}; evidence {path.name}")
     return 0 if ok else 1

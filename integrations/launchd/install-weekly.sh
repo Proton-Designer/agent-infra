@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Weekly self-test LaunchAgents (SELFTEST-EXERCISE): weekly-drills (Sunday 04:00: graph rebuild drill; simulated reboot drill only when the
-# team is quiet) and weekly-probe (Monday 10:30: one-word DM to each live agent without a round trip). Both use the Keychain item the daily
+# team is quiet) and weekly-probe (Monday 10:30: content-free DM (no reply asked) to each live agent without a round trip). Both use the Keychain item the daily
 # self-test uses (agent-hub-selftest), nothing new to create.
 #   integrations/launchd/install-weekly.sh              PRINTS what it would do and changes NOTHING
 #   integrations/launchd/install-weekly.sh --load       renders both plists into ~/Library/LaunchAgents and bootstraps them
@@ -19,7 +19,7 @@ case "${1:-}" in
     cat <<TXT
 Weekly self-test jobs: nothing was changed. --load installs:
   com.agent-infra.weekly-drills  Sunday 04:00   scripts/weekly-drills.sh  (graph rebuild drill; reboot drill only when no team member is busy)
-  com.agent-infra.weekly-probe   Monday 10:30   scripts/weekly-probe.sh   (one-word DM to each live agent with no round trip in 5 days)
+  com.agent-infra.weekly-probe   Monday 10:30   scripts/weekly-probe.sh   (content-free DM (no reply asked) to each live agent with no round trip in 5 days)
 Needs the Keychain item agent-hub-selftest (the daily self-test's). Logs: ~/Library/Logs/agent-infra/weekly-*.log
 TXT
     ;;
