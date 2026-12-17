@@ -37,6 +37,9 @@ async def sweep_once(state: Any) -> None:
 
     try:  # SELFTEST-SPLIT: a machine silent for an hour is told at once, once; and once when it recovers. Its own guard: a raise here
         await vitals.sweep(state.db, state)  # must never skip the sweeps after it
+        await vitals.sweep_services(
+            state.db, state
+        )  # CONNECTOR-RENAME: a core service down over 5 minutes
     except Exception:
         log.exception("machine vitals sweep failed")
     from hub.messages import attachments

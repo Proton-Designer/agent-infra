@@ -216,3 +216,26 @@ async def test_several_services_down_together_are_one_notice(hub):
     await svc_run(hub, NOW, ["neo4j", "brain-mcp"])
     await svc_run(hub, NOW + timedelta(minutes=6), ["neo4j", "brain-mcp"])
     assert len(await svc_alerts(hub)) == 2  # one owner notice + one #ops line, not one per service
+
+
+async def test_a_failed_service_notice_is_retried_and_a_sent_one_never_repeats(hub, monkeypatch):
+    from hub.messages import system_posts
+
+    real, boom = system_posts.notify_owner, {"on": True}
+
+    async def flaky(*a, **kw):
+        if boom["on"]:
+            raise RuntimeError("no notice")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(system_posts, "notify_owner", flaky)
+    await svc_run(hub, NOW, ["librarian"])
+    with pytest.raises(RuntimeError):
+        await svc_run(hub, NOW + timedelta(minutes=6), ["librarian"])
+    assert await svc_alerts(hub) == []
+    boom["on"] = False
+    await svc_run(hub, NOW + timedelta(minutes=7), ["librarian"])
+    told = await svc_alerts(hub)
+    assert len(told) == 2
+    await svc_run(hub, NOW + timedelta(minutes=8), ["librarian"])
+    assert await svc_alerts(hub) == told

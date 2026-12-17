@@ -138,9 +138,12 @@ def test_collect_survives_every_command_failing_and_is_complete_with_captured_te
         if args[0].endswith("sysctl"):
             return answers.get(args[-1], "")
         return {"vm_stat": VM, "sw_vers": "27.2.1\n", "memory_pressure": "System-wide memory free percentage: 40%", "pmset": "Now drawing from 'AC Power'",
-                "ps": "  10  2000 claude --x\n  11  3000 /x/whisper-server\n"}[args[0].rsplit("/", 1)[-1]]  # fmt: skip
+                "ps": "  10  2000 claude --x\n  11  3000 /x/whisper-server\n", "launchctl": LAUNCHCTL}[args[0].rsplit("/", 1)[-1]]  # fmt: skip
 
-    out = h.Collector(run=run, clock=lambda: 5000.0).collect()
+    out = h.Collector(run=run, clock=lambda: 5000.0, host="mini").collect()
+    assert out["services"] == {
+        "down": ["hub", "brain-mcp", "brain-indexer", "librarian", "tailscaled"]
+    }
     assert (
         out["chip"] == "Apple M6"
         and out["os"] == "macOS 27.2.1"

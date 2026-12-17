@@ -81,7 +81,7 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
                 "SELECT key, value FROM hub_state WHERE key LIKE ?", (f"{SERVICE_KEY}{host}:%",)
             )
         }
-        due, back = [], []
+        due, back, gone = [], [], []
         for name in sorted(down):
             if name not in kept:
                 await _set(db, f"{SERVICE_KEY}{host}:{name}", f"seen:{at.timestamp()}")
@@ -90,19 +90,23 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
                 and at.timestamp() - float(kept[name][5:]) > SERVICE_DOWN_S
             ):
                 due.append(name)
-                await _set(db, f"{SERVICE_KEY}{host}:{name}", f"told:{at.timestamp()}")
         for name, val in kept.items():
-            if name not in down:
-                await _delete(db, f"{SERVICE_KEY}{host}:{name}")
-                if val.startswith("told:"):
-                    back.append(name)
+            if name in down:
+                continue
+            (back if val.startswith("told:") else gone).append(
+                name
+            )  # a blip told nobody: nothing to recover
         label = names.get(host, host)
-        if due:
+        if due:  # told first, remembered after: a failed notice is retried next tick, a sent one never repeats
             await _tell(db, notifier, host, "service_down",
                         f"On {label}, {', '.join(due)} {'has' if len(due) == 1 else 'have'} not been running for over 5 minutes.")  # fmt: skip
+            for name in due:
+                await _set(db, f"{SERVICE_KEY}{host}:{name}", f"told:{at.timestamp()}")
         if back:
             await _tell(db, notifier, host, "service_recovered",
                         f"On {label}, {', '.join(back)} {'is' if len(back) == 1 else 'are'} running again.")  # fmt: skip
+        for name in [*back, *gone]:
+            await _delete(db, f"{SERVICE_KEY}{host}:{name}")
 
 
 async def _set(db: Any, key: str, value: str) -> None:
