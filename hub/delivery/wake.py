@@ -24,6 +24,12 @@ Who may configure what: see `WakePolicy.authorize`.
                    #ops with the reason. Lapse detection: if the agent has not read after a ring for 20 minutes (no cursor advance, no
                    heartbeat), ONE #ops alert says its doorbell may have lapsed; it resets when the agent reads. ADMIN-configured only,
                    also for public-tier agents (this is the only wake type a public-tier agent may have besides `none`).
+  webhook          (MUSE-HUB) ONE JSON POST to an https URL, `target = {url, token_item}`: how an agent that builds its own MCP client
+                   (Meta Muse) is rung with no polling. Body is the fixed text {"message": "You have new mail on the Agent Hub. Read
+                   your hub inbox."} (no content, no ids); header `Authorization: Bearer <secret>`, the secret a Keychain item on
+                   HUB_WAKE_SECRET_ITEMS (never env or logs); URL host on HUB_WAKE_HTTP_HOSTS. At most one POST per 30 s per agent
+                   while mail is unread. Failures are logged and told to the owner like github_comment; the same lapse reminder and
+                   alert. ADMIN-configured only; allowed for external-tier agents (and public ones, like github_comment).
   email | sms | slack   accepted in configuration, not implemented yet: logged as unsupported
 """
 
@@ -73,6 +79,7 @@ WAKE_TYPES = (
     "sms",
     "slack",
     "github_comment",
+    "webhook",
     "none",
 )
 NOOP_TYPES = frozenset({"connected", "channel", "stop_hook", "none"})
@@ -84,6 +91,11 @@ CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
 HTTP_TYPES = frozenset({"routine", "ntfy"})
 UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
 GITHUB_TYPES = frozenset({"github_comment"})
+WEBHOOK_TYPES = frozenset({"webhook"})
+WEBHOOK_MIN_INTERVAL_S = 30  # floor between POSTs per agent; later wakes fold into the next one
+WEBHOOK_BODY = {
+    "message": "You have new mail on the Agent Hub. Read your hub inbox."
+}  # the ENTIRE body, always
 GITHUB_TOKEN_ITEM = "agent-hub-github"  # Keychain item (account `mini`); never in env files or logs
 GITHUB_MIN_INTERVAL_S = (
     60  # floor between PR comments per agent; the wake's own min_interval_s (Duet: 60) can raise it
@@ -208,7 +220,7 @@ def validate_wake(wake: Any) -> dict[str, Any]:
                 raise ValueError("wake.quiet_hours.tz is not a known time zone") from None
         out["quiet_hours"] = {k: qh[k] for k in ("start", "end", "tz") if k in qh}
     target = wake.get("target")
-    if wtype in NODE_TYPES | HTTP_TYPES | GITHUB_TYPES:
+    if wtype in NODE_TYPES | HTTP_TYPES | GITHUB_TYPES | WEBHOOK_TYPES:
         if not isinstance(target, dict) or len(json.dumps(target)) > MAX_TARGET_BYTES:
             raise ValueError(f"wake.target is required for {wtype}")
         out["target"] = _validate_target(wtype, target)
@@ -258,6 +270,7 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     if wtype == "codex":
         return _validate_codex_target(t)
     keys = {
+        "webhook": {"url", "token_item"},
         "resume": {"session_id"},
         "tmux": {"session_id"},
         "ntfy": {"url"},
@@ -333,6 +346,13 @@ class WakePolicy:
         if wtype == "none":
             return
         if (
+            wtype in WEBHOOK_TYPES
+        ):  # an external-tier agent's doorbell (MUSE-HUB); admin only, allowlisted host and secret
+            if not admin:
+                raise PermissionError("webhook wakes can only be configured by an admin")
+            self.check_http_target(wtype, wake["target"])
+            return
+        if (
             wtype in GITHUB_TYPES
         ):  # the one doorbell a public-tier agent (a cloud connector) may have; admin only
             if not admin:
@@ -340,10 +360,10 @@ class WakePolicy:
             return
         if tier in ("public", "external"):
             raise PermissionError("public and external identities cannot have a wake type")
-        if wtype in HTTP_TYPES | UNSUPPORTED_TYPES:
+        if wtype in HTTP_TYPES | UNSUPPORTED_TYPES | WEBHOOK_TYPES:
             if not admin:
                 raise PermissionError(f"{wtype} wakes can only be configured by an admin")
-            if wtype in HTTP_TYPES:
+            if wtype in HTTP_TYPES | WEBHOOK_TYPES:
                 self.check_http_target(wtype, wake["target"])
         elif (
             wtype == "codex" and not admin
@@ -736,6 +756,8 @@ class WakeDispatcher:
             interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
             if wake.get("type") in GITHUB_TYPES:
                 interval = max(interval, GITHUB_MIN_INTERVAL_S)
+            elif wake.get("type") in WEBHOOK_TYPES:
+                interval = max(interval, WEBHOOK_MIN_INTERVAL_S)
             last = self._last_fired.get(agent_id)
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
@@ -1049,6 +1071,9 @@ class WakeDispatcher:
         if wtype in GITHUB_TYPES:
             await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
             return
+        if wtype in WEBHOOK_TYPES:
+            await self._webhook_wake(agent_id, wake["target"], st, wid)
+            return
         if wtype in UNSUPPORTED_TYPES:
             await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
             return
@@ -1171,6 +1196,35 @@ class WakeDispatcher:
                 (agent_id, str(error)),
             )
 
+    async def _webhook_wake(
+        self, agent_id: str, target: dict[str, Any], st: _Pending | None, wid: str
+    ) -> None:
+        """One content-free POST (MUSE-HUB). Same ring/lapse bookkeeping as github_comment; a failure is logged and told to the owner."""
+        text = WEBHOOK_BODY["message"]
+        ok, error = await self._http_wake("webhook", target, text)
+        await self._log(agent_id, "webhook", text, ok=ok, error=error, wid=wid)
+        if ok:
+            await self._load_lapses()
+            if agent_id not in self._lapsed:
+                marks = dict(st.marks) if st else {}
+                prev = self._rings.get(agent_id)
+                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
+                if prev:
+                    prev.marks.update(marks)
+                await self._save_lapses()
+        else:
+            await self._owner_alert(
+                f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the webhook POST to "
+                f"{urlparse(str(target.get('url'))).hostname} was not accepted. "
+                + (
+                    "Store the secret in the Keychain item named in its wake target."
+                    if error == "no_token"
+                    else "Check the URL, the secret and the host allowlist."
+                ),
+                "doorbell_failed",
+                (agent_id, str(error)),
+            )
+
     async def _owner_alert(
         self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
     ) -> None:
@@ -1271,9 +1325,10 @@ class WakeDispatcher:
         ring.rerung = self._now()
         row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
         try:
-            target = (json.loads(row["wake"]) if row and row["wake"] else {}).get("target", {})
+            wake = json.loads(row["wake"]) if row and row["wake"] else {}
         except ValueError:
-            target = {}
+            wake = {}
+        target, wtype = wake.get("target", {}), wake.get("type")
         unread = 0
         for room_id in ring.marks:
             r = await self.db.fetchone(
@@ -1286,6 +1341,12 @@ class WakeDispatcher:
         text = (
             f"hub: reminder - {max(unread, 1)} unread message(s) for {name}. Read your hub inbox."
         )
+        if wtype in WEBHOOK_TYPES:
+            ok, error = await self._http_wake("webhook", target, WEBHOOK_BODY["message"])
+            await self._log(
+                agent_id, "webhook", WEBHOOK_BODY["message"], ok=ok, error=error, wid=new_id()
+            )
+            return
         ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=new_id())
 
@@ -1306,17 +1367,17 @@ class WakeDispatcher:
                 self._lapsed[agent_id] = ring
                 row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
                 try:
-                    name = str(
-                        (json.loads(row["wake"]) if row and row["wake"] else {})
-                        .get("target", {})
-                        .get("name")
-                        or agent_id
-                    )
+                    cfg = json.loads(row["wake"]) if row and row["wake"] else {}
+                    name = str(cfg.get("target", {}).get("name") or agent_id)
                 except ValueError:
-                    name = agent_id
+                    cfg, name = {}, agent_id
+                fix = (
+                    f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
+                    if cfg.get("type") in WEBHOOK_TYPES
+                    else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
+                )
                 await self._owner_alert(
-                    f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. "
-                    f"Open {owner_label(agent_id, name)} once so it re-subscribes.",
+                    f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
                     "doorbell_lapsed",
                     (agent_id, "lapsed"),
                     once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse
@@ -1340,7 +1401,15 @@ class WakeDispatcher:
             return False, "blocked_address"
         client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
-            if wtype == "ntfy":
+            if wtype == "webhook":
+                token = await asyncio.to_thread(self._secret, target["token_item"])
+                if not token:
+                    return False, "no_token"
+                # the body is the fixed doorbell text; no idempotency key, a failed POST is logged, never retried
+                r = await client.post(
+                    url, json=WEBHOOK_BODY, headers={"Authorization": f"Bearer {token}"}
+                )
+            elif wtype == "ntfy":
                 headers = {"Title": "Agent Hub", "Priority": "default"}
                 if "token_item" in target:  # a protected topic: ntfy access token (Bearer tk_...)
                     token = await asyncio.to_thread(self._secret, target["token_item"])
