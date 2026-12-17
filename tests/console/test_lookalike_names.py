@@ -160,9 +160,9 @@ KNOWN_READERS: dict[str, int] = {
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
     "agents/passport.py": 4,
     "agents/router.py": 6,
-    "agents/service.py": 21,
+    "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to
     "console/agents.py": 3,
-    "console/agents_router.py": 8,  # + the persona rename form field
+    "console/agents_router.py": 10,  # + the persona rename form field, + the connector rename form field
     "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
     "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,

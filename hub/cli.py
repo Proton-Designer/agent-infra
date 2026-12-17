@@ -446,6 +446,18 @@ def agent_revoke(agent_id: str, db: str | None = DbOption) -> None:
     _clear_brain_cache()
 
 
+@agent_app.command("rename")
+def agent_rename(agent_id: str, shown: str, db: str | None = DbOption) -> None:
+    """Change the SHOWN name of a connector agent (the shared claude.ai / ChatGPT door). Labels only: identity and grants stay."""
+
+    async def fn(d: Database) -> str:
+        return await service.rename_connector(d, "system-cli", agent_id, shown)
+
+    typer.echo(
+        f"renamed: {_run(db, fn)}"
+    )  # an AgentError is "error: ..." and exit 1, like every agent command
+
+
 @agent_app.command("wake")
 def agent_wake(
     agent_id: str,

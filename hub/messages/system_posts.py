@@ -43,6 +43,8 @@ SHARED_TEXT = {
     "slack_peer_changed": "Spectre's Slack bot identity changed (same app, accepted): the ids are in Ayman's notice and the audit log (bridge.slack.peer_changed).",
     "slack_reply_dropped": "A reply from a Slack app in a bridged Spectre thread was dropped: see the audit log (bridge.slack.drop_alert).",
     "machine_silent": "A machine has sent no health report for over an hour (off, asleep or unreachable). Ayman has been told; see the Machines page.",
+    "service_down": "A core service on a machine has been down for over five minutes. Ayman has been told; see the Machines page.",
+    "service_recovered": "A core service that had been down is running again.",
     "machine_recovered": "A machine that had gone quiet is reporting again.",
     # PLAN-METER: said once per change of state
     "plan_normal": "Plan usage is back to NORMAL.",

@@ -23,6 +23,20 @@ DOWN_S = 90  # about three missed 30 s reports: a machine this quiet is asleep, 
 MAX_METRICS = 4096  # bytes of stored JSON
 MAX_BODY = 16 * 1024  # bytes of a report on the wire
 MAX_TOP = 3
+# CONNECTOR-RENAME: the short names of the core LaunchAgents a supervisor may say are down (hub_teams/host_metrics.py CORE_SERVICES has
+# the same names per machine; a test pins that). Anything else in a report is dropped.
+CORE_NAMES = frozenset(
+    {
+        "hub",
+        "hub-node",
+        "neo4j",
+        "brain-mcp",
+        "brain-indexer",
+        "librarian",
+        "tailscaled",
+        "team-supervisor",
+    }
+)
 # every machine the teams know about: a never-reported one shows "not connected"
 KNOWN = (("mini", "Mac mini"), ("macbook", "MacBook"))
 _MAX_BYTES = 2**50
@@ -93,6 +107,13 @@ def clean(m: Any) -> dict[str, Any]:
             and (name := _str(h.get("name"), 80))
             and (pct := _int(h.get("pct"), 0, 100000)) is not None
         ]
+    svc = m.get("services")
+    if isinstance(svc, dict) and isinstance(svc.get("down"), list):
+        out[
+            "services"
+        ] = {  # [] is stored: it says the supervisor looked and every core service runs
+            "down": sorted({d for d in svc["down"] if isinstance(d, str) and d in CORE_NAMES})
+        }
     top = m.get("top")
     if isinstance(top, list):
         out["top"] = [

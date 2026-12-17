@@ -47,6 +47,8 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "slack_reply_dropped",
         "machine_silent",
         "machine_recovered",
+        "service_down",
+        "service_recovered",
         "plan_normal",
         "plan_conserve",
         "plan_exhausted",

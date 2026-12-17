@@ -222,12 +222,55 @@ def cpu_percent(prev: tuple[int, int] | None, cur: tuple[int, int] | None) -> in
     return max(0, min(100, round(100 * (cur[0] - prev[0]) / (cur[1] - prev[1]))))
 
 
+# ------------------------------------------------------------------------------------------------ core services (CONNECTOR-RENAME)
+# The LaunchAgents whose state the machine report carries, per machine: (short name shown, the launchd labels any of which counts).
+# Down = none of its labels is loaded with a running pid. Names come from THIS table only, never from launchctl's output. The hub
+# keeps the same names (hub/machines/service.py CORE_NAMES); a test pins that they agree. This only REPORTS: nothing is restarted.
+_HUB_NODE = ("hub-node", ("com.agent-infra.hub-node",))
+_SUPERVISOR = ("team-supervisor", ("com.agent-infra.team-supervisor",))
+CORE_SERVICES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+    "mini": (
+        ("hub", ("com.agent-infra.hub",)),
+        _HUB_NODE,
+        ("neo4j", ("com.agent-infra.neo4j", "sh.brew.neo4j", "homebrew.mxcl.neo4j")),
+        ("brain-mcp", ("com.agent-infra.brain-mcp",)),
+        ("brain-indexer", ("com.agent-infra.brain-indexer",)),
+        ("librarian", ("com.agent-infra.librarian",)),
+        ("tailscaled", ("com.agent-infra.tailscaled",)),
+        _SUPERVISOR,
+    ),
+    "macbook": (_HUB_NODE, _SUPERVISOR),
+}
+
+
+def parse_launchctl_list(text: str) -> dict[str, bool]:
+    """`launchctl list` ("PID<TAB>STATUS<TAB>LABEL", PID is - when loaded but not running) -> {label: running}."""
+    out: dict[str, bool] = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0] != "PID":
+            out[parts[2].strip()] = parts[0].strip().isdigit()
+    return out
+
+
+def services_down(host: str, listing: dict[str, bool]) -> list[str] | None:
+    """The short names of this host's core services that are not loaded and running; None = this host has no list, or launchctl said
+    nothing (an empty listing is not 'everything is down')."""
+    core = CORE_SERVICES.get(host)
+    if core is None or not listing:
+        return None
+    return [name for name, labels in core if not any(listing.get(lb) for lb in labels)]
+
+
 # ------------------------------------------------------------------------------------------------ the collector
 class Collector:
     def __init__(
-        self, run: Callable[[list[str]], str] = _run, clock: Callable[[], float] = time.time
+        self,
+        run: Callable[[list[str]], str] = _run,
+        clock: Callable[[], float] = time.time,
+        host: str = "",
     ) -> None:
-        self.run, self.clock = run, clock
+        self.run, self.clock, self.host = run, clock, host
         self._static: dict[str, Any] = {}
         self._ticks = cpu_ticks()
 
@@ -278,4 +321,7 @@ class Collector:
             out["power"] = power
         if rows := parse_ps(self.run(["/bin/ps", "-axo", "pid=,rss=,args="])):
             out["top"] = top_processes(rows, footprint_of, exe_of)
+        down = services_down(self.host, parse_launchctl_list(self.run(["/bin/launchctl", "list"])))
+        if down is not None:
+            out["services"] = {"down": down}  # [] = every core service is running
         return out

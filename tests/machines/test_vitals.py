@@ -142,3 +142,77 @@ async def test_a_raise_in_the_vitals_sweep_never_skips_the_sweeps_after_it(hub, 
     monkeypatch.setattr(attachments, "sweep_pending", later)
     await sweep.sweep_once(hub.app.state)  # does not raise
     assert seen == ["attachments"]
+
+
+# ----- CONNECTOR-RENAME: a core service down for over five minutes
+async def put_metrics(hub, host: str, down: list[str] | None, at: datetime) -> None:
+    import json
+
+    metrics = {} if down is None else {"services": {"down": down}}
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
+            " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
+            (host, iso(at), json.dumps(metrics)),
+        )
+
+
+async def svc_alerts(hub) -> list[str]:
+    rows = await hub.db.fetchall(
+        "SELECT json_extract(data,'$.alert') AS a, room_id FROM messages WHERE kind='system' AND json_extract(data,'$.alert') LIKE 'service_%' ORDER BY seq"
+    )
+    return [f"{r['a']}@{r['room_id']}" for r in rows]
+
+
+async def svc_run(hub, at: datetime, down: list[str] | None) -> None:
+    await put_metrics(hub, "mini", down, at)
+    vitals._started = at - timedelta(days=1)
+    await vitals.sweep_services(hub.db, State(hub.db), at)
+
+
+async def test_a_core_service_down_over_five_minutes_is_told_once_and_recovery_once(hub):
+    await svc_run(hub, NOW, ["neo4j"])
+    await svc_run(hub, NOW + timedelta(minutes=4), ["neo4j"])
+    assert await svc_alerts(hub) == []  # under five minutes
+    await svc_run(hub, NOW + timedelta(minutes=6), ["neo4j"])
+    told = await svc_alerts(hub)
+    assert sorted(told) == ["service_down@dm:ayman:system", "service_down@room-ops"]
+    for m in range(7, 90, 3):  # an hour of ticks: no flood
+        await svc_run(hub, NOW + timedelta(minutes=m), ["neo4j"])
+    assert await svc_alerts(hub) == told
+    body = (
+        await hub.db.fetchone(
+            "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%neo4j%'"
+        )
+    )["body"]
+    assert "neo4j" in body and "5 minutes" in body
+    await svc_run(hub, NOW + timedelta(minutes=95), [])
+    after = await svc_alerts(hub)
+    assert len(after) == 4 and sum("recovered" in a for a in after) == 2
+    await svc_run(hub, NOW + timedelta(minutes=98), [])
+    assert await svc_alerts(hub) == after  # once
+
+
+async def test_a_blip_a_silent_machine_and_an_old_supervisor_say_nothing_about_services(hub):
+    await svc_run(hub, NOW, ["hub-node"])
+    await svc_run(
+        hub, NOW + timedelta(minutes=3), []
+    )  # back inside five minutes: nothing, and the memory is cleared
+    await svc_run(hub, NOW + timedelta(minutes=20), [])
+    assert await svc_alerts(hub) == []
+    await svc_run(
+        hub, NOW + timedelta(minutes=30), None
+    )  # a supervisor that does not report services
+    await svc_run(hub, NOW + timedelta(minutes=45), None)
+    assert await svc_alerts(hub) == []
+    # a machine that stopped reporting: its stale 'down' list is not told as a service alert
+    await put_metrics(hub, "mini", ["neo4j"], NOW - timedelta(hours=3))
+    for m in (0, 10, 20):
+        await vitals.sweep_services(hub.db, State(hub.db), NOW + timedelta(minutes=m))
+    assert await svc_alerts(hub) == []
+
+
+async def test_several_services_down_together_are_one_notice(hub):
+    await svc_run(hub, NOW, ["neo4j", "brain-mcp"])
+    await svc_run(hub, NOW + timedelta(minutes=6), ["neo4j", "brain-mcp"])
+    assert len(await svc_alerts(hub)) == 2  # one owner notice + one #ops line, not one per service

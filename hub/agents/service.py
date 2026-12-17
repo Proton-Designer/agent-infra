@@ -711,3 +711,29 @@ async def issue_extra_token(db: Database, actor: str | None, agent_id: str, ttl_
         _, token = await issue_token(c, agent_id, exp)
         await audit(c, actor, "token.issue", agent_id, {"ttl_s": ttl_s})
     return Created(id=agent_id, token=token, expires_at=exp)
+
+
+CONNECTOR_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
+
+
+async def rename_connector(db: Database, actor: str, agent_id: str, shown: str) -> str:
+    """CONNECTOR-RENAME: the owner changes the SHOWN name of a connector agent (the shared claude.ai / ChatGPT door). Labels only: the
+    id, tokens, grants and scopes do not change. A name that reads like another agent's name, id or alias is refused as always, so
+    the shared door cannot be given a look-alike of a persona. The caller must be the owner (the CLI on his machine, his console session)."""
+    clean = " ".join("".join(c for c in (shown or "") if c.isprintable()).split())[:60]
+    if not clean:
+        raise AgentError(422, "invalid_name", "give a name")
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT display_name, kind FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise AgentError(404, "not_found", "no such agent")
+        if row["kind"] not in CONNECTOR_KINDS:
+            raise AgentError(422, "not_a_connector", "only a connector agent is renamed here")
+        if clean.casefold() != agent_id and await name_clash(c, agent_id, clean) is not None:
+            raise AgentError(409, "name_taken", "that name reads like another agent")
+        await c.execute("UPDATE agents SET display_name=? WHERE id=?", (clean, agent_id))
+        await audit(c, actor, "agent.rename", agent_id, {"from": row["display_name"], "to": clean})
+    return clean
