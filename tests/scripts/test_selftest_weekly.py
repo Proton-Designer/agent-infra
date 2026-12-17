@@ -331,14 +331,14 @@ class DrillRig:
         )
         w("post", f'cp "$1" "{tmp}/posted"\nexit 0\n')
         w("busy_yes", 'echo "a team member is busy"\nexit 0\n')
-        w("busy_no", "echo quiet\nexit 1\n")
+        w("busy_no", "echo quiet\nexit 3\n")
         w("security", f'[ -f "{tmp}/no_keychain" ] && exit 44\necho tok\n')
 
     def run(self, busy: str, **env: str) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "NEO4J_DRILL": str(self.bin / "neo4j"), "RESTART_DRILL": str(self.bin / "restart"),
             "BUSY": str(self.bin / busy), "POST": str(self.bin / "post"), "SECURITY": str(self.bin / "security"),
-            "CAFFEINATE": "", **env,
+            "CAFFEINATE": "", "DRILL_DAY": "05", **env,
         }  # fmt: skip
         e.pop("HUB_TOKEN_SELFTEST", None)
         return subprocess.run(
@@ -363,7 +363,7 @@ def test_a_quiet_night_runs_both_drills_in_order_and_never_boots_out_its_own_job
     assert r.returncode == 0, r.stdout + r.stderr
     assert drills.calls() == [
         "neo4j --yes",
-        "restart --yes self=com.agent-infra.weekly-drills",
+        "restart --yes self=com.agent-infra.weekly-drills com.agent-infra.weekly-probe com.agent-infra.selftest",
     ]
     assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\nrestart-drill PASS\n"
 
@@ -464,3 +464,151 @@ def test_installer_prints_by_default_and_loads_two_weekly_jobs_with_no_keepalive
 def test_the_prod_deploy_repoints_the_new_jobs_like_the_daily_self_test():
     text = (ROOT / "scripts" / "prod.sh").read_text()
     assert "EXTRAS=(team-supervisor librarian hub-node selftest weekly-drills weekly-probe)" in text
+
+
+# ------------------------------------------------------------------ fail closed, monthly, probe evidence in dod-check
+def test_the_busy_check_answers_quiet_only_with_exit_3_and_cannot_tell_is_not_quiet(
+    world, tmp_path
+):
+    path, con = world
+    py = ROOT / ".venv" / "bin" / "python"
+    run = lambda db: subprocess.run(  # noqa: E731
+        [str(py) if py.exists() else "python3", str(ROOT / "scripts" / "selftest_weekly.py"), "busy", "--db", str(db)],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    r = run(path)
+    assert (r.returncode, r.stdout.strip()) == (3, "quiet")
+    gone = run(tmp_path / "nonexistent" / "x.db")  # no database
+    assert (
+        gone.returncode == 2
+        and gone.stdout.startswith("cannot tell")
+        and "Traceback" not in gone.stderr
+    )
+    bad = tmp_path / "bad.db"
+    bad.write_text("not a database")
+    assert run(bad).returncode == 2
+    con.execute(
+        "INSERT INTO agents(id, kind, lifecycle, trust_tier, created_at) VALUES ('w','claude_code','permanent','local','t')"
+    )
+    con.execute(
+        "INSERT INTO presence(agent_id, status, heartbeat_at) VALUES ('w','busy',?)", (stamp(1),)
+    )
+    con.commit()
+    assert run(path).returncode == 0  # busy
+
+
+def test_the_reboot_drill_does_not_run_when_the_busy_check_cannot_tell_or_crashes(drills):
+    """Positive control for the fail-open bug: a crash exits 1, which used to read as 'quiet' and ran the full-stack drill."""
+    py = ROOT / ".venv" / "bin" / "python"
+    real = f"{py if py.exists() else 'python3'} {ROOT / 'scripts' / 'selftest_weekly.py'} busy --db /nonexistent/x.db"
+    r = drills.run("busy_no", BUSY=real)
+    assert r.returncode == 0 and drills.calls() == [
+        "neo4j --yes"
+    ]  # the graph drill ran, the reboot drill did not
+    assert "restart drill SKIPPED" in r.stdout and "cannot tell" in r.stdout
+    drills.log.unlink()
+    drills.bin.joinpath("busy_crash").write_text("#!/bin/sh\necho Traceback >&2\nexit 1\n")
+    drills.bin.joinpath("busy_crash").chmod(0o755)
+    assert drills.run("busy_crash").returncode == 0 and drills.calls() == ["neo4j --yes"]
+    drills.bin.joinpath("busy_liar").write_text(
+        "#!/bin/sh\necho nothing busy\nexit 3\n"
+    )  # exit 3 without the word quiet
+    drills.bin.joinpath("busy_liar").chmod(0o755)
+    drills.log.unlink()
+    assert drills.run("busy_liar").returncode == 0 and drills.calls() == ["neo4j --yes"]
+    drills.log.unlink()
+    r = drills.run("busy_no")  # a real quiet answer does run it
+    assert drills.calls() == [
+        "neo4j --yes",
+        "restart --yes self=com.agent-infra.weekly-drills com.agent-infra.weekly-probe com.agent-infra.selftest",
+    ]
+
+
+def test_the_reboot_drill_is_monthly_the_graph_drill_weekly(drills):
+    r = drills.run("busy_no", DRILL_DAY="15")
+    assert drills.calls() == ["neo4j --yes"] and "not due" in r.stdout
+    drills.log.unlink()
+    drills.run("busy_no", DRILL_DAY="07")  # the first Sunday of a month is day 1..7
+    assert [c.split()[0] for c in drills.calls()] == ["neo4j", "restart"]
+    drills.log.unlink()
+    drills.run("busy_no", DRILL_DAY="08")
+    assert [c.split()[0] for c in drills.calls()] == ["neo4j"]
+
+
+def test_drill_restart_leaves_the_named_jobs_and_any_running_scheduled_job_alone():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        agents = Path(d)
+        for label in ("hub", "selftest", "weekly-drills", "weekly-probe"):
+            (agents / f"com.agent-infra.{label}.plist").write_text(
+                "<plist><dict><key>KeepAlive</key><true/></dict></plist>"
+            )
+        base = {**os.environ, "AGENTS_DIR": str(agents), "LAUNCHCTL": "/usr/bin/false"}
+
+        def run(env):
+            return subprocess.run(
+                ["bash", str(ROOT / "scripts" / "drill-restart.sh"), "--dry-run"],
+                env=env,
+                capture_output=True,
+                text=True,
+            ).stdout
+
+        assert all(
+            f"com.agent-infra.{x}" in run(base)
+            for x in ("selftest", "weekly-drills", "weekly-probe")
+        )
+        own = run(
+            {
+                **base,
+                "DRILL_SELF_LABEL": "com.agent-infra.weekly-drills com.agent-infra.weekly-probe com.agent-infra.selftest",
+            }
+        )
+        assert "com.agent-infra.hub" in own
+        assert not any(
+            f"com.agent-infra.{x}" in own for x in ("selftest", "weekly-drills", "weekly-probe")
+        )
+
+
+def test_dod_check_counts_a_read_probe_as_the_round_trip_and_the_reboot_window_is_35_days(
+    world, tmp_path
+):
+    from tests.scripts.test_dod_check import dod
+
+    path, con = world
+    agent(con, "reader")
+    agent(con, "other")
+    for a in ("reader", "other"):
+        dm_room(con, "selftest", a)
+        con.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
+            (f"probe-{a}", f"dm-selftest-{a}", "selftest", "text", "probe", stamp(10)),
+        )
+        con.execute(
+            "INSERT INTO tokens(id, agent_id, hash, created_at) VALUES (?,?,?,?)",
+            (f"t-{a}", a, a[0] * 64, stamp(60)),
+        )
+    con.commit()
+    ev = tmp_path / "drills"
+    ev.mkdir()
+    (ev / "roundtrip-probe-2026-12-17T180000Z.txt").write_text(
+        "RESULT: FAIL\nreader read\nother unread\nghost replied extra words\n"
+    )
+    now = datetime.now(UTC)
+    ok = dod.probed_ok(ev, now)
+    assert ok == {"reader"}  # `read`/`replied` lines only; unread and junk lines are not
+    old = ev / "roundtrip-probe-2020-01-01T000000Z.txt"
+    old.write_text("old read\n")
+    os.utime(old, (0, 0))
+    assert "old" not in dod.probed_ok(ev, now)  # older than the window
+    agents, kinds = dod.load_agents(path, now, set())
+    got = {c.name: c for c in dod.check_agents(agents, kinds, now, probed=ok)}
+    assert got["reader"].status == "PASS" and "probe delivered and read" in got["reader"].detail
+    assert (
+        got["other"].status == "WARN"
+    )  # received a DM, never read it: half a round trip, as before
+    assert dod.RESTART_DRILL_MAX_AGE_DAYS == 35.0
+    src = (ROOT / "scripts" / "dod_check.py").read_text()
+    assert (
+        "max(o.max_age_days, RESTART_DRILL_MAX_AGE_DAYS)" in src
+    )  # the reboot drill's window, wired in

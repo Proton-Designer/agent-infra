@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SELFTEST-EXERCISE: the weekly parts of the self-test that nothing else re-runs.
 
-    selftest_weekly.py busy  [--db PATH]                    exit 0 and say why when the team is busy NOW (the restart drill must wait), 1 when quiet
+    selftest_weekly.py busy  [--db PATH]                    exit 0 and say why when the team is busy NOW, 3 and `quiet` when quiet, 2 when it cannot tell (the restart drill needs the 3)
     selftest_weekly.py probe [--db PATH] [--hub-url URL] [--wait-s N] [--dry-run]
                                                             DM each LIVE agent a content-free one-word probe and record who answered
 
@@ -277,9 +277,15 @@ def main() -> int:
     )
     a = ap.parse_args()
     if a.cmd == "busy":
-        why = busy(a.db, datetime.now(UTC))
+        # FAIL CLOSED: only an explicit positive answer (exit 3, the word `quiet`) lets the reboot drill run. Busy = 0; anything that
+        # stops us from knowing (unreadable, locked or missing database, any crash) = 2: "cannot tell", which is not quiet.
+        try:
+            why = busy(a.db, datetime.now(UTC))
+        except Exception as e:  # noqa: BLE001 (sqlite3.Error, OSError, a bad schema: all mean "cannot tell")
+            print(f"cannot tell: {type(e).__name__}")
+            return 2
         print(why or "quiet")
-        return 0 if why else 1
+        return 0 if why else 3
     return probe(a.db, check_url(a.hub_url), a.wait_s, a.dry_run, a.evidence_dir)
 
 

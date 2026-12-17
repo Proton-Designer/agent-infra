@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Weekly drills (SELFTEST-EXERCISE): Sunday 04:00 runs scripts/weekly-drills.sh: the graph rebuild drill, and the simulated reboot drill only
-     when no team member is busy. No KeepAlive: a job. The token is the Keychain item agent-hub-selftest (account selftest), shared with the daily
+<!-- Weekly drills (SELFTEST-EXERCISE): Sunday 04:00 runs scripts/weekly-drills.sh: the graph rebuild drill every week, and the simulated reboot drill
+     only on the first Sunday of the month and only when the busy check answers an explicit `quiet` (no member/agent/task busy, Ayman not active in 30 min). No KeepAlive: a job. The token is the Keychain item agent-hub-selftest (account selftest), shared with the daily
      self-test. Install: integrations/launchd/install-weekly.sh -->
 <plist version="1.0">
 <dict>

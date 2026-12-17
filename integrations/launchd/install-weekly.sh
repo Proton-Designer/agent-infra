@@ -18,7 +18,7 @@ case "${1:-}" in
   "")
     cat <<TXT
 Weekly self-test jobs: nothing was changed. --load installs:
-  com.agent-infra.weekly-drills  Sunday 04:00   scripts/weekly-drills.sh  (graph rebuild drill; reboot drill only when no team member is busy)
+  com.agent-infra.weekly-drills  Sunday 04:00   scripts/weekly-drills.sh  (graph rebuild drill weekly; reboot drill monthly, first Sunday, only when quiet)
   com.agent-infra.weekly-probe   Monday 10:30   scripts/weekly-probe.sh   (content-free DM (no reply asked) to each live agent with no round trip in 5 days)
 Needs the Keychain item agent-hub-selftest (the daily self-test's). Logs: ~/Library/Logs/agent-infra/weekly-*.log
 TXT

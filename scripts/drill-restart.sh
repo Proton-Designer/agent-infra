@@ -12,7 +12,8 @@
 # Phase B  kill -9 each KeepAlive service once and confirm launchd brings it back with a new pid.
 # Output   a PASS/FAIL/SKIP table; exit 0 only if nothing FAILed. Anything booted out is ALWAYS bootstrapped again on exit.
 # Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-restart-<UTC time>.txt (first line `RESULT: PASS|FAIL`).
-# DRILL_SELF_LABEL: a LaunchAgent label never touched (the scheduled job that runs this drill).
+# DRILL_SELF_LABEL: space-separated LaunchAgent labels never touched (the scheduled job that runs this drill, the daily self-test).
+# A scheduled job (no KeepAlive) that is RUNNING right now is also left alone, so a drill never kills a job mid-run.
 # Env overrides (tests): LAUNCHCTL, KILL_BIN, PROD_SH, TS_EXPOSE, AGENTS_DIR, POLL_S, STATUS_WAIT_S, KILL_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
@@ -47,7 +48,7 @@ for f in "$AGENTS_DIR"/com.agent-infra.*.plist; do
   [ -e "$f" ] || continue
   l="$(basename "$f" .plist)"
   [ "$l" = "$LAST" ] && continue
-  [ "$l" = "${DRILL_SELF_LABEL:-}" ] && continue  # the job that is running this drill (weekly-drills): booting it out would kill the drill itself
+  case " ${DRILL_SELF_LABEL:-} " in *" $l "*) continue ;; esac  # the jobs named here (the one running this drill, the daily self-test...): never booted out
   in_list "$l" || LABELS+=("$l")
 done
 [ -f "$AGENTS_DIR/$LAST.plist" ] && LABELS+=("$LAST")
@@ -100,7 +101,9 @@ trap 'restore_all; rm -rf "$TMP"' EXIT
 
 # ---- Phase A: simulated reboot
 for l in "${LABELS[@]}"; do
-  if loaded "$l"; then ACTIVE+=("$l"); else row "A:$l" SKIP "not loaded before the drill"; fi
+  if ! loaded "$l"; then row "A:$l" SKIP "not loaded before the drill"
+  elif ! keepalive "$l" && [ -n "$(pid_of "$l")" ]; then row "A:$l" SKIP "a scheduled job that is running right now: left alone"
+  else ACTIVE+=("$l"); fi
 done
 [ "${#ACTIVE[@]}" -gt 0 ] || { row "A:services" FAIL "nothing is loaded: nothing to drill"; python3 "$LIB" table <"$ROWS"; exit 1; }
 
