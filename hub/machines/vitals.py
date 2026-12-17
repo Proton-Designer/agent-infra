@@ -39,12 +39,14 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
         if mem is None and age > RETIRED_S:
             await _remember(db, host, RETIRED)  # long gone before we looked: not an incident
         elif mem is None and age > SILENT_S:
-            await _remember(db, host, last)
             await _tell(db, notifier, host, "machine_silent",
                         f"{label} has sent no health report for {int(age // 60)} minutes (last: {last}). It is off, asleep or unreachable.")  # fmt: skip
+            await _remember(
+                db, host, last
+            )  # only after the notice went out: a failed one is tried again next tick, a sent one never twice
         elif mem is not None and mem["value"] != RETIRED and age <= DOWN_S:
-            await _forget(db, host)
             await _tell(db, notifier, host, "machine_recovered", f"{label} is reporting again.")
+            await _forget(db, host)  # forgotten only once the recovery was told
         elif mem is not None and mem["value"] == RETIRED and age <= DOWN_S:
             await _forget(db, host)
 

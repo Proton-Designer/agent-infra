@@ -83,3 +83,62 @@ async def test_a_reporting_machine_says_nothing(hub):
     await report(hub, "mini", NOW - timedelta(seconds=20))
     await run(hub, NOW)
     assert await alerts(hub) == []
+
+
+async def test_a_failed_notice_is_tried_again_and_a_sent_one_never_twice(hub, monkeypatch):
+    from hub.messages import system_posts
+
+    await report(hub, "macbook", NOW - timedelta(hours=2))
+    real, boom = system_posts.notify_owner, {"on": True}
+
+    async def flaky(*a, **kw):
+        if boom["on"]:
+            raise RuntimeError("the notice could not be sent")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(system_posts, "notify_owner", flaky)
+    with pytest.raises(RuntimeError):
+        await run(hub, NOW)
+    assert await alerts(hub) == []  # nothing went out ...
+    assert (
+        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:macbook'") is None
+    )  # ... so it is not remembered
+    boom["on"] = False
+    await run(hub, NOW + timedelta(minutes=1))  # the next tick tells it
+    told = await alerts(hub)
+    assert sorted(told) == ["machine_silent@dm:ayman:system", "machine_silent@room-ops"]
+    await run(hub, NOW + timedelta(minutes=2))
+    assert await alerts(hub) == told  # and only once
+    # the same for the recovery: a failed one is retried, the incident stays open until it is told
+    await report(hub, "macbook", NOW + timedelta(minutes=10))
+    boom["on"] = True
+    with pytest.raises(RuntimeError):
+        await run(hub, NOW + timedelta(minutes=10, seconds=10))
+    assert (
+        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:macbook'")
+        is not None
+    )
+    boom["on"] = False
+    await run(hub, NOW + timedelta(minutes=10, seconds=40))
+    assert sum("recovered" in a for a in await alerts(hub)) == 2
+    await run(hub, NOW + timedelta(minutes=11))
+    assert sum("recovered" in a for a in await alerts(hub)) == 2
+
+
+async def test_a_raise_in_the_vitals_sweep_never_skips_the_sweeps_after_it(hub, monkeypatch):
+    from hub.machines import vitals as v
+    from hub.messages import attachments
+    from hub.teams import sweep
+
+    seen = []
+
+    async def boom(*a, **kw):
+        raise RuntimeError("vitals broke")
+
+    async def later(*a, **kw):
+        seen.append("attachments")
+
+    monkeypatch.setattr(v, "sweep", boom)
+    monkeypatch.setattr(attachments, "sweep_pending", later)
+    await sweep.sweep_once(hub.app.state)  # does not raise
+    assert seen == ["attachments"]
