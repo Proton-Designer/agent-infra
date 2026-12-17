@@ -12,6 +12,7 @@
 # Phase B  kill -9 each KeepAlive service once and confirm launchd brings it back with a new pid.
 # Output   a PASS/FAIL/SKIP table; exit 0 only if nothing FAILed. Anything booted out is ALWAYS bootstrapped again on exit.
 # Evidence: every real run writes $DRILL_EVIDENCE_DIR/drill-restart-<UTC time>.txt (first line `RESULT: PASS|FAIL`).
+# DRILL_SELF_LABEL: a LaunchAgent label never touched (the scheduled job that runs this drill).
 # Env overrides (tests): LAUNCHCTL, KILL_BIN, PROD_SH, TS_EXPOSE, AGENTS_DIR, POLL_S, STATUS_WAIT_S, KILL_WAIT_S, DRILL_EVIDENCE_DIR.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
@@ -46,6 +47,7 @@ for f in "$AGENTS_DIR"/com.agent-infra.*.plist; do
   [ -e "$f" ] || continue
   l="$(basename "$f" .plist)"
   [ "$l" = "$LAST" ] && continue
+  [ "$l" = "${DRILL_SELF_LABEL:-}" ] && continue  # the job that is running this drill (weekly-drills): booting it out would kill the drill itself
   in_list "$l" || LABELS+=("$l")
 done
 [ -f "$AGENTS_DIR/$LAST.plist" ] && LABELS+=("$LAST")

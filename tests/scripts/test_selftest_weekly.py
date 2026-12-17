@@ -1,0 +1,408 @@
+"""SELFTEST-EXERCISE: scripts/selftest_weekly.py (who is probed, when the team is busy, the probe round trip), weekly-drills.sh,
+weekly-probe.sh and install-weekly.sh, with fakes only: a temp hub db from the real migrations, a loopback fake hub, fake drills."""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import sqlite3
+import subprocess
+import threading
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from tests.scripts import fake_launchctl
+from tests.scripts.test_dod_check import ROOT, add_agent, dm_room, load, make_db, ts
+
+sw = load("selftest_weekly", "selftest_weekly.py")
+NOW = datetime.now(UTC)
+
+
+def stamp(minutes: float = 0.0, days: float = 0.0) -> str:
+    return (
+        (NOW - timedelta(minutes=minutes, days=days))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def agent(con, id, *, kind="claude_code", beat_min=5.0, lifecycle="permanent", revoked=None):
+    add_agent(con, id, kind=kind, lifecycle=lifecycle, revoked=revoked)
+    con.execute("UPDATE presence SET heartbeat_at=? WHERE agent_id=?", (stamp(beat_min), id))
+
+
+def team(con, tid, status, members):
+    con.execute(
+        "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (tid, tid, "mini", status, ts(30), ts(30)),
+    )
+    for m in members:
+        con.execute(
+            "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES (?,?,?,?,?)",
+            (tid, m, "engineer", "x", ts(30)),
+        )
+
+
+@pytest.fixture
+def world(tmp_path):
+    path = tmp_path / "hub.db"
+    con = make_db(path)
+    for a, k in (("ayman", "human"), ("system", "system")):
+        con.execute(
+            "INSERT OR IGNORE INTO agents(id, kind, lifecycle, trust_tier, created_at) VALUES (?,?,?,?,?)",
+            (a, k, "permanent", "local", ts(60)),
+        )
+    agent(con, "selftest", kind="sdk_worker")
+    yield path, con
+    con.close()
+
+
+# ------------------------------------------------------------------ who is probed
+def test_the_probe_goes_to_live_agents_of_running_teams_and_the_named_ones_only(world):
+    path, con = world
+    for a in (
+        "run-eng",
+        "paused-eng",
+        "idle-eng",
+        "done-eng",
+        "jarvis-orch",
+        "librarian",
+        "team-provisioner-mac",
+    ):
+        agent(con, a, beat_min=300 if a == "idle-eng" else 5)
+    agent(con, "gone", beat_min=5, revoked=stamp())
+    agent(con, "voice-agent", kind="voice")
+    agent(con, "spectre", kind="spectre")
+    agent(con, "oauth-claude-ai-1", kind="claude_app")
+    agent(con, "brain-svc", kind="claude_code")  # plumbing
+    agent(con, "session-1", lifecycle="session")
+    team(con, "t1", "running", ["run-eng", "idle-eng", "done-eng"])
+    team(con, "t2", "paused", ["paused-eng"])
+    team(con, "t3", "running", ["gone", "session-1"])
+    con.execute(
+        "INSERT INTO rooms(id, kind, name, created_by, created_at) VALUES ('r','group','r','x','t')"
+    )
+    room = dm_room(con, "selftest", "done-eng")  # done-eng already had a round trip
+    for who in ("done-eng", "selftest"):
+        con.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
+            (f"old-{who}", room, who, "text", "hi", stamp(days=1)),
+        )
+    con.commit()
+    who, skipped = sw.pick(path, NOW)
+    assert who == ["jarvis-orch", "librarian", "run-eng", "team-provisioner-mac"]
+    assert skipped == {
+        "idle-eng": "not live",
+        "done-eng": "has a round trip already",
+        "paused-eng": "its team is not running",
+    }
+    for never in (
+        "voice-agent",
+        "spectre",
+        "oauth-claude-ai-1",
+        "gone",
+        "brain-svc",
+        "session-1",
+        "selftest",
+    ):
+        assert never not in who and never not in skipped
+
+
+def test_busy_names_a_busy_member_agent_or_working_task_and_ignores_old_signs(world):
+    path, con = world
+    assert sw.busy(path, NOW) is None
+    agent(con, "eng", beat_min=1)
+    team(con, "t1", "running", ["eng"])
+    con.execute(
+        "INSERT INTO team_member_state(team_id, agent_id, state, reported_at) VALUES ('t1','eng','busy',?)",
+        (stamp(60),),
+    )
+    con.commit()
+    assert sw.busy(path, NOW) is None  # an hour old: not now
+    con.execute("UPDATE team_member_state SET reported_at=?", (stamp(2),))
+    con.commit()
+    assert sw.busy(path, NOW) == "a team member is busy"
+    con.execute("UPDATE team_member_state SET state='idle'")
+    con.execute("UPDATE presence SET status='busy' WHERE agent_id='eng'")
+    con.commit()
+    assert sw.busy(path, NOW) == "an agent is busy"
+    con.execute("UPDATE presence SET status='idle'")
+    con.execute(
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('mt','room-general','eng','task','x',?)",
+        (stamp(2),),
+    )
+    con.execute(
+        "INSERT INTO tasks(message_id, updated_at, state) VALUES ('mt', ?, 'working')", (stamp(2),)
+    )
+    con.commit()
+    assert sw.busy(path, NOW) == "a task is being worked on"
+    con.execute("UPDATE tasks SET state='completed'")
+    con.commit()
+    assert sw.busy(path, NOW) is None
+
+
+# ------------------------------------------------------------------ the round trip against a fake hub
+class FakeHub:
+    def __init__(self, db: Path, answer: set[str]) -> None:
+        self.db, self.answer, self.got = db, answer, []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n))
+                agent_id = self.path.split("/")[3]
+                outer.got.append((self.path, self.headers.get("Authorization"), body))
+                if (
+                    agent_id in outer.answer
+                ):  # the agent's one-word answer, sent into the DM room with selftest
+                    con = sqlite3.connect(outer.db)
+                    con.execute("PRAGMA busy_timeout=5000")
+                    con.execute(
+                        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,?,?,?,?)",
+                        (
+                            f"ans-{agent_id}",
+                            f"dm-selftest-{agent_id}",
+                            agent_id,
+                            "text",
+                            "ok",
+                            sw.iso(datetime.now(UTC)),
+                        ),
+                    )
+                    con.commit()
+                    con.close()
+                self.send_response(201)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def probe_world(world):
+    path, con = world
+    for a in ("alice", "bob"):
+        agent(con, a)
+        dm_room(con, "selftest", a)
+    team(con, "t1", "running", ["alice", "bob"])
+    con.commit()
+    return path
+
+
+def test_the_probe_sends_the_fixed_text_records_who_answered_and_fails_on_silence(
+    world, tmp_path, monkeypatch
+):
+    path = probe_world(world)
+    monkeypatch.setenv("HUB_TOKEN_SELFTEST", "ahk_TESTTOKEN_do_not_leak_123")
+    hub = FakeHub(path, answer={"alice"})
+    try:
+        rc = sw.probe(path, hub.url, 1.0, False, tmp_path / "ev")
+    finally:
+        hub.close()
+    assert rc == 1  # bob stayed silent
+    assert sorted(p for p, _, _ in hub.got) == ["/v1/dm/alice/messages", "/v1/dm/bob/messages"]
+    assert {b["body"] for _, _, b in hub.got} == {sw.PROBE_TEXT}  # fixed, content-free
+    assert all(a == "Bearer ahk_TESTTOKEN_do_not_leak_123" for _, a, _ in hub.got)
+    [ev] = list((tmp_path / "ev").glob("roundtrip-probe-*.txt"))
+    lines = ev.read_text().splitlines()
+    assert lines[0] == "RESULT: FAIL" and "alice replied" in lines and "bob silent" in lines
+    assert "ahk_" not in ev.read_text()
+
+
+def test_everyone_answering_is_a_pass_and_a_dry_run_sends_nothing(
+    world, tmp_path, monkeypatch, capsys
+):
+    path = probe_world(world)
+    monkeypatch.setenv("HUB_TOKEN_SELFTEST", "tok")
+    hub = FakeHub(path, answer={"alice", "bob"})
+    try:
+        assert sw.probe(path, hub.url, 0.0, True, tmp_path / "ev") == 0
+        assert hub.got == [] and not (tmp_path / "ev").exists()  # dry run
+        assert sw.probe(path, hub.url, 10.0, False, tmp_path / "ev") == 0
+    finally:
+        hub.close()
+    [ev] = list((tmp_path / "ev").glob("roundtrip-probe-*.txt"))
+    assert ev.read_text().splitlines()[0] == "RESULT: PASS"
+
+
+def test_nobody_to_probe_is_not_a_failure_no_token_is_exit_2_and_the_url_must_be_safe(
+    world, tmp_path, monkeypatch
+):
+    path, _ = world
+    monkeypatch.setenv("HUB_TOKEN_SELFTEST", "tok")
+    assert sw.probe(path, "http://127.0.0.1:1", 0.0, False, tmp_path / "ev") == 0
+    path = probe_world(world)
+    monkeypatch.delenv("HUB_TOKEN_SELFTEST")
+    assert sw.probe(path, "http://127.0.0.1:1", 0.0, False, tmp_path / "ev") == 2
+    for bad in ("http://evil.example.com", "ftp://127.0.0.1"):
+        with pytest.raises(SystemExit):
+            sw.check_url(bad)
+    assert sw.check_url("https://hub.example.com/") == "https://hub.example.com"
+
+
+# ------------------------------------------------------------------ weekly-drills.sh
+class DrillRig:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp, self.log = tmp, tmp / "log"
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        for name in ("neo4j", "restart", "post", "busy_yes", "busy_no", "security"):
+            (self.bin / name).write_text("")
+        w = lambda name, body: (  # noqa: E731
+            (self.bin / name).write_text("#!/bin/sh\n" + body),
+            (self.bin / name).chmod(0o755),
+        )
+        w(
+            "neo4j",
+            f'echo "neo4j $*" >> "{self.log}"\n[ -f "{tmp}/fail_neo4j" ] && exit 1\nexit 0\n',
+        )
+        w(
+            "restart",
+            f'echo "restart $* self=$DRILL_SELF_LABEL" >> "{self.log}"\n[ -f "{tmp}/fail_restart" ] && exit 1\nexit 0\n',
+        )
+        w("post", f'cp "$1" "{tmp}/posted"\nexit 0\n')
+        w("busy_yes", 'echo "a team member is busy"\nexit 0\n')
+        w("busy_no", "echo quiet\nexit 1\n")
+        w("security", f'[ -f "{tmp}/no_keychain" ] && exit 44\necho tok\n')
+
+    def run(self, busy: str, **env: str) -> subprocess.CompletedProcess[str]:
+        e = {
+            **os.environ, "NEO4J_DRILL": str(self.bin / "neo4j"), "RESTART_DRILL": str(self.bin / "restart"),
+            "BUSY": str(self.bin / busy), "POST": str(self.bin / "post"), "SECURITY": str(self.bin / "security"),
+            "CAFFEINATE": "", **env,
+        }  # fmt: skip
+        e.pop("HUB_TOKEN_SELFTEST", None)
+        return subprocess.run(
+            ["bash", str(ROOT / "scripts" / "weekly-drills.sh")],
+            env=e,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+@pytest.fixture
+def drills(tmp_path):
+    return DrillRig(tmp_path)
+
+
+def test_a_quiet_night_runs_both_drills_in_order_and_never_boots_out_its_own_job(drills):
+    r = drills.run("busy_no")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert drills.calls() == [
+        "neo4j --yes",
+        "restart --yes self=com.agent-infra.weekly-drills",
+    ]
+    assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\nrestart-drill PASS\n"
+
+
+def test_a_busy_team_skips_the_restart_drill_says_why_and_the_graph_drill_still_runs(drills):
+    r = drills.run("busy_yes")
+    assert r.returncode == 0  # a skip is not a failure
+    assert drills.calls() == ["neo4j --yes"]  # the restart drill never started
+    assert "restart drill SKIPPED: a team member is busy" in r.stdout
+    assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\n"
+
+
+def test_a_failed_drill_fails_the_run_and_is_posted_and_a_missing_token_is_exit_2(drills):
+    (drills.tmp / "fail_neo4j").write_text("")
+    r = drills.run("busy_no")
+    assert (
+        r.returncode == 1
+        and (drills.tmp / "posted").read_text() == "neo4j-drill FAIL\nrestart-drill PASS\n"
+    )
+    (drills.tmp / "no_keychain").write_text("")
+    drills.log.unlink()
+    r = drills.run("busy_no")
+    assert r.returncode == 2 and drills.calls() == []
+
+
+def test_the_restart_drill_never_boots_out_the_job_that_runs_it():
+    """drill-restart.sh with DRILL_SELF_LABEL: that label is left out of the plan (positive control: without it, it is in the plan)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        agents = Path(d)
+        for label in ("com.agent-infra.hub", "com.agent-infra.weekly-drills"):
+            (agents / f"{label}.plist").write_text(
+                "<plist><dict><key>KeepAlive</key><true/></dict></plist>"
+            )
+        base = {**os.environ, "AGENTS_DIR": str(agents), "LAUNCHCTL": "/usr/bin/false"}
+        plain = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "drill-restart.sh"), "--dry-run"],
+            env=base,
+            capture_output=True,
+            text=True,
+        )
+        own = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "drill-restart.sh"), "--dry-run"],
+            env={**base, "DRILL_SELF_LABEL": "com.agent-infra.weekly-drills"},
+            capture_output=True,
+            text=True,
+        )
+    assert "com.agent-infra.weekly-drills" in plain.stdout
+    assert "com.agent-infra.weekly-drills" not in own.stdout and "com.agent-infra.hub" in own.stdout
+
+
+# ------------------------------------------------------------------ the LaunchAgents + installer
+def installer(tmp_path, *args):
+    agents, bin_ = tmp_path / "agents", tmp_path / "ibin"
+    bin_.mkdir(exist_ok=True)
+    fake_launchctl.install(bin_ / "launchctl", tmp_path / "lcstate", tmp_path / "ilog")
+    (bin_ / "security").write_text("#!/bin/sh\nexit 0\n")
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    env = {
+        **os.environ,
+        "AGENTS_DIR": str(agents),
+        "LAUNCHCTL": str(bin_ / "launchctl"),
+        "SECURITY": str(bin_ / "security"),
+        "HOME": str(tmp_path),
+    }
+    r = subprocess.run(
+        ["bash", str(ROOT / "integrations" / "launchd" / "install-weekly.sh"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return r, agents
+
+
+def test_installer_prints_by_default_and_loads_two_weekly_jobs_with_no_keepalive(tmp_path):
+    r, agents = installer(tmp_path)
+    assert r.returncode == 0 and not agents.exists() and not (tmp_path / "ilog").exists()
+    r, agents = installer(tmp_path, "--load")
+    assert r.returncode == 0, r.stderr
+    drills = plistlib.loads((agents / "com.agent-infra.weekly-drills.plist").read_bytes())
+    probe = plistlib.loads((agents / "com.agent-infra.weekly-probe.plist").read_bytes())
+    assert drills["StartCalendarInterval"] == {"Weekday": 0, "Hour": 4, "Minute": 0}  # Sunday 04:00
+    assert probe["StartCalendarInterval"] == {
+        "Weekday": 1,
+        "Hour": 10,
+        "Minute": 30,
+    }  # Monday daytime: nobody is woken at night
+    for d, script in ((drills, "weekly-drills.sh"), (probe, "weekly-probe.sh")):
+        assert "KeepAlive" not in d and d["RunAtLoad"] is False
+        assert d["ProgramArguments"] == ["/bin/bash", str(ROOT / "scripts" / script)]
+    r, _ = installer(tmp_path, "--uninstall")
+    assert r.returncode == 0 and not list(agents.glob("*.plist"))
+
+
+def test_the_prod_deploy_repoints_the_new_jobs_like_the_daily_self_test():
+    text = (ROOT / "scripts" / "prod.sh").read_text()
+    assert "EXTRAS=(team-supervisor librarian hub-node selftest weekly-drills weekly-probe)" in text
