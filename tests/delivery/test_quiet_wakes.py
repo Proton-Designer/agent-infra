@@ -289,6 +289,7 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
     ("hub/delivery/wake.py", "_fire_due"): "asks",
     ("hub/delivery/wake.py", "_send"): "only from _fire_due",
     ("hub/delivery/wake.py", "_github_wake"): "only from _send",
+    ("hub/delivery/wake.py", "_email_wake"): "only from _send",
     ("hub/delivery/wake.py", "_webhook_wake"): "only from _send",
     ("hub/delivery/wake.py", "_rering"): "caller: _check_lapses_inner",
     ("hub/delivery/ladder.py", "sweep"): "asks",
@@ -315,7 +316,7 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
 }
 SENDS = re.compile(
     r"\._send\(agent_id|\._http_wake\(|\._post_comment\(|notify_channel\(|[\"']wake_request[\"']|INSERT INTO ladder_doorbells"
-    r"|UPDATE ladder_doorbells SET sent_at|wait_for_messages\(|self\._post\(|gmail\.send\(|chat\.postMessage"
+    r"|UPDATE ladder_doorbells SET sent_at|wait_for_messages\(|self\._post\(|gmail\.send\(|chat\.postMessage|\._mailer,"
 )
 
 

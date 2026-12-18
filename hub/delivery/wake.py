@@ -55,12 +55,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from hub.agents.label import owner_label
+from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import addressed, hook_presence, notices, quota
+from hub.delivery import addressed, email_ring, hook_presence, notices, quota
 from hub.delivery.notify import Notifier
+from hub.limits.manager import Limits
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
 
@@ -89,7 +91,8 @@ CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
 _THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
 HTTP_TYPES = frozenset({"routine", "ntfy"})
-UNSUPPORTED_TYPES = frozenset({"email", "sms", "slack"})
+UNSUPPORTED_TYPES = frozenset({"sms", "slack"})
+EMAIL_TYPES = frozenset({"email"})
 GITHUB_TYPES = frozenset({"github_comment"})
 WEBHOOK_TYPES = frozenset({"webhook"})
 WEBHOOK_MIN_INTERVAL_S = 30  # floor between POSTs per agent; later wakes fold into the next one
@@ -220,7 +223,7 @@ def validate_wake(wake: Any) -> dict[str, Any]:
                 raise ValueError("wake.quiet_hours.tz is not a known time zone") from None
         out["quiet_hours"] = {k: qh[k] for k in ("start", "end", "tz") if k in qh}
     target = wake.get("target")
-    if wtype in NODE_TYPES | HTTP_TYPES | GITHUB_TYPES | WEBHOOK_TYPES:
+    if wtype in NODE_TYPES | HTTP_TYPES | GITHUB_TYPES | WEBHOOK_TYPES | EMAIL_TYPES:
         if not isinstance(target, dict) or len(json.dumps(target)) > MAX_TARGET_BYTES:
             raise ValueError(f"wake.target is required for {wtype}")
         out["target"] = _validate_target(wtype, target)
@@ -267,6 +270,8 @@ def _validate_codex_target(t: dict[str, Any]) -> dict[str, Any]:
 def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     if wtype == "github_comment":
         return _validate_github_target(t)
+    if wtype == "email":
+        return dict(email_ring.validate_target(t))
     if wtype == "codex":
         return _validate_codex_target(t)
     keys = {
@@ -315,12 +320,19 @@ class WakePolicy:
 
     http_hosts: frozenset[str] = frozenset()
     secret_items: frozenset[str] = frozenset()
+    email: email_ring.EmailPolicy = email_ring.EmailPolicy()
 
     @classmethod
-    def from_lists(cls, hosts: list[str] | None, items: list[str] | None) -> WakePolicy:
+    def from_lists(
+        cls,
+        hosts: list[str] | None,
+        items: list[str] | None,
+        email: email_ring.EmailPolicy | None = None,
+    ) -> WakePolicy:
         return cls(
             frozenset(h.strip().lower() for h in hosts or [] if h.strip()),
             frozenset(i.strip() for i in items or [] if i.strip()),
+            email or email_ring.EmailPolicy(),
         )
 
     def check_http_target(self, wtype: str, target: dict[str, Any]) -> None:
@@ -351,6 +363,13 @@ class WakePolicy:
             if not admin:
                 raise PermissionError("webhook wakes can only be configured by an admin")
             self.check_http_target(wtype, wake["target"])
+            return
+        if (
+            wtype in EMAIL_TYPES
+        ):  # a persona's or an external agent's doorbell (EMAIL-RING); admin only, allowlisted recipient
+            if not admin:
+                raise PermissionError("email wakes can only be configured by an admin")
+            self.email.check(wake["target"])
             return
         if (
             wtype in GITHUB_TYPES
@@ -524,8 +543,10 @@ class WakeDispatcher:
         max_per_hour: int = MAX_PER_HOUR,
         policy: WakePolicy | None = None,
         resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
+        mailer: email_ring.Mailer = email_ring.send_smtp,
     ) -> None:
         self.policy = policy or WakePolicy()
+        self._mailer = mailer
         self._resolve = resolver
         self.db, self.notifier, self.default_tz = db, notifier, default_tz
         self._http, self._secret, self._clock = http, secret_reader, clock
@@ -758,6 +779,8 @@ class WakeDispatcher:
                 interval = max(interval, GITHUB_MIN_INTERVAL_S)
             elif wake.get("type") in WEBHOOK_TYPES:
                 interval = max(interval, WEBHOOK_MIN_INTERVAL_S)
+            elif wake.get("type") in EMAIL_TYPES:
+                interval = max(interval, email_ring.MIN_INTERVAL_S)
             last = self._last_fired.get(agent_id)
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
@@ -1074,6 +1097,9 @@ class WakeDispatcher:
         if wtype in WEBHOOK_TYPES:
             await self._webhook_wake(agent_id, wake["target"], st, wid)
             return
+        if wtype in EMAIL_TYPES:
+            await self._email_wake(agent_id, wake["target"], st, wid)
+            return
         if wtype in UNSUPPORTED_TYPES:
             await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
             return
@@ -1225,6 +1251,110 @@ class WakeDispatcher:
                 (agent_id, str(error)),
             )
 
+    async def _email_wake(
+        self, agent_id: str, target: dict[str, Any], st: _Pending | None, wid: str
+    ) -> None:
+        """One content-free mail (EMAIL-RING). Same ring/lapse bookkeeping as github_comment, but no reminder mail: a second mail
+        would start a second run, so a lapse goes straight to the alert."""
+        text = email_ring.subject(str(target.get("name", agent_id)))
+        error: str | None = None
+        try:
+            to = self.policy.email.check(
+                target
+            )  # configured AND again when sent: the env may have changed
+            name = str(target["name"])
+        except (ValueError, KeyError):
+            to, name, error = "", "", email_ring.E_CONFIG
+        if error is None and await Limits.is_paused(self.db):
+            error = "paused"  # the global pause: nothing is sent while it lasts
+        if error is None and await self._email_count(agent_id) >= self.policy.email.daily_cap:
+            error = "daily_cap"
+        password = None
+        if error is None:
+            password = await asyncio.to_thread(self._secret, email_ring.KEYCHAIN_ITEM)
+            if not password:
+                error = email_ring.E_NO_PASSWORD
+        fingerprint = email_ring.fingerprint(password) if password else ""
+        if error is None and await self._auth_blocked(fingerprint):
+            error = (
+                email_ring.E_AUTH_BLOCKED
+            )  # a refused login is not retried per message: Gmail would lock the account
+        if error is None:
+            try:
+                await asyncio.to_thread(
+                    self._mailer, self.policy.email.sender, to, name, str(password)
+                )
+            except (
+                Exception
+            ) as e:  # reduced to a class at once: an SMTP error text can carry the login
+                error = email_ring.classify(e)
+                if error == email_ring.E_AUTH:
+                    await self._block_auth(fingerprint)
+        password = None
+        await self._log(agent_id, "email", text, ok=error is None, error=error, wid=wid)
+        await self._email_audit(agent_id, error)
+        if error is None:
+            await self._load_lapses()
+            if agent_id not in self._lapsed:
+                marks = dict(st.marks) if st else {}
+                prev = self._rings.get(agent_id)
+                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
+                if prev:
+                    prev.marks.update(marks)
+                await self._save_lapses()
+        elif error not in (
+            "paused",
+            email_ring.E_AUTH_BLOCKED,
+        ):  # a pause is the owner's choice; a blocked login was alerted once
+            await self._owner_alert(
+                f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the ring mail was not sent. "
+                + {
+                    email_ring.E_NO_PASSWORD: f"Store the Gmail app password in the Keychain item {email_ring.KEYCHAIN_ITEM}.",
+                    email_ring.E_CONFIG: "Check HUB_EMAIL_RING_FROM, HUB_EMAIL_RING_TO and the wake's recipient.",
+                    "daily_cap": "It hit its daily ring cap (HUB_EMAIL_RING_DAILY_CAP).",
+                    email_ring.E_AUTH: "Gmail refused the login: no more mail is sent until the app password in the Keychain changes "
+                    "(or `hub agent email-ring-clear`).",
+                }.get(error, "Check the sender account, its app password and the network."),
+                "doorbell_failed",
+                (agent_id, error),
+            )
+
+    async def _auth_blocked(self, fingerprint: str) -> bool:
+        """After a refused login nothing is sent until the Keychain password differs from the one that failed (or an admin clears it)."""
+        row = await self.db.fetchone(
+            "SELECT value FROM hub_state WHERE key=?", (email_ring.AUTH_BLOCK_KEY,)
+        )
+        return row is not None and row["value"] == fingerprint
+
+    async def _block_auth(self, fingerprint: str) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?, 'email_ring')"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (email_ring.AUTH_BLOCK_KEY, fingerprint, utc_now()),
+            )
+
+    async def _email_count(self, agent_id: str) -> int:
+        since = (self._clock() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        row = await self.db.fetchone(
+            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at > ?",
+            (agent_id, since),
+        )
+        return int(row["n"]) if row else 0
+
+    async def _email_audit(self, agent_id: str, error: str | None) -> None:
+        try:
+            async with self.db.write() as c:
+                await audit(
+                    c,
+                    "system",
+                    "wake.email.sent" if error is None else "wake.email.failed",
+                    agent_id,
+                    {} if error is None else {"error": error},  # a class, never a message
+                )
+        except Exception:  # never fail the wake loop over an audit row
+            log.exception("email wake audit failed")
+
     async def _owner_alert(
         self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
     ) -> None:
@@ -1350,6 +1480,13 @@ class WakeDispatcher:
         ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=new_id())
 
+    async def _wake_type(self, agent_id: str) -> str | None:
+        row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+        try:
+            return (json.loads(row["wake"]) if row and row["wake"] else {}).get("type")
+        except ValueError:
+            return None
+
     async def _check_lapses_inner(self) -> None:
         now = self._now()
         for agent_id, ring in list(self._lapsed.items()):
@@ -1360,9 +1497,15 @@ class WakeDispatcher:
                 del self._rings[agent_id]
             elif await rules.hold_wake(self.db, agent_id):
                 continue  # quiet: no reminder (it would wake it) and no alarm that it has not read; both wait
-            elif ring.rerung is None and now - ring.at >= LAPSE_AFTER_S:
+            elif (
+                ring.rerung is None
+                and now - ring.at >= LAPSE_AFTER_S
+                and await self._wake_type(agent_id) not in EMAIL_TYPES
+            ):
                 await self._rering(agent_id, ring)
-            elif ring.rerung is not None and now - ring.rerung >= LAPSE_AFTER_S:
+            elif (ring.rerung is not None and now - ring.rerung >= LAPSE_AFTER_S) or (
+                ring.rerung is None and now - ring.at >= LAPSE_AFTER_S
+            ):  # (the second case is an email ring: no reminder mail, straight to the alert)
                 del self._rings[agent_id]
                 self._lapsed[agent_id] = ring
                 row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
@@ -1374,6 +1517,8 @@ class WakeDispatcher:
                 fix = (
                     f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
                     if cfg.get("type") in WEBHOOK_TYPES
+                    else f"Check that the ring mail reached {owner_label(agent_id, name)} and that its run started."
+                    if cfg.get("type") in EMAIL_TYPES
                     else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
                 )
                 await self._owner_alert(

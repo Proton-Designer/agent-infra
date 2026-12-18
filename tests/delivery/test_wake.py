@@ -632,7 +632,9 @@ async def test_offline_node_missing_machine_and_unsupported_types_are_logged(rig
         "tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini"
     )  # node-mini offline
     await rig.agent("nm", {"type": "tmux", "target": {"session_id": SESSION}})  # no machine
-    await rig.agent("em", {"type": "email", "target": {"to": "x"}})
+    await rig.agent(
+        "em", {"type": "sms", "target": {"to": "x"}}
+    )  # sms: still unsupported (email is real: test_wake_email.py)
     for a in ("tm", "nm", "em"):
         await rig.say("sender", await rig.dm("sender", a))
     errors = {r["agent_id"]: r["error"] for r in await rig.log()}
@@ -708,7 +710,7 @@ def test_valid_wake_configs_are_normalised():
     assert validate_wake({"type": "tmux", "target": {"session_id": SESSION}})["target"] == {
         "session_id": SESSION
     }
-    assert validate_wake({"type": "email", "target": {"to": "x"}})["type"] == "email"
+    assert validate_wake({"type": "sms", "target": {"to": "x"}})["type"] == "sms"
 
 
 async def test_the_api_validates_wake_on_create_spawn_and_put(hub):
