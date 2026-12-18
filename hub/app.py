@@ -45,6 +45,7 @@ from hub.delivery import digest, hook_presence, ladder, plan, quota
 from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.channel_state import router as channel_state_router
 from hub.delivery.digest_api import router as digest_router
+from hub.delivery.email_ring import EmailPolicy
 from hub.delivery.handoffs import router as handoffs_router
 from hub.delivery.inbox import router as inbox_router
 from hub.delivery.librarian import librarian_loop
@@ -118,7 +119,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
         await presence.reset()
-        policy = WakePolicy.from_lists(settings.wake_http_hosts, settings.wake_secret_items)
+        policy = WakePolicy.from_lists(
+            settings.wake_http_hosts,
+            settings.wake_secret_items,
+            EmailPolicy.from_env(
+                settings.email_ring_from, settings.email_ring_to, settings.email_ring_daily_cap
+            ),
+        )
         app.state.wake_policy = policy
         wake = WakeDispatcher(
             db, app.state.notifier, default_tz=settings.wake_timezone, policy=policy

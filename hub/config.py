@@ -151,11 +151,17 @@ class Settings(BaseSettings):
     # targets and Keychain item names a routine wake may read. Empty (default) = no HTTP wakes.
     wake_http_hosts: Annotated[list[str], NoDecode] = []
     wake_secret_items: Annotated[list[str], NoDecode] = []
+    # EMAIL-RING: the `email` wake type. FROM is the hub's own Gmail account (never Ayman's), TO is an exact-match allowlist of the
+    # addresses a wake may name (`target.to`); empty = no email wakes. The app password is the Keychain item agent-hub-email-ring.
+    email_ring_from: str = ""
+    email_ring_to: Annotated[list[str], NoDecode] = []
+    email_ring_daily_cap: int = 30
 
     @field_validator(
         "mcp_allowed_hosts",
         "wake_http_hosts",
         "wake_secret_items",
+        "email_ring_to",
         "public_authorization_servers",
         "oauth_auto_approve",
         "open_contact_kinds",

@@ -459,6 +459,40 @@ def agent_muse_setup(
         typer.echo(f"{k}: {v}")
 
 
+@agent_app.command("email-ring-test")
+def agent_email_ring_test(
+    to: str | None = typer.Option(
+        None, help="address on HUB_EMAIL_RING_TO (default: the first one)"
+    ),
+    name: str = typer.Option("smoke-test", help="the name in the subject `[HUB] ring <name>`"),
+) -> None:
+    """Send ONE ring mail through the configured sender (manual smoke test). Prints `sent` or `failed: <class>`; nothing else."""
+    import asyncio
+
+    from hub.delivery import email_ring
+    from hub.delivery.wake import keychain_secret
+
+    s = get_settings()
+    pol = email_ring.EmailPolicy.from_env(s.email_ring_from, s.email_ring_to)
+    target = {"name": name, "to": to or (sorted(pol.recipients)[0] if pol.recipients else "")}
+    try:
+        addr = pol.check(target)
+        email_ring.validate_target(target)
+    except ValueError as e:
+        typer.echo(f"failed: {e}")
+        raise typer.Exit(1) from e
+    password = keychain_secret(email_ring.KEYCHAIN_ITEM)
+    if not password:
+        typer.echo(f"failed: {email_ring.E_NO_PASSWORD} (Keychain item {email_ring.KEYCHAIN_ITEM})")
+        raise typer.Exit(1)
+    try:
+        asyncio.run(asyncio.to_thread(email_ring.send_smtp, pol.sender, addr, name, password))
+    except Exception as e:  # reduced to a class: an SMTP error text can carry the login
+        typer.echo(f"failed: {email_ring.classify(e)}")
+        raise typer.Exit(1) from None
+    typer.echo("sent")
+
+
 @agent_app.command("list")
 def agent_list(db: str | None = DbOption) -> None:
     """List active agents."""
@@ -499,16 +533,41 @@ def agent_rename(agent_id: str, shown: str, db: str | None = DbOption) -> None:
 def agent_wake(
     agent_id: str,
     clear: bool = typer.Option(False, "--clear", help="remove the agent's wake configuration"),
+    email_to: str | None = typer.Option(
+        None, help="set an email wake: ring this address (on HUB_EMAIL_RING_TO)"
+    ),
+    name: str | None = typer.Option(
+        None,
+        help="with --email-to: the name in the subject `[HUB] ring <name>` (default: the agent id)",
+    ),
+    min_interval: int = typer.Option(60, help="with --email-to: seconds between rings (floor 30)"),
     db: str | None = DbOption,
 ) -> None:
-    """Stop the hub ringing an agent (a stale tmux/resume wake). Exit 2 if refused. A session in a tmux pane registers its
-    own wake again at its next start (startup, resume, compact, clear); one outside tmux has none until it is set."""
-    if not clear:
-        typer.echo("error: say what to do: --clear", err=True)
+    """Stop the hub ringing an agent (--clear, a stale tmux/resume wake), or set its email doorbell (--email-to). Exit 2 if refused.
+    A session in a tmux pane registers its own wake again at its next start (startup, resume, compact, clear); one outside tmux has
+    none until it is set."""
+    if clear == (email_to is not None):
+        typer.echo("error: say what to do: --clear or --email-to ADDRESS", err=True)
         raise typer.Exit(2)
+    wake = None
+    if email_to is not None:
+        wake = {
+            "type": "email",
+            "min_interval_s": min_interval,
+            "target": {"name": name or agent_id, "to": email_to},
+        }
+    s = get_settings()
 
     async def fn(d: Database) -> None:
-        await service.set_wake_for(d, "system-cli", agent_id, None)
+        from hub.delivery.email_ring import EmailPolicy
+        from hub.delivery.wake import WakePolicy
+
+        policy = WakePolicy.from_lists(
+            s.wake_http_hosts,
+            s.wake_secret_items,
+            EmailPolicy.from_env(s.email_ring_from, s.email_ring_to, s.email_ring_daily_cap),
+        )
+        await service.set_wake_for(d, "system-cli", agent_id, wake, policy=policy)
 
     try:
         _role_run(db, fn)  # a locked rule's refusal is a HubError: exit 2 too
@@ -516,7 +575,9 @@ def agent_wake(
         if e.exit_code == 1:
             raise typer.Exit(2) from e
         raise
-    typer.echo(f"{agent_id}: wake cleared")
+    typer.echo(
+        f"{agent_id}: wake cleared" if clear else f"{agent_id}: email wake set (to {email_to})"
+    )
 
 
 def _scope_list(raw: str) -> list[str]:
