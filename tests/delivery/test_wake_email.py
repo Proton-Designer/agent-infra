@@ -252,43 +252,56 @@ async def test_the_global_pause_sends_nothing(em):
     assert len(em.mail.sent) == 1
 
 
-async def test_never_rung_for_the_answer_to_its_own_message(em):
-    room = await _agent(em)
-    async with em.hub.db.write() as c:
-        for mid, sender, cause in (
-            ("m-own", "alfred", None),
-            ("m-mid", "sender", "m-own"),
-            ("m-other", "sender", None),
-        ):
-            await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at, caused_by)"
-                " VALUES (?,?,?,'text','x','[]','2026-11-22T12:00:00.000Z',?)",
-                (mid, room, sender, cause),
-            )  # fmt: skip
-
-    async def reply(cause):
-        cur = await _insert_reply(em, room, cause)
-        await em.d.on_message(cur)
-
-    await reply("m-own")  # answers alfred's own message
-    await reply("m-mid")  # two links up is alfred's
-    assert em.mail.sent == []
-    em.clock.advance(120)
-    await reply("m-other")  # a chain that never touched alfred rings
-    assert len(em.mail.sent) == 1
-
-
-async def _insert_reply(rig, room, cause):  # noqa: F811
+async def _msg(rig, room, sender, cause=None):  # noqa: F811
+    """A message in `room` (caused_by = the id it answers), then the dispatcher is told: what the send path does."""
     from hub.db.util import new_id
 
+    mid = new_id()
     async with rig.hub.db.write() as c:
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at, caused_by)"
-            " VALUES (?,?,'sender','text','y','[]','2026-11-22T12:00:01.000Z',?)",
-            (new_id(), room, cause),
+            " VALUES (?,?,?,'text','x','[]','2026-11-22T12:00:00.000Z',?)",
+            (mid, room, sender, cause),
         )
     assert cur.lastrowid is not None
-    return cur.lastrowid
+    await rig.d.on_message(cur.lastrowid)
+    return mid
+
+
+async def test_a_reply_to_its_own_message_still_rings_it_exactly_once(em):
+    """A Spectre<->Alfred conversation must not stall: another agent answering Alfred's message rings Alfred (the loop is bounded
+    by the hop breaker, the floor, burst coalescing and the daily cap, not by who started the chain)."""
+    room = await _agent(em, "alfred", {**wake(), "min_interval_s": 30})  # the 30 s floor itself
+    own = await _msg(
+        em, room, "alfred"
+    )  # alfred's own message: never rings alfred (a sender is not a recipient)
+    assert em.mail.sent == []
+    await _msg(em, room, "sender", cause=own)  # the answer to it
+    assert len(em.mail.sent) == 1 and em.mail.sent[0][1] == ALFRED_TO
+    em.clock.advance(10)
+    await _msg(
+        em, room, "sender", cause=own
+    )  # another answer inside the floor: folded, no second mail yet
+    assert len(em.mail.sent) == 1
+    em.clock.advance(25)
+    await em.d.tick()  # past the floor: one mail for the folded wake
+    assert len(em.mail.sent) == 2
+
+
+async def test_a_six_message_back_and_forth_rings_at_most_once_per_floor_window(em):
+    room = await _agent(em, "alfred", {**wake(), "min_interval_s": 30})  # the 30 s floor itself
+    last = None
+    for i in range(6):
+        last = await _msg(em, room, "alfred" if i % 2 == 0 else "sender", cause=last)
+        em.clock.advance(4)  # 24 s in all: inside one 30 s floor window
+    assert (
+        len(em.mail.sent) == 1
+    )  # alfred's three messages never ring it; the three answers are one ring
+    em.clock.advance(10)
+    await em.d.tick()
+    assert (
+        len(em.mail.sent) == 2
+    )  # the folded answers, once the window is over: still not one mail per message
 
 
 # ---------------------------------------------------------------- failures
@@ -336,6 +349,75 @@ async def test_smtp_failures_become_a_class_and_the_password_never_leaves_the_ma
     )
     assert PASSWORD not in blob and error in blob
     assert len(await _alerts(em, "doorbell_failed")) == 1
+
+
+async def test_after_a_refused_login_nothing_is_sent_until_the_password_changes(em):
+    em.mail.raises = smtplib.SMTPAuthenticationError(535, b"bad login")
+    room = await _agent(em)
+    await em.say("sender", room)
+    assert (await em.log("alfred"))[-1]["error"] == email_ring.E_AUTH
+    tries = len(em.mail.sent)
+    em.mail.raises = (
+        None  # even if Gmail would accept now: the same refused password is not tried again
+    )
+    for _ in range(3):
+        em.clock.advance(120)
+        await em.say("sender", room)
+    assert len(em.mail.sent) == tries == 0
+    assert [r["error"] for r in await em.log("alfred") if r["type"] == "email"][1:] == [
+        email_ring.E_AUTH_BLOCKED
+    ] * 3
+    assert len(await _alerts(em, "doorbell_failed")) == 1  # one alert, at the refusal
+    row = await em.hub.db.fetchone(
+        "SELECT value FROM hub_state WHERE key=?", (email_ring.AUTH_BLOCK_KEY,)
+    )
+    assert (
+        row["value"] != PASSWORD and PASSWORD not in row["value"]
+    )  # a one-way mark, never the password
+    em.d._secret = lambda item: "a-new-app-password"  # the Keychain item changed: it tries again
+    em.clock.advance(120)
+    await em.say("sender", room)
+    assert len(em.mail.sent) == 1 and em.mail.sent[0][3] == "a-new-app-password"
+
+
+async def test_an_admin_clear_lifts_the_stop(em):
+    em.mail.raises = smtplib.SMTPAuthenticationError(535, b"x")
+    room = await _agent(em)
+    await em.say("sender", room)
+    em.mail.raises = None
+    em.clock.advance(120)
+    await em.say("sender", room)
+    assert em.mail.sent == []
+    async with em.hub.db.write() as c:  # what `hub agent email-ring-clear` does
+        await c.execute("DELETE FROM hub_state WHERE key=?", (email_ring.AUTH_BLOCK_KEY,))
+    em.clock.advance(120)
+    await em.say("sender", room)
+    assert len(em.mail.sent) == 1
+
+
+async def test_the_stop_survives_a_hub_restart_and_other_failures_do_not_start_it(em):
+    em.mail.raises = smtplib.SMTPServerDisconnected(
+        "gone"
+    )  # not an auth failure: no stop, the next message tries again
+    room = await _agent(em)
+    await em.say("sender", room)
+    em.mail.raises = None
+    em.clock.advance(120)
+    await em.say("sender", room)
+    assert len(em.mail.sent) == 1
+    em.mail.raises = smtplib.SMTPAuthenticationError(535, b"x")
+    em.clock.advance(120)
+    await em.say("sender", room)
+    d2 = WakeDispatcher(  # a restarted dispatcher on the same database
+        em.hub.db, em.hub.app.state.notifier, http=httpx.AsyncClient(), clock=em.clock, default_tz="UTC",
+        policy=POLICY, resolver=public_dns, mailer=em.mail,
+    )  # fmt: skip
+    d2._secret = em.d._secret
+    em.mail.raises = None
+    em.clock.advance(120)
+    em.d = d2
+    await em.say("sender", room)
+    assert len(em.mail.sent) == 1  # still stopped
 
 
 def test_classify_never_returns_exception_text():

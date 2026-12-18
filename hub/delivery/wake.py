@@ -132,7 +132,6 @@ SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake lea
     ("notify_off", "not sent: notifications are off for this room"),
     ("bad_wake", "not sent: its wake setting cannot be read"),
     ("busy", "held: it is working or at a prompt; wakes when idle if still unread"),
-    ("own_chain", "not sent: a reply caused by this agent's own message"),
 )
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -574,7 +573,7 @@ class WakeDispatcher:
     async def on_message(self, seq: int) -> None:
         """Decide wakes for one committed message."""
         row = await self.db.fetchone(
-            "SELECT m.sender_id, m.mentions, m.kind, m.data, m.thread_root, m.caused_by, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            "SELECT m.sender_id, m.mentions, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
             (seq,),
         )
@@ -642,13 +641,6 @@ class WakeDispatcher:
                 await self._skip(m["agent_id"], "bad_wake")
                 continue
             if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
-                continue
-            if (
-                wake.get("type") in EMAIL_TYPES
-                and await self._caused_by(row["caused_by"], m["agent_id"])
-            ):  # a mail ring is a whole run on the other side: never for the answer to the agent's own message
-                if dm:
-                    await self._skip(m["agent_id"], "own_chain")
                 continue
             if self.notifier.is_listening(m["agent_id"]) or m["connected"]:
                 if dm:
@@ -793,24 +785,6 @@ class WakeDispatcher:
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
         await self._fire_due(agent_id)
-
-    async def _caused_by(self, caused_by: str | None, agent_id: str) -> bool:
-        """Does the chain of messages this one answers (caused_by, up to 8 links) contain a message `agent_id` sent?"""
-        seen: set[str] = set()
-        cur = caused_by
-        for _ in range(8):
-            if not cur or cur in seen:
-                return False
-            seen.add(cur)
-            r = await self.db.fetchone(
-                "SELECT sender_id, caused_by FROM messages WHERE id=?", (cur,)
-            )
-            if r is None:
-                return False
-            if r["sender_id"] == agent_id:
-                return True
-            cur = r["caused_by"]
-        return False
 
     async def _skip(self, agent_id: str, code: str) -> None:
         """Say in wake_log why a message brought no wake (once per agent and reason per SKIP_LOG_S)."""
@@ -1300,6 +1274,11 @@ class WakeDispatcher:
             password = await asyncio.to_thread(self._secret, email_ring.KEYCHAIN_ITEM)
             if not password:
                 error = email_ring.E_NO_PASSWORD
+        fingerprint = email_ring.fingerprint(password) if password else ""
+        if error is None and await self._auth_blocked(fingerprint):
+            error = (
+                email_ring.E_AUTH_BLOCKED
+            )  # a refused login is not retried per message: Gmail would lock the account
         if error is None:
             try:
                 await asyncio.to_thread(
@@ -1307,8 +1286,10 @@ class WakeDispatcher:
                 )
             except (
                 Exception
-            ) as e:  # reduced to a class at once: the text of an SMTP error can carry the login
+            ) as e:  # reduced to a class at once: an SMTP error text can carry the login
                 error = email_ring.classify(e)
+                if error == email_ring.E_AUTH:
+                    await self._block_auth(fingerprint)
         password = None
         await self._log(agent_id, "email", text, ok=error is None, error=error, wid=wid)
         await self._email_audit(agent_id, error)
@@ -1321,16 +1302,36 @@ class WakeDispatcher:
                 if prev:
                     prev.marks.update(marks)
                 await self._save_lapses()
-        elif error != "paused":  # a pause is the owner's own choice: logged, not alerted
+        elif error not in (
+            "paused",
+            email_ring.E_AUTH_BLOCKED,
+        ):  # a pause is the owner's choice; a blocked login was alerted once
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the ring mail was not sent. "
                 + {
                     email_ring.E_NO_PASSWORD: f"Store the Gmail app password in the Keychain item {email_ring.KEYCHAIN_ITEM}.",
                     email_ring.E_CONFIG: "Check HUB_EMAIL_RING_FROM, HUB_EMAIL_RING_TO and the wake's recipient.",
                     "daily_cap": "It hit its daily ring cap (HUB_EMAIL_RING_DAILY_CAP).",
+                    email_ring.E_AUTH: "Gmail refused the login: no more mail is sent until the app password in the Keychain changes "
+                    "(or `hub agent email-ring-clear`).",
                 }.get(error, "Check the sender account, its app password and the network."),
                 "doorbell_failed",
                 (agent_id, error),
+            )
+
+    async def _auth_blocked(self, fingerprint: str) -> bool:
+        """After a refused login nothing is sent until the Keychain password differs from the one that failed (or an admin clears it)."""
+        row = await self.db.fetchone(
+            "SELECT value FROM hub_state WHERE key=?", (email_ring.AUTH_BLOCK_KEY,)
+        )
+        return row is not None and row["value"] == fingerprint
+
+    async def _block_auth(self, fingerprint: str) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?, 'email_ring')"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (email_ring.AUTH_BLOCK_KEY, fingerprint, utc_now()),
             )
 
     async def _email_count(self, agent_id: str) -> int:

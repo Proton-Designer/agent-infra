@@ -8,6 +8,7 @@ is reduced to a class). Pure functions here; the dispatcher (wake.py) owns coale
 
 from __future__ import annotations
 
+import hashlib
 import re
 import smtplib
 import ssl
@@ -31,6 +32,10 @@ ADDRESS = re.compile(r"^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$")
 E_CONFIG = "email_not_configured"
 E_NO_PASSWORD = "no_token"
 E_AUTH = "smtp_auth"
+E_AUTH_BLOCKED = (
+    "smtp_auth_blocked"  # not sent: the last login was refused and the password has not changed
+)
+AUTH_BLOCK_KEY = "email_ring_auth_block"  # hub_state: fingerprint of the password Gmail refused
 E_REFUSED = "smtp_recipient_refused"
 E_SMTP = "smtp_error"
 E_NETWORK = "network_error"
@@ -123,3 +128,8 @@ def send_smtp(sender: str, to: str, name: str, password: str) -> None:
 Mailer = Callable[
     [str, str, str, str], None
 ]  # (sender, to, name, password) -> None, raises on failure
+
+
+def fingerprint(password: str) -> str:
+    """A short one-way mark of the password Gmail refused (never the password); a different Keychain value clears the block."""
+    return hashlib.sha256(("email-ring:" + password).encode()).hexdigest()[:16]

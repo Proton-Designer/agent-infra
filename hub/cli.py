@@ -462,7 +462,11 @@ def agent_muse_setup(
 @agent_app.command("email-ring-test")
 def agent_email_ring_test(
     to: str | None = typer.Option(
-        None, help="address on HUB_EMAIL_RING_TO (default: the first one)"
+        None,
+        help="address on HUB_EMAIL_RING_TO to ring (a real mail: it can start that agent's run)",
+    ),
+    first: bool = typer.Option(
+        False, "--first", help="ring the first address of HUB_EMAIL_RING_TO in sorted order"
     ),
     name: str = typer.Option("smoke-test", help="the name in the subject `[HUB] ring <name>`"),
 ) -> None:
@@ -474,6 +478,9 @@ def agent_email_ring_test(
 
     s = get_settings()
     pol = email_ring.EmailPolicy.from_env(s.email_ring_from, s.email_ring_to)
+    if (to is None) == (not first):
+        typer.echo("failed: say where to ring: --to ADDRESS or --first", err=True)
+        raise typer.Exit(2)
     target = {"name": name, "to": to or (sorted(pol.recipients)[0] if pol.recipients else "")}
     try:
         addr = pol.check(target)
@@ -481,6 +488,9 @@ def agent_email_ring_test(
     except ValueError as e:
         typer.echo(f"failed: {e}")
         raise typer.Exit(1) from e
+    typer.echo(
+        f"ringing {addr} as `[HUB] ring {name}`"
+    )  # the address is printed before anything is sent
     password = keychain_secret(email_ring.KEYCHAIN_ITEM)
     if not password:
         typer.echo(f"failed: {email_ring.E_NO_PASSWORD} (Keychain item {email_ring.KEYCHAIN_ITEM})")
@@ -491,6 +501,19 @@ def agent_email_ring_test(
         typer.echo(f"failed: {email_ring.classify(e)}")
         raise typer.Exit(1) from None
     typer.echo("sent")
+
+
+@agent_app.command("email-ring-clear")
+def agent_email_ring_clear(db: str | None = DbOption) -> None:
+    """Lift the stop after a refused Gmail login (the hub sends no ring mail until the app password changes or this runs)."""
+    from hub.delivery import email_ring
+
+    async def fn(d: Database) -> None:
+        async with d.write() as c:
+            await c.execute("DELETE FROM hub_state WHERE key=?", (email_ring.AUTH_BLOCK_KEY,))
+
+    _run(db, fn)
+    typer.echo("email ring: login block cleared")
 
 
 @agent_app.command("list")
