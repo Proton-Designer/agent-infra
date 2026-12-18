@@ -161,6 +161,7 @@ KNOWN_READERS: dict[str, int] = {
     "agents/passport.py": 4,
     "agents/router.py": 6,
     "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to
+    "agents/muse.py": 1,  # MUSE-HUB: names halford at creation (create_permanent runs name_clash); a writer, not a reader
     "console/agents.py": 3,
     "console/agents_router.py": 10,  # + the persona rename form field, + the connector rename form field
     "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)

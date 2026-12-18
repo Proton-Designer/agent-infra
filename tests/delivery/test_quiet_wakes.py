@@ -289,6 +289,7 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
     ("hub/delivery/wake.py", "_fire_due"): "asks",
     ("hub/delivery/wake.py", "_send"): "only from _fire_due",
     ("hub/delivery/wake.py", "_github_wake"): "only from _send",
+    ("hub/delivery/wake.py", "_webhook_wake"): "only from _send",
     ("hub/delivery/wake.py", "_rering"): "caller: _check_lapses_inner",
     ("hub/delivery/ladder.py", "sweep"): "asks",
     ("hub/delivery/ladder.py", "collect_doorbells"): "asks",

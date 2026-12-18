@@ -422,6 +422,43 @@ def agent_create(
     _run(db, fn)
 
 
+@agent_app.command("muse-setup")
+def agent_muse_setup(
+    out: Path = typer.Option(
+        None, help="access file (default ~/Documents/Muse-Halford-Hub-Access.md, mode 600)"
+    ),
+    webhook_url: str | None = typer.Option(
+        None, help="https URL Muse listens on (host on HUB_WAKE_HTTP_HOSTS)"
+    ),
+    token_item: str | None = typer.Option(
+        None, help="Keychain item holding the webhook secret (on HUB_WAKE_SECRET_ITEMS)"
+    ),
+    rotate: bool = typer.Option(
+        False, "--rotate", help="issue a new token and rewrite the access file"
+    ),
+    db: str | None = DbOption,
+) -> None:
+    """Create `halford` (Meta Muse, external tier, hub:read + hub:send), join it to spectre-desk and agents-direct, optionally set
+    its webhook doorbell, and write its token ONCE to the access file. The token is never printed."""
+    from hub.agents import muse
+    from hub.delivery.wake import WakePolicy
+
+    s = get_settings()
+
+    async def fn(d: Database) -> dict[str, Any]:
+        return await muse.setup(
+            d,
+            out=out or muse.DEFAULT_OUT,
+            webhook_url=webhook_url,
+            token_item=token_item,
+            rotate=rotate,
+            policy=WakePolicy.from_lists(s.wake_http_hosts, s.wake_secret_items),
+        )
+
+    for k, v in _run(db, fn).items():
+        typer.echo(f"{k}: {v}")
+
+
 @agent_app.command("list")
 def agent_list(db: str | None = DbOption) -> None:
     """List active agents."""
