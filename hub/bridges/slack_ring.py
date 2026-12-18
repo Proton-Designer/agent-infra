@@ -4,7 +4,8 @@ Why: Instinct ignores API/app-attributed posts (bot or OAuth tokens) but wakes f
 app_id/bot_id, which is what a web-session post is. The bridge already puts the real content in #hub-spectre;
 the ring only says "look there". Properties:
 
-  * The text is ONE module-level constant. No hub content, sender, room or count is ever added to it.
+  * The text is a fixed sentence plus the ring time and the day's ring counter (so every ring differs).
+    No hub content, sender or room is ever added to it.
   * Off unless HUB_SLACK_RING_ENABLED. Only the bridged (external-tier) agent's posts trigger it.
   * Coalesced: at most one ring per HUB_SLACK_RING_MIN_INTERVAL_S, at most HUB_SLACK_RING_MAX_PER_DAY a UTC day,
     skipped when the agent already replied after the post that wanted the ring, held during global pause and
@@ -37,7 +38,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("hub.bridge.slack_ring")
 
-RING_TEXT = "New agent-hub messages are waiting in #hub-spectre. Please check them and reply in their threads."
+RING_PREFIX = "New agent-hub messages are waiting in #hub-spectre"
+RING_SUFFIX = ". Please check them and reply in their threads."
+
+
+def ring_text(at: datetime, number: int) -> str:
+    """The fixed sentence plus the ring time (UTC HH:MM:SS) and the day's ring counter, so no two rings are
+    identical (Instinct ignored byte-identical repeats). Nothing from the hub is ever added."""
+    return f"{RING_PREFIX} (ring {at.astimezone(UTC):%H:%M:%S} #{number}){RING_SUFFIX}"
+
+
 DEFAULT_URL = "https://agent-teamnetwork.slack.com/api/chat.postMessage"
 DEFAULT_CHANNEL = "D0CKYPZGWA2"  # Ayman <-> Instinct DM
 AUTH_ERRORS = frozenset(
@@ -224,7 +234,7 @@ class SlackRinger:
         # The attempt counts (state first): a post that lands but is not recorded must not ring again.
         await b._set_state("ring_last", repr(now))
         await b._set_state("ring_day", f"{day}:{n + 1}")
-        outcome = await self._post(token, cookie)
+        outcome = await self._post(token, cookie, ring_text(b._clock(), n + 1))
         if outcome == "ok":
             self._failures = 0
             await self._clear()
@@ -234,13 +244,13 @@ class SlackRinger:
             await self._expired()
         return False
 
-    async def _post(self, token: str, cookie: str) -> str:
+    async def _post(self, token: str, cookie: str, text: str) -> str:
         """'ok' | 'auth' (session dead) | 'retry'."""
         client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
             r = await client.post(
                 self.s.url,
-                data={"token": token, "channel": self.s.channel, "text": RING_TEXT},
+                data={"token": token, "channel": self.s.channel, "text": text},
                 headers={"Cookie": f"d={cookie}"},
                 timeout=HTTP_TIMEOUT_S,
             )
