@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs
 
 import httpx
@@ -12,7 +14,7 @@ import pytest
 from hub.bridges import slack_ring
 from hub.bridges.slack_bridge import SlackBridge, start_slack_bridge
 from hub.bridges.slack_doorbell import SlackConfigError
-from hub.bridges.slack_ring import RING_TEXT, RingSettings, SlackRinger
+from hub.bridges.slack_ring import RING_PREFIX, RING_SUFFIX, RingSettings, SlackRinger, ring_text
 from tests.bridges.test_slack_bridge import audits, setup
 from tests.bridges.test_slack_bridge import ring as hub_ring
 from tests.delivery.conftest import add_message
@@ -67,13 +69,18 @@ async def test_the_ring_text_is_fixed_and_hub_content_never_reaches_it(hub, tmp_
     await bridge.flush()
     assert len(web.reqs) == 1
     r = web.reqs[0]
-    assert r["form"] == {"token": XOXC, "channel": "D0CKYPZGWA2", "text": RING_TEXT}
+    text = r["form"]["text"]
+    assert r["form"] == {"token": XOXC, "channel": "D0CKYPZGWA2", "text": text}
+    assert re.fullmatch(
+        r"New agent-hub messages are waiting in #hub-spectre \(ring \d\d:\d\d:\d\d #1\)"
+        r"\. Please check them and reply in their threads\.",
+        text,
+    )
     assert r["cookie"] == f"d={XOXD}"
     assert r["url"].startswith("https://agent-teamnetwork.slack.com/api/chat.postMessage")
     assert "evil" not in json.dumps(r) and "APPROVE" not in json.dumps(r)
-    assert RING_TEXT == (
-        "New agent-hub messages are waiting in #hub-spectre. Please check them and reply in their threads."
-    )
+    assert RING_PREFIX == "New agent-hub messages are waiting in #hub-spectre"
+    assert RING_SUFFIX == ". Please check them and reply in their threads."
     assert (await audits(hub, "bridge.slack.ring")) == [{"ok": True}]
 
 
@@ -226,7 +233,7 @@ async def test_settings_off_by_default_and_validated(tmp_path):
     ):
         with pytest.raises(SlackConfigError):
             RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1", **bad})
-    assert slack_ring.RING_TEXT.count("#hub-spectre") == 1
+    assert slack_ring.RING_PREFIX.count("#hub-spectre") == 1
 
 
 async def test_ring_is_wired_in_only_when_enabled(hub, tmp_path):
@@ -326,3 +333,29 @@ async def test_n2_a_failed_clear_after_a_successful_ring_is_retried_not_left_to_
     await bridge.flush()  # retried
     assert bridge.ringer._clear_owed is False
     assert await bridge._state("ring_pending") == ""  # a restart finds nothing pending
+
+
+async def test_every_ring_text_is_unique_and_carries_no_hub_content():
+    a = datetime(2026, 12, 18, 18, 57, 12, tzinfo=UTC)
+    t1, t2, t3 = ring_text(a, 41), ring_text(a, 42), ring_text(a + timedelta(seconds=1), 42)
+    assert t1 == (
+        "New agent-hub messages are waiting in #hub-spectre (ring 18:57:12 #41)."
+        " Please check them and reply in their threads."
+    )
+    assert len({t1, t2, t3}) == 3
+    assert all(t.startswith(RING_PREFIX) and t.endswith(RING_SUFFIX) for t in (t1, t2, t3))
+
+
+async def test_two_rings_post_different_texts(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(hub, tmp_path)
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()
+    clock.advance(400)
+    await hub_ring(hub, bridge, body="two")
+    clock.advance(2)
+    await bridge.flush()
+    texts = [r["form"]["text"] for r in web.reqs]
+    assert len(texts) == 2 and texts[0] != texts[1]
+    assert texts[0].endswith(RING_SUFFIX) and "#1)" in texts[0] and "#2)" in texts[1]
+    assert "one" not in "".join(texts) and "two" not in "".join(texts)
