@@ -41,7 +41,7 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest, hook_presence, ladder, plan, quota
+from hub.delivery import digest, hook_presence, ladder, plan, quota, ring_retry
 from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.channel_state import router as channel_state_router
 from hub.delivery.digest_api import router as digest_router
@@ -132,7 +132,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.notifier,
             default_tz=settings.wake_timezone,
             policy=policy,
-            retry_after_s=settings.ring_retry_after_s,
+            retry_schedule=ring_retry.parse_schedule_or_default(
+                settings.ring_retry_schedule_s, settings.ring_retry_after_s
+            ),
         )
         app.state.wake = wake
         wake_task: asyncio.Task[None] | None = (

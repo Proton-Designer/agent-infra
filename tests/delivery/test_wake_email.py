@@ -435,9 +435,7 @@ def test_classify_never_returns_exception_text():
 
 # ---------------------------------------------------------------- lapse
 async def test_a_lapse_is_one_alert_and_no_second_mail_and_a_read_resets_it(em):
-    em.d.retry_after_s = (
-        0  # this test is the lapse path; RING-RETRY has its own tests (test_ring_retry.py)
-    )
+    em.d.retry_schedule = ()  # this test is the lapse path; RING-RETRY has its own tests (test_ring_retry.py)
     room = await _agent(em)
     await em.say("sender", room)
     em.clock.advance(19 * 60)

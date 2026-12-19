@@ -222,7 +222,8 @@ async def test_other_agents_posts_and_a_missing_secret_do_not_ring_or_leak(hub, 
 
 async def test_settings_off_by_default_and_validated(tmp_path):
     assert RingSettings.from_env({}) is None
-    assert RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1"}) is not None
+    on = RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1"})
+    assert on is not None and on.retry_schedule == (180.0, 600.0, 1200.0)
     for bad in (
         {"HUB_SLACK_RING_URL": "http://agent-teamnetwork.slack.com/api/chat.postMessage"},
         {"HUB_SLACK_RING_URL": "https://evil.example.com/api/chat.postMessage"},
@@ -437,3 +438,129 @@ async def test_two_rings_post_different_texts(hub, tmp_path):
     assert len(texts) == 2 and texts[0] != texts[1]
     assert RING_SUFFIX in texts[0] and "#1)" in texts[0] and "#2)" in texts[1]
     assert "ALPHA" not in "".join(texts) and "BETA" not in "".join(texts)
+
+
+SCHEDULE = (180.0, 600.0, 1200.0)
+
+
+async def test_an_unanswered_ring_is_rung_again_at_each_step_and_never_more(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(
+        hub, tmp_path, retry_schedule=SCHEDULE, min_interval_s=30
+    )
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()  # ring at t0
+    assert len(web.reqs) == 1
+    clock.advance(170)
+    await bridge.flush()
+    assert len(web.reqs) == 1  # step 1 is 180 s after the ring
+    clock.advance(20)
+    await bridge.flush()
+    assert len(web.reqs) == 2
+    clock.advance(200)
+    await bridge.flush()
+    assert len(web.reqs) == 2  # between steps
+    clock.advance(400)  # ~600 s after the ring
+    await bridge.flush()
+    assert len(web.reqs) == 3
+    clock.advance(600)  # ~1200 s
+    await bridge.flush()
+    assert len(web.reqs) == 4
+    for _ in range(4):
+        clock.advance(900)
+        await bridge.flush()
+    assert len(web.reqs) == 4  # at most len(schedule) retries
+    texts = [r["form"]["text"] for r in web.reqs]
+    assert len(set(texts)) == 4
+    assert (await audits(hub, "bridge.slack.ring")) == [
+        {"ok": True},
+        {"ok": True, "retry": 1},
+        {"ok": True, "retry": 2},
+        {"ok": True, "retry": 3},
+    ]
+
+
+async def test_an_answer_stops_the_retries(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(
+        hub, tmp_path, retry_schedule=SCHEDULE, min_interval_s=30
+    )
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()
+    clock.advance(190)
+    await bridge.flush()
+    assert len(web.reqs) == 2
+    await add_message(hub, "spectre", body="on it", room="room-general")
+    for _ in range(4):
+        clock.advance(700)
+        await bridge.flush()
+    assert len(web.reqs) == 2
+
+
+async def test_a_newer_ring_restarts_the_schedule(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(
+        hub, tmp_path, retry_schedule=SCHEDULE, min_interval_s=30
+    )
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()  # ring A
+    clock.advance(100)
+    await hub_ring(hub, bridge, body="two")
+    clock.advance(2)
+    await bridge.flush()  # ring B at ~100 s: A's step 1 is now moot
+    assert len(web.reqs) == 2
+    clock.advance(100)  # ~200 s after A, ~100 s after B
+    await bridge.flush()
+    assert len(web.reqs) == 2
+    clock.advance(100)  # ~180+ s after B
+    await bridge.flush()
+    assert len(web.reqs) == 3
+
+
+async def test_retries_respect_pause_the_floor_and_the_daily_cap(hub, tmp_path):
+    bridge, slack, clock, web = await ringer(
+        hub, tmp_path, retry_schedule=SCHEDULE, min_interval_s=400, max_per_day=2
+    )
+    await hub_ring(hub, bridge, body="one")
+    clock.advance(2)
+    await bridge.flush()
+    clock.advance(190)
+    await bridge.flush()
+    assert (
+        len(web.reqs) == 1
+    )  # step 1 is due but the 400 s floor holds it (a retry counts as a ring)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='1' WHERE key='paused'")
+    clock.advance(300)
+    await bridge.flush()
+    assert len(web.reqs) == 1  # paused
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value='0' WHERE key='paused'")
+    clock.advance(120)
+    await bridge.flush()
+    assert len(web.reqs) == 2  # floor over, pause over: retry 1
+    clock.advance(1000)
+    await bridge.flush()
+    assert len(web.reqs) == 2  # the daily cap of 2 counts the retry
+    assert (await audits(hub, "bridge.slack.ring_suppressed")) == [
+        {"ok": False, "reason": "daily_cap"}
+    ]
+
+
+def test_the_retry_schedule_parses_and_a_typo_keeps_the_default():
+    from hub.delivery import ring_retry as rr
+
+    assert rr.from_env({}) == (180.0, 600.0, 1200.0)
+    assert rr.from_env({"HUB_RING_RETRY_SCHEDULE_S": "60, 300"}) == (60.0, 300.0)
+    assert rr.from_env({"HUB_RING_RETRY_SCHEDULE_S": "0"}) == ()
+    assert rr.from_env({"HUB_RING_RETRY_AFTER_S": "120"}) == (120.0,)  # the old single retry
+    assert rr.from_env({"HUB_RING_RETRY_AFTER_S": "0"}) == ()
+    assert rr.from_env({"HUB_RING_RETRY_SCHEDULE_S": "300,100"}) == rr.DEFAULT_SCHEDULE_S
+    assert rr.from_env({"HUB_RING_RETRY_SCHEDULE_S": "x"}) == rr.DEFAULT_SCHEDULE_S
+    assert rr.lapse_after_s((180.0, 600.0, 1200.0), 1200.0) == 1500.0
+    assert rr.lapse_after_s((), 1200.0) == 1200.0
+    assert RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1"}).retry_schedule == (
+        180.0,
+        600.0,
+        1200.0,
+    )  # type: ignore[union-attr]

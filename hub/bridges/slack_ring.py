@@ -31,6 +31,7 @@ import httpx
 
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.bridges.slack_doorbell import SlackConfigError
+from hub.delivery import ring_retry
 from hub.messages import system_posts
 
 if TYPE_CHECKING:
@@ -100,6 +101,9 @@ class RingSettings:
     min_interval_s: float = 300.0
     max_per_day: int = 48
     name: str = DEFAULT_NAME
+    retry_schedule: tuple[
+        float, ...
+    ] = ()  # RING-RETRY-BACKOFF: seconds after a ring; from_env defaults it on
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> RingSettings | None:
@@ -137,8 +141,17 @@ class RingSettings:
         return cls(
             channel, Path(env.get("HUB_SLACK_RING_TOKEN_FILE") or sec / "slack_session_token").expanduser(),
             Path(env.get("HUB_SLACK_RING_COOKIE_FILE") or sec / "slack_session_cookie").expanduser(),
-            url, interval, per_day, name,
+            url, interval, per_day, name, ring_retry.from_env(env),
         )  # fmt: skip
+
+
+@dataclass
+class _Watch:
+    """A ring that went out and has not been answered yet: when to ring again (RING-RETRY-BACKOFF)."""
+
+    anchor: float  # epoch of the newest ring that was not a retry
+    since: str  # the post time (ISO) the agent has to answer after
+    retries: int = 0
 
 
 class SlackRinger:
@@ -155,6 +168,9 @@ class SlackRinger:
         self._failures = 0
         self._clear_owed = (
             False  # the post succeeded but clearing the persisted flag failed: retry it
+        )
+        self._watch: _Watch | None = (
+            None  # in memory only: a restart forgets the retries, never rings extra
         )
 
     async def status(self) -> dict[str, Any]:
@@ -220,7 +236,7 @@ class SlackRinger:
         ):  # the console kill switches (ring, or the whole bridge): the pending ring is kept
             return False
         if self._pending is None:
-            return False
+            return await self._retry_tick()
         b = self.b
         now = b._clock().timestamp()
         if now < self._hold_until:
@@ -237,6 +253,32 @@ class SlackRinger:
         if await b._gate() is not None:  # paused / quiet hours: held, rung when the hold ends
             self._hold_until = b._pending.due
             return False
+        return await self._ring(now, since, 0)
+
+    async def _retry_tick(self) -> bool:
+        """RING-RETRY-BACKOFF: at each offset of the schedule after the newest ring, still unanswered -> ring again."""
+        w, b = self._watch, self.b
+        if w is None or w.retries >= len(self.s.retry_schedule):
+            return False
+        now = b._clock().timestamp()
+        if now - w.anchor < self.s.retry_schedule[w.retries] or now < self._hold_until:
+            return False
+        if await b.db.fetchone(  # it answered: the ring worked
+            "SELECT 1 FROM messages WHERE sender_id=? AND created_at > ? LIMIT 1",
+            (b.agent_id, w.since),
+        ):
+            self._watch = None
+            return False
+        if not await b._eligible():
+            return False
+        if await b._gate() is not None:  # paused / quiet hours
+            self._hold_until = b._pending.due
+            return False
+        return await self._ring(now, w.since, w.retries + 1)
+
+    async def _ring(self, now: float, since: str, retry: int) -> bool:
+        """The shared tail of a ring and a retry: the floor, the daily cap (a retry counts), the post."""
+        b = self.b
         last = await b._state("ring_last")
         if last and now - float(last) < self.s.min_interval_s:
             self._hold_until = float(last) + self.s.min_interval_s
@@ -263,8 +305,15 @@ class SlackRinger:
         outcome = await self._post(token, cookie, text)
         if outcome == "ok":
             self._failures = 0
-            await self._clear()
-            await self._audit("bridge.slack.ring", {}, True)
+            if retry:
+                if self._watch is not None:
+                    self._watch.retries = retry
+            else:
+                await self._clear()
+                self._watch = (
+                    _Watch(now, since) if self.s.retry_schedule else None
+                )  # a newer ring restarts it
+            await self._audit("bridge.slack.ring", {"retry": retry} if retry else {}, True)
             return True
         if outcome == "auth":
             await self._expired()
