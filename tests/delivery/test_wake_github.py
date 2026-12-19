@@ -124,6 +124,9 @@ async def _read(rig, room):  # noqa: F811
 
 
 async def test_a_lapse_is_alerted_once_and_resets_when_duet_reads(gh):
+    gh.d.retry_after_s = (
+        0  # this test is the lapse path; RING-RETRY has its own tests (test_ring_retry.py)
+    )
     room = await _duet(gh)
     await gh.say("sender", room)
     gh.clock.advance(19 * 60)

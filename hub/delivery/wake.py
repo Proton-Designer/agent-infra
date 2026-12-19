@@ -103,7 +103,9 @@ GITHUB_TOKEN_ITEM = "agent-hub-github"  # Keychain item (account `mini`); never 
 GITHUB_MIN_INTERVAL_S = (
     60  # floor between PR comments per agent; the wake's own min_interval_s (Duet: 60) can raise it
 )
+RETRY = "retry"  # the wake_log reason of a RING-RETRY ring
 LAPSE_AFTER_S = 20 * 60  # no read this long after a ring -> one #ops alert
+RING_RETRY_AFTER_S = 180.0  # no read this long after a ring -> ONE more ring (RING-RETRY); 0 = off
 _REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
 _NAME = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
 _AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -520,6 +522,8 @@ class _Ring:
     at: float
     marks: dict[str, int]
     rerung: float | None = None  # when the one reminder comment was posted
+    last: float | None = None  # when the newest ring of this episode went out (the retry clock)
+    retried: float | None = None  # when its one retry went out; a newer ring clears it
 
 
 @dataclass
@@ -544,7 +548,9 @@ class WakeDispatcher:
         policy: WakePolicy | None = None,
         resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
         mailer: email_ring.Mailer = email_ring.send_smtp,
+        retry_after_s: float = RING_RETRY_AFTER_S,
     ) -> None:
+        self.retry_after_s = retry_after_s
         self.policy = policy or WakePolicy()
         self._mailer = mailer
         self._resolve = resolver
@@ -1201,14 +1207,7 @@ class WakeDispatcher:
         ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
         if ok:
-            await self._load_lapses()
-            if agent_id not in self._lapsed:  # one alert per lapse; a read clears it
-                marks = dict(st.marks) if st else {}
-                prev = self._rings.get(agent_id)
-                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
-                if prev:
-                    prev.marks.update(marks)
-                await self._save_lapses()
+            await self._note_ring(agent_id, st)
         else:
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, name)} failed ({error}): the GitHub PR comment on "
@@ -1223,21 +1222,19 @@ class WakeDispatcher:
             )
 
     async def _webhook_wake(
-        self, agent_id: str, target: dict[str, Any], st: _Pending | None, wid: str
+        self,
+        agent_id: str,
+        target: dict[str, Any],
+        st: _Pending | None,
+        wid: str,
+        retry: bool = False,
     ) -> None:
         """One content-free POST (MUSE-HUB). Same ring/lapse bookkeeping as github_comment; a failure is logged and told to the owner."""
         text = WEBHOOK_BODY["message"]
         ok, error = await self._http_wake("webhook", target, text)
-        await self._log(agent_id, "webhook", text, ok=ok, error=error, wid=wid)
+        await self._log(agent_id, "webhook", RETRY if retry else text, ok=ok, error=error, wid=wid)
         if ok:
-            await self._load_lapses()
-            if agent_id not in self._lapsed:
-                marks = dict(st.marks) if st else {}
-                prev = self._rings.get(agent_id)
-                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
-                if prev:
-                    prev.marks.update(marks)
-                await self._save_lapses()
+            await self._note_ring(agent_id, st, retry=retry)
         else:
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the webhook POST to "
@@ -1252,7 +1249,12 @@ class WakeDispatcher:
             )
 
     async def _email_wake(
-        self, agent_id: str, target: dict[str, Any], st: _Pending | None, wid: str
+        self,
+        agent_id: str,
+        target: dict[str, Any],
+        st: _Pending | None,
+        wid: str,
+        retry: bool = False,
     ) -> None:
         """One content-free mail (EMAIL-RING). Same ring/lapse bookkeeping as github_comment, but no reminder mail: a second mail
         would start a second run, so a lapse goes straight to the alert."""
@@ -1293,17 +1295,12 @@ class WakeDispatcher:
                 if error == email_ring.E_AUTH:
                     await self._block_auth(fingerprint)
         password = None
-        await self._log(agent_id, "email", text, ok=error is None, error=error, wid=wid)
+        await self._log(
+            agent_id, "email", RETRY if retry else text, ok=error is None, error=error, wid=wid
+        )
         await self._email_audit(agent_id, error)
         if error is None:
-            await self._load_lapses()
-            if agent_id not in self._lapsed:
-                marks = dict(st.marks) if st else {}
-                prev = self._rings.get(agent_id)
-                self._rings[agent_id] = prev if prev else _Ring(self._now(), marks)
-                if prev:
-                    prev.marks.update(marks)
-                await self._save_lapses()
+            await self._note_ring(agent_id, st, retry=retry)
         elif error not in (
             "paused",
             email_ring.E_AUTH_BLOCKED,
@@ -1407,6 +1404,23 @@ class WakeDispatcher:
                 return False
         return True
 
+    async def _note_ring(self, agent_id: str, st: _Pending | None, retry: bool = False) -> None:
+        """A ring went out: start (or extend) the episode the lapse alert and the retry watch. A retry never clears its own mark."""
+        await self._load_lapses()
+        if agent_id in self._lapsed:  # one alert per lapse; a read clears it
+            return
+        now = self._now()
+        marks = dict(st.marks) if st else {}
+        prev = self._rings.get(agent_id)
+        if prev is None:
+            self._rings[agent_id] = _Ring(now, marks, last=now)
+        else:
+            prev.marks.update(marks)
+            prev.last = now
+            if not retry:
+                prev.retried = None  # a newer ring is its own ring: it may be retried once
+        await self._save_lapses()
+
     async def _load_lapses(self) -> None:
         """Restore rings and lapses a restart would otherwise forget (once per process)."""
         if self._lapse_loaded:
@@ -1424,6 +1438,8 @@ class WakeDispatcher:
                             float(r["at"]),
                             marks,
                             float(r["rerung"]) if r.get("rerung") is not None else None,
+                            float(r["last"]) if r.get("last") is not None else None,
+                            float(r["retried"]) if r.get("retried") is not None else None,
                         ),
                     )
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -1432,7 +1448,16 @@ class WakeDispatcher:
     async def _save_lapses(self) -> None:
         value = json.dumps(
             {
-                name: {a: {"at": r.at, "marks": r.marks, "rerung": r.rerung} for a, r in d.items()}
+                name: {
+                    a: {
+                        "at": r.at,
+                        "marks": r.marks,
+                        "rerung": r.rerung,
+                        "last": r.last,
+                        "retried": r.retried,
+                    }
+                    for a, r in d.items()
+                }
                 for name, d in (("rings", self._rings), ("lapsed", self._lapsed))
             }
         )
@@ -1448,7 +1473,7 @@ class WakeDispatcher:
 
         def snap() -> Any:
             return (
-                {a: r.rerung for a, r in self._rings.items()},
+                {a: (r.rerung, r.retried) for a, r in self._rings.items()},
                 set(self._lapsed),
             )
 
@@ -1470,14 +1495,7 @@ class WakeDispatcher:
         except ValueError:
             wake = {}
         target, wtype = wake.get("target", {}), wake.get("type")
-        unread = 0
-        for room_id in ring.marks:
-            r = await self.db.fetchone(
-                "SELECT COUNT(*) n FROM messages m WHERE m.room_id=? AND m.seq >"
-                " COALESCE((SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?), 0)",
-                (room_id, room_id, agent_id),
-            )
-            unread += int(r["n"]) if r else 0
+        unread = await self._unread(agent_id, ring)
         name = str(target.get("name") or agent_id)
         text = (
             f"hub: reminder - {max(unread, 1)} unread message(s) for {name}. Read your hub inbox."
@@ -1490,6 +1508,59 @@ class WakeDispatcher:
             return
         ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=new_id())
+
+    async def _unread(self, agent_id: str, ring: _Ring) -> int:
+        unread = 0
+        for room_id in ring.marks:
+            r = await self.db.fetchone(
+                "SELECT COUNT(*) n FROM messages m WHERE m.room_id=? AND m.seq >"
+                " COALESCE((SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?), 0)",
+                (room_id, room_id, agent_id),
+            )
+            unread += int(r["n"]) if r else 0
+        return unread
+
+    async def _retry(self, agent_id: str, ring: _Ring) -> bool:
+        """RING-RETRY: the receiving side sometimes drops a ring without an error. retry_after_s after the newest ring with no
+        read, send ONE more through the same mechanism (a new subject/text). Only called by _check_lapses_inner, which has
+        asked whether the agent is quiet (hold_wake). Respects the global pause, the agent's quiet hours, its min interval,
+        the hourly cap and (email) the daily cap. True = it went out."""
+        a = await self.db.fetchone("SELECT wake, revoked_at FROM agents WHERE id=?", (agent_id,))
+        try:
+            wake = json.loads(a["wake"]) if a and a["wake"] and not a["revoked_at"] else {}
+        except ValueError:
+            wake = {}
+        wtype, target = wake.get("type"), wake.get("target") or {}
+        now = self._now()
+        if wtype not in GITHUB_TYPES | WEBHOOK_TYPES | EMAIL_TYPES:
+            ring.retried = now  # no retry for this kind of wake: do not look again
+            return False
+        if await Limits.is_paused(self.db):
+            return False  # looked at again after the resume
+        quiet, _ends = quiet_state(wake.get("quiet_hours"), self._clock(), self.default_tz)
+        floor = float(wake.get("min_interval_s") or 0)
+        if wtype in EMAIL_TYPES:
+            floor = max(floor, email_ring.MIN_INTERVAL_S)
+        if quiet or now - (ring.last or ring.at) < floor:
+            return False
+        if len(await self._recent_wakes(agent_id)) >= self.max_per_hour:
+            return False
+        ring.retried = now
+        wid = new_id()
+        if wtype in EMAIL_TYPES:
+            await self._email_wake(agent_id, target, None, wid, retry=True)
+        elif wtype in WEBHOOK_TYPES:
+            await self._webhook_wake(agent_id, target, None, wid, retry=True)
+        else:
+            unread = await self._unread(agent_id, ring)
+            name = str(target.get("name") or agent_id)
+            stamp = self._clock().strftime("%H:%M:%S")
+            text = f"hub: retry - {max(unread, 1)} unread message(s) for {name} (ring {stamp} UTC). Read your hub inbox."
+            ok, error = await self._post_comment(target, text)
+            await self._log(agent_id, "github_comment", RETRY, ok=ok, error=error, wid=wid)
+            if ok:
+                await self._note_ring(agent_id, None, retry=True)
+        return True
 
     async def _wake_type(self, agent_id: str) -> str | None:
         row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
@@ -1508,6 +1579,15 @@ class WakeDispatcher:
                 del self._rings[agent_id]
             elif await rules.hold_wake(self.db, agent_id):
                 continue  # quiet: no reminder (it would wake it) and no alarm that it has not read; both wait
+            elif (
+                self.retry_after_s > 0
+                and ring.retried is None
+                and ring.rerung is None
+                and now - (ring.last or ring.at) >= self.retry_after_s
+                and now - ring.at < LAPSE_AFTER_S
+                and await self._retry(agent_id, ring)
+            ):
+                pass  # one more ring went out; the lapse alert keeps its own clock
             elif (
                 ring.rerung is None
                 and now - ring.at >= LAPSE_AFTER_S
