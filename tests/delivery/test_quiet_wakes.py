@@ -273,6 +273,7 @@ async def test_the_github_reminder_waits_too(rig):
         ring.rerung = rig.clock().timestamp()
 
     rig.d._rering = rering  # type: ignore[method-assign]
+    rig.d.retry_schedule = ()  # this test is about the reminder; RING-RETRY has its own tests
     rig.d._rings["bob"] = _Ring(at=rig.clock().timestamp(), marks={"room-general": 10**9})
     rig.clock.advance(LAPSE_AFTER_S + 1)
     await rig.d._check_lapses_inner()
@@ -302,7 +303,10 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
     ("hub/bridges/email_bridge.py", "flush"): "asks",
     ("hub/bridges/slack_doorbell.py", "flush"): "asks",
     ("hub/bridges/slack_doorbell.py", "_post"): "caller: flush",
-    ("hub/bridges/slack_ring.py", "tick"): "asks",
+    (
+        "hub/bridges/slack_ring.py",
+        "_ring",
+    ): "caller: tick",  # tick and _retry_tick both ask (_gate) before it
     (
         "hub/public/exposure.py",
         "tick",

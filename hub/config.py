@@ -156,8 +156,11 @@ class Settings(BaseSettings):
     email_ring_from: str = ""
     email_ring_to: Annotated[list[str], NoDecode] = []
     email_ring_daily_cap: int = 30
-    ring_retry_after_s: float = (
-        180.0  # HUB_RING_RETRY_AFTER_S: no read this long after a ring -> one more ring; 0 = off
+    ring_retry_schedule_s: str = (
+        ""  # HUB_RING_RETRY_SCHEDULE_S, default "180,600,1200"; "0" = no retries
+    )
+    ring_retry_after_s: float | None = (
+        None  # HUB_RING_RETRY_AFTER_S: the old single retry, a 1-step schedule
     )
 
     @field_validator(
