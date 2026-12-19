@@ -559,8 +559,5 @@ def test_the_retry_schedule_parses_and_a_typo_keeps_the_default():
     assert rr.from_env({"HUB_RING_RETRY_SCHEDULE_S": "x"}) == rr.DEFAULT_SCHEDULE_S
     assert rr.lapse_after_s((180.0, 600.0, 1200.0), 1200.0) == 1500.0
     assert rr.lapse_after_s((), 1200.0) == 1200.0
-    assert RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1"}).retry_schedule == (
-        180.0,
-        600.0,
-        1200.0,
-    )  # type: ignore[union-attr]
+    on = RingSettings.from_env({"HUB_SLACK_RING_ENABLED": "1"})
+    assert on is not None and on.retry_schedule == (180.0, 600.0, 1200.0)
