@@ -1,6 +1,6 @@
 """EMAIL-RING: the `email` wake type, a doorbell for agents that start a run when a mail arrives (Alfred on Gemini, Halford on Meta Muse).
 
-ONE fixed mail per ring: subject `[HUB] ring <name>`, one fixed body line, `Auto-Submitted: auto-generated`. No message content, sender
+ONE fixed mail per ring: subject `[HUB] ring <name>`, one fixed request-style body line, no Auto-Submitted header (Muse Mail files auto-generated mail as intake review). No message content, sender
 ids or room names (ADR 0008). It goes FROM the hub's own Gmail account (HUB_EMAIL_RING_FROM, never Ayman's) TO one address of the
 HUB_EMAIL_RING_TO allowlist, chosen per wake (`target.to`). SMTP submission to smtp.gmail.com:587 (STARTTLS) with a Gmail APP PASSWORD
 read from the Keychain item `agent-hub-email-ring`; the password is never in env files, logs, audit rows or exception text (a failure
@@ -24,7 +24,7 @@ MIN_INTERVAL_S = (
     30  # global floor between rings per agent (the wake's own min_interval_s can raise it)
 )
 DEFAULT_DAILY_CAP = 30  # rings per agent per rolling 24 h (HUB_EMAIL_RING_DAILY_CAP)
-BODY = "Doorbell from Agent Hub: no content, read your hub inbox."
+BODY = "New Agent Hub messages are waiting for you. Please read your hub inbox and reply there."
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,40}$")  # goes into the subject: no spaces, no line breaks
 ADDRESS = re.compile(r"^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$")
 
@@ -98,7 +98,6 @@ def build(sender: str, to: str, name: str) -> EmailMessage:
     msg["From"] = sender
     msg["To"] = to
     msg["Subject"] = subject(name)
-    msg["Auto-Submitted"] = "auto-generated"
     msg.set_content(BODY)
     return msg
 
