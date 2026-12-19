@@ -38,14 +38,34 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("hub.bridge.slack_ring")
 
-RING_PREFIX = "New agent-hub messages are waiting in #hub-spectre"
-RING_SUFFIX = ". Please check them and reply in their threads."
+DEFAULT_NAME = "Spectre"
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$")
+SLACK_TS_RE = re.compile(r"^\d{1,12}\.\d{1,9}$")
+MAX_LINKS = 5
+RING_SUFFIX = "Please reply in each thread now."
 
 
-def ring_text(at: datetime, number: int) -> str:
-    """The fixed sentence plus the ring time (UTC HH:MM:SS) and the day's ring counter, so no two rings are
-    identical (Instinct ignored byte-identical repeats). Nothing from the hub is ever added."""
-    return f"{RING_PREFIX} (ring {at.astimezone(UTC):%H:%M:%S} #{number}){RING_SUFFIX}"
+def permalink(host: str, channel: str, ts: str) -> str | None:
+    """Slack permalink of a post: https://<workspace>/archives/<channel>/p<ts without the dot>."""
+    if not SLACK_TS_RE.match(ts):
+        return None
+    return f"https://{host}/archives/{channel}/p{ts.replace('.', '')}"
+
+
+def ring_text(
+    at: datetime, number: int, links: tuple[str, ...] = (), total: int = 0, name: str = DEFAULT_NAME
+) -> str:
+    """Addresses the agent by name, says how many messages wait and links the exact threads (up to MAX_LINKS,
+    then "+K more"); the ring time (UTC HH:MM:SS) and the day's counter keep every ring different. Links and a
+    count only: no message text, sender or room name is ever added (ADR 0008)."""
+    shown = links[:MAX_LINKS]
+    n = max(total, len(shown))
+    stamp = f"(ring {at.astimezone(UTC):%H:%M:%S} #{number})"
+    if not shown:
+        return f"{name}, you have new Agent Hub messages to answer in #hub-spectre. {RING_SUFFIX} {stamp}"
+    noun = "message" if n == 1 else "messages"
+    more = f" +{n - len(shown)} more." if n > len(shown) else ""
+    return f"{name}, you have {n} new Agent Hub {noun} to answer: {' '.join(shown)}{more} {RING_SUFFIX} {stamp}"
 
 
 DEFAULT_URL = "https://agent-teamnetwork.slack.com/api/chat.postMessage"
@@ -79,6 +99,7 @@ class RingSettings:
     url: str = DEFAULT_URL
     min_interval_s: float = 300.0
     max_per_day: int = 48
+    name: str = DEFAULT_NAME
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> RingSettings | None:
@@ -108,12 +129,15 @@ class RingSettings:
             raise SlackConfigError("HUB_SLACK_RING_* numbers are invalid") from None
         if interval < 30 or per_day < 1:
             raise SlackConfigError("HUB_SLACK_RING_MIN_INTERVAL_S must be >= 30, MAX_PER_DAY >= 1")
+        name = env.get("HUB_SLACK_RING_NAME", DEFAULT_NAME).strip()
+        if not NAME_RE.match(name):
+            raise SlackConfigError("HUB_SLACK_RING_NAME must be a short plain name")
         data_dir = Path(env.get("HUB_DB_PATH", "data/hub.db")).expanduser().parent
         sec = data_dir / "secrets"
         return cls(
             channel, Path(env.get("HUB_SLACK_RING_TOKEN_FILE") or sec / "slack_session_token").expanduser(),
             Path(env.get("HUB_SLACK_RING_COOKIE_FILE") or sec / "slack_session_cookie").expanduser(),
-            url, interval, per_day,
+            url, interval, per_day, name,
         )  # fmt: skip
 
 
@@ -234,7 +258,9 @@ class SlackRinger:
         # The attempt counts (state first): a post that lands but is not recorded must not ring again.
         await b._set_state("ring_last", repr(now))
         await b._set_state("ring_day", f"{day}:{n + 1}")
-        outcome = await self._post(token, cookie, ring_text(b._clock(), n + 1))
+        links, total = await self._unanswered_links()
+        text = ring_text(b._clock(), n + 1, links, total, self.s.name)
+        outcome = await self._post(token, cookie, text)
         if outcome == "ok":
             self._failures = 0
             await self._clear()
@@ -243,6 +269,24 @@ class SlackRinger:
         if outcome == "auth":
             await self._expired()
         return False
+
+    async def _unanswered_links(self) -> tuple[tuple[str, ...], int]:
+        """Permalinks of the bridged posts the agent has not answered yet (sent after its latest hub message,
+        within a day), oldest first, and their total count. Only Slack timestamps are read, never content."""
+        b = self.b
+        host = urlsplit(self.s.url).hostname or ""
+        floor = b._ts(b._clock() - timedelta(hours=24))
+        last = await b.db.fetchone(
+            "SELECT MAX(created_at) AS t FROM messages WHERE sender_id=?", (b.agent_id,)
+        )
+        since = max(floor, (last["t"] if last and last["t"] else ""))
+        rows = await b.db.fetchall(
+            "SELECT slack_ts FROM slack_out WHERE state='sent' AND slack_ts IS NOT NULL AND agent_id=?"
+            " AND sent_at > ? ORDER BY seq",
+            (b.agent_id, since),
+        )
+        links = [u for r in rows if (u := permalink(host, b.s.channel, r["slack_ts"])) is not None]
+        return tuple(dict.fromkeys(links)), len(set(links))
 
     async def _post(self, token: str, cookie: str, text: str) -> str:
         """'ok' | 'auth' (session dead) | 'retry'."""
