@@ -1256,8 +1256,10 @@ class WakeDispatcher:
     ) -> None:
         """One content-free mail (EMAIL-RING). Same ring/lapse bookkeeping as github_comment, but no reminder mail: a second mail
         would start a second run, so a lapse goes straight to the alert."""
-        text = email_ring.subject(str(target.get("name", agent_id)))
         error: str | None = None
+        at = self._clock()
+        number = await self._email_day_count(agent_id) + 1
+        text = email_ring.subject(str(target.get("name", agent_id)), at, number)
         try:
             to = self.policy.email.check(
                 target
@@ -1282,7 +1284,7 @@ class WakeDispatcher:
         if error is None:
             try:
                 await asyncio.to_thread(
-                    self._mailer, self.policy.email.sender, to, name, str(password)
+                    self._mailer, self.policy.email.sender, to, name, str(password), at, number
                 )
             except (
                 Exception
@@ -1333,6 +1335,15 @@ class WakeDispatcher:
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                 (email_ring.AUTH_BLOCK_KEY, fingerprint, utc_now()),
             )
+
+    async def _email_day_count(self, agent_id: str) -> int:
+        """Mails sent today (UTC) to this agent: the ring counter in the subject."""
+        day = self._clock().strftime("%Y-%m-%dT00:00:00.000Z")
+        row = await self.db.fetchone(
+            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at >= ?",
+            (agent_id, day),
+        )
+        return int(row["n"]) if row else 0
 
     async def _email_count(self, agent_id: str) -> int:
         since = (self._clock() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"

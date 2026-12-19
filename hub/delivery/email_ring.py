@@ -14,7 +14,9 @@ import smtplib
 import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import make_msgid
 
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 587
@@ -42,8 +44,10 @@ E_NETWORK = "network_error"
 E_TIMEOUT = "timeout"
 
 
-def subject(name: str) -> str:
-    return f"[HUB] ring {name}"
+def subject(name: str, at: datetime, number: int) -> str:
+    """`[HUB] ring <name>` stays first (Alfred's trigger and the Gmail filter match it); the UTC ring time and the day's
+    ring counter make every mail its own Gmail conversation."""
+    return f"[HUB] ring {name} {at.astimezone(UTC):%H:%M:%S} #{number}"
 
 
 def norm(addr: object) -> str:
@@ -93,11 +97,14 @@ def validate_target(t: Mapping[str, object]) -> dict[str, str]:
     return {"name": name, "to": to}
 
 
-def build(sender: str, to: str, name: str) -> EmailMessage:
+def build(sender: str, to: str, name: str, at: datetime, number: int) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = sender
     msg["To"] = to
-    msg["Subject"] = subject(name)
+    msg["Subject"] = subject(name, at, number)
+    msg["Message-ID"] = make_msgid(
+        domain=sender.rsplit("@", 1)[-1]
+    )  # its own id; never In-Reply-To/References
     msg.set_content(BODY)
     return msg
 
@@ -114,10 +121,10 @@ def classify(exc: BaseException) -> str:
     return E_NETWORK  # OSError, ssl.SSLError, anything else on the wire
 
 
-def send_smtp(sender: str, to: str, name: str, password: str) -> None:
+def send_smtp(sender: str, to: str, name: str, password: str, at: datetime, number: int) -> None:
     """Blocking (the dispatcher calls it through a thread). Raises; the caller reduces it with classify(): the text of an exception
     can carry the login, so nothing here logs or re-raises it."""
-    msg = build(sender, to, name)
+    msg = build(sender, to, name, at, number)
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT_S) as s:
         s.starttls(context=ssl.create_default_context())
         s.login(sender, password)
@@ -125,8 +132,8 @@ def send_smtp(sender: str, to: str, name: str, password: str) -> None:
 
 
 Mailer = Callable[
-    [str, str, str, str], None
-]  # (sender, to, name, password) -> None, raises on failure
+    [str, str, str, str, datetime, int], None
+]  # (sender, to, name, password, ring time, day counter) -> None, raises on failure
 
 
 def fingerprint(password: str) -> str:
