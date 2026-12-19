@@ -128,7 +128,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.wake_policy = policy
         wake = WakeDispatcher(
-            db, app.state.notifier, default_tz=settings.wake_timezone, policy=policy
+            db,
+            app.state.notifier,
+            default_tz=settings.wake_timezone,
+            policy=policy,
+            retry_after_s=settings.ring_retry_after_s,
         )
         app.state.wake = wake
         wake_task: asyncio.Task[None] | None = (

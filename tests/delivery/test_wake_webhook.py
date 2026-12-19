@@ -184,6 +184,9 @@ async def test_a_host_that_resolves_to_a_private_address_is_refused(wh):
 
 # ---------------------------------------------------------------- lapse
 async def test_a_lapse_gets_one_reminder_post_then_one_alert_and_a_read_resets_it(wh):
+    wh.d.retry_after_s = (
+        0  # this test is the lapse path; RING-RETRY has its own tests (test_ring_retry.py)
+    )
     room = await _halford(wh)
     await wh.say("sender", room)
     wh.clock.advance(19 * 60)

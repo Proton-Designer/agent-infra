@@ -156,6 +156,9 @@ class Settings(BaseSettings):
     email_ring_from: str = ""
     email_ring_to: Annotated[list[str], NoDecode] = []
     email_ring_daily_cap: int = 30
+    ring_retry_after_s: float = (
+        180.0  # HUB_RING_RETRY_AFTER_S: no read this long after a ring -> one more ring; 0 = off
+    )
 
     @field_validator(
         "mcp_allowed_hosts",
