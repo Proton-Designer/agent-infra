@@ -91,10 +91,10 @@ async def test_a_dm_sends_one_fixed_mail_from_the_hub_account_to_the_allowlisted
     assert sent == (SENDER, ALFRED_TO, "alfred", PASSWORD)
     m = message_from_string(em.mail.raw())
     assert m["Subject"] == "[HUB] ring alfred" and m["From"] == SENDER and m["To"] == ALFRED_TO
-    assert m["Auto-Submitted"] == "auto-generated"
+    assert m["Auto-Submitted"] is None
     assert (
         bytes(m.get_payload(decode=True) or b"").decode().strip()
-        == "Doorbell from Agent Hub: no content, read your hub inbox."
+        == "New Agent Hub messages are waiting for you. Please read your hub inbox and reply there."
     )
     raw = em.mail.raw()
     for leak in (SECRET, "sk-live", "sender", "dm:", PASSWORD):
