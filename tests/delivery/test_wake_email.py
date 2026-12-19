@@ -2,7 +2,9 @@
 allowlisted address, no real network (a fake mailer stands in for SMTP)."""
 
 import json
+import re
 import smtplib
+from datetime import datetime
 from email import message_from_string
 
 import httpx
@@ -29,16 +31,19 @@ def wake(name="alfred", to=ALFRED_TO, **kw):
 class Mail:
     def __init__(self):
         self.sent: list[tuple[str, str, str, str]] = []
+        self.when: list[tuple[datetime, int]] = []
         self.raises: Exception | None = None
 
-    def __call__(self, sender, to, name, password):
+    def __call__(self, sender, to, name, password, at, number):
         if self.raises:
             raise self.raises
         self.sent.append((sender, to, name, password))
+        self.when.append((at, number))
 
     def raw(self, i=-1):
         sender, to, name, _ = self.sent[i]
-        return build(sender, to, name).as_string()
+        at, number = self.when[i]
+        return build(sender, to, name, at, number).as_string()
 
 
 @pytest.fixture
@@ -90,7 +95,11 @@ async def test_a_dm_sends_one_fixed_mail_from_the_hub_account_to_the_allowlisted
     (sent,) = em.mail.sent
     assert sent == (SENDER, ALFRED_TO, "alfred", PASSWORD)
     m = message_from_string(em.mail.raw())
-    assert m["Subject"] == "[HUB] ring alfred" and m["From"] == SENDER and m["To"] == ALFRED_TO
+    assert (
+        re.fullmatch(r"\[HUB\] ring alfred \d\d:\d\d:\d\d #1", m["Subject"])
+        and m["From"] == SENDER
+        and m["To"] == ALFRED_TO
+    )
     assert m["Auto-Submitted"] is None
     assert (
         bytes(m.get_payload(decode=True) or b"").decode().strip()
@@ -104,7 +113,7 @@ async def test_a_dm_sends_one_fixed_mail_from_the_hub_account_to_the_allowlisted
         "email",
         1,
         None,
-        "[HUB] ring alfred",
+        message_from_string(em.mail.raw())["Subject"],
     )
     assert PASSWORD not in json.dumps(await em.log()) and SECRET not in json.dumps(await em.log())
     assert [(a, t) for a, t, _ in await _audit(em)] == [("wake.email.sent", "alfred")]
@@ -115,7 +124,7 @@ async def test_halford_is_rung_at_his_own_address_with_his_own_subject(em):
     await em.say("sender", room)
     (sent,) = em.mail.sent
     assert sent[1] == HALFORD_TO and sent[2] == "halford"
-    assert message_from_string(em.mail.raw())["Subject"] == "[HUB] ring halford"
+    assert message_from_string(em.mail.raw())["Subject"].startswith("[HUB] ring halford ")
 
 
 async def test_each_wake_rings_only_its_own_address(em):
@@ -494,3 +503,20 @@ def test_the_cli_sets_an_email_wake(tmp_path, monkeypatch):
     assert bad.exit_code == 2
     assert r.invoke(app, ["agent", "wake", "alfred", "--db", db]).exit_code == 2  # say what to do
     assert r.invoke(app, ["agent", "wake", "alfred", "--clear", "--db", db]).exit_code == 0
+
+
+async def test_every_ring_is_its_own_gmail_conversation(em):
+    room = await _agent(em, "alfred", wake("alfred", ALFRED_TO))
+    for _ in range(2):
+        await em.say("sender", room)
+        em.clock.advance(120)
+        await em.d.tick()
+    assert len(em.mail.sent) == 2
+    msgs = [message_from_string(em.mail.raw(i)) for i in (0, 1)]
+    subjects = [m["Subject"] for m in msgs]
+    assert subjects[0] != subjects[1] and subjects[0].endswith("#1") and subjects[1].endswith("#2")
+    assert all(x.startswith("[HUB] ring alfred ") for x in subjects)
+    assert msgs[0]["Message-ID"] and msgs[0]["Message-ID"] != msgs[1]["Message-ID"]
+    for m in msgs:
+        assert m["In-Reply-To"] is None and m["References"] is None
+        assert m["Message-ID"].endswith("@" + SENDER.split("@")[1] + ">")

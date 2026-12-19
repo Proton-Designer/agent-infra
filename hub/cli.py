@@ -489,14 +489,18 @@ def agent_email_ring_test(
         typer.echo(f"failed: {e}")
         raise typer.Exit(1) from e
     typer.echo(
-        f"ringing {addr} as `[HUB] ring {name}`"
+        f"ringing {addr} as `[HUB] ring {name} <time> #0`"
     )  # the address is printed before anything is sent
     password = keychain_secret(email_ring.KEYCHAIN_ITEM)
     if not password:
         typer.echo(f"failed: {email_ring.E_NO_PASSWORD} (Keychain item {email_ring.KEYCHAIN_ITEM})")
         raise typer.Exit(1)
     try:
-        asyncio.run(asyncio.to_thread(email_ring.send_smtp, pol.sender, addr, name, password))
+        asyncio.run(
+            asyncio.to_thread(
+                email_ring.send_smtp, pol.sender, addr, name, password, datetime.now(UTC), 0
+            )
+        )  # smoke test: counter 0
     except Exception as e:  # reduced to a class: an SMTP error text can carry the login
         typer.echo(f"failed: {email_ring.classify(e)}")
         raise typer.Exit(1) from None
