@@ -1417,9 +1417,9 @@ class WakeDispatcher:
 
     async def _note_ring(self, agent_id: str, st: _Pending | None, retry: int = 0) -> None:
         """A ring went out: start (or extend) the episode the lapse alert and the retry watch. A retry never clears its own mark."""
-        await self._load_lapses()
-        if agent_id in self._lapsed:  # one alert per lapse; a read clears it
-            return
+        await (
+            self._load_lapses()
+        )  # a lapsed agent is tracked too: its newer rings are retried (no second alert)
         now = self._now()
         marks = dict(st.marks) if st else {}
         prev = self._rings.get(agent_id)
@@ -1606,6 +1606,9 @@ class WakeDispatcher:
                 and await self._retry(agent_id, ring)
             ):
                 pass  # one more ring went out; the lapse alert keeps its own clock
+            elif agent_id in self._lapsed:
+                if now - ring.at >= lapse_after:  # one alert per lapse: no second alert or reminder
+                    del self._rings[agent_id]
             elif (
                 ring.rerung is None
                 and now - ring.at >= lapse_after

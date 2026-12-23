@@ -106,6 +106,27 @@ async def test_a_newer_ring_restarts_the_schedule(em):
     assert [r["reason"] for r in await _rows(em)][-1] == "retry 1"
 
 
+async def test_a_lapsed_agent_still_gets_retries_for_a_newer_ring_and_no_second_alert(em):
+    room = await _agent(em)
+    await em.say("sender", room)
+    for _ in range(17):  # three retries, then the lapse alert
+        em.clock.advance(100)
+        await em.d.tick()
+    assert len(em.mail.sent) == 4 and len(await _alerts(em, "doorbell_lapsed")) == 1
+    em.clock.advance(3600)
+    await em.say("sender", room)  # still unread and lapsed: a new message rings again
+    assert len(em.mail.sent) == 5
+    em.clock.advance(190)
+    await em.d.tick()
+    assert len(em.mail.sent) == 6
+    assert [r["reason"] for r in await _rows(em)][-1] == "retry 1"
+    for _ in range(20):
+        em.clock.advance(100)
+        await em.d.tick()
+    assert len(em.mail.sent) == 8  # that ring's three retries, no more
+    assert len(await _alerts(em, "doorbell_lapsed")) == 1
+
+
 async def test_the_global_pause_holds_the_retry_and_the_resume_sends_it(em):
     room = await _agent(em)
     await em.say("sender", room)
