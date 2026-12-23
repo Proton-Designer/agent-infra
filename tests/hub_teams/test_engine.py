@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hub_teams import launcher, policies
+from hub_teams import launcher, policies, supervisor
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.secrets import FakeStore
@@ -77,7 +77,13 @@ class Rig:
 
     def provision(self, run_id="RUN1", **kw):
         self.hub.payloads[run_id] = self.payload(run_id, **kw)
-        return self.prov.create(run_id, self.hub.payloads[run_id])
+        out = self.prov.create(run_id, self.hub.payloads[run_id])
+        if any("first turn was started" in d for r, _, _, d in self.hub.steps if r == run_id):
+            # TEAM-WAKE-FROM-START: the kickoff ring lands in the lead's real pane; taken out of the log so that what a test
+            # reads afterwards is what the supervisor typed
+            assert wait_for(lambda: supervisor.DOORBELL_TEXT in self.messages(self.lead))
+            self.team_file(f"messages-{self.lead}.log").unlink()
+        return out
 
     def spec(self):
         loaded = self.reg.load(self.slug)
@@ -307,6 +313,9 @@ def test_a_claude_that_exited_leaving_a_shell_is_restarted(rig):
 @needs_tmux
 def test_compaction_triggers_at_threshold_checkpoint_then_compact_staggered(rig):
     assert rig.provision().ok
+    assert any(
+        "first turn was started" in d for *_, d in rig.hub.steps
+    )  # the lead's first turn needs nobody
     s = rig.spec()
     assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
     rig.now = time.time()

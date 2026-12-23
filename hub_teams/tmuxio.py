@@ -77,6 +77,12 @@ class Tmux:
         )
         return r.stdout if r.returncode == 0 else ""
 
+    def pane_id(self, session: str, window: str) -> str:
+        """`%N` of the window's active pane ("" when there is none)."""
+        r = self._run("display-message", "-p", "-t", self.target(session, window), "#{pane_id}")
+        out = r.stdout.strip() if r.returncode == 0 else ""
+        return out if out.startswith("%") else ""
+
     def pane_pid(self, session: str, window: str) -> int | None:
         r = self._run("display-message", "-p", "-t", self.target(session, window), "#{pane_pid}")
         out = r.stdout.strip() if r.returncode == 0 else ""

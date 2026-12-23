@@ -14,6 +14,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from hub_teams.dialogs import MODE_FOOTERS
@@ -145,6 +146,70 @@ def running_elsewhere(procs: list[Proc], sid: str) -> int | None:
 def has_identity(command: str, mcp_json: Path) -> bool:
     """The member's own mcp.json (the hub server with the member's token from the environment) is on the command line."""
     return f"--mcp-config {mcp_json}" in command or f"--mcp-config={mcp_json}" in command
+
+
+def login_live(transcript: Path | None, since: float) -> bool | None:
+    """Is a login error on screen LIVE? A resumed Claude Code replays old lines above a healthy prompt, so the screen alone cannot
+    say: the session's LAST reply in its transcript must be an authentication failure written after `since` (its newest start).
+    None = cannot tell (no transcript, no start time)."""
+    if transcript is None or not since:
+        return None
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 256_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+            if o.get("type") != "assistant" or o.get("isSidechain"):
+                continue
+            if o.get("error") != "authentication_failed":
+                return False
+            at = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00"))
+        except (ValueError, KeyError, AttributeError):
+            continue
+        return at.timestamp() > since
+    return False
+
+
+def failed_prompt(transcript: Path | None) -> tuple[str, str, float] | None:
+    """(uuid, text, when) of the PERSON'S OWN prompt that died on an expired login with nothing done: the transcript ends with a
+    human-typed user turn followed only by the authentication failure. Anything else (a hub or system turn, a turn that had
+    already used tools, a later reply) is None: it is never re-sent, and no text is ever made up."""
+    if transcript is None:
+        return None
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 1_000_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    failed = False
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+            kind = o.get("type")
+            if kind not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta"):
+                continue
+            if kind == "assistant":
+                if o.get("error") != "authentication_failed":
+                    return None
+                failed = True
+                continue
+            content = o["message"]["content"]
+            if not failed or (o.get("origin") or {}).get("kind") != "human":
+                return None
+            if isinstance(content, list):
+                if any(b.get("type") != "text" for b in content):
+                    return None  # an image or a tool result cannot be typed again
+                content = "\n".join(b["text"] for b in content)
+            at = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00"))
+            return (str(o["uuid"]), str(content), at.timestamp()) if content.strip() else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
 
 
 def read_record(member_dir: Path) -> dict:

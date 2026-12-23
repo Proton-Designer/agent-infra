@@ -329,6 +329,7 @@ class DrillRig:
             "restart",
             f'echo "restart $* self=$DRILL_SELF_LABEL" >> "{self.log}"\n[ -f "{tmp}/fail_restart" ] && exit 1\nexit 0\n',
         )
+        w("wake", f'echo "wake" >> "{self.log}"\n[ -f "{tmp}/fail_wake" ] && exit 1\nexit 0\n')
         w("post", f'cp "$1" "{tmp}/posted"\nexit 0\n')
         w("busy_yes", 'echo "a team member is busy"\nexit 0\n')
         w("busy_no", "echo quiet\nexit 3\n")
@@ -337,6 +338,7 @@ class DrillRig:
     def run(self, busy: str, **env: str) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "NEO4J_DRILL": str(self.bin / "neo4j"), "RESTART_DRILL": str(self.bin / "restart"),
+            "WAKE_DRILL": str(self.bin / "wake"),
             "BUSY": str(self.bin / busy), "POST": str(self.bin / "post"), "SECURITY": str(self.bin / "security"),
             "CAFFEINATE": "", "DRILL_DAY": "05", **env,
         }  # fmt: skip
@@ -364,16 +366,19 @@ def test_a_quiet_night_runs_both_drills_in_order_and_never_boots_out_its_own_job
     assert drills.calls() == [
         "neo4j --yes",
         "restart --yes self=com.agent-infra.weekly-drills com.agent-infra.weekly-probe com.agent-infra.selftest",
+        "wake",
     ]
-    assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\nrestart-drill PASS\n"
+    assert (drills.tmp / "posted").read_text() == (
+        "neo4j-drill PASS\nrestart-drill PASS\nteam-wake-drill PASS\n"
+    )
 
 
 def test_a_busy_team_skips_the_restart_drill_says_why_and_the_graph_drill_still_runs(drills):
     r = drills.run("busy_yes")
     assert r.returncode == 0  # a skip is not a failure
-    assert drills.calls() == ["neo4j --yes"]  # the restart drill never started
+    assert drills.calls() == ["neo4j --yes", "wake"]  # the restart drill never started
     assert "restart drill SKIPPED: a team member is busy" in r.stdout
-    assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\n"
+    assert (drills.tmp / "posted").read_text() == "neo4j-drill PASS\nteam-wake-drill PASS\n"
 
 
 def test_a_failed_drill_fails_the_run_and_is_posted_and_a_missing_token_is_exit_2(drills):
@@ -381,7 +386,8 @@ def test_a_failed_drill_fails_the_run_and_is_posted_and_a_missing_token_is_exit_
     r = drills.run("busy_no")
     assert (
         r.returncode == 1
-        and (drills.tmp / "posted").read_text() == "neo4j-drill FAIL\nrestart-drill PASS\n"
+        and (drills.tmp / "posted").read_text()
+        == "neo4j-drill FAIL\nrestart-drill PASS\nteam-wake-drill PASS\n"
     )
     (drills.tmp / "no_keychain").write_text("")
     drills.log.unlink()
@@ -503,36 +509,38 @@ def test_the_reboot_drill_does_not_run_when_the_busy_check_cannot_tell_or_crashe
     real = f"{py if py.exists() else 'python3'} {ROOT / 'scripts' / 'selftest_weekly.py'} busy --db /nonexistent/x.db"
     r = drills.run("busy_no", BUSY=real)
     assert r.returncode == 0 and drills.calls() == [
-        "neo4j --yes"
+        "neo4j --yes",
+        "wake",
     ]  # the graph drill ran, the reboot drill did not
     assert "restart drill SKIPPED" in r.stdout and "cannot tell" in r.stdout
     drills.log.unlink()
     drills.bin.joinpath("busy_crash").write_text("#!/bin/sh\necho Traceback >&2\nexit 1\n")
     drills.bin.joinpath("busy_crash").chmod(0o755)
-    assert drills.run("busy_crash").returncode == 0 and drills.calls() == ["neo4j --yes"]
+    assert drills.run("busy_crash").returncode == 0 and drills.calls() == ["neo4j --yes", "wake"]
     drills.bin.joinpath("busy_liar").write_text(
         "#!/bin/sh\necho nothing busy\nexit 3\n"
     )  # exit 3 without the word quiet
     drills.bin.joinpath("busy_liar").chmod(0o755)
     drills.log.unlink()
-    assert drills.run("busy_liar").returncode == 0 and drills.calls() == ["neo4j --yes"]
+    assert drills.run("busy_liar").returncode == 0 and drills.calls() == ["neo4j --yes", "wake"]
     drills.log.unlink()
     r = drills.run("busy_no")  # a real quiet answer does run it
     assert drills.calls() == [
         "neo4j --yes",
         "restart --yes self=com.agent-infra.weekly-drills com.agent-infra.weekly-probe com.agent-infra.selftest",
+        "wake",
     ]
 
 
 def test_the_reboot_drill_is_monthly_the_graph_drill_weekly(drills):
     r = drills.run("busy_no", DRILL_DAY="15")
-    assert drills.calls() == ["neo4j --yes"] and "not due" in r.stdout
+    assert drills.calls() == ["neo4j --yes", "wake"] and "not due" in r.stdout
     drills.log.unlink()
     drills.run("busy_no", DRILL_DAY="07")  # the first Sunday of a month is day 1..7
-    assert [c.split()[0] for c in drills.calls()] == ["neo4j", "restart"]
+    assert [c.split()[0] for c in drills.calls()] == ["neo4j", "restart", "wake"]
     drills.log.unlink()
     drills.run("busy_no", DRILL_DAY="08")
-    assert [c.split()[0] for c in drills.calls()] == ["neo4j"]
+    assert [c.split()[0] for c in drills.calls()] == ["neo4j", "wake"]
 
 
 def test_drill_restart_leaves_the_named_jobs_and_any_running_scheduled_job_alone():

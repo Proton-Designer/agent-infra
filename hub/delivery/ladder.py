@@ -43,6 +43,8 @@ BACKOFF_S = (
     120,
     300,
 )  # DELIVERY-LOOP C: waits before the retries of a skipped doorbell; then undeliverable
+NOT_READY_S = 15  # a request dropped because the member was not ready is asked for again this soon
+MAX_RINGS = 3  # typed doorbells with no read before the message is called undeliverable
 RING_RESULT = re.compile(r"^(rung|no_pane|skipped:[a-z0-9_]{1,40})$")
 CURSOR_KEY = "ladder_cursor"
 
@@ -270,11 +272,78 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             if ring:  # a request still waiting to be collected covers this message too
                 await c.execute(
                     "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
-                    " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL",
+                    " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL, rings=0",
                     (r["agent_id"], _iso(at)),
                 )
         taken.append((r["seq"], r["agent_id"], rung))
+    await _rearm(db, at)
     return taken
+
+
+async def ring_now(db: Database, agent_id: str, at: datetime | None = None) -> bool:
+    """TEAM-WAKE-FROM-START: a member just registered its wake: what is already waiting for it rings through the host's
+    pane-checked doorbell at once, not after the rungs' waits. True when asked for."""
+    at = at or datetime.now(UTC)
+    if await Limits.is_paused(db) or await rules.hold_wake(db, agent_id):
+        return False
+    async with db.write() as c:
+        await _enrol(db, c, at)
+    if not await _unread(db, agent_id) or await _doorbell_free_at(db, agent_id, at):
+        return False
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
+            " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL, rings=0",
+            (agent_id, _iso(at)),
+        )
+    return True
+
+
+async def _unread(db: Database, agent_id: str, rung: int = 0) -> bool:
+    row = await db.fetchone(
+        f"SELECT 1 FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND undeliverable IS NULL AND rung >= ?"
+        f" AND NOT ({_OVER}) LIMIT 1",
+        (agent_id, rung),
+    )
+    return row is not None
+
+
+async def _rearm(db: Database, at: datetime) -> None:
+    """TEAM-WAKE-FROM-START: a doorbell is proven by a READ, not by "rung". Whatever is still unread after its rung-3 moment is
+    asked for again: when the member was not ready then (still starting, state not reported) as soon as it is idle; after a typed
+    one that nobody read, one gap later; after MAX_RINGS typed ones it is undeliverable("no_read") and shown as such."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT agent_id FROM ladder_items WHERE done_at IS NULL AND undeliverable IS NULL AND rung >= 3"
+    )
+    for r in rows:
+        agent_id = r["agent_id"]
+        bell = await db.fetchone(
+            "SELECT requested_at, sent_at, last_result, rings FROM ladder_doorbells WHERE agent_id=?",
+            (agent_id,),
+        )
+        if bell is not None:
+            if bell["sent_at"] is None:
+                continue  # asked for and not handed out yet, or a skip waiting out its backoff
+            wait = DOORBELL_GAP_S if bell["last_result"] == "rung" else NOT_READY_S
+            if bell["sent_at"] > _iso(at - timedelta(seconds=wait)):
+                continue
+        if not await _unread(db, agent_id, 3):
+            continue
+        if bell is not None and bell["rings"] >= MAX_RINGS:
+            async with db.write() as c:
+                await c.execute(
+                    "UPDATE ladder_items SET undeliverable='no_read' WHERE agent_id=? AND done_at IS NULL AND rung >= 3",
+                    (agent_id,),
+                )
+            continue
+        if not await may_ring(db, agent_id) or await rules.hold_wake(db, agent_id):
+            continue
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
+                " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL",
+                (agent_id, _iso(at)),
+            )
 
 
 async def collect_doorbells(
@@ -362,7 +431,7 @@ async def record_rings(
         async with db.write() as c:
             if result == "rung":
                 await c.execute(
-                    "UPDATE ladder_doorbells SET attempts=0, retry_at=NULL, last_result='rung', sent_at=COALESCE(sent_at, ?)"
+                    "UPDATE ladder_doorbells SET attempts=0, retry_at=NULL, last_result='rung', rings=rings+1, sent_at=COALESCE(sent_at, ?)"
                     " WHERE agent_id=?",
                     (_iso(at), agent_id),
                 )

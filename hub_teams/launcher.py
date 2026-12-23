@@ -205,6 +205,7 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
                             "timeout": 10,
                         },
                         {"type": "command", "command": f"{rules} rules-start", "timeout": 10},
+                        {"type": "command", "command": f"{rules} member-wake", "timeout": 10},
                     ]
                 }
             ],
@@ -508,6 +509,38 @@ class TeamLauncher:
             autocompact_pct=self.autocompact_pct,
             rule_at=self.compact_at.get(m.agent_id, 0),
         )
+
+    def register_wake(self, spec: TeamSpec, m: Member, session_id: str) -> bool:
+        """TEAM-WAKE-FROM-START, healing: run the member's own `member-wake` hook for a RUNNING member (nothing is typed, nothing
+        restarted). Its token is read by that one shell into its env only."""
+        pane = self.t.pane_id(spec.tmux_session, m.window)
+        hook = spec.team_dir / "bin" / "hub_hook.py"
+        if not pane or not session_id or not hook.is_file():
+            return False
+        q = shlex.quote
+        script = (
+            f'HUB_TOKEN="$({token_command(spec, m, self.token_cmd)} || true)"; [ -n "$HUB_TOKEN" ] || exit 3; '
+            f"export HUB_TOKEN; exec python3 {q(str(hook))} member-wake"
+        )
+        env = {
+            **os.environ,
+            "TMUX_PANE": pane,
+            "HUB_URL": self.hub_url,
+            "AGENT_TEAM_AGENT": m.agent_id,
+            "AGENT_TEAM_DIR": str(spec.team_dir),
+        }
+        try:
+            r = subprocess.run(
+                ["bash", "-c", script],
+                input=json.dumps({"session_id": session_id, "cwd": str(spec.home_dir)}),
+                text=True,
+                capture_output=True,
+                timeout=25,
+                env=env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return r.returncode == 0
 
     def token_available(self, spec: TeamSpec, m: Member) -> bool:
         """Would launch.sh get a token? Asked before a LIVE member is replaced. The value stays inside that one shell: only the exit

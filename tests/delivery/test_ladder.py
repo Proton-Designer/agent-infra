@@ -90,6 +90,7 @@ async def test_each_rung_fires_once_in_order_and_ends_in_ayman_s_card(hub):
         "attempts",
         "retry_at",
         "last_result",
+        "rings",  # TEAM-WAKE-FROM-START: a count, no content
     }  # fmt: skip  (DELIVERY-LOOP C added the three retry columns: ids, counts and times only)
     # read: the card goes and nothing more happens
     async with hub.db.write() as c:

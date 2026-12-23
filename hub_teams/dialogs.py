@@ -94,6 +94,40 @@ def answer_once(
     return kind
 
 
+# TEAM-WAKE-FROM-START: screens on which a member looks alive (an empty prompt) and cannot hear. Only a whole result line of Claude
+# Code's own (glyph ⎿ ⏺ or ∷), with nothing said or typed after it, counts: quoted prose and a login already redone do not.
+BLOCKED_SCREENS = (
+    (
+        "login",
+        re.compile(  # any leading glyph; the line must be the error itself and end in the instruction
+            r"^[^\w\s❯\"'`]+\s*(Login |Not logged in|Invalid API key|API Error|Please run /login).*?/login\.?$"
+        ),
+    ),
+    (
+        "account",
+        re.compile(
+            r"^([⎿⏺∷]\s*)?(Error: )?(This )?[Ss]ession belongs to (another|a different) account\.?$"
+        ),
+    ),
+)
+
+
+def blocked_screen(pane: str) -> tuple[str, str]:
+    """(kind, the screen's own line) when the pane's LAST thing above the input box needs a login or another account; else
+    ("", ""). Only a later prompt (❯) ends it: what the screen cannot tell is decided by the transcript (identity.login_live)."""
+    lines = _lines(pane)
+    box = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("❯")), len(lines))
+    for line in reversed(lines[:box][-10:]):
+        for kind, pattern in BLOCKED_SCREENS:
+            if pattern.search(line):
+                return kind, line[:160]
+        if line.startswith(
+            "❯"
+        ):  # something was asked after it: over. NOT at a ⏺ line: Claude Code prints its own
+            break  # notices under the error with the same glyph (the transcript decides for a team member)
+    return "", ""
+
+
 def showing_dialog(pane: str) -> bool:
     """Something is waiting for a keypress: a dialog's key hint ends the pane, with no input box mode line."""
     tail = _lines(pane)[-3:]

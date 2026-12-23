@@ -1271,3 +1271,24 @@ async def test_a_refused_codex_token_is_a_failed_wake_and_one_fixed_line_for_aym
     assert line["room_id"] == "dm:ayman:system" and line["body"].startswith(
         "Codex wake for cdx failed:"
     )
+
+
+async def test_a_tmux_wake_the_node_did_not_type_is_tried_again_until_it_is(rig):
+    """TEAM-WAKE-FROM-START: hub-node refuses at a dialog or a half-written line: never dropped, never given up after a few."""
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("res", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    room = await rig.dm("sender", "res")
+    await rig.say("sender", room)
+    for _ in range(6):  # more refusals than there are different waits
+        _, data = node.queue.get_nowait()
+        assert await rig.d.on_result(
+            "node-mini", {"id": data["id"], "ok": False, "error": "pane_dialog"}
+        )
+        rig.clock.advance(301)
+        await rig.d.tick()
+    _, data = node.queue.get_nowait()
+    assert await rig.d.on_result("node-mini", {"id": data["id"], "ok": True})
+    assert "res" not in rig.d._pane_retry  # typed: the next refusal starts its own count
+    rig.clock.advance(3600)
+    await rig.d.tick()
+    assert node.queue.empty()

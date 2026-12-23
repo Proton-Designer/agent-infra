@@ -286,6 +286,14 @@ def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
     return Plan(wake_id, "tmux", f"tmux:{pane}", cmds, precheck_pane=pane)
 
 
+def capture_pane_command(pane: str, bins: Binaries) -> Command:
+    """The visible screen of `pane`, with attributes (faint placeholder text is told from typed text)."""
+    return Command(
+        [bins.tmux, "capture-pane", "-e", "-p", "-t", exact_target(pane), "-S", "-40"],
+        {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)},
+    )
+
+
 def list_panes_command(bins: Binaries) -> Command:
     return Command(
         [

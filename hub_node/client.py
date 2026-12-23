@@ -30,6 +30,7 @@ from hub_node.actions import Binaries, Plan, Rejected
 from hub_node.config import Settings, TokenError
 from hub_node.runner import Runner
 from hub_node.session import SessionResolver
+from hub_teams import identity, screen
 
 log = logging.getLogger("hub_node")
 
@@ -142,6 +143,11 @@ class HubNode:
         try:
             if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
                 return False, "pane_not_found"
+            if plan.action == "tmux" and plan.precheck_pane is not None:
+                # TEAM-WAKE-FROM-START G: the same guard as the team supervisor before any key is sent
+                why = await self._pane_blocker(plan.precheck_pane)
+                if why:
+                    return False, f"pane_{why}"
             limit = (
                 TEAM_LAUNCH_TIMEOUT_S
                 if plan.action == actions.TEAM_LAUNCH
@@ -170,6 +176,18 @@ class HubNode:
         except OSError:
             return False, "os_error"
         return True, None
+
+    async def _pane_blocker(self, pane: str) -> str:
+        """Why typing into `pane` is not safe now ("" = it is): hub_teams.screen on what is on it."""
+        res = await self.runner.run(
+            actions.capture_pane_command(pane, self.bins),
+            timeout_s=self.s.tmux_timeout_s,
+            capture=True,
+        )
+        if res.timed_out or res.returncode != 0:
+            return "unreadable"
+        text = res.stdout.decode(errors="replace") if isinstance(res.stdout, bytes) else res.stdout
+        return screen.blocker(identity.without_dim(text))
 
     def _keep_failed_output(self, wake_id: str, code: int | None, out: bytes) -> None:
         """Opt-in diagnosis (HUB_NODE_DEBUG_OUTPUT_FILE, off by default): the last 8 KB of a FAILED resume's output in a

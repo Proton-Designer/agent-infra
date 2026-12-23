@@ -7,9 +7,11 @@
 #                             busy` says quiet (no member busy/compacting, no agent busy, no task being worked in the last minutes);
 #                             otherwise it is skipped, said in the log, and dod-check shows the drill ageing until a quiet night.
 #   Never `launchctl kickstart -k` anything here.
+#   3. team_wake_e2e.py (TEAM-WAKE-FROM-START): a throwaway 2-member team must read its first DM with nobody typing (two real
+#                             Claude sessions for about two minutes).
 # Then ONE line to #ops as the local agent `selftest` (item names + PASS/FAIL only, nothing else), like the daily self-test.
 # Exit 0 = nothing FAILed (a skip is not a FAIL), 1 = a drill FAILed or the post failed, 2 = not set up (no selftest token).
-# Env overrides (tests): DRILL_DAY (day of month), NEO4J_DRILL, RESTART_DRILL, BUSY, POST, SECURITY, CAFFEINATE.
+# Env overrides (tests): DRILL_DAY (day of month), NEO4J_DRILL, RESTART_DRILL, WAKE_DRILL, BUSY, POST, SECURITY, CAFFEINATE.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$HERE/.."
@@ -44,6 +46,8 @@ else
     echo "weekly-drills: restart drill SKIPPED: ${why:-the busy check did not answer} (not quiet, or it could not tell; it ages until a quiet night)"
   fi
 fi
+echo "weekly-drills: new-team wake drill"
+if [ -n "${WAKE_DRILL:-}" ]; then run team-wake-drill "$WAKE_DRILL"; else run team-wake-drill uv run --frozen --no-dev python "$HERE/team_wake_e2e.py"; fi
 echo "weekly-drills:" "$(tr '\n' ' ' <"$RESULTS")"
 post() {
   # shellcheck disable=SC2086

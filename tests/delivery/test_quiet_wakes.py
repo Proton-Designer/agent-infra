@@ -295,6 +295,8 @@ WAKE_PATHS: dict[tuple[str, str], str] = {
     ("hub/delivery/wake.py", "_rering"): "caller: _check_lapses_inner",
     ("hub/delivery/wake.py", "_retry"): "caller: _check_lapses_inner",
     ("hub/delivery/ladder.py", "sweep"): "asks",
+    ("hub/delivery/ladder.py", "_rearm"): "asks",
+    ("hub/delivery/ladder.py", "ring_now"): "asks",
     ("hub/delivery/ladder.py", "collect_doorbells"): "asks",
     (
         "hub/bridges/slack_bridge.py",
