@@ -665,7 +665,7 @@ class DbTeams(td.TeamsSource):
                         "id": h,
                         "label": label,
                         "online": st["up"] or not st["known"],
-                        "state": "this machine"
+                        "state": ""
                         if st["up"] or not st["known"]
                         else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
                         "offered": True,

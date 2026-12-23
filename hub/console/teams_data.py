@@ -291,7 +291,7 @@ class TeamsSource:
                 "id": h,
                 "label": label,
                 "online": h == "mini",
-                "state": "this machine" if h == "mini" else "not checked",
+                "state": "" if h == "mini" else "not checked",
             }
             for h, label in HOSTS
         ]
