@@ -49,6 +49,43 @@ has_conversation() { # Claude keeps conversations in ~/.claude/projects/<path wi
   compgen -G "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}/$enc/*.jsonl" >/dev/null 2>&1
 }
 
+# LIBRARIAN-LOGIN: a session that hit a login error stays at it: a running claude keeps the login it started with, and --continue shows the
+# old error again as if it were new (nothing runs a turn). True (0) = the conversation's last turn is Claude Code's authentication error
+# and the Keychain login was replaced AFTER it, so a fresh conversation will work. A login nobody replaced is left alone: no restart loop.
+# Only the item's modification date is read, never the secret.
+login_replaced() {
+  local enc mdat; enc="$(printf '%s' "$DIR" | sed 's/[^A-Za-z0-9]/-/g')"
+  mdat="$("$SECURITY" find-generic-password -s "Claude Code-credentials" 2>/dev/null | sed -n 's/.*"mdat".*"\([0-9]\{14\}\)Z.*/\1/p')" || return 1
+  [ -n "$mdat" ] || return 1
+  python3 -I -B - "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}/$enc" "$mdat" "$STAMP" <<'PY'
+import glob, json, os, sys
+from datetime import datetime, timezone  # /usr/bin/python3 is 3.9: no datetime.UTC
+
+folder, mdat, stamp = sys.argv[1:]
+try:
+    newest = max(glob.glob(os.path.join(folder, "*.jsonl")), key=os.path.getmtime)
+    last = None
+    with open(newest, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("type") in ("user", "assistant") and not row.get("isSidechain"):
+                last = row
+    if not last or last.get("error") != "authentication_failed" or not last.get("isApiErrorMessage"):
+        sys.exit(1)
+    at = datetime.fromisoformat(str(last["timestamp"]).replace("Z", "+00:00"))
+    new_login = datetime.strptime(mdat, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    started = open(stamp).read().strip() if os.path.exists(stamp) else ""
+    if started.isdigit() and at.timestamp() < int(started):
+        sys.exit(1)  # an error of a conversation that has already been replaced
+    sys.exit(0 if new_login > at else 1)
+except (OSError, KeyError, ValueError):
+    sys.exit(1)
+PY
+}
+
 # A FRESH conversation once a day (TASK-097): the Drive state note carries everything, so a conversation that lives for days only
 # accumulates drift. The stamp file records when the current conversation was started; it is stale when it is older than 24 h or older
 # than the most recent LIBRARIAN_FRESH_HOUR (default 04) o'clock local. A stale one is replaced at the next ensure (the running session
@@ -92,7 +129,7 @@ start() {
   local chan=()
   if python3 -B "$REPO/scripts/managed_channel_ok.py" >/dev/null 2>&1; then chan=(--channels plugin:agent-hub@agent-infra); envs+=("HUB_CHANNEL_PUSH=1"); fi
   local rc=0; stamp_stale || rc=$?  # 0 stale, 1 fine, 2 no stamp (an older install: continue, do not guess)
-  if has_conversation && [ "$rc" != 0 ]; then
+  if has_conversation && [ "$rc" != 0 ] && ! login_replaced; then
     [ "$rc" = 2 ] && mark_fresh
     tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" ${chan[@]+"${chan[@]}"} --model "$MODEL" --continue \
       || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
@@ -110,6 +147,10 @@ case "${1:-}" in
   start) start ;;
   ensure)
     resolve claude
+    if running && login_replaced; then
+      echo "librarian: it stopped at a login error and the login was replaced since: ending it for a fresh conversation"
+      tmx kill-session -t "=$SESSION"
+    fi
     if running; then
       stamp_stale && rc=0 || rc=$?
       case "$rc" in

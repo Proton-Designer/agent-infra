@@ -522,3 +522,67 @@ def test_where_the_managed_file_allows_it_the_librarian_starts_with_the_plugin_c
         and f"{rig.claude} --channels plugin:agent-hub@agent-infra --model sonnet -- " in line
     )
     assert "dangerously" not in line
+
+
+# ---------------------------------------------------------------- LIBRARIAN-LOGIN
+def _turns(rig, *rows: dict) -> None:
+    enc = re.sub(r"[^A-Za-z0-9]", "-", str(rig.dir))
+    (rig.projects / enc).mkdir(parents=True, exist_ok=True)
+    (rig.projects / enc / "c1.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in [*rows, {"type": "cost-state"}])
+    )
+
+
+def _keychain(rig, mdat: str) -> None:
+    exe(
+        rig.security,
+        "#!/bin/sh\n"
+        f'case "$*" in *"Claude Code-credentials"*) printf \'%s\\n\' \'    "mdat"<timedate>=0x00  "{mdat}Z\\000"\' ;; '
+        '*) [ -f "$FAKE_TMUX_DIR/token" ] ;; esac\n',
+    )
+
+
+AUTH_ERROR = {
+    "type": "assistant",
+    "error": "authentication_failed",
+    "isApiErrorMessage": True,
+    "timestamp": "2026-12-22T10:01:01.550Z",
+}
+ANSWER = {"type": "assistant", "timestamp": "2026-12-22T11:00:00.000Z"}
+
+
+@pytest.mark.parametrize(
+    ("turns", "mdat", "fresh"),
+    [
+        ([AUTH_ERROR], "20261223022509", True),  # the login was replaced after the error
+        ([AUTH_ERROR], "20261222000000", False),  # still the same dead login: no restart loop
+        ([AUTH_ERROR, ANSWER], "20261223022509", False),  # it answered since
+        ([ANSWER], "20261223022509", False),  # no error at all
+    ],
+)
+def test_a_replaced_login_starts_a_fresh_conversation(tmp_path, turns, mdat, fresh):
+    rig = Rig(tmp_path)
+    rig.instructions()
+    _turns(rig, *turns)
+    _keychain(rig, mdat)
+    r = rig.lib("start")
+    assert r.returncode == 0, r.stderr
+    assert ("--continue" not in rig.starts()[-1]) is fresh
+    # a session already running at that error is ended and replaced; otherwise it is left alone
+    _turns(rig, *turns)
+    (rig.dir / ".conversation-started").unlink(missing_ok=True)
+    before = len(rig.starts())
+    r = rig.lib("ensure")
+    assert r.returncode == 0, r.stderr
+    assert (len(rig.starts()) == before + 1) is fresh
+
+
+def test_the_replaced_conversation_does_not_restart_again(tmp_path):
+    rig = Rig(tmp_path)
+    rig.instructions()
+    _turns(rig, AUTH_ERROR)
+    _keychain(rig, "20261223022509")
+    assert rig.lib("start").returncode == 0  # fresh: the stamp is now newer than the error
+    before = len(rig.starts())
+    # the new transcript is not written yet, the old one is still the newest
+    assert rig.lib("ensure").returncode == 0 and len(rig.starts()) == before
